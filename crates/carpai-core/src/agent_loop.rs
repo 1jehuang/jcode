@@ -324,7 +324,7 @@ pub async fn execute_agent_turn_cached(
     let _ = sessions.append_messages(&sid, vec![StoredMessage {
         id: uuid::Uuid::new_v4().to_string(),
         role: MessageRole::User,
-        content: vec![ContentBlock::Text(user_message.to_string())],
+        content: vec![ContentBlock::Text { text: user_message.to_string() }],
         timestamp: chrono::Utc::now(),
         token_usage: None,
         model: None,
@@ -337,12 +337,12 @@ pub async fn execute_agent_turn_cached(
 
     let chat_messages: Vec<ChatMessage> = loaded.messages.iter().map(|m| {
         let text = m.content.iter()
-            .filter_map(|block| match block { ContentBlock::Text(t) => Some(t.as_str()), _ => None })
+            .filter_map(|block| match block { ContentBlock::Text { text } => Some(text.as_str()), _ => None })
             .collect::<Vec<_>>().join("\n");
         ChatMessage {
             role: text.clone(),
             content: ChatContent::Text(text),
-            name: None, tool_calls: None, tool_call_id: None,
+            name: None,
         }
     }).collect();
 
@@ -413,7 +413,7 @@ pub async fn execute_agent_turn_cached(
     let _ = sessions.append_messages(&sid, vec![StoredMessage {
         id: uuid::Uuid::new_v4().to_string(),
         role: MessageRole::Assistant,
-        content: vec![ContentBlock::Text(text.clone())],
+        content: vec![ContentBlock::Text { text: text.clone() }],
         timestamp: chrono::Utc::now(),
         token_usage: None, model: None,
     }]).await;
@@ -497,7 +497,7 @@ pub async fn execute_agent_turn_with_session(
     sessions.append_messages(&sid, vec![StoredMessage {
         id: uuid::Uuid::new_v4().to_string(),
         role: MessageRole::User,
-        content: vec![ContentBlock::Text(user_message.to_string())],
+        content: vec![ContentBlock::Text { text: user_message.to_string() }],
         timestamp: chrono::Utc::now(),
         token_usage: None,
         model: None,
@@ -591,7 +591,7 @@ pub async fn execute_agent_turn_with_session(
     let _ = sessions.append_messages(&sid, vec![StoredMessage {
         id: uuid::Uuid::new_v4().to_string(),
         role: MessageRole::Assistant,
-        content: vec![ContentBlock::Text(text.clone())],
+        content: vec![ContentBlock::Text { text: text.clone() }],
         timestamp: chrono::Utc::now(),
         token_usage: None,
         model: None,

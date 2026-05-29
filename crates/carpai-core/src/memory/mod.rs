@@ -30,7 +30,7 @@ pub use graph::KnowledgeGraph;
 pub use hierarchical::HierarchicalMemory;
 pub use knowledge::KnowledgeBase;
 pub use knowledge_agents::KnowledgeAgent;
-pub use knowledge_graph::{CodeKnowledgeGraph as KGraph, EdgeType, NodeType};
+pub use knowledge_graph::{EdgeType, NodeType};
 pub use log::MemoryLog;
 pub use prompt::MemoryPromptBuilder;
 pub use semantic::{EdgeRelation, MemoryEdge, MemoryGraph, MemoryGraphStats, MemoryNode, MemoryNodeType, MemorySearchResult};
