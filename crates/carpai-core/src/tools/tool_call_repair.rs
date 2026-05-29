@@ -11,6 +11,7 @@
 //! Each round can either pass, fix & pass, or fail with a diagnostic.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::RwLock;
@@ -39,21 +40,35 @@ pub struct RoundResult {
     pub message: String,
 }
 
-/// Tool call repair engine — 4-round validation
+/// Tool call repair engine — 4+1 round validation
 pub struct ToolCallRepair {
     /// Track executed tool calls (tool_name + params hash) for dedup
     executed_calls: Arc<RwLock<HashSet<(String, String)>>>,
+    /// Stats: total calls validated
+    calls_total: AtomicU64,
+    /// Stats: calls that needed repair (any round)
+    calls_repaired: AtomicU64,
+    /// Stats: calls fixed by LLM (round 5)
+    calls_llm_repaired: AtomicU64,
 }
 
 impl ToolCallRepair {
     pub fn new() -> Self {
         Self {
             executed_calls: Arc::new(RwLock::new(HashSet::new())),
+            calls_total: AtomicU64::new(0),
+            calls_repaired: AtomicU64::new(0),
+            calls_llm_repaired: AtomicU64::new(0),
         }
     }
 
-    /// Run the full 4-round validation pipeline
+    pub async fn total_calls(&self) -> u64 { self.calls_total.load(Ordering::Relaxed) }
+    pub async fn total_repaired(&self) -> u64 { self.calls_repaired.load(Ordering::Relaxed) }
+    pub async fn total_llm_repaired(&self) -> u64 { self.calls_llm_repaired.load(Ordering::Relaxed) }
+
+    /// Run the full 4-round (+ LLM round 5) validation pipeline
     pub async fn repair(&self, tool_name: &str, params_str: &str) -> RepairResult {
+        self.calls_total.fetch_add(1, Ordering::Relaxed);
         let start = Instant::now();
         let mut round_results = Vec::new();
         let mut valid = true;
@@ -125,6 +140,31 @@ impl ToolCallRepair {
                 } else { "Irrecoverable truncation".into() },
             });
             if !r4_pass { valid = false; }
+        }
+
+        // 🔗 Round 5: LLM-Assisted Repair (Reasonix 99%+ path)
+        // If rules 1-4 all failed, try LLM repair before giving up.
+        // This is the key to pushing cache hit rate from 90% → 99%.
+        if !valid {
+            self.calls_llm_repaired.fetch_add(1, Ordering::Relaxed);
+            if let Some(llm_result) = self.llm_repair(
+                tool_name,
+                &repaired_params,
+                &round_results.iter()
+                    .map(|r| r.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" | "),
+                None, // auto-detect endpoint
+            ).await {
+                round_results.extend(llm_result.round_results);
+                return RepairResult {
+                    valid: llm_result.valid,
+                    tool_name: llm_result.tool_name,
+                    parameters: llm_result.parameters,
+                    round_results,
+                    repair_time_us: start.elapsed().as_micros() as u64,
+                };
+            }
         }
 
         RepairResult {
