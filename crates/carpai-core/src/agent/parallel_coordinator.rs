@@ -98,9 +98,6 @@ impl ParallelAgentCoordinator {
             progress_tx,
         }
     }
-            progress_tx,
-        }
-    }
 
     /// Get a receiver for coordinator progress events
     pub fn subscribe_progress(&self) -> broadcast::Receiver<CoordinatorProgress> {
