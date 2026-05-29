@@ -1,8 +1,0 @@
-﻿cargo :     Blocking waiting for file lock on build directory
-所在位置 行:1 字符: 1
-+ cargo check --workspace 2>&1 | Out-File -FilePath carpai_workspace_ch ...
-+ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (    Blocking wa...build directory:String) [], RemoteE 
-   xception
-    + FullyQualifiedErrorId : NativeCommandError
- 

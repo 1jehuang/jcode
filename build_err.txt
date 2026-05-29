@@ -1,4 +1,0 @@
-error: failed to parse manifest at `d:\studying\Codecargo\CarpAI\Cargo.toml`
-
-Caused by:
-  feature `default` includes `creative` which is neither a dependency nor another feature
