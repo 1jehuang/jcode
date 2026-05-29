@@ -1276,7 +1276,7 @@ pub(crate) async fn spawn_server(
 /// prefix-cache benefit (85-92% local, 95-99% DeepSeek) is preserved.
 async fn run_remote_session(server_url: &str, args: &Args) -> Result<()> {
     use crate::grpc_client::GrpcClient;
-    let client = GrpcClient::connect(server_url).await?;
+    let mut client = GrpcClient::connect(server_url).await?;
 
     let health = client.health_check().await;
     output::stderr_info(&format!("  Server healthy: {}", health));
@@ -1286,8 +1286,16 @@ async fn run_remote_session(server_url: &str, args: &Args) -> Result<()> {
 
     // If user provided a prompt, run single-shot via gRPC
     if let Some(ref prompt) = args.prompt {
-        let response = client.chat_completion(prompt, args.model.as_deref().unwrap_or("deepseek-chat")).await?;
-        println!("{}", response);
+        use crate::grpc_client::proto::ChatMessage;
+        let messages = vec![ChatMessage {
+            role: "user".to_string(),
+            content: prompt.clone(),
+            name: None,
+        }];
+        let model = args.model.as_deref().unwrap_or("deepseek-chat").to_string();
+        let session_id = Some(format!("cli-{}", uuid::Uuid::new_v4()));
+        let response = client.chat_completion(model, messages, session_id).await?;
+        println!("{}", response.content);
         return Ok(());
     }
 

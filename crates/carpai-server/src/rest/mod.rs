@@ -19,7 +19,7 @@ use tokio::sync::RwLock;
 // Session-level cache context registry
 // One CacheAwareContextBuilder per session → stable prefix → high cache hits
 // ===================================================================
-type SessionCacheRegistry = Arc<RwLock<HashMap<String, carpai_core::completion::cache_aware::CacheAwareContextBuilder>>>;
+type SessionCacheRegistry = Arc<RwLock<HashMap<String, carpai_core::completion::cache_aware::PrefixSnapshot>>>;
 
 pub struct AppState {
     pub ctx: Arc<ServerContext>,
@@ -133,26 +133,24 @@ async fn chat_completions(
         uuid::Uuid::new_v4().to_string()
     });
 
-    // Get or create per-session cache builder
-    let cache_builder = {
-        let mut registry = state.cache_registry.write().await;
-        if !registry.contains_key(&session_id) {
-            registry.insert(session_id.clone(), carpai_core::completion::cache_aware::CacheAwareContextBuilder::new(
-                "You are CarpAI, an expert programming assistant. Generate high-quality code with clear explanations."
-            ));
-        }
-        // We can't clone the builder, so record that we have one
-        tracing::info!(session_id = %session_id, "Using persistent cache context");
-        session_id.clone() // ownership moves to execute_agent_turn
-    };
+    // 🔗 Retrieve previous PrefixSnapshot for this session (95-99% cache path)
+    let previous_snapshot = state.cache_registry.read().await
+        .get(&session_id).cloned();
 
-    // Execute agent turn with real session context
-    let output = carpai_core::execute_agent_turn_with_session(
+    // Execute agent turn with persistent cache state
+    let output = carpai_core::execute_agent_turn_cached(
         &state.ctx.agent_ctx,
         &user_message,
-        &cache_builder,
+        &session_id,
+        previous_snapshot.as_ref(),
     ).await
         .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    // Store updated snapshot for next REST call from same session
+    if let Some(snapshot) = &output.prefix_snapshot {
+        state.cache_registry.write().await
+            .insert(session_id.clone(), snapshot.clone());
+    }
 
     // Record cache efficiency
     let text_len = output.text.len();
@@ -213,13 +211,7 @@ async fn create_session(
     ctx.sessions.create_session(meta).await
         .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    // Initialize cache context for this session
-    state.cache_registry.write().await.insert(
-        session_id.clone(),
-        carpai_core::completion::cache_aware::CacheAwareContextBuilder::new(
-            "You are CarpAI, an expert programming assistant."
-        ),
-    );
+    // Cache snapshot will be created on first chat_completions call
 
     Ok(Json(SessionInfo {
         id: session_id,

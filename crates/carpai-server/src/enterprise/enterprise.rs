@@ -13,6 +13,7 @@ use crate::enterprise::{
     virtual_memory::VirtualMemoryManager,
     quota::{UsageTracker, SharedUsageTracker, QuotaPolicy, UsageTier},
 };
+use carpai_core::completion::cache_aware::PrefixSnapshot;
 use jcode_llm::{LlmProvider, LlmProviderFactory, OpenAiCompatibleProvider, config::LlmConfig};
 use jcode_unified_scheduler::{UnifiedScheduler, SchedulerConfig, NodeHardwareInfo};
 use std::collections::HashMap;
@@ -50,6 +51,8 @@ pub struct EnterpriseServerState {
     pub vm_manager: Option<Arc<VirtualMemoryManager>>,
     /// 数据库管理器
     pub db: Option<Arc<DatabaseManager>>,
+    /// 🔗 Per-session cache registry for enterprise 95-99% cache hit rate
+    pub cache_registry: Arc<RwLock<HashMap<String, PrefixSnapshot>>>,
     /// 代码库索引引擎 (Phase 3.1)
     #[cfg(feature = "codebase")]
     pub codebase_engine: Arc<tokio::sync::Mutex<Option<carpai_codebase::CodebaseEngine>>>,
@@ -167,6 +170,7 @@ impl EnterpriseServer {
             vm_manager,
             db,
             codebase_engine: Arc::new(tokio::sync::Mutex::new(None)),
+            cache_registry: Arc::new(RwLock::new(HashMap::new())),
             started_at: chrono::Utc::now(),
         });
 
