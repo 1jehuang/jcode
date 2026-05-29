@@ -1,6 +1,6 @@
 //! IDE integration example for CarpAI SDK
 
-use carpai_sdk::{CarpAiClient, CarpAiConfig, IdeAdapter, IdeType, GenericIdeAdapter};
+use carpai_sdk::{CarpAiClient, CarpAiConfig, GenericIdeAdapter, IdeAdapter, IdeType};
 use std::sync::Arc;
 
 #[tokio::main]
@@ -30,10 +30,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Simulate getting file context from IDE
     println!("--- Simulating IDE Integration ---");
-    
+
     // Example: Get active file info (would come from real IDE)
     println!("Simulating: Getting current file context...");
-    
+
     // Example completion with file context
     let request = carpai_sdk::CompletionRequest {
         prompt: "// TODO: Implement error handling\nfn parse_config(".to_string(),
@@ -57,7 +57,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(response) => {
             println!("Completion result:");
             println!("{}", response.text);
-            
+
             // In a real IDE plugin, you would now insert this text at cursor position
             println!("\n[IDE would insert this code at cursor position]");
         }

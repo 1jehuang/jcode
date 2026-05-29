@@ -61,7 +61,10 @@ fn main() -> Result<()> {
         {
             match jcode::cgroup_isolation::init_cgroups() {
                 Ok(_) => info!("Cgroups v2 initialized successfully"),
-                Err(e) => warn!("Failed to initialize cgroups: {} (continuing without isolation)", e),
+                Err(e) => warn!(
+                    "Failed to initialize cgroups: {} (continuing without isolation)",
+                    e
+                ),
             }
         }
     }

@@ -20,9 +20,16 @@ fn bench_serialize_messages(c: &mut Criterion) {
 
     let messages: Vec<Message> = (0..100)
         .map(|i| Message {
-            role: if i % 2 == 0 { Role::User } else { Role::Assistant },
+            role: if i % 2 == 0 {
+                Role::User
+            } else {
+                Role::Assistant
+            },
             content: vec![ContentBlock::Text {
-                text: format!("This is test message number {} with some padding content.", i),
+                text: format!(
+                    "This is test message number {} with some padding content.",
+                    i
+                ),
                 cache_control: None,
             }],
             timestamp: None,

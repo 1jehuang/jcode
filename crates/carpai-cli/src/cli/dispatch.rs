@@ -5,7 +5,7 @@ use std::process::{Command as ProcessCommand, Stdio};
 use std::time::Instant;
 
 use super::args::{
-    AmbientCommand, Args, AuthCommand, Command, MemoryCommand, ModelCommand,
+    AmbientCommand, Args, AuthCommand, Command, CreativeCommand, MemoryCommand, ModelCommand,
     ProviderCommand, RestartCommand, SessionCommand, TranscriptModeArg,
 };
 use crate::{
@@ -691,6 +691,28 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             println!("🔌 Debug Socket: Runtime debugging interface coming soon");
             println!("   Features: Attach debugger, inspect state, inject commands");
             println!("   Usage: Connect to debug socket for live debugging session");
+        }
+        
+        // Creative code generation commands (Qwencode-inspired)
+        Some(Command::Creative(cmd)) => match cmd {
+            super::args::CreativeCommand::Code { prompt, output, preview } => {
+                super::creative::run_creative_command(&prompt, output.as_deref(), preview).await?;
+            }
+            super::args::CreativeCommand::Graphics { prompt, preset, output, preview } => {
+                super::creative::run_graphics_command(&prompt, preset.as_deref(), output.as_deref(), preview).await?;
+            }
+            super::args::CreativeCommand::Physics { prompt, preset, output, preview } => {
+                super::creative::run_physics_command(&prompt, preset.as_deref(), output.as_deref(), preview).await?;
+            }
+            super::args::CreativeCommand::Validate { file } => {
+                super::creative::run_validate_command(&file).await?;
+            }
+            super::args::CreativeCommand::Summarize { file } => {
+                super::creative::run_summarize_command(&file).await?;
+            }
+            super::args::CreativeCommand::ListPresets => {
+                super::creative::list_presets();
+            }
         }
 
         // 服务器管理命令

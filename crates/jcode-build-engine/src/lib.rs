@@ -32,24 +32,24 @@
 //! +---------------------------------------------+
 //! ```
 
-pub mod types;
+pub mod api;
+pub mod cache;
+pub mod environment;
 pub mod error;
 pub mod global_scheduler;
 pub mod node_scheduler;
 pub mod task_scheduler;
 pub mod toolchain;
-pub mod cache;
-pub mod environment;
-pub mod api;
+pub mod types;
 
-pub use types::*;
 pub use error::{BuildEngineError, Result};
+pub use types::*;
 
 use global_scheduler::{GlobalScheduler, GlobalSchedulerEvent};
 use node_scheduler::NodeScheduler;
-use task_scheduler::{SchedulerEvent, TaskScheduler, TaskSchedulerConfig};
 use std::sync::Arc;
-use tokio::sync::{broadcast, Notify};
+use task_scheduler::{SchedulerEvent, TaskScheduler, TaskSchedulerConfig};
+use tokio::sync::{Notify, broadcast};
 use tracing::{error, info, instrument};
 
 pub const BUILD_ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -98,11 +98,7 @@ pub struct BuildEngine {
 
 impl BuildEngine {
     /// 创建引擎并自动启动后台调度循环。
-    pub fn start(
-        queue_depth: usize,
-        failover_threshold: u32,
-        max_concurrent: u32,
-    ) -> Self {
+    pub fn start(queue_depth: usize, failover_threshold: u32, max_concurrent: u32) -> Self {
         let start_time = std::time::Instant::now();
 
         // 初始化三层调度器
@@ -267,23 +263,30 @@ impl BuildEngine {
             // 尝试出队一个构建任务
             while let Some(item) = global.task_queue.dequeue() {
                 let build_id = item.request.id.unwrap_or_default();
-                info!("Dequeued build {} (priority {})", build_id, item.request.priority);
+                info!(
+                    "Dequeued build {} (priority {})",
+                    build_id, item.request.priority
+                );
 
                 // 尝试分配节点
                 let node = global.node_state.get_online().first().cloned();
                 match node {
                     Some(node_info) => {
-                        info!("Assigning build {} to node {}", build_id, node_info.hostname);
+                        info!(
+                            "Assigning build {} to node {}",
+                            build_id, node_info.hostname
+                        );
                         let result = task.submit_build(item.request).await;
                         match result {
                             Ok(_) => {
-                        let _ = global.supply_demand.report(
-                            SupplyDemandEntry::new(
-                                node_info.zone.clone().unwrap_or_else(|| "unknown".to_string()),
-                                1.0,
-                                1.0,
-                            ),
-                        );
+                                let _ = global.supply_demand.report(SupplyDemandEntry::new(
+                                    node_info
+                                        .zone
+                                        .clone()
+                                        .unwrap_or_else(|| "unknown".to_string()),
+                                    1.0,
+                                    1.0,
+                                ));
                             }
                             Err(e) => {
                                 error!("Build {} execution failed: {}", build_id, e);

@@ -91,9 +91,11 @@ impl CompilationEngine {
                 // 截断
                 let truncated = full_output.len() > max_output;
                 let output = if truncated {
-                    format!("{}... [{} lines truncated] ...",
+                    format!(
+                        "{}... [{} lines truncated] ...",
                         &full_output[..max_output],
-                        (full_output.len() - max_output) / 40)
+                        (full_output.len() - max_output) / 40
+                    )
                 } else {
                     full_output.clone()
                 };
@@ -107,7 +109,8 @@ impl CompilationEngine {
 
                 // EMA 更新平均耗时
                 let alpha = 0.3;
-                stats.avg_duration_ms = alpha * duration_ms as f64 + (1.0 - alpha) * stats.avg_duration_ms;
+                stats.avg_duration_ms =
+                    alpha * duration_ms as f64 + (1.0 - alpha) * stats.avg_duration_ms;
 
                 CompilationResult {
                     success: out.status.success(),
@@ -121,7 +124,9 @@ impl CompilationEngine {
             Err(e) => CompilationResult {
                 success: false,
                 errors: vec![CompileError {
-                    file: None, line: None, column: None,
+                    file: None,
+                    line: None,
+                    column: None,
                     error_code: None,
                     message: format!("Failed to run cargo check: {}", e),
                     full_line: e.to_string(),
@@ -183,13 +188,14 @@ impl CompilationEngine {
     /// 提取错误代码 (如 E0308)
     fn extract_error_code(&self, line: &str) -> Option<String> {
         let start = line.find('[')?;
-        let end = line[start+1..].find(']')?;
-        Some(line[start+1..start+1+end].to_string())
+        let end = line[start + 1..].find(']')?;
+        Some(line[start + 1..start + 1 + end].to_string())
     }
 
     /// 解析警告
     fn parse_warnings(&self, output: &str) -> Vec<String> {
-        output.lines()
+        output
+            .lines()
             .filter(|l| l.contains("warning[") || l.contains("warning:"))
             .map(|l| l.trim().to_string())
             .collect()
@@ -203,12 +209,18 @@ impl CompilationEngine {
         }
 
         let mut prompt = String::new();
-        prompt.push_str(&format!("❌ Compilation failed: {} errors\n\n", result.errors.len()));
+        prompt.push_str(&format!(
+            "❌ Compilation failed: {} errors\n\n",
+            result.errors.len()
+        ));
 
         for (i, err) in result.errors.iter().take(5).enumerate() {
             prompt.push_str(&format!("Error {}:\n", i + 1));
             let loc = err.file.as_deref().unwrap_or("?");
-            let line = err.line.map(|l| l.to_string()).unwrap_or_else(|| "?".to_string());
+            let line = err
+                .line
+                .map(|l| l.to_string())
+                .unwrap_or_else(|| "?".to_string());
             if loc != "?" {
                 prompt.push_str(&format!("  {}:{}\n", loc, line));
             }
@@ -217,7 +229,10 @@ impl CompilationEngine {
         }
 
         if result.errors.len() > 5 {
-            prompt.push_str(&format!("  ... and {} more errors\n", result.errors.len() - 5));
+            prompt.push_str(&format!(
+                "  ... and {} more errors\n",
+                result.errors.len() - 5
+            ));
         }
 
         // 对标: Claude Code 的恢复消息格式
@@ -252,13 +267,17 @@ pub struct FixEngine {
 
 impl FixEngine {
     pub fn new(root: &Path) -> Self {
-        Self { workspace_root: root.to_path_buf() }
+        Self {
+            workspace_root: root.to_path_buf(),
+        }
     }
 
     /// 将编译错误送入 LLM, 获取修复后的代码
     /// 对标: Claude Code 的 tool_use_error → LLM 重新生成
     pub async fn fix_errors(
-        &self, errors: &[CompileError], _full_output: &str,
+        &self,
+        errors: &[CompileError],
+        _full_output: &str,
     ) -> Result<Vec<FixResult>, String> {
         if errors.is_empty() {
             return Ok(vec![]);
@@ -267,28 +286,37 @@ impl FixEngine {
         let mut fixes = Vec::new();
 
         // 对每个错误文件单独修复 (最多修复5个错误)
-        let unique_files: std::collections::HashSet<&str> = errors.iter()
-            .filter_map(|e| e.file.as_deref())
-            .collect();
+        let unique_files: std::collections::HashSet<&str> =
+            errors.iter().filter_map(|e| e.file.as_deref()).collect();
 
         for file in unique_files.iter().take(5) {
             let path = self.workspace_root.join(file);
-            if !path.exists() { continue; }
+            if !path.exists() {
+                continue;
+            }
 
-            let content = tokio::fs::read_to_string(&path).await
+            let content = tokio::fs::read_to_string(&path)
+                .await
                 .map_err(|e| format!("Read {}: {}", file, e))?;
 
             // 收集此文件的所有错误
-            let file_errors: Vec<&CompileError> = errors.iter()
+            let file_errors: Vec<&CompileError> = errors
+                .iter()
                 .filter(|e| e.file.as_deref() == Some(*file))
                 .collect();
 
-            if file_errors.is_empty() { continue; }
+            if file_errors.is_empty() {
+                continue;
+            }
 
             // 构建 LLM 提示
-            let error_context = file_errors.iter()
+            let error_context = file_errors
+                .iter()
                 .map(|e| {
-                    let line = e.line.map(|l| l.to_string()).unwrap_or_else(|| "?".to_string());
+                    let line = e
+                        .line
+                        .map(|l| l.to_string())
+                        .unwrap_or_else(|| "?".to_string());
                     format!("  {}:{}: {}", file, line, e.message)
                 })
                 .collect::<Vec<_>>()
@@ -312,7 +340,8 @@ impl FixEngine {
             }
 
             // 写回文件
-            tokio::fs::write(&path, &extracted).await
+            tokio::fs::write(&path, &extracted)
+                .await
                 .map_err(|e| format!("Write {}: {}", file, e))?;
 
             fixes.push(FixResult {
@@ -329,8 +358,11 @@ impl FixEngine {
     /// 调用 LLM (通过 InferenceRouter 自动 local→cloud 降级)
     async fn call_llm(&self, prompt: &str) -> Result<String, String> {
         let router = crate::rest_llm::InferenceRouter::new(
-            vec!["qwen3-72b-int4".to_string(), "deepseek-r1-32b-int4".to_string()],
-            "deepseek-chat"
+            vec![
+                "qwen3-72b-int4".to_string(),
+                "deepseek-r1-32b-int4".to_string(),
+            ],
+            "deepseek-chat",
         );
         router.chat_completion(prompt, "You are a Rust compiler error fixer. Return ONLY the fixed code in ```code``` blocks.").await
     }
@@ -418,7 +450,10 @@ impl AutoFixLoop {
         *iter += 1;
 
         // 记录本次编辑
-        self.edit_history.write().await.extend(edits.iter().cloned());
+        self.edit_history
+            .write()
+            .await
+            .extend(edits.iter().cloned());
 
         // Step 1: 运行 cargo check
         let result = self.engine.read().await.cargo_check(&[]).await;
@@ -438,7 +473,9 @@ impl AutoFixLoop {
         // Step 3: 调用 FixEngine → LLM 修复代码
         // 对标: Claude Code queryLoop — 检测错误→LLM→修复→重编译
         let fix_engine = FixEngine::new(self.engine.read().await.workspace_root());
-        let fixes = fix_engine.fix_errors(&result.errors, &result.raw_output).await
+        let fixes = fix_engine
+            .fix_errors(&result.errors, &result.raw_output)
+            .await
             .unwrap_or_default();
 
         let errors_fixed: u32 = fixes.iter().map(|f| f.errors_fixed).sum();
@@ -483,7 +520,10 @@ impl AutoFixLoop {
         if len > self.config.output_limit {
             let truncated: String = output.chars().take(self.config.output_limit).collect();
             let truncated_count = (len - self.config.output_limit) / 40;
-            format!("{}... [{} lines truncated] ...\n\nRun `cargo check` for full output.", truncated, truncated_count)
+            format!(
+                "{}... [{} lines truncated] ...\n\nRun `cargo check` for full output.",
+                truncated, truncated_count
+            )
         } else {
             output.to_string()
         }
@@ -525,7 +565,12 @@ impl OutputPersister {
 
     /// 持久化大输出到磁盘, 返回引用消息
     /// 对标: maybePersistLargeToolResult() + persisted-output 格式
-    pub async fn persist_if_large(&self, content: &str, id: &str, threshold: usize) -> Option<String> {
+    pub async fn persist_if_large(
+        &self,
+        content: &str,
+        id: &str,
+        threshold: usize,
+    ) -> Option<String> {
         if content.len() <= threshold {
             return None; // 不需要持久化
         }
@@ -551,7 +596,9 @@ impl OutputPersister {
 
     /// 清理过期文件
     pub async fn cleanup(&self, max_age_hours: u64) {
-        if !self.storage_dir.exists() { return; }
+        if !self.storage_dir.exists() {
+            return;
+        }
         let max_age = Duration::from_secs(max_age_hours * 3600);
         let mut dir = tokio::fs::read_dir(&self.storage_dir).await.ok();
         while let Some(dir_ref) = dir.as_mut() {
@@ -629,7 +676,10 @@ mod tests {
     #[test]
     fn test_extract_error_code() {
         let engine = CompilationEngine::new(Path::new("."));
-        assert_eq!(engine.extract_error_code("error[E0308]: msg"), Some("E0308".to_string()));
+        assert_eq!(
+            engine.extract_error_code("error[E0308]: msg"),
+            Some("E0308".to_string())
+        );
         assert_eq!(engine.extract_error_code("error: msg"), None);
     }
 
@@ -637,15 +687,21 @@ mod tests {
     fn test_format_fix_prompt() {
         let engine = CompilationEngine::new(Path::new("."));
         let ok_result = CompilationResult {
-            success: true, errors: vec![], warnings: vec![],
-            raw_output: "".to_string(), truncated: false, duration_ms: 100,
+            success: true,
+            errors: vec![],
+            warnings: vec![],
+            raw_output: "".to_string(),
+            truncated: false,
+            duration_ms: 100,
         };
         assert!(engine.format_fix_prompt(&ok_result).contains("passed"));
 
         let err_result = CompilationResult {
             success: false,
             errors: vec![CompileError {
-                file: Some("src/main.rs".to_string()), line: Some(42), column: Some(5),
+                file: Some("src/main.rs".to_string()),
+                line: Some(42),
+                column: Some(5),
                 error_code: Some("E0308".to_string()),
                 message: "mismatched types".to_string(),
                 full_line: "error[E0308]: mismatched types".to_string(),

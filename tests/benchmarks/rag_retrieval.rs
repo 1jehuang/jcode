@@ -63,7 +63,7 @@ pub struct RagMetrics {
     pub f1_score: f64,
 
     // Ranking metrics
-    pub mrr: f64, // Mean Reciprocal Rank
+    pub mrr: f64,       // Mean Reciprocal Rank
     pub ndcg_at_k: f64, // Normalized DCG
 
     // Coverage metrics
@@ -140,13 +140,21 @@ impl RagRetrievalBenchmark {
         let mut results = Vec::new();
 
         for (i, test_case) in self.test_cases.iter().enumerate() {
-            println!("[{}/{}] Running: {}", i + 1, self.test_cases.len(), test_case.name);
+            println!(
+                "[{}/{}] Running: {}",
+                i + 1,
+                self.test_cases.len(),
+                test_case.name
+            );
 
             match self.evaluate_test_case(test_case).await {
                 Ok(metrics) => {
-                    println!("   ✓ Precision@{}: {:.2}, Recall@{}: {:.2}, MRR: {:.2}",
-                        self.top_k, metrics.precision_at_k,
-                        self.top_k, metrics.recall_at_k,
+                    println!(
+                        "   ✓ Precision@{}: {:.2}, Recall@{}: {:.2}, MRR: {:.2}",
+                        self.top_k,
+                        metrics.precision_at_k,
+                        self.top_k,
+                        metrics.recall_at_k,
                         metrics.mrr
                     );
                     results.push(metrics);
@@ -165,8 +173,14 @@ impl RagRetrievalBenchmark {
         println!("\n{}", "=".repeat(80));
         println!("  RAG Benchmark Complete");
         println!("  Duration: {:?}", total_duration);
-        println!("  Avg Precision@{}: {:.2}", self.top_k, aggregate.avg_precision_at_k);
-        println!("  Avg Recall@{}:    {:.2}", self.top_k, aggregate.avg_recall_at_k);
+        println!(
+            "  Avg Precision@{}: {:.2}",
+            self.top_k, aggregate.avg_precision_at_k
+        );
+        println!(
+            "  Avg Recall@{}:    {:.2}",
+            self.top_k, aggregate.avg_recall_at_k
+        );
         println!("  Avg MRR:          {:.2}", aggregate.avg_mrr);
         println!("{}", "=".repeat(80));
 
@@ -182,10 +196,12 @@ impl RagRetrievalBenchmark {
         let retrieval_time = retrieval_start.elapsed().as_millis() as u64;
 
         // Step 2: Calculate Precision@K
-        let precision_at_k = calculate_precision_at_k(&retrieved_docs, &test_case.relevant_documents, self.top_k);
+        let precision_at_k =
+            calculate_precision_at_k(&retrieved_docs, &test_case.relevant_documents, self.top_k);
 
         // Step 3: Calculate Recall@K
-        let recall_at_k = calculate_recall_at_k(&retrieved_docs, &test_case.relevant_documents, self.top_k);
+        let recall_at_k =
+            calculate_recall_at_k(&retrieved_docs, &test_case.relevant_documents, self.top_k);
 
         // Step 4: Calculate F1 Score
         let f1_score = if precision_at_k + recall_at_k > 0.0 {
@@ -198,25 +214,29 @@ impl RagRetrievalBenchmark {
         let mrr = calculate_mrr(&retrieved_docs, &test_case.relevant_documents);
 
         // Step 6: Calculate NDCG@K
-        let ndcg_at_k = calculate_ndcg_at_k(&retrieved_docs, &test_case.relevant_documents, self.top_k);
+        let ndcg_at_k =
+            calculate_ndcg_at_k(&retrieved_docs, &test_case.relevant_documents, self.top_k);
 
         // Step 7: Calculate coverage metrics
-        let unique_files = retrieved_docs.iter()
+        let unique_files = retrieved_docs
+            .iter()
             .map(|d| d.file_path.clone())
             .collect::<HashSet<_>>()
             .len();
 
-        let relevant_covered = test_case.relevant_documents.iter()
-            .filter(|rel_doc| retrieved_docs.iter().any(|ret_doc| ret_doc.doc_id == rel_doc.doc_id))
+        let relevant_covered = test_case
+            .relevant_documents
+            .iter()
+            .filter(|rel_doc| {
+                retrieved_docs
+                    .iter()
+                    .any(|ret_doc| ret_doc.doc_id == rel_doc.doc_id)
+            })
             .count();
 
         // Step 8: Calculate composite score
-        let composite_score = calculate_rag_composite_score(
-            precision_at_k,
-            recall_at_k,
-            mrr,
-            ndcg_at_k,
-        );
+        let composite_score =
+            calculate_rag_composite_score(precision_at_k, recall_at_k, mrr, ndcg_at_k);
 
         Ok(RagMetrics {
             test_id: test_case.id.clone(),
@@ -234,7 +254,10 @@ impl RagRetrievalBenchmark {
     }
 
     /// Call CarpAI API to retrieve relevant documents
-    async fn retrieve_documents(&self, test_case: &RagTestCase) -> anyhow::Result<Vec<RetrievedDocument>> {
+    async fn retrieve_documents(
+        &self,
+        test_case: &RagTestCase,
+    ) -> anyhow::Result<Vec<RetrievedDocument>> {
         let client = reqwest::Client::new();
 
         // Use query text or pre-computed embedding
@@ -260,10 +283,7 @@ impl RagRetrievalBenchmark {
             request = request.header("Authorization", format!("Bearer {}", api_key));
         }
 
-        let response = request
-            .json(&request_body)
-            .send()
-            .await?;
+        let response = request.json(&request_body).send().await?;
 
         if !response.status().is_success() {
             // Fallback: simulate retrieval for testing
@@ -277,14 +297,16 @@ impl RagRetrievalBenchmark {
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("Invalid RAG response format"))?;
 
-        let retrieved = docs.iter().enumerate().map(|(idx, doc)| {
-            RetrievedDocument {
+        let retrieved = docs
+            .iter()
+            .enumerate()
+            .map(|(idx, doc)| RetrievedDocument {
                 doc_id: doc["doc_id"].as_str().unwrap_or("").to_string(),
                 file_path: doc["file_path"].as_str().unwrap_or("").to_string(),
                 score: doc["score"].as_f64().unwrap_or(0.0),
                 rank: idx + 1,
-            }
-        }).collect();
+            })
+            .collect();
 
         Ok(retrieved)
     }
@@ -292,7 +314,9 @@ impl RagRetrievalBenchmark {
     /// Simulate retrieval for testing when API is unavailable
     fn simulate_retrieval(&self, test_case: &RagTestCase) -> Vec<RetrievedDocument> {
         // Return relevant documents with some noise for testing
-        let mut retrieved: Vec<RetrievedDocument> = test_case.relevant_documents.iter()
+        let mut retrieved: Vec<RetrievedDocument> = test_case
+            .relevant_documents
+            .iter()
             .take(self.top_k)
             .enumerate()
             .map(|(idx, doc)| RetrievedDocument {
@@ -334,7 +358,8 @@ impl RagRetrievalBenchmark {
         let completed = results.iter().filter(|r| r.composite_score > 0.0).count();
 
         // Calculate averages
-        let avg_precision = results.iter().map(|r| r.precision_at_k).sum::<f64>() / total.max(1) as f64;
+        let avg_precision =
+            results.iter().map(|r| r.precision_at_k).sum::<f64>() / total.max(1) as f64;
         let avg_recall = results.iter().map(|r| r.recall_at_k).sum::<f64>() / total.max(1) as f64;
         let avg_f1 = results.iter().map(|r| r.f1_score).sum::<f64>() / total.max(1) as f64;
         let avg_mrr = results.iter().map(|r| r.mrr).sum::<f64>() / total.max(1) as f64;
@@ -383,12 +408,11 @@ fn calculate_precision_at_k(
         return 0.0;
     }
 
-    let relevant_ids: HashSet<&str> = relevant.iter()
-        .map(|d| d.doc_id.as_str())
-        .collect();
+    let relevant_ids: HashSet<&str> = relevant.iter().map(|d| d.doc_id.as_str()).collect();
 
     let top_k = &retrieved[..k.min(retrieved.len())];
-    let relevant_retrieved = top_k.iter()
+    let relevant_retrieved = top_k
+        .iter()
         .filter(|doc| relevant_ids.contains(doc.doc_id.as_str()))
         .count();
 
@@ -404,25 +428,19 @@ fn calculate_recall_at_k(
         return 0.0;
     }
 
-    let relevant_ids: HashSet<&str> = relevant.iter()
-        .map(|d| d.doc_id.as_str())
-        .collect();
+    let relevant_ids: HashSet<&str> = relevant.iter().map(|d| d.doc_id.as_str()).collect();
 
     let top_k = &retrieved[..k.min(retrieved.len())];
-    let relevant_retrieved = top_k.iter()
+    let relevant_retrieved = top_k
+        .iter()
         .filter(|doc| relevant_ids.contains(doc.doc_id.as_str()))
         .count();
 
     relevant_retrieved as f64 / relevant.len() as f64
 }
 
-fn calculate_mrr(
-    retrieved: &[RetrievedDocument],
-    relevant: &[DocumentReference],
-) -> f64 {
-    let relevant_ids: HashSet<&str> = relevant.iter()
-        .map(|d| d.doc_id.as_str())
-        .collect();
+fn calculate_mrr(retrieved: &[RetrievedDocument], relevant: &[DocumentReference]) -> f64 {
+    let relevant_ids: HashSet<&str> = relevant.iter().map(|d| d.doc_id.as_str()).collect();
 
     for (idx, doc) in retrieved.iter().enumerate() {
         if relevant_ids.contains(doc.doc_id.as_str()) {
@@ -442,41 +460,41 @@ fn calculate_ndcg_at_k(
         return 0.0;
     }
 
-    let relevant_map: HashMap<&str, f64> = relevant.iter()
+    let relevant_map: HashMap<&str, f64> = relevant
+        .iter()
         .map(|d| (d.doc_id.as_str(), d.relevance_score))
         .collect();
 
     let top_k = &retrieved[..k.min(retrieved.len())];
 
     // Calculate DCG
-    let dcg: f64 = top_k.iter().enumerate().map(|(idx, doc)| {
-        let rel = relevant_map.get(doc.doc_id.as_str()).copied().unwrap_or(0.0);
-        rel / (idx as f64 + 1.0).log2()
-    }).sum();
+    let dcg: f64 = top_k
+        .iter()
+        .enumerate()
+        .map(|(idx, doc)| {
+            let rel = relevant_map
+                .get(doc.doc_id.as_str())
+                .copied()
+                .unwrap_or(0.0);
+            rel / (idx as f64 + 1.0).log2()
+        })
+        .sum();
 
     // Calculate ideal DCG (perfect ranking)
-    let mut ideal_relevances: Vec<f64> = relevant.iter()
-        .map(|d| d.relevance_score)
-        .collect();
+    let mut ideal_relevances: Vec<f64> = relevant.iter().map(|d| d.relevance_score).collect();
     ideal_relevances.sort_by(|a, b| b.partial_cmp(a).unwrap());
 
-    let idcg: f64 = ideal_relevances.iter().enumerate().take(k).map(|(idx, &rel)| {
-        rel / (idx as f64 + 1.0).log2()
-    }).sum();
+    let idcg: f64 = ideal_relevances
+        .iter()
+        .enumerate()
+        .take(k)
+        .map(|(idx, &rel)| rel / (idx as f64 + 1.0).log2())
+        .sum();
 
-    if idcg == 0.0 {
-        0.0
-    } else {
-        dcg / idcg
-    }
+    if idcg == 0.0 { 0.0 } else { dcg / idcg }
 }
 
-fn calculate_rag_composite_score(
-    precision: f64,
-    recall: f64,
-    mrr: f64,
-    ndcg: f64,
-) -> f64 {
+fn calculate_rag_composite_score(precision: f64, recall: f64, mrr: f64, ndcg: f64) -> f64 {
     let precision_weight = 0.3;
     let recall_weight = 0.3;
     let mrr_weight = 0.2;
@@ -536,36 +554,30 @@ fn load_default_rag_test_cases() -> Vec<RagTestCase> {
                     relevance_score: 0.9,
                 },
             ],
-            irrelevant_documents: vec![
-                DocumentReference {
-                    doc_id: "ui_component".to_string(),
-                    file_path: "src/ui/button.rs".to_string(),
-                    symbol_name: None,
-                    relevance_score: 0.0,
-                },
-            ],
+            irrelevant_documents: vec![DocumentReference {
+                doc_id: "ui_component".to_string(),
+                file_path: "src/ui/button.rs".to_string(),
+                symbol_name: None,
+                relevance_score: 0.0,
+            }],
             expected_top_k: 10,
             metadata: HashMap::new(),
         },
-
         RagTestCase {
             id: "rag_002".to_string(),
             name: "Database Connection Pool".to_string(),
             query: "Where is the database connection pool configured?".to_string(),
             query_embedding: None,
-            relevant_documents: vec![
-                DocumentReference {
-                    doc_id: "db_config".to_string(),
-                    file_path: "src/database/config.rs".to_string(),
-                    symbol_name: Some("create_pool".to_string()),
-                    relevance_score: 1.0,
-                },
-            ],
+            relevant_documents: vec![DocumentReference {
+                doc_id: "db_config".to_string(),
+                file_path: "src/database/config.rs".to_string(),
+                symbol_name: Some("create_pool".to_string()),
+                relevance_score: 1.0,
+            }],
             irrelevant_documents: vec![],
             expected_top_k: 10,
             metadata: HashMap::new(),
         },
-
         RagTestCase {
             id: "rag_003".to_string(),
             name: "Error Handling Pattern".to_string(),
@@ -585,14 +597,12 @@ fn load_default_rag_test_cases() -> Vec<RagTestCase> {
                     relevance_score: 0.7,
                 },
             ],
-            irrelevant_documents: vec![
-                DocumentReference {
-                    doc_id: "readme".to_string(),
-                    file_path: "README.md".to_string(),
-                    symbol_name: None,
-                    relevance_score: 0.0,
-                },
-            ],
+            irrelevant_documents: vec![DocumentReference {
+                doc_id: "readme".to_string(),
+                file_path: "README.md".to_string(),
+                symbol_name: None,
+                relevance_score: 0.0,
+            }],
             expected_top_k: 10,
             metadata: HashMap::new(),
         },
@@ -610,17 +620,25 @@ async fn test_rag_retrieval_benchmark() {
 
     let api_key = std::env::var("CARPAI_API_KEY").ok();
 
-    let benchmark = RagRetrievalBenchmark::new(carpai_url, api_key)
-        .with_top_k(10);
+    let benchmark = RagRetrievalBenchmark::new(carpai_url, api_key).with_top_k(10);
 
     let result = benchmark.run().await.expect("RAG benchmark failed");
 
     print_rag_summary(&result);
 
     // Assertions for CI
-    assert!(result.completed_tests > 0, "At least one test should complete");
-    assert!(result.avg_precision_at_k >= 0.0, "Precision should be non-negative");
-    assert!(result.avg_recall_at_k >= 0.0, "Recall should be non-negative");
+    assert!(
+        result.completed_tests > 0,
+        "At least one test should complete"
+    );
+    assert!(
+        result.avg_precision_at_k >= 0.0,
+        "Precision should be non-negative"
+    );
+    assert!(
+        result.avg_recall_at_k >= 0.0,
+        "Recall should be non-negative"
+    );
 }
 
 fn print_rag_summary(result: &AggregateRagMetrics) {
@@ -638,10 +656,22 @@ fn print_rag_summary(result: &AggregateRagMetrics) {
     println!("   Avg NDCG@10:        {:.2}", result.avg_ndcg_at_k);
 
     println!("\n⏱️  Performance:");
-    println!("   Avg Retrieval Time: {:.0}ms", result.avg_retrieval_time_ms);
-    println!("   P50:                {:.0}ms", result.p50_retrieval_time_ms);
-    println!("   P95:                {:.0}ms", result.p95_retrieval_time_ms);
-    println!("   P99:                {:.0}ms", result.p99_retrieval_time_ms);
+    println!(
+        "   Avg Retrieval Time: {:.0}ms",
+        result.avg_retrieval_time_ms
+    );
+    println!(
+        "   P50:                {:.0}ms",
+        result.p50_retrieval_time_ms
+    );
+    println!(
+        "   P95:                {:.0}ms",
+        result.p95_retrieval_time_ms
+    );
+    println!(
+        "   P99:                {:.0}ms",
+        result.p99_retrieval_time_ms
+    );
 
     println!("\n📈 Test Results:");
     println!("   Total Tests:        {}", result.total_tests);

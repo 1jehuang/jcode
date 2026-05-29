@@ -19,19 +19,37 @@ use tracing::{debug, info, warn};
 pub struct AstParser;
 
 impl AstParser {
-    pub fn with_defaults() -> Result<Self, anyhow::Error> { Ok(Self) }
+    pub fn with_defaults() -> Result<Self, anyhow::Error> {
+        Ok(Self)
+    }
 
-    pub async fn parse(&self, _content: &str, _lang: SupportedLanguage, _path: &str) -> Result<(), anyhow::Error> {
+    pub async fn parse(
+        &self,
+        _content: &str,
+        _lang: SupportedLanguage,
+        _path: &str,
+    ) -> Result<(), anyhow::Error> {
         Ok(())
     }
 
-    pub async fn extract_symbols(&self, _tree: &(), _content: &str, _path: &str, _lang: SupportedLanguage) -> Result<Vec<SymbolInfo>, anyhow::Error> {
+    pub async fn extract_symbols(
+        &self,
+        _tree: &(),
+        _content: &str,
+        _path: &str,
+        _lang: SupportedLanguage,
+    ) -> Result<Vec<SymbolInfo>, anyhow::Error> {
         Ok(vec![])
     }
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum SupportedLanguage { Rust, TypeScript, Python, Go, }
+pub enum SupportedLanguage {
+    Rust,
+    TypeScript,
+    Python,
+    Go,
+}
 
 impl SupportedLanguage {
     pub fn from_extension(ext: &str) -> Option<Self> {
@@ -49,11 +67,16 @@ impl SupportedLanguage {
 pub struct CodeAnalyzer;
 
 impl CodeAnalyzer {
-    pub fn new() -> Result<Self, anyhow::Error> { Ok(Self) }
+    pub fn new() -> Result<Self, anyhow::Error> {
+        Ok(Self)
+    }
 }
 
 pub trait Analyzable {
-    fn analyze_file(&self, path: &Path) -> impl std::future::Future<Output = Result<FileAnalysis, anyhow::Error>> + Send;
+    fn analyze_file(
+        &self,
+        path: &Path,
+    ) -> impl std::future::Future<Output = Result<FileAnalysis, anyhow::Error>> + Send;
 }
 
 impl Analyzable for CodeAnalyzer {
@@ -295,7 +318,8 @@ impl IncrementalIndexer {
                 // 检查是否支持增量解析
                 if self.config.enable_incremental {
                     // 增量更新
-                    self.update_file_incremental(path, current_hash, mtime).await?;
+                    self.update_file_incremental(path, current_hash, mtime)
+                        .await?;
                     result.incremental_updates = 1;
                 } else {
                     // 全量重解析
@@ -319,10 +343,7 @@ impl IncrementalIndexer {
             return false;
         }
 
-        let extension = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("");
+        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
 
         self.config.extensions.contains(&extension.to_string())
     }
@@ -334,8 +355,8 @@ impl IncrementalIndexer {
 
     /// 计算内容哈希 (简单哈希用于变更检测)
     async fn compute_content_hash(&self, path: &Path) -> Result<u64> {
-        use std::hash::{Hash, Hasher};
         use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
 
         let content = tokio::fs::read_to_string(path).await?;
         let mut hasher = DefaultHasher::new();
@@ -365,12 +386,7 @@ impl IncrementalIndexer {
     }
 
     /// 索引新文件或全量重解析
-    async fn index_file(
-        &self,
-        path: &Path,
-        content_hash: u64,
-        mtime: SystemTime,
-    ) -> Result<()> {
+    async fn index_file(&self, path: &Path, content_hash: u64, mtime: SystemTime) -> Result<()> {
         let start = Instant::now();
         let path_str = path.display().to_string();
 
@@ -390,7 +406,10 @@ impl IncrementalIndexer {
             dependencies: dependencies.clone(),
         };
 
-        self.file_states.write().await.insert(path.to_path_buf(), state);
+        self.file_states
+            .write()
+            .await
+            .insert(path.to_path_buf(), state);
 
         // 更新符号索引
         self.symbol_index
@@ -428,18 +447,18 @@ impl IncrementalIndexer {
         let content = tokio::fs::read_to_string(path).await?;
 
         // 获取语言
-        let extension = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("");
-        let language = SupportedLanguage::from_extension(extension)
-            .unwrap_or(SupportedLanguage::Rust);
+        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let language =
+            SupportedLanguage::from_extension(extension).unwrap_or(SupportedLanguage::Rust);
 
         // 增量解析
         let tree = self.parser.parse(&content, language, &path_str).await?;
 
         // 提取符号
-        let symbols = self.parser.extract_symbols(&tree, &content, &path_str, language).await?;
+        let symbols = self
+            .parser
+            .extract_symbols(&tree, &content, &path_str, language)
+            .await?;
 
         // 更新文件状态
         let state = FileIndexState {
@@ -451,7 +470,10 @@ impl IncrementalIndexer {
             dependencies: Vec::new(), // TODO: 从调用图中提取
         };
 
-        self.file_states.write().await.insert(path.to_path_buf(), state);
+        self.file_states
+            .write()
+            .await
+            .insert(path.to_path_buf(), state);
 
         // 更新符号索引
         self.symbol_index
@@ -573,7 +595,9 @@ pub fn get_or_create_indexer(config: IncrementalIndexConfig) -> GlobalIndexer {
     static INDEXER: OnceLock<GlobalIndexer> = OnceLock::new();
 
     INDEXER
-        .get_or_init(|| Arc::new(IncrementalIndexer::new(config).expect("Failed to create indexer")))
+        .get_or_init(|| {
+            Arc::new(IncrementalIndexer::new(config).expect("Failed to create indexer"))
+        })
         .clone()
 }
 
@@ -611,7 +635,9 @@ struct TestStruct {
         .unwrap();
 
         // 注册变更并处理
-        indexer.register_change(test_file.clone(), ChangeType::Created).await;
+        indexer
+            .register_change(test_file.clone(), ChangeType::Created)
+            .await;
         indexer.process_pending_changes().await.unwrap();
 
         // 验证索引

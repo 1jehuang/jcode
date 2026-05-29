@@ -20,7 +20,9 @@ impl TypeChecker {
 
     #[cfg(feature = "lsp-bridge")]
     pub fn with_lsp(manager: Arc<LspServerManager>) -> Self {
-        Self { lsp_manager: Some(manager) }
+        Self {
+            lsp_manager: Some(manager),
+        }
     }
 
     /// Run type check: cargo check for Rust, LSP diagnostics for other languages
@@ -61,12 +63,18 @@ impl TypeChecker {
                     for entry in entries.flatten() {
                         let path = entry.path();
                         if path.extension().map_or(false, |e| {
-                            matches!(e.to_str(), Some("ts"|"tsx"|"js"|"jsx"|"py"|"go"|"java"))
+                            matches!(
+                                e.to_str(),
+                                Some("ts" | "tsx" | "js" | "jsx" | "py" | "go" | "java")
+                            )
                         }) {
                             if let Some(file_str) = path.to_str() {
                                 if let Ok(diags) = lsp.get_diagnostics(file_str).await {
-                                    let errors: Vec<TypeError> = diags.into_iter()
-                                        .filter(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR))
+                                    let errors: Vec<TypeError> = diags
+                                        .into_iter()
+                                        .filter(|d| {
+                                            d.severity == Some(lsp_types::DiagnosticSeverity::ERROR)
+                                        })
                                         .map(|d| TypeError::from_lsp_diagnostic(d, file_str))
                                         .collect();
                                     all_errors.extend(errors);
@@ -96,7 +104,8 @@ impl TypeChecker {
             let line_num = parts[1].trim().parse().ok().unwrap_or(0);
             let file = parts[2].trim().to_string();
             Some(TypeError {
-                file, line: line_num,
+                file,
+                line: line_num,
                 message: line.to_string(),
                 error_code: self.extract_error_code(line),
             })
@@ -104,7 +113,8 @@ impl TypeChecker {
             let line_num = parts[0].trim().parse().ok().unwrap_or(0);
             let file = parts[1].trim().to_string();
             Some(TypeError {
-                file, line: line_num,
+                file,
+                line: line_num,
                 message: line.to_string(),
                 error_code: self.extract_error_code(line),
             })
@@ -136,10 +146,12 @@ impl TypeChecker {
         #[cfg(feature = "lsp-bridge")]
         {
             if let Some(lsp) = &self.lsp_manager {
-                let diags = lsp.get_diagnostics(file).await.map_err(|e| {
-                    anyhow::anyhow!("LSP diagnostics failed: {}", e)
-                })?;
-                let errors = diags.into_iter()
+                let diags = lsp
+                    .get_diagnostics(file)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("LSP diagnostics failed: {}", e))?;
+                let errors = diags
+                    .into_iter()
                     .filter(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR))
                     .map(|d| TypeError::from_lsp_diagnostic(d, file))
                     .collect();
@@ -151,12 +163,17 @@ impl TypeChecker {
 }
 
 impl Default for TypeChecker {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct TypeError {
-    pub file: String, pub line: u32, pub message: String, pub error_code: String,
+    pub file: String,
+    pub line: u32,
+    pub message: String,
+    pub error_code: String,
 }
 
 impl TypeError {
@@ -166,10 +183,13 @@ impl TypeError {
             file: file.to_string(),
             line: diag.range.start.line,
             message: diag.message,
-            error_code: diag.code.map(|c| match c {
-                lsp_types::NumberOrString::Number(n) => n.to_string(),
-                lsp_types::NumberOrString::String(s) => s,
-            }).unwrap_or_default(),
+            error_code: diag
+                .code
+                .map(|c| match c {
+                    lsp_types::NumberOrString::Number(n) => n.to_string(),
+                    lsp_types::NumberOrString::String(s) => s,
+                })
+                .unwrap_or_default(),
         }
     }
 }

@@ -66,8 +66,15 @@ impl LspConnection {
         Ok(())
     }
 
-    fn send_request(&self, child: &mut std::process::Child, req: &serde_json::Value) -> anyhow::Result<()> {
-        let stdin = child.stdin.as_mut().ok_or_else(|| anyhow::anyhow!("No stdin"))?;
+    fn send_request(
+        &self,
+        child: &mut std::process::Child,
+        req: &serde_json::Value,
+    ) -> anyhow::Result<()> {
+        let stdin = child
+            .stdin
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("No stdin"))?;
         let body = serde_json::to_string(req)?;
         let header = format!("Content-Length: {}\r\n\r\n", body.len());
         stdin.write_all(header.as_bytes())?;
@@ -77,7 +84,10 @@ impl LspConnection {
     }
 
     fn read_response(&self, child: &mut std::process::Child) -> anyhow::Result<serde_json::Value> {
-        let stdout = child.stdout.as_mut().ok_or_else(|| anyhow::anyhow!("No stdout"))?;
+        let stdout = child
+            .stdout
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("No stdout"))?;
         let mut reader = std::io::BufReader::new(stdout);
         let mut header = String::new();
         reader.read_line(&mut header)?;
@@ -100,7 +110,9 @@ impl LspConnection {
     /// 获取光标处的类型信息 (textDocument/hover)
     pub fn hover(&self, uri: &str, line: u32, col: u32) -> anyhow::Result<Option<String>> {
         let mut child = self.child.lock();
-        let child = child.as_mut().ok_or_else(|| anyhow::anyhow!("LSP not started"))?;
+        let child = child
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("LSP not started"))?;
 
         let req = serde_json::json!({
             "jsonrpc": "2.0", "id": 2, "method": "textDocument/hover",
@@ -126,7 +138,9 @@ impl LspConnection {
     /// 精准补全 (textDocument/completion)
     pub fn complete(&self, uri: &str, line: u32, col: u32) -> anyhow::Result<Vec<String>> {
         let mut child = self.child.lock();
-        let child = child.as_mut().ok_or_else(|| anyhow::anyhow!("LSP not started"))?;
+        let child = child
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("LSP not started"))?;
 
         let req = serde_json::json!({
             "jsonrpc": "2.0", "id": 3, "method": "textDocument/completion",
@@ -160,7 +174,9 @@ pub struct LspAstProvider {
 
 impl LspAstProvider {
     pub fn new() -> Self {
-        Self { connections: Mutex::new(HashMap::new()) }
+        Self {
+            connections: Mutex::new(HashMap::new()),
+        }
     }
 
     /// 注册 LSP 服务器
@@ -208,7 +224,10 @@ impl AstContextProvider for LspAstProvider {
         let expected_type = conn.hover(&uri, line as u32, column as u32).ok()?;
 
         // 获取补全候选
-        let _candidates = conn.complete(&uri, line as u32, column as u32).ok().unwrap_or_default();
+        let _candidates = conn
+            .complete(&uri, line as u32, column as u32)
+            .ok()
+            .unwrap_or_default();
 
         // 推断作用域 (fallback 到正则)
         let lines: Vec<&str> = content.lines().collect();
@@ -220,13 +239,21 @@ impl AstContextProvider for LspAstProvider {
             .unwrap_or("")
             .to_string();
 
-        let scope = if before_cursor.contains(".") { ScopeKind::MethodChain }
-        else if before_cursor.contains("::") { ScopeKind::Import }
-        else if before_cursor.ends_with('(') || before_cursor.ends_with(',') { ScopeKind::FunctionArg }
-        else { ScopeKind::Expression };
+        let scope = if before_cursor.contains(".") {
+            ScopeKind::MethodChain
+        } else if before_cursor.contains("::") {
+            ScopeKind::Import
+        } else if before_cursor.ends_with('(') || before_cursor.ends_with(',') {
+            ScopeKind::FunctionArg
+        } else {
+            ScopeKind::Expression
+        };
 
         Some(CompletionContext {
-            file_path: String::new(), line, column, prefix,
+            file_path: String::new(),
+            line,
+            column,
+            prefix,
             expected_type,
             scope,
             parent_symbol: None,

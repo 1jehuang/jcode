@@ -74,7 +74,7 @@ impl ConversationCompressor {
 
     pub fn compress(&mut self, session_id: &str, messages: &[Message]) -> Result<Vec<Message>> {
         let total_tokens: usize = messages.iter().map(|m| m.token_count).sum();
-        
+
         if total_tokens <= self.config.max_tokens {
             return Ok(messages.to_vec());
         }
@@ -83,18 +83,12 @@ impl ConversationCompressor {
         let target_tokens = target_tokens.max(self.config.min_tokens);
 
         let result = match self.config.strategy {
-            CompressionStrategy::LengthBased => {
-                self.compress_length_based(messages, target_tokens)
-            }
+            CompressionStrategy::LengthBased => self.compress_length_based(messages, target_tokens),
             CompressionStrategy::SemanticBased => {
                 self.compress_semantic_based(messages, target_tokens)
             }
-            CompressionStrategy::TimeBased => {
-                self.compress_time_based(messages, target_tokens)
-            }
-            CompressionStrategy::Hybrid => {
-                self.compress_hybrid(messages, target_tokens)
-            }
+            CompressionStrategy::TimeBased => self.compress_time_based(messages, target_tokens),
+            CompressionStrategy::Hybrid => self.compress_hybrid(messages, target_tokens),
         };
 
         self.cache.insert(session_id.to_string(), result.clone());
@@ -139,7 +133,7 @@ impl ConversationCompressor {
 
             let topic = self.extract_topic(msg);
             let topic_key = topic.clone().unwrap_or_else(|| "unknown".to_string());
-            
+
             if seen_topics.contains_key(&topic_key) && current_tokens > target_tokens / 2 {
                 let compressed = self.compress_single_message(msg);
                 result.push(compressed);
@@ -222,7 +216,7 @@ impl ConversationCompressor {
     fn extract_topic(&self, msg: &Message) -> Option<String> {
         let content = &msg.content;
         let lines: Vec<&str> = content.lines().collect();
-        
+
         if !lines.is_empty() {
             let first_line = lines[0].trim();
             if first_line.len() <= 50 {
@@ -235,7 +229,7 @@ impl ConversationCompressor {
 
     pub fn decompress(&self, session_id: &str, messages: &[Message]) -> Result<Vec<Message>> {
         let cached = self.cache.get(session_id);
-        
+
         if let Some(cached_messages) = cached {
             let mut result = Vec::new();
             for msg in messages {
@@ -300,7 +294,11 @@ mod tests {
         (0..count)
             .map(|i| Message {
                 id: uuid::Uuid::new_v4().to_string(),
-                role: if i % 2 == 0 { "user".to_string() } else { "assistant".to_string() },
+                role: if i % 2 == 0 {
+                    "user".to_string()
+                } else {
+                    "assistant".to_string()
+                },
                 content: "This is a test message that has some content to compress. ".repeat(10),
                 timestamp: SystemTime::now()
                     .duration_since(SystemTime::UNIX_EPOCH)
@@ -318,7 +316,7 @@ mod tests {
     fn test_length_based_compression() {
         let mut compressor = ConversationCompressor::new();
         let messages = create_test_messages(20);
-        
+
         let result = compressor.compress("test", &messages).unwrap();
         assert!(result.len() <= messages.len());
     }
@@ -333,7 +331,7 @@ mod tests {
             cache: HashMap::new(),
         };
         let messages = create_test_messages(10);
-        
+
         let result = compressor.compress("test", &messages).unwrap();
         let last_three = &result[result.len() - 3..];
         assert!(last_three.iter().all(|m| !m.is_compressed));
@@ -350,10 +348,10 @@ mod tests {
         };
         let messages = create_test_messages(30);
         let original_tokens: usize = messages.iter().map(|m| m.token_count).sum();
-        
+
         let result = compressor.compress("test", &messages).unwrap();
         let compressed_tokens: usize = result.iter().map(|m| m.token_count).sum();
-        
+
         assert!(compressed_tokens <= (original_tokens as f64 * 0.4) as usize);
     }
 
@@ -361,7 +359,7 @@ mod tests {
     fn test_hybrid_strategy() {
         let mut compressor = ConversationCompressor::new();
         let messages = create_test_messages(25);
-        
+
         let result = compressor.compress("test", &messages).unwrap();
         assert!(result.len() > 0);
     }
@@ -370,10 +368,10 @@ mod tests {
     fn test_compression_stats() {
         let mut compressor = ConversationCompressor::new();
         let messages = create_test_messages(20);
-        
+
         compressor.compress("test", &messages).unwrap();
         let stats = compressor.get_compression_stats("test");
-        
+
         assert!(stats.is_some());
         let stats = stats.unwrap();
         assert!(stats.compression_ratio > 0.0);

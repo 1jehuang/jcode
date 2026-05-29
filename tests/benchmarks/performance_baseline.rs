@@ -217,11 +217,15 @@ impl PerformanceBaselineBenchmark {
         let mut results_by_concurrency = Vec::new();
 
         for &concurrency in &config.concurrency_levels {
-            println!("\n  Concurrency: {} | Requests: {}", concurrency, config.requests_per_level);
+            println!(
+                "\n  Concurrency: {} | Requests: {}",
+                concurrency, config.requests_per_level
+            );
 
             let result = self.run_at_concurrency(config, concurrency).await?;
 
-            println!("    P50: {:.0}ms | P95: {:.0}ms | P99: {:.0}ms | RPS: {:.1}",
+            println!(
+                "    P50: {:.0}ms | P95: {:.0}ms | P99: {:.0}ms | RPS: {:.1}",
                 result.latency.p50_ms,
                 result.latency.p95_ms,
                 result.latency.p99_ms,
@@ -267,7 +271,9 @@ impl PerformanceBaselineBenchmark {
 
             tasks.spawn(async move {
                 let req_start = Instant::now();
-                let result = Self::make_request_with_config(&config_clone, &base_url, api_key.as_deref()).await;
+                let result =
+                    Self::make_request_with_config(&config_clone, &base_url, api_key.as_deref())
+                        .await;
                 let elapsed = req_start.elapsed().as_millis() as f64;
 
                 drop(permit); // Release semaphore
@@ -333,7 +339,10 @@ impl PerformanceBaselineBenchmark {
     }
 
     /// Make a single request
-    async fn make_request(&self, config: &PerformanceTestConfig) -> anyhow::Result<serde_json::Value> {
+    async fn make_request(
+        &self,
+        config: &PerformanceTestConfig,
+    ) -> anyhow::Result<serde_json::Value> {
         Self::make_request_with_config(config, &self.base_url, self.api_key.as_deref()).await
     }
 
@@ -378,12 +387,14 @@ impl PerformanceBaselineBenchmark {
         results: &[PerformanceResult],
     ) -> AggregatePerformanceMetrics {
         // Find peak throughput
-        let peak_throughput = results.iter()
+        let peak_throughput = results
+            .iter()
             .map(|r| r.throughput.requests_per_second)
             .fold(0.0_f64, f64::max);
 
         // Calculate overall latency percentiles (across all concurrency levels)
-        let mut all_latencies: Vec<f64> = results.iter()
+        let mut all_latencies: Vec<f64> = results
+            .iter()
             .flat_map(|r| {
                 // Reconstruct approximate distribution from percentiles
                 vec![r.latency.p50_ms, r.latency.p95_ms, r.latency.p99_ms]
@@ -396,9 +407,11 @@ impl PerformanceBaselineBenchmark {
         let overall_p99 = percentile(&all_latencies, 99);
 
         // Average success rate
-        let avg_success_rate = results.iter()
+        let avg_success_rate = results
+            .iter()
             .map(|r| r.throughput.success_rate)
-            .sum::<f64>() / results.len().max(1) as f64;
+            .sum::<f64>()
+            / results.len().max(1) as f64;
 
         // Scalability factor: compare throughput at max concurrency vs single concurrency
         let scalability_factor = if results.len() >= 2 {
@@ -416,7 +429,8 @@ impl PerformanceBaselineBenchmark {
         };
 
         // Find optimal concurrency (best throughput/latency tradeoff)
-        let optimal_concurrency = results.iter()
+        let optimal_concurrency = results
+            .iter()
             .map(|r| {
                 // Score = throughput / (p99 latency)^1.5
                 let score = r.throughput.requests_per_second / (r.latency.p99_ms.powi(1));
@@ -454,19 +468,31 @@ impl PerformanceBaselineBenchmark {
 
         println!("\n🚀 Throughput:");
         println!("   Peak: {:.1} req/s", aggregate.peak_throughput_rps);
-        println!("   Optimal Concurrency: {} concurrent requests", aggregate.optimal_concurrency);
-        println!("   Scalability Factor: {:.2} (1.0 = linear)", aggregate.scalability_factor);
+        println!(
+            "   Optimal Concurrency: {} concurrent requests",
+            aggregate.optimal_concurrency
+        );
+        println!(
+            "   Scalability Factor: {:.2} (1.0 = linear)",
+            aggregate.scalability_factor
+        );
 
         println!("\n✅ Reliability:");
-        println!("   Avg Success Rate: {:.1}%", aggregate.avg_success_rate * 100.0);
+        println!(
+            "   Avg Success Rate: {:.1}%",
+            aggregate.avg_success_rate * 100.0
+        );
 
         println!("\n📈 By Concurrency Level:");
-        println!("   {:>12} | {:>8} | {:>8} | {:>8} | {:>10}",
-            "Concurrency", "P50(ms)", "P95(ms)", "P99(ms)", "RPS");
+        println!(
+            "   {:>12} | {:>8} | {:>8} | {:>8} | {:>10}",
+            "Concurrency", "P50(ms)", "P95(ms)", "P99(ms)", "RPS"
+        );
         println!("   {}", "-".repeat(58));
 
         for result in &aggregate.results_by_concurrency {
-            println!("   {:>12} | {:>8.0} | {:>8.0} | {:>8.0} | {:>10.1}",
+            println!(
+                "   {:>12} | {:>8.0} | {:>8.0} | {:>8.0} | {:>10.1}",
                 result.concurrency,
                 result.latency.p50_ms,
                 result.latency.p95_ms,
@@ -504,9 +530,7 @@ fn calculate_latency_metrics(latencies: &mut [f64]) -> LatencyMetrics {
     let max = latencies[n - 1];
     let mean = latencies.iter().sum::<f64>() / n as f64;
 
-    let variance = latencies.iter()
-        .map(|x| (x - mean).powi(2))
-        .sum::<f64>() / n as f64;
+    let variance = latencies.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n as f64;
     let stddev = variance.sqrt();
 
     LatencyMetrics {
@@ -564,8 +588,11 @@ async fn test_performance_baseline_benchmark() {
     // Check that P99 latency is within acceptable range (< 5 seconds for chat)
     for result in &results {
         if result.test_config.name == "chat_completions" {
-            assert!(result.overall_p99_ms < 5000.0,
-                "P99 latency too high: {:.0}ms (target: <5000ms)", result.overall_p99_ms);
+            assert!(
+                result.overall_p99_ms < 5000.0,
+                "P99 latency too high: {:.0}ms (target: <5000ms)",
+                result.overall_p99_ms
+            );
         }
     }
 }

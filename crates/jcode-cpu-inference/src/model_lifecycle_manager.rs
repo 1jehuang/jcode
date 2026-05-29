@@ -6,7 +6,7 @@
 //! 3. State snapshot/restore for fast recovery
 //! 4. Request retry hints during transition
 
-use crate::{CpuEngine, LlamaInstance, InstanceStatus};
+use crate::{CpuEngine, InstanceStatus, LlamaInstance};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, RwLock};
-use tracing::{info, warn, error, debug};
+use tracing::{debug, info, warn};
 
 /// Model instance state for hot-swapping
 #[derive(Debug, Clone)]
@@ -115,7 +115,8 @@ impl ModelLifecycleManager {
     ) -> Result<LlamaInstance> {
         info!("[ModelLifecycleManager] Starting model: {}", model_name);
 
-        let instance = self.engine
+        let instance = self
+            .engine
             .start(model_name, model_path, ctx_size, threads)
             .await
             .context("Failed to start model")?;
@@ -132,7 +133,10 @@ impl ModelLifecycleManager {
 
     /// Gracefully stop a model (drain active requests first)
     pub async fn graceful_stop(&self, model_name: &str) -> Result<()> {
-        info!("[ModelLifecycleManager] Initiating graceful stop for: {}", model_name);
+        info!(
+            "[ModelLifecycleManager] Initiating graceful stop for: {}",
+            model_name
+        );
 
         // 1. Mark as draining
         {
@@ -183,7 +187,10 @@ impl ModelLifecycleManager {
             states.insert(model_name.to_string(), ModelState::Stopped);
         }
 
-        info!("[ModelLifecycleManager] Model {} gracefully stopped", model_name);
+        info!(
+            "[ModelLifecycleManager] Model {} gracefully stopped",
+            model_name
+        );
         Ok(())
     }
 
@@ -202,8 +209,13 @@ impl ModelLifecycleManager {
         );
 
         // 1. Start new model in standby mode
-        info!("[ModelLifecycleManager] Warming up new model: {}", new_model);
-        let new_instance = self.start_model(new_model, new_model_path, ctx_size, threads).await?;
+        info!(
+            "[ModelLifecycleManager] Warming up new model: {}",
+            new_model
+        );
+        let _new_instance = self
+            .start_model(new_model, new_model_path, ctx_size, threads)
+            .await?;
 
         // Wait for new model to be ready
         loop {
@@ -288,7 +300,7 @@ impl ModelLifecycleManager {
         let states = self.model_states.read().await;
 
         match states.get(model_name) {
-            Some(ModelState::Draining { timeout_secs, .. }) => {
+            Some(ModelState::Draining { timeout_secs: _, .. }) => {
                 // Check if there's a replacement model
                 let pairs = self.blue_green_pairs.read().await;
                 let replacement = pairs.get(model_name).cloned();
@@ -300,22 +312,18 @@ impl ModelLifecycleManager {
                     reason: format!("Model {} is draining", model_name),
                 })
             }
-            Some(ModelState::Standby) => {
-                Some(RetryHint {
-                    should_retry: false,
-                    retry_after_ms: 0,
-                    alternative_model: None,
-                    reason: format!("Model {} is in standby", model_name),
-                })
-            }
-            Some(ModelState::Stopped) => {
-                Some(RetryHint {
-                    should_retry: false,
-                    retry_after_ms: 0,
-                    alternative_model: None,
-                    reason: format!("Model {} is stopped", model_name),
-                })
-            }
+            Some(ModelState::Standby) => Some(RetryHint {
+                should_retry: false,
+                retry_after_ms: 0,
+                alternative_model: None,
+                reason: format!("Model {} is in standby", model_name),
+            }),
+            Some(ModelState::Stopped) => Some(RetryHint {
+                should_retry: false,
+                retry_after_ms: 0,
+                alternative_model: None,
+                reason: format!("Model {} is stopped", model_name),
+            }),
             _ => None, // Active or unknown - allow request
         }
     }
@@ -359,7 +367,9 @@ impl ModelLifecycleManager {
             .map(|(name, state)| {
                 let state_str = match state {
                     ModelState::Active => "active".to_string(),
-                    ModelState::Draining { active_requests, .. } => {
+                    ModelState::Draining {
+                        active_requests, ..
+                    } => {
                         format!("draining ({} active)", active_requests)
                     }
                     ModelState::Standby => "standby".to_string(),
@@ -398,9 +408,7 @@ impl ModelLifecycleManager {
             if start.elapsed() >= timeout {
                 warn!(
                     "[ModelLifecycleManager] Model {} drain timeout after {}s ({} requests still active)",
-                    model_name,
-                    self.config.drain_timeout_secs,
-                    active_count
+                    model_name, self.config.drain_timeout_secs, active_count
                 );
                 return Err(anyhow::anyhow!(
                     "Drain timeout: {} active requests after {}s",
@@ -439,11 +447,13 @@ impl ModelLifecycleManager {
         // Save metadata
         let metadata_path = snapshot_path.with_extension("json");
         let metadata_json = serde_json::to_string_pretty(&snapshot)?;
-        tokio::fs::write(&metadata_path, metadata_json).await
+        tokio::fs::write(&metadata_path, metadata_json)
+            .await
             .context("Failed to write snapshot metadata")?;
 
         // Create empty snapshot file (placeholder for actual cache data)
-        tokio::fs::write(&snapshot_path, vec![]).await
+        tokio::fs::write(&snapshot_path, vec![])
+            .await
             .context("Failed to write snapshot file")?;
 
         // Track snapshot

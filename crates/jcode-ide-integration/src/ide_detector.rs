@@ -6,9 +6,7 @@
 //! - WSL/Windows 路径转换
 //! - IDE 自动发现与连接
 
-use crate::types::{
-    IdeLockfileContent, IdeTransport, DetectedIdeInfo, IdeConnectionStatus,
-};
+use crate::types::{DetectedIdeInfo, IdeConnectionStatus, IdeLockfileContent, IdeTransport};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
 use std::path::{Path, PathBuf};
@@ -20,13 +18,13 @@ use tracing::{debug, info, warn};
 pub struct IdeDetectorConfig {
     /// Lockfile 存储目录 (默认: ~/.jcode/ide/)
     pub lockfile_dir: Option<PathBuf>,
-    
+
     /// 当前工作目录 (用于匹配 workspace)
     pub current_cwd: PathBuf,
-    
+
     /// 是否启用 WSL 路径转换
     pub wsl_path_conversion: bool,
-    
+
     /// 扫描超时时间 (毫秒)
     pub scan_timeout_ms: u64,
 }
@@ -202,12 +200,15 @@ impl IdeDetector {
             .transport
             .as_ref()
             .unwrap_or(&IdeTransport::WebSocket);
-        
+
         // 默认使用 localhost
         let url = transport.build_url("127.0.0.1", port, "");
 
         let mut info = DetectedIdeInfo::new(
-            lock_content.ide_name.clone().unwrap_or_else(|| format!("IDE-{}", port)),
+            lock_content
+                .ide_name
+                .clone()
+                .unwrap_or_else(|| format!("IDE-{}", port)),
             port,
             url,
             transport.clone(),
@@ -247,7 +248,7 @@ impl IdeDetector {
     #[cfg(target_os = "linux")]
     fn convert_wsl_to_windows_path(wsl_path: &str) -> String {
         use std::path::Component;
-        
+
         // 检查是否是 /mnt/ 路径
         if let Some(rest) = wsl_path.strip_prefix("/mnt/") {
             if let Some((drive_letter, remaining)) = rest.split_once('/') {
@@ -270,12 +271,16 @@ impl IdeDetector {
     #[cfg(target_os = "linux")]
     pub fn convert_windows_to_wsl_path(win_path: &str) -> String {
         let cleaned = win_path.replace('\\', "/");
-        
+
         // 匹配 C:/Users/... 格式
         if let Some(rest) = cleaned.strip_prefix(|c: char| c.is_alphabetic()) {
-            if let Some(remaining) = rest.strip_with(":") || rest.starts_with(":/") {
+            if rest.starts_with(":/") || rest.starts_with(":") {
                 let drive = cleaned.chars().next().unwrap().to_ascii_lowercase();
-                return format!("/mnt/{}/{}", drive, remaining.trim_start_matches(':').trim_start_matches('/'));
+                return format!(
+                    "/mnt/{}/{}",
+                    drive,
+                    rest.trim_start_matches(':').trim_start_matches('/')
+                );
             }
         }
 
@@ -370,7 +375,7 @@ impl IdeConnectionManager {
         match self.detector.detect_best().await {
             Ok(Some(ide)) => {
                 info!("Found IDE: {} at port {}", ide.name, ide.port);
-                
+
                 // 尝试建立连接
                 match self.connect_to_ide(&ide).await {
                     Ok(()) => {
@@ -402,15 +407,12 @@ impl IdeConnectionManager {
     }
 
     /// 连接到指定的 IDE
-    pub async fn connect_to_ide(&mut self, ide: &DetectedIdeInfo>) -> Result<()> {
+    pub async fn connect_to_ide(&mut self, ide: &DetectedIdeInfo) -> Result<()> {
         let url = if ide.url.starts_with("ws:") || ide.url.starts_with("wss:") {
             ide.url.clone()
         } else {
             // 如果是 SSE URL, 转换为 WS (优先使用 WS 进行双向通信)
-            format!(
-                "ws://127.0.0.0:{}",
-                ide.port
-            )
+            format!("ws://127.0.0.0:{}", ide.port)
         };
 
         info!("Connecting to IDE at {} ({})...", url, ide.name);
@@ -430,11 +432,11 @@ impl IdeConnectionManager {
     pub async fn disconnect(&mut self) -> Option<String> {
         if let Some(conn) = self.current_connection.take() {
             let name = conn.ide_info.name.clone();
-            
+
             if let Some(cb) = &self.callbacks.on_disconnected {
                 cb(format!("User requested disconnect from {}", name));
             }
-            
+
             info!("Disconnected from {}", name);
             Some(name)
         } else {
@@ -455,7 +457,7 @@ impl IdeConnectionManager {
     }
 
     /// 安装 IDE 扩展 (如果需要)
-    /// 
+    ///
     /// 移植自 Claude Code: `installExtension()` 在 ide.ts 中
     /// 支持自动安装 VSCode/Cursor/Windsurf 扩展
     pub async fn install_extension(&self, ide_type: &crate::types::IdeType) -> Result<bool> {
@@ -465,16 +467,16 @@ impl IdeConnectionManager {
             // VSCode 系列: 使用 --install-extension 命令
             IdeType::VsCode | IdeType::Cursor | IdeType::Windsurf => {
                 let extension_id = "anthropic.jcode-integration"; // JCode 扩展 ID
-                
+
                 // 查找 code/cursor/windsurf 可执行文件
                 let cmd = match ide_type {
                     IdeType::Cursor => "cursor",
                     IdeType::Windsurf => "windsurf",
                     _ => "code",
                 };
-                
+
                 info!("Installing {} extension via {}...", extension_id, cmd);
-                
+
                 let output = tokio::process::Command::new(cmd)
                     .args(["--install-extension", extension_id, "--force"])
                     .output()
@@ -505,10 +507,7 @@ impl IdeConnectionManager {
     }
 
     /// 检查 IDE 扩展是否已安装
-    pub async fn check_extension_installed(
-        &self, 
-        _ide_type: &crate::types::IdeType,
-    ) -> bool {
+    pub async fn check_extension_installed(&self, _ide_type: &crate::types::IdeType) -> bool {
         // TODO: 通过 IDE RPC 查询扩展列表
         // Claude Code 中通过 callIdeRpc("getExtensions") 实现
         false

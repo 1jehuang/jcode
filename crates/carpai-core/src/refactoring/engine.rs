@@ -20,9 +20,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use tracing::{info, warn};
 
-use super::atomic_edit::{
-    AtomicEditCoordinator, TransactionStatus,
-};
+use super::atomic_edit::{AtomicEditCoordinator, TransactionStatus};
 use super::precise_edit::{EditOperation, EditResult};
 
 /// 重构操作结果
@@ -103,9 +101,13 @@ impl RefactorEngine {
 
         if ops.is_empty() {
             return RefactorResult {
-                success: true, files_modified: 0, edit_results: vec![],
-                transaction_id: None, snapshot_created: false,
-                duration_ms: start.elapsed().as_millis() as u64, error: None,
+                success: true,
+                files_modified: 0,
+                edit_results: vec![],
+                transaction_id: None,
+                snapshot_created: false,
+                duration_ms: start.elapsed().as_millis() as u64,
+                error: None,
             };
         }
 
@@ -114,7 +116,8 @@ impl RefactorEngine {
 
         // Step 2: 如果启用两阶段提交，使用临时文件
         if self.config.enable_two_phase_commit {
-            self.execute_with_two_phase_commit(ops, start, snapshot_created).await
+            self.execute_with_two_phase_commit(ops, start, snapshot_created)
+                .await
         } else {
             self.execute_direct(ops, start, snapshot_created).await
         }
@@ -132,8 +135,11 @@ impl RefactorEngine {
             Ok(id) => id,
             Err(e) => {
                 return RefactorResult {
-                    success: false, files_modified: 0, edit_results: vec![],
-                    transaction_id: None, snapshot_created,
+                    success: false,
+                    files_modified: 0,
+                    edit_results: vec![],
+                    transaction_id: None,
+                    snapshot_created,
                     duration_ms: start.elapsed().as_millis() as u64,
                     error: Some(format!("Failed to begin transaction: {}", e)),
                 };
@@ -176,8 +182,11 @@ impl RefactorEngine {
                     let _ = self.coordinator.rollback(&tx_id).await;
                 }
                 RefactorResult {
-                    success: false, files_modified: 0, edit_results: vec![],
-                    transaction_id: Some(tx_id), snapshot_created,
+                    success: false,
+                    files_modified: 0,
+                    edit_results: vec![],
+                    transaction_id: Some(tx_id),
+                    snapshot_created,
                     duration_ms: start.elapsed().as_millis() as u64,
                     error: Some(format!("Commit failed: {}", e)),
                 }
@@ -207,11 +216,10 @@ impl RefactorEngine {
 
             // Create temp file path
             let file_name = target.file_name().unwrap_or_default().to_string_lossy();
-            let temp_path = self.config.temp_dir.join(format!(
-                ".{}.tmp.{}",
-                file_name,
-                std::process::id()
-            ));
+            let temp_path =
+                self.config
+                    .temp_dir
+                    .join(format!(".{}.tmp.{}", file_name, std::process::id()));
 
             // Copy to temp
             match std::fs::copy(target, &temp_path) {
@@ -232,8 +240,11 @@ impl RefactorEngine {
                 let _ = std::fs::remove_file(temp);
             }
             return RefactorResult {
-                success: false, files_modified: 0, edit_results: vec![],
-                transaction_id: None, snapshot_created,
+                success: false,
+                files_modified: 0,
+                edit_results: vec![],
+                transaction_id: None,
+                snapshot_created,
                 duration_ms: start.elapsed().as_millis() as u64,
                 error: Some(phase1_error),
             };
@@ -263,7 +274,9 @@ impl RefactorEngine {
 
     /// 回滚到指定事务
     pub async fn rollback(&mut self, transaction_id: &str) -> Result<usize> {
-        self.coordinator.rollback(transaction_id).await
+        self.coordinator
+            .rollback(transaction_id)
+            .await
             .map_err(|e| anyhow::anyhow!("Rollback failed: {}", e))
     }
 

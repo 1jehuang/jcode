@@ -18,7 +18,11 @@ fn create_local_bridge() -> AgentBridge {
 async fn test_local_mode_returns_response() {
     let bridge = create_local_bridge();
     let result = bridge.execute_turn("Say 'hello'").await;
-    assert!(result.is_ok(), "Local mode should return Ok, got: {:?}", result.err());
+    assert!(
+        result.is_ok(),
+        "Local mode should return Ok, got: {:?}",
+        result.err()
+    );
     let output = result.unwrap();
     assert!(!output.text.is_empty(), "Response should not be empty");
 }
@@ -27,9 +31,15 @@ async fn test_local_mode_returns_response() {
 async fn test_remote_mode_graceful_degradation() {
     let bridge = AgentBridge::new_remote("http://localhost:12345".into());
     let result = bridge.execute_turn("test").await;
-    assert!(result.is_ok(), "Remote mode should degrade gracefully, not error");
+    assert!(
+        result.is_ok(),
+        "Remote mode should degrade gracefully, not error"
+    );
     let output = result.unwrap();
-    assert!(output.text.contains("not yet implemented"), "Should indicate unimplemented");
+    assert!(
+        output.text.contains("not yet implemented"),
+        "Should indicate unimplemented"
+    );
 }
 
 #[tokio::test]

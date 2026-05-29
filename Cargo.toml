@@ -99,15 +99,12 @@ members = [
     "crates/jcode-project-builder",
     # Skills 模式 + 链式调用
     "crates/jcode-skills",
-    # Qwen 补全 LoRA 训练
-    "crates/jcode-lora-train",
+    
     # Vendor: agentgrep (git 依赖本地化，消除供应链风险)
     # 运行 scripts/vendor_agentgrep.sh 填充此目录
     "crates/vendor-agentgrep",
     # RAG 工具链闭环系统
     "crates/jcode-rag",
-    # LLM Provider 集成 (Deepseek + vLLM + llama.cpp)
-    "crates/jcode-llm",
     # Internal API Layer (trait definitions for decoupling)
     "crates/carpai-internal",
     # Core Business Logic Layer (local implementations + agent runtime + config)
@@ -116,8 +113,6 @@ members = [
     "crates/carpai-cli",
     # Enterprise Server (gRPC + REST + WebSocket)
     "crates/carpai-server",
-    # gRPC Server (LlmService implementation)
-    "crates/jcode-grpc",
     # CarpAI Unified Client SDK
     "crates/carpai-sdk",
     # Enterprise Server 代码已搬迁到 src/enterprise/ (由 enterprise feature 控制)
@@ -138,12 +133,8 @@ members = [
     "crates/jcode-defaults",
     # IDE 集成
     "crates/jcode-ide-integration",
-    # 远程增强
-    "crates/jcode-remote-enhanced",
     # 统一调度器
     "crates/jcode-unified-scheduler",
-    # Enterprise Authentication & Authorization
-    "crates/jcode-auth",
 ]
 
 # Workspace 包元数据 (供成员 crate 继承)
@@ -183,6 +174,8 @@ tar = "0.4"             # Archive extraction
 flate2 = "1.0"          # Gzip decompression
 wildmatch = "2"
 base64 = "0.22"
+tower = "0.5"
+tonic-health = "0.11"
 
 [lib]
 name = "jcode"
@@ -312,6 +305,7 @@ tracing = "0.1"          # Structured logging
 # Security
 argon2 = "0.5"           # Password hashing (Argon2id)
 tower_governor = "0.4"   # Rate limiting middleware
+governor = "0.10.4"        # Rate limiting (used by security/rate_limiter)
 uuid = { version = "1", features = ["v4", "v5"] }
 
 lsp-types = { workspace = true }
@@ -456,14 +450,12 @@ tracing-opentelemetry = "0.28"
 opentelemetry-semantic-conventions = "0.27"
 
 # Enterprise dependencies (optional, gated behind "enterprise" feature)
-jcode-auth = { path = "crates/jcode-auth", optional = true }
-jcode-llm = { path = "crates/jcode-llm", optional = true }
 aes-gcm = { version = "0.10", optional = true }
 dashmap = { version = "6", optional = true }
 tower-http = { version = "0.6", features = ["cors", "trace"], optional = true }
 carpai-sdk = { path = "crates/carpai-sdk", optional = true }
 carpai-internal = { path = "crates/carpai-internal" }
-governor = "0.10.4"
+carpai-server = { path = "crates/carpai-server", optional = true }
 
 [features]
 # ═══════════════════════════════════════════════════════════════
@@ -475,6 +467,7 @@ governor = "0.10.4"
 # Excludes: TUI, terminal, clipboard, desktop UI
 server = [
     "dep:tower-http",
+    "dep:carpai-server",
 ]
 
 # --- cli: Terminal UI client (local + remote mode) ---
@@ -500,8 +493,8 @@ cli = [
     "dep:jcode-usage-types",
 ]
 
-# Default: full monorepo (backward compatible with existing builds)
-default = ["server", "cli", "pdf"]
+# Default: CLI only (client-only release)
+default = ["cli", "pdf"]
 
 # ═══════════════════════════════════════════════════════════════
 #  OPTIONAL FEATURE FLAGS
@@ -538,8 +531,6 @@ claude-code-enhanced = []
 
 # Enterprise features (multi-tenant, distributed inference, RBAC)
 enterprise = [
-    "dep:jcode-auth",
-    "dep:jcode-llm",
     "dep:aes-gcm",
     "dep:dashmap",
     "dep:tower-http",

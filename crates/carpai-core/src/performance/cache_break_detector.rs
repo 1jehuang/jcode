@@ -164,9 +164,7 @@ impl CacheBreakDetector {
         // Record this call
         self.call_count += 1;
 
-        let time_since_last = self
-            .last_call_time
-            .map(|last| now.duration_since(last));
+        let time_since_last = self.last_call_time.map(|last| now.duration_since(last));
         let time_since_last_ms = match time_since_last {
             Some(Ok(d)) => d.as_millis() as u64,
             Some(Err(_)) => 0, // Clock skew - treat as no time elapsed
@@ -449,7 +447,10 @@ mod tests {
         det.notify_compaction();
         let ev = det.check_response(20_000, 3000, 30_000, "sonnet", "main");
         assert!(ev.is_some());
-        assert!(ev.unwrap().expected, "Post-compaction drop should be expected");
+        assert!(
+            ev.unwrap().expected,
+            "Post-compaction drop should be expected"
+        );
     }
 
     #[test]
@@ -462,7 +463,11 @@ mod tests {
         // 2000 tokens is exactly at threshold, so depends on >= comparison
         // The key point: very small token counts shouldn't trigger
         assert!(
-            ev.is_none() || ev.as_ref().map(|e| e.token_drop < MIN_CACHE_MISS_TOKENS || e.expected).unwrap_or(false),
+            ev.is_none()
+                || ev
+                    .as_ref()
+                    .map(|e| e.token_drop < MIN_CACHE_MISS_TOKENS || e.expected)
+                    .unwrap_or(false),
             "Very small token drops below threshold should be ignored"
         );
     }

@@ -13,10 +13,10 @@
 // ════════════════════════════════════════════════════════════════
 
 // ===== Core Foundation (always included) =====
-pub mod core;
-pub mod id;
+pub use carpai_core::platform as core;
+pub use carpai_core::id;
 pub mod update;
-pub mod utils;
+pub use carpai_core::utils;
 pub use utils as util;
 pub mod video_export;
 
@@ -37,13 +37,13 @@ pub mod ultraplan;
 
 // ===== API Layer (server feature) =====
 #[cfg(feature = "server")]
-pub mod api;
+pub use carpai_server::api;
 #[cfg(feature = "server")]
-pub mod grpc;
+pub use carpai_server::grpc;
 #[cfg(feature = "server")]
-pub mod rest;
+pub use carpai_server::rest;
 #[cfg(feature = "server")]
-pub mod ws;
+pub use carpai_server::ws;
 #[cfg(any(feature = "server", feature = "cli"))]
 pub mod transport;
 #[cfg(feature = "server")]
@@ -62,10 +62,13 @@ pub mod security_scanner;
 pub mod permission_rules;
 
 // ===== Code Completion =====
-pub mod completion;
+pub mod completion; // bash/fish shell completions (NOT carpai-core code completion)
 pub mod completion_engine;
 pub mod completion_quality;
 pub mod auto_fallback;
+
+// CarpAI Core completion (FIM, multi-provider, fallback, cache-aware)
+pub use carpai_core::completion as code_completion;
 
 // ===== Memory System =====
 pub mod memory;
@@ -86,13 +89,16 @@ pub mod tool;
 pub mod mcp;
 pub mod slash_command;
 
+// CarpAI Core tools (MCP, registry, slash commands)
+pub use carpai_core::tools as core_tools;
+
 // ===== Enterprise Features (enterprise feature gate) =====
 #[cfg(feature = "enterprise")]
-pub mod enterprise;
+pub use carpai_server::enterprise;
 
 // ===== Observability (server feature) =====
 #[cfg(feature = "server")]
-pub mod observability;
+pub use carpai_server::observability;
 #[cfg(feature = "server")]
 pub mod telemetry;
 #[cfg(feature = "server")]
@@ -312,12 +318,12 @@ pub mod bus;
 //   - update: DELETED on 2025-05-25 | Was dead code (only 2 refs in lib.rs/lib_minimal.rs)
 //     Functionality covered by build.rs and scripts/install.sh
 //
-pub mod crdt;
+// crdt — removed: file did not exist, functionality not needed (2026-05-28)
+// import — removed: file did not exist, no references found (2026-05-28)
 #[cfg(feature = "cli")]
 pub mod dictation;
 pub mod env;
 pub mod goal;
-pub mod import;
 #[cfg(feature = "cli")]
 pub mod login_qr;
 pub mod process_memory;
@@ -327,19 +333,18 @@ pub mod restart_snapshot;
 pub mod runtime_memory_log;
 pub mod safety;
 #[cfg(feature = "server")]
-pub mod server;
+pub use carpai_server::server;
 pub mod sidecar;
 pub mod soft_interrupt_store;
 #[cfg(feature = "cli")]
 pub mod startup_profile;
-pub mod subscription_catalog;
+pub mod scheduler;
 #[cfg(feature = "cli")]
 pub mod todo;
-// NOTE: update module removed - dead code (only referenced in lib.rs and lib_minimal.rs)
-// Functionality covered by build.rs and scripts/install.sh
+// NOTE: update module removed - dead code (2026-05-28)
+// external — removed: file did not exist (2026-05-28)
+// subscription_catalog — removed: file existed but unused (2026-05-28)
 pub mod usage;
-pub mod scheduler;
-pub mod external;
 pub mod dap;
 pub mod workspace_manager;
 pub mod compaction;

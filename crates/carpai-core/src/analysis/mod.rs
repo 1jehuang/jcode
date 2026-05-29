@@ -18,7 +18,14 @@ pub mod proactive_context;
 pub mod incremental_index;
 
 // Re-export key types
-pub use classifier::{LlmClassifier as CodeClassifier, ClassificationResult, ClassificationRequest, ClassificationResponse};
+pub use classifier::{
+    ClassificationRequest, ClassificationResponse, ClassificationResult,
+    LlmClassifier as CodeClassifier,
+};
 pub use context_pruner::ContextPruner;
-pub use proactive_context::{ProactiveContextService as ProactiveContextGatherer, ProactiveContextPredictor};
-pub use incremental_index::{IncrementalIndexer as IncrementalIndex, GlobalIndexer, IncrementalIndexConfig};
+pub use incremental_index::{
+    GlobalIndexer, IncrementalIndexConfig, IncrementalIndexer as IncrementalIndex,
+};
+pub use proactive_context::{
+    ProactiveContextPredictor, ProactiveContextService as ProactiveContextGatherer,
+};

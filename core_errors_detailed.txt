@@ -1,0 +1,16 @@
+2:error[E0252]: the name `SessionCostTracker` is defined multiple times
+17:error: `self` parameter is only allowed in associated functions
+25:error: `self` parameter is only allowed in associated functions
+33:error: `self` parameter is only allowed in associated functions
+41:error[E0432]: unresolved import `export::SessionExporter`
+47:error[E0432]: unresolved import `knowledge_graph::CodeKnowledgeGraph`
+59:error[E0432]: unresolved imports `protocol::AdapterType`, `protocol::ProtocolAdapter`, `protocol::ProtocolAdapterConfig`
+68:error[E0432]: unresolved import `semantic::SemanticMemory`
+74:error[E0432]: unresolved imports `types::MemoryCompactionPolicy`, `types::MemoryRetentionPolicy`
+82:error[E0425]: cannot find value `history_bytes` in this scope
+108:error[E0027]: pattern does not mention field `cache_control`
+127:error[E0069]: `return;` in a function whose return type is not `()`
+141:error[E0499]: cannot borrow `store` as mutable more than once at a time
+162:Some errors have detailed explanations: E0027, E0069, E0252, E0425, E0432, E0499.
+163:For more information about an error, try `rustc --explain E0027`.
+165:error: could not compile `carpai-core` (lib) due to 13 previous errors; 3 warnings emitted

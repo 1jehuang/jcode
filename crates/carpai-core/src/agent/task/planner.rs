@@ -179,7 +179,9 @@ impl TaskPlanner {
     }
 
     pub fn add_task(&mut self, plan_id: &str, task: EnhancedTask) -> Result<(), String> {
-        let plan = self.plans.get_mut(plan_id)
+        let plan = self
+            .plans
+            .get_mut(plan_id)
             .ok_or_else(|| format!("Plan '{}' not found", plan_id))?;
         let task_id = task.id.clone();
         plan.tasks.push(task_id.clone());
@@ -201,9 +203,11 @@ impl TaskPlanner {
     }
 
     pub fn list_tasks(&self, plan_id: &str) -> Vec<&EnhancedTask> {
-        self.plans.get(plan_id)
+        self.plans
+            .get(plan_id)
             .map(|plan| {
-                plan.tasks.iter()
+                plan.tasks
+                    .iter()
                     .filter_map(|tid| self.tasks.get(tid))
                     .collect()
             })
@@ -215,7 +219,9 @@ impl TaskPlanner {
     }
 
     pub fn update_task_status(&mut self, task_id: &str, status: TaskStatus) -> Result<(), String> {
-        let task = self.tasks.get_mut(task_id)
+        let task = self
+            .tasks
+            .get_mut(task_id)
             .ok_or_else(|| format!("Task '{}' not found", task_id))?;
         task.status = status;
         task.updated_at = Utc::now();
@@ -224,7 +230,9 @@ impl TaskPlanner {
 
     pub fn generate_workflow(&self, plan_id: &str) -> Option<Vec<String>> {
         let plan = self.plans.get(plan_id)?;
-        let tasks: Vec<&EnhancedTask> = plan.tasks.iter()
+        let tasks: Vec<&EnhancedTask> = plan
+            .tasks
+            .iter()
             .filter_map(|tid| self.tasks.get(tid))
             .collect();
 
@@ -234,9 +242,17 @@ impl TaskPlanner {
         workflow.push(String::new());
 
         for task in &tasks {
-            workflow.push(format!("  [{:?}] {} - {}", task.priority, task.title, task.status.label()));
+            workflow.push(format!(
+                "  [{:?}] {} - {}",
+                task.priority,
+                task.title,
+                task.status.label()
+            ));
             if !task.dependencies.is_empty() {
-                workflow.push(format!("       depends on: {}", task.dependencies.join(", ")));
+                workflow.push(format!(
+                    "       depends on: {}",
+                    task.dependencies.join(", ")
+                ));
             }
         }
 
@@ -295,10 +311,10 @@ mod tests {
     fn test_create_plan_and_task() {
         let mut planner = TaskPlanner::new();
         let plan_id = planner.create_plan("Test Plan", "A test plan", "Achieve something");
-        
+
         let task = EnhancedTask::new("Do something important");
         planner.add_task(&plan_id, task).unwrap();
-        
+
         assert_eq!(planner.list_plans().len(), 1);
         assert_eq!(planner.list_tasks(&plan_id).len(), 1);
     }
@@ -307,14 +323,14 @@ mod tests {
     fn test_generate_workflow() {
         let mut planner = TaskPlanner::new();
         let plan_id = planner.create_plan("Workflow Test", "Test workflow generation", "Goal");
-        
+
         let task1 = EnhancedTask::new("First task");
         let mut task2 = EnhancedTask::new("Second task");
         task2.dependencies.push(task1.id.clone());
-        
+
         planner.add_task(&plan_id, task1).unwrap();
         planner.add_task(&plan_id, task2).unwrap();
-        
+
         let workflow = planner.generate_workflow(&plan_id);
         assert!(workflow.is_some());
         let wf = workflow.unwrap();

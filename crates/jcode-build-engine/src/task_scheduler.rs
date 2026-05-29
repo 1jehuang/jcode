@@ -26,7 +26,11 @@ pub struct TaskSchedulerConfig {
 
 impl Default for TaskSchedulerConfig {
     fn default() -> Self {
-        Self { max_concurrent: 4, default_timeout_secs: 600, max_retries: 3 }
+        Self {
+            max_concurrent: 4,
+            default_timeout_secs: 600,
+            max_retries: 3,
+        }
     }
 }
 
@@ -36,13 +40,31 @@ impl Default for TaskSchedulerConfig {
 
 #[derive(Debug, Clone)]
 pub enum SchedulerEvent {
-    TaskStarted { task_id: TaskId },
-    TaskCompleted { task_id: TaskId, success: bool },
-    TaskFailed { task_id: TaskId, error: String, retryable: bool },
-    AllCompleted { build_id: BuildId, result: BuildResult },
-    Progress { progress: BuildProgress },
-    Log { entry: BuildLogEntry },
-    Cancelled { build_id: BuildId },
+    TaskStarted {
+        task_id: TaskId,
+    },
+    TaskCompleted {
+        task_id: TaskId,
+        success: bool,
+    },
+    TaskFailed {
+        task_id: TaskId,
+        error: String,
+        retryable: bool,
+    },
+    AllCompleted {
+        build_id: BuildId,
+        result: BuildResult,
+    },
+    Progress {
+        progress: BuildProgress,
+    },
+    Log {
+        entry: BuildLogEntry,
+    },
+    Cancelled {
+        build_id: BuildId,
+    },
 }
 
 // ══════════════════════════════════════════════════════════════════
@@ -56,13 +78,18 @@ pub trait TaskDecomposer: Send + Sync {
 
 pub struct SmartDecomposer;
 impl SmartDecomposer {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
     fn decompose_by_module(&self, request: &BuildRequest) -> Vec<CompiledTask> {
         vec![CompiledTask {
             task_id: TaskId::new(),
             parent_build_id: request.id.unwrap_or_default(),
             name: format!("{}-main", request.build_type),
-            command: request.custom_command.clone().unwrap_or_else(|| "cargo build".to_string()),
+            command: request
+                .custom_command
+                .clone()
+                .unwrap_or_else(|| "cargo build".to_string()),
             working_dir: ".".to_string(),
             resource_requirements: ResourceLimits::default(),
             estimated_duration_secs: 300,
@@ -89,7 +116,9 @@ impl TaskDecomposer for SmartDecomposer {
 pub struct DependencyResolver;
 
 impl DependencyResolver {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 
     /// 简单的拓扑排序：每个任务作为一个单独的层
     pub fn build_graph(&self, tasks: &[CompiledTask]) -> Result<Vec<Vec<TaskId>>> {
@@ -102,7 +131,9 @@ impl DependencyResolver {
                 }
             }
             if !seen.insert(task.task_id) {
-                return Err(BuildEngineError::DependencyError("Duplicate task ID".into()));
+                return Err(BuildEngineError::DependencyError(
+                    "Duplicate task ID".into(),
+                ));
             }
         }
         // 每个任务一层（可进一步优化为并行分组）
@@ -118,7 +149,9 @@ pub struct TaskScheduler {
     config: TaskSchedulerConfig,
     decomposer: Arc<dyn TaskDecomposer>,
     event_tx: broadcast::Sender<SchedulerEvent>,
-    running_builds: std::sync::Mutex<std::collections::HashMap<BuildId, Arc<tokio_util::sync::CancellationToken>>>,
+    running_builds: std::sync::Mutex<
+        std::collections::HashMap<BuildId, Arc<tokio_util::sync::CancellationToken>>,
+    >,
 }
 
 impl TaskScheduler {
@@ -150,9 +183,12 @@ impl TaskScheduler {
 
         for (_layer_idx, layer) in layers.iter().enumerate() {
             let mut handles = vec![];
-            let semaphore = Arc::new(tokio::sync::Semaphore::new(self.config.max_concurrent as usize));
+            let semaphore = Arc::new(tokio::sync::Semaphore::new(
+                self.config.max_concurrent as usize,
+            ));
 
-            let task_map: HashMap<TaskId, CompiledTask> = tasks.iter().map(|t| (t.task_id, t.clone())).collect();
+            let task_map: HashMap<TaskId, CompiledTask> =
+                tasks.iter().map(|t| (t.task_id, t.clone())).collect();
 
             for task_id in layer {
                 if let Some(task) = task_map.get(task_id) {
@@ -162,7 +198,9 @@ impl TaskScheduler {
 
                     handles.push(tokio::spawn(async move {
                         let _permit = sem.acquire().await.unwrap();
-                        let _ = event_tx.send(SchedulerEvent::TaskStarted { task_id: task.task_id });
+                        let _ = event_tx.send(SchedulerEvent::TaskStarted {
+                            task_id: task.task_id,
+                        });
 
                         let start = std::time::Instant::now();
                         let work_dir = std::path::Path::new(".").join(&task.working_dir);
@@ -170,7 +208,13 @@ impl TaskScheduler {
                         let (prog, args) = if cmd_parts.is_empty() {
                             ("echo", vec!["no-command".to_string()])
                         } else {
-                            (cmd_parts[0], cmd_parts[1..].iter().map(|s| s.to_string()).collect::<Vec<_>>())
+                            (
+                                cmd_parts[0],
+                                cmd_parts[1..]
+                                    .iter()
+                                    .map(|s| s.to_string())
+                                    .collect::<Vec<_>>(),
+                            )
                         };
 
                         let output = tokio::process::Command::new(prog)
@@ -178,20 +222,30 @@ impl TaskScheduler {
                             .current_dir(&work_dir)
                             .stdout(std::process::Stdio::piped())
                             .stderr(std::process::Stdio::piped())
-                            .output().await;
+                            .output()
+                            .await;
 
                         let duration = start.elapsed();
                         let (success, stdout, stderr) = match output {
-                            Ok(out) => (out.status.success(),
-                                        String::from_utf8_lossy(&out.stdout).to_string(),
-                                        String::from_utf8_lossy(&out.stderr).to_string()),
+                            Ok(out) => (
+                                out.status.success(),
+                                String::from_utf8_lossy(&out.stdout).to_string(),
+                                String::from_utf8_lossy(&out.stderr).to_string(),
+                            ),
                             Err(e) => (false, String::new(), e.to_string()),
                         };
 
                         if success {
-                            let _ = event_tx.send(SchedulerEvent::TaskCompleted { task_id: task.task_id, success: true });
+                            let _ = event_tx.send(SchedulerEvent::TaskCompleted {
+                                task_id: task.task_id,
+                                success: true,
+                            });
                         } else {
-                            let _ = event_tx.send(SchedulerEvent::TaskFailed { task_id: task.task_id, error: stderr.clone(), retryable: false });
+                            let _ = event_tx.send(SchedulerEvent::TaskFailed {
+                                task_id: task.task_id,
+                                error: stderr.clone(),
+                                retryable: false,
+                            });
                         }
                         (task.task_id, success, duration, stdout, stderr)
                     }));
@@ -200,28 +254,54 @@ impl TaskScheduler {
 
             for handle in join_all(handles).await {
                 if let Ok((_tid, ok, dur, _stdout, _stderr)) = handle {
-                    if ok { succeeded += 1; } else { failed += 1; }
+                    if ok {
+                        succeeded += 1;
+                    } else {
+                        failed += 1;
+                    }
                     total_duration = total_duration.max(dur);
                 }
             }
         }
 
-        let status = if failed == 0 { BuildStatus::Success } else if succeeded > 0 { BuildStatus::PartialSuccess } else { BuildStatus::Failed };
+        let status = if failed == 0 {
+            BuildStatus::Success
+        } else if succeeded > 0 {
+            BuildStatus::PartialSuccess
+        } else {
+            BuildStatus::Failed
+        };
         let result = BuildResult {
-            build_id, status, executed_on: None,
-            started_at: None, finished_at: Some(Utc::now()),
+            build_id,
+            status,
+            executed_on: None,
+            started_at: None,
+            finished_at: Some(Utc::now()),
             duration_ms: total_duration.as_millis() as u64,
-            artifacts: vec![], error_summary: None,
-            stats: BuildStats::default(), ai_suggestions: None,
+            artifacts: vec![],
+            error_summary: None,
+            stats: BuildStats::default(),
+            ai_suggestions: None,
         };
 
-        let _ = self.event_tx.send(SchedulerEvent::AllCompleted { build_id, result: result.clone() });
+        let _ = self.event_tx.send(SchedulerEvent::AllCompleted {
+            build_id,
+            result: result.clone(),
+        });
         Ok(result)
     }
 
     pub fn cancel_build(&self, build_id: BuildId) -> bool {
-        if let Some(token) = self.running_builds.lock().unwrap_or_else(|e| e.into_inner()).remove(&build_id) {
-            token.cancel(); true
-        } else { false }
+        if let Some(token) = self
+            .running_builds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&build_id)
+        {
+            token.cancel();
+            true
+        } else {
+            false
+        }
     }
 }

@@ -13,7 +13,7 @@ use crate::semantic_search::Embedding;
 use anyhow::Result;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tracing::{info, debug};
+use tracing::{debug, info};
 
 /// Configuration for the embedding model
 #[derive(Debug, Clone)]
@@ -33,7 +33,10 @@ pub struct EmbeddingModelConfig {
 impl Default for EmbeddingModelConfig {
     fn default() -> Self {
         let default_path = PathBuf::from("auto");
-        debug!("Using default embedding model config with path: {:?}", default_path);
+        debug!(
+            "Using default embedding model config with path: {:?}",
+            default_path
+        );
         Self {
             model_path: "auto".to_string(),
             max_length: 512,
@@ -74,7 +77,10 @@ impl CandleEmbeddingModel {
         // Validate model path exists
         let model_path = PathBuf::from(&config.model_path);
         if config.model_path != "auto" && !model_path.exists() {
-            debug!("Model path does not exist: {}, will attempt download", config.model_path);
+            debug!(
+                "Model path does not exist: {}, will attempt download",
+                config.model_path
+            );
         } else {
             debug!("Using model path: {:?}", model_path);
         }

@@ -1,4 +1,4 @@
-use crate::file_set::{FileSet, FileOperation, FileEditOp};
+use crate::file_set::{FileEditOp, FileOperation, FileSet};
 use std::path::PathBuf;
 
 /// A planned edit with final content for each file.
@@ -12,7 +12,9 @@ pub struct PlannedEdit {
 pub struct FileEditPlanner;
 
 impl FileEditPlanner {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 
     pub fn plan(&self, file_sets: &[FileSet]) -> anyhow::Result<Vec<PlannedEdit>> {
         let mut edits = Vec::new();
@@ -32,8 +34,7 @@ impl FileEditPlanner {
         let mut lines: Vec<String> = Vec::new();
         // If file exists, read it; otherwise start empty
         if op.file_path.exists() {
-            let content = std::fs::read_to_string(&op.file_path)
-                .unwrap_or_default();
+            let content = std::fs::read_to_string(&op.file_path).unwrap_or_default();
             lines = content.lines().map(String::from).collect();
         }
 
@@ -43,15 +44,26 @@ impl FileEditPlanner {
                     let idx = (*line).min(lines.len());
                     lines.insert(idx, content.clone());
                 }
-                FileEditOp::Delete { start_line, end_line } => {
+                FileEditOp::Delete {
+                    start_line,
+                    end_line,
+                } => {
                     let start = (*start_line).min(lines.len());
                     let end = (*end_line).min(lines.len());
-                    if start < end { lines.drain(start..end); }
+                    if start < end {
+                        lines.drain(start..end);
+                    }
                 }
-                FileEditOp::Replace { start_line, end_line, new_content } => {
+                FileEditOp::Replace {
+                    start_line,
+                    end_line,
+                    new_content,
+                } => {
                     let start = (*start_line).min(lines.len());
                     let end = (*end_line).min(lines.len());
-                    if start < end { lines.drain(start..end); }
+                    if start < end {
+                        lines.drain(start..end);
+                    }
                     lines.insert(start, new_content.clone());
                 }
                 FileEditOp::Create { content } => {

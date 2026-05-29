@@ -90,10 +90,7 @@ pub mod find {
         pub query: String,
     }
 
-    pub fn run_find(
-        _root: &PathBuf,
-        _args: &super::cli::FindArgs,
-    ) -> FindResult {
+    pub fn run_find(_root: &PathBuf, _args: &super::cli::FindArgs) -> FindResult {
         FindResult {
             files: vec![],
             total_matches: 0,
@@ -190,10 +187,7 @@ pub mod search {
         pub query: String,
     }
 
-    pub fn run_grep(
-        _root: &PathBuf,
-        _args: &super::cli::GrepArgs,
-    ) -> anyhow::Result<GrepResult> {
+    pub fn run_grep(_root: &PathBuf, _args: &super::cli::GrepArgs) -> anyhow::Result<GrepResult> {
         Ok(GrepResult {
             files: vec![],
             total_matches: 0,

@@ -96,10 +96,16 @@ impl SearchNode {
         let mut path = Vec::new();
         let mut current = Some(self);
         while let Some(node) = current {
-            path.push(node.state.0.get("current_action").and_then(|v| match v {
-                WorldStateValue::Int(i) => Some(*i as usize),
-                _ => None,
-            }).unwrap_or(0));
+            path.push(
+                node.state
+                    .0
+                    .get("current_action")
+                    .and_then(|v| match v {
+                        WorldStateValue::Int(i) => Some(*i as usize),
+                        _ => None,
+                    })
+                    .unwrap_or(0),
+            );
             current = node.parent.as_ref().map(|p| p.as_ref());
         }
         path.reverse();
@@ -124,7 +130,10 @@ impl PartialOrd for SearchNode {
 impl Ord for SearchNode {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         // 反向比较: BinaryHeap 是最大堆, 我们要最小堆行为
-        other.f_cost.partial_cmp(&self.f_cost).unwrap_or(std::cmp::Ordering::Equal)
+        other
+            .f_cost
+            .partial_cmp(&self.f_cost)
+            .unwrap_or(std::cmp::Ordering::Equal)
     }
 }
 
@@ -192,10 +201,7 @@ impl GoapPlanner {
     /// 2. 定义目标状态
     /// 3. A* 搜索最优路径
     /// 4. 输出结构化步骤列表
-    pub async fn plan(
-        &self,
-        task: &ScheduledTask,
-    ) -> Result<GoapPlan, GoapError> {
+    pub async fn plan(&self, task: &ScheduledTask) -> Result<GoapPlan, GoapError> {
         let start = std::time::Instant::now();
         self.total_plans.fetch_add(1, Ordering::Relaxed);
 
@@ -206,10 +212,9 @@ impl GoapPlanner {
         let result = self.search(&initial_state, &goal_state)?;
 
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        let _prev_total_ns = self.total_planning_ns.swap(
-            start.elapsed().as_nanos() as usize,
-            Ordering::Relaxed,
-        );
+        let _prev_total_ns = self
+            .total_planning_ns
+            .swap(start.elapsed().as_nanos() as usize, Ordering::Relaxed);
 
         match result {
             Some(plan) => {
@@ -245,7 +250,8 @@ impl GoapPlanner {
                 if !completed_actions.is_empty() {
                     let completed_set: HashSet<&str> =
                         completed_actions.iter().map(|s| s.as_str()).collect();
-                    plan.steps.retain(|step| !completed_set.contains(step.action_name.as_str()));
+                    plan.steps
+                        .retain(|step| !completed_set.contains(step.action_name.as_str()));
                 }
                 Ok(plan)
             }
@@ -342,7 +348,8 @@ impl GoapPlanner {
 
         // 搜索耗尽但没有完整解 -> 返回最佳部分解 (如果有)
         if let Some(partial) = best_partial {
-            if partial.h_cost < 2.0 { // 接近目标的部分解也可以接受
+            if partial.h_cost < 2.0 {
+                // 接近目标的部分解也可以接受
                 return Ok(Some(self.build_plan(&partial, iterations)));
             }
         }
@@ -356,19 +363,22 @@ impl GoapPlanner {
             .iter()
             .enumerate()
             .filter(|(_, action)| {
-                action.preconditions.iter().all(|cond| cond.satisfied_by(state))
+                action
+                    .preconditions
+                    .iter()
+                    .all(|cond| cond.satisfied_by(state))
             })
             .collect()
     }
 
     /// 检查目标是否已达成
     fn goal_satisfied(&self, state: &WorldState, goal: &WorldState) -> bool {
-        goal.0.iter().all(|(key, target_value)| {
-            match state.0.get(key) {
+        goal.0
+            .iter()
+            .all(|(key, target_value)| match state.0.get(key) {
                 Some(actual) => actual == target_value,
                 None => matches!(target_value, WorldStateValue::Nil),
-            }
-        })
+            })
     }
 
     /// 启发式函数: 估计从当前状态到目标的距离
@@ -404,7 +414,9 @@ impl GoapPlanner {
     fn cheapest_action_for(&self, key: &str) -> Option<f64> {
         self.actions
             .iter()
-            .filter(|a| a.effects.iter().any(|e| e.key == key)).map(|a| a.cost).reduce(f64::min)
+            .filter(|a| a.effects.iter().any(|e| e.key == key))
+            .map(|a| a.cost)
+            .reduce(f64::min)
     }
 
     /// 状态哈希 (用于去重)
@@ -459,7 +471,8 @@ impl GoapPlanner {
         let mut state = WorldState::new();
 
         // 基于任务元数据推断
-        let meta = &task.metadata; if meta.is_object() {
+        let meta = &task.metadata;
+        if meta.is_object() {
             if let Some(lang) = meta.get("language") {
                 state.set(
                     format!("language_{}", lang.as_str().unwrap_or("unknown")),
@@ -558,7 +571,10 @@ impl GoapPlanner {
 
         // === 默认: 将整个目标作为一个单一条件 ===
         state.set("goal_achieved", WorldStateValue::Bool(true));
-        state.set("_goal_description", WorldStateValue::String(goal.to_string()));
+        state.set(
+            "_goal_description",
+            WorldStateValue::String(goal.to_string()),
+        );
 
         Ok(state)
     }
@@ -575,54 +591,71 @@ impl GoapPlanner {
                 name: "analyze_codebase".into(),
                 preconditions: vec![],
                 effects: vec![
-                    WorldStateEffect { key: "analyzed".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(true) },
-                    WorldStateEffect { key: "dependencies_known".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(true) },
+                    WorldStateEffect {
+                        key: "analyzed".into(),
+                        operation: EffectOp::Set,
+                        value: WorldStateValue::Bool(true),
+                    },
+                    WorldStateEffect {
+                        key: "dependencies_known".into(),
+                        operation: EffectOp::Set,
+                        value: WorldStateValue::Bool(true),
+                    },
                 ],
                 cost: 1.0,
                 category: ActionCategory::Analysis,
                 deterministic: true,
                 estimated_duration_ms: 2000,
             },
-
             // === 依赖管理 ===
             GoapActionDef {
                 name: "install_dependencies".into(),
-                preconditions: vec![
-                    WorldStateCondition { key: "dependencies_known".into(), operator: ConditionOp::Equals, value: WorldStateValue::Bool(true) },
-                ],
-                effects: vec![
-                    WorldStateEffect { key: "dependencies_installed".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(true) },
-                ],
+                preconditions: vec![WorldStateCondition {
+                    key: "dependencies_known".into(),
+                    operator: ConditionOp::Equals,
+                    value: WorldStateValue::Bool(true),
+                }],
+                effects: vec![WorldStateEffect {
+                    key: "dependencies_installed".into(),
+                    operation: EffectOp::Set,
+                    value: WorldStateValue::Bool(true),
+                }],
                 cost: 2.0,
                 category: ActionCategory::Execution,
                 deterministic: false, // 可能因网络原因失败
                 estimated_duration_ms: 15000,
             },
-
             // === 编译/构建 ===
             GoapActionDef {
                 name: "build_project".into(),
-                preconditions: vec![
-                    WorldStateCondition { key: "dependencies_installed".into(), operator: ConditionOp::Equals, value: WorldStateValue::Bool(true) },
-                ],
-                effects: vec![
-                    WorldStateEffect { key: "built".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(true) },
-                ],
+                preconditions: vec![WorldStateCondition {
+                    key: "dependencies_installed".into(),
+                    operator: ConditionOp::Equals,
+                    value: WorldStateValue::Bool(true),
+                }],
+                effects: vec![WorldStateEffect {
+                    key: "built".into(),
+                    operation: EffectOp::Set,
+                    value: WorldStateValue::Bool(true),
+                }],
                 cost: 3.0,
                 category: ActionCategory::Execution,
                 deterministic: false,
                 estimated_duration_ms: 30000,
             },
-
             // === 测试 ===
             GoapActionDef {
                 name: "write_tests".into(),
-                preconditions: vec![
-                    WorldStateCondition { key: "analyzed".into(), operator: ConditionOp::Equals, value: WorldStateValue::Bool(true) },
-                ],
-                effects: vec![
-                    WorldStateEffect { key: "tests_written".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(true) },
-                ],
+                preconditions: vec![WorldStateCondition {
+                    key: "analyzed".into(),
+                    operator: ConditionOp::Equals,
+                    value: WorldStateValue::Bool(true),
+                }],
+                effects: vec![WorldStateEffect {
+                    key: "tests_written".into(),
+                    operation: EffectOp::Set,
+                    value: WorldStateValue::Bool(true),
+                }],
                 cost: 2.5,
                 category: ActionCategory::Creation,
                 deterministic: true,
@@ -631,43 +664,65 @@ impl GoapPlanner {
             GoapActionDef {
                 name: "run_tests".into(),
                 preconditions: vec![
-                    WorldStateCondition { key: "tests_written".into(), operator: ConditionOp::Equals, value: WorldStateValue::Bool(true) },
-                    WorldStateCondition { key: "built".into(), operator: ConditionOp::Equals, value: WorldStateValue::Bool(true) },
+                    WorldStateCondition {
+                        key: "tests_written".into(),
+                        operator: ConditionOp::Equals,
+                        value: WorldStateValue::Bool(true),
+                    },
+                    WorldStateCondition {
+                        key: "built".into(),
+                        operator: ConditionOp::Equals,
+                        value: WorldStateValue::Bool(true),
+                    },
                 ],
-                effects: vec![
-                    WorldStateEffect { key: "tests_passed".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(true) },
-                ],
+                effects: vec![WorldStateEffect {
+                    key: "tests_passed".into(),
+                    operation: EffectOp::Set,
+                    value: WorldStateValue::Bool(true),
+                }],
                 cost: 2.0,
                 category: ActionCategory::Execution,
                 deterministic: false,
                 estimated_duration_ms: 10000,
             },
-
             // === 文档 ===
             GoapActionDef {
                 name: "document_behavior".into(),
-                preconditions: vec![
-                    WorldStateCondition { key: "analyzed".into(), operator: ConditionOp::Equals, value: WorldStateValue::Bool(true) },
-                ],
-                effects: vec![
-                    WorldStateEffect { key: "documented".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(true) },
-                ],
+                preconditions: vec![WorldStateCondition {
+                    key: "analyzed".into(),
+                    operator: ConditionOp::Equals,
+                    value: WorldStateValue::Bool(true),
+                }],
+                effects: vec![WorldStateEffect {
+                    key: "documented".into(),
+                    operation: EffectOp::Set,
+                    value: WorldStateValue::Bool(true),
+                }],
                 cost: 1.5,
                 category: ActionCategory::Creation,
                 deterministic: true,
                 estimated_duration_ms: 3000,
             },
-
             // === 重构 ===
             GoapActionDef {
                 name: "plan_refactoring".into(),
                 preconditions: vec![
-                    WorldStateCondition { key: "documented".into(), operator: ConditionOp::Equals, value: WorldStateValue::Bool(true) },
-                    WorldStateCondition { key: "tests_written".into(), operator: ConditionOp::Equals, value: WorldStateValue::Bool(true) },
+                    WorldStateCondition {
+                        key: "documented".into(),
+                        operator: ConditionOp::Equals,
+                        value: WorldStateValue::Bool(true),
+                    },
+                    WorldStateCondition {
+                        key: "tests_written".into(),
+                        operator: ConditionOp::Equals,
+                        value: WorldStateValue::Bool(true),
+                    },
                 ],
-                effects: vec![
-                    WorldStateEffect { key: "refactor_plan_ready".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(true) },
-                ],
+                effects: vec![WorldStateEffect {
+                    key: "refactor_plan_ready".into(),
+                    operation: EffectOp::Set,
+                    value: WorldStateValue::Bool(true),
+                }],
                 cost: 2.0,
                 category: ActionCategory::Analysis,
                 deterministic: true,
@@ -676,30 +731,55 @@ impl GoapPlanner {
             GoapActionDef {
                 name: "apply_refactoring".into(),
                 preconditions: vec![
-                    WorldStateCondition { key: "refactor_plan_ready".into(), operator: ConditionOp::Equals, value: WorldStateValue::Bool(true) },
-                    WorldStateCondition { key: "tests_passed".into(), operator: ConditionOp::Equals, value: WorldStateValue::Bool(true) },
+                    WorldStateCondition {
+                        key: "refactor_plan_ready".into(),
+                        operator: ConditionOp::Equals,
+                        value: WorldStateValue::Bool(true),
+                    },
+                    WorldStateCondition {
+                        key: "tests_passed".into(),
+                        operator: ConditionOp::Equals,
+                        value: WorldStateValue::Bool(true),
+                    },
                 ],
                 effects: vec![
-                    WorldStateEffect { key: "refactored".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(true) },
+                    WorldStateEffect {
+                        key: "refactored".into(),
+                        operation: EffectOp::Set,
+                        value: WorldStateValue::Bool(true),
+                    },
                     // 重构后需要回归测试
-                    WorldStateEffect { key: "tests_passed".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(false) },
+                    WorldStateEffect {
+                        key: "tests_passed".into(),
+                        operation: EffectOp::Set,
+                        value: WorldStateValue::Bool(false),
+                    },
                 ],
                 cost: 4.0,
                 category: ActionCategory::Creation,
                 deterministic: false,
                 estimated_duration_ms: 20000,
             },
-
             // === 部署 ===
             GoapActionDef {
                 name: "deploy_application".into(),
                 preconditions: vec![
-                    WorldStateCondition { key: "tests_passed".into(), operator: ConditionOp::Equals, value: WorldStateValue::Bool(true) },
-                    WorldStateCondition { key: "built".into(), operator: ConditionOp::Equals, value: WorldStateValue::Bool(true) },
+                    WorldStateCondition {
+                        key: "tests_passed".into(),
+                        operator: ConditionOp::Equals,
+                        value: WorldStateValue::Bool(true),
+                    },
+                    WorldStateCondition {
+                        key: "built".into(),
+                        operator: ConditionOp::Equals,
+                        value: WorldStateValue::Bool(true),
+                    },
                 ],
-                effects: vec![
-                    WorldStateEffect { key: "deployed".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(true) },
-                ],
+                effects: vec![WorldStateEffect {
+                    key: "deployed".into(),
+                    operation: EffectOp::Set,
+                    value: WorldStateValue::Bool(true),
+                }],
                 cost: 2.0,
                 category: ActionCategory::Execution,
                 deterministic: false,
@@ -707,25 +787,30 @@ impl GoapPlanner {
             },
             GoapActionDef {
                 name: "setup_monitoring".into(),
-                preconditions: vec![
-                    WorldStateCondition { key: "deployed".into(), operator: ConditionOp::Equals, value: WorldStateValue::Bool(true) },
-                ],
-                effects: vec![
-                    WorldStateEffect { key: "monitoring_active".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(true) },
-                ],
+                preconditions: vec![WorldStateCondition {
+                    key: "deployed".into(),
+                    operator: ConditionOp::Equals,
+                    value: WorldStateValue::Bool(true),
+                }],
+                effects: vec![WorldStateEffect {
+                    key: "monitoring_active".into(),
+                    operation: EffectOp::Set,
+                    value: WorldStateValue::Bool(true),
+                }],
                 cost: 1.5,
                 category: ActionCategory::Execution,
                 deterministic: true,
                 estimated_duration_ms: 5000,
             },
-
             // === 安全 ===
             GoapActionDef {
                 name: "security_scan".into(),
                 preconditions: vec![],
-                effects: vec![
-                    WorldStateEffect { key: "scanned".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(true) },
-                ],
+                effects: vec![WorldStateEffect {
+                    key: "scanned".into(),
+                    operation: EffectOp::Set,
+                    value: WorldStateValue::Bool(true),
+                }],
                 cost: 2.0,
                 category: ActionCategory::Verification,
                 deterministic: true,
@@ -733,25 +818,36 @@ impl GoapPlanner {
             },
             GoapActionDef {
                 name: "fix_vulnerabilities".into(),
-                preconditions: vec![
-                    WorldStateCondition { key: "scanned".into(), operator: ConditionOp::Equals, value: WorldStateValue::Bool(true) },
-                ],
-                effects: vec![
-                    WorldStateEffect { key: "vulnerabilities_fixed".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(true) },
-                ],
+                preconditions: vec![WorldStateCondition {
+                    key: "scanned".into(),
+                    operator: ConditionOp::Equals,
+                    value: WorldStateValue::Bool(true),
+                }],
+                effects: vec![WorldStateEffect {
+                    key: "vulnerabilities_fixed".into(),
+                    operation: EffectOp::Set,
+                    value: WorldStateValue::Bool(true),
+                }],
                 cost: 3.0,
                 category: ActionCategory::Creation,
                 deterministic: false,
                 estimated_duration_ms: 12000,
             },
-
             // === 诊断/调试 ===
             GoapActionDef {
                 name: "diagnose_issue".into(),
                 preconditions: vec![],
                 effects: vec![
-                    WorldStateEffect { key: "diagnosed".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(true) },
-                    WorldStateEffect { key: "root_cause_found".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(true) },
+                    WorldStateEffect {
+                        key: "diagnosed".into(),
+                        operation: EffectOp::Set,
+                        value: WorldStateValue::Bool(true),
+                    },
+                    WorldStateEffect {
+                        key: "root_cause_found".into(),
+                        operation: EffectOp::Set,
+                        value: WorldStateValue::Bool(true),
+                    },
                 ],
                 cost: 2.5,
                 category: ActionCategory::Analysis,
@@ -760,12 +856,22 @@ impl GoapPlanner {
             },
             GoapActionDef {
                 name: "apply_fix".into(),
-                preconditions: vec![
-                    WorldStateCondition { key: "root_cause_found".into(), operator: ConditionOp::Equals, value: WorldStateValue::Bool(true) },
-                ],
+                preconditions: vec![WorldStateCondition {
+                    key: "root_cause_found".into(),
+                    operator: ConditionOp::Equals,
+                    value: WorldStateValue::Bool(true),
+                }],
                 effects: vec![
-                    WorldStateEffect { key: "fix_applied".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(true) },
-                    WorldStateEffect { key: "tests_passed".into(), operation: EffectOp::Set, value: WorldStateValue::Bool(false) }, // fix后需重新测试
+                    WorldStateEffect {
+                        key: "fix_applied".into(),
+                        operation: EffectOp::Set,
+                        value: WorldStateValue::Bool(true),
+                    },
+                    WorldStateEffect {
+                        key: "tests_passed".into(),
+                        operation: EffectOp::Set,
+                        value: WorldStateValue::Bool(false),
+                    }, // fix后需重新测试
                 ],
                 cost: 2.0,
                 category: ActionCategory::Creation,
@@ -828,9 +934,18 @@ mod tests {
 
             // 验证最后一步接近目标
             let last_step = plan.steps.last().unwrap();
-            println!("规划结果: {} 步, 总代价 {:.2}", plan.steps.len(), plan.total_cost);
+            println!(
+                "规划结果: {} 步, 总代价 {:.2}",
+                plan.steps.len(),
+                plan.total_cost
+            );
             for (i, step) in plan.steps.iter().enumerate() {
-                println!("  {}. {} (cost={:.1})", i + 1, step.action_name, step.estimated_cost);
+                println!(
+                    "  {}. {} (cost={:.1})",
+                    i + 1,
+                    step.action_name,
+                    step.estimated_cost
+                );
             }
         });
     }
@@ -904,7 +1019,9 @@ mod tests {
             estimated_duration_ms: 100,
         });
 
-        assert_eq!(planner.action_count(), GoapPlanner::new().action_count() + 1);
+        assert_eq!(
+            planner.action_count(),
+            GoapPlanner::new().action_count() + 1
+        );
     }
 }
-

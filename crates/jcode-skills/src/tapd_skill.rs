@@ -33,8 +33,8 @@ pub struct TapdSkill;
 impl TapdSkill {
     /// 从 TAPD API 获取需求
     async fn fetch_from_api() -> anyhow::Result<Vec<TapdRequirement>> {
-        let api_url = std::env::var("TAPD_API_URL")
-            .map_err(|_| anyhow::anyhow!("TAPD_API_URL not set"))?;
+        let api_url =
+            std::env::var("TAPD_API_URL").map_err(|_| anyhow::anyhow!("TAPD_API_URL not set"))?;
         let api_token = std::env::var("TAPD_API_TOKEN")
             .map_err(|_| anyhow::anyhow!("TAPD_API_TOKEN not set"))?;
 
@@ -62,7 +62,9 @@ impl TapdSkill {
     fn fetch_from_file() -> anyhow::Result<Vec<TapdRequirement>> {
         let path = std::path::Path::new(".tapd").join("requirements.json");
         if !path.exists() {
-            anyhow::bail!(".tapd/requirements.json not found. Create this file or set TAPD_API_URL");
+            anyhow::bail!(
+                ".tapd/requirements.json not found. Create this file or set TAPD_API_URL"
+            );
         }
         let content = std::fs::read_to_string(&path)?;
         let data: TapdResponse = serde_json::from_str(&content)?;
@@ -82,10 +84,7 @@ impl TapdSkill {
             if let Some(desc) = &req.description {
                 plan.push_str(&format!("   {}\n", desc));
             }
-            plan.push_str(&format!(
-                "   任务: 实现 `{}`\n\n",
-                req.title
-            ));
+            plan.push_str(&format!("   任务: 实现 `{}`\n\n", req.title));
         }
         plan
     }
@@ -121,10 +120,8 @@ impl Skill for TapdSkill {
 
         let plan = Self::generate_task_plan(&requirements);
 
-        let metrics: HashMap<String, f64> = [
-            ("requirements_count".into(), requirements.len() as f64),
-        ]
-        .into();
+        let metrics: HashMap<String, f64> =
+            [("requirements_count".into(), requirements.len() as f64)].into();
 
         tracing::info!(
             "[TAPD] Fetched {} requirements, generated task plan ({} chars)",

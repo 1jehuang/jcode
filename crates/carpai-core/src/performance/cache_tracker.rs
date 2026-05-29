@@ -45,9 +45,12 @@ pub fn stable_message_hash(msg: &TrackedMessage) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     msg.role.hash(&mut hasher);
     for block in &msg.content {
-        if let ContentBlock::Text { text, .. } = block {
-            text.hash(&mut hasher);
-        }
+        // All our messages use Text content blocks
+        let text = match block {
+            ContentBlock::Text { text } => text,
+            _ => return 0,
+        };
+        text.hash(&mut hasher);
     }
     hasher.finish()
 }

@@ -18,7 +18,9 @@ impl Default for CiGenerator {
 }
 
 impl CiGenerator {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 
     /// 为所有支持的平台生成配置
     pub async fn generate_all(&self, stack: &TechStack) -> anyhow::Result<HashMap<String, String>> {
@@ -46,7 +48,11 @@ impl CiGenerator {
     }
 
     /// 将生成的配置写入项目目录
-    pub async fn write_to_project(&self, configs: &HashMap<String, String>, root: &str) -> anyhow::Result<()> {
+    pub async fn write_to_project(
+        &self,
+        configs: &HashMap<String, String>,
+        root: &str,
+    ) -> anyhow::Result<()> {
         for (path, content) in configs {
             let full_path = std::path::Path::new(root).join(path);
             if let Some(parent) = full_path.parent() {

@@ -1,0 +1,153 @@
+    Checking carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)
+error[E0432]: unresolved import `knowledge_graph::CodeKnowledgeGraph`
+  --> crates\carpai-core\src\memory\mod.rs:33:27
+   |
+33 | pub use knowledge_graph::{CodeKnowledgeGraph as KGraph, EdgeType, NodeType};
+   |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `CodeKnowledgeGraph` in `memory::knowledge_graph`
+   |
+help: a similar name exists in the module
+   |
+33 - pub use knowledge_graph::{CodeKnowledgeGraph as KGraph, EdgeType, NodeType};
+33 + pub use knowledge_graph::{KnowledgeGraph as KGraph, EdgeType, NodeType};
+   |
+
+warning: unused import: `FallbackStrategy`
+  --> crates\carpai-core\src\sidecar_inference.rs:19:55
+   |
+19 | use crate::completion::fallback::{AutoFallbackRouter, FallbackStrategy, InferenceTarget};
+   |                                                       ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `SubAgentProgress`
+  --> crates\carpai-core\src\agent\parallel_coordinator.rs:26:60
+   |
+26 |     AgentRunner, SubAgentConfig, SubAgentId, SubAgentPool, SubAgentProgress, SubAgentResult,
+   |                                                            ^^^^^^^^^^^^^^^^
+
+warning: unused import: `HashSet`
+ --> crates\carpai-core\src\session\compat.rs:8:33
+  |
+8 | use std::collections::{HashMap, HashSet};
+  |                                 ^^^^^^^
+
+warning: unused import: `Duration`
+  --> crates\carpai-core\src\completion\cache_tracker.rs:16:17
+   |
+16 | use std::time::{Duration, Instant};
+   |                 ^^^^^^^^
+
+warning: unused imports: `Duration` and `Instant`
+  --> crates\carpai-core\src\completion\moa_learner.rs:16:17
+   |
+16 | use std::time::{Duration, Instant};
+   |                 ^^^^^^^^  ^^^^^^^
+
+warning: unused import: `warn`
+  --> crates\carpai-core\src\lsp_engine.rs:19:21
+   |
+19 | use tracing::{info, warn};
+   |                     ^^^^
+
+error[E0382]: borrow of moved value: `task`
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:172:22
+    |
+119 |     pub async fn submit_task(&self, task: ParallelTask) -> Result<(), String> {
+    |                                     ---- move occurs because `task` has type `ParallelTask`, which does not implement the `Copy` trait
+...
+165 |             task,
+    |             ---- value moved here
+...
+172 |             task_id: task.id.clone(),
+    |                      ^^^^^^^ value borrowed here after move
+    |
+help: consider cloning the value if the performance cost is acceptable
+    |
+165 |             task: task.clone(),
+    |                 ++++++++++++++
+
+error[E0282]: type annotations needed for `Vec<_>`
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:181:13
+    |
+181 |         let mut to_remove = Vec::new();
+    |             ^^^^^^^^^^^^^   ---------- type must be known at this point
+    |
+help: consider giving `to_remove` an explicit type, where the type for type parameter `T` is specified
+    |
+181 |         let mut to_remove: Vec<T> = Vec::new();
+    |                          ++++++++
+
+error[E0499]: cannot borrow `child` as mutable more than once at a time
+   --> crates\carpai-core\src\lsp_engine.rs:224:22
+    |
+223 |         let stdin = child.stdin.as_mut().ok_or("No stdin")?;
+    |                     ----- first mutable borrow occurs here
+224 |         let stdout = child.stdout.as_mut().ok_or("No stdout")?;
+    |                      ^^^^^ second mutable borrow occurs here
+...
+239 |         let _response = Self::send_rpc_and_read_response(stdin, stdout, &init_msg).await?;
+    |                                                          ----- first borrow later used here
+
+error[E0277]: the trait bound `Arc<dyn AgentRunner>: AgentRunner` is not satisfied
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:100:55
+    |
+100 |         let pool = Arc::new(SubAgentPool::new(config, runner));
+    |                             -----------------         ^^^^^^ the trait `AgentRunner` is not implemented for `Arc<dyn AgentRunner>`
+    |                             |
+    |                             required by a bound introduced by this call
+    |
+help: the trait `AgentRunner` is implemented for `AutonomousAgent`
+   --> crates\carpai-core\src\agent\runtime.rs:348:1
+    |
+348 | impl AgentRunner for AutonomousAgent {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `SubAgentPool::new`
+   --> crates\jcode-tool-core\src\sub_agent.rs:260:53
+    |
+260 |     pub fn new(config: SubAgentConfig, runner: impl AgentRunner + 'static) -> Self {
+    |                                                     ^^^^^^^^^^^ required by this bound in `SubAgentPool::new`
+
+error[E0027]: pattern does not mention field `cache_control`
+  --> crates\carpai-core\src\performance\cache_tracker.rs:50:13
+   |
+50 |             ContentBlock::Text { text } => text,
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing field `cache_control`
+   |
+help: include the missing field in the pattern
+   |
+50 |             ContentBlock::Text { text, cache_control } => text,
+   |                                      +++++++++++++++
+help: if you don't care about this missing field, you can explicitly ignore it
+   |
+50 |             ContentBlock::Text { text, cache_control: _ } => text,
+   |                                      ++++++++++++++++++
+help: or always ignore missing fields here
+   |
+50 |             ContentBlock::Text { text, .. } => text,
+   |                                      ++++
+
+error[E0499]: cannot borrow `store` as mutable more than once at a time
+   --> crates\carpai-core\src\local_memory_backend.rs:236:35
+    |
+228 |         let primary = store
+    |                       ----- first mutable borrow occurs here
+...
+236 |             if let Some(merged) = store.remove(merge_id.as_str()) {
+    |                                   ^^^^^ second mutable borrow occurs here
+...
+242 |         primary.reinforcements.extend(add_reinforcements);
+    |         ---------------------- first borrow later used here
+
+warning: value assigned to `valid` is never read
+  --> crates\carpai-core\src\tools\tool_call_repair.rs:78:21
+   |
+78 |                     valid = false;
+   |                     ^^^^^^^^^^^^^
+   |
+   = help: maybe it is overwritten before being read?
+   = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+Some errors have detailed explanations: E0027, E0277, E0282, E0382, E0432, E0499.
+For more information about an error, try `rustc --explain E0027`.
+warning: `carpai-core` (lib) generated 7 warnings
+error: could not compile `carpai-core` (lib) due to 7 previous errors; 7 warnings emitted

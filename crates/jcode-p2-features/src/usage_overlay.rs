@@ -29,20 +29,23 @@ impl TokenUsage {
     pub fn total(&self) -> u64 {
         self.input_tokens + self.output_tokens
     }
-    
+
     /// 估算成本 (按 GPT-4o 定价)
     pub fn estimated_cost_usd(&self) -> f64 {
         // Input: $2.50 / 1M tokens, Output: $10 / 1M tokens
         let input_cost = self.input_tokens as f64 * 2.50 / 1_000_000.0;
         let output_cost = self.output_tokens as f64 * 10.0 / 1_000_000.0;
         let cache_read_cost = self.cache_read_tokens as f64 * 0.30 / 1_000_000.0;
-        
+
         input_cost + output_cost + cache_read_cost
     }
 
     /// 格式化为可读字符串
     pub fn display(&self) -> String {
-        let mut parts = vec![format!("{} in / {} out", self.input_tokens, self.output_tokens)];
+        let mut parts = vec![format!(
+            "{} in / {} out",
+            self.input_tokens, self.output_tokens
+        )];
         if self.cache_read_tokens > 0 {
             parts.push(format!("cache hit: {}", self.cache_read_tokens));
         }
@@ -102,8 +105,8 @@ pub struct BudgetConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OverBudgetAction {
-    WarnOnly,       // 仅警告，不阻止
-    BlockNewRequests, // 阻止新请求
+    WarnOnly,             // 仅警告，不阻止
+    BlockNewRequests,     // 阻止新请求
     SwitchToCheaperModel, // 切换到更便宜的模型
 }
 
@@ -127,7 +130,9 @@ pub struct UsageOverlay {
 }
 
 impl Default for UsageOverlay {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl UsageOverlay {
@@ -151,7 +156,7 @@ impl UsageOverlay {
     /// 记录一次 API 调用的 Token 使用
     pub async fn record_usage(&self, usage: TokenUsage, model: &str) {
         let cost = usage.estimated_cost_usd();
-        
+
         {
             let mut stats = self.stats.write().await;
             stats.total_requests += 1;
@@ -161,16 +166,19 @@ impl UsageOverlay {
             stats.total_cost_usd += cost;
             stats.last_update = chrono::Utc::now();
 
-            stats.by_model
+            stats
+                .by_model
                 .entry(model.to_string())
                 .or_insert_with(|| ModelUsage {
                     model_name: model.to_string(),
                     requests: 0,
-                    tokens: TokenUsage { ..Default::default() },
+                    tokens: TokenUsage {
+                        ..Default::default()
+                    },
                     cost_usd: 0.0,
                 })
                 .requests += 1;
-            
+
             if let Some(m) = stats.by_model.get_mut(model) {
                 m.tokens.input_tokens += usage.input_tokens;
                 m.tokens.output_tokens += usage.output_tokens;
@@ -182,7 +190,11 @@ impl UsageOverlay {
     }
 
     /// 更新速率限制状态
-    pub async fn update_rate_limit(&self, remaining: u32, reset_at: Option<chrono::DateTime<chrono::Utc>>) {
+    pub async fn update_rate_limit(
+        &self,
+        remaining: u32,
+        reset_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) {
         let mut rl = self.rate_limit.write().await;
         rl.remaining_requests = remaining;
         rl.reset_at = reset_at;
@@ -202,17 +214,33 @@ impl UsageOverlay {
         if budget.max_budget_usd > 0.0 {
             let pct = (stats.total_cost_usd / budget.max_budget_usd) * 100.0;
             if pct >= 100.0 {
-                return BudgetCheckResult { exceeded: true, warning: false, percentage: pct };
+                return BudgetCheckResult {
+                    exceeded: true,
+                    warning: false,
+                    percentage: pct,
+                };
             } else if pct >= budget.warn_threshold_pct {
-                return BudgetCheckResult { exceeded: false, warning: true, percentage: pct };
+                return BudgetCheckResult {
+                    exceeded: false,
+                    warning: true,
+                    percentage: pct,
+                };
             }
         }
 
         if budget.max_tokens > 0 && stats.total_tokens.total() >= budget.max_tokens {
-            return BudgetCheckResult { exceeded: true, warning: false, percentage: 100.0 };
+            return BudgetCheckResult {
+                exceeded: true,
+                warning: false,
+                percentage: 100.0,
+            };
         }
 
-        BudgetCheckResult { exceeded: false, warning: false, percentage: 0.0 }
+        BudgetCheckResult {
+            exceeded: false,
+            warning: false,
+            percentage: 0.0,
+        }
     }
 
     /// 获取当前使用摘要 (用于 UI 显示)
@@ -228,8 +256,15 @@ impl UsageOverlay {
             stats.total_tokens.display(),
             elapsed,
             stats.total_requests,
-            if rate_limit.is_limited { format!("⚠️ Rate limited ({}) ", rate_limit.remaining_requests) } else { String::new() },
-            match budget_check.exceeded { true => "🚫 OVER BUDGET", false => "" }
+            if rate_limit.is_limited {
+                format!("⚠️ Rate limited ({}) ", rate_limit.remaining_requests)
+            } else {
+                String::new()
+            },
+            match budget_check.exceeded {
+                true => "🚫 OVER BUDGET",
+                false => "",
+            }
         )
     }
 

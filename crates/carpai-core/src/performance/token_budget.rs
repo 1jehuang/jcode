@@ -94,7 +94,11 @@ impl TokenBudgetTracker {
     pub fn check(&mut self, global_turn_tokens: u64) -> BudgetDecision {
         let budget = match self.budget {
             Some(b) if b > 0 => b,
-            _ => return BudgetDecision::Stop { completion_event: None },
+            _ => {
+                return BudgetDecision::Stop {
+                    completion_event: None,
+                };
+            }
         };
 
         if self.continuation_count >= MAX_AUTO_CONTINUATIONS {
@@ -175,7 +179,9 @@ mod tests {
     fn test_disabled_tracker_always_stops() {
         let mut tracker = TokenBudgetTracker::new(None);
         match tracker.check(1000) {
-            BudgetDecision::Stop { completion_event: None } => {}
+            BudgetDecision::Stop {
+                completion_event: None,
+            } => {}
             other => panic!("Expected Stop(None), got {:?}", other),
         }
     }
@@ -202,12 +208,23 @@ mod tests {
     fn test_diminishing_returns_detection() {
         let mut tracker = TokenBudgetTracker::new(Some(100_000));
 
-        assert!(matches!(tracker.check(30_000), BudgetDecision::Continue { .. }));
-        assert!(matches!(tracker.check(30_100), BudgetDecision::Continue { .. }));
-        assert!(matches!(tracker.check(30_150), BudgetDecision::Continue { .. }));
+        assert!(matches!(
+            tracker.check(30_000),
+            BudgetDecision::Continue { .. }
+        ));
+        assert!(matches!(
+            tracker.check(30_100),
+            BudgetDecision::Continue { .. }
+        ));
+        assert!(matches!(
+            tracker.check(30_150),
+            BudgetDecision::Continue { .. }
+        ));
 
         match tracker.check(30_160) {
-            BudgetDecision::Stop { completion_event: Some(ev) } => {
+            BudgetDecision::Stop {
+                completion_event: Some(ev),
+            } => {
                 assert!(ev.diminishing_returns);
             }
             other => panic!("Expected Stop(diminishing), got {:?}", other),
@@ -220,7 +237,9 @@ mod tests {
 
         for i in 0..MAX_AUTO_CONTINUATIONS {
             match tracker.check(1000) {
-                BudgetDecision::Continue { continuation_count, .. } => {
+                BudgetDecision::Continue {
+                    continuation_count, ..
+                } => {
                     assert_eq!(continuation_count, i + 1);
                 }
                 other @ BudgetDecision::Stop { .. } => {
@@ -233,7 +252,9 @@ mod tests {
         }
 
         match tracker.check(1000) {
-            BudgetDecision::Stop { completion_event: Some(ev) } => {
+            BudgetDecision::Stop {
+                completion_event: Some(ev),
+            } => {
                 assert_eq!(ev.continuation_count, MAX_AUTO_CONTINUATIONS);
             }
             other => panic!("Expected forced stop at limit, got {:?}", other),
@@ -249,6 +270,12 @@ mod tests {
 
         tracker.reset();
         assert_eq!(tracker.continuation_count(), 0);
-        assert!(matches!(tracker.check(5_000), BudgetDecision::Continue { continuation_count: 1, .. }));
+        assert!(matches!(
+            tracker.check(5_000),
+            BudgetDecision::Continue {
+                continuation_count: 1,
+                ..
+            }
+        ));
     }
 }

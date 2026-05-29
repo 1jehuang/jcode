@@ -27,7 +27,9 @@ pub struct JsonlStore {
 impl JsonlStore {
     /// 创建新的 JSONL 存储
     pub fn new(path: &Path) -> Self {
-        Self { path: path.to_path_buf() }
+        Self {
+            path: path.to_path_buf(),
+        }
     }
 
     /// 追加一条记录
@@ -59,7 +61,7 @@ impl JsonlStore {
             if line.trim().is_empty() {
                 continue;
             }
-            
+
             match serde_json::from_str::<JsonlEntry>(&line) {
                 Ok(entry) => entries.push(entry),
                 Err(e) => {
@@ -68,7 +70,11 @@ impl JsonlStore {
             }
         }
 
-        info!("Read {} entries from {}", entries.len(), self.path.display());
+        info!(
+            "Read {} entries from {}",
+            entries.len(),
+            self.path.display()
+        );
         Ok(entries)
     }
 

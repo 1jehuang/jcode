@@ -194,7 +194,10 @@ impl ToolResultBudgetManager {
                 file_path.to_string_lossy().to_string()
             }
             Err(e) => {
-                tracing::warn!("[Budget] Failed to persist result: {} — using inline truncation", e);
+                tracing::warn!(
+                    "[Budget] Failed to persist result: {} — using inline truncation",
+                    e
+                );
                 String::new()
             }
         }
@@ -212,10 +215,7 @@ impl ToolResultBudgetManager {
     }
 
     /// 重建内容替换状态（从会话记录恢复时）
-    pub async fn reconstruct_from(
-        &self,
-        state: ContentReplacementState,
-    ) {
+    pub async fn reconstruct_from(&self, state: ContentReplacementState) {
         let mut current = self.replacement_state.write().await;
         *current = state;
     }
@@ -249,7 +249,8 @@ impl ToolResultDecision {
                     // 持久化失败，截断结果
                     let max = 5000;
                     if original_result.len() > max {
-                        let kept = &original_result[..original_result.floor_char_boundary(max - 200)];
+                        let kept =
+                            &original_result[..original_result.floor_char_boundary(max - 200)];
                         format!(
                             "{}\n\n⚠️ RESULT TRUNCATED: Original was {} chars. \
                              Only first ~{} chars shown. \
@@ -286,7 +287,9 @@ mod tests {
             ..Default::default()
         });
 
-        let decision = manager.enforce_budget("call-1", "read", "small result").await;
+        let decision = manager
+            .enforce_budget("call-1", "read", "small result")
+            .await;
         assert!(matches!(decision, ToolResultDecision::Keep));
     }
 
@@ -300,7 +303,13 @@ mod tests {
             ..Default::default()
         });
 
-        let decision = manager.enforce_budget("call-1", "read", "this is a very long result that exceeds the limit").await;
+        let decision = manager
+            .enforce_budget(
+                "call-1",
+                "read",
+                "this is a very long result that exceeds the limit",
+            )
+            .await;
         assert!(matches!(decision, ToolResultDecision::PersistToFile { .. }));
 
         // Cleanup

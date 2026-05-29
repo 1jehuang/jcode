@@ -145,10 +145,10 @@ mod tests {
     #[test]
     fn test_cost_tracker() {
         let mut tracker = SessionCostTracker::new("test-session");
-        
+
         tracker.record_api_call(100, 200, 0.001);
         tracker.record_api_call(150, 250, 0.0015);
-        
+
         assert_eq!(tracker.total_input_tokens, 250);
         assert_eq!(tracker.total_output_tokens, 450);
         assert_eq!(tracker.get_total_tokens(), 700);
@@ -159,7 +159,7 @@ mod tests {
     fn test_cost_summary() {
         let tracker = SessionCostTracker::new("test-session");
         let summary = tracker.get_summary();
-        
+
         assert_eq!(summary.session_id, "test-session");
         assert_eq!(summary.total_tokens, 0);
         assert_eq!(summary.api_calls, 0);

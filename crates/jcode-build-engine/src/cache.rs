@@ -49,7 +49,9 @@ impl CacheManager {
             stats.hit_count += 1;
             stats.hit_rate = if stats.hit_count + stats.miss_count > 0 {
                 stats.hit_count as f64 / (stats.hit_count + stats.miss_count) as f64
-            } else { 0.0 };
+            } else {
+                0.0
+            };
             debug!("Cache HIT: {}", key);
             Some(key.as_bytes().to_vec())
         } else {
@@ -64,8 +66,10 @@ impl CacheManager {
         let entry = CacheEntryInner {
             key: key.to_string(),
             size_bytes: 0,
-            created_at: now, last_accessed: now,
-            access_count: 1, ttl_secs: self.config.ttl_hours * 3600,
+            created_at: now,
+            last_accessed: now,
+            access_count: 1,
+            ttl_secs: self.config.ttl_hours * 3600,
         };
         {
             let mut entries = self.entries.lock();
@@ -86,10 +90,16 @@ impl CacheManager {
         (before - entries.len()) as u64
     }
 
-    pub fn stats(&self) -> CacheStats { self.stats.lock().clone() }
-    pub fn hit_rate(&self) -> f64 { self.stats.lock().hit_rate }
+    pub fn stats(&self) -> CacheStats {
+        self.stats.lock().clone()
+    }
+    pub fn hit_rate(&self) -> f64 {
+        self.stats.lock().hit_rate
+    }
 }
 
 impl Default for CacheManager {
-    fn default() -> Self { Self::new(CacheConfig::default()) }
+    fn default() -> Self {
+        Self::new(CacheConfig::default())
+    }
 }

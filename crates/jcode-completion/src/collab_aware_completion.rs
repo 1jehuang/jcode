@@ -6,7 +6,7 @@
 //! - Conflict detection (suggesting alternatives when multiple people edit same area)
 //! - Team pattern learning (what do teammates commonly use?)
 
-use crate::incremental_index::{SymbolEntry, IncrementalIndex};
+use crate::incremental_index::{IncrementalIndex, SymbolEntry};
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -73,7 +73,8 @@ impl CollabAwareCompleter {
     /// Get suggested symbols based on team patterns
     pub fn get_team_suggested_symbols(&self, prefix: &str, limit: usize) -> Vec<(String, u32)> {
         let patterns = self.team_patterns.read();
-        let mut suggestions: Vec<_> = patterns.iter()
+        let mut suggestions: Vec<_> = patterns
+            .iter()
             .filter(|(name, _)| name.starts_with(prefix))
             .map(|(name, count)| (name.clone(), *count))
             .collect();
@@ -108,7 +109,9 @@ impl CollabAwareCompleter {
     /// Check if anyone else is editing the same file
     pub fn is_file_being_edited_by_others(&self, file: &str, exclude_member: &str) -> bool {
         let members = self.active_members.read();
-        members.values().any(|m| m.current_file == file && m.member_id != exclude_member)
+        members
+            .values()
+            .any(|m| m.current_file == file && m.member_id != exclude_member)
     }
 
     /// Get collaboration statistics
@@ -131,7 +134,11 @@ impl CollabAwareCompleter {
     }
 
     /// Get symbols from index that match a prefix (for collaborative suggestions)
-    pub async fn get_index_symbols_for_prefix(&self, prefix: &str, limit: usize) -> Vec<SymbolEntry> {
+    pub async fn get_index_symbols_for_prefix(
+        &self,
+        prefix: &str,
+        limit: usize,
+    ) -> Vec<SymbolEntry> {
         self.index.query_symbols(prefix, limit).await
     }
 }

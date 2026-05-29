@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
-use tonic::transport::Server;
 use tonic::Request;
+use tonic::transport::Server;
 
 use jcode::grpc::{GrpcServerBuilder, proto};
 
@@ -10,9 +10,12 @@ struct TestClient {
 
 impl TestClient {
     async fn new(addr: &SocketAddr) -> Self {
-        let client = proto::open_code_service_client::OpenCodeServiceClient::connect(format!("http://{}", addr))
-            .await
-            .expect("Failed to connect to server");
+        let client = proto::open_code_service_client::OpenCodeServiceClient::connect(format!(
+            "http://{}",
+            addr
+        ))
+        .await
+        .expect("Failed to connect to server");
         Self { client }
     }
 }
@@ -43,10 +46,10 @@ pub fn greet(name: &str) -> String {
     });
 
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-    
+
     let mut client = TestClient::new(&addr).await;
     let response = client.client.parse_ast(request).await.unwrap();
-    
+
     assert!(response.into_inner().node_count > 0);
 }
 
@@ -74,10 +77,10 @@ pub struct Point {
     });
 
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-    
+
     let mut client = TestClient::new(&addr).await;
     let response = client.client.infer_types(request).await.unwrap();
-    
+
     assert!(!response.into_inner().types.is_empty());
 }
 
@@ -105,10 +108,10 @@ let result = add(1, 2);"#;
     });
 
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-    
+
     let mut client = TestClient::new(&addr).await;
     let response = client.client.resolve_symbols(request).await.unwrap();
-    
+
     assert!(response.into_inner().resolved_count > 0);
 }
 
@@ -137,10 +140,10 @@ async fn test_validate_code() {
     });
 
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-    
+
     let mut client = TestClient::new(&addr).await;
     let response = client.client.validate_code(request).await.unwrap();
-    
+
     assert!(response.into_inner().warning_count > 0);
 }
 
@@ -165,10 +168,10 @@ let MyVariable = 5;"#;
     });
 
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-    
+
     let mut client = TestClient::new(&addr).await;
     let response = client.client.enforce_style(request).await.unwrap();
-    
+
     assert!(response.into_inner().fixed_count > 0);
 }
 
@@ -194,10 +197,10 @@ async fn test_detect_errors() {
     });
 
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-    
+
     let mut client = TestClient::new(&addr).await;
     let response = client.client.detect_errors(request).await.unwrap();
-    
+
     assert!(response.into_inner().warning_count > 0);
 }
 
@@ -220,10 +223,10 @@ async fn test_log_error() {
     });
 
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-    
+
     let mut client = TestClient::new(&addr).await;
     let response = client.client.log_error(request).await.unwrap();
-    
+
     assert!(response.into_inner().success);
     assert!(!response.into_inner().error_id.is_empty());
 }
@@ -237,9 +240,9 @@ async fn test_get_logs() {
     });
 
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-    
+
     let mut client = TestClient::new(&addr).await;
-    
+
     let log_request = Request::new(proto::LogErrorRequest {
         session_id: "test_session".to_string(),
         tenant_id: "test_tenant".to_string(),
@@ -250,7 +253,7 @@ async fn test_get_logs() {
         level: "INFO".to_string(),
     });
     client.client.log_error(log_request).await.unwrap();
-    
+
     let request = Request::new(proto::GetLogsRequest {
         session_id: "test_session".to_string(),
         tenant_id: "test_tenant".to_string(),
@@ -259,9 +262,9 @@ async fn test_get_logs() {
         start_time: "".to_string(),
         end_time: "".to_string(),
     });
-    
+
     let response = client.client.get_logs(request).await.unwrap();
-    
+
     assert!(response.into_inner().count >= 1);
 }
 
@@ -278,10 +281,10 @@ async fn test_set_log_level() {
     });
 
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-    
+
     let mut client = TestClient::new(&addr).await;
     let response = client.client.set_log_level(request).await.unwrap();
-    
+
     assert!(response.into_inner().success);
     assert_eq!(response.into_inner().current_level, "DEBUG");
 }
@@ -313,10 +316,10 @@ fn main() {
     });
 
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-    
+
     let mut client = TestClient::new(&addr).await;
     let response = client.client.go_to_type_definition(request).await.unwrap();
-    
+
     assert!(!response.into_inner().locations.is_empty());
 }
 
@@ -351,9 +354,9 @@ impl Shape for Circle {
     });
 
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-    
+
     let mut client = TestClient::new(&addr).await;
     let response = client.client.find_implementations(request).await.unwrap();
-    
+
     assert!(response.into_inner().count >= 1);
 }

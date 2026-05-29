@@ -32,7 +32,10 @@ pub enum ThinkingConfig {
 impl ThinkingConfig {
     /// 是否启用思考
     pub fn is_enabled(&self) -> bool {
-        matches!(self, ThinkingConfig::Adaptive | ThinkingConfig::Enabled { .. })
+        matches!(
+            self,
+            ThinkingConfig::Adaptive | ThinkingConfig::Enabled { .. }
+        )
     }
 
     /// 获取预算 token 数（如果设置）
@@ -73,14 +76,14 @@ pub fn model_supports_thinking(model: &str, provider: &str) -> bool {
     let provider_lower = provider.to_lowercase();
 
     // 仅 Claude 系列支持思考
-    if !model_lower.contains("claude") && !model_lower.contains("sonnet") && !model_lower.contains("opus") {
+    if !model_lower.contains("claude")
+        && !model_lower.contains("sonnet")
+        && !model_lower.contains("opus")
+    {
         return false;
     }
 
-    let is_first_party = matches!(
-        provider_lower.as_str(),
-        "anthropic" | "claude" | "foundry"
-    );
+    let is_first_party = matches!(provider_lower.as_str(), "anthropic" | "claude" | "foundry");
 
     if is_first_party {
         // 1P: 所有 Claude 4+ 模型
@@ -99,8 +102,11 @@ pub fn model_supports_thinking(model: &str, provider: &str) -> bool {
 pub fn model_supports_adaptive_thinking(model: &str) -> bool {
     let m = model.to_lowercase();
     // 4.6 及以上版本
-    m.contains("4.6") || m.contains("4-6") || m.contains("4 6")
-        || m.contains("4.7") || m.contains("4-7")
+    m.contains("4.6")
+        || m.contains("4-6")
+        || m.contains("4 6")
+        || m.contains("4.7")
+        || m.contains("4-7")
         || m.contains("4.5") // 部分 4.5 模型也支持
 }
 
@@ -122,7 +128,12 @@ fn model_has_thinking_capability(model: &str) -> bool {
 /// 源自 Claude Code 的 `shouldEnableThinkingByDefault()`
 pub fn should_enable_thinking_by_default() -> bool {
     std::env::var("JCODE_THINKING_ENABLED")
-        .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes" | "on" | "adaptive"))
+        .map(|v| {
+            matches!(
+                v.to_lowercase().as_str(),
+                "1" | "true" | "yes" | "on" | "adaptive"
+            )
+        })
         .unwrap_or_else(|_| {
             // 默认启用，除非明确设置
             !matches!(
@@ -146,12 +157,10 @@ pub fn thinking_beta_header() -> &'static str {
 pub fn build_thinking_param(config: &ThinkingConfig) -> Option<serde_json::Value> {
     match config {
         ThinkingConfig::Adaptive => Some(serde_json::json!({"type": "adaptive"})),
-        ThinkingConfig::Enabled { budget_tokens } => {
-            Some(serde_json::json!({
-                "type": "enabled",
-                "budget_tokens": budget_tokens
-            }))
-        }
+        ThinkingConfig::Enabled { budget_tokens } => Some(serde_json::json!({
+            "type": "enabled",
+            "budget_tokens": budget_tokens
+        })),
         ThinkingConfig::Disabled => None,
     }
 }
@@ -168,7 +177,10 @@ mod tests {
 
     #[test]
     fn test_model_supports_thinking_first_party() {
-        assert!(model_supports_thinking("claude-sonnet-4-20250514", "anthropic"));
+        assert!(model_supports_thinking(
+            "claude-sonnet-4-20250514",
+            "anthropic"
+        ));
         assert!(model_supports_thinking("claude-opus-4-20250514", "claude"));
         assert!(model_supports_thinking("claude-sonnet-4.6", "foundry"));
         assert!(!model_supports_thinking("claude-3-haiku", "anthropic"));
@@ -185,9 +197,13 @@ mod tests {
     #[test]
     fn test_adaptive_thinking() {
         // 这些模型不支持自适应
-        assert!(!model_supports_adaptive_thinking("claude-sonnet-4-20250514"));
+        assert!(!model_supports_adaptive_thinking(
+            "claude-sonnet-4-20250514"
+        ));
         // 4.6+ 支持
-        assert!(model_supports_adaptive_thinking("claude-sonnet-4.6-20250514"));
+        assert!(model_supports_adaptive_thinking(
+            "claude-sonnet-4.6-20250514"
+        ));
         assert!(model_supports_adaptive_thinking("claude-opus-4.7"));
     }
 
@@ -197,7 +213,9 @@ mod tests {
         assert!(adaptive.is_enabled());
         assert_eq!(adaptive.budget_tokens(), None);
 
-        let enabled = ThinkingConfig::Enabled { budget_tokens: 20000 };
+        let enabled = ThinkingConfig::Enabled {
+            budget_tokens: 20000,
+        };
         assert!(enabled.is_enabled());
         assert_eq!(enabled.budget_tokens(), Some(20000));
 
@@ -210,8 +228,13 @@ mod tests {
         let param = build_thinking_param(&ThinkingConfig::Adaptive);
         assert_eq!(param, Some(serde_json::json!({"type": "adaptive"})));
 
-        let param = build_thinking_param(&ThinkingConfig::Enabled { budget_tokens: 8192 });
-        assert_eq!(param, Some(serde_json::json!({"type": "enabled", "budget_tokens": 8192})));
+        let param = build_thinking_param(&ThinkingConfig::Enabled {
+            budget_tokens: 8192,
+        });
+        assert_eq!(
+            param,
+            Some(serde_json::json!({"type": "enabled", "budget_tokens": 8192}))
+        );
 
         let param = build_thinking_param(&ThinkingConfig::Disabled);
         assert_eq!(param, None);

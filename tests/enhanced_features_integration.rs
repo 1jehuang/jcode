@@ -94,21 +94,25 @@ mod tests {
 
         // Add diagnostics
         let uri = url::Url::parse("file:///test.rs").unwrap();
-        let diagnostics = vec![
-            lsp_types::Diagnostic {
-                range: lsp_types::Range {
-                    start: lsp_types::Position { line: 0, character: 0 },
-                    end: lsp_types::Position { line: 0, character: 10 },
+        let diagnostics = vec![lsp_types::Diagnostic {
+            range: lsp_types::Range {
+                start: lsp_types::Position {
+                    line: 0,
+                    character: 0,
                 },
-                severity: Some(lsp_types::DiagnosticSeverity::ERROR),
-                code: None,
-                source: Some("test".to_string()),
-                message: "Test error".to_string(),
-                related_information: None,
-                tags: None,
-                data: None,
+                end: lsp_types::Position {
+                    line: 0,
+                    character: 10,
+                },
             },
-            ];
+            severity: Some(lsp_types::DiagnosticSeverity::ERROR),
+            code: None,
+            source: Some("test".to_string()),
+            message: "Test error".to_string(),
+            related_information: None,
+            tags: None,
+            data: None,
+        }];
 
         registry.update(&uri, Some(1), diagnostics);
 
@@ -304,10 +308,13 @@ mod tests {
         assert_eq!(state.version, 1);
 
         // Update state
-        manager.update(|state| {
-            state.config.model_name = "gpt-4".to_string();
-            state.ui.font_size = 16;
-        }).await.unwrap();
+        manager
+            .update(|state| {
+                state.config.model_name = "gpt-4".to_string();
+                state.ui.font_size = 16;
+            })
+            .await
+            .unwrap();
 
         // Verify update
         let state = manager.get_state().await;
@@ -320,10 +327,13 @@ mod tests {
     async fn test_appstate_selectors() {
         let manager = AppStateManager::new(50);
 
-        manager.update(|state| {
-            state.config.model_name = "test-model".to_string();
-            state.ui.theme = "light".to_string();
-        }).await.unwrap();
+        manager
+            .update(|state| {
+                state.config.model_name = "test-model".to_string();
+                state.ui.theme = "light".to_string();
+            })
+            .await
+            .unwrap();
 
         // Test selectors
         let model = manager.select::<String, _>(&ModelNameSelector).await;
@@ -339,9 +349,12 @@ mod tests {
 
         // Make multiple updates
         for i in 1..=3 {
-            manager.update(move |state| {
-                state.version += 1;  // Will be overwritten by manager
-            }).await.unwrap();
+            manager
+                .update(move |state| {
+                    state.version += 1; // Will be overwritten by manager
+                })
+                .await
+                .unwrap();
         }
 
         // Should have history
@@ -371,10 +384,17 @@ mod tests {
         let manager = AppStateManager::new(50);
 
         // Set custom data
-        manager.merge_custom_data([
-            ("key1".to_string(), serde_json::json!("value1")),
-            ("key2".to_string(), serde_json::json!(42)),
-        ].into_iter().collect()).await.unwrap();
+        manager
+            .merge_custom_data(
+                [
+                    ("key1".to_string(), serde_json::json!("value1")),
+                    ("key2".to_string(), serde_json::json!(42)),
+                ]
+                .into_iter()
+                .collect(),
+            )
+            .await
+            .unwrap();
 
         // Get custom data
         let value1 = manager.get_custom_value("key1").await;
@@ -393,12 +413,15 @@ mod tests {
     async fn test_appstate_summary() {
         let manager = AppStateManager::new(50);
 
-        manager.update(|state| {
-            state.session.id = "test-session".to_string();
-            state.session.message_count = 10;
-            state.session.tool_call_count = 5;
-            state.session.current_task = Some("Test task".to_string());
-        }).await.unwrap();
+        manager
+            .update(|state| {
+                state.session.id = "test-session".to_string();
+                state.session.message_count = 10;
+                state.session.tool_call_count = 5;
+                state.session.current_task = Some("Test task".to_string());
+            })
+            .await
+            .unwrap();
 
         let summary = manager.summary().await;
         assert!(summary.contains("test-session"));
@@ -411,10 +434,19 @@ mod tests {
     async fn test_batch_update() {
         let manager = AppStateManager::new(50);
 
-        batch_update(&manager, vec![
-            Box::new(|state| { state.config.model_name = "batched".to_string(); }),
-            Box::new(|state| { state.ui.theme = "custom".to_string(); }),
-        ]).await.unwrap();
+        batch_update(
+            &manager,
+            vec![
+                Box::new(|state| {
+                    state.config.model_name = "batched".to_string();
+                }),
+                Box::new(|state| {
+                    state.ui.theme = "custom".to_string();
+                }),
+            ],
+        )
+        .await
+        .unwrap();
 
         let state = manager.get_state().await;
         assert_eq!(state.config.model_name, "batched");
@@ -433,9 +465,12 @@ mod tests {
         let state_manager = create_state_manager_with_defaults().await;
 
         // Update state
-        state_manager.update(|state| {
-            state.config.model_name = "integration-test".to_string();
-        }).await.unwrap();
+        state_manager
+            .update(|state| {
+                state.config.model_name = "integration-test".to_string();
+            })
+            .await
+            .unwrap();
 
         // Use commands
         let ctx = CommandContext {

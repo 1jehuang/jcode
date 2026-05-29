@@ -39,87 +39,98 @@
 //! | `agent_context` | `AgentContext` | Central DI container assembling all traits |
 
 // --- Base Traits (pre-existing) ---
-pub mod completion;
 pub mod auth;
+pub mod completion;
 pub mod inference;
 pub mod memory;
 pub mod tools;
 
 // --- Phase 1 New Traits ---
+pub mod agent_context;
+pub mod event_bus;
+pub mod filesystem;
+pub mod inference_backend;
+pub mod memory_backend;
 pub mod session;
 pub mod tool_executor;
-pub mod inference_backend;
-pub mod filesystem;
-pub mod event_bus;
-pub mod memory_backend;
-pub mod agent_context;
 
 // ========================================================================
 // Re-exports — Public API surface
 // ========================================================================
 
 // --- Base traits (backward compatible) ---
-pub use completion::{CodeCompletion, CompletionCandidate, CompletionRequest};
 pub use auth::{
-    AuthProvider, AuthToken, UserInfo, Permission,
-    ApiKeyValidator, UserTier, AuthError,
+    ApiKeyValidator, AuthError, AuthProvider, AuthToken, Permission, UserInfo, UserTier,
 };
+pub use completion::{CodeCompletion, CompletionCandidate, CompletionRequest};
 pub use inference::{
-    InferenceEngine, InferenceRequest, InferenceResponse,
-    TokenUsage, ModelInfo, HealthStatus,
+    HealthStatus, InferenceEngine, InferenceRequest, InferenceResponse, ModelInfo, TokenUsage,
 };
-pub use memory::{MemoryStore, MemoryEntry, MemoryQuery, MemoryError, MemoryType};
-pub use tools::{ToolRegistry, ToolDefinition, ToolExecution};
+pub use memory::{MemoryEntry, MemoryError, MemoryQuery, MemoryStore, MemoryType};
+pub use tools::{ToolDefinition, ToolExecution, ToolRegistry};
 
 // --- Phase 1 new traits ---
-pub use session::{
-    SessionStore, SessionId, SessionState, SessionMeta,
-    StoredMessage, ContentBlock, MessageRole,
-    LoadedSession, SessionFilter, CompactionSnapshot,
-    SessionError, SessionMetaUpdate,
-};
-pub use tool_executor::{
-    ToolExecutor, ToolRequest, ToolResponse, ToolSchema,
-    ToolCategory, ExecutionMode, ToolContext,
-    ToolExecError, ToolExecutionRecord, ValidationResult,
-};
-pub use inference_backend::{
-    InferenceBackend, ChatCompletionRequest, ChatCompletionResponse,
-    ChatMessage, ChatRole, ChatContent, StreamChunk,
-    RoutedModelInfo, QuotaUsage, FallbackInfo,
-    ModelSelectionConstraints, InferenceUserTier,
-    // Response types
-    LogProbs, TokenLogProb, TopLogProb, Choice,
-    CompletionTokenUsage,
-    // Streaming types
-    StreamChunkType,
-    // Fallback types
-    FallbackReason,
+pub use event_bus::{
+    AgentTurnCompleted,
+    AgentTurnStarted,
+    BusEvent,
+    BusEventEnvelope,
+    BusHealth,
+    BusSubscriber,
+    EventBus,
+    EventBusError,
+    FileModified,
+    FileOperationType,
+    InferenceCompleted,
+    // Built-in events
+    SessionCreated,
+    SessionMessagesAppended,
+    SessionStateChanged,
+    SystemHealthChanged,
+    SystemStatus,
+    ToolExecuted,
 };
 pub use filesystem::{
-    VirtualFileSystem, FsError, FileMeta, FileEntry,
-    FileWriteResult, SearchResult, ContentMatch,
-    SearchOptions, FsEvent,
+    ContentMatch, FileEntry, FileMeta, FileWriteResult, FsError, FsEvent, SearchOptions,
+    SearchResult, VirtualFileSystem,
 };
-pub use event_bus::{
-    EventBus, BusSubscriber, BusEvent, BusHealth, EventBusError,
-    BusEventEnvelope,
-    // Built-in events
-    SessionCreated, SessionMessagesAppended, SessionStateChanged,
-    AgentTurnStarted, AgentTurnCompleted, ToolExecuted,
-    FileModified, FileOperationType,
-    InferenceCompleted,
-    SystemHealthChanged, SystemStatus,
+pub use inference_backend::{
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    ChatContent,
+    ChatMessage,
+    ChatRole,
+    Choice,
+    CompletionTokenUsage,
+    FallbackInfo,
+    // Fallback types
+    FallbackReason,
+    InferenceBackend,
+    InferenceUserTier,
+    // Response types
+    LogProbs,
+    ModelSelectionConstraints,
+    QuotaUsage,
+    RoutedModelInfo,
+    StreamChunk,
+    // Streaming types
+    StreamChunkType,
+    TokenLogProb,
+    TopLogProb,
 };
 pub use memory_backend::{
-    MemoryBackend, EnhancedMemoryEntry, EnhancedMemoryQuery,
-    VectorSearchResult, Reinforcement, MemoryScope, TrustLevel,
-    EnhancedMemoryStats, CleanupOptions, CleanupResult,
-    EnhancedMemoryUpdate, VectorSearchOptions,
+    CleanupOptions, CleanupResult, EnhancedMemoryEntry, EnhancedMemoryQuery, EnhancedMemoryStats,
+    EnhancedMemoryUpdate, MemoryBackend, MemoryScope, Reinforcement, TrustLevel,
+    VectorSearchOptions, VectorSearchResult,
+};
+pub use session::{
+    CompactionSnapshot, ContentBlock, LoadedSession, MessageRole, SessionError, SessionFilter,
+    SessionId, SessionMeta, SessionMetaUpdate, SessionState, SessionStore, StoredMessage,
+};
+pub use tool_executor::{
+    ExecutionMode, ToolCategory, ToolContext, ToolExecError, ToolExecutionRecord, ToolExecutor,
+    ToolRequest, ToolResponse, ToolSchema, ValidationResult,
 };
 
 // --- Assembly ---
-pub use agent_context::{
-    AgentContext, AgentContextBuilder, AppConfig, AppMode,
-    RequestMetadata,
-};
+pub use agent_context::{AgentContext, AgentContextBuilder, AppConfig, AppMode, RequestMetadata};

@@ -16,7 +16,7 @@ use super::super::crdt::{CrdtOperation, LogicalClock, CrdtNodeId};
 pub struct WebSocketCollabServer {
     sessions: Arc<RwLock<HashMap<String, SessionData>>>,
     pending_messages: Arc<Mutex<HashMap<String, Vec<CollabMessage>>>>,
-    config: ServerConfig,
+    config: CollabServerConfig,
 }
 
 /// 会话数据
@@ -26,9 +26,9 @@ struct SessionData {
     version: LogicalClock,
 }
 
-/// 服务器配置
+/// 协作服务器配置
 #[derive(Debug, Clone)]
-pub struct ServerConfig {
+pub struct CollabServerConfig {
     pub port: u16,
     pub max_participants: usize,
     pub message_buffer_size: usize,
@@ -36,7 +36,7 @@ pub struct ServerConfig {
     pub max_message_size: usize,
 }
 
-impl Default for ServerConfig {
+impl Default for CollabServerConfig {
     fn default() -> Self {
         Self {
             port: 8080,

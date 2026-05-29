@@ -3,7 +3,7 @@
 //! Pre-defined messages used across different test scenarios to ensure
 //! consistency and reduce duplication.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Simple greeting message for basic connectivity tests
 pub const SIMPLE_GREETING: &str = "Hello, CarpAI!";

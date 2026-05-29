@@ -1,0 +1,4 @@
+error: failed to parse manifest at `d:\studying\Codecargo\CarpAI\Cargo.toml`
+
+Caused by:
+  feature `enterprise` includes `dep:jcode-auth`, but `jcode-auth` is not listed as a dependency

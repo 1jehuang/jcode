@@ -18,9 +18,9 @@
 //!    - `carpai-server` → `PgSessionStore` / `RedisSessionStore` (shared DB)
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use chrono::{DateTime, Utc};
 
 // ========================================================================
 // Core Types
@@ -37,11 +37,15 @@ impl std::fmt::Display for SessionId {
 }
 
 impl From<String> for SessionId {
-    fn from(s: String) -> Self { SessionId(s) }
+    fn from(s: String) -> Self {
+        SessionId(s)
+    }
 }
 
 impl From<&str> for SessionId {
-    fn from(s: &str) -> Self { SessionId(s.to_string()) }
+    fn from(s: &str) -> Self {
+        SessionId(s.to_string())
+    }
 }
 
 /// Session lifecycle states
@@ -125,7 +129,9 @@ pub enum MessageRole {
 /// Content block within a message (multi-modal / multi-part)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ContentBlock {
-    Text { text: String },
+    Text {
+        text: String,
+    },
     ToolUse {
         id: String,
         name: String,
@@ -137,7 +143,10 @@ pub enum ContentBlock {
         is_error: bool,
     },
     /// Thinking/reasoning block (for models with extended thinking)
-    Thinking { text: String, signature: Option<String> },
+    Thinking {
+        text: String,
+        signature: Option<String>,
+    },
 }
 
 /// Token usage per message
@@ -216,16 +225,10 @@ pub trait SessionStore: Send + Sync {
     // --- CRUD ---
 
     /// Create a new session with initial metadata
-    async fn create_session(
-        &self,
-        meta: SessionMeta,
-    ) -> Result<SessionId, SessionError>;
+    async fn create_session(&self, meta: SessionMeta) -> Result<SessionId, SessionError>;
 
     /// Load full session (metadata + all messages)
-    async fn load_session(
-        &self,
-        id: &SessionId,
-    ) -> Result<Option<LoadedSession>, SessionError>;
+    async fn load_session(&self, id: &SessionId) -> Result<Option<LoadedSession>, SessionError>;
 
     /// Update session metadata (title, state, working_dir, etc.)
     async fn update_meta(
@@ -235,11 +238,7 @@ pub trait SessionStore: Send + Sync {
     ) -> Result<(), SessionError>;
 
     /// Delete a session (soft-delete by default; hard-delete via flag)
-    async fn delete_session(
-        &self,
-        id: &SessionId,
-        hard: bool,
-    ) -> Result<(), SessionError>;
+    async fn delete_session(&self, id: &SessionId, hard: bool) -> Result<(), SessionError>;
 
     // --- Messages ---
 
@@ -271,11 +270,7 @@ pub trait SessionStore: Send + Sync {
     // --- State Transitions ---
 
     /// Transition session state (validates transition legality)
-    async fn set_state(
-        &self,
-        id: &SessionId,
-        new_state: SessionState,
-    ) -> Result<(), SessionError>;
+    async fn set_state(&self, id: &SessionId, new_state: SessionState) -> Result<(), SessionError>;
 
     // --- Compaction ---
 
@@ -296,16 +291,10 @@ pub trait SessionStore: Send + Sync {
     // --- Listing / Search ---
 
     /// List sessions matching filter
-    async fn list_sessions(
-        &self,
-        filter: SessionFilter,
-    ) -> Result<Vec<SessionMeta>, SessionError>;
+    async fn list_sessions(&self, filter: SessionFilter) -> Result<Vec<SessionMeta>, SessionError>;
 
     /// Count sessions matching filter (for pagination)
-    async fn count_sessions(
-        &self,
-        filter: &SessionFilter,
-    ) -> Result<usize, SessionError>;
+    async fn count_sessions(&self, filter: &SessionFilter) -> Result<usize, SessionError>;
 }
 
 // ========================================================================
@@ -340,7 +329,10 @@ pub enum SessionError {
     NotFound(String),
 
     #[error("Invalid state transition: {from} → {to}")]
-    InvalidTransition { from: SessionState, to: SessionState },
+    InvalidTransition {
+        from: SessionState,
+        to: SessionState,
+    },
 
     #[error("Session conflict: concurrent modification detected")]
     Conflict,
@@ -352,7 +344,11 @@ pub enum SessionError {
     Serialization(String),
 
     #[error("Quota exceeded for owner {owner}: limit={limit}, current={current}")]
-    QuotaExceeded { owner: String, limit: usize, current: usize },
+    QuotaExceeded {
+        owner: String,
+        limit: usize,
+        current: usize,
+    },
 
     #[error("Internal error: {0}")]
     Internal(#[from] anyhow::Error),
@@ -403,15 +399,25 @@ mod tests {
             (SessionState::Archived, SessionState::Deleted),
         ];
         for (from, to) in valid.iter() {
-            assert!(from.can_transition_to(to), "{:?} → {:?} should be valid", from, to);
+            assert!(
+                from.can_transition_to(to),
+                "{:?} → {:?} should be valid",
+                from,
+                to
+            );
         }
 
         let invalid = [
-            (SessionState::Archived, SessionState::Active),   // cannot un-archive normally
-            (SessionState::Deleted, SessionState::Paused),    // deleted → paused illegal
+            (SessionState::Archived, SessionState::Active), // cannot un-archive normally
+            (SessionState::Deleted, SessionState::Paused),  // deleted → paused illegal
         ];
         for (from, to) in invalid.iter() {
-            assert!(!from.can_transition_to(to), "{:?} → {:?} should be invalid", from, to);
+            assert!(
+                !from.can_transition_to(to),
+                "{:?} → {:?} should be invalid",
+                from,
+                to
+            );
         }
     }
 
@@ -423,7 +429,9 @@ mod tests {
 
     #[test]
     fn test_content_block_serialization() {
-        let block = ContentBlock::Text { text: "hello".into() };
+        let block = ContentBlock::Text {
+            text: "hello".into(),
+        };
         let json = serde_json::to_string(&block).unwrap();
         assert!(json.contains("text"));
     }

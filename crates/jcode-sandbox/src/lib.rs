@@ -18,26 +18,26 @@
 //   - src/utils/permissions/yoloClassifier.ts — AI 分类器
 // ════════════════════════════════════════════════════════════════
 
-mod types;
+mod auto_mode;
+mod command_sandbox;
+mod denial_tracker;
 mod permission_engine;
 mod rule_parser;
 mod safety_checker;
-mod command_sandbox;
-mod denial_tracker;
 mod ssrf_guard;
+mod types;
 #[cfg(feature = "ai-classifier")]
-mod yolo_classifier;
-mod auto_mode; // AutoMode 状态机
+mod yolo_classifier; // AutoMode 状态机
 
-pub use types::*;
-pub use permission_engine::{PermissionEngine, PermissionRequest, EngineConfig};
+pub use auto_mode::{AutoModeEvent, AutoModeState, AutoModeStateMachine};
+pub use command_sandbox::CommandSandbox;
+pub use denial_tracker::DegradationAction;
+pub use denial_tracker::DenialTracker;
+pub use permission_engine::{EngineConfig, PermissionEngine, PermissionRequest};
 pub use rule_parser::PermissionRuleParser;
 pub use safety_checker::{SafetyChecker, ToolSafetyRequest};
-pub use command_sandbox::CommandSandbox;
-pub use denial_tracker::DenialTracker;
-pub use denial_tracker::DegradationAction;
-pub use ssrf_guard::{SsrfGuard, SsrfGuardConfig, SsrfCheckResult};
-pub use auto_mode::{AutoModeStateMachine, AutoModeEvent, AutoModeState};
+pub use ssrf_guard::{SsrfCheckResult, SsrfGuard, SsrfGuardConfig};
+pub use types::*;
 
 /// 默认连续拒绝阈值 (触发降级)
 pub const DEFAULT_DENIAL_THRESHOLD: u32 = 3;
@@ -52,7 +52,7 @@ pub const YOLO_AUTO_FALLBACK_AFTER: u32 = 3;
 pub const DEFAULT_BASH_TIMEOUT_SECS: u64 = 120;
 
 /// 最大输出大小 (字节)
-pub const MAX_COMMAND_OUTPUT_SIZE: usize = 10 * 1024 * 1024;  // 10MB
+pub const MAX_COMMAND_OUTPUT_SIZE: usize = 10 * 1024 * 1024; // 10MB
 
 #[cfg(test)]
 mod tests {
@@ -61,17 +61,17 @@ mod tests {
     #[test]
     fn test_permission_mode_values() {
         assert_eq!(PermissionMode::default(), PermissionMode::Default);
-        assert!(PermissionMode::Default < PermissionMode::Auto);  // Default < Auto in strictness
+        assert!(PermissionMode::Default < PermissionMode::Auto); // Default < Auto in strictness
     }
 
     #[test]
     fn test_rule_parsing() {
         let parser = PermissionRuleParser::new();
-        
+
         // 精确匹配
         let rule = parser.parse("Read(./src/main.ts)").unwrap();
         assert_eq!(rule.tool_name, "Read");
-        
+
         // 前缀匹配
         let rule2 = parser.parse("Bash(git status:*)").unwrap();
         assert_eq!(rule2.match_type, RuleMatch::Prefix);
@@ -80,11 +80,11 @@ mod tests {
     #[test]
     fn test_safety_check_sensitive_paths() {
         let checker = SafetyChecker::new();
-        
+
         // .git 目录应触发安全检查
         let result = checker.check_path(".git/config");
         assert!(!result.is_safe());
-        
+
         // 普通 src 文件应通过
         let result2 = checker.check_path("src/main.rs");
         assert!(result2.is_safe());
@@ -93,13 +93,13 @@ mod tests {
     #[test]
     fn test_command_severity_classification() {
         let sandbox = CommandSandbox::new();
-        
+
         // 危险命令
         assert_eq!(
             sandbox.classify_command("rm -rf /"),
             Some(CommandSeverity::Critical)
         );
-        
+
         // 安全的只读命令
         assert_eq!(
             sandbox.classify_command("cat file.txt"),

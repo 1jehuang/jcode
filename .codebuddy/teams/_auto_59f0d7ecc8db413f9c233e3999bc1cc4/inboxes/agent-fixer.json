@@ -1,0 +1,20 @@
+[
+  {
+    "id": "msg-1779688129186-5fqb0p",
+    "from": "team-lead",
+    "to": "agent-fixer",
+    "type": "message",
+    "content": "Report your current status and what you've completed so far.",
+    "timestamp": "2026-05-25T05:48:49.186Z",
+    "read": true
+  },
+  {
+    "id": "shutdown-1779688602772",
+    "from": "team-lead",
+    "to": "agent-fixer",
+    "type": "shutdown_request",
+    "content": "{\"type\":\"shutdown_request\",\"request_id\":\"shutdown-1779688602772\",\"reason\":\"Your work is done, thanks!\",\"from\":\"team-lead\",\"timestamp\":\"2026-05-25T05:56:42.772Z\"}",
+    "timestamp": "2026-05-25T05:56:42.772Z",
+    "read": true
+  }
+]

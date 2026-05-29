@@ -9,14 +9,14 @@
 //! 4. **State Snapshot**: Save/restore KV Cache for fast recovery
 //! 5. **Health Probes**: Continuous health checking during transitions
 
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{RwLock, Mutex};
+use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinHandle;
-use tracing::{info, warn, error, debug};
-use serde::{Serialize, Deserialize};
-use chrono::{DateTime, Utc};
+use tracing::{debug, info, warn};
 
 // ============================================================================
 // Instance State Management
@@ -80,7 +80,7 @@ impl Default for GracefulConfig {
 #[derive(Debug, Clone)]
 pub struct TrackedInstance {
     pub model_name: String,
-    pub instance_id: String,  // Unique ID for blue-green deployments
+    pub instance_id: String, // Unique ID for blue-green deployments
     pub port: u16,
     pub api_url: String,
     pub state: InstanceState,
@@ -88,7 +88,7 @@ pub struct TrackedInstance {
     pub draining_since: Option<DateTime<Utc>>,
     pub active_request_count: u64,
     pub total_requests_served: u64,
-    pub version: String,  // Model version for hot-switching
+    pub version: String, // Model version for hot-switching
 }
 
 impl TrackedInstance {
@@ -194,9 +194,7 @@ impl SnapshotManager {
                 || path.extension().and_then(|s| s.to_str()) == Some("bin");
 
             if should_clean {
-                let stem = path.file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("");
+                let _stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
 
                 // For .bin files, check corresponding .json metadata
                 if path.extension().and_then(|s| s.to_str()) == Some("bin") {
@@ -204,7 +202,8 @@ impl SnapshotManager {
                     if json_path.exists() {
                         let content = std::fs::read_to_string(&json_path).ok();
                         if let Some(content) = content {
-                            if let Ok(metadata) = serde_json::from_str::<SnapshotMetadata>(&content) {
+                            if let Ok(metadata) = serde_json::from_str::<SnapshotMetadata>(&content)
+                            {
                                 if metadata.timestamp < cutoff {
                                     std::fs::remove_file(&path)?;
                                     std::fs::remove_file(json_path)?;
@@ -254,7 +253,7 @@ impl SnapshotManager {
         let timestamp = Utc::now().timestamp_millis();
         let snapshot_name = format!("{}_{}", instance_id, timestamp);
         let bin_path = format!("{}/{}.bin", self.snapshot_dir, snapshot_name);
-        let json_path = format!("{}/{}.json", self.snapshot_dir, snapshot_name);
+        let _json_path = format!("{}/{}.json", self.snapshot_dir, snapshot_name);
 
         // Try to fetch KV Cache state from llama.cpp internal API
         // Note: This endpoint may not be available in all llama.cpp versions
@@ -265,7 +264,12 @@ impl SnapshotManager {
         let mut layer_count = 0;
         let mut size_bytes = 0;
 
-        match client.get(&api_url).timeout(Duration::from_secs(10)).send().await {
+        match client
+            .get(&api_url)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+        {
             Ok(response) if response.status().is_success() => {
                 let seq_len_header = response.headers().get("x-sequence-length").cloned();
                 let layers_header = response.headers().get("x-layer-count").cloned();
@@ -339,7 +343,7 @@ impl SnapshotManager {
         let json_path = format!("{}/{}.json", self.snapshot_dir, snapshot_name);
 
         // Load metadata
-        let metadata = if std::path::Path::new(&json_path).exists() {
+        let _metadata = if std::path::Path::new(&json_path).exists() {
             let content = std::fs::read_to_string(&json_path)?;
             let meta: SnapshotMetadata = serde_json::from_str(&content)?;
             info!(
@@ -409,7 +413,8 @@ impl SnapshotManager {
                     let path = entry.path();
                     if path.extension().and_then(|s| s.to_str()) == Some("json") {
                         if let Ok(content) = std::fs::read_to_string(&path) {
-                            if let Ok(metadata) = serde_json::from_str::<SnapshotMetadata>(&content) {
+                            if let Ok(metadata) = serde_json::from_str::<SnapshotMetadata>(&content)
+                            {
                                 // Filter by model name if specified
                                 if model_name.map_or(true, |m| metadata.model_name == m) {
                                     snapshots.push(metadata);
@@ -427,7 +432,10 @@ impl SnapshotManager {
     }
 
     /// Delete a specific snapshot
-    pub fn delete_snapshot(&self, snapshot_name: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    pub fn delete_snapshot(
+        &self,
+        snapshot_name: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let bin_path = format!("{}/{}.bin", self.snapshot_dir, snapshot_name);
         let json_path = format!("{}/{}.json", self.snapshot_dir, snapshot_name);
 
@@ -509,10 +517,7 @@ impl HealthChecker {
     }
 
     /// Continuous health monitoring
-    pub fn start_monitoring(
-        &self,
-        instance: Arc<RwLock<TrackedInstance>>,
-    ) -> JoinHandle<()> {
+    pub fn start_monitoring(&self, instance: Arc<RwLock<TrackedInstance>>) -> JoinHandle<()> {
         let checker = self.clone();
         let interval = self.check_interval;
 
@@ -549,6 +554,7 @@ impl Clone for HealthChecker {
 // ============================================================================
 
 /// Main manager for graceful operations
+#[allow(dead_code)]
 pub struct GracefulManager {
     config: GracefulConfig,
     instances: Arc<RwLock<HashMap<String, Vec<Arc<RwLock<TrackedInstance>>>>>>,
@@ -560,15 +566,17 @@ pub struct GracefulManager {
 impl GracefulManager {
     pub fn new(config: GracefulConfig) -> Self {
         let snapshot_manager = if config.enable_snapshots {
-            let dir = config.snapshot_dir.clone().unwrap_or_else(|| "./snapshots".to_string());
+            let dir = config
+                .snapshot_dir
+                .clone()
+                .unwrap_or_else(|| "./snapshots".to_string());
             Some(Arc::new(Mutex::new(SnapshotManager::new(dir))))
         } else {
             None
         };
 
-        let health_checker = HealthChecker::new(
-            Duration::from_millis(config.health_check_interval_ms)
-        );
+        let health_checker =
+            HealthChecker::new(Duration::from_millis(config.health_check_interval_ms));
 
         Self {
             config,
@@ -588,7 +596,10 @@ impl GracefulManager {
         self.health_checker.start_monitoring(arc_inst.clone());
 
         let mut instances = self.instances.write().await;
-        instances.entry(model).or_insert_with(Vec::new).push(arc_inst);
+        instances
+            .entry(model)
+            .or_insert_with(Vec::new)
+            .push(arc_inst);
 
         info!("Registered new instance");
     }
@@ -659,14 +670,20 @@ impl GracefulManager {
         if let Some(ref snapshot_mgr) = self.snapshot_manager {
             info!("Saving KV Cache snapshot for {}", instance_id);
             let snapshot_mgr = snapshot_mgr.lock().await;
-            match snapshot_mgr.save_kv_cache_snapshot(
-                instance_id,
-                model_name,
-                target_instance.read().await.port,
-                &format!("shutdown-{}", instance_id),
-            ).await {
+            match snapshot_mgr
+                .save_kv_cache_snapshot(
+                    instance_id,
+                    model_name,
+                    target_instance.read().await.port,
+                    &format!("shutdown-{}", instance_id),
+                )
+                .await
+            {
                 Ok(snapshot_name) => info!("Snapshot saved successfully: {}", snapshot_name),
-                Err(e) => warn!("Failed to save snapshot: {}. This is expected if llama.cpp doesn't support KV Cache export yet.", e),
+                Err(e) => warn!(
+                    "Failed to save snapshot: {}. This is expected if llama.cpp doesn't support KV Cache export yet.",
+                    e
+                ),
             }
         }
 
@@ -696,10 +713,7 @@ impl GracefulManager {
         old_instance_id: &str,
         new_instance: TrackedInstance,
     ) -> anyhow::Result<()> {
-        info!(
-            "Starting hot-swap: {} -> new instance",
-            old_instance_id
-        );
+        info!("Starting hot-swap: {} -> new instance", old_instance_id);
 
         // Step 1: Register new instance
         let new_arc = Arc::new(RwLock::new(new_instance.clone()));
@@ -735,7 +749,9 @@ impl GracefulManager {
         info!("New instance ready, draining old instance...");
 
         // Step 3: Drain old instance (new requests go to new instance)
-        self.graceful_shutdown(model_name, old_instance_id).await.ok();
+        self.graceful_shutdown(model_name, old_instance_id)
+            .await
+            .ok();
 
         info!(
             "Hot-swap complete for {}: {} -> {}",
@@ -861,11 +877,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_instance_lifecycle() {
-        let mut instance = TrackedInstance::new(
-            "test-model".to_string(),
-            18000,
-            "v1.0".to_string(),
-        );
+        let mut instance =
+            TrackedInstance::new("test-model".to_string(), 18000, "v1.0".to_string());
 
         assert_eq!(instance.state, InstanceState::Initializing);
         assert!(!instance.state.can_accept_requests());
@@ -897,11 +910,7 @@ mod tests {
         let config = GracefulConfig::default();
         let manager = GracefulManager::new(config);
 
-        let instance = TrackedInstance::new(
-            "qwen-3.6-max".to_string(),
-            18000,
-            "v1.0".to_string(),
-        );
+        let instance = TrackedInstance::new("qwen-3.6-max".to_string(), 18000, "v1.0".to_string());
 
         manager.register_instance(instance).await;
 

@@ -2,7 +2,6 @@
 //! Memory Advanced Operations - Complex memory manipulations
 
 #[allow(dead_code)]
-
 use crate::memory::core_types::{EnhancedMemoryEntry, MemoryUpdate, Reinforcement};
 use std::collections::HashMap;
 
@@ -49,7 +48,7 @@ impl AdvancedMemoryOps {
             let current_trust = memory.trust_level as i32;
             let adjustment = (reinforcement.strength * 2.0) as i32; // -2 to +2
             let new_trust = (current_trust + adjustment).clamp(0, 4) as u8;
-            
+
             memory.trust_level = match new_trust {
                 0 => crate::memory::core_types::TrustLevel::Unverified,
                 1 => crate::memory::core_types::TrustLevel::Low,
@@ -57,7 +56,7 @@ impl AdvancedMemoryOps {
                 3 => crate::memory::core_types::TrustLevel::High,
                 _ => crate::memory::core_types::TrustLevel::Verified,
             };
-            
+
             true
         } else {
             false
@@ -69,7 +68,7 @@ impl AdvancedMemoryOps {
         if let (Some(m1), Some(m2)) = (self.memories.get(id1), self.memories.get(id2)) {
             let merged_content = format!("{}\n{}", m1.content, m2.content);
             let new_id = format!("merged_{}_{}", id1, id2);
-            
+
             let merged = EnhancedMemoryEntry {
                 id: new_id.clone(),
                 content: merged_content,
@@ -82,11 +81,11 @@ impl AdvancedMemoryOps {
                 access_count: m1.access_count + m2.access_count,
                 last_accessed: std::cmp::max(m1.last_accessed, m2.last_accessed),
             };
-            
+
             self.memories.remove(id1);
             self.memories.remove(id2);
             self.memories.insert(new_id.clone(), merged);
-            
+
             Some(new_id)
         } else {
             None

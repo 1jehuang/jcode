@@ -1,43 +1,56 @@
-// TODO: This module is scaffolding — types will be aligned with carpai-internal in Phase 1C
-//! Protocol Adapters for External Memory Systems
-//!
-//! TODO: Implement adapters for:
-//! - Redis (via redis-rs)
-//! - PostgreSQL (via sqlx)
-//! - SQLite (via rusqlite)
-//! - Remote gRPC memory service
+use serde::{Serialize, Deserialize};
 
-#[allow(dead_code)]
-
-use std::collections::HashMap;
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProtocolAdapterConfig {
-    pub adapter_type: AdapterType,
-    pub connection_string: String,
-    pub pool_size: usize,
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryStateSnapshot {
+    Idle,
+    Embedding,
+    SidecarChecking { count: usize },
+    FoundRelevant { count: usize },
+    Extracting { reason: String },
+    Maintaining { phase: String },
+    ToolAction { action: String, detail: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum AdapterType {
-    Local,
-    Redis,
-    PostgreSQL,
-    SQLite,
-    GrpcRemote,
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryStepStatusSnapshot {
+    Pending,
+    Running,
+    Done,
+    Error,
+    Skipped,
 }
 
-#[derive(Debug, Clone)]
-pub struct ProtocolAdapter {
-    config: ProtocolAdapterConfig,
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryStepResultSnapshot {
+    pub summary: String,
+    pub latency_ms: u64,
 }
 
-impl ProtocolAdapter {
-    pub fn new(config: ProtocolAdapterConfig) -> Self {
-        Self { config }
-    }
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryPipelineSnapshot {
+    pub search: MemoryStepStatusSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_result: Option<MemoryStepResultSnapshot>,
+    pub verify: MemoryStepStatusSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_result: Option<MemoryStepResultSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_progress: Option<(usize, usize)>,
+    pub inject: MemoryStepStatusSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inject_result: Option<MemoryStepResultSnapshot>,
+    pub maintain: MemoryStepStatusSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintain_result: Option<MemoryStepResultSnapshot>,
+}
 
-    // TODO: Implement bridge methods to convert between
-    // internal EnhancedMemoryEntry and external storage formats
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryActivitySnapshot {
+    pub state: MemoryStateSnapshot,
+    #[serde(default)]
+    pub state_age_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<MemoryPipelineSnapshot>,
 }

@@ -10,18 +10,23 @@
 //! - 余弦相似度 + 混合排序
 //! - 元数据过滤
 
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
-use anyhow::Result;
 
 /// 向量数据库 trait (抽象后端)
 pub trait VectorDatabase: Send + Sync {
     /// 插入向量
-    fn insert(&mut self, id: &str, vector: Vec<f32>, metadata: HashMap<String, String>) -> Result<()>;
+    fn insert(
+        &mut self,
+        id: &str,
+        vector: Vec<f32>,
+        metadata: HashMap<String, String>,
+    ) -> Result<()>;
 
     /// 搜索最相似的向量
     fn search(&self, query: &[f32], top_k: usize) -> Result<Vec<VectorSearchResult>>;
@@ -83,35 +88,35 @@ impl VectorDatabase for InMemoryVectorDB {
         metadata: HashMap<String, String>,
     ) -> Result<()> {
         let vm = VectorMetadata {
-            file_path: metadata.get("file_path")
+            file_path: metadata
+                .get("file_path")
                 .map(PathBuf::from)
                 .unwrap_or_default(),
             symbol_name: metadata.get("symbol_name").cloned(),
             kind: metadata.get("kind").cloned(),
             snippet: metadata.get("snippet").cloned(),
             language: metadata.get("language").cloned(),
-            start_line: metadata.get("start_line")
-                .and_then(|s| s.parse().ok()),
-            end_line: metadata.get("end_line")
-                .and_then(|s| s.parse().ok()),
+            start_line: metadata.get("start_line").and_then(|s| s.parse().ok()),
+            end_line: metadata.get("end_line").and_then(|s| s.parse().ok()),
         };
-        
+
         self.vectors.insert(id.to_string(), (vector, vm));
         Ok(())
     }
 
     fn search(&self, query: &[f32], top_k: usize) -> Result<Vec<VectorSearchResult>> {
-        let mut results: Vec<(String, f64)> = self.vectors
+        let mut results: Vec<(String, f64)> = self
+            .vectors
             .iter()
             .map(|(id, (vec, _meta))| {
                 let score = cosine_similarity(query, vec);
                 (id.clone(), score)
             })
             .collect();
-        
+
         // 按分数降序排序
         results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
-        
+
         Ok(results
             .into_iter()
             .take(top_k)
@@ -165,10 +170,10 @@ pub struct SimilarFunctionResult {
 pub struct SemanticIndexConfig {
     /// 向量维度
     pub dimensions: usize,
-    
+
     /// 默认返回数量
     pub default_top_k: usize,
-    
+
     /// 最小相似度阈值
     pub min_similarity_threshold: f64,
 }
@@ -187,10 +192,10 @@ impl Default for SemanticIndexConfig {
 pub struct SemanticIndex {
     /// 向量数据库
     db: Arc<RwLock<Box<dyn VectorDatabase>>>,
-    
+
     /// 配置
     config: SemanticIndexConfig,
-    
+
     /// 统计信息
     stats: Arc<RwLock<SemanticStats>>,
 }
@@ -230,7 +235,7 @@ impl SemanticIndex {
     ) -> Result<()> {
         let mut db = self.db.write().await;
         db.insert(id, embedding.to_vec(), metadata)?;
-        
+
         debug!(id = %id, "Code chunk indexed");
         Ok(())
     }
@@ -258,22 +263,22 @@ impl SemanticIndex {
         top_k: Option<usize>,
     ) -> Result<Vec<SemanticSearchResult>> {
         let start = std::time::Instant::now();
-        
+
         let k = top_k.unwrap_or(self.config.default_top_k);
         let mut db = self.db.write().await;
         let results = db.search(query_embedding, k)?;
-        
+
         let duration_ms = start.elapsed().as_millis() as f64;
-        
+
         // 更新统计
         {
             let mut stats = self.stats.write().await;
             stats.total_queries += 1;
             stats.avg_query_latency_ms =
                 (stats.avg_query_latency_ms * (stats.total_queries - 1) as f64 + duration_ms)
-                / stats.total_queries as f64;
+                    / stats.total_queries as f64;
         }
-        
+
         // 过滤低相关性结果并转换格式
         let final_results: Vec<SemanticSearchResult> = results
             .into_iter()
@@ -287,7 +292,7 @@ impl SemanticIndex {
                 end_line: r.metadata.end_line,
             })
             .collect();
-        
+
         Ok(final_results)
     }
 
@@ -305,20 +310,23 @@ impl SemanticIndex {
             .into_iter()
             .filter(|r| !exclude_files.contains(&r.metadata.file_path))
             .collect();
-        
+
         // 仅保留函数类型的匹配
         let functions: Vec<SimilarFunctionResult> = filtered_results
             .into_iter()
             .filter(|r| r.metadata.kind.as_deref() == Some("function"))
             .map(|r| SimilarFunctionResult {
                 file_path: r.metadata.file_path.clone(),
-                function_name: r.metadata.symbol_name.unwrap_or_else(|| "anonymous".to_string()),
+                function_name: r
+                    .metadata
+                    .symbol_name
+                    .unwrap_or_else(|| "anonymous".to_string()),
                 similarity: r.score,
                 snippet: r.metadata.snippet.unwrap_or_default(),
             })
             .take(limit)
             .collect();
-        
+
         Ok(functions)
     }
 
@@ -338,7 +346,7 @@ impl SemanticIndex {
     pub async fn get_stats(&self) -> SemanticStats {
         let stats = self.stats.read().await.clone();
         let db_len = self.len().await;
-        
+
         SemanticStats {
             total_vectors: db_len,
             ..stats
@@ -351,26 +359,21 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     if a.len() != b.len() || a.is_empty() {
         return 0.0;
     }
-    
-    let dot_product: f64 = a.iter()
+
+    let dot_product: f64 = a
+        .iter()
         .zip(b.iter())
         .map(|(x, y)| *x as f64 * *y as f64)
         .sum();
-    
-    let magnitude_a: f64 = a.iter()
-        .map(|x| (*x as f64).powi(2))
-        .sum::<f64>()
-        .sqrt();
-    
-    let magnitude_b: f64 = b.iter()
-        .map(|x| (*x as f64).powi(2))
-        .sum::<f64>()
-        .sqrt();
-    
+
+    let magnitude_a: f64 = a.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
+
+    let magnitude_b: f64 = b.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
+
     if magnitude_a == 0.0 || magnitude_b == 0.0 {
         return 0.0;
     }
-    
+
     dot_product / (magnitude_a * magnitude_b)
 }
 
@@ -381,28 +384,30 @@ mod tests {
     #[tokio::test]
     async fn test_index_and_search() {
         let idx = SemanticIndex::with_defaults();
-        
+
         // 创建测试向量
         let vec1 = vec![1.0, 0.0, 0.0];
         let vec2 = vec![0.9, 0.1, 0.0]; // 与 vec1 相似
         let vec3 = vec![0.0, 1.0, 0.0]; // 与 vec1 不相似
-        
+
         let mut meta1 = HashMap::new();
         meta1.insert("file_path".to_string(), "src/a.rs".to_string());
         meta1.insert("symbol_name".to_string(), "func_a".to_string());
         meta1.insert("kind".to_string(), "function".to_string());
-        
+
         let mut meta2 = HashMap::new();
         meta2.insert("file_path".to_string(), "src/b.rs".to_string());
         meta2.insert("symbol_name".to_string(), "func_b".to_string());
         meta2.insert("kind".to_string(), "function".to_string());
-        
+
         idx.index_code_chunk("chunk1", &vec1, meta1).await.unwrap();
         idx.index_code_chunk("chunk2", &vec2, meta2).await.unwrap();
-        idx.index_code_chunk("chunk3", &vec3, HashMap::new()).await.unwrap();
-        
+        idx.index_code_chunk("chunk3", &vec3, HashMap::new())
+            .await
+            .unwrap();
+
         assert_eq!(idx.len().await, 3);
-        
+
         // 搜索与 vec1 相似的
         let results = idx.semantic_search(&vec1, None).await.unwrap();
         assert!(!results.is_empty());
@@ -414,10 +419,10 @@ mod tests {
         let v1 = vec![1.0, 0.0];
         let v2 = vec![1.0, 0.0];
         assert!((cosine_similarity(&v1, &v2) - 1.0).abs() < 0.001); // 完全相同
-        
+
         let v3 = vec![0.0, 1.0];
         assert!((cosine_similarity(&v1, &v3)).abs() < 0.001); // 正交
-        
+
         let v4 = vec![];
         assert_eq!(cosine_similarity(&v1, &v4), 0.0); // 空向量
     }
@@ -425,14 +430,16 @@ mod tests {
     #[tokio::test]
     async fn test_delete() {
         let idx = SemanticIndex::with_defaults();
-        
-        idx.index_code_chunk("test", &[1.0, 0.0], HashMap::new()).await.unwrap();
+
+        idx.index_code_chunk("test", &[1.0, 0.0], HashMap::new())
+            .await
+            .unwrap();
         assert_eq!(idx.len().await, 1);
-        
+
         let deleted = idx.delete("test").await.unwrap();
         assert!(deleted);
         assert_eq!(idx.len().await, 0);
-        
+
         let deleted_again = idx.delete("test").await.unwrap();
         assert!(!deleted_again); // 再次删除应返回 false
     }
@@ -440,22 +447,24 @@ mod tests {
     #[tokio::test]
     async fn test_find_similar_functions() {
         let idx = SemanticIndex::with_defaults();
-        
+
         // 添加几个"函数"
         for i in 0..5 {
             let mut meta = HashMap::new();
             meta.insert("file_path".to_string(), format!("src/file{}.rs", i));
             meta.insert("symbol_name".to_string(), format!("func_{}", i));
             meta.insert("kind".to_string(), "function".to_string());
-            
+
             // 创建逐渐不相似的向量
             let base_vec = vec![1.0 - (i as f32 * 0.2), i as f32 * 0.2, 0.0];
-            idx.index_code_chunk(&format!("func_{}", i), &base_vec, meta).await.unwrap();
+            idx.index_code_chunk(&format!("func_{}", i), &base_vec, meta)
+                .await
+                .unwrap();
         }
-        
+
         let query = vec![1.0, 0.0, 0.0];
         let similar = idx.find_similar_functions(&query, &[], 3).await.unwrap();
-        
+
         assert_eq!(similar.len(), 3);
         assert_eq!(similar[0].function_name, "func_0"); // 最相似的应该是 func_0
         assert!(similar[0].similarity > similar[1].similarity); // 递减顺序

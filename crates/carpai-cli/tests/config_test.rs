@@ -2,8 +2,8 @@
 //!
 //! 验证三层配置加载: 默认值 → 文件 → 环境变量
 
-use std::path::PathBuf;
 use std::fs;
+use std::path::PathBuf;
 
 use tempfile::tempdir;
 

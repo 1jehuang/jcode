@@ -8,7 +8,11 @@ use thiserror::Error;
 #[derive(Error, Debug)]
 pub enum ProviderError {
     #[error("API call failed (provider={provider}, status={status}): {message}")]
-    ApiCallFailed { provider: String, status: u16, message: String },
+    ApiCallFailed {
+        provider: String,
+        status: u16,
+        message: String,
+    },
     #[error("Rate limited by {provider}, retry after {retry_after}s")]
     RateLimited { provider: String, retry_after: u64 },
     #[error("Authentication failed for {0}: {1}")]
@@ -30,7 +34,11 @@ pub enum ToolExecuteError {
     #[error("Tool '{name}' not found in registry")]
     NotFound { name: String },
     #[error("Tool '{name}' failed (exit={exit_code}): {stderr:.200}")]
-    CommandFailed { name: String, exit_code: i32, stderr: String },
+    CommandFailed {
+        name: String,
+        exit_code: i32,
+        stderr: String,
+    },
     #[error("Tool '{name}' timed out after {secs}s")]
     Timeout { name: String, secs: u64 },
     #[error("Tool '{name}' rejected: {reason}")]
@@ -46,7 +54,11 @@ pub enum ConfigError {
     #[error("Config not found: {0}")]
     NotFound(String),
     #[error("Parse error at {path}:{line} - {detail}")]
-    ParseError { path: String, line: u32, detail: String },
+    ParseError {
+        path: String,
+        line: u32,
+        detail: String,
+    },
     #[error("Missing required field: {0}")]
     MissingField(String),
     #[error(transparent)]

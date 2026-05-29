@@ -26,7 +26,8 @@ pub trait ToolRegistry: Send + Sync {
     async fn execute(&self, execution: ToolExecution) -> Result<ToolResult, ToolError>;
 
     /// Validate tool parameters without executing
-    fn validate_params(&self, tool_name: &str, params: &serde_json::Value) -> Result<(), ToolError>;
+    fn validate_params(&self, tool_name: &str, params: &serde_json::Value)
+    -> Result<(), ToolError>;
 
     /// Check if tool is available/enabled
     fn is_tool_available(&self, name: &str) -> bool;

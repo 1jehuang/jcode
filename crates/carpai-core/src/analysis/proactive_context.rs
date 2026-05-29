@@ -7,7 +7,9 @@
 //! 2. 上下文预测 - 基于当前上下文预测可能需要的文件/符号
 //! 3. 预测性加载 - 在需要之前预先加载上下文
 
-use crate::analysis::incremental_index::{GlobalIndexer, get_or_create_indexer, IncrementalIndexConfig};
+use crate::analysis::incremental_index::{
+    GlobalIndexer, IncrementalIndexConfig, get_or_create_indexer,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,7 +22,9 @@ pub struct PatternDetector;
 
 impl PatternDetector {
     pub fn detect_habits(&self, _history: &[SessionAnalysis]) -> HabitProfile {
-        HabitProfile { most_common_actions: vec![] }
+        HabitProfile {
+            most_common_actions: vec![],
+        }
     }
 }
 
@@ -163,10 +167,7 @@ impl ProactiveContextPredictor {
             history.drain(0..to_remove);
         }
 
-        debug!(
-            session_count = history.len(),
-            "Updated session history"
-        );
+        debug!(session_count = history.len(), "Updated session history");
     }
 
     /// 添加单个会话分析
@@ -195,7 +196,9 @@ impl ProactiveContextPredictor {
 
         // 排序并过滤
         predictions.sort_by(|a, b| {
-            b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal)
+            b.confidence
+                .partial_cmp(&a.confidence)
+                .unwrap_or(std::cmp::Ordering::Equal)
         });
 
         predictions.truncate(self.config.max_predictions);
@@ -222,7 +225,8 @@ impl ProactiveContextPredictor {
         let history = self.session_history.read().await;
 
         // 分析最近访问的文件序列
-        let recent_files: Vec<&str> = ctx.recently_accessed_files
+        let recent_files: Vec<&str> = ctx
+            .recently_accessed_files
             .iter()
             .map(|s| s.as_str())
             .collect();
@@ -307,10 +311,7 @@ impl ProactiveContextPredictor {
         }
 
         // 分析最近命令模式
-        let recent_commands: Vec<&str> = ctx.recent_commands
-            .iter()
-            .map(|s| s.as_str())
-            .collect();
+        let recent_commands: Vec<&str> = ctx.recent_commands.iter().map(|s| s.as_str()).collect();
 
         if let Some(&last_cmd) = recent_commands.last() {
             // 基于用户习惯预测
@@ -337,7 +338,11 @@ impl ProactiveContextPredictor {
         let mut predictions = Vec::new();
 
         for file in &ctx.currently_open_files {
-            if let Some(symbols) = self.indexer.get_file_symbols(std::path::Path::new(file)).await {
+            if let Some(symbols) = self
+                .indexer
+                .get_file_symbols(std::path::Path::new(file))
+                .await
+            {
                 for symbol in symbols.iter().take(5) {
                     predictions.push(ContextPrediction {
                         prediction_type: PredictionType::NextSymbol,
@@ -504,10 +509,7 @@ mod tests {
 
         let ctx = CurrentContext::new("test-session".to_string())
             .with_open_files(vec!["/src/main.rs".to_string()])
-            .with_recent_files(vec![
-                "/src/lib.rs".to_string(),
-                "/src/main.rs".to_string(),
-            ])
+            .with_recent_files(vec!["/src/lib.rs".to_string(), "/src/main.rs".to_string()])
             .with_commands(vec!["edit".to_string(), "read".to_string()]);
 
         let predictions = predictor.predict(&ctx).await;

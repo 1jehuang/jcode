@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::ast::{AstAdapter, AstEdit, AstEditOp, AstNode, TreeSitterAstAdapter};
-use jcode_multi_file_edit::{FileSet, FileOperation, FileEditOp};
+use jcode_multi_file_edit::{FileEditOp, FileOperation, FileSet};
 
 /// Bridge converter: AstEdit -> FileSet
 pub struct EditBridge {
@@ -49,12 +49,21 @@ impl EditBridge {
     /// Resolve all `AstEditOp`s for a single file into `FileEditOp`s.
     async fn resolve_operations(&self, edit: &AstEdit) -> anyhow::Result<Vec<FileEditOp>> {
         let source = tokio::fs::read_to_string(&edit.file_path).await?;
-        let ast = self.ast_adapter.parse(&source, std::path::Path::new(&edit.file_path)).await?;
+        let ast = self
+            .ast_adapter
+            .parse(&source, std::path::Path::new(&edit.file_path))
+            .await?;
 
         let mut ops = Vec::new();
 
         // Create a virtual root node for the search functions
-        let root = AstNode { kind: "root".into(), name: None, start_line: 0, end_line: 0, children: ast };
+        let root = AstNode {
+            kind: "root".into(),
+            name: None,
+            start_line: 0,
+            end_line: 0,
+            children: ast,
+        };
 
         for op in &edit.operations {
             match op {
@@ -150,21 +159,32 @@ impl EditBridge {
                     }
                 }
 
-                AstEditOp::Insert { content, line, column } => {
+                AstEditOp::Insert {
+                    content,
+                    line,
+                    column,
+                } => {
                     ops.push(FileEditOp::Insert {
                         line: *line + column / 1000,
                         content: content.clone(),
                     });
                 }
 
-                AstEditOp::Delete { start_line, end_line } => {
+                AstEditOp::Delete {
+                    start_line,
+                    end_line,
+                } => {
                     ops.push(FileEditOp::Delete {
                         start_line: *start_line,
                         end_line: *end_line,
                     });
                 }
 
-                AstEditOp::Replace { start_line, end_line, content } => {
+                AstEditOp::Replace {
+                    start_line,
+                    end_line,
+                    content,
+                } => {
                     ops.push(FileEditOp::Replace {
                         start_line: *start_line,
                         end_line: *end_line,

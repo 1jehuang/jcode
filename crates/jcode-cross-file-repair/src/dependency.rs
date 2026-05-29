@@ -12,10 +12,10 @@ pub struct DependencyEdge {
 /// Type of dependency relationship.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DepKind {
-    Import,    // A imports B
-    Extends,   // A extends B (class inheritance)
-    Impl,      // A implements B (trait/interface)
-    Call,      // A calls function from B
+    Import,  // A imports B
+    Extends, // A extends B (class inheritance)
+    Impl,    // A implements B (trait/interface)
+    Call,    // A calls function from B
 }
 
 /// The full dependency graph of a project.
@@ -31,10 +31,20 @@ impl DependencyGraph {
         let mut reverse: HashMap<String, Vec<String>> = HashMap::new();
         let mut forward: HashMap<String, Vec<String>> = HashMap::new();
         for e in &edges {
-            forward.entry(e.from.clone()).or_default().push(e.to.clone());
-            reverse.entry(e.to.clone()).or_default().push(e.from.clone());
+            forward
+                .entry(e.from.clone())
+                .or_default()
+                .push(e.to.clone());
+            reverse
+                .entry(e.to.clone())
+                .or_default()
+                .push(e.from.clone());
         }
-        Self { edges, reverse_map: reverse, forward_map: forward }
+        Self {
+            edges,
+            reverse_map: reverse,
+            forward_map: forward,
+        }
     }
 
     /// Find all files transitively affected by changes to `changed_file`.
@@ -63,12 +73,16 @@ impl DependencyGraph {
 pub struct DependencyAnalyzer;
 
 impl DependencyAnalyzer {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 
     pub fn analyze(&self, workspace_root: &str) -> anyhow::Result<DependencyGraph> {
         let mut edges = Vec::new();
         let root = Path::new(workspace_root);
-        if !root.exists() { return Ok(DependencyGraph::new(vec![])); }
+        if !root.exists() {
+            return Ok(DependencyGraph::new(vec![]));
+        }
 
         // Recursive file walk
         let files = self.collect_files_recursive(root);
@@ -136,15 +150,26 @@ impl DependencyAnalyzer {
                 if path.is_dir() {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     // Skip common non-project directories
-                    if name != "node_modules" && name != "target" && name != ".git" &&
-                       name != "dist" && name != "build" && name != "__pycache__" &&
-                       name != ".cargo" && name != "vendor" && !name.starts_with('.') {
+                    if name != "node_modules"
+                        && name != "target"
+                        && name != ".git"
+                        && name != "dist"
+                        && name != "build"
+                        && name != "__pycache__"
+                        && name != ".cargo"
+                        && name != "vendor"
+                        && !name.starts_with('.')
+                    {
                         self.walk_dir(&path, files);
                     }
                 } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
                     if matches!(ext, "rs" | "ts" | "tsx" | "js" | "py" | "go" | "java") {
                         if let Ok(content) = std::fs::read_to_string(&path) {
-                            files.push((path.to_string_lossy().to_string(), content, ext.to_string()));
+                            files.push((
+                                path.to_string_lossy().to_string(),
+                                content,
+                                ext.to_string(),
+                            ));
                         }
                     }
                 }
@@ -172,7 +197,8 @@ impl DependencyAnalyzer {
                 }
             }
             "ts" | "tsx" | "js" => {
-                let import_re = regex::Regex::new(r#"(?:import|from)\s+.*?['"]([^'"]+)['"]"#).unwrap();
+                let import_re =
+                    regex::Regex::new(r#"(?:import|from)\s+.*?['"]([^'"]+)['"]"#).unwrap();
                 for cap in import_re.captures_iter(content) {
                     imports.push(cap[1].to_string());
                 }
@@ -205,8 +231,11 @@ impl DependencyAnalyzer {
                 for line in content.lines() {
                     let trimmed = line.trim();
                     if trimmed.starts_with("import ") {
-                        let path = trimmed.strip_prefix("import ").unwrap_or("")
-                            .trim_end_matches(';').trim();
+                        let path = trimmed
+                            .strip_prefix("import ")
+                            .unwrap_or("")
+                            .trim_end_matches(';')
+                            .trim();
                         imports.push(path.to_string());
                     }
                 }
@@ -221,14 +250,18 @@ impl DependencyAnalyzer {
         let mut deps = Vec::new();
 
         let mut parser = tree_sitter::Parser::new();
-        if parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
+        if parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .is_err()
+        {
             // Fallback: regex-based
             let impl_re = regex::Regex::new(r"impl\s+(?:<[^>]+>\s+)?(\w+)").unwrap();
             for cap in impl_re.captures_iter(content) {
                 deps.push((cap[1].to_string(), DepKind::Impl));
             }
 
-            let impl_for_re = regex::Regex::new(r"impl\s+(?:<[^>]+>\s+)?(\w+)\s+for\s+(\w+)").unwrap();
+            let impl_for_re =
+                regex::Regex::new(r"impl\s+(?:<[^>]+>\s+)?(\w+)\s+for\s+(\w+)").unwrap();
             for cap in impl_for_re.captures_iter(content) {
                 deps.push((cap[1].to_string(), DepKind::Impl));
                 deps.push((cap[2].to_string(), DepKind::Impl));
@@ -265,12 +298,18 @@ impl DependencyAnalyzer {
         let mut calls = HashSet::new();
 
         let mut parser = tree_sitter::Parser::new();
-        if parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
+        if parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .is_err()
+        {
             // Fallback: regex
             let call_re = regex::Regex::new(r"(\w+)::\w+\s*\(").unwrap();
             for cap in call_re.captures_iter(content) {
                 let module = cap[1].to_string();
-                if !matches!(module.as_str(), "Self" | "self" | "super" | "crate" | "std" | "core" | "alloc") {
+                if !matches!(
+                    module.as_str(),
+                    "Self" | "self" | "super" | "crate" | "std" | "core" | "alloc"
+                ) {
                     calls.insert(module);
                 }
             }
@@ -292,7 +331,10 @@ impl DependencyAnalyzer {
                 let parts: Vec<&str> = text.split("::").collect();
                 if parts.len() >= 2 {
                     let first = parts[0];
-                    if !matches!(first, "Self" | "self" | "super" | "crate" | "std" | "core" | "alloc") {
+                    if !matches!(
+                        first,
+                        "Self" | "self" | "super" | "crate" | "std" | "core" | "alloc"
+                    ) {
                         calls.insert(first.to_string());
                     }
                 }

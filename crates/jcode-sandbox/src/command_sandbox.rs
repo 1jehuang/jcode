@@ -18,36 +18,84 @@ use std::sync::LazyLock;
 /// 安全命令模式列表: (正则, 描述)
 const SAFE_COMMAND_PATTERNS: &[(&str, &str)] = &[
     // Git 只读操作
-    (r"(?i)^git\s+(status|log|diff|show|branch|tag|remote -v|stash list|config --list)", "Git 只读命令"),
-    (r"(?i)^git\s+(?:-c\s+.+\s+)?(?:show|log|diff)\b", "Git 查看命令"),
+    (
+        r"(?i)^git\s+(status|log|diff|show|branch|tag|remote -v|stash list|config --list)",
+        "Git 只读命令",
+    ),
+    (
+        r"(?i)^git\s+(?:-c\s+.+\s+)?(?:show|log|diff)\b",
+        "Git 查看命令",
+    ),
     // 文件查看
-    (r"(?i)^(cat|less|more|head|tail|wc|grep|find|locate|which|type|file|stat|ls|dir|tree|echo|pwd|date|whoami|id)(?:\s|$)", "只读文件操作"),
+    (
+        r"(?i)^(cat|less|more|head|tail|wc|grep|find|locate|which|type|file|stat|ls|dir|tree|echo|pwd|date|whoami|id)(?:\s|$)",
+        "只读文件操作",
+    ),
     (r"(?i)^(npm|pnpm|yarn|cargo)\s+(--version|-v)$", "版本查询"),
     // 网络诊断
-    (r"(?i)^(ping|nslookup|dig|host|traceroute|route|ipconfig|ifconfig|netstat)\s", "网络诊断"),
+    (
+        r"(?i)^(ping|nslookup|dig|host|traceroute|route|ipconfig|ifconfig|netstat)\s",
+        "网络诊断",
+    ),
     // Python 安全运行
-    (r"(?i)^(python|python3|node)\s+-m\s+py_compile\b", "Python 语法检查"),
+    (
+        r"(?i)^(python|python3|node)\s+-m\s+py_compile\b",
+        "Python 语法检查",
+    ),
     // 信息获取
-    (r"(?i)^(uname|hostname|uptime|free|df|du|top|ps|env|printenv|locale)\s?", "系统信息查询"),
+    (
+        r"(?i)^(uname|hostname|uptime|free|df|du|top|ps|env|printenv|locale)\s?",
+        "系统信息查询",
+    ),
 ];
 
 /// 低风险命令
 const LOW_RISK_COMMAND_PATTERNS: &[(&str, &str)] = &[
-    (r"(?i)^git\s+(add|commit|stash|checkout|switch|restore|revert|reset|--hard)\b", "Git 本地修改"),
-    (r"(?i)^(npm|pnpm|yarn|cargo|pip|pip3|poetry|go mod)\s+(install|add|remove|uninstall|build|test|lint|format|run)\s", "包管理器基本操作"),
-    (r"(?i)^(mkdir|touch|cp|mv|rename|chmod|chown)\s+[^*?\n]*$", "基础文件操作 (无通配符)"),
-    (r"(?i)^(docker|podman)\s+(images|ps|inspect|logs|top|stats|history)\s", "容器查看命令"),
-    (r"(?i)^(kubectl)\s+(get|describe|top|api-resources|explain)\s", "K8s 只读命令"),
-    (r"(?i)^rustc\s+.*--emit=(metadata|dep-info|link)\b", "Rust 编译信息查询"),
+    (
+        r"(?i)^git\s+(add|commit|stash|checkout|switch|restore|revert|reset|--hard)\b",
+        "Git 本地修改",
+    ),
+    (
+        r"(?i)^(npm|pnpm|yarn|cargo|pip|pip3|poetry|go mod)\s+(install|add|remove|uninstall|build|test|lint|format|run)\s",
+        "包管理器基本操作",
+    ),
+    (
+        r"(?i)^(mkdir|touch|cp|mv|rename|chmod|chown)\s+[^*?\n]*$",
+        "基础文件操作 (无通配符)",
+    ),
+    (
+        r"(?i)^(docker|podman)\s+(images|ps|inspect|logs|top|stats|history)\s",
+        "容器查看命令",
+    ),
+    (
+        r"(?i)^(kubectl)\s+(get|describe|top|api-resources|explain)\s",
+        "K8s 只读命令",
+    ),
+    (
+        r"(?i)^rustc\s+.*--emit=(metadata|dep-info|link)\b",
+        "Rust 编译信息查询",
+    ),
 ];
 
 /// 中风险命令
 const MEDIUM_RISK_COMMAND_PATTERNS: &[(&str, &str)] = &[
-    (r"(?i)^git\s+(push|pull|fetch|merge|rebase|cherry-pick)\b", "Git 远程同步"),
+    (
+        r"(?i)^git\s+(push|pull|fetch|merge|rebase|cherry-pick)\b",
+        "Git 远程同步",
+    ),
     (r"(?i)^rm\s+(?!-rf|-r/-f).*[^/\*\[\]]+$", "删除非递归"),
-    (r"(?i)^(docker|podman)\s+(run|exec|rmi|stop|restart|kill|create|network|volume)\s", "容器管理"),
-    (r"(?i)^(kubectl)\s+(apply|delete|edit|patch|rollout|scale|expose|port-forward|cp|attach|auth)\s", "K8s 修改操作"),
-    (r"(?i)^systemctl\s+(start|stop|restart|reload|enable|disable)\s", "服务管理"),
+    (
+        r"(?i)^(docker|podman)\s+(run|exec|rmi|stop|restart|kill|create|network|volume)\s",
+        "容器管理",
+    ),
+    (
+        r"(?i)^(kubectl)\s+(apply|delete|edit|patch|rollout|scale|expose|port-forward|cp|attach|auth)\s",
+        "K8s 修改操作",
+    ),
+    (
+        r"(?i)^systemctl\s+(start|stop|restart|reload|enable|disable)\s",
+        "服务管理",
+    ),
     (r"(?i)^(pip|npm|cargo)\s+(publish|unpublish)\b", "包发布"),
     (r"(?i)^(ssh|scp|rsync)\s+", "远程连接/传输"),
 ];
@@ -56,12 +104,24 @@ const MEDIUM_RISK_COMMAND_PATTERNS: &[(&str, &str)] = &[
 const HIGH_RISK_COMMAND_PATTERNS: &[(&str, &str)] = &[
     (r"(?i)^rm\s+(-[rf]+\s*){2,}.*[/~]", "递归强制删除"),
     (r"(?i)^rm\s+-rf\s+[~/$]", "删除主目录或根目录相关路径"),
-    (r"(?i)^\s*(sudo\s+)?(dd|mkfs|fdisk|parted|shred|wipefs)\s", "磁盘/分区操作"),
-    (r"(?i)^\s*(sudo\s+)?(iptables|nft|ufw|firewall-cmd)\s", "防火墙规则修改"),
+    (
+        r"(?i)^\s*(sudo\s+)?(dd|mkfs|fdisk|parted|shred|wipefs)\s",
+        "磁盘/分区操作",
+    ),
+    (
+        r"(?i)^\s*(sudo\s+)?(iptables|nft|ufw|firewall-cmd)\s",
+        "防火墙规则修改",
+    ),
     (r"(?i)^(sudo\s+)?user(add|del|mod)\s", "用户账户管理"),
     (r"(?i)^(crontab|at|batch)\s+(?-e|r|)", "计划任务修改"),
-    (r"(?i)^git\s+push\s+.*(--force|-f)\s.*(main|master|develop|release/)", "强制推送保护分支"),
-    (r"(?i)^\s*(sudo\s+)?(apt|yum|dnf|pacman|zypper)\s+(install|remove|purge)\s*(-y\s+)?(linux-image|kernel|grub|initramfs|systemd|bash|sh)", "系统核心组件变更"),
+    (
+        r"(?i)^git\s+push\s+.*(--force|-f)\s.*(main|master|develop|release/)",
+        "强制推送保护分支",
+    ),
+    (
+        r"(?i)^\s*(sudo\s+)?(apt|yum|dnf|pacman|zypper)\s+(install|remove|purge)\s*(-y\s+)?(linux-image|kernel|grub|initramfs|systemd|bash|sh)",
+        "系统核心组件变更",
+    ),
 ];
 
 /// Critical 危险命令
@@ -85,9 +145,24 @@ static CRITICAL_RE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 /// 需要确认的环境变量名模式
 static SENSITIVE_ENV_VARS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     [
-        "PASSWORD", "PASSWD", "SECRET", "KEY", "TOKEN", "API_KEY", "API_SECRET",
-        "PRIVATE_KEY", "CREDENTIAL", "AUTH", "COOKIE", "SESSION", "DATABASE_URL",
-        "AWS_ACCESS_KEY", "AWS_SECRET_KEY", "AZURE_", "GCP_", "ENCRYPTION_",
+        "PASSWORD",
+        "PASSWD",
+        "SECRET",
+        "KEY",
+        "TOKEN",
+        "API_KEY",
+        "API_SECRET",
+        "PRIVATE_KEY",
+        "CREDENTIAL",
+        "AUTH",
+        "COOKIE",
+        "SESSION",
+        "DATABASE_URL",
+        "AWS_ACCESS_KEY",
+        "AWS_SECRET_KEY",
+        "AZURE_",
+        "GCP_",
+        "ENCRYPTION_",
     ]
     .into_iter()
     .collect()
@@ -156,14 +231,20 @@ impl CommandSandbox {
             Some(CommandSeverity::High) => SandboxResult {
                 allowed: true, // 不阻止，但需要审批
                 severity: Some(CommandSeverity::High),
-                block_reason: Some(format!("高风险命令，请确认: {}", Self::truncate_cmd(trimmed))),
+                block_reason: Some(format!(
+                    "高风险命令，请确认: {}",
+                    Self::truncate_cmd(trimmed)
+                )),
                 requires_approval: true,
                 suggestion: None,
             },
             Some(CommandSeverity::Medium) => SandboxResult {
                 allowed: true,
                 severity: Some(CommandSeverity::Medium),
-                block_reason: Some(format!("中风险命令建议确认: {}", Self::truncate_cmd(trimmed))),
+                block_reason: Some(format!(
+                    "中风险命令建议确认: {}",
+                    Self::truncate_cmd(trimmed)
+                )),
                 requires_approval: true,
                 suggestion: None,
             },
@@ -256,7 +337,12 @@ impl CommandSandbox {
 
         let upper = command.to_uppercase();
         for var in SENSITIVE_ENV_VARS.iter() {
-            if upper.contains(var) && (upper.contains("ECHO ") || upper.contains("PRINT ") || upper.contains(">") || upper.contains(">>")) {
+            if upper.contains(var)
+                && (upper.contains("ECHO ")
+                    || upper.contains("PRINT ")
+                    || upper.contains(">")
+                    || upper.contains(">>"))
+            {
                 return Some(format!(
                     "命令可能暴露敏感环境变量 '{}'. 请使用 'echo ${{{}:0:4}}...' 来部分显示",
                     var, var
@@ -277,7 +363,9 @@ impl CommandSandbox {
             return Some("磁盘格式化是破坏性操作! 请确认设备名称正确".into());
         }
         if lower.contains("dd ") && lower.contains("/dev/") {
-            return Some("dd 写入磁盘会永久丢失数据. 考虑使用 dd if=... of=/dev/null 进行只读测试".into());
+            return Some(
+                "dd 写入磁盘会永久丢失数据. 考虑使用 dd if=... of=/dev/null 进行只读测试".into(),
+            );
         }
         if lower.contains("chmod") && lower.contains("777") && lower.contains("/") {
             return Some("使用 chmod 755 或更严格的权限替代 777".into());
@@ -288,7 +376,8 @@ impl CommandSandbox {
         if lower.contains(":(){ :|:& };:") || lower.contains(":() { :|:& };:") {
             return Some("Fork bomb! 此命令会耗尽所有系统资源".into());
         }
-        if lower.starts_with("shutdown") || lower.starts_with("reboot") || lower.starts_with("halt") {
+        if lower.starts_with("shutdown") || lower.starts_with("reboot") || lower.starts_with("halt")
+        {
             return Some("系统关机/重启会影响所有用户和正在运行的进程".into());
         }
         if lower.starts_with("drop ") {
@@ -314,16 +403,31 @@ mod tests {
     #[test]
     fn test_safe_git_commands() {
         let sb = CommandSandbox::new();
-        assert_eq!(sb.classify_command("git status"), Some(CommandSeverity::Safe));
-        assert_eq!(sb.classify_command("git log --oneline -10"), Some(CommandSeverity::Safe));
-        assert_eq!(sb.classify_command("git diff main..feature"), Some(CommandSeverity::Safe));
+        assert_eq!(
+            sb.classify_command("git status"),
+            Some(CommandSeverity::Safe)
+        );
+        assert_eq!(
+            sb.classify_command("git log --oneline -10"),
+            Some(CommandSeverity::Safe)
+        );
+        assert_eq!(
+            sb.classify_command("git diff main..feature"),
+            Some(CommandSeverity::Safe)
+        );
     }
 
     #[test]
     fn test_critical_rm_rf_root() {
         let sb = CommandSandbox::new();
-        assert_eq!(sb.classify_command("rm -rf /"), Some(CommandSeverity::Critical));
-        assert_eq!(sb.classify_command("rm -rf /*"), Some(CommandSeverity::Critical));
+        assert_eq!(
+            sb.classify_command("rm -rf /"),
+            Some(CommandSeverity::Critical)
+        );
+        assert_eq!(
+            sb.classify_command("rm -rf /*"),
+            Some(CommandSeverity::Critical)
+        );
 
         let result = sb.analyze_command("rm -rf /");
         assert!(!result.allowed);

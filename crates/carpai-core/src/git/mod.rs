@@ -19,5 +19,7 @@ pub struct VersionManager {
 }
 
 impl VersionManager {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 }

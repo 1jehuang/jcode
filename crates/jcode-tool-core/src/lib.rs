@@ -1,14 +1,14 @@
+pub mod debug_log;
+pub mod error_types;
+pub mod file_history;
+mod macros;
+pub mod permissions;
+pub mod remote_session;
+pub mod result_budget;
+pub mod settings_priority;
 mod streaming_executor;
 mod sub_agent;
 mod tool_discovery;
-mod macros;
-pub mod permissions;
-pub mod result_budget;
-pub mod file_history;
-pub mod debug_log;
-pub mod error_types;
-pub mod settings_priority;
-pub mod remote_session;
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -200,36 +200,34 @@ impl From<&dyn Tool> for AnnotatedToolDefinition {
 
 // Re-exports from submodules
 pub use streaming_executor::{
-    StreamingToolExecutor, ExecutorConfig, ToolCallRequest, ExecutionProgress,
-    OrderedToolResult,
+    ExecutionProgress, ExecutorConfig, OrderedToolResult, StreamingToolExecutor, ToolCallRequest,
 };
 pub use sub_agent::{
-    SubAgentPool, SubAgentTask, SubAgentResult, SubAgentConfig, AgentRunner,
-    SubAgentProgress, OutputFormat, Artifact, ArtifactType, SubAgentId,
+    AgentRunner, Artifact, ArtifactType, OutputFormat, SubAgentConfig, SubAgentId, SubAgentPool,
+    SubAgentProgress, SubAgentResult, SubAgentTask,
 };
 pub use tool_discovery::{ToolDiscoveryEngine, ToolEmbeddingIndex, ToolSearchResult};
 
 // Re-exports from Claude Code ported modules
-pub use permissions::{
-    PermissionMode, PermissionBehavior, PermissionResult, ToolPermissionContext,
-    ToolFilterContext, ToolSafetyContext, PermissionRule,
-};
-pub use result_budget::{
-    ToolResultBudgetManager, ToolResultBudgetConfig, ToolResultDecision,
-    ContentReplacementState, ReplacedResult, ReplacementReason,
-};
-pub use file_history::{FileHistory, MessageSnapshot, FileSnapshot, RewindResult, RestoredFile};
-pub use debug_log::{DebugLogManager, LogLevel, LogEntry, BufferedWriter};
+pub use debug_log::{BufferedWriter, DebugLogManager, LogEntry, LogLevel};
 pub use error_types::{
-    ToolError, ConfigError, ShellError, AbortError, PermissionError,
-    NetworkError, BudgetError, JcodeError,
-    error_message, is_abort_error, short_error_stack, is_fs_not_found, is_timeout_error,
+    AbortError, BudgetError, ConfigError, JcodeError, NetworkError, PermissionError, ShellError,
+    ToolError, error_message, is_abort_error, is_fs_not_found, is_timeout_error, short_error_stack,
 };
-pub use settings_priority::{
-    SettingsPriorityResolver, SettingSource, SettingValue,
-    source_display_name, parse_setting_sources_flag,
+pub use file_history::{FileHistory, FileSnapshot, MessageSnapshot, RestoredFile, RewindResult};
+pub use permissions::{
+    PermissionBehavior, PermissionMode, PermissionResult, PermissionRule, ToolFilterContext,
+    ToolPermissionContext, ToolSafetyContext,
 };
 pub use remote_session::{
-    RemoteSessionManager, RemoteSessionFactory, RemoteSessionConfig,
-    RemoteSessionStatus, RemoteTransportVersion, RemoteSessionId, SessionStats,
+    RemoteSessionConfig, RemoteSessionFactory, RemoteSessionId, RemoteSessionManager,
+    RemoteSessionStatus, RemoteTransportVersion, SessionStats,
+};
+pub use result_budget::{
+    ContentReplacementState, ReplacedResult, ReplacementReason, ToolResultBudgetConfig,
+    ToolResultBudgetManager, ToolResultDecision,
+};
+pub use settings_priority::{
+    SettingSource, SettingValue, SettingsPriorityResolver, parse_setting_sources_flag,
+    source_display_name,
 };

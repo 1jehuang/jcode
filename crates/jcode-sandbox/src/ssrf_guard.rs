@@ -77,19 +77,51 @@ struct IpRange {
 /// RFC1918 私有地址 + 特殊内网范围
 const PRIVATE_IPV4_RANGES: &[IpRange] = &[
     // RFC1918 私有地址
-    IpRange { start: Ipv4Addr::new(10, 0, 0, 0), end: Ipv4Addr::new(10, 255, 255, 255), name: "RFC1918-10" },
-    IpRange { start: Ipv4Addr::new(172, 16, 0, 0), end: Ipv4Addr::new(172, 31, 255, 255), name: "RFC1918-172" },
-    IpRange { start: Ipv4Addr::new(192, 168, 0, 0), end: Ipv4Addr::new(192, 168, 255, 255), name: "RFC1918-192" },
+    IpRange {
+        start: Ipv4Addr::new(10, 0, 0, 0),
+        end: Ipv4Addr::new(10, 255, 255, 255),
+        name: "RFC1918-10",
+    },
+    IpRange {
+        start: Ipv4Addr::new(172, 16, 0, 0),
+        end: Ipv4Addr::new(172, 31, 255, 255),
+        name: "RFC1918-172",
+    },
+    IpRange {
+        start: Ipv4Addr::new(192, 168, 0, 0),
+        end: Ipv4Addr::new(192, 168, 255, 255),
+        name: "RFC1918-192",
+    },
     // Loopback
-    IpRange { start: Ipv4Addr::new(127, 0, 0, 0), end: Ipv4Addr::new(127, 255, 255, 255), name: "Loopback" },
+    IpRange {
+        start: Ipv4Addr::new(127, 0, 0, 0),
+        end: Ipv4Addr::new(127, 255, 255, 255),
+        name: "Loopback",
+    },
     // Link-local
-    IpRange { start: Ipv4Addr::new(169, 254, 0, 0), end: Ipv4Addr::new(169, 254, 255, 255), name: "LinkLocal" },
+    IpRange {
+        start: Ipv4Addr::new(169, 254, 0, 0),
+        end: Ipv4Addr::new(169, 254, 255, 255),
+        name: "LinkLocal",
+    },
     // 0.0.0.0 (特殊)
-    IpRange { start: Ipv4Addr::new(0, 0, 0, 0), end: Ipv4Addr::new(0, 255, 255, 255), name: "ZeroNet" },
+    IpRange {
+        start: Ipv4Addr::new(0, 0, 0, 0),
+        end: Ipv4Addr::new(0, 255, 255, 255),
+        name: "ZeroNet",
+    },
     // 共享地址空间 (100.64.0.0/10)
-    IpRange { start: Ipv4Addr::new(100, 64, 0, 0), end: Ipv4Addr::new(100, 127, 255, 255), name: "SharedAddressSpace" },
+    IpRange {
+        start: Ipv4Addr::new(100, 64, 0, 0),
+        end: Ipv4Addr::new(100, 127, 255, 255),
+        name: "SharedAddressSpace",
+    },
     // 基准测试 (198.18.0.0/15)
-    IpRange { start: Ipv4Addr::new(198, 18, 0, 0), end: Ipv4Addr::new(198, 19, 255, 255), name: "Benchmark" },
+    IpRange {
+        start: Ipv4Addr::new(198, 18, 0, 0),
+        end: Ipv4Addr::new(198, 19, 255, 255),
+        name: "Benchmark",
+    },
 ];
 
 /// 云 Metadata endpoint 主机名
@@ -159,7 +191,10 @@ impl SsrfGuard {
     }
 
     pub fn with_config(config: SsrfGuardConfig) -> Self {
-        Self { config, ..Default::default() }
+        Self {
+            config,
+            ..Default::default()
+        }
     }
 
     pub fn with_whitelist(mut self, hosts: Vec<String>) -> Self {
@@ -275,15 +310,14 @@ impl SsrfGuard {
         None
     }
 
-    fn check_metadata_endpoint(
-        &self,
-        url: &str,
-        host: &str,
-    ) -> Option<SsrfCheckResult> {
+    fn check_metadata_endpoint(&self, url: &str, host: &str) -> Option<SsrfCheckResult> {
         let host_lower = host.to_lowercase();
 
         // 检查主机名是否为已知的 metadata 主机
-        if CLOUD_METADATA_HOSTS.iter().any(|h| *h == host_lower || host_lower.ends_with(&format!(".{}", h.to_lowercase()))) {
+        if CLOUD_METADATA_HOSTS
+            .iter()
+            .any(|h| *h == host_lower || host_lower.ends_with(&format!(".{}", h.to_lowercase())))
+        {
             return Some(SsrfCheckResult {
                 allowed: false,
                 block_reason: Some(format!(
@@ -326,7 +360,10 @@ impl SsrfGuard {
 
     fn check_ipv4(&self, ip: &Ipv4Addr) -> Option<SsrfCheckResult> {
         // 检查标准私有范围
-        for range in PRIVATE_IPV4_RANGES.iter().chain(self.custom_private_ranges.iter()) {
+        for range in PRIVATE_IPV4_RANGES
+            .iter()
+            .chain(self.custom_private_ranges.iter())
+        {
             if Self::ip_in_range(ip, &range.start, &range.end) {
                 return Some(SsrfCheckResult {
                     allowed: false,
@@ -403,7 +440,8 @@ impl SsrfGuard {
                             allowed: false,
                             block_reason: Some(format!(
                                 "{} DNS 解析到内网地址 {}. 这可能是 DNS rebinding 攻击.",
-                                hostname, addr.ip()
+                                hostname,
+                                addr.ip()
                             )),
                             blocked_address: Some(addr.ip().to_string()),
                             matched_rule: Some("DnsRebinding".into()),
@@ -428,7 +466,8 @@ impl SsrfGuard {
 
     fn extract_host(url: &str) -> Option<String> {
         // 移除协议前缀
-        let without_scheme = url.trim_start_matches("http://")
+        let without_scheme = url
+            .trim_start_matches("http://")
             .trim_start_matches("https://")
             .trim_start_matches("ws://")
             .trim_start_matches("wss://");
@@ -450,7 +489,11 @@ impl SsrfGuard {
         } else {
             // 去掉端口部分 (如果有)
             let host = host_part.split(':').next().unwrap_or(host_part);
-            if host.is_empty() { None } else { Some(host.to_string()) }
+            if host.is_empty() {
+                None
+            } else {
+                Some(host.to_string())
+            }
         }
     }
 
@@ -465,7 +508,9 @@ impl SsrfGuard {
         let octets = ip.octets();
         // IPv4-mapped 格式: ::ffff:a.b.c.d -> 前 10 字节是 0, 第 11-12 是 0xff, 后 4 字节是 IPv4
         if octets[0..10] == [0; 10] && octets[10..12] == [0xff, 0xff] {
-            Some(Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]))
+            Some(Ipv4Addr::new(
+                octets[12], octets[13], octets[14], octets[15],
+            ))
         } else {
             None
         }
@@ -489,8 +534,14 @@ mod tests {
     #[tokio::test]
     async fn test_public_ip_allowed() {
         let guard = SsrfGuard::new();
-        let result = guard.check_url("https://www.google.com/search?q=test").await;
-        assert!(result.allowed, "公网 URL 应被允许, got: {:?}", result.block_reason);
+        let result = guard
+            .check_url("https://www.google.com/search?q=test")
+            .await;
+        assert!(
+            result.allowed,
+            "公网 URL 应被允许, got: {:?}",
+            result.block_reason
+        );
     }
 
     #[tokio::test]
@@ -574,7 +625,9 @@ mod tests {
     #[tokio::test]
     async fn test_whitelist_override() {
         let guard = SsrfGuard::new().with_whitelist(vec!["localhost".to_string()]);
-        let result = guard.check_url("http://localhost:9200/_cluster/health").await;
+        let result = guard
+            .check_url("http://localhost:9200/_cluster/health")
+            .await;
         assert!(result.allowed, "白名单中的 localhost 应被允许");
     }
 

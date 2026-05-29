@@ -14,16 +14,16 @@
 //! - 新增 `discover_skills()` — 从文件系统动态发现技能
 //! - 源自 Claude Code 的 `getSkills()` + `loadAllCommands()` + 优雅降级模式
 
-mod skill;
-mod chain;
 mod builtin;
+mod chain;
 mod deploy;
+mod skill;
 mod tapd_skill;
 
-pub use skill::{Skill, SkillDef, SkillInput, SkillOutput, SkillStatus};
+pub use builtin::{CiPipelineSkill, CodeReviewSkill, FullstackScaffoldSkill};
 pub use chain::{ChainCaller, ChainContext, ChainResult};
-pub use builtin::{CodeReviewSkill, CiPipelineSkill, FullstackScaffoldSkill};
 pub use deploy::DeploySkill;
+pub use skill::{Skill, SkillDef, SkillInput, SkillOutput, SkillStatus};
 pub use tapd_skill::TapdSkill;
 
 use std::collections::HashMap;
@@ -32,7 +32,8 @@ use std::sync::Arc;
 /// 预定义流水线名称常量
 pub mod pipelines {
     /// TAPD 需求 -> 代码生成 -> CI -> 部署
-    pub const TAPD_TO_DEPLOY: &[&str] = &["tapd_fetch", "fullstack_scaffold", "ci_pipeline", "deploy"];
+    pub const TAPD_TO_DEPLOY: &[&str] =
+        &["tapd_fetch", "fullstack_scaffold", "ci_pipeline", "deploy"];
     /// 仅 CI -> 部署
     pub const CI_TO_DEPLOY: &[&str] = &["ci_pipeline", "deploy"];
     /// TAPD -> 代码审查
@@ -57,7 +58,9 @@ pub struct SkillsEngine {
 
 impl SkillsEngine {
     pub fn new() -> Self {
-        let mut engine = Self { skills: HashMap::new() };
+        let mut engine = Self {
+            skills: HashMap::new(),
+        };
         engine.register_builtins();
         engine
     }
@@ -72,14 +75,22 @@ impl SkillsEngine {
 
     /// 注册单个技能（失败的注册不会级联）
     /// 源自 Claude Code 的优雅降级模式
-    pub fn register_fallible(&mut self, skill: Result<Arc<dyn Skill>, anyhow::Error>, source: &str) {
+    pub fn register_fallible(
+        &mut self,
+        skill: Result<Arc<dyn Skill>, anyhow::Error>,
+        source: &str,
+    ) {
         match skill {
             Ok(s) => {
                 tracing::info!("[Skills] Registered '{}' from {}", s.name(), source);
                 self.skills.insert(s.name().to_string(), s);
             }
             Err(e) => {
-                tracing::warn!("[Skills] Failed to load skill from {}: {} — skipping", source, e);
+                tracing::warn!(
+                    "[Skills] Failed to load skill from {}: {} — skipping",
+                    source,
+                    e
+                );
             }
         }
     }
@@ -123,7 +134,11 @@ impl SkillsEngine {
                     }
                 }
                 Ok(Err(e)) => {
-                    tracing::warn!("[Skills] Source {} failed: {} — continuing without it", i + 1, e);
+                    tracing::warn!(
+                        "[Skills] Source {} failed: {} — continuing without it",
+                        i + 1,
+                        e
+                    );
                 }
                 Err(e) => {
                     tracing::warn!("[Skills] Source {} panicked: {} — continuing", i + 1, e);
@@ -163,7 +178,11 @@ impl SkillsEngine {
                             skills.insert(skill.name().to_string(), skill);
                         }
                         Err(e) => {
-                            tracing::warn!("[Skills] Failed to load '{}': {} — skipping", entry_path.display(), e);
+                            tracing::warn!(
+                                "[Skills] Failed to load '{}': {} — skipping",
+                                entry_path.display(),
+                                e
+                            );
                         }
                     }
                 }
@@ -179,7 +198,8 @@ impl SkillsEngine {
         // 简单解析：第一行是名称，其余是内容
         let first_line = content.lines().next().unwrap_or("unnamed");
         let name = first_line.trim_start_matches("# ").trim();
-        let description = content.lines()
+        let description = content
+            .lines()
             .skip(1)
             .find(|l| !l.is_empty())
             .unwrap_or("No description")
@@ -231,11 +251,18 @@ impl SkillsEngine {
     }
 
     pub fn list(&self) -> Vec<(&str, &str)> {
-        self.skills.iter().map(|(n, s)| (n.as_str(), s.description())).collect()
+        self.skills
+            .iter()
+            .map(|(n, s)| (n.as_str(), s.description()))
+            .collect()
     }
 
     /// 链式调用多个技能
-    pub async fn run_chain(&self, skill_names: &[&str], context: ChainContext) -> anyhow::Result<ChainResult> {
+    pub async fn run_chain(
+        &self,
+        skill_names: &[&str],
+        context: ChainContext,
+    ) -> anyhow::Result<ChainResult> {
         let caller = ChainCaller::new(self);
         caller.execute(skill_names, context).await
     }

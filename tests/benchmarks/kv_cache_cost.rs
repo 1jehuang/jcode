@@ -33,9 +33,9 @@ pub struct KVCacheTestConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum KVCacheStorageType {
-    MemoryOnly,      // No external storage (baseline)
-    NVMe,           // NVMe SSD storage
-    XskyAiMesh,     // XSKY AI Mesh distributed storage
+    MemoryOnly, // No external storage (baseline)
+    NVMe,       // NVMe SSD storage
+    XskyAiMesh, // XSKY AI Mesh distributed storage
 }
 
 impl Default for KVCacheTestConfig {
@@ -151,7 +151,10 @@ impl KVCacheCostBenchmark {
 
             println!("\n  Results for {:?}:", storage_type);
             println!("    Cache Hit Rate: {:.1}%", metrics.cache_hit_rate * 100.0);
-            println!("    GPU Memory Reduction: {:.1}%", metrics.gpu_memory_reduction_percent);
+            println!(
+                "    GPU Memory Reduction: {:.1}%",
+                metrics.gpu_memory_reduction_percent
+            );
             println!("    Cost Savings: {:.1}%", metrics.cost_savings_percent);
             println!("    Cost/Request: ${:.4}", metrics.total_cost_per_request);
 
@@ -167,7 +170,10 @@ impl KVCacheCostBenchmark {
     }
 
     /// Configure storage type via CarpAI API
-    async fn configure_storage_type(&self, storage_type: &KVCacheStorageType) -> anyhow::Result<()> {
+    async fn configure_storage_type(
+        &self,
+        storage_type: &KVCacheStorageType,
+    ) -> anyhow::Result<()> {
         let client = reqwest::Client::new();
 
         let storage_type_str = match storage_type {
@@ -184,9 +190,7 @@ impl KVCacheCostBenchmark {
 
         let url = format!("{}/api/v1/admin/config", self.config.carpai_url);
 
-        let mut request = client
-            .post(&url)
-            .header("Content-Type", "application/json");
+        let mut request = client.post(&url).header("Content-Type", "application/json");
 
         if let Some(ref key) = self.config.api_key {
             request = request.header("Authorization", format!("Bearer {}", key));
@@ -204,7 +208,10 @@ impl KVCacheCostBenchmark {
     }
 
     /// Run test for a specific storage type
-    async fn run_storage_test(&self, storage_type: &KVCacheStorageType) -> anyhow::Result<KVCacheMetrics> {
+    async fn run_storage_test(
+        &self,
+        storage_type: &KVCacheStorageType,
+    ) -> anyhow::Result<KVCacheMetrics> {
         let start_time = Instant::now();
         let mut latencies_with_cache: Vec<f64> = Vec::new();
         let mut latencies_without_cache: Vec<f64> = Vec::new();
@@ -224,7 +231,9 @@ impl KVCacheCostBenchmark {
             let loop_start = Instant::now();
 
             // Generate prompt (with repetition rate)
-            let prompt = if rng.f64() < self.config.prompt_repetition_rate && !prompt_history.is_empty() {
+            let prompt = if rng.f64() < self.config.prompt_repetition_rate
+                && !prompt_history.is_empty()
+            {
                 // Repeat a previous prompt (should trigger cache hit)
                 let idx = rng.usize(0..prompt_history.len());
                 prompt_history[idx].clone()
@@ -294,7 +303,8 @@ impl KVCacheCostBenchmark {
         };
 
         // GPU memory estimates (simulated based on storage type)
-        let (avg_gpu_mem, peak_gpu_mem, gpu_reduction) = self.estimate_gpu_memory(storage_type, cache_hit_rate);
+        let (avg_gpu_mem, peak_gpu_mem, gpu_reduction) =
+            self.estimate_gpu_memory(storage_type, cache_hit_rate);
 
         // Cost calculations
         let costs = self.calculate_costs(storage_type, total_requests, cache_hit_rate, avg_gpu_mem);
@@ -346,9 +356,7 @@ impl KVCacheCostBenchmark {
             "temperature": 0.2
         });
 
-        let mut request = client
-            .post(&url)
-            .header("Content-Type", "application/json");
+        let mut request = client.post(&url).header("Content-Type", "application/json");
 
         if let Some(ref key) = self.config.api_key {
             request = request.header("Authorization", format!("Bearer {}", key));
@@ -364,7 +372,8 @@ impl KVCacheCostBenchmark {
         let json: serde_json::Value = response.json().await?;
 
         // Check if response indicates cache hit (implementation-specific)
-        let is_cache_hit = json.get("cache_hit")
+        let is_cache_hit = json
+            .get("cache_hit")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
@@ -372,15 +381,17 @@ impl KVCacheCostBenchmark {
     }
 
     /// Estimate GPU memory usage based on storage type and cache hit rate
-    fn estimate_gpu_memory(&self, storage_type: &KVCacheStorageType, cache_hit_rate: f64) -> (f64, f64, f64) {
+    fn estimate_gpu_memory(
+        &self,
+        storage_type: &KVCacheStorageType,
+        cache_hit_rate: f64,
+    ) -> (f64, f64, f64) {
         // Baseline: memory-only uses ~8GB GPU memory for typical workload
         let baseline_avg = 8000.0; // MB
         let baseline_peak = 12000.0; // MB
 
         match storage_type {
-            KVCacheStorageType::MemoryOnly => {
-                (baseline_avg, baseline_peak, 0.0)
-            }
+            KVCacheStorageType::MemoryOnly => (baseline_avg, baseline_peak, 0.0),
             KVCacheStorageType::NVMe => {
                 // NVMe offloads ~40% of KV cache from GPU memory
                 let reduction = 0.40 * cache_hit_rate;
@@ -426,7 +437,9 @@ impl KVCacheCostBenchmark {
         let storage_cost = match storage_type {
             KVCacheStorageType::MemoryOnly => 0.0,
             KVCacheStorageType::NVMe => storage_gb * nvme_cost_per_gb_month / 720.0 * test_hours, // 720 hours/month
-            KVCacheStorageType::XskyAiMesh => storage_gb * xsky_cost_per_gb_month / 720.0 * test_hours,
+            KVCacheStorageType::XskyAiMesh => {
+                storage_gb * xsky_cost_per_gb_month / 720.0 * test_hours
+            }
         };
         let storage_cost_per_request = if total_requests > 0 {
             storage_cost / total_requests as f64
@@ -481,17 +494,21 @@ impl KVCacheCostBenchmark {
     /// Calculate aggregate metrics
     fn calculate_aggregate_metrics(&self, results: Vec<KVCacheMetrics>) -> AggregateCostMetrics {
         // Find best storage type (highest cost savings)
-        let best = results.iter()
-            .max_by(|a, b| a.cost_savings_percent.partial_cmp(&b.cost_savings_percent).unwrap())
+        let best = results
+            .iter()
+            .max_by(|a, b| {
+                a.cost_savings_percent
+                    .partial_cmp(&b.cost_savings_percent)
+                    .unwrap()
+            })
             .cloned();
 
-        let best_storage_type = best.as_ref()
+        let best_storage_type = best
+            .as_ref()
             .map(|r| r.storage_type.clone())
             .unwrap_or(KVCacheStorageType::MemoryOnly);
 
-        let max_cost_savings = best.as_ref()
-            .map(|r| r.cost_savings_percent)
-            .unwrap_or(0.0);
+        let max_cost_savings = best.as_ref().map(|r| r.cost_savings_percent).unwrap_or(0.0);
 
         // Recommendation logic
         let recommended = if max_cost_savings < 10.0 {
@@ -505,7 +522,8 @@ impl KVCacheCostBenchmark {
             KVCacheStorageType::XskyAiMesh
         };
 
-        let estimated_annual_savings = best.as_ref()
+        let estimated_annual_savings = best
+            .as_ref()
             .map(|r| r.monthly_savings_usd * 12.0)
             .unwrap_or(0.0);
 
@@ -528,12 +546,15 @@ impl KVCacheCostBenchmark {
         println!("{}", "=".repeat(80));
 
         println!("\n💵 Cost Comparison:");
-        println!("   {:>20} | {:>12} | {:>12} | {:>12}",
-            "Storage Type", "Hit Rate", "Cost/Req", "Savings");
+        println!(
+            "   {:>20} | {:>12} | {:>12} | {:>12}",
+            "Storage Type", "Hit Rate", "Cost/Req", "Savings"
+        );
         println!("   {}", "-".repeat(62));
 
         for result in &aggregate.results_by_storage {
-            println!("   {:>20} | {:>11.1}% | {:>10.4} | {:>11.1}%",
+            println!(
+                "   {:>20} | {:>11.1}% | {:>10.4} | {:>11.1}%",
                 format!("{:?}", result.storage_type),
                 result.cache_hit_rate * 100.0,
                 result.total_cost_per_request,
@@ -543,11 +564,20 @@ impl KVCacheCostBenchmark {
 
         println!("\n🏆 Best Performance:");
         println!("   Storage Type: {:?}", aggregate.best_storage_type);
-        println!("   Max Cost Savings: {:.1}%", aggregate.max_cost_savings_percent);
+        println!(
+            "   Max Cost Savings: {:.1}%",
+            aggregate.max_cost_savings_percent
+        );
 
         println!("\n💡 Recommendation:");
-        println!("   Recommended Storage: {:?}", aggregate.recommended_storage);
-        println!("   Estimated Annual Savings: ${:.2}", aggregate.estimated_annual_savings_usd);
+        println!(
+            "   Recommended Storage: {:?}",
+            aggregate.recommended_storage
+        );
+        println!(
+            "   Estimated Annual Savings: ${:.2}",
+            aggregate.estimated_annual_savings_usd
+        );
 
         println!("\n📊 ROI Analysis:");
         for result in &aggregate.results_by_storage {
@@ -556,7 +586,10 @@ impl KVCacheCostBenchmark {
                 println!("     Investment: ${:.2}", result.storage_investment_usd);
                 println!("     Monthly Savings: ${:.2}", result.monthly_savings_usd);
                 if result.payback_period_months.is_finite() {
-                    println!("     Payback Period: {:.1} months", result.payback_period_months);
+                    println!(
+                        "     Payback Period: {:.1} months",
+                        result.payback_period_months
+                    );
                 } else {
                     println!("     Payback Period: N/A (no savings)");
                 }
@@ -601,17 +634,25 @@ async fn test_kv_cache_cost_benchmark() {
 
     let benchmark = KVCacheCostBenchmark::new(config);
 
-    let result = benchmark.run().await.expect("KV Cache cost benchmark failed");
+    let result = benchmark
+        .run()
+        .await
+        .expect("KV Cache cost benchmark failed");
 
     // Assertions for CI
     assert!(!result.results_by_storage.is_empty(), "Should have results");
 
     // Verify that external storage shows some cost savings (even if simulated)
-    let nvme_result = result.results_by_storage.iter()
+    let nvme_result = result
+        .results_by_storage
+        .iter()
         .find(|r| r.storage_type == KVCacheStorageType::NVMe);
 
     if let Some(nvme) = nvme_result {
         // Even with simulation, should show some theoretical savings
-        assert!(nvme.cost_savings_percent >= 0.0, "NVMe should not increase costs");
+        assert!(
+            nvme.cost_savings_percent >= 0.0,
+            "NVMe should not increase costs"
+        );
     }
 }

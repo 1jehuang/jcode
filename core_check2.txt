@@ -1,0 +1,237 @@
+﻿cargo :     Blocking waiting for file lock
+ on build directory
+所在位置 行:1 字符: 35
++ ... :\studying\Codecargo\CarpAI ; cargo 
+check -p carpai-core 2>&1 | Out-F ...
++                                   ~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecifie 
+   d: (    Blocking wa...build directory  
+  :String) [], RemoteException
+    + FullyQualifiedErrorId : NativeComma 
+   ndError
+ 
+    Checking carpai-core v0.1.0 (D:\studyi
+ng\Codecargo\CarpAI\crates\carpai-core)
+error[E0583]: file not found for module `i
+n_process_event_bus`
+  --> crates\carpai-core\src\lib.rs:41:1
+   |
+41 | pub mod in_process_event_bus;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `in_proces
+s_event_bus`, create file "crates\carpai-c
+ore\src\in_process_event_bus.rs" or "crate
+s\carpai-core\src\in_process_event_bus\mod
+.rs"
+   = note: if there is a `mod in_process_e
+vent_bus` elsewhere in the crate already, 
+import it with `use crate::...` instead
+
+error[E0583]: file not found for module `l
+ocal_file_session_store`
+  --> crates\carpai-core\src\lib.rs:42:1
+   |
+42 | pub mod local_file_session_store;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `local_fil
+e_session_store`, create file "crates\carp
+ai-core\src\local_file_session_store.rs" o
+r "crates\carpai-core\src\local_file_sessi
+on_store\mod.rs"
+   = note: if there is a `mod local_file_s
+ession_store` elsewhere in the crate alrea
+dy, import it with `use crate::...` instea
+d
+
+error[E0583]: file not found for module `l
+ocal_file_system`
+  --> crates\carpai-core\src\lib.rs:43:1
+   |
+43 | pub mod local_file_system;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `local_fil
+e_system`, create file "crates\carpai-core
+\src\local_file_system.rs" or "crates\carp
+ai-core\src\local_file_system\mod.rs"
+   = note: if there is a `mod local_file_s
+ystem` elsewhere in the crate already, imp
+ort it with `use crate::...` instead
+
+error[E0583]: file not found for module `l
+ocal_memory_backend`
+  --> crates\carpai-core\src\lib.rs:44:1
+   |
+44 | pub mod local_memory_backend;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `local_mem
+ory_backend`, create file "crates\carpai-c
+ore\src\local_memory_backend.rs" or "crate
+s\carpai-core\src\local_memory_backend\mod
+.rs"
+   = note: if there is a `mod local_memory
+_backend` elsewhere in the crate already, 
+import it with `use crate::...` instead
+
+error[E0583]: file not found for module `l
+ocal_tool_executor`
+  --> crates\carpai-core\src\lib.rs:45:1
+   |
+45 | pub mod local_tool_executor;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `local_too
+l_executor`, create file "crates\carpai-co
+re\src\local_tool_executor.rs" or "crates\
+carpai-core\src\local_tool_executor\mod.rs
+"
+   = note: if there is a `mod local_tool_e
+xecutor` elsewhere in the crate already, i
+mport it with `use crate::...` instead
+
+error[E0583]: file not found for module `s
+idecar_inference`
+  --> crates\carpai-core\src\lib.rs:46:1
+   |
+46 | pub mod sidecar_inference;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `sidecar_i
+nference`, create file "crates\carpai-core
+\src\sidecar_inference.rs" or "crates\carp
+ai-core\src\sidecar_inference\mod.rs"
+   = note: if there is a `mod sidecar_infe
+rence` elsewhere in the crate already, imp
+ort it with `use crate::...` instead
+
+warning: unused import: `std::collections:
+:HashMap`
+  --> crates\carpai-core\src\memory\protoc
+ol.rs:12:5
+   |
+12 | use std::collections::HashMap;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part
+ of `#[warn(unused)]`) on by default
+
+warning: unused imports: `ToolContext`, `T
+oolDefinition`, `ToolExecError`, and `Tool
+Request`
+  --> crates\carpai-core\src\tools\mcp.rs:
+53:19
+   |
+53 |     ToolCategory, ToolContext, ToolDe
+finition, ToolExecError, ToolRequest, Tool
+Response, ToolSchema,
+   |                   ^^^^^^^^^^^  ^^^^^^
+^^^^^^^^  ^^^^^^^^^^^^^  ^^^^^^^^^^^
+
+warning: unused imports: `tool_executor::T
+oolRequest`, `tools::ToolDefinition as Int
+ernalToolDef`, and `tools::ToolResult`
+  --> crates\carpai-core\src\tools\registr
+y.rs:39:35
+   |
+39 |     tool_executor::ToolExecError, too
+l_executor::ToolRequest, tool_executor::To
+olResponse,
+   |                                   ^^^
+^^^^^^^^^^^^^^^^^^^^^^^
+40 |     tool_executor::ToolSchema, tool_e
+xecutor::ValidationResult,
+41 |     tools::ToolDefinition as Internal
+ToolDef, tools::ToolError, tools::ToolResu
+lt,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+^^^^^^^                    ^^^^^^^^^^^^^^^
+^^
+
+warning: unused imports: `ExecutionMode` a
+nd `ToolSchema`
+  --> crates\carpai-core\src\tools\slash_c
+ommand.rs:40:37
+   |
+40 | use carpai_internal::{AgentContext, E
+xecutionMode, ToolCategory, ToolSchema};
+   |                                     ^
+^^^^^^^^^^^^                ^^^^^^^^^^
+
+warning: unused import: `std::collections:
+:HashMap`
+ --> crates\carpai-core\src\refactoring\di
+ff_integration.rs:9:5
+  |
+9 | use std::collections::HashMap;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `Deserialize` and
+ `Serialize`
+ --> crates\carpai-core\src\rest_llm.rs:1:
+13
+  |
+1 | use serde::{Deserialize, Serialize};
+  |             ^^^^^^^^^^^  ^^^^^^^^^
+
+warning: variable does not need to be muta
+ble
+  --> crates\carpai-core\src\memory\compac
+tion.rs:26:13
+   |
+26 |         let mut archived = 0usize;
+   |             ----^^^^^^^^
+   |             |
+   |             help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of 
+`#[warn(unused)]`) on by default
+
+warning: unused variable: `archived`
+  --> crates\carpai-core\src\memory\compac
+tion.rs:26:13
+   |
+26 |         let mut archived = 0usize;
+   |             ^^^^^^^^^^^^ help: if thi
+s is intentional, prefix it with an unders
+core: `_archived`
+   |
+   = note: `#[warn(unused_variables)]` (pa
+rt of `#[warn(unused)]`) on by default
+
+warning: unused variable: `initial_len`
+  --> crates\carpai-core\src\memory\compac
+tion.rs:30:13
+   |
+30 |         let initial_len = memories.le
+n();
+   |             ^^^^^^^^^^^ help: if this
+ is intentional, prefix it with an undersc
+ore: `_initial_len`
+
+warning: irrefutable `if let` pattern
+  --> crates\carpai-core\src\performance\c
+ache_tracker.rs:48:12
+   |
+48 |         if let ContentBlock::Text { t
+ext, .. } = block {
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+^^^^^^^^^^^^^^^^^
+   |
+   = note: this pattern will always match,
+ so the `if let` is useless
+   = help: consider replacing the `if let`
+ with a `let`
+   = note: `#[warn(irrefutable_let_pattern
+s)]` on by default
+
+For more information about this error, try
+ `rustc --explain E0583`.
+warning: `carpai-core` (lib) generated 10 
+warnings
+error: could not compile `carpai-core` (li
+b) due to 6 previous errors; 10 warnings e
+mitted

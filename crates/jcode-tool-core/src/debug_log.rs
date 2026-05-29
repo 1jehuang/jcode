@@ -92,7 +92,10 @@ impl BufferedWriter {
     pub fn write(&mut self, line: String) {
         self.buffer.push(line);
 
-        if self.immediate || self.buffer.len() >= self.max_buffer_size || self.last_flush.elapsed() >= self.flush_interval {
+        if self.immediate
+            || self.buffer.len() >= self.max_buffer_size
+            || self.last_flush.elapsed() >= self.flush_interval
+        {
             self.flush();
         }
     }
@@ -107,11 +110,7 @@ impl BufferedWriter {
             if let Some(parent) = path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            if let Ok(mut file) = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-            {
+            if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
                 let batch = self.buffer.join("\n");
                 let _ = writeln!(file, "{}", batch);
             }
@@ -153,7 +152,9 @@ impl DebugLogManager {
     /// `session_id`: 当前会话 ID
     /// `debug_pattern`: 可选的调试过滤模式
     pub fn new(debug_dir: Option<PathBuf>, session_id: &str, debug_pattern: Option<&str>) -> Self {
-        let debug_file = debug_dir.as_ref().map(|dir| dir.join(format!("{}.txt", session_id)));
+        let debug_file = debug_dir
+            .as_ref()
+            .map(|dir| dir.join(format!("{}.txt", session_id)));
         let error_file = debug_dir.as_ref().map(|dir| dir.join("errors.log"));
 
         // 创建 latest 符号链接 (Windows 上跳过)
@@ -226,7 +227,11 @@ impl DebugLogManager {
             "[{}] [{}]{} {}",
             entry.timestamp.format("%H:%M:%S%.3f"),
             level.as_str(),
-            entry.category.as_ref().map(|c| format!(" [{}]", c)).unwrap_or_default(),
+            entry
+                .category
+                .as_ref()
+                .map(|c| format!(" [{}]", c))
+                .unwrap_or_default(),
             entry.message
         );
 
@@ -293,7 +298,10 @@ impl DebugLogManager {
 
         // 排空队列
         let queued = {
-            let mut queue = self.error_sink_queue.lock().unwrap_or_else(|e| e.into_inner());
+            let mut queue = self
+                .error_sink_queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let items: Vec<String> = queue.drain(..).collect();
             items
         };
@@ -316,7 +324,8 @@ impl DebugLogManager {
 
     /// 获取错误日志
     pub fn get_error_logs(&self) -> Vec<LogEntry> {
-        self.error_buffer.lock()
+        self.error_buffer
+            .lock()
             .map(|buffer| buffer.iter().cloned().collect())
             .unwrap_or_default()
     }
@@ -367,11 +376,7 @@ mod tests {
 
     #[test]
     fn test_debug_log_manager_filter() {
-        let mgr = DebugLogManager::new(
-            None,
-            "test-session",
-            Some("specific"),
-        );
+        let mgr = DebugLogManager::new(None, "test-session", Some("specific"));
 
         // Should be filtered out
         mgr.debug("general message");
@@ -388,11 +393,7 @@ mod tests {
         let temp_dir = std::env::temp_dir().join("jcode-test-errors");
         let error_file = temp_dir.join("errors.log");
 
-        let mgr = DebugLogManager::new(
-            Some(temp_dir.clone()),
-            "test-session",
-            None,
-        );
+        let mgr = DebugLogManager::new(Some(temp_dir.clone()), "test-session", None);
 
         // Error before sink attached
         mgr.error("startup error");

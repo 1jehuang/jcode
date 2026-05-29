@@ -11,7 +11,9 @@ pub struct CrossFileProcessor<A: AstAdapter> {
 }
 
 impl<A: AstAdapter> CrossFileProcessor<A> {
-    pub fn new(ast_adapter: Arc<A>) -> Self { Self { ast_adapter } }
+    pub fn new(ast_adapter: Arc<A>) -> Self {
+        Self { ast_adapter }
+    }
 
     pub async fn process_edits(
         &self,
@@ -49,7 +51,10 @@ impl<A: AstAdapter> CrossFileProcessor<A> {
         let commit_result = multi_engine.execute_atomic(vec![file_set]).await?;
 
         if !commit_result.success {
-            anyhow::bail!("Atomic edit failed: {}", commit_result.error.unwrap_or_default());
+            anyhow::bail!(
+                "Atomic edit failed: {}",
+                commit_result.error.unwrap_or_default()
+            );
         }
 
         Ok(expanded)

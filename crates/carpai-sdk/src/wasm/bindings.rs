@@ -1,12 +1,12 @@
 // wasm-bindgen bindings for CarpAI SDK with full HTTP client
 
-use wasm_bindgen::prelude::*;
 use js_sys::Promise;
+use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Request, RequestInit, RequestMode, Response, console};
+use web_sys::{console, Request, RequestInit, RequestMode, Response};
 
-use crate::types::ChatMessage;
 use crate::session_api::SessionResponse;
+use crate::types::ChatMessage;
 
 /// Initialize the SDK (called from JavaScript)
 #[wasm_bindgen(start)]
@@ -37,7 +37,12 @@ pub async fn chat_completion(
         "stream": false
     });
 
-    fetch_post(&format!("{}/v1/chat/completions", server_url), &body.to_string(), api_key).await
+    fetch_post(
+        &format!("{}/v1/chat/completions", server_url),
+        &body.to_string(),
+        api_key,
+    )
+    .await
 }
 
 /// Create a new session
@@ -53,7 +58,12 @@ pub async fn create_session(
         "title": title.unwrap_or_else(|| "New Session".to_string())
     });
 
-    fetch_post(&format!("{}/v1/sessions", server_url), &body.to_string(), api_key).await
+    fetch_post(
+        &format!("{}/v1/sessions", server_url),
+        &body.to_string(),
+        api_key,
+    )
+    .await
 }
 
 /// Append a message to session
@@ -73,7 +83,8 @@ pub async fn append_message(
         &format!("{}/v1/sessions/{}/messages", server_url, session_id),
         &body.to_string(),
         api_key,
-    ).await
+    )
+    .await
 }
 
 /// GET session messages
@@ -83,7 +94,11 @@ pub async fn get_messages(
     api_key: &str,
     session_id: &str,
 ) -> Result<String, JsValue> {
-    fetch_get(&format!("{}/v1/sessions/{}/messages", server_url, session_id), api_key).await
+    fetch_get(
+        &format!("{}/v1/sessions/{}/messages", server_url, session_id),
+        api_key,
+    )
+    .await
 }
 
 // === HTTP Helpers using web-sys Fetch API ===
@@ -121,7 +136,9 @@ async fn fetch_get(url: &str, api_key: &str) -> Result<String, JsValue> {
 
     let request = Request::new_with_str_and_init(url, &opts)?;
     if !api_key.is_empty() {
-        request.headers().set("Authorization", &format!("Bearer {}", api_key))?;
+        request
+            .headers()
+            .set("Authorization", &format!("Bearer {}", api_key))?;
     }
 
     let window = web_sys::window().ok_or_else(|| JsValue::from_str("No window"))?;

@@ -30,14 +30,14 @@ mod tests {
     #[tokio::test]
     async fn test_reconnection_manager_states() {
         let manager = ReconnectionManager::new(ReconnectConfig::default());
-        
+
         // Initial state should be Disconnected
         let state = manager.state().await;
         assert_eq!(state, ConnectionState::Disconnected);
-        
+
         // Should indicate reconnection is needed
         assert!(manager.should_reconnect().await);
-        
+
         println!("✓ Initial state is Disconnected");
     }
 
@@ -51,7 +51,7 @@ mod tests {
 
         let reconnect_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let failure_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        
+
         let rc = reconnect_called.clone();
         let fc = failure_called.clone();
 
@@ -66,15 +66,17 @@ mod tests {
 
         // Try to reconnect (should fail since no actual handler success)
         let result = manager.try_reconnect().await;
-        
+
         // Should eventually fail after max attempts
         // or succeed depending on callback
         let state = manager.state().await;
-        
-        println!("State after attempts: {}, reconnect_cb: {}, failure_cb: {}", 
-                 state, 
-                 reconnect_called.load(std::sync::atomic::Ordering::Relaxed),
-                 failure_called.load(std::sync::atomic::Ordering::Relaxed));
+
+        println!(
+            "State after attempts: {}, reconnect_cb: {}, failure_cb: {}",
+            state,
+            reconnect_called.load(std::sync::atomic::Ordering::Relaxed),
+            failure_called.load(std::sync::atomic::Ordering::Relaxed)
+        );
     }
 
     #[tokio::test]
@@ -103,14 +105,14 @@ mod tests {
     #[tokio::test]
     async fn test_mark_disconnected() {
         let manager = ReconnectionManager::new(ReconnectConfig::default());
-        
+
         // Manually mark as disconnected
         manager.mark_disconnected().await;
-        
+
         let state = manager.state().await;
         assert_eq!(state, ConnectionState::Disconnected);
         assert!(manager.should_reconnect().await);
-        
+
         println!("✓ Mark disconnected works");
     }
 
@@ -120,11 +122,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_circuit_breaker_creation() {
-        let breaker = CircuitBreaker::new(
-            "test_service",
-            3,
-            Duration::from_secs(30)
-        );
+        let breaker = CircuitBreaker::new("test_service", 3, Duration::from_secs(30));
 
         let state = breaker.state().await;
         assert_eq!(state, CircuitState::Closed);
@@ -155,21 +153,24 @@ mod tests {
         let breaker = CircuitBreaker::new("flaky_svc", 2, Duration::from_secs(5));
 
         // Fail once - should not trip yet
-        let _ = breaker.execute(async {
-            Err(anyhow::anyoh!("error 1"))
-        }).await;
+        let _ = breaker
+            .execute(async { Err(anyhow::anyoh!("error 1")) })
+            .await;
 
         let stats = breaker.stats().await;
         assert_eq!(stats.failures, 1);
-        assert!(stats.is_available, "Should still be available after 1 failure");
+        assert!(
+            stats.is_available,
+            "Should still be available after 1 failure"
+        );
 
         // Fail again - should trip the circuit
-        let result = breaker.execute(async {
-            Err(anyhow::anyoh!("error 2"))
-        }).await;
+        let result = breaker
+            .execute(async { Err(anyhow::anyoh!("error 2")) })
+            .await;
 
         assert!(result.is_err());
-        
+
         let state = breaker.state().await;
         match state {
             CircuitState::Open { .. } => {
@@ -188,9 +189,7 @@ mod tests {
             if i % 2 == 0 {
                 let _ = breaker.execute(async { Ok(i) }).await;
             } else {
-                let _ = breaker.execute(async {
-                    Err(anyhow::anyoh!("fail"))
-                }).await;
+                let _ = breaker.execute(async { Err(anyhow::anyoh!("fail")) }).await;
             }
         }
 
@@ -264,7 +263,10 @@ mod tests {
         assert_eq!(passed_count, 1);
         assert_eq!(failed_count, 1);
 
-        println!("✓ Mixed checks: {} passed, {} failed", passed_count, failed_count);
+        println!(
+            "✓ Mixed checks: {} passed, {} failed",
+            passed_count, failed_count
+        );
     }
 
     // Custom check implementations for testing
@@ -403,7 +405,7 @@ mod tests {
 
         // Regular features still available
         assert!(degrader.is_feature_available("safe_feature").await);
-        
+
         // Restricted feature no longer available
         assert!(!degrader.is_feature_available("dangerous_op").await);
 
@@ -435,7 +437,11 @@ mod tests {
                 name: "minimal".to_string(),
                 priority: 3,
                 description: String::new(),
-                features_disabled: vec!["luxury".to_string(), "standard".to_string(), "basic".to_string()],
+                features_disabled: vec![
+                    "luxury".to_string(),
+                    "standard".to_string(),
+                    "basic".to_string(),
+                ],
             },
         ];
 
@@ -507,20 +513,25 @@ mod tests {
 
     #[test]
     fn test_connection_state_display() {
+        assert_eq!(format!("{}", ConnectionState::Connected), "Connected");
+        assert_eq!(format!("{}", ConnectionState::Disconnected), "Disconnected");
         assert_eq!(
-            format!("{}", ConnectionState::Connected),
-            "Connected"
-        );
-        assert_eq!(
-            format!("{}", ConnectionState::Disconnected),
-            "Disconnected"
-        );
-        assert_eq!(
-            format!("{}", ConnectionState::Reconnecting { attempt: 3, next_retry: std::time::Instant::now() }),
+            format!(
+                "{}",
+                ConnectionState::Reconnecting {
+                    attempt: 3,
+                    next_retry: std::time::Instant::now()
+                }
+            ),
             "Reconnecting (attempt 3)"
         );
         assert_eq!(
-            format!("{}", ConnectionState::Failed { last_error: "timeout".into() }),
+            format!(
+                "{}",
+                ConnectionState::Failed {
+                    last_error: "timeout".into()
+                }
+            ),
             "Failed: timeout"
         );
 

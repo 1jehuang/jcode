@@ -25,28 +25,35 @@ pub struct WizardStep {
     pub title: String,
     pub description: String,
     pub step_type: StepType,
-    
+
     /// 用户输入的值
     pub value: Option<WizardValue>,
-    
+
     /// 是否必填
     pub required: bool,
-    
+
     /// 验证函数名 (内置或自定义)
     pub validator: Option<String>,
-    
+
     /// 上一步 ID
     pub prev_step: Option<StepId>,
-    
+
     /// 下一步 ID (条件分支)
     pub next_steps: Vec<(String, StepId)>, // (condition_label, step_id)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StepType {
-    SelectOne { options: Vec<SelectOption> },
-    TextInput { placeholder: Option<String>, password: bool },
-    MultiSelect { options: Vec<SelectOption> },
+    SelectOne {
+        options: Vec<SelectOption>,
+    },
+    TextInput {
+        placeholder: Option<String>,
+        password: bool,
+    },
+    MultiSelect {
+        options: Vec<SelectOption>,
+    },
     Toggle,
     FilePath,
     ConfirmSummary,
@@ -106,7 +113,9 @@ pub struct ConfigWizard {
 }
 
 impl Default for ConfigWizard {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ConfigWizard {
@@ -125,11 +134,36 @@ impl ConfigWizard {
             "provider",
             true,
             vec![
-                SelectOption { label: "Anthropic (Claude)".into(), value: "anthropic".into(), description: Some("推荐: Claude Sonnet/Opus".into()), default: true },
-                SelectOption { label: "OpenAI (GPT-4o)".into(), value: "openai".into(), description: Some("GPT-4o / o1 / o3 系列".into()), default: false },
-                SelectOption { label: "Google Gemini".into(), value: "gemini".into(), description: Some("Gemini 2.0 Pro/Flash".into()), default: false },
-                SelectOption { label: "阿里通义千问".into(), value: "qwen".into(), description: Some("Qwen-Max/Coder".into()), default: false },
-                SelectOption { label: "本地 Ollama".into(), value: "local".into(), description: Some("离线运行, 无需 API Key".into()), default: false },
+                SelectOption {
+                    label: "Anthropic (Claude)".into(),
+                    value: "anthropic".into(),
+                    description: Some("推荐: Claude Sonnet/Opus".into()),
+                    default: true,
+                },
+                SelectOption {
+                    label: "OpenAI (GPT-4o)".into(),
+                    value: "openai".into(),
+                    description: Some("GPT-4o / o1 / o3 系列".into()),
+                    default: false,
+                },
+                SelectOption {
+                    label: "Google Gemini".into(),
+                    value: "gemini".into(),
+                    description: Some("Gemini 2.0 Pro/Flash".into()),
+                    default: false,
+                },
+                SelectOption {
+                    label: "阿里通义千问".into(),
+                    value: "qwen".into(),
+                    description: Some("Qwen-Max/Coder".into()),
+                    default: false,
+                },
+                SelectOption {
+                    label: "本地 Ollama".into(),
+                    value: "local".into(),
+                    description: Some("离线运行, 无需 API Key".into()),
+                    default: false,
+                },
             ],
         );
 
@@ -160,9 +194,24 @@ impl ConfigWizard {
             "permission_mode",
             true,
             vec![
-                SelectOption { label: "Default (推荐)".into(), value: "default".into(), description: Some("写操作需要确认".into()), default: true },
-                SelectOption { label: "Auto (YOLO)".into(), value: "auto".into(), description: Some("AI 自动判断安全性".into()), default: false },
-                SelectOption { label: "Bypass".into(), value: "bypass".into(), description: Some("跳过所有确认（仅限可信环境）".into()), default: false },
+                SelectOption {
+                    label: "Default (推荐)".into(),
+                    value: "default".into(),
+                    description: Some("写操作需要确认".into()),
+                    default: true,
+                },
+                SelectOption {
+                    label: "Auto (YOLO)".into(),
+                    value: "auto".into(),
+                    description: Some("AI 自动判断安全性".into()),
+                    default: false,
+                },
+                SelectOption {
+                    label: "Bypass".into(),
+                    value: "bypass".into(),
+                    description: Some("跳过所有确认（仅限可信环境）".into()),
+                    default: false,
+                },
             ],
         );
 
@@ -192,7 +241,14 @@ impl ConfigWizard {
         wizard
     }
 
-    fn add_select_one(&mut self, title: &str, desc: &str, key: &str, required: bool, options: Vec<SelectOption>) {
+    fn add_select_one(
+        &mut self,
+        title: &str,
+        desc: &str,
+        key: &str,
+        required: bool,
+        options: Vec<SelectOption>,
+    ) {
         self.steps.push(WizardStep {
             id: Uuid::new_v4(),
             title: title.into(),
@@ -201,21 +257,40 @@ impl ConfigWizard {
             value: None,
             required,
             validator: None,
-            prev_step: if self.steps.is_empty() { None } else { Some(self.steps.last().unwrap().id) },
+            prev_step: if self.steps.is_empty() {
+                None
+            } else {
+                Some(self.steps.last().unwrap().id)
+            },
             next_steps: vec![],
         });
     }
 
-    fn add_text_input(&mut self, title: &str, desc: &str, key: &str, required: bool, placeholder: Option<String>, is_password: bool) {
+    fn add_text_input(
+        &mut self,
+        title: &str,
+        desc: &str,
+        key: &str,
+        required: bool,
+        placeholder: Option<String>,
+        is_password: bool,
+    ) {
         self.steps.push(WizardStep {
             id: Uuid::new_v4(),
             title: title.into(),
             description: desc.into(),
-            step_type: StepType::TextInput { placeholder, password: is_password },
+            step_type: StepType::TextInput {
+                placeholder,
+                password: is_password,
+            },
             value: None,
             required,
             validator: None,
-            prev_step: if self.steps.is_empty() { None } else { Some(self.steps.last().unwrap().id) },
+            prev_step: if self.steps.is_empty() {
+                None
+            } else {
+                Some(self.steps.last().unwrap().id)
+            },
             next_steps: vec![],
         });
     }
@@ -228,7 +303,7 @@ impl ConfigWizard {
     /// 回答当前步骤
     pub fn answer_current(&mut self, value: WizardValue) -> Result<(), String> {
         let step = self.current_step().ok_or("No current step")?;
-        
+
         // 验证必填字段
         if step.required && !value.is_set() {
             return Err(format!("'{}' 是必填项", step.title));
@@ -275,26 +350,46 @@ impl ConfigWizard {
         let mut answers_vec = Vec::new();
 
         for step in &self.steps {
-            let value = self.answers.get(&step.id)
+            let value = self
+                .answers
+                .get(&step.id)
                 .cloned()
                 .unwrap_or(WizardValue::Null);
 
             // 从 step_type 推断配置键名 (简化版)
             let key = self.infer_config_key(step);
-            
+
             match &value {
-                WizardValue::String(s) => { config.insert(key.clone(), serde_json::json!(s)); }
-                WizardValue::Int(n) => { config.insert(key.clone(), serde_json::json!(n)); }
-                WizardValue::Float(f) => { config.insert(key.clone(), serde_json::json!(f)); }
-                WizardValue::Bool(b) => { config.insert(key.clone(), serde_json::json!(b)); }
-                WizardValue::List(lst) => { config.insert(key.clone(), serde_json::Value::Array(lst.iter().map(|s| serde_json::json!(s)).collect())); }
-                WizardValue::Null => { continue; }
+                WizardValue::String(s) => {
+                    config.insert(key.clone(), serde_json::json!(s));
+                }
+                WizardValue::Int(n) => {
+                    config.insert(key.clone(), serde_json::json!(n));
+                }
+                WizardValue::Float(f) => {
+                    config.insert(key.clone(), serde_json::json!(f));
+                }
+                WizardValue::Bool(b) => {
+                    config.insert(key.clone(), serde_json::json!(b));
+                }
+                WizardValue::List(lst) => {
+                    config.insert(
+                        key.clone(),
+                        serde_json::Value::Array(
+                            lst.iter().map(|s| serde_json::json!(s)).collect(),
+                        ),
+                    );
+                }
+                WizardValue::Null => {
+                    continue;
+                }
             }
 
             answers_vec.push(WizardStepAnswer {
                 step_id: step.id,
                 value,
-                skipped: matches!(self.answers.get(&step.id), Some(WizardValue::Null)) || !self.answers.contains_key(&step.id),
+                skipped: matches!(self.answers.get(&step.id), Some(WizardValue::Null))
+                    || !self.answers.contains_key(&step.id),
             });
         }
 
@@ -312,7 +407,9 @@ impl ConfigWizard {
 
     /// 进度百分比 (0-100)
     pub fn progress_percent(&self) -> f32 {
-        if self.steps.is_empty() { return 100.0; }
+        if self.steps.is_empty() {
+            return 100.0;
+        }
         ((self.answers.len() as f32 / self.steps.len() as f32) * 100.0).min(100.0)
     }
 }

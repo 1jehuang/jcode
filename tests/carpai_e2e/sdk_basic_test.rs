@@ -11,8 +11,8 @@
 //! - SDK library compiled and available
 //! - No external API keys needed (test mode)
 
-use crate::helpers::*;
 use crate::fixtures::*;
+use crate::helpers::*;
 use serde_json::json;
 use std::time::Instant;
 
@@ -64,15 +64,12 @@ async fn sdk_client_connects_successfully() -> Result<()> {
             } else {
                 TestAssertion::failed(
                     "Connection attempt returned unexpected status",
-                    format!("Status: {}", status)
+                    format!("Status: {}", status),
                 )
             });
         }
         Err(e) => {
-            report.add(TestAssertion::failed(
-                "Connection failed",
-                e.to_string()
-            ));
+            report.add(TestAssertion::failed("Connection failed", e.to_string()));
         }
     }
 
@@ -117,7 +114,8 @@ async fn sdk_chat_completion_flow() -> Result<()> {
     let url = format!("{}/v1/chat/completions", base_url);
     let api_start = Instant::now();
 
-    let http_response = client.post(&url)
+    let http_response = client
+        .post(&url)
         .json(&request_payload)
         .header("Authorization", "Bearer test-token")
         .send()
@@ -137,7 +135,7 @@ async fn sdk_chat_completion_flow() -> Result<()> {
     } else {
         TestAssertion::failed(
             "API call failed at HTTP level",
-            format!("Status: {}", status_code)
+            format!("Status: {}", status_code),
         )
     });
 
@@ -152,11 +150,15 @@ async fn sdk_chat_completion_flow() -> Result<()> {
         TestAssertion::failed("Missing ID field", "Required by spec")
     });
 
-    let has_object_field = response_body.get("object").and_then(|v| v.as_str()) == Some("chat.completion");
+    let has_object_field =
+        response_body.get("object").and_then(|v| v.as_str()) == Some("chat.completion");
     report.add(if has_object_field {
         TestAssertion::passed("Response object type correct")
     } else {
-        TestAssertion::failed("Wrong object type", format!("Got: {:?}", response_body.get("object")))
+        TestAssertion::failed(
+            "Wrong object type",
+            format!("Got: {:?}", response_body.get("object")),
+        )
     });
 
     // Extract assistant message
@@ -174,7 +176,7 @@ async fn sdk_chat_completion_flow() -> Result<()> {
     } else {
         TestAssertion::failed(
             "Empty or too-short response",
-            format!("Content length: {}", assistant_content.len())
+            format!("Content length: {}", assistant_content.len()),
         )
     });
 
@@ -203,11 +205,11 @@ async fn sdk_chat_completion_flow() -> Result<()> {
 /// Test: SDK Session CRUD operations
 ///
 /// Validates session lifecycle management through API:
-//! - Create session
-//! - List sessions
-//! - Get session details
-//! - Update session metadata
-//! - Delete session
+/// - Create session
+/// - List sessions
+/// - Get session details
+/// - Update session metadata
+/// - Delete session
 #[tokio::test]
 #[ignore]
 async fn sdk_session_crud_operations() -> Result<()> {
@@ -239,12 +241,13 @@ async fn sdk_session_crud_operations() -> Result<()> {
     } else {
         TestAssertion::failed(
             "Session creation failed",
-            format!("Status: {}", create_resp.status())
+            format!("Status: {}", create_resp.status()),
         )
     });
 
     let create_body: serde_json::Value = create_resp.json().await?;
-    let session_id = create_body.get("id")
+    let session_id = create_body
+        .get("id")
         .and_then(|v| v.as_str())
         .unwrap_or("unknown");
 
@@ -268,7 +271,7 @@ async fn sdk_session_crud_operations() -> Result<()> {
         } else {
             TestAssertion::failed(
                 "Failed to retrieve session",
-                format!("Status: {}", get_resp.status())
+                format!("Status: {}", get_resp.status()),
             )
         });
 
@@ -279,7 +282,10 @@ async fn sdk_session_crud_operations() -> Result<()> {
         } else {
             TestAssertion::warning(
                 "Title mismatch",
-                format!("Expected 'E2E Test Session', got: {:?}", session_detail.get("title"))
+                format!(
+                    "Expected 'E2E Test Session', got: {:?}",
+                    session_detail.get("title")
+                ),
             )
         });
     }
@@ -296,7 +302,7 @@ async fn sdk_session_crud_operations() -> Result<()> {
     } else {
         TestAssertion::failed(
             "Session listing failed",
-            format!("Status: {}", list_resp.status())
+            format!("Status: {}", list_resp.status()),
         )
     });
 
@@ -318,18 +324,21 @@ async fn sdk_session_crud_operations() -> Result<()> {
             .send()
             .await?;
 
-        let deleted = matches!(delete_resp.status().as_u64(), 200 | 204 | 404);  // 404 ok if already gone
+        let deleted = matches!(delete_resp.status().as_u64(), 200 | 204 | 404); // 404 ok if already gone
         report.add(if deleted {
             TestAssertion::passed("Session deleted successfully")
         } else {
             TestAssertion::failed(
                 "Session deletion failed",
-                format!("Status: {}", delete_resp.status())
+                format!("Status: {}", delete_resp.status()),
             )
         });
     }
 
-    tracing::info!("Session CRUD operations completed for session: {}", session_id);
+    tracing::info!(
+        "Session CRUD operations completed for session: {}",
+        session_id
+    );
 
     stop_server(&mut server).await?;
     std::fs::remove_file(server_config)?;
@@ -341,9 +350,9 @@ async fn sdk_session_crud_operations() -> Result<()> {
 /// Test: SDK handles streaming responses correctly
 ///
 /// Validates SSE (Server-Sent Events) streaming:
-//! - Stream opens successfully
-//! - Chunks arrive incrementally
-//! - Stream terminates properly with [DONE]
+/// - Stream opens successfully
+/// - Chunks arrive incrementally
+/// - Stream terminates properly with [DONE]
 #[tokio::test]
 #[ignore]
 async fn sdk_streaming_chat_completion() -> Result<()> {
@@ -362,19 +371,14 @@ async fn sdk_streaming_chat_completion() -> Result<()> {
     let base_url = format!("http://127.0.0.1:{}", server_port);
 
     // Build streaming request
-    let mut streaming_payload = build_chat_completion_request(
-        "Write a short poem about programming.",
-        None
-    );
+    let mut streaming_payload =
+        build_chat_completion_request("Write a short poem about programming.", None);
     streaming_payload["stream"] = json!(true);
 
     let url = format!("{}/v1/chat/completions", base_url);
 
     // Make streaming request
-    let response = client.post(&url)
-        .json(&streaming_payload)
-        .send()
-        .await?;
+    let response = client.post(&url).json(&streaming_payload).send().await?;
 
     let stream_started = response.status().as_u16() == 200;
     report.add(if stream_started {
@@ -382,7 +386,7 @@ async fn sdk_streaming_chat_completion() -> Result<()> {
     } else {
         TestAssertion::failed(
             "Streaming request rejected",
-            format!("Status: {}", response.status())
+            format!("Status: {}", response.status()),
         )
     });
 
@@ -411,8 +415,7 @@ async fn sdk_streaming_chat_completion() -> Result<()> {
         report.add(if received_chunks {
             TestAssertion::passed(format!(
                 "Received {} stream chunks ({} bytes total)",
-                chunk_count,
-                total_bytes
+                chunk_count, total_bytes
             ))
         } else {
             TestAssertion::failed("No stream chunks received", "Stream was empty")
@@ -424,7 +427,7 @@ async fn sdk_streaming_chat_completion() -> Result<()> {
         } else {
             TestAssertion::warning(
                 "Stream termination marker missing",
-                "Implementation may differ"
+                "Implementation may differ",
             )
         });
     }
@@ -438,9 +441,9 @@ async fn sdk_streaming_chat_completion() -> Result<()> {
 
 /// Test: SDK handles errors gracefully
 ///
-//! - Invalid API key returns 401/403
-//! - Invalid model name returns appropriate error
-//! - Rate limiting handled correctly
+/// - Invalid API key returns 401/403
+/// - Invalid model name returns appropriate error
+/// - Rate limiting handled correctly
 #[tokio::test]
 #[ignore]
 async fn sdk_error_handling() -> Result<()> {
@@ -472,7 +475,7 @@ async fn sdk_error_handling() -> Result<()> {
     } else {
         TestAssertion::warning(
             "Auth rejection behavior unclear",
-            format!("Status: {}", invalid_auth_resp.status())
+            format!("Status: {}", invalid_auth_resp.status()),
         )
     });
 
@@ -490,7 +493,7 @@ async fn sdk_error_handling() -> Result<()> {
     } else {
         TestAssertion::warning(
             "Invalid model handling unclear",
-            format!("Status: {}", bad_model_resp.status())
+            format!("Status: {}", bad_model_resp.status()),
         )
     });
 
@@ -512,7 +515,7 @@ async fn sdk_error_handling() -> Result<()> {
     } else {
         TestAssertion::warning(
             "Empty messages handling unclear",
-            format!("Status: {}", empty_resp.status())
+            format!("Status: {}", empty_resp.status()),
         )
     });
 

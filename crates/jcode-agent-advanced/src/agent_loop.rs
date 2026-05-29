@@ -6,7 +6,7 @@
 
 use std::marker::PhantomData;
 
-use crate::types::{AgentLoopConfig, LoopEvent, TerminalState};
+use crate::types::AgentLoopConfig;
 
 /// The core agent loop
 pub struct AgentLoop<T> {

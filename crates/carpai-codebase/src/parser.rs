@@ -1,8 +1,8 @@
 //! 基于 tree-sitter 的多语言 AST 解析器
 
 use anyhow::Result;
-use tree_sitter::{Parser, Tree};
 use std::collections::HashMap;
+use tree_sitter::{Parser, Tree};
 
 /// 代码解析器
 pub struct CodeParser {
@@ -17,7 +17,10 @@ impl CodeParser {
 
         // 注册支持的语言
         languages.insert("rust".to_string(), tree_sitter_rust::LANGUAGE.into());
-        languages.insert("typescript".to_string(), tree_sitter_typescript::LANGUAGE_TSX.into());
+        languages.insert(
+            "typescript".to_string(),
+            tree_sitter_typescript::LANGUAGE_TSX.into(),
+        );
         languages.insert("python".to_string(), tree_sitter_python::LANGUAGE.into());
         languages.insert("go".to_string(), tree_sitter_go::LANGUAGE.into());
 

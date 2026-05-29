@@ -23,13 +23,13 @@
 //! - No external service dependencies (uses mock providers)
 //! - Temporary directories for test isolation
 
-pub mod helpers;
 pub mod fixtures;
+pub mod helpers;
 
 mod cli_local_test;
-mod server_standalone_test;
 mod cli_remote_test;
 mod sdk_basic_test;
+mod server_standalone_test;
 
-pub use helpers::*;
 pub use fixtures::*;
+pub use helpers::*;

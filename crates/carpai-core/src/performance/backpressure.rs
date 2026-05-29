@@ -7,10 +7,10 @@
 //! 4. Rejecting requests with HTTP 503 when overloaded
 //! 5. Providing graceful degradation signals to clients
 
-use std::sync::atomic::{AtomicUsize, AtomicU64, Ordering};
-use std::time::{Instant, Duration};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
-use tracing::{warn, debug, info};
+use tracing::{debug, info, warn};
 
 /// Configuration for dynamic backpressure behavior
 #[derive(Debug, Clone)]
@@ -40,8 +40,8 @@ impl Default for BackpressureConfig {
             ceiling_max_pending: 800,
             base_max_concurrent: 150,
             ceiling_max_concurrent: 300,
-            reduction_threshold: 0.7,  // Start reducing at 70% load
-            reduction_factor: 0.3,      // Reduce by up to 30%
+            reduction_threshold: 0.7, // Start reducing at 70% load
+            reduction_factor: 0.3,    // Reduce by up to 30%
             adjustment_interval_secs: 10,
             latency_threshold_ms: 3000, // 3 seconds
         }
@@ -111,12 +111,15 @@ impl BackpressureController {
     pub fn update_system_metrics(
         &self,
         avg_latency_ms: u64,
-        cpu_pct: u32,  // 0-10000 scale
+        cpu_pct: u32,    // 0-10000 scale
         memory_pct: u32, // 0-10000 scale
     ) {
-        self.recent_avg_latency_ms.store(avg_latency_ms as u64, Ordering::Relaxed);
-        self.cpu_utilization.store(cpu_pct as u64, Ordering::Relaxed);
-        self.memory_utilization.store(memory_pct as u64, Ordering::Relaxed);
+        self.recent_avg_latency_ms
+            .store(avg_latency_ms as u64, Ordering::Relaxed);
+        self.cpu_utilization
+            .store(cpu_pct as u64, Ordering::Relaxed);
+        self.memory_utilization
+            .store(memory_pct as u64, Ordering::Relaxed);
 
         // Trigger threshold adjustment if enough time has passed
         self.maybe_adjust_thresholds();
@@ -165,11 +168,17 @@ impl BackpressureController {
         // Log current utilization for monitoring
         let available_permits = self.concurrency_limiter.available_permits();
         let utilization = if effective_concurrent > 0 {
-            ((effective_concurrent - available_permits) as f64 / effective_concurrent as f64) * 100.0
+            ((effective_concurrent - available_permits) as f64 / effective_concurrent as f64)
+                * 100.0
         } else {
             0.0
         };
-        debug!("Concurrency utilization: {:.1}% ({}/{})", utilization, effective_concurrent - available_permits, effective_concurrent);
+        debug!(
+            "Concurrency utilization: {:.1}% ({}/{})",
+            utilization,
+            effective_concurrent - available_permits,
+            effective_concurrent
+        );
 
         match tokio::time::timeout(
             std::time::Duration::from_secs(2),
@@ -180,7 +189,11 @@ impl BackpressureController {
             Ok(Ok(permit)) => {
                 // Successfully acquired, forget the permit (it will be released via guard)
                 permit.forget();
-                debug!("Backpressure: acquired permit, pending={}/{}", pending + 1, effective_max);
+                debug!(
+                    "Backpressure: acquired permit, pending={}/{}",
+                    pending + 1,
+                    effective_max
+                );
                 Ok(BackpressureGuard {
                     controller: self,
                     acquired: true,
@@ -227,7 +240,8 @@ impl BackpressureController {
         *self.last_activation.write().unwrap() = None;
         // Reset to base limits
         let new_limit = self.config.base_max_concurrent;
-        self.current_max_concurrent.store(new_limit, Ordering::Relaxed);
+        self.current_max_concurrent
+            .store(new_limit, Ordering::Relaxed);
         // Rebuild semaphore with new limit
         let available = self.concurrency_limiter.available_permits();
         if available < new_limit {
@@ -289,7 +303,8 @@ impl BackpressureController {
         let base = self.config.base_max_pending;
 
         // Calculate reduction factor based on severity
-        let severity = ((load_ratio - self.config.reduction_threshold) / (1.0 - self.config.reduction_threshold))
+        let severity = ((load_ratio - self.config.reduction_threshold)
+            / (1.0 - self.config.reduction_threshold))
             .min(1.0);
         let reduction = self.config.reduction_factor * severity;
 
@@ -299,7 +314,12 @@ impl BackpressureController {
             self.current_max_pending.store(new_max, Ordering::Relaxed);
             info!(
                 "Reduced backpressure limits: max_pending {} -> {}, reason: load={:.1}%, latency={}ms, cpu={}%, mem={}% ",
-                current_max, new_max, load_ratio * 100.0, latency_ms, cpu / 100, memory / 100
+                current_max,
+                new_max,
+                load_ratio * 100.0,
+                latency_ms,
+                cpu / 100,
+                memory / 100
             );
         }
 
@@ -309,7 +329,8 @@ impl BackpressureController {
             .max(self.config.base_max_concurrent);
 
         if new_concurrent < current_concurrent {
-            self.current_max_concurrent.store(new_concurrent, Ordering::Relaxed);
+            self.current_max_concurrent
+                .store(new_concurrent, Ordering::Relaxed);
         }
     }
 
@@ -333,9 +354,12 @@ impl BackpressureController {
         let ceiling_concurrent = self.config.ceiling_max_concurrent;
 
         if current_concurrent < ceiling_concurrent {
-            let new_concurrent = ((current_concurrent as f64 * 1.1) as usize).min(ceiling_concurrent);
-            self.current_max_concurrent.store(new_concurrent, Ordering::Relaxed);
-            self.concurrency_limiter.add_permits(new_concurrent - current_concurrent);
+            let new_concurrent =
+                ((current_concurrent as f64 * 1.1) as usize).min(ceiling_concurrent);
+            self.current_max_concurrent
+                .store(new_concurrent, Ordering::Relaxed);
+            self.concurrency_limiter
+                .add_permits(new_concurrent - current_concurrent);
         }
     }
 }
@@ -349,7 +373,9 @@ pub struct BackpressureGuard<'a> {
 impl<'a> Drop for BackpressureGuard<'a> {
     fn drop(&mut self) {
         if self.acquired {
-            self.controller.current_pending.fetch_sub(1, Ordering::Relaxed);
+            self.controller
+                .current_pending
+                .fetch_sub(1, Ordering::Relaxed);
             // Add a new permit back to the semaphore
             self.controller.concurrency_limiter.add_permits(1);
 
@@ -360,8 +386,11 @@ impl<'a> Drop for BackpressureGuard<'a> {
                 let mut last = self.controller.last_activation.write().unwrap();
                 if last.is_some() {
                     *last = None;
-                    debug!("Backpressure deactivated: pending={} < threshold={}",
-                           pending, current_max / 2);
+                    debug!(
+                        "Backpressure deactivated: pending={} < threshold={}",
+                        pending,
+                        current_max / 2
+                    );
                 }
             }
         }
@@ -400,8 +429,8 @@ pub struct BackpressureMetrics {
     pub total_rejected: usize,
     pub backpressure_active: bool,
     pub avg_latency_ms: u64,
-    pub cpu_utilization: u64,     // 0-10000 scale
-    pub memory_utilization: u64,  // 0-10000 scale
+    pub cpu_utilization: u64,    // 0-10000 scale
+    pub memory_utilization: u64, // 0-10000 scale
     pub is_dynamic: bool,
 }
 

@@ -25,20 +25,19 @@
 //! └──────────────┘    └──────────────────────┘
 //! ```
 
+pub mod cache_aware;
+pub mod cache_tracker;
 pub mod engine;
-pub mod quality;
 pub mod fallback;
+pub mod moa_learner;
+pub mod quality;
 
 // ========================================================================
 // Re-exports from carpai-internal (CodeCompletion trait & types)
 // ========================================================================
 
 pub use carpai_internal::completion::{
-    CodeCompletion,
-    CompletionRequest,
-    CompletionCandidate,
-    CompletionKind,
-    CompletionError,
+    CodeCompletion, CompletionCandidate, CompletionError, CompletionKind, CompletionRequest,
 };
 
 // ========================================================================
@@ -46,31 +45,20 @@ pub use carpai_internal::completion::{
 // ========================================================================
 
 // --- Engine ---
-pub use engine::{
-    CompletionEngine,
-    CompletionProvider,
-    CompletionOutput,
-    LocalCompletionProvider,
-};
+pub use engine::{CompletionEngine, CompletionOutput, CompletionProvider, LocalCompletionProvider};
 
 // --- Quality ---
 pub use quality::{
-    FimCompletionRequest,
-    FimCompletionResponse,
-    FimCandidate,
-    FimCompleter,
-    CompletionContext,
-    ContextBuilder,
-    CompletionFeedback,
-    ModelStats,
-    AcceptanceTracker,
-    SmartCompleter,
+    AcceptanceTracker, CompletionContext, CompletionFeedback, ContextBuilder, FimCandidate,
+    FimCompleter, FimCompletionRequest, FimCompletionResponse, ModelStats, SmartCompleter,
     completion_loop_stats,
 };
 
 // --- Fallback ---
-pub use fallback::{
-    InferenceTarget,
-    FallbackStatus,
-    AutoFallbackRouter,
-};
+pub use fallback::{AutoFallbackRouter, FallbackStatus, FallbackStrategy, InferenceTarget, ModelPerformance};
+
+// --- Cache-Aware ---
+pub use cache_aware::{CacheAwareContextBuilder, CacheEfficiency};
+
+// --- Cache Tracker ---
+pub use cache_tracker::{AggregateCacheStats, CacheHitTracker, ModelCacheStats};

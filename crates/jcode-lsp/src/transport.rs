@@ -22,22 +22,22 @@ fn next_request_id() -> u64 {
 pub enum JsonRpcError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
-    
+
     #[error("JSON parse error: {0}")]
     Json(#[from] serde_json::Error),
-    
+
     #[error("Invalid protocol: missing Content-Length header")]
     MissingContentLength,
-    
+
     #[error("Invalid Content-Length value: {0}")]
     InvalidContentLength(String),
-    
+
     #[error("Request timeout after {timeout_ms}ms")]
     Timeout { timeout_ms: u64 },
-    
+
     #[error("JSON-RPC error: code={code}, message={message}")]
     ServerError { code: i32, message: String },
-    
+
     #[error("Process exited unexpectedly")]
     ProcessExited,
 }
@@ -66,7 +66,10 @@ pub fn build_notification(method: &str, params: Value) -> Value {
 pub fn parse_response(response: Value) -> Result<Value, JsonRpcError> {
     if let Some(error) = response.get("error") {
         let code = error["code"].as_i64().unwrap_or(0) as i32;
-        let message = error["message"].as_str().unwrap_or("Unknown error").to_string();
+        let message = error["message"]
+            .as_str()
+            .unwrap_or("Unknown error")
+            .to_string();
         Err(JsonRpcError::ServerError { code, message })
     } else if let Some(result) = response.get("result").cloned() {
         Ok(result)

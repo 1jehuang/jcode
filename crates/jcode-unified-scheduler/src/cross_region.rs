@@ -12,7 +12,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
-use tracing::{info, debug};
+use tracing::{debug, info};
 
 use crate::NodeId;
 
@@ -304,7 +304,10 @@ impl RegionManager {
 
     /// Register a new region
     pub fn register_region(&mut self, region: Region) {
-        info!("[RegionManager] Registered region: {} ({})", region.region_id, region.name);
+        info!(
+            "[RegionManager] Registered region: {} ({})",
+            region.region_id, region.name
+        );
         self.regions.insert(region.region_id.clone(), region);
     }
 
@@ -312,7 +315,10 @@ impl RegionManager {
     pub fn unregister_region(&mut self, region_id: &RegionId) -> Result<(), String> {
         if let Some(region) = self.regions.get_mut(region_id) {
             if !region.node_ids_in_region().is_empty() {
-                return Err(format!("Cannot unregister region {} with active nodes", region_id));
+                return Err(format!(
+                    "Cannot unregister region {} with active nodes",
+                    region_id
+                ));
             }
             region.is_active = false;
             Ok(())
@@ -410,7 +416,10 @@ impl RegionManager {
             let is_intra_region = source_region.map_or(false, |s| s == region.region_id);
 
             // Skip cross-region if preferred and source is known
-            if self.routing_config.prefer_intra_region && source_region.is_some() && !is_intra_region {
+            if self.routing_config.prefer_intra_region
+                && source_region.is_some()
+                && !is_intra_region
+            {
                 continue;
             }
 
@@ -441,7 +450,10 @@ impl RegionManager {
                 compliance_ok: true,
             };
 
-            let score = decision.score(self.routing_config.latency_weight, self.routing_config.cost_weight);
+            let score = decision.score(
+                self.routing_config.latency_weight,
+                self.routing_config.cost_weight,
+            );
 
             if score < best_score {
                 best_score = score;
@@ -453,12 +465,18 @@ impl RegionManager {
     }
 
     /// Handle region failure by failing over to backup
-    pub fn handle_region_failure(&mut self, failed_region: &RegionId) -> Result<Vec<NodeId>, String> {
+    pub fn handle_region_failure(
+        &mut self,
+        failed_region: &RegionId,
+    ) -> Result<Vec<NodeId>, String> {
         if !self.routing_config.enable_failover {
             return Err("Failover is disabled".to_string());
         }
 
-        let backup_region = self.routing_config.backup_regions.get(failed_region)
+        let backup_region = self
+            .routing_config
+            .backup_regions
+            .get(failed_region)
             .ok_or_else(|| format!("No backup region configured for {}", failed_region))?
             .clone();
 
@@ -467,14 +485,18 @@ impl RegionManager {
         }
 
         // Get all nodes in failed region
-        let nodes_to_migrate: Vec<NodeId> = self.node_regions.iter()
+        let nodes_to_migrate: Vec<NodeId> = self
+            .node_regions
+            .iter()
             .filter(|(_, info)| info.region_id == *failed_region)
             .map(|(id, _)| *id)
             .collect();
 
         info!(
             "[RegionManager] Failing over {} nodes from {} to {}",
-            nodes_to_migrate.len(), failed_region, backup_region
+            nodes_to_migrate.len(),
+            failed_region,
+            backup_region
         );
 
         // Mark failed region as inactive
@@ -515,7 +537,11 @@ impl RegionManager {
             total_nodes,
             total_capacity_tflops: total_capacity,
             used_capacity_tflops: used_capacity,
-            overall_utilization: if total_capacity > 0.0 { used_capacity / total_capacity } else { 0.0 },
+            overall_utilization: if total_capacity > 0.0 {
+                used_capacity / total_capacity
+            } else {
+                0.0
+            },
         }
     }
 
@@ -533,14 +559,16 @@ impl RegionManager {
 // Helper method for Region
 impl Region {
     fn node_ids_in_region(&self) -> Vec<NodeId> {
-        self.zones.values()
+        self.zones
+            .values()
             .flat_map(|z| z.node_ids.iter())
             .cloned()
             .collect()
     }
 
     fn available_capacity_tflops(&self) -> f64 {
-        self.zones.values()
+        self.zones
+            .values()
             .map(|z| z.total_capacity_tflops - z.used_capacity_tflops)
             .sum()
     }
@@ -614,7 +642,9 @@ mod tests {
         manager.register_region(region);
 
         let node_id = NodeId::new();
-        manager.assign_node_to_region(node_id, "us-east", "zone-a", 50.0).unwrap();
+        manager
+            .assign_node_to_region(node_id, "us-east", "zone-a", 50.0)
+            .unwrap();
 
         let node_info = manager.get_node_region(&node_id).unwrap();
         assert_eq!(node_info.region_id, "us-east");
@@ -627,10 +657,16 @@ mod tests {
         let mut manager = RegionManager::new(config);
 
         let mut region1 = create_test_region("us-east", "US East");
-        region1.zones.get_mut("zone-a").unwrap().total_capacity_tflops = 500.0;
+        region1
+            .zones
+            .get_mut("zone-a")
+            .unwrap()
+            .total_capacity_tflops = 500.0;
         manager.register_region(region1);
 
-        let decision = manager.find_best_region(Some("us-east"), None, 100.0).unwrap();
+        let decision = manager
+            .find_best_region(Some("us-east"), None, 100.0)
+            .unwrap();
         assert!(decision.is_intra_region);
         assert_eq!(decision.target_region, "us-east");
     }
@@ -658,7 +694,11 @@ mod tests {
         let mut manager = RegionManager::new(config);
 
         let mut region = create_test_region("us-east", "US East");
-        region.zones.get_mut("zone-a").unwrap().total_capacity_tflops = 200.0;
+        region
+            .zones
+            .get_mut("zone-a")
+            .unwrap()
+            .total_capacity_tflops = 200.0;
         region.zones.get_mut("zone-a").unwrap().used_capacity_tflops = 100.0;
         manager.register_region(region);
 

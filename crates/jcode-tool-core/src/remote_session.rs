@@ -11,8 +11,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
@@ -127,9 +127,23 @@ impl RemoteSessionManager {
         let mut safe = HashSet::new();
         // 默认远程安全的命令（源自 Claude Code 的 REMOTE_SAFE_COMMANDS）
         for cmd in &[
-            "session", "exit", "clear", "help", "theme", "color", "vim",
-            "cost", "usage", "copy", "btw", "feedback", "plan", "keybindings",
-            "statusline", "stickers", "mobile",
+            "session",
+            "exit",
+            "clear",
+            "help",
+            "theme",
+            "color",
+            "vim",
+            "cost",
+            "usage",
+            "copy",
+            "btw",
+            "feedback",
+            "plan",
+            "keybindings",
+            "statusline",
+            "stickers",
+            "mobile",
         ] {
             safe.insert(cmd.to_string());
         }
@@ -161,7 +175,11 @@ impl RemoteSessionManager {
         *self.started_at.write().await = Some(Instant::now());
         self.enabled.store(true, Ordering::SeqCst);
 
-        tracing::info!("[RemoteSession] Starting session {} at {}", sid, self.config.endpoint);
+        tracing::info!(
+            "[RemoteSession] Starting session {} at {}",
+            sid,
+            self.config.endpoint
+        );
         *self.status.write().await = RemoteSessionStatus::Connected;
         Ok(sid)
     }
@@ -264,7 +282,8 @@ impl RemoteSessionManager {
 
     /// 检查会话是否活跃
     pub async fn is_active(&self) -> bool {
-        self.enabled.load(Ordering::SeqCst) && *self.status.read().await == RemoteSessionStatus::Connected
+        self.enabled.load(Ordering::SeqCst)
+            && *self.status.read().await == RemoteSessionStatus::Connected
     }
 
     /// 获取配置
@@ -297,7 +316,10 @@ impl RemoteSessionFactory {
     }
 
     /// 创建 v2 SSE 会话
-    pub async fn create_v2_session(endpoint: &str, api_token: Option<&str>) -> anyhow::Result<RemoteSessionManager> {
+    pub async fn create_v2_session(
+        endpoint: &str,
+        api_token: Option<&str>,
+    ) -> anyhow::Result<RemoteSessionManager> {
         Self::create_session(endpoint, api_token, RemoteTransportVersion::V2SseCcr).await
     }
 
@@ -372,8 +394,14 @@ mod tests {
 
     #[tokio::test]
     async fn test_factory() {
-        let mgr = RemoteSessionFactory::create_v2_session("https://remote.example.com", Some("token")).await.unwrap();
-        assert_eq!(mgr.config().transport_version, RemoteTransportVersion::V2SseCcr);
+        let mgr =
+            RemoteSessionFactory::create_v2_session("https://remote.example.com", Some("token"))
+                .await
+                .unwrap();
+        assert_eq!(
+            mgr.config().transport_version,
+            RemoteTransportVersion::V2SseCcr
+        );
         assert!(mgr.is_active().await);
         mgr.end().await;
     }

@@ -32,9 +32,15 @@ pub struct CacheConfig {
     pub cache_dir: Option<String>,
 }
 
-fn default_true() -> bool { true }
-fn default_cache_size() -> usize { 1000 }
-fn default_ttl() -> u64 { 3600 } // 1 hour
+fn default_true() -> bool {
+    true
+}
+fn default_cache_size() -> usize {
+    1000
+}
+fn default_ttl() -> u64 {
+    3600
+} // 1 hour
 
 impl Default for CacheConfig {
     fn default() -> Self {
@@ -83,17 +89,15 @@ impl CacheManager {
             return Ok(Self {
                 config,
                 cache: Arc::new(DashMap::new()),
-                lru_index: Arc::new(std::sync::Mutex::new(
-                    LruCache::new(NonZeroUsize::new(1).unwrap()),
-                )),
+                lru_index: Arc::new(std::sync::Mutex::new(LruCache::new(
+                    NonZeroUsize::new(1).unwrap(),
+                ))),
             });
         }
 
-        let size = NonZeroUsize::new(config.max_size).ok_or_else(|| {
-            CarpAiError::Cache {
-                message: "Cache size must be greater than 0".to_string(),
-                source: None,
-            }
+        let size = NonZeroUsize::new(config.max_size).ok_or_else(|| CarpAiError::Cache {
+            message: "Cache size must be greater than 0".to_string(),
+            source: None,
         })?;
 
         Ok(Self {
@@ -260,7 +264,7 @@ impl CacheManager {
     /// Evict the oldest entries to make room (batch eviction for efficiency)
     fn evict_oldest(&self) {
         const EVICT_BATCH_SIZE: usize = 10;
-        
+
         if let Ok(mut lru) = self.lru_index.lock() {
             let mut evicted = 0;
             while evicted < EVICT_BATCH_SIZE {
@@ -316,7 +320,7 @@ impl CacheManager {
             valid_entries,
             expired_entries,
             total_accesses,
-            hit_rate: None, // Would need tracking hits/misses
+            hit_rate: None,           // Would need tracking hits/misses
             memory_usage_bytes: None, // Would need actual measurement
         }
     }

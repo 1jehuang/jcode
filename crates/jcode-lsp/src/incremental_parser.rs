@@ -59,7 +59,11 @@ impl IncrementalParser {
                         Some(t) => (t, true),
                         None => {
                             let mut p = self.parser.write().await;
-                            (p.parse(new_source, None).ok_or_else(|| anyhow::anyhow!("parse failed"))?, false)
+                            (
+                                p.parse(new_source, None)
+                                    .ok_or_else(|| anyhow::anyhow!("parse failed"))?,
+                                false,
+                            )
                         }
                     }
                 } else {
@@ -68,50 +72,88 @@ impl IncrementalParser {
             }
             _ => {
                 let mut p = self.parser.write().await;
-                (p.parse(new_source, None).ok_or_else(|| anyhow::anyhow!("parse failed"))?, false)
+                (
+                    p.parse(new_source, None)
+                        .ok_or_else(|| anyhow::anyhow!("parse failed"))?,
+                    false,
+                )
             }
         };
 
-        self.cache.write().await.insert(path.clone(), (new_source.to_string(), tree.clone()));
+        self.cache
+            .write()
+            .await
+            .insert(path.clone(), (new_source.to_string(), tree.clone()));
 
         let mut s = self.stats.write().await;
         s.total_time_ms += start.elapsed().as_millis() as u64;
-        if is_incr { s.incremental_parses += 1; } else { s.full_parses += 1; }
+        if is_incr {
+            s.incremental_parses += 1;
+        } else {
+            s.full_parses += 1;
+        }
 
         Ok(tree)
     }
 
     /// Full reparse (no incremental), updates cache.
-    pub async fn parse_full(&self, path: &PathBuf, source: &str) -> anyhow::Result<tree_sitter::Tree> {
+    pub async fn parse_full(
+        &self,
+        path: &PathBuf,
+        source: &str,
+    ) -> anyhow::Result<tree_sitter::Tree> {
         let mut p = self.parser.write().await;
-        let tree = p.parse(source, None).ok_or_else(|| anyhow::anyhow!("parse failed"))?;
-        self.cache.write().await.insert(path.clone(), (source.to_string(), tree.clone()));
+        let tree = p
+            .parse(source, None)
+            .ok_or_else(|| anyhow::anyhow!("parse failed"))?;
+        self.cache
+            .write()
+            .await
+            .insert(path.clone(), (source.to_string(), tree.clone()));
         Ok(tree)
     }
 
-    pub async fn invalidate(&self, path: &PathBuf) { self.cache.write().await.remove(path); }
-    pub async fn clear(&self) { self.cache.write().await.clear(); }
-    pub async fn stats(&self) -> IncrementalStats { self.stats.read().await.clone() }
-    pub async fn cache_size(&self) -> usize { self.cache.read().await.len() }
+    pub async fn invalidate(&self, path: &PathBuf) {
+        self.cache.write().await.remove(path);
+    }
+    pub async fn clear(&self) {
+        self.cache.write().await.clear();
+    }
+    pub async fn stats(&self) -> IncrementalStats {
+        self.stats.read().await.clone()
+    }
+    pub async fn cache_size(&self) -> usize {
+        self.cache.read().await.len()
+    }
 }
 
-impl Default for IncrementalParser { fn default() -> Self { Self::new() } }
+impl Default for IncrementalParser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Compute a tree-sitter `InputEdit` between old and new text.
 /// Uses common prefix/suffix algorithm (O(n)).
 fn compute_input_edit(old: &str, new: &str) -> Option<tree_sitter::InputEdit> {
-    if old == new { return None; }
+    if old == new {
+        return None;
+    }
     let (ob, nb) = (old.as_bytes(), new.as_bytes());
     let (ol, nl) = (ob.len(), nb.len());
 
     // Common prefix bytes
-    let pref = ob.iter().zip(nb.iter()).take_while(|(a,b)| a==b).count();
+    let pref = ob.iter().zip(nb.iter()).take_while(|(a, b)| a == b).count();
 
     // Common suffix bytes (after prefix region)
     let max_suf = ol.min(nl).saturating_sub(pref);
     let mut suf = 0usize;
     for i in 1..=max_suf {
-        if ob[ol - i] == nb[nl - i] { suf = i; } else { break; }
+        if ob[ol - i] == nb[nl - i] {
+            suf = i;
+        } else {
+            break;
+        }
     }
 
     let sb = pref;
@@ -122,20 +164,29 @@ fn compute_input_edit(old: &str, new: &str) -> Option<tree_sitter::InputEdit> {
     let n_new = nb[sb..neb].iter().filter(|&&b| b == b'\n').count() as usize;
 
     let start_row = old[..sb].chars().filter(|&c| c == '\n').count();
-    let start_col = sb - old[..sb].rfind('\n').map(|i| i+1).unwrap_or(0);
+    let start_col = sb - old[..sb].rfind('\n').map(|i| i + 1).unwrap_or(0);
 
     let old_end_row = start_row + n_old;
-    let old_end_col = oeb - old[..oeb].rfind('\n').map(|i| i+1).unwrap_or(0);
+    let old_end_col = oeb - old[..oeb].rfind('\n').map(|i| i + 1).unwrap_or(0);
     let new_end_row = start_row + n_new;
-    let new_end_col = neb - new[..neb].rfind('\n').map(|i| i+1).unwrap_or(0);
+    let new_end_col = neb - new[..neb].rfind('\n').map(|i| i + 1).unwrap_or(0);
 
     Some(tree_sitter::InputEdit {
         start_byte: sb,
         old_end_byte: oeb,
         new_end_byte: neb,
-        start_position: tree_sitter::Point { row: start_row, column: start_col },
-        old_end_position: tree_sitter::Point { row: old_end_row, column: old_end_col },
-        new_end_position: tree_sitter::Point { row: new_end_row, column: new_end_col },
+        start_position: tree_sitter::Point {
+            row: start_row,
+            column: start_col,
+        },
+        old_end_position: tree_sitter::Point {
+            row: old_end_row,
+            column: old_end_col,
+        },
+        new_end_position: tree_sitter::Point {
+            row: new_end_row,
+            column: new_end_col,
+        },
     })
 }
 

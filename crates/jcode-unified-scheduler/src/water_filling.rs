@@ -246,8 +246,7 @@ impl WaterFilling {
     pub fn allocate_multi_dimensional(
         &mut self,
         constraints: &[WaterFillingConstraint],
-    ) -> Result<Vec<Vec<u64>>, SchedulerError>
-    {
+    ) -> Result<Vec<Vec<u64>>, SchedulerError> {
         let n = match constraints.first() {
             Some(c) => c.0.capacities.len(),
             None => return Ok(vec![]),
@@ -257,15 +256,14 @@ impl WaterFilling {
 
         for constraint in constraints {
             let inner = &constraint.0;
-            let result =
-                self.allocate_integer(&inner.capacities, &inner.powers, inner.target)?;
+            let result = self.allocate_integer(&inner.capacities, &inner.powers, inner.target)?;
             results.push(result.allocations.into_iter().map(|x| x as u64).collect());
         }
 
         // 取各维度的最小值 (最紧约束)
         if results.len() >= 2 {
             let final_result: Vec<u64> = (0..n)
-                .map(|i| { results.iter().map(|r| r[i]).min().unwrap_or(u64::MAX) })
+                .map(|i| results.iter().map(|r| r[i]).min().unwrap_or(u64::MAX))
                 .collect();
 
             Ok(vec![final_result])
@@ -333,10 +331,19 @@ mod tests {
 
         // 验证: 无超限
         for (i, &a) in result.allocations.iter().enumerate() {
-            assert!(a <= caps[i] + 0.01, "分配 {} 超过节点 {} 的容量 {}", a, i, caps[i]);
+            assert!(
+                a <= caps[i] + 0.01,
+                "分配 {} 超过节点 {} 的容量 {}",
+                a,
+                i,
+                caps[i]
+            );
         }
 
-        println!("注水结果: allocations={:?}, λ={:.4}", result.allocations, result.lambda);
+        println!(
+            "注水结果: allocations={:?}, λ={:.4}",
+            result.allocations, result.lambda
+        );
     }
 
     #[test]
@@ -418,9 +425,9 @@ mod tests {
 
         // 维度 2: 请求数 (KV Cache 限制)
         let constraint2 = WaterFillingConstraint(WaterFillConstraintInner {
-            capacities: vec![16, 8, 4],   // 各节点最大并发
+            capacities: vec![16, 8, 4],  // 各节点最大并发
             powers: vec![4.0, 2.0, 1.0], // 同样的算力比
-            target: 24,                   // 总共需要 24 个并发槽位
+            target: 24,                  // 总共需要 24 个并发槽位
         });
 
         let results = wf

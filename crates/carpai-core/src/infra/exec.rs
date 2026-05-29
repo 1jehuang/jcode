@@ -1,18 +1,18 @@
-use std::collections::HashMap;
-use std::sync::Arc;
 #[allow(dead_code)]
 use async_trait::async_trait;
-use tokio::sync::{Semaphore, Mutex};
 #[allow(dead_code)]
 use carpai_internal::tool_executor::*;
-use tracing::{info, debug, warn};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::{Mutex, Semaphore};
+use tracing::{debug, info, warn};
 
-pub struct LocalToolExecutor {
+pub struct LocalToolExec {
     max_concurrent: Arc<Semaphore>,
     registry: Arc<Mutex<HashMap<String, ToolSchema>>>,
 }
 
-impl LocalToolExecutor {
+impl LocalToolExec {
     pub fn new(max_concurrent: usize) -> Self {
         Self {
             max_concurrent: Arc::new(Semaphore::new(max_concurrent)),
@@ -46,16 +46,15 @@ impl LocalToolExecutor {
 }
 
 #[async_trait]
-impl ToolExecutor for LocalToolExecutor {
-    async fn execute(
-        &self,
-        request: ToolRequest,
-    ) -> Result<ToolResponse, ToolExecError> {
+impl ToolExecutor for LocalToolExec {
+    async fn execute(&self, request: ToolRequest) -> Result<ToolResponse, ToolExecError> {
         let start_time = std::time::Instant::now();
 
-        let _permit = self.max_concurrent.acquire().await.map_err(|_| {
-            ToolExecError::Internal(anyhow::anyhow!("Semaphore closed"))
-        })?;
+        let _permit = self
+            .max_concurrent
+            .acquire()
+            .await
+            .map_err(|_| ToolExecError::Internal(anyhow::anyhow!("Semaphore closed")))?;
 
         info!(
             tool = %request.tool_name,
@@ -65,11 +64,16 @@ impl ToolExecutor for LocalToolExecutor {
             "Executing tool"
         );
 
-        let mode = request.mode_override.as_ref().unwrap_or(&ExecutionMode::Local);
+        let mode = request
+            .mode_override
+            .as_ref()
+            .unwrap_or(&ExecutionMode::Local);
 
         match mode {
             ExecutionMode::Local => {
-                let output = self.execute_local(&request.tool_name, &request.parameters).await?;
+                let output = self
+                    .execute_local(&request.tool_name, &request.parameters)
+                    .await?;
 
                 let duration_ms = start_time.elapsed().as_millis() as u64;
 
@@ -84,16 +88,14 @@ impl ToolExecutor for LocalToolExecutor {
                     audit_id: None,
                 })
             }
-            ExecutionMode::Sandboxed => {
-                Err(ToolExecError::ExecutionFailed(
-                    format!("Sandbox execution not yet implemented in LocalToolExecutor: {}", request.tool_name),
-                ))
-            }
-            ExecutionMode::Remote { endpoint } => {
-                Err(ToolExecError::ExecutionFailed(
-                    format!("{}: Remote execution not supported by LocalToolExecutor (endpoint: {})", request.tool_name, endpoint),
-                ))
-            }
+            ExecutionMode::Sandboxed => Err(ToolExecError::ExecutionFailed(format!(
+                "Sandbox execution not yet implemented in LocalToolExecutor: {}",
+                request.tool_name
+            ))),
+            ExecutionMode::Remote { endpoint } => Err(ToolExecError::ExecutionFailed(format!(
+                "{}: Remote execution not supported by LocalToolExecutor (endpoint: {})",
+                request.tool_name, endpoint
+            ))),
             ExecutionMode::DryRun => {
                 let duration_ms = start_time.elapsed().as_millis() as u64;
 
@@ -138,7 +140,10 @@ impl ToolExecutor for LocalToolExecutor {
                             if !params.get(field_name).is_some() {
                                 return Ok(ValidationResult {
                                     valid: false,
-                                    error: Some(format!("Missing required parameter: {}", field_name)),
+                                    error: Some(format!(
+                                        "Missing required parameter: {}",
+                                        field_name
+                                    )),
                                     warnings: vec![],
                                 });
                             }

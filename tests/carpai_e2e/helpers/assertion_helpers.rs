@@ -71,7 +71,8 @@ pub fn assert_json_field(json: &Value, field_path: &str, expected: &Value) -> Re
     let actual = get_json_field(json, field_path)?;
 
     assert_eq!(
-        *actual, *expected,
+        *actual,
+        *expected,
         "JSON field '{}' mismatch:\nExpected: {}\nActual:   {}",
         field_path,
         serde_json::to_string_pretty(expected)?,
@@ -85,7 +86,11 @@ pub fn assert_json_field(json: &Value, field_path: &str, expected: &Value) -> Re
 pub fn assert_json_field_exists(json: &Value, field_path: &str) -> Result<()> {
     match get_json_field(json, field_path) {
         Ok(_) => Ok(()),
-        Err(e) => anyhow::bail!("JSON field '{}' should exist but doesn't: {}", field_path, e),
+        Err(e) => anyhow::bail!(
+            "JSON field '{}' should exist but doesn't: {}",
+            field_path,
+            e
+        ),
     }
 }
 
@@ -159,8 +164,7 @@ fn get_json_field<'a>(json: &'a Value, path: &str) -> Result<&'a Value> {
 pub fn assert_matches_regex(text: &str, pattern: &str) -> Result<()> {
     use regex::Regex;
 
-    let re = Regex::new(pattern)
-        .with_context(|| format!("Invalid regex pattern: {}", pattern))?;
+    let re = Regex::new(pattern).with_context(|| format!("Invalid regex pattern: {}", pattern))?;
 
     assert!(
         re.is_match(text),
@@ -190,9 +194,11 @@ fn truncate_output(output: &str, max_chars: usize) -> String {
     if output.len() <= max_chars {
         output.to_string()
     } else {
-        format!("{}... [truncated, total {} chars]",
-               &output[..max_chars],
-               output.len())
+        format!(
+            "{}... [truncated, total {} chars]",
+            &output[..max_chars],
+            output.len()
+        )
     }
 }
 
@@ -244,9 +250,7 @@ impl AssertionReport {
 
     /// Check all assertions passed; panic with details if any failed
     pub fn finalize(self) {
-        let failed: Vec<&TestAssertion> = self.assertions.iter()
-            .filter(|a| !a.passed)
-            .collect();
+        let failed: Vec<&TestAssertion> = self.assertions.iter().filter(|a| !a.passed).collect();
 
         let elapsed = self.start_time.elapsed();
         let total = self.assertions.len();
@@ -261,7 +265,8 @@ impl AssertionReport {
         );
 
         if !failed.is_empty() {
-            let failure_details: Vec<String> = failed.iter()
+            let failure_details: Vec<String> = failed
+                .iter()
                 .map(|f| format!("- {}: {}", f.message, f.details.as_deref().unwrap_or("")))
                 .collect();
 
@@ -336,6 +341,6 @@ mod tests {
         report.add(TestAssertion::passed("good assertion"));
         report.add(TestAssertion::failed("bad assertion", "details here"));
 
-        report.finalize();  // Should panic
+        report.finalize(); // Should panic
     }
 }

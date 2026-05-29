@@ -7,19 +7,16 @@
 //! - 支持自动修复：修复尾随空格、缺少换行符、Tab 字符等问题
 //! - 更多 AST 检查：命名规范、TODO/FIXME 检测、魔法数字、导入排序
 
+mod auto_fix;
+mod hook;
 mod phases;
 mod reporter;
-mod hook;
-mod auto_fix;
 
-pub use reporter::{CiReport, Issue};
-pub use hook::{GitHook, HookConfig, HookType};
 pub use auto_fix::{AutoFixer, FixAction};
+pub use hook::{GitHook, HookConfig, HookType};
+pub use reporter::{CiReport, Issue};
 
-use phases::{
-    AstCheck, TypeCheck, AiLogicCheck,
-    RegexAstCheck, CargoTypeCheck, RuleBasedAiCheck,
-};
+use phases::{AiLogicCheck, AstCheck, CargoTypeCheck, RegexAstCheck, RuleBasedAiCheck, TypeCheck};
 use std::time::Instant;
 
 #[derive(Debug, Clone)]
@@ -106,32 +103,33 @@ impl MicroCi {
         let root = &self.config.workspace_root;
 
         // 选择并行或串行执行
-        let phases: Vec<(&str, tokio::task::JoinHandle<anyhow::Result<Vec<Issue>>>)> = if self.config.parallel {
-            // 并行执行所有阶段
-            let ast_handle = {
-                let root = root.to_string();
-                let checker = RegexAstCheck::new();
-                tokio::spawn(async move { checker.check(&root).await })
+        let phases: Vec<(&str, tokio::task::JoinHandle<anyhow::Result<Vec<Issue>>>)> =
+            if self.config.parallel {
+                // 并行执行所有阶段
+                let ast_handle = {
+                    let root = root.to_string();
+                    let checker = RegexAstCheck::new();
+                    tokio::spawn(async move { checker.check(&root).await })
+                };
+                let type_handle = {
+                    let root = root.to_string();
+                    let checker = CargoTypeCheck::new();
+                    tokio::spawn(async move { checker.check(&root).await })
+                };
+                let ai_handle = {
+                    let root = root.to_string();
+                    let checker = RuleBasedAiCheck::new();
+                    tokio::spawn(async move { checker.check(&root).await })
+                };
+                vec![
+                    ("ast", ast_handle),
+                    ("type", type_handle),
+                    ("ai", ai_handle),
+                ]
+            } else {
+                // 串行执行
+                vec![]
             };
-            let type_handle = {
-                let root = root.to_string();
-                let checker = CargoTypeCheck::new();
-                tokio::spawn(async move { checker.check(&root).await })
-            };
-            let ai_handle = {
-                let root = root.to_string();
-                let checker = RuleBasedAiCheck::new();
-                tokio::spawn(async move { checker.check(&root).await })
-            };
-            vec![
-                ("ast", ast_handle),
-                ("type", type_handle),
-                ("ai", ai_handle),
-            ]
-        } else {
-            // 串行执行
-            vec![]
-        };
 
         if self.config.parallel {
             let ast_start = Instant::now();
@@ -145,29 +143,30 @@ impl MicroCi {
 
             for (phase, handle) in phases {
                 match handle.await {
-                    Ok(Ok(issues)) => {
-                        match phase {
-                            "ast" => {
-                                stats.ast_time_ms = ast_start.elapsed().as_millis() as u64;
-                                ast_issues = issues;
-                            }
-                            "type" => {
-                                stats.type_time_ms = type_start.elapsed().as_millis() as u64;
-                                type_issues = issues;
-                            }
-                            "ai" => {
-                                stats.ai_time_ms = ai_start.elapsed().as_millis() as u64;
-                                ai_issues = issues;
-                            }
-                            _ => {}
+                    Ok(Ok(issues)) => match phase {
+                        "ast" => {
+                            stats.ast_time_ms = ast_start.elapsed().as_millis() as u64;
+                            ast_issues = issues;
                         }
-                    }
+                        "type" => {
+                            stats.type_time_ms = type_start.elapsed().as_millis() as u64;
+                            type_issues = issues;
+                        }
+                        "ai" => {
+                            stats.ai_time_ms = ai_start.elapsed().as_millis() as u64;
+                            ai_issues = issues;
+                        }
+                        _ => {}
+                    },
                     Ok(Err(e)) => {
                         tracing::warn!("Phase {} failed: {}", phase, e);
                         match phase {
-                            "ast" => ast_issues.push(Issue::error("ast", &format!("AST check error: {}", e))),
-                            "type" => type_issues.push(Issue::error("type", &format!("Type check error: {}", e))),
-                            "ai" => ai_issues.push(Issue::error("ai", &format!("AI check error: {}", e))),
+                            "ast" => ast_issues
+                                .push(Issue::error("ast", &format!("AST check error: {}", e))),
+                            "type" => type_issues
+                                .push(Issue::error("type", &format!("Type check error: {}", e))),
+                            "ai" => ai_issues
+                                .push(Issue::error("ai", &format!("AI check error: {}", e))),
                             _ => {}
                         }
                     }
@@ -229,7 +228,10 @@ impl MicroCi {
         stats.total_time_ms = start.elapsed().as_millis() as u64;
         stats.total_issues = all_issues.len();
         stats.errors = all_issues.iter().filter(|i| i.severity == "error").count();
-        stats.warnings = all_issues.iter().filter(|i| i.severity == "warning").count();
+        stats.warnings = all_issues
+            .iter()
+            .filter(|i| i.severity == "warning")
+            .count();
 
         let passed = if self.config.fail_on_warning {
             stats.errors == 0 && stats.warnings == 0
@@ -237,7 +239,11 @@ impl MicroCi {
             stats.errors == 0
         };
 
-        CiReport { issues: all_issues, stats, passed }
+        CiReport {
+            issues: all_issues,
+            stats,
+            passed,
+        }
     }
 
     pub async fn run_and_print(&self) {

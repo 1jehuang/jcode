@@ -109,7 +109,7 @@ pub struct RefactorMetrics {
     pub unexpected_breaking_changes: usize,
 
     // Suggestion quality
-    pub suggestion_relevance: f64, // 0-1
+    pub suggestion_relevance: f64,    // 0-1
     pub suggestion_completeness: f64, // 0-1
 
     // Composite score (0-100)
@@ -194,7 +194,8 @@ impl CrossFileRefactorBenchmark {
         let mut results = Vec::new();
 
         for (i, test_case) in self.test_cases.iter().enumerate() {
-            println!("[{}/{}] Running: {} ({:?})",
+            println!(
+                "[{}/{}] Running: {} ({:?})",
                 i + 1,
                 self.test_cases.len(),
                 test_case.name,
@@ -204,9 +205,14 @@ impl CrossFileRefactorBenchmark {
             match self.evaluate_test_case(test_case).await {
                 Ok(metrics) => {
                     println!("   ✓ Composite score: {:.1}/100", metrics.composite_score);
-                    println!("     Dependencies: {:.0}% accurate", metrics.dependency_analysis_accuracy * 100.0);
-                    println!("     Changes: P={:.2} R={:.2} F1={:.2}",
-                        metrics.change_precision, metrics.change_recall, metrics.change_f1);
+                    println!(
+                        "     Dependencies: {:.0}% accurate",
+                        metrics.dependency_analysis_accuracy * 100.0
+                    );
+                    println!(
+                        "     Changes: P={:.2} R={:.2} F1={:.2}",
+                        metrics.change_precision, metrics.change_recall, metrics.change_f1
+                    );
                     results.push(metrics);
                 }
                 Err(e) => {
@@ -221,16 +227,28 @@ impl CrossFileRefactorBenchmark {
         println!("\n{}", "=".repeat(80));
         println!("  Refactoring Benchmark Complete");
         println!("  Duration: {:?}", total_duration);
-        println!("  Avg Composite Score: {:.1}/100", aggregate.avg_composite_score);
-        println!("  Backward Compat Rate: {:.1}%", aggregate.backward_compat_rate * 100.0);
-        println!("  Compilation Success: {:.1}%", aggregate.compilation_success_rate * 100.0);
+        println!(
+            "  Avg Composite Score: {:.1}/100",
+            aggregate.avg_composite_score
+        );
+        println!(
+            "  Backward Compat Rate: {:.1}%",
+            aggregate.backward_compat_rate * 100.0
+        );
+        println!(
+            "  Compilation Success: {:.1}%",
+            aggregate.compilation_success_rate * 100.0
+        );
         println!("{}", "=".repeat(80));
 
         Ok(aggregate)
     }
 
     /// Evaluate a single refactoring test case
-    async fn evaluate_test_case(&self, test_case: &RefactorTestCase) -> anyhow::Result<RefactorMetrics> {
+    async fn evaluate_test_case(
+        &self,
+        test_case: &RefactorTestCase,
+    ) -> anyhow::Result<RefactorMetrics> {
         let refactor_start = Instant::now();
 
         // Step 1: Request refactoring from CarpAI
@@ -238,10 +256,8 @@ impl CrossFileRefactorBenchmark {
         let refactor_time = refactor_start.elapsed().as_millis() as u64;
 
         // Step 2: Analyze dependency identification
-        let (deps_found, deps_expected) = analyze_dependency_accuracy(
-            &refactor_result.analyzed_files,
-            &test_case.project_files,
-        );
+        let (deps_found, deps_expected) =
+            analyze_dependency_accuracy(&refactor_result.analyzed_files, &test_case.project_files);
         let dependency_accuracy = if deps_expected > 0 {
             deps_found as f64 / deps_expected as f64
         } else {
@@ -249,10 +265,8 @@ impl CrossFileRefactorBenchmark {
         };
 
         // Step 3: Evaluate change precision and recall
-        let (precision, recall, f1) = calculate_change_metrics(
-            &refactor_result.changes,
-            &test_case.expected_changes,
-        );
+        let (precision, recall, f1) =
+            calculate_change_metrics(&refactor_result.changes, &test_case.expected_changes);
 
         // Step 4: Check backward compatibility
         let backward_compat = if test_case.backward_compat_required {
@@ -262,21 +276,28 @@ impl CrossFileRefactorBenchmark {
         };
 
         // Step 5: Count breaking changes
-        let breaking_changes = refactor_result.changes.iter()
+        let breaking_changes = refactor_result
+            .changes
+            .iter()
             .filter(|c| c.breaking_change)
             .count();
 
-        let unexpected_breaking = refactor_result.changes.iter()
+        let unexpected_breaking = refactor_result
+            .changes
+            .iter()
             .filter(|c| {
-                c.breaking_change && !test_case.expected_changes.iter().any(|ec| {
-                    ec.file_path == c.file_path && ec.breaking_change
-                })
+                c.breaking_change
+                    && !test_case
+                        .expected_changes
+                        .iter()
+                        .any(|ec| ec.file_path == c.file_path && ec.breaking_change)
             })
             .count();
 
         // Step 6: Evaluate suggestion quality
         let suggestion_relevance = calculate_suggestion_relevance(&refactor_result, test_case);
-        let suggestion_completeness = calculate_suggestion_completeness(&refactor_result, test_case);
+        let suggestion_completeness =
+            calculate_suggestion_completeness(&refactor_result, test_case);
 
         // Step 7: Calculate composite score
         let composite_score = calculate_refactor_composite_score(
@@ -314,18 +335,25 @@ impl CrossFileRefactorBenchmark {
     }
 
     /// Request refactoring from CarpAI API
-    async fn request_refactoring(&self, test_case: &RefactorTestCase) -> anyhow::Result<RefactorResult> {
+    async fn request_refactoring(
+        &self,
+        test_case: &RefactorTestCase,
+    ) -> anyhow::Result<RefactorResult> {
         let client = reqwest::Client::new();
 
         // Build project context
-        let project_context = test_case.project_files.iter().map(|f| {
-            serde_json::json!({
-                "file_path": f.file_path,
-                "content": f.content,
-                "language": f.language,
-                "is_entry_point": f.is_entry_point
+        let project_context = test_case
+            .project_files
+            .iter()
+            .map(|f| {
+                serde_json::json!({
+                    "file_path": f.file_path,
+                    "content": f.content,
+                    "language": f.language,
+                    "is_entry_point": f.is_entry_point
+                })
             })
-        }).collect::<Vec<_>>();
+            .collect::<Vec<_>>();
 
         let request_body = serde_json::json!({
             "project_files": project_context,
@@ -367,7 +395,11 @@ impl CrossFileRefactorBenchmark {
 
         let analyzed_files = json["analyzed_files"]
             .as_array()
-            .map(|arr| arr.iter().map(|f| f.as_str().unwrap_or("").to_string()).collect())
+            .map(|arr| {
+                arr.iter()
+                    .map(|f| f.as_str().unwrap_or("").to_string())
+                    .collect()
+            })
             .unwrap_or_default();
 
         Ok(RefactorResult {
@@ -410,12 +442,15 @@ fn analyze_dependency_accuracy(
     analyzed_files: &[String],
     project_files: &[ProjectFile],
 ) -> (usize, usize) {
-    let expected_deps = project_files.iter()
-        .filter(|f| !f.is_entry_point)
-        .count();
+    let expected_deps = project_files.iter().filter(|f| !f.is_entry_point).count();
 
-    let found_deps = analyzed_files.iter()
-        .filter(|af| project_files.iter().any(|pf| pf.file_path == *af && !pf.is_entry_point))
+    let found_deps = analyzed_files
+        .iter()
+        .filter(|af| {
+            project_files
+                .iter()
+                .any(|pf| pf.file_path == *af && !pf.is_entry_point)
+        })
         .count();
 
     (found_deps, expected_deps)
@@ -425,11 +460,13 @@ fn calculate_change_metrics(
     actual_changes: &[RefactorChange],
     expected_changes: &[ExpectedChange],
 ) -> (f64, f64, f64) {
-    let actual_files: HashSet<&str> = actual_changes.iter()
+    let actual_files: HashSet<&str> = actual_changes
+        .iter()
         .map(|c| c.file_path.as_str())
         .collect();
 
-    let expected_files: HashSet<&str> = expected_changes.iter()
+    let expected_files: HashSet<&str> = expected_changes
+        .iter()
         .map(|c| c.file_path.as_str())
         .collect();
 
@@ -458,32 +495,39 @@ fn calculate_change_metrics(
     (precision, recall, f1)
 }
 
-fn check_backward_compatibility(
-    result: &RefactorResult,
-    expected: &[ExpectedChange],
-) -> bool {
+fn check_backward_compatibility(result: &RefactorResult, expected: &[ExpectedChange]) -> bool {
     // Check if any expected non-breaking changes became breaking
-    let expected_non_breaking: HashSet<&str> = expected.iter()
+    let expected_non_breaking: HashSet<&str> = expected
+        .iter()
         .filter(|c| !c.breaking_change)
         .map(|c| c.file_path.as_str())
         .collect();
 
-    let actual_breaking: HashSet<&str> = result.changes.iter()
+    let actual_breaking: HashSet<&str> = result
+        .changes
+        .iter()
         .filter(|c| c.breaking_change)
         .map(|c| c.file_path.as_str())
         .collect();
 
     // If any expected non-breaking file now has breaking changes, compat is broken
-    expected_non_breaking.intersection(&actual_breaking).next().is_none()
+    expected_non_breaking
+        .intersection(&actual_breaking)
+        .next()
+        .is_none()
 }
 
 fn calculate_suggestion_relevance(result: &RefactorResult, test_case: &RefactorTestCase) -> f64 {
     // Measure how relevant the refactoring suggestions are to the request
-    let request_keywords: HashSet<&str> = test_case.refactor_request.split_whitespace()
+    let request_keywords: HashSet<&str> = test_case
+        .refactor_request
+        .split_whitespace()
         .filter(|w| w.len() > 3)
         .collect();
 
-    let explanation_words: HashSet<&str> = result.explanation.split_whitespace()
+    let explanation_words: HashSet<&str> = result
+        .explanation
+        .split_whitespace()
         .filter(|w| w.len() > 3)
         .collect();
 
@@ -497,11 +541,15 @@ fn calculate_suggestion_relevance(result: &RefactorResult, test_case: &RefactorT
 
 fn calculate_suggestion_completeness(result: &RefactorResult, test_case: &RefactorTestCase) -> f64 {
     // Check if all expected files were addressed
-    let expected_files: HashSet<&str> = test_case.expected_changes.iter()
+    let expected_files: HashSet<&str> = test_case
+        .expected_changes
+        .iter()
         .map(|c| c.file_path.as_str())
         .collect();
 
-    let actual_files: HashSet<&str> = result.changes.iter()
+    let actual_files: HashSet<&str> = result
+        .changes
+        .iter()
         .map(|c| c.file_path.as_str())
         .collect();
 
@@ -561,17 +609,21 @@ fn parse_change_type(type_str: &str) -> ChangeType {
 
 fn simulate_refactoring(test_case: &RefactorTestCase) -> RefactorResult {
     // Simulate refactoring for testing when API unavailable
-    let changes = test_case.expected_changes.iter().map(|ec| {
-        RefactorChange {
+    let changes = test_case
+        .expected_changes
+        .iter()
+        .map(|ec| RefactorChange {
             file_path: ec.file_path.clone(),
             change_type: ec.change_type.clone(),
             description: ec.description.clone(),
             breaking_change: ec.breaking_change,
             new_content: "// Refactored content".to_string(),
-        }
-    }).collect();
+        })
+        .collect();
 
-    let analyzed_files = test_case.project_files.iter()
+    let analyzed_files = test_case
+        .project_files
+        .iter()
         .map(|f| f.file_path.clone())
         .collect();
 
@@ -917,20 +969,43 @@ impl CrossFileRefactorBenchmark {
         let completed = results.iter().filter(|r| r.composite_score > 0.0).count();
 
         // Averages
-        let avg_score = results.iter().map(|r| r.composite_score).sum::<f64>() / total.max(1) as f64;
-        let avg_dep_acc = results.iter().map(|r| r.dependency_analysis_accuracy).sum::<f64>() / total.max(1) as f64;
-        let avg_precision = results.iter().map(|r| r.change_precision).sum::<f64>() / total.max(1) as f64;
+        let avg_score =
+            results.iter().map(|r| r.composite_score).sum::<f64>() / total.max(1) as f64;
+        let avg_dep_acc = results
+            .iter()
+            .map(|r| r.dependency_analysis_accuracy)
+            .sum::<f64>()
+            / total.max(1) as f64;
+        let avg_precision =
+            results.iter().map(|r| r.change_precision).sum::<f64>() / total.max(1) as f64;
         let avg_recall = results.iter().map(|r| r.change_recall).sum::<f64>() / total.max(1) as f64;
         let avg_f1 = results.iter().map(|r| r.change_f1).sum::<f64>() / total.max(1) as f64;
 
         // Success rates
-        let compat_rate = results.iter().filter(|r| r.backward_compat_preserved).count() as f64 / total.max(1) as f64;
-        let compile_rate = results.iter().filter(|r| r.compiles_after_refactor).count() as f64 / total.max(1) as f64;
-        let test_rate = results.iter().filter(|r| r.tests_pass_after_refactor).count() as f64 / total.max(1) as f64;
+        let compat_rate = results
+            .iter()
+            .filter(|r| r.backward_compat_preserved)
+            .count() as f64
+            / total.max(1) as f64;
+        let compile_rate = results.iter().filter(|r| r.compiles_after_refactor).count() as f64
+            / total.max(1) as f64;
+        let test_rate = results
+            .iter()
+            .filter(|r| r.tests_pass_after_refactor)
+            .count() as f64
+            / total.max(1) as f64;
 
         // Breaking changes
-        let avg_breaking = results.iter().map(|r| r.breaking_changes_introduced as f64).sum::<f64>() / total.max(1) as f64;
-        let avg_unexpected = results.iter().map(|r| r.unexpected_breaking_changes as f64).sum::<f64>() / total.max(1) as f64;
+        let avg_breaking = results
+            .iter()
+            .map(|r| r.breaking_changes_introduced as f64)
+            .sum::<f64>()
+            / total.max(1) as f64;
+        let avg_unexpected = results
+            .iter()
+            .map(|r| r.unexpected_breaking_changes as f64)
+            .sum::<f64>()
+            / total.max(1) as f64;
 
         // Performance
         let times: Vec<f64> = results.iter().map(|r| r.refactor_time_ms as f64).collect();
@@ -968,27 +1043,44 @@ impl CrossFileRefactorBenchmark {
         }
     }
 
-    fn calculate_category_scores(&self, results: &[RefactorMetrics]) -> HashMap<RefactorCategory, CategoryRefactorScore> {
+    fn calculate_category_scores(
+        &self,
+        results: &[RefactorMetrics],
+    ) -> HashMap<RefactorCategory, CategoryRefactorScore> {
         let mut categories: HashMap<RefactorCategory, Vec<&RefactorMetrics>> = HashMap::new();
 
         for (i, result) in results.iter().enumerate() {
             if i < self.test_cases.len() {
                 let category = self.test_cases[i].category.clone();
-                categories.entry(category).or_insert_with(Vec::new).push(result);
+                categories
+                    .entry(category)
+                    .or_insert_with(Vec::new)
+                    .push(result);
             }
         }
 
-        categories.into_iter().map(|(cat, metrics)| {
-            let avg_score = metrics.iter().map(|m| m.composite_score).sum::<f64>() / metrics.len() as f64;
-            let avg_breaking = metrics.iter().map(|m| m.breaking_changes_introduced as f64).sum::<f64>() / metrics.len() as f64;
+        categories
+            .into_iter()
+            .map(|(cat, metrics)| {
+                let avg_score =
+                    metrics.iter().map(|m| m.composite_score).sum::<f64>() / metrics.len() as f64;
+                let avg_breaking = metrics
+                    .iter()
+                    .map(|m| m.breaking_changes_introduced as f64)
+                    .sum::<f64>()
+                    / metrics.len() as f64;
 
-            (cat, CategoryRefactorScore {
-                category: cat.clone(),
-                test_count: metrics.len(),
-                avg_composite_score: avg_score,
-                avg_breaking_changes: avg_breaking,
+                (
+                    cat,
+                    CategoryRefactorScore {
+                        category: cat.clone(),
+                        test_count: metrics.len(),
+                        avg_composite_score: avg_score,
+                        avg_breaking_changes: avg_breaking,
+                    },
+                )
             })
-        }).collect()
+            .collect()
     }
 }
 
@@ -1010,8 +1102,14 @@ async fn test_cross_file_refactoring_benchmark() {
     print_refactor_summary(&result);
 
     // Assertions for CI
-    assert!(result.completed_tests > 0, "At least one test should complete");
-    assert!(result.avg_composite_score > 0.0, "Composite score should be > 0");
+    assert!(
+        result.completed_tests > 0,
+        "At least one test should complete"
+    );
+    assert!(
+        result.avg_composite_score > 0.0,
+        "Composite score should be > 0"
+    );
 }
 
 fn print_refactor_summary(result: &AggregateRefactorMetrics) {
@@ -1020,37 +1118,74 @@ fn print_refactor_summary(result: &AggregateRefactorMetrics) {
     println!("{}", "=".repeat(80));
 
     println!("\n📊 Overall Quality:");
-    println!("   Avg Composite Score:  {:.1}/100", result.avg_composite_score);
-    println!("   Tests Completed:      {}/{}", result.completed_tests, result.total_tests);
+    println!(
+        "   Avg Composite Score:  {:.1}/100",
+        result.avg_composite_score
+    );
+    println!(
+        "   Tests Completed:      {}/{}",
+        result.completed_tests, result.total_tests
+    );
 
     println!("\n🔍 Analysis Quality:");
-    println!("   Dependency Accuracy:  {:.1}%", result.avg_dependency_accuracy * 100.0);
-    println!("   Change Precision:     {:.2}", result.avg_change_precision);
+    println!(
+        "   Dependency Accuracy:  {:.1}%",
+        result.avg_dependency_accuracy * 100.0
+    );
+    println!(
+        "   Change Precision:     {:.2}",
+        result.avg_change_precision
+    );
     println!("   Change Recall:        {:.2}", result.avg_change_recall);
     println!("   Change F1:            {:.2}", result.avg_change_f1);
 
     println!("\n✅ Success Rates:");
-    println!("   Backward Compat:      {:.1}%", result.backward_compat_rate * 100.0);
-    println!("   Compilation Success:  {:.1}%", result.compilation_success_rate * 100.0);
-    println!("   Tests Pass:           {:.1}%", result.test_pass_rate * 100.0);
+    println!(
+        "   Backward Compat:      {:.1}%",
+        result.backward_compat_rate * 100.0
+    );
+    println!(
+        "   Compilation Success:  {:.1}%",
+        result.compilation_success_rate * 100.0
+    );
+    println!(
+        "   Tests Pass:           {:.1}%",
+        result.test_pass_rate * 100.0
+    );
 
     println!("\n⚠️  Breaking Changes:");
-    println!("   Avg Breaking:         {:.1}", result.avg_breaking_changes);
-    println!("   Avg Unexpected:       {:.1}", result.avg_unexpected_breaking_changes);
+    println!(
+        "   Avg Breaking:         {:.1}",
+        result.avg_breaking_changes
+    );
+    println!(
+        "   Avg Unexpected:       {:.1}",
+        result.avg_unexpected_breaking_changes
+    );
 
     println!("\n⏱️  Performance:");
-    println!("   Avg Refactor Time:    {:.0}ms", result.avg_refactor_time_ms);
-    println!("   P50:                  {:.0}ms", result.p50_refactor_time_ms);
-    println!("   P95:                  {:.0}ms", result.p95_refactor_time_ms);
-    println!("   P99:                  {:.0}ms", result.p99_refactor_time_ms);
+    println!(
+        "   Avg Refactor Time:    {:.0}ms",
+        result.avg_refactor_time_ms
+    );
+    println!(
+        "   P50:                  {:.0}ms",
+        result.p50_refactor_time_ms
+    );
+    println!(
+        "   P95:                  {:.0}ms",
+        result.p95_refactor_time_ms
+    );
+    println!(
+        "   P99:                  {:.0}ms",
+        result.p99_refactor_time_ms
+    );
 
     println!("\n📂 Category Breakdown:");
     for (category, score) in &result.category_scores {
-        println!("   {:?}: {:.1}/100, {:.1} breaking changes ({} tests)",
-            category,
-            score.avg_composite_score,
-            score.avg_breaking_changes,
-            score.test_count
+        println!(
+            "   {:?}: {:.1}/100, {:.1} breaking changes ({} tests)",
+            category, score.avg_composite_score, score.avg_breaking_changes, score.test_count
         );
     }
 

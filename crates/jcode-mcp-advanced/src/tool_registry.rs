@@ -2,7 +2,7 @@
 // MCP 工具注册表 + 缓存管理
 // ════════════════════════════════════════════════════════════════
 
-use crate::types::{McpTool};
+use crate::types::McpTool;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ pub struct ToolCacheEntry {
 pub struct MCPToolRegistry {
     /// tool_name -> ToolCacheEntry
     tools: HashMap<String, ToolCacheEntry>,
-    
+
     /// TTL for cache invalidation
     ttl: Duration,
 }
@@ -38,21 +38,28 @@ impl MCPToolRegistry {
     }
 
     pub fn with_ttl(ttl_secs: u64) -> Self {
-        Self { ttl: Duration::from_secs(ttl_secs), ..Default::default() }
+        Self {
+            ttl: Duration::from_secs(ttl_secs),
+            ..Default::default()
+        }
     }
 
     /// 更新工具列表 (全量替换)
     pub fn update_tools(&mut self, tools: Vec<McpTool>) {
         let now = Instant::now();
         // 先收集名称再遍历，避免move后借用问题
-        let tool_names: std::collections::HashSet<String> = tools.iter().map(|t| t.name.clone()).collect();
+        let tool_names: std::collections::HashSet<String> =
+            tools.iter().map(|t| t.name.clone()).collect();
 
         for tool in tools {
-            self.tools.insert(tool.name.clone(), ToolCacheEntry {
-                cached_at: now,
-                source_server: "unknown".into(),
-                tool,
-            });
+            self.tools.insert(
+                tool.name.clone(),
+                ToolCacheEntry {
+                    cached_at: now,
+                    source_server: "unknown".into(),
+                    tool,
+                },
+            );
         }
 
         // Remove tools that were not in this update
@@ -74,9 +81,11 @@ impl MCPToolRegistry {
         if self.tools.is_empty() {
             return true;
         }
-        
+
         // If any entry is older than TTL, consider expired
-        self.tools.values().any(|e| e.cached_at.elapsed() > self.ttl)
+        self.tools
+            .values()
+            .any(|e| e.cached_at.elapsed() > self.ttl)
     }
 
     /// 清空所有缓存

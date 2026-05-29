@@ -1,5 +1,11 @@
 //! CarpAI Core - Business Logic Layer (Layer 1)
 //!
+//! Copyright 2024 CarpAI Contributors
+//! 
+//! 声明: 本项目基于 jcode、opencode 和 Qwen-code 命令融合的基础上进行了深度重构
+//! 
+//! Licensed under the Apache License, Version 2.0.
+//! 
 //! This crate contains all business logic implementations for the CarpAI system.
 //! It depends on `carpai-internal` (Layer 0: Pure Traits) and provides concrete
 //! implementations using local storage and execution for CLI/development mode.
@@ -17,6 +23,7 @@
 //!   +-- LocalFileSystem          (VirtualFileSystem impl)
 //!   +-- InProcessEventBus        (EventBus impl)
 //!   +-- LocalMemoryBackend       (MemoryBackend impl)
+//!   +-- CreativeCodeGenerator    (Qwencode-inspired)
 //!
 //!   +-- execute_agent_turn()     (Agent main loop)
 //!   +-- build_local_agent_context()  (DI assembly)
@@ -31,13 +38,22 @@ pub mod config;
 pub mod abort;
 pub mod retry;
 
+// --- Infrastructure (Batch 1) ---
+pub mod id;
+pub mod platform;
+// Re-export id functions at crate level for session.rs compatibility
+pub use id::{extract_session_name, new_id, new_memorable_session_id};
+pub mod safety;
+pub mod utils;
+
 // --- Local Implementations (Layer 1) ---
-pub mod session_impl;
-pub mod tool_executor_impl;
-pub mod inference_impl;
-pub mod filesystem_impl;
-pub mod event_bus_impl;
-pub mod memory_impl;
+// Phase 1A: Local implementations of core traits
+pub mod in_process_event_bus;
+pub mod local_file_session_store;
+pub mod local_file_system;
+pub mod local_memory_backend;
+pub mod local_tool_executor;
+pub mod sidecar_inference;
 
 // --- Agent Loop ---
 pub mod agent_loop;
@@ -72,8 +88,17 @@ pub mod error;
 // --- Performance Layer ---
 pub mod performance;
 
-// --- REST LLM Stub (for refactoring integration) ---
+// --- LSP Diagnostics (DeepSeek-TUI inspired) ---
+pub mod lsp_engine;
+
+// --- Bridge modules for session.rs migration ---
+pub mod message_stub;
+pub mod storage_stub;
+
+// --- Bridge modules (Phase 1B — will be fully migrated in later phases) ---
 pub mod rest_llm;
+pub mod compilation_engine;
+pub mod claude_agent_port;
 
 // --- Mock Implementations (Wk6-8) ---
 pub mod mock;
@@ -83,130 +108,55 @@ pub mod mock;
 // ========================================================================
 
 // --- Core Types ---
-pub use carpai_internal::{
-    AgentContext,
-    AgentContextBuilder,
-    AppConfig,
-    AppMode,
-    RequestMetadata,
-};
+pub use carpai_internal::{AgentContext, AgentContextBuilder, AppConfig, AppMode, RequestMetadata};
 
 // --- Traits ---
 pub use carpai_internal::{
-    SessionStore,
-    ToolExecutor,
-    InferenceBackend,
-    VirtualFileSystem,
-    EventBus,
-    MemoryBackend,
-    CodeCompletion,
-    AuthProvider,
+    AuthProvider, CodeCompletion, EventBus, InferenceBackend, MemoryBackend, SessionStore,
+    ToolExecutor, VirtualFileSystem,
 };
 
 // --- Session Types ---
 pub use carpai_internal::{
-    SessionId,
-    SessionState,
-    SessionMeta,
-    StoredMessage,
-    ContentBlock,
-    MessageRole,
-    LoadedSession,
-    SessionFilter,
-    CompactionSnapshot,
-    SessionError,
-    SessionMetaUpdate,
+    CompactionSnapshot, ContentBlock, LoadedSession, MessageRole, SessionError, SessionFilter,
+    SessionId, SessionMeta, SessionMetaUpdate, SessionState, StoredMessage,
 };
 
 // --- Tool Types ---
 pub use carpai_internal::{
-    ToolRequest,
-    ToolResponse,
-    ToolSchema,
-    ToolCategory,
-    ExecutionMode,
-    ToolContext,
-    ToolExecError,
-    ToolExecutionRecord,
-    ValidationResult,
+    ExecutionMode, ToolCategory, ToolContext, ToolExecError, ToolExecutionRecord, ToolRequest,
+    ToolResponse, ToolSchema, ValidationResult,
 };
 
 // --- Inference Types ---
 pub use carpai_internal::{
-    ChatCompletionRequest,
-    ChatCompletionResponse,
-    ChatMessage,
-    ChatRole,
-    ChatContent,
-    StreamChunk,
-    LogProbs,
-    TokenLogProb,
-    TokenUsage,
-    RoutedModelInfo,
-    QuotaUsage,
-    FallbackInfo,
-    ModelSelectionConstraints,
-    CompletionTokenUsage,
-    StreamChunkType,
-    FallbackReason,
+    ChatCompletionRequest, ChatCompletionResponse, ChatContent, ChatMessage, ChatRole,
+    CompletionTokenUsage, FallbackInfo, FallbackReason, LogProbs, ModelSelectionConstraints,
+    QuotaUsage, RoutedModelInfo, StreamChunk, StreamChunkType, TokenLogProb, TokenUsage,
 };
 
 // --- FileSystem Types ---
 pub use carpai_internal::{
-    FsError,
-    FileMeta,
-    FileEntry,
-    FileWriteResult,
+    ContentMatch, FileEntry, FileMeta, FileWriteResult, FsError, FsEvent, SearchOptions,
     SearchResult,
-    ContentMatch,
-    SearchOptions,
-    FsEvent,
 };
 
 // --- EventBus Types ---
 pub use carpai_internal::{
-    BusSubscriber,
-    BusEvent,
-    BusHealth,
-    EventBusError,
-    BusEventEnvelope,
-    SessionCreated,
-    SessionMessagesAppended,
-    SessionStateChanged,
-    AgentTurnStarted,
-    AgentTurnCompleted,
-    ToolExecuted,
-    FileModified,
-    FileOperationType,
-    InferenceCompleted,
-    SystemHealthChanged,
-    SystemStatus,
+    AgentTurnCompleted, AgentTurnStarted, BusEvent, BusEventEnvelope, BusHealth, BusSubscriber,
+    EventBusError, FileModified, FileOperationType, InferenceCompleted, SessionCreated,
+    SessionMessagesAppended, SessionStateChanged, SystemHealthChanged, SystemStatus, ToolExecuted,
 };
 
 // --- Memory Types ---
 pub use carpai_internal::{
-    EnhancedMemoryEntry,
-    EnhancedMemoryQuery,
+    CleanupOptions, CleanupResult, EnhancedMemoryEntry, EnhancedMemoryQuery, EnhancedMemoryStats,
+    EnhancedMemoryUpdate, MemoryScope, Reinforcement, TrustLevel, VectorSearchOptions,
     VectorSearchResult,
-    Reinforcement,
-    MemoryScope,
-    TrustLevel,
-    EnhancedMemoryStats,
-    CleanupOptions,
-    CleanupResult,
-    EnhancedMemoryUpdate,
-    VectorSearchOptions,
 };
 
 // --- Auth Types ---
-pub use carpai_internal::{
-    AuthToken,
-    UserInfo,
-    Permission,
-    ApiKeyValidator,
-    UserTier,
-    AuthError,
-};
+pub use carpai_internal::{ApiKeyValidator, AuthError, AuthToken, Permission, UserInfo, UserTier};
 
 // ========================================================================
 // Re-exports from carpai-core modules
@@ -215,82 +165,75 @@ pub use carpai_internal::{
 // --- Config ---
 pub use config::CoreConfig;
 
-// --- Local Implementations ---
-pub use session_impl::LocalFileSessionStore;
-pub use tool_executor_impl::LocalToolExecutor;
-pub use inference_impl::SidecarInferenceBackend;
-pub use filesystem_impl::LocalFileSystem;
-pub use event_bus_impl::InProcessEventBus;
-pub use memory_impl::LocalMemoryBackend;
+// --- Local Implementations (Phase 1A) ---
+pub use in_process_event_bus::InProcessEventBus;
+pub use local_file_session_store::LocalFileSessionStore;
+pub use local_file_system::LocalFileSystem;
+pub use local_memory_backend::LocalMemoryBackend;
+pub use local_tool_executor::LocalToolExecutor;
+pub use sidecar_inference::SidecarInferenceBackend;
 
 // --- Agent Loop API ---
-pub use agent_loop::{execute_agent_turn, AgentTurnOutput, build_local_agent_context};
+pub use agent_loop::{AgentTurnOutput, build_local_agent_context, execute_agent_turn};
 
 // --- Agent System Re-exports (Phase 1B) ---
-pub use agent::runtime::{AutonomousAgent, CrossFileAgent, AgentStatus};
-pub use agent::sub_agents::{
-    SubAgentTask, SubAgentConfig, SubAgentResult, SubAgentStatus,
-    ParallelTaskScheduler, OrchestrationResult,
-};
-pub use agent::plan_mode::{Plan, PlanStep, StepStatus, PLAN_MODE_SYSTEM_PROMPT};
+pub use agent::plan_mode::{PLAN_MODE_SYSTEM_PROMPT, Plan, PlanStep, StepStatus};
+pub use agent::runtime::{AgentStatus, AutonomousAgent, CrossFileAgent};
 pub use agent::skill_system::SkillRegistry;
+pub use agent::sub_agents::{
+    OrchestrationResult, ParallelTaskScheduler, SubAgentConfig, SubAgentResult, SubAgentStatus,
+    SubAgentTask,
+};
 pub use agent::task::planner::TaskPlanner;
 
 // --- Memory System Re-exports (Phase 1C) ---
-pub use memory::core_types::{
-    MemoryEntry, MemoryQuery, MemoryType,
-};
+pub use memory::core_types::{MemoryEntry, MemoryQuery, MemoryType};
 
 // --- Session System Re-exports (Phase 1C) ---
 pub use session::core_types::{
-    SessionExport, SessionImport, SessionCostTracker, ImportResult,
-    GcConfig, GcResult, CostSummary,
+    CostSummary, GcConfig, GcResult, ImportResult, SessionCostTracker, SessionExport, SessionImport,
 };
 
 // --- Completion System Re-exports (Phase 1D) ---
+pub use completion::AcceptanceTracker;
+pub use completion::AutoFallbackRouter;
 pub use completion::CompletionEngine;
-pub use completion::CompletionProvider;
 pub use completion::CompletionOutput;
-pub use completion::LocalCompletionProvider;
-pub use completion::FimCompletionRequest;
-pub use completion::FimCompletionResponse;
+pub use completion::CompletionProvider;
+pub use completion::ContextBuilder;
 pub use completion::FimCandidate;
 pub use completion::FimCompleter;
-pub use completion::ContextBuilder;
-pub use completion::AcceptanceTracker;
-pub use completion::SmartCompleter;
-pub use completion::AutoFallbackRouter;
+pub use completion::FimCompletionRequest;
+pub use completion::FimCompletionResponse;
 pub use completion::InferenceTarget;
+pub use completion::LocalCompletionProvider;
+pub use completion::SmartCompleter;
 
 // --- Tool System Re-exports (Phase 1D) ---
 pub use tools::ToolRegistry;
 pub use tools::mcp::{
-    McpServer, McpClient, McpManager, McpBridge, SharedMcpPool,
-    McpServerConfig, McpClientConfig, McpBridgeConfig,
-    JsonRpcRequest, JsonRpcResponse, JsonRpcError,
-    InitializeRequest, InitializeResult,
-    McpToolDefinition, ListToolsResult, CallToolRequest, CallToolResult,
-    ToolCallContent, AuditLogger, AuditLogEntry, AuditLogFilter, AuditLogStats,
+    AuditLogEntry, AuditLogFilter, AuditLogStats, AuditLogger, CallToolRequest, CallToolResult,
+    InitializeRequest, InitializeResult, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
+    ListToolsResult, McpBridge, McpBridgeConfig, McpClient, McpClientConfig, McpManager, McpServer,
+    McpServerConfig, McpToolDefinition, SharedMcpPool, ToolCallContent,
 };
-pub use tools::slash_command::{
-    SlashCommandRegistry, SlashCommand, SlashCommandExecution,
-};
+pub use tools::slash_command::{SlashCommand, SlashCommandExecution, SlashCommandRegistry};
 
 // --- Refactoring Engine Re-exports (Phase 1E) ---
 pub use refactoring::RefactorEngine;
-pub use refactoring::{EditOperation, EditResult, MatchStrategy, IndentStyle};
 pub use refactoring::{AtomicEditCoordinator, TransactionStatus};
+pub use refactoring::{EditOperation, EditResult, IndentStyle, MatchStrategy};
 
 // --- Analysis Re-exports (Phase 1E) ---
 pub use analysis::CodeClassifier;
 pub use analysis::ContextPruner;
-pub use analysis::ProactiveContextGatherer;
 pub use analysis::IncrementalIndex;
+pub use analysis::ProactiveContextGatherer;
 
 // --- Git Re-exports (Phase 1E) ---
 pub use git::GitWorkflow;
 pub use git::VersionManager;
 
 // --- Error Handling Re-exports (Phase 1E) ---
-pub use error::CarpaiError;
 pub use error::AllowlistManager;
+pub use error::CarpaiError;

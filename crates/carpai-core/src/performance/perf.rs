@@ -199,10 +199,7 @@ pub fn tui_policy() -> TuiPerfPolicy {
     tui_policy_for(profile(), &display)
 }
 
-pub fn tui_policy_for(
-    profile: &SystemProfile,
-    display: &DisplayConfig,
-) -> TuiPerfPolicy {
+pub fn tui_policy_for(profile: &SystemProfile, display: &DisplayConfig) -> TuiPerfPolicy {
     let mut redraw_fps = display.redraw_fps.clamp(1, 120);
     let mut animation_fps = display.animation_fps.clamp(1, 120);
     let mut enable_decorative_animations = !matches!(profile.tier, PerformanceTier::Minimal);
@@ -306,9 +303,7 @@ fn detect() -> SystemProfile {
         &terminal,
     );
 
-    let tier = match std::env::var("JCODE_PERFORMANCE_TIER")
-        .ok()
-        .as_deref() {
+    let tier = match std::env::var("JCODE_PERFORMANCE_TIER").ok().as_deref() {
         Some("full") => PerformanceTier::Full,
         Some("reduced") => PerformanceTier::Reduced,
         Some("minimal") => PerformanceTier::Minimal,

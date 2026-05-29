@@ -29,6 +29,11 @@ pub mod notifications;
 pub mod retry;
 pub mod config_watch;
 pub mod grpc_client;
+pub mod video_export;  // Migrated from src/ (Batch 7a)
+
+// Compatibility shim for src/ modules during migration
+#[cfg(not(feature = "standalone"))]
+pub mod compat_shim;
 
 // Re-exports for convenience
 pub use config::CliConfig;

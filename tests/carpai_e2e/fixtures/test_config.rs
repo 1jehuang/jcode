@@ -90,8 +90,12 @@ pub fn generate_server_test_config() -> anyhow::Result<PathBuf> {
     let temp_dir = std::env::temp_dir();
     let config_path = temp_dir.join("carpai-server-e2e-test-config.toml");
 
-    std::fs::write(&config_path, SERVER_TEST_CONFIG_TOML)
-        .with_context(|| format!("Failed to write server test config to {}", config_path.display()))?;
+    std::fs::write(&config_path, SERVER_TEST_CONFIG_TOML).with_context(|| {
+        format!(
+            "Failed to write server test config to {}",
+            config_path.display()
+        )
+    })?;
 
     Ok(config_path)
 }

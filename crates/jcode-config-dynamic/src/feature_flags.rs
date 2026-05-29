@@ -44,10 +44,10 @@ impl PartialEq for FeatureFlagValue {
 pub struct FeatureFlagConfig {
     /// API 端点 URL (GrowthBook 或自托管)
     pub api_endpoint: Option<String>,
-    
+
     /// 缓存 TTL (秒), 默认 300s
     pub cache_ttl_secs: u64,
-    
+
     /// 是否启用 API 获取 (离线模式下全部使用默认值)
     pub enable_remote_fetch: bool,
 }
@@ -83,7 +83,7 @@ impl CachedFlag {
 /// 提供运行时动态切换功能开关的能力:
 /// ```ignore
 /// let flags = FeatureFlagService::new(config);
-/// 
+///
 /// // 检查某个 feature flag
 /// if flags.get("ai_code_completion").await?.is_bool_true() {
 ///     // 启用代码补全
@@ -116,11 +116,7 @@ impl FeatureFlagService {
     /// # Arguments
     /// * `name` - flag 名称
     /// * `default` - 默认值 (缓存未命中或获取失败时返回)
-    pub async fn get(
-        &self,
-        name: &str,
-        default: FeatureFlagValue,
-    ) -> Result<FeatureFlagValue> {
+    pub async fn get(&self, name: &str, default: FeatureFlagValue) -> Result<FeatureFlagValue> {
         // 1. 检查内存缓存
         {
             let guard = self.flags.read().await;
@@ -138,26 +134,32 @@ impl FeatureFlagService {
             if let Some(value) = self.fetch_from_api(name).await? {
                 // 写入缓存
                 let mut guard = self.flags.write().await;
-                guard.insert(name.to_string(), CachedFlag {
-                    value: value.clone(),
-                    fetched_at: chrono::Utc::now(),
-                    ttl_secs: self.config.cache_ttl_secs,
-                });
-                
+                guard.insert(
+                    name.to_string(),
+                    CachedFlag {
+                        value: value.clone(),
+                        fetched_at: chrono::Utc::now(),
+                        ttl_secs: self.config.cache_ttl_secs,
+                    },
+                );
+
                 return Ok(value);
             }
         }
 
         // 3. 使用默认值
         debug!("Feature flag '{}' using default: {:?}", name, default);
-        
+
         // 将默认值也写入缓存 (避免重复请求)
         let mut guard = self.flags.write().await;
-        guard.insert(name.to_string(), CachedFlag {
-            value: default.clone(),
-            fetched_at: chrono::Utc::now(),
-            ttl_secs: self.config.cache_ttl_secs,
-        });
+        guard.insert(
+            name.to_string(),
+            CachedFlag {
+                value: default.clone(),
+                fetched_at: chrono::Utc::now(),
+                ttl_secs: self.config.cache_ttl_secs,
+            },
+        );
 
         Ok(default)
     }
@@ -166,7 +168,7 @@ impl FeatureFlagService {
     async fn fetch_from_api(&self, _name: &str) -> Result<Option<FeatureFlagValue>> {
         // TODO: 实现 GrowthBook 或自定义 API 调用
         // Claude Code 中通过 `getDynamicConfig_BLOCKS_ON_INIT()` 实现
-        
+
         match &self.config.api_endpoint {
             Some(url) => {
                 info!("Fetching feature flags from {}", url);
@@ -198,11 +200,14 @@ impl FeatureFlagService {
     /// 手动设置一个 flag 的值 (用于测试或本地覆盖)
     pub async fn set(&self, name: impl Into<String>, value: FeatureFlagValue) {
         let mut guard = self.flags.write().await;
-        guard.insert(name.into(), CachedFlag {
-            value,
-            fetched_at: chrono::Utc::now(),
-            ttl_secs: u64::MAX, // 手动设置的永不过期
-        });
+        guard.insert(
+            name.into(),
+            CachedFlag {
+                value,
+                fetched_at: chrono::Utc::now(),
+                ttl_secs: u64::MAX, // 手动设置的永不过期
+            },
+        );
     }
 
     /// 清除指定 flag (回到使用默认值/远程值)
@@ -221,31 +226,55 @@ impl FeatureFlagService {
     /// 这些是 JCode 内置的功能开关, 可以在运行时动态控制
     pub fn builtin_flags() -> HashMap<String, FeatureFlagValue> {
         let mut flags = HashMap::new();
-        
+
         // === AI 功能 ===
-        flags.insert("ai_code_completion".to_string(), FeatureFlagValue::Bool(true));
+        flags.insert(
+            "ai_code_completion".to_string(),
+            FeatureFlagValue::Bool(true),
+        );
         flags.insert("ai_auto_fix".to_string(), FeatureFlagValue::Bool(true));
         flags.insert("ai_refactor".to_string(), FeatureFlagValue::Bool(false)); // 实验性
-        flags.insert("ai_batch_operations".to_string(), FeatureFlagValue::Bool(false)); // 实验性
+        flags.insert(
+            "ai_batch_operations".to_string(),
+            FeatureFlagValue::Bool(false),
+        ); // 实验性
 
         // === IDE 集成 ===
         flags.insert("ide_integration".to_string(), FeatureFlagValue::Bool(true));
-        flags.insert("ide_lsp_diagnostics".to_string(), FeatureFlagValue::Bool(true));
-        flags.insert("ide_diff_in_editor".to_string(), FeatureFlagValue::Bool(true));
+        flags.insert(
+            "ide_lsp_diagnostics".to_string(),
+            FeatureFlagValue::Bool(true),
+        );
+        flags.insert(
+            "ide_diff_in_editor".to_string(),
+            FeatureFlagValue::Bool(true),
+        );
 
         // === 远程调试 ===
         flags.insert("remote_debugging".to_string(), FeatureFlagValue::Bool(true));
-        flags.insert("remote_session_resume".to_string(), FeatureFlagValue::Bool(true));
+        flags.insert(
+            "remote_session_resume".to_string(),
+            FeatureFlagValue::Bool(true),
+        );
         flags.insert("jwt_auto_refresh".to_string(), FeatureFlagValue::Bool(true));
 
         // === 性能 ===
-        flags.insert("performance_monitoring".to_string(), FeatureFlagValue::Bool(false));
-        flags.insert("memory_profiling".to_string(), FeatureFlagValue::Bool(false));
+        flags.insert(
+            "performance_monitoring".to_string(),
+            FeatureFlagValue::Bool(false),
+        );
+        flags.insert(
+            "memory_profiling".to_string(),
+            FeatureFlagValue::Bool(false),
+        );
         flags.insert("swarm_mode".to_string(), FeatureFlagValue::Bool(true));
 
         // === UI ===
         flags.insert("tui_animations".to_string(), FeatureFlagValue::Bool(true));
-        flags.insert("markdown_rendering".to_string(), FeatureFlagValue::Bool(true));
+        flags.insert(
+            "markdown_rendering".to_string(),
+            FeatureFlagValue::Bool(true),
+        );
         flags.insert("mermaid_diagrams".to_string(), FeatureFlagValue::Bool(true));
 
         flags

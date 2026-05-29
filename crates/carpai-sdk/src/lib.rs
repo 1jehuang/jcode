@@ -12,47 +12,34 @@
 //! - OpenAI-compatible Chat Completions API
 //! - Session CRUD operations
 
-pub mod client;
 pub mod cache;
+pub mod client;
 pub mod config;
 pub mod error;
-pub mod types;
-pub mod mcp;
-pub mod streaming;
 pub mod ide;
+pub mod mcp;
 pub mod protocol;
 pub mod session_api;
+pub mod streaming;
+pub mod types;
 
 // WASM bindings (optional, for browser/VSCode webview)
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
 // Re-export most commonly used items
-pub use cache::ResponseCache;
+pub use cache::{CacheConfig, CacheManager};
 pub use client::CarpAiClient;
-pub use config::SdkConfig;
-pub use error::SdkError;
+pub use config::CarpAiConfig;
+pub use error::CarpAiError;
 pub use mcp::{
-    McpClient,
-    McpClientManager,
-    McpClientError,
-    McpConnectionStatus,
-    McpServerConfig,
-    McpServerInfo,
-    McpToolDefinition,
-    McpTransport,
-    HttpMcpClient,
+    HttpMcpClient, McpClient, McpClientError, McpClientManager, McpConnectionStatus,
+    McpServerConfig, McpServerInfo, McpToolDefinition, McpTransport,
 };
 pub use types::*;
 
 // Re-export Session API types
 pub use session_api::{
-    SessionCreateRequest,
-    SessionResponse,
-    SessionListRequest,
-    SessionListResponse,
-    MessageAppendRequest,
-    GetMessagesRequest,
-    GetMessagesResponse,
-    DeleteSessionResponse,
+    DeleteSessionResponse, GetMessagesRequest, GetMessagesResponse, MessageAppendRequest,
+    SessionCreateRequest, SessionListRequest, SessionListResponse, SessionResponse,
 };

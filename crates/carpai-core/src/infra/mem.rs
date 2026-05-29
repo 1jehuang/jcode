@@ -1,15 +1,15 @@
-use std::path::PathBuf;
-use std::collections::HashMap;
 use async_trait::async_trait;
-use tokio::fs;
 use carpai_internal::*;
-use tracing::{debug};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use tokio::fs;
+use tracing::debug;
 
-pub struct LocalMemoryBackend {
+pub struct LocalMem {
     base_path: PathBuf,
 }
 
-impl LocalMemoryBackend {
+impl LocalMem {
     pub fn new(base_path: PathBuf) -> Self {
         Self { base_path }
     }
@@ -28,7 +28,8 @@ impl LocalMemoryBackend {
         if !path.exists() {
             return Ok(None);
         }
-        let content = fs::read_to_string(&path).await
+        let content = fs::read_to_string(&path)
+            .await
             .map_err(|e| MemoryError::StorageError(e.to_string()))?;
         let entry = serde_json::from_str::<EnhancedMemoryEntry>(content.trim())
             .map_err(|e| MemoryError::StorageError(e.to_string()))?;
@@ -37,19 +38,17 @@ impl LocalMemoryBackend {
 
     async fn save_entry(&self, entry: &EnhancedMemoryEntry) -> Result<(), MemoryError> {
         let path = self.entry_path(&entry.base.id);
-        let line = serde_json::to_string(entry)
-            .map_err(|e| MemoryError::StorageError(e.to_string()))?;
-        fs::write(&path, format!("{}\n", line)).await
+        let line =
+            serde_json::to_string(entry).map_err(|e| MemoryError::StorageError(e.to_string()))?;
+        fs::write(&path, format!("{}\n", line))
+            .await
             .map_err(|e| MemoryError::StorageError(e.to_string()))
     }
 }
 
 #[async_trait]
 impl MemoryBackend for LocalMemoryBackend {
-    async fn store(
-        &self,
-        mut entry: EnhancedMemoryEntry,
-    ) -> Result<String, MemoryError> {
+    async fn store(&self, mut entry: EnhancedMemoryEntry) -> Result<String, MemoryError> {
         self.ensure_dir()?;
 
         if entry.base.id.is_empty() {
@@ -62,10 +61,7 @@ impl MemoryBackend for LocalMemoryBackend {
         Ok(entry.base.id)
     }
 
-    async fn retrieve(
-        &self,
-        id: &str,
-    ) -> Result<Option<EnhancedMemoryEntry>, MemoryError> {
+    async fn retrieve(&self, id: &str) -> Result<Option<EnhancedMemoryEntry>, MemoryError> {
         self.load_entry(id).await
     }
 
@@ -78,11 +74,15 @@ impl MemoryBackend for LocalMemoryBackend {
         let mut entries = Vec::new();
         let limit = query.limit.unwrap_or(100);
 
-        let mut dir = fs::read_dir(&self.base_path).await
+        let mut dir = fs::read_dir(&self.base_path)
+            .await
             .map_err(|e| MemoryError::StorageError(e.to_string()))?;
 
-        while let Some(file) = dir.next_entry().await
-            .map_err(|e| MemoryError::StorageError(e.to_string()))? {
+        while let Some(file) = dir
+            .next_entry()
+            .await
+            .map_err(|e| MemoryError::StorageError(e.to_string()))?
+        {
             let path = file.path();
             if !path.extension().map(|e| e == "jsonl").unwrap_or(false) {
                 continue;
@@ -106,17 +106,15 @@ impl MemoryBackend for LocalMemoryBackend {
         Ok(entries)
     }
 
-    async fn delete(
-        &self,
-        id: &str,
-    ) -> Result<(), MemoryError> {
+    async fn delete(&self, id: &str) -> Result<(), MemoryError> {
         let path = self.entry_path(id);
 
         if !path.exists() {
             return Err(MemoryError::NotFound(id.to_string()));
         }
 
-        fs::remove_file(&path).await
+        fs::remove_file(&path)
+            .await
             .map_err(|e| MemoryError::StorageError(e.to_string()))?;
 
         debug!(memory_id = %id, "Memory entry deleted");
@@ -128,7 +126,9 @@ impl MemoryBackend for LocalMemoryBackend {
         id: &str,
         updates: &EnhancedMemoryUpdate,
     ) -> Result<EnhancedMemoryEntry, MemoryError> {
-        let mut entry = self.load_entry(id).await?
+        let mut entry = self
+            .load_entry(id)
+            .await?
             .ok_or_else(|| MemoryError::NotFound(id.to_string()))?;
 
         if let Some(ref content) = updates.content {
@@ -138,7 +138,10 @@ impl MemoryBackend for LocalMemoryBackend {
             entry.base.metadata.extend(metadata.clone());
         }
         if let Some(ref tags) = updates.tags {
-            entry.base.metadata.insert("tags".to_string(), tags.join(","));
+            entry
+                .base
+                .metadata
+                .insert("tags".to_string(), tags.join(","));
         }
         if let Some(scope) = updates.scope {
             entry.scope = scope;
@@ -187,7 +190,9 @@ impl MemoryBackend for LocalMemoryBackend {
         session_id: &str,
         message_index: usize,
     ) -> Result<(), MemoryError> {
-        let mut entry = self.load_entry(id).await?
+        let mut entry = self
+            .load_entry(id)
+            .await?
             .ok_or_else(|| MemoryError::NotFound(id.to_string()))?;
 
         entry.strength += 1;
@@ -208,7 +213,9 @@ impl MemoryBackend for LocalMemoryBackend {
         primary_id: &str,
         merge_ids: &[String],
     ) -> Result<EnhancedMemoryEntry, MemoryError> {
-        let mut primary = self.load_entry(primary_id).await?
+        let mut primary = self
+            .load_entry(primary_id)
+            .await?
             .ok_or_else(|| MemoryError::NotFound(primary_id.to_string()))?;
 
         for merge_id in merge_ids {
@@ -243,10 +250,7 @@ impl MemoryBackend for LocalMemoryBackend {
         self.search(&query).await
     }
 
-    async fn stats(
-        &self,
-        scope: Option<MemoryScope>,
-    ) -> Result<EnhancedMemoryStats, MemoryError> {
+    async fn stats(&self, scope: Option<MemoryScope>) -> Result<EnhancedMemoryStats, MemoryError> {
         self.ensure_dir()?;
 
         let mut total_count = 0usize;
@@ -258,11 +262,15 @@ impl MemoryBackend for LocalMemoryBackend {
         let mut stale_count = 0usize;
         let mut superseded_count = 0usize;
 
-        let mut dir = fs::read_dir(&self.base_path).await
+        let mut dir = fs::read_dir(&self.base_path)
+            .await
             .map_err(|e| MemoryError::StorageError(e.to_string()))?;
 
-        while let Some(file) = dir.next_entry().await
-            .map_err(|e| MemoryError::StorageError(e.to_string()))? {
+        while let Some(file) = dir
+            .next_entry()
+            .await
+            .map_err(|e| MemoryError::StorageError(e.to_string()))?
+        {
             let path = file.path();
             if !path.extension().map(|e| e == "jsonl").unwrap_or(false) {
                 continue;
@@ -315,10 +323,7 @@ impl MemoryBackend for LocalMemoryBackend {
         })
     }
 
-    async fn cleanup(
-        &self,
-        options: &CleanupOptions,
-    ) -> Result<CleanupResult, MemoryError> {
+    async fn cleanup(&self, options: &CleanupOptions) -> Result<CleanupResult, MemoryError> {
         self.ensure_dir()?;
 
         let mut pruned_count = 0usize;
@@ -326,11 +331,15 @@ impl MemoryBackend for LocalMemoryBackend {
         let mut freed_bytes = 0u64;
         let mut errors = Vec::new();
 
-        let mut dir = fs::read_dir(&self.base_path).await
+        let mut dir = fs::read_dir(&self.base_path)
+            .await
             .map_err(|e| MemoryError::StorageError(e.to_string()))?;
 
-        while let Some(file) = dir.next_entry().await
-            .map_err(|e| MemoryError::StorageError(e.to_string()))? {
+        while let Some(file) = dir
+            .next_entry()
+            .await
+            .map_err(|e| MemoryError::StorageError(e.to_string()))?
+        {
             let path = file.path();
             if !path.extension().map(|e| e == "jsonl").unwrap_or(false) {
                 continue;
@@ -340,14 +349,16 @@ impl MemoryBackend for LocalMemoryBackend {
                 let content = fs::read_to_string(&path).await.ok();
                 match content {
                     Some(content) => {
-                        if let Ok(entry) = serde_json::from_str::<EnhancedMemoryEntry>(content.trim()) {
-                            let age_expired = options.older_than.map_or(false, |threshold| {
-                                entry.base.created_at < threshold
-                            });
+                        if let Ok(entry) =
+                            serde_json::from_str::<EnhancedMemoryEntry>(content.trim())
+                        {
+                            let age_expired = options
+                                .older_than
+                                .map_or(false, |threshold| entry.base.created_at < threshold);
 
-                            let confidence_low = options.below_confidence.map_or(false, |min_conf| {
-                                entry.confidence < min_conf
-                            });
+                            let confidence_low = options
+                                .below_confidence
+                                .map_or(false, |min_conf| entry.confidence < min_conf);
 
                             let is_stale = !entry.active && entry.superseded_by.is_none();
 
@@ -418,21 +429,35 @@ impl LocalMemoryBackend {
 
         if let Some(min_trust) = query.min_trust {
             match (min_trust, entry.trust) {
-                (TrustLevel::High, TrustLevel::Medium) | (TrustLevel::High, TrustLevel::Low) => return false,
+                (TrustLevel::High, TrustLevel::Medium) | (TrustLevel::High, TrustLevel::Low) => {
+                    return false;
+                }
                 (TrustLevel::Medium, TrustLevel::Low) => return false,
                 _ => {}
             }
         }
 
         if let Some(ref text_query) = query.text_query {
-            if !entry.base.content.to_lowercase().contains(&text_query.to_lowercase()) {
+            if !entry
+                .base
+                .content
+                .to_lowercase()
+                .contains(&text_query.to_lowercase())
+            {
                 return false;
             }
         }
 
         if let Some(ref tags) = query.tags {
-            let entry_tags = entry.base.metadata.get("tags")
-                .map(|t| t.split(',').map(|s| s.trim().to_string()).collect::<Vec<_>>())
+            let entry_tags = entry
+                .base
+                .metadata
+                .get("tags")
+                .map(|t| {
+                    t.split(',')
+                        .map(|s| s.trim().to_string())
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_default();
 
             if !tags.iter().all(|t| entry_tags.contains(t)) {

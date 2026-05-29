@@ -9,10 +9,10 @@
 //! - **撤销集成**：每次编辑生成可逆操作记录
 //! - **批量原子**：多文件编辑事务，全部成功或全部回滚
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Instant;
 use tracing::warn;
 
@@ -20,15 +20,13 @@ const SIMILARITY_THRESHOLD: f64 = 0.85;
 const MAX_CANDIDATES: usize = 10;
 const DEFAULT_CONTEXT_LINES: usize = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum MatchStrategy {
     Exact,
     #[default]
     Fuzzy,
     Semantic,
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IndentStyle {
@@ -37,7 +35,11 @@ pub enum IndentStyle {
     Mixed,
 }
 
-impl Default for IndentStyle { fn default() -> Self { Self::Spaces(4) } }
+impl Default for IndentStyle {
+    fn default() -> Self {
+        Self::Spaces(4)
+    }
+}
 
 impl IndentStyle {
     pub fn indent_string(&self) -> String {
@@ -122,9 +124,18 @@ impl PreciseEditEngine {
         }
     }
 
-    pub fn with_strategy(mut self, s: MatchStrategy) -> Self { self.strategy = s; self }
-    pub fn with_context_lines(mut self, n: usize) -> Self { self.context_lines = n; self }
-    pub fn with_similarity_threshold(mut self, t: f64) -> Self { self.similarity_threshold = t; self }
+    pub fn with_strategy(mut self, s: MatchStrategy) -> Self {
+        self.strategy = s;
+        self
+    }
+    pub fn with_context_lines(mut self, n: usize) -> Self {
+        self.context_lines = n;
+        self
+    }
+    pub fn with_similarity_threshold(mut self, t: f64) -> Self {
+        self.similarity_threshold = t;
+        self
+    }
 
     pub fn execute(&self, op: &EditOperation) -> Result<EditResult> {
         let start = Instant::now();
@@ -200,9 +211,10 @@ impl PreciseEditEngine {
             match self.execute(op) {
                 Ok(result) => {
                     if result.success
-                        && let Some(ref snap) = result.undo_snapshot {
-                            snapshots.push((op.file_path.clone(), snap.clone()));
-                        }
+                        && let Some(ref snap) = result.undo_snapshot
+                    {
+                        snapshots.push((op.file_path.clone(), snap.clone()));
+                    }
                     results.push(result);
                 }
                 Err(e) => {
@@ -233,12 +245,20 @@ impl PreciseEditEngine {
             }
         }
 
-        let total_added: i64 = results.iter().map(|r| {
-            if r.success { r.lines_changed.max(0) } else { 0 }
-        }).sum();
-        let total_removed: i64 = results.iter().map(|r| {
-            if r.success { -r.lines_changed.min(0) } else { 0 }
-        }).sum();
+        let total_added: i64 = results
+            .iter()
+            .map(|r| if r.success { r.lines_changed.max(0) } else { 0 })
+            .sum();
+        let total_removed: i64 = results
+            .iter()
+            .map(|r| {
+                if r.success {
+                    -r.lines_changed.min(0)
+                } else {
+                    0
+                }
+            })
+            .sum();
 
         Ok(BatchEditResult {
             total_success: results.iter().filter(|r| r.success).count(),
@@ -252,9 +272,7 @@ impl PreciseEditEngine {
     }
 
     fn normalize_block(&self, block: &[String], _style: &IndentStyle) -> Vec<String> {
-        block.iter()
-            .map(|l| l.trim_end().to_string())
-            .collect()
+        block.iter().map(|l| l.trim_end().to_string()).collect()
     }
 
     fn find_candidates(
@@ -273,8 +291,13 @@ impl PreciseEditEngine {
             let window = &source_lines[i..i + search_len];
             let score = match strategy {
                 MatchStrategy::Exact => {
-                    let exact: Vec<String> = window.iter().map(|l| (*l).trim_end().to_string()).collect();
-                    if exact == *search { 1.0 } else { continue; }
+                    let exact: Vec<String> =
+                        window.iter().map(|l| (*l).trim_end().to_string()).collect();
+                    if exact == *search {
+                        1.0
+                    } else {
+                        continue;
+                    }
                 }
                 MatchStrategy::Fuzzy | MatchStrategy::Semantic => {
                     self.compute_similarity(window, search)
@@ -304,12 +327,14 @@ impl PreciseEditEngine {
                 continue;
             }
             total_chars += max_len;
-            let common = wt.chars().zip(s.chars())
-                .filter(|(a, b)| a == b)
-                .count();
+            let common = wt.chars().zip(s.chars()).filter(|(a, b)| a == b).count();
             matching_chars += common;
         }
-        if total_chars == 0 { 1.0 } else { matching_chars as f64 / total_chars as f64 }
+        if total_chars == 0 {
+            1.0
+        } else {
+            matching_chars as f64 / total_chars as f64
+        }
     }
 
     fn select_best_candidate(
@@ -318,12 +343,16 @@ impl PreciseEditEngine {
         _source_lines: &[&str],
         _search: &[String],
     ) -> (usize, usize, f64) {
-        candidates.first()
-            .copied()
-            .unwrap_or((0, 0, 0.0))
+        candidates.first().copied().unwrap_or((0, 0, 0.0))
     }
 
-    pub fn apply_edit(&self, content: &str, start: usize, end: usize, replacement: &[String]) -> String {
+    pub fn apply_edit(
+        &self,
+        content: &str,
+        start: usize,
+        end: usize,
+        replacement: &[String],
+    ) -> String {
         let lines: Vec<&str> = content.lines().collect();
         let mut out = Vec::with_capacity(lines.len() + replacement.len());
         for (i, line) in lines.iter().enumerate() {
@@ -343,15 +372,15 @@ impl PreciseEditEngine {
         let lines: Vec<&str> = content.lines().collect();
         let target_style = IndentStyle::detect_from(content);
         let search_norm = self.normalize_block(&op.search_block, &target_style);
-        
+
         let candidates = self.find_candidates(&lines, &search_norm, op.strategy)?;
         if candidates.is_empty() {
             bail!("Search block not found in file");
         }
-        
+
         let (start, end, _score) = self.select_best_candidate(&candidates, &lines, &search_norm);
         let replace_norm = self.normalize_block(&op.replace_block, &target_style);
-        
+
         Ok(self.apply_edit(content, start, end, &replace_norm))
     }
 
@@ -373,15 +402,24 @@ impl PreciseEditEngine {
 
         let mut diff = format!(
             "--- {} (line {})\n+++ {} (line {}, score={:.2})\n",
-            op.file_path.display(), start + 1,
-            op.file_path.display(), start + 1, score
+            op.file_path.display(),
+            start + 1,
+            op.file_path.display(),
+            start + 1,
+            score
         );
 
         for i in ctx_start..=ctx_end {
             if i < start {
                 diff.push_str(&format!(" {}\n", lines[i]));
             } else if i == start {
-                diff.push_str(&format!("@@ -{},{} +{},{} @@\n", start + 1, end - start + 1, start + 1, replace_norm.len()));
+                diff.push_str(&format!(
+                    "@@ -{},{} +{},{} @@\n",
+                    start + 1,
+                    end - start + 1,
+                    start + 1,
+                    replace_norm.len()
+                ));
                 for old_line in &lines[start..=end] {
                     diff.push_str(&format!("-{}\n", old_line.trim_end()));
                 }
@@ -484,7 +522,10 @@ mod tests {
     fn test_indent_detection() {
         let spaces = "fn foo() {\n    bar();\n}";
         let tabs = "fn foo() {\n\tbar();\n}";
-        assert!(matches!(IndentStyle::detect_from(spaces), IndentStyle::Spaces(_)));
+        assert!(matches!(
+            IndentStyle::detect_from(spaces),
+            IndentStyle::Spaces(_)
+        ));
         assert_eq!(IndentStyle::detect_from(tabs), IndentStyle::Tabs);
     }
 

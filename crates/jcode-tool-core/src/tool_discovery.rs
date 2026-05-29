@@ -49,7 +49,9 @@ impl Default for ToolEmbeddingIndex {
 
 impl ToolEmbeddingIndex {
     pub fn new() -> Self {
-        Self { entries: Vec::new() }
+        Self {
+            entries: Vec::new(),
+        }
     }
 
     /// 注册工具到索引
@@ -67,7 +69,8 @@ impl ToolEmbeddingIndex {
     pub fn search(&self, query: &str, top_k: usize) -> Vec<ToolSearchResult> {
         let query_embedding = Self::simple_embed(query);
 
-        let mut scored: Vec<(usize, f64)> = self.entries
+        let mut scored: Vec<(usize, f64)> = self
+            .entries
             .iter()
             .enumerate()
             .map(|(i, entry)| {
@@ -79,7 +82,8 @@ impl ToolEmbeddingIndex {
 
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
-        scored.into_iter()
+        scored
+            .into_iter()
             .take(top_k)
             .map(|(i, score)| ToolSearchResult {
                 tool_name: self.entries[i].name.clone(),
@@ -100,11 +104,8 @@ impl ToolEmbeddingIndex {
         let mut tags = Vec::new();
         let combined = format!("{} {}", name.to_lowercase(), description.to_lowercase());
         const KEYWORDS: &[&str] = &[
-            "file", "read", "write", "edit", "search", "grep",
-            "bash", "command", "shell", "execute",
-            "web", "fetch", "http", "url",
-            "git", "diff", "merge",
-            "mcp", "lsp",
+            "file", "read", "write", "edit", "search", "grep", "bash", "command", "shell",
+            "execute", "web", "fetch", "http", "url", "git", "diff", "merge", "mcp", "lsp",
             "notebook", "repl", "python",
         ];
         for keyword in KEYWORDS {
@@ -175,8 +176,14 @@ impl ToolDiscoveryEngine {
     /// 注册一个已经实例化的工具
     pub fn register_tool(&self, tool: Arc<dyn Tool>) {
         let name = tool.name().to_string();
-        self.index.write().unwrap_or_else(|e| e.into_inner()).register(tool.as_ref());
-        self.registry.write().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), tool);
+        self.index
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .register(tool.as_ref());
+        self.registry
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.clone(), tool);
         tracing::info!(tool = %name, "Tool registered");
     }
 
@@ -185,7 +192,10 @@ impl ToolDiscoveryEngine {
     where
         F: Fn() -> Arc<dyn Tool> + Send + Sync + 'static,
     {
-        self.loaders.write().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), Box::new(factory));
+        self.loaders
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_string(), Box::new(factory));
         tracing::info!(tool = %name, "Lazy tool loader registered");
     }
 
@@ -206,8 +216,14 @@ impl ToolDiscoveryEngine {
         };
 
         if let Some(tool) = tool {
-            self.index.write().unwrap_or_else(|e| e.into_inner()).register(tool.as_ref());
-            self.registry.write().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), tool.clone());
+            self.index
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .register(tool.as_ref());
+            self.registry
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(name.to_string(), tool.clone());
             return Some(tool);
         }
 
@@ -216,7 +232,10 @@ impl ToolDiscoveryEngine {
 
     /// 搜索与查询最相关的工具
     pub fn search_tools(&self, query: &str, top_k: usize) -> Vec<ToolSearchResult> {
-        self.index.read().unwrap_or_else(|e| e.into_inner()).search(query, top_k)
+        self.index
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .search(query, top_k)
     }
 
     /// 批量获取工具定义 (用于发送给 AI)

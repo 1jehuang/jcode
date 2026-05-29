@@ -35,9 +35,8 @@ use std::sync::Arc;
 
 // Re-export base types for convenience
 pub use super::inference::{
-    InferenceEngine, InferenceRequest, InferenceResponse,
-    InferenceError, TokenUsage, ModelInfo, HealthStatus,
-    HealthState, Message, FinishReason,
+    FinishReason, HealthState, HealthStatus, InferenceEngine, InferenceError, InferenceRequest,
+    InferenceResponse, Message, ModelInfo, TokenUsage,
 };
 
 // ========================================================================
@@ -113,7 +112,12 @@ pub struct ChatMessage {
 
 /// Chat role
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ChatRole { System, User, Assistant, Tool, }
+pub enum ChatRole {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
 
 /// Content can be a string or array of parts (multi-modal)
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,11 +128,15 @@ pub enum ChatContent {
 }
 
 impl From<String> for ChatContent {
-    fn from(s: String) -> Self { Self::Text(s) }
+    fn from(s: String) -> Self {
+        Self::Text(s)
+    }
 }
 
 impl From<&str> for ChatContent {
-    fn from(s: &str) -> Self { Self::Text(s.to_string()) }
+    fn from(s: &str) -> Self {
+        Self::Text(s.to_string())
+    }
 }
 
 /// A content part (for multi-part messages)
@@ -141,7 +149,10 @@ pub struct ContentPart {
 
 /// Content part type
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ContentType { Text, ImageUrl, }
+pub enum ContentType {
+    Text,
+    ImageUrl,
+}
 
 /// Tool definition for function calling
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,7 +164,10 @@ pub struct ChatToolDefinition {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ToolType { #[default] Function, }
+pub enum ToolType {
+    #[default]
+    Function,
+}
 
 /// Function definition (JSON Schema based)
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -290,7 +304,10 @@ pub trait InferenceBackend: Send + Sync {
     async fn stream_chat(
         &self,
         request: ChatCompletionRequest,
-    ) -> Result<Box<dyn tokio_stream::Stream<Item = Result<StreamChunk, InferenceError>> + Send>, InferenceError>;
+    ) -> Result<
+        Box<dyn tokio_stream::Stream<Item = Result<StreamChunk, InferenceError>> + Send>,
+        InferenceError,
+    >;
 
     /// Get available models with routing metadata
     async fn list_models_with_routing(&self) -> Result<Vec<RoutedModelInfo>, InferenceError>;
@@ -467,7 +484,9 @@ impl QuotaUsage {
 
     /// Fraction of quota used (0.0 - 1.0+)
     pub fn token_fraction(&self) -> f64 {
-        if self.token_limit == 0 { return 1.0; }
+        if self.token_limit == 0 {
+            return 1.0;
+        }
         self.tokens_used as f64 / self.token_limit as f64
     }
 }
@@ -559,13 +578,11 @@ mod tests {
     #[test]
     fn test_chat_completion_request_serialization() {
         let req = ChatCompletionRequest {
-            messages: vec![
-                ChatMessage {
-                    role: ChatRole::User,
-                    content: ChatContent::Text("Hello".into()),
-                    name: None,
-                },
-            ],
+            messages: vec![ChatMessage {
+                role: ChatRole::User,
+                content: ChatContent::Text("Hello".into()),
+                name: None,
+            }],
             model: "auto".into(),
             max_tokens: Some(1024),
             temperature: Some(0.7),

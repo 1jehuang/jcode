@@ -1,10 +1,12 @@
 use crate::stack_detector::{BuildTool, Framework, Language, TechStack};
 
-
-
 /// CI 平台
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Platform { GitLabCi, GitHubActions, Jenkins }
+pub enum Platform {
+    GitLabCi,
+    GitHubActions,
+    Jenkins,
+}
 
 impl Platform {
     pub fn filename(&self) -> &'static str {
@@ -27,7 +29,8 @@ impl CiTemplate {
         let test_cmd = Self::test_command(stack);
         let lint_cmd = Self::lint_command(stack);
 
-        format!(r#"# jcode-auto-generated .gitlab-ci.yml
+        format!(
+            r#"# jcode-auto-generated .gitlab-ci.yml
 # Tech: {lang} / {fw} / {bt}
 
 image: {image}
@@ -95,18 +98,23 @@ deploy:
   only:
     - main
 "#,
-            lang = stack.language.as_str(), fw = Self::fw_name(&stack.framework),
+            lang = stack.language.as_str(),
+            fw = Self::fw_name(&stack.framework),
             bt = stack.build_tool.as_str(),
-            image = image, setup = Self::setup_command(stack),
-            lint_cmd = lint_cmd, build_cmd = build_cmd,
-            test_cmd = test_cmd, package_cmd = Self::package_command(stack),
+            image = image,
+            setup = Self::setup_command(stack),
+            lint_cmd = lint_cmd,
+            build_cmd = build_cmd,
+            test_cmd = test_cmd,
+            package_cmd = Self::package_command(stack),
             deploy_cmd = Self::deploy_command(stack),
         )
     }
 
     /// 生成 GitHub Actions 配置
     pub fn github_actions(stack: &TechStack) -> String {
-        format!(r#"# jcode-auto-generated GitHub Actions
+        format!(
+            r#"# jcode-auto-generated GitHub Actions
 name: CI
 on: [push, pull_request]
 jobs:
@@ -116,12 +124,16 @@ jobs:
       - uses: actions/checkout@v4
       - run: {build}
       - run: {test}
-"#, build = Self::build_command(stack), test = Self::test_command(stack))
+"#,
+            build = Self::build_command(stack),
+            test = Self::test_command(stack)
+        )
     }
 
     /// 生成 Jenkinsfile
     pub fn jenkinsfile(stack: &TechStack) -> String {
-        format!(r#"// jcode-auto-generated Jenkinsfile
+        format!(
+            r#"// jcode-auto-generated Jenkinsfile
 pipeline {{
     agent any
     stages {{
@@ -129,7 +141,10 @@ pipeline {{
         stage('Test')  {{ steps {{ sh '{test}'  }} }}
     }}
 }}
-"#, build = Self::build_command(stack), test = Self::test_command(stack))
+"#,
+            build = Self::build_command(stack),
+            test = Self::test_command(stack)
+        )
     }
 
     fn docker_image(stack: &TechStack) -> &'static str {
@@ -147,10 +162,17 @@ pipeline {{
 
     fn fw_name(fw: &Framework) -> &str {
         match fw {
-            Framework::Axum => "axum", Framework::Actix => "actix", Framework::SpringBoot => "spring-boot",
-            Framework::Express => "express", Framework::NestJs => "nestjs", Framework::NextJs => "nextjs",
-            Framework::Django => "django", Framework::FastApi => "fastapi", Framework::Gin => "gin",
-            Framework::Flutter => "flutter", _ => "generic",
+            Framework::Axum => "axum",
+            Framework::Actix => "actix",
+            Framework::SpringBoot => "spring-boot",
+            Framework::Express => "express",
+            Framework::NestJs => "nestjs",
+            Framework::NextJs => "nextjs",
+            Framework::Django => "django",
+            Framework::FastApi => "fastapi",
+            Framework::Gin => "gin",
+            Framework::Flutter => "flutter",
+            _ => "generic",
         }
     }
 
@@ -161,7 +183,8 @@ pipeline {{
             BuildTool::Pnpm => "pnpm install --frozen-lockfile",
             BuildTool::Pipenv => "pipenv install --dev",
             _ => "",
-        }.to_string()
+        }
+        .to_string()
     }
 
     fn build_command(stack: &TechStack) -> String {
@@ -173,7 +196,8 @@ pipeline {{
             BuildTool::Pnpm => "pnpm build",
             BuildTool::GoMod => "go build -o bin/app .",
             _ => "make build",
-        }.to_string()
+        }
+        .to_string()
     }
 
     fn test_command(stack: &TechStack) -> String {
@@ -186,7 +210,8 @@ pipeline {{
             BuildTool::Pnpm => "pnpm test",
             BuildTool::GoMod => "go test ./...",
             _ => "make test",
-        }.to_string()
+        }
+        .to_string()
     }
 
     fn lint_command(stack: &TechStack) -> String {
@@ -196,7 +221,8 @@ pipeline {{
             Language::Python => "ruff check .",
             Language::Go => "golangci-lint run",
             _ => "echo 'no linter configured'",
-        }.to_string()
+        }
+        .to_string()
     }
 
     fn package_command(stack: &TechStack) -> String {
@@ -205,7 +231,8 @@ pipeline {{
             BuildTool::Maven => "mvn package",
             BuildTool::Npm | BuildTool::Yarn => "npm run build && cp -r dist/ dist-package/",
             _ => "make package",
-        }.to_string()
+        }
+        .to_string()
     }
 
     fn deploy_command(stack: &TechStack) -> String {

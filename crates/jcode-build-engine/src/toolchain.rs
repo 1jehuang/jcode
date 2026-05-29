@@ -36,7 +36,10 @@ impl ToolchainManager {
             (ProgrammingLanguage::TypeScript, "node:20-typescript"),
             (ProgrammingLanguage::Cpp, "gcc:14"),
             (ProgrammingLanguage::C, "gcc:14"),
-            (ProgrammingLanguage::DotNet, "mcr.microsoft.com/dotnet/sdk:8.0"),
+            (
+                ProgrammingLanguage::DotNet,
+                "mcr.microsoft.com/dotnet/sdk:8.0",
+            ),
             (ProgrammingLanguage::Swift, "swift:5.10"),
             (ProgrammingLanguage::Kotlin, "gradle:8-jdk21"),
         ];
@@ -54,12 +57,20 @@ impl ToolchainManager {
 
     /// 获取指定语言的工具链列表
     pub fn get_toolchains(&self, language: ProgrammingLanguage) -> Vec<ToolchainSpec> {
-        self.toolchains.lock().get(&language).cloned().unwrap_or_default()
+        self.toolchains
+            .lock()
+            .get(&language)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// 获取默认 Docker 镜像
     pub fn default_image(&self, language: ProgrammingLanguage) -> String {
-        self.default_images.lock().get(&language).cloned().unwrap_or_else(|| "ubuntu:22.04".to_string())
+        self.default_images
+            .lock()
+            .get(&language)
+            .cloned()
+            .unwrap_or_else(|| "ubuntu:22.04".to_string())
     }
 
     /// 验证工具链可用性
@@ -71,7 +82,8 @@ impl ToolchainManager {
 
     /// 获取所有支持的语言
     pub fn supported_languages(&self) -> Vec<ProgrammingLanguage> {
-        let mut langs: Vec<ProgrammingLanguage> = self.default_images.lock().keys().cloned().collect();
+        let mut langs: Vec<ProgrammingLanguage> =
+            self.default_images.lock().keys().cloned().collect();
         langs.sort_by_key(|l| format!("{:?}", l));
         langs
     }

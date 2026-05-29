@@ -17,26 +17,26 @@
 //   - src/query.ts:1015-1052  (Abort 处理)
 // ════════════════════════════════════════════════════════════════
 
-mod types;
-mod agent_loop;
-mod parallel_executor;
 mod abort_controller;
+mod agent_loop;
 mod error_recovery;
 mod model_fallback;
+mod parallel_executor;
 mod result_handler;
 mod streaming_tool_executor;
+mod types;
 
-pub use types::*;
-pub use agent_loop::{AgentLoop, AgentLoopConfig, LoopEvent, TerminalState};
-pub use parallel_executor::{ParallelToolExecutor, DependencyGraph, ExecutionPlan};
-pub use abort_controller::{AbortController, AbortSignal, AbortReason};
+pub use abort_controller::{AbortController, AbortReason, AbortSignal};
+pub use agent_loop::AgentLoop;
 pub use error_recovery::{
-    RetryPolicy, BackoffStrategy, 
-    RecoveryAction, ErrorClassifier, ToolFallbackRegistry
+    BackoffStrategy, ErrorClassifier, RecoveryAction, RetryPolicy, ToolFallbackRegistry,
 };
-pub use model_fallback::{ModelFallbackManager, FallbackChain, FallbackTrigger};
-pub use result_handler::{ResultProcessor, OutputFormat, ValidationResult};
+pub use model_fallback::{FallbackChain, FallbackTrigger, ModelFallbackManager};
+pub use parallel_executor::{DependencyGraph, ExecutionPlan, ParallelToolExecutor};
+pub use result_handler::{OutputFormat, ResultProcessor, ValidationResult};
 pub use streaming_tool_executor::{StreamingToolExecutor, ToolStreamEvent};
+pub use types::*;
+pub use types::{AgentLoopConfig, LoopEvent, TerminalState};
 
 /// 最大重试次数 (Claude Code 默认值)
 pub const MAX_RETRY_ATTEMPTS: u32 = 3;
@@ -82,12 +82,12 @@ mod tests {
     #[test]
     fn test_retry_policy_exponential_backoff() {
         let policy = RetryPolicy::exponential(MAX_RETRY_ATTEMPTS);
-        
+
         // 第1次重试: ~500ms ± jitter
         let delay1 = policy.next_delay(1).unwrap();
         assert!(delay1 >= BACKOFF_INITIAL_MS as f64 * (1.0 - BACKOFF_JITTER_FACTOR));
         assert!(delay1 <= BACKOFF_INITIAL_MS as f64 * (1.0 + BACKOFF_JITTER_FACTOR));
-        
+
         // 第3次重试: 应该更长
         let delay3 = policy.next_delay(3).unwrap();
         assert!(delay3 > delay1);
@@ -96,14 +96,16 @@ mod tests {
     #[test]
     fn test_dependency_graph_resolution() {
         let mut graph = DependencyGraph::new();
-        
+
         // tool_b 依赖 tool_a 的输出
         graph.add_node("tool_a".to_string());
         graph.add_node("tool_b".to_string());
-        graph.add_edge("tool_a".to_string(), "tool_b".to_string()).unwrap();
-        
+        graph
+            .add_edge("tool_a".to_string(), "tool_b".to_string())
+            .unwrap();
+
         let plan = graph.resolve_execution_plan().unwrap();
-        
+
         // tool_a 必须在 tool_a 之前执行
         let pos_a = plan.iter().position(|t| t == "tool_a").unwrap();
         let pos_b = plan.iter().position(|t| t == "tool_b").unwrap();

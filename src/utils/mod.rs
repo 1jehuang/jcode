@@ -77,3 +77,33 @@ impl std::fmt::Display for ProcessFdDiagnosticSnapshot {
 pub fn process_fd_diagnostic_snapshot() -> ProcessFdDiagnosticSnapshot {
     ProcessFdDiagnosticSnapshot(Vec::new())
 }
+
+/// Parse a single SSE (Server-Sent Events) data line.
+/// Returns `Some(data)` if the line is a valid `data: ...` line, `None` otherwise.
+pub fn sse_data_line(line: &str) -> Option<String> {
+    let line = line.trim();
+    if let Some(data) = line.strip_prefix("data:") {
+        let data = data.trim();
+        // Skip SSE comments
+        if data.starts_with(':') || data.is_empty() {
+            return None;
+        }
+        Some(data.to_string())
+    } else {
+        None
+    }
+}
+
+/// Parse a single SSE data line from a reference (for use with &str references)
+pub fn sse_data_line_ref(line: &str) -> Option<&str> {
+    let line = line.trim();
+    if let Some(data) = line.strip_prefix("data:") {
+        let data = data.trim();
+        if data.starts_with(':') || data.is_empty() {
+            return None;
+        }
+        Some(data)
+    } else {
+        None
+    }
+}

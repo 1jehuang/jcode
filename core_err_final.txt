@@ -1,0 +1,128 @@
+    Checking carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)
+warning: unused import: `futures::StreamExt`
+   --> crates\carpai-core\src\sidecar_inference.rs:162:13
+    |
+162 |         use futures::StreamExt;
+    |             ^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `tokio_stream::StreamExt as _`
+   --> crates\carpai-core\src\sidecar_inference.rs:163:13
+    |
+163 |         use tokio_stream::StreamExt as _;
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::collections::HashMap`
+  --> crates\carpai-core\src\memory\protocol.rs:12:5
+   |
+12 | use std::collections::HashMap;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `ToolContext`, `ToolDefinition`, `ToolExecError`, and `ToolRequest`
+  --> crates\carpai-core\src\tools\mcp.rs:53:19
+   |
+53 |     ToolCategory, ToolContext, ToolDefinition, ToolExecError, ToolRequest, ToolResponse, ToolSchema,
+   |                   ^^^^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^^^^^^  ^^^^^^^^^^^
+
+warning: unused imports: `tool_executor::ToolRequest`, `tools::ToolDefinition as InternalToolDef`, and `tools::ToolResult`
+  --> crates\carpai-core\src\tools\registry.rs:39:35
+   |
+39 |     tool_executor::ToolExecError, tool_executor::ToolRequest, tool_executor::ToolResponse,
+   |                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^
+40 |     tool_executor::ToolSchema, tool_executor::ValidationResult,
+41 |     tools::ToolDefinition as InternalToolDef, tools::ToolError, tools::ToolResult,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^                    ^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `ExecutionMode` and `ToolSchema`
+  --> crates\carpai-core\src\tools\slash_command.rs:40:37
+   |
+40 | use carpai_internal::{AgentContext, ExecutionMode, ToolCategory, ToolSchema};
+   |                                     ^^^^^^^^^^^^^                ^^^^^^^^^^
+
+warning: unused import: `std::collections::HashMap`
+ --> crates\carpai-core\src\refactoring\diff_integration.rs:9:5
+  |
+9 | use std::collections::HashMap;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `Deserialize` and `Serialize`
+ --> crates\carpai-core\src\rest_llm.rs:1:13
+  |
+1 | use serde::{Deserialize, Serialize};
+  |             ^^^^^^^^^^^  ^^^^^^^^^
+
+warning: unused import: `tokio_stream::StreamExt`
+   --> crates\carpai-core\src\local_file_session_store.rs:207:13
+    |
+207 |         use tokio_stream::StreamExt as _;
+    |             ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `tokio_stream::StreamExt`
+   --> crates\carpai-core\src\local_file_session_store.rs:233:13
+    |
+233 |         use tokio_stream::StreamExt as _;
+    |             ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `tokio_stream::StreamExt`
+   --> crates\carpai-core\src\local_file_system.rs:162:17
+    |
+162 |             use tokio_stream::StreamExt as _;
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0499]: cannot borrow `store` as mutable more than once at a time
+   --> crates\carpai-core\src\local_memory_backend.rs:233:35
+    |
+228 |         let primary = store
+    |                       ----- first mutable borrow occurs here
+...
+233 |             if let Some(merged) = store.remove(merge_id.as_str()) {
+    |                                   ^^^^^ second mutable borrow occurs here
+234 |                 primary.reinforcements.extend(merged.reinforcements);
+    |                 ---------------------- first borrow later used here
+
+warning: variable does not need to be mutable
+   --> crates\carpai-core\src\local_memory_backend.rs:298:13
+    |
+298 |         let mut errors = Vec::new();
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+  --> crates\carpai-core\src\memory\compaction.rs:26:13
+   |
+26 |         let mut archived = 0usize;
+   |             ----^^^^^^^^
+   |             |
+   |             help: remove this `mut`
+
+warning: unused variable: `archived`
+  --> crates\carpai-core\src\memory\compaction.rs:26:13
+   |
+26 |         let mut archived = 0usize;
+   |             ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_archived`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `initial_len`
+  --> crates\carpai-core\src\memory\compaction.rs:30:13
+   |
+30 |         let initial_len = memories.len();
+   |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_initial_len`
+
+warning: irrefutable `if let` pattern
+  --> crates\carpai-core\src\performance\cache_tracker.rs:48:12
+   |
+48 |         if let ContentBlock::Text { text, .. } = block {
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this pattern will always match, so the `if let` is useless
+   = help: consider replacing the `if let` with a `let`
+   = note: `#[warn(irrefutable_let_patterns)]` on by default
+
+For more information about this error, try `rustc --explain E0499`.
+warning: `carpai-core` (lib) generated 16 warnings
+error: could not compile `carpai-core` (lib) due to 1 previous error; 16 warnings emitted

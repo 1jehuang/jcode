@@ -1,0 +1,5 @@
+[
+    {"action": "navigate", "url": "http://localhost:8080", "screenshot_after": false},
+    {"action": "navigate", "url": "http://localhost:8080/api/health", "screenshot_after": false},
+    {"action": "navigate", "url": "http://localhost:8080/dashboard", "screenshot_after": true, "description": "dashboard_main"}
+]

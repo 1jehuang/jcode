@@ -7,10 +7,10 @@
 //!
 //! 每一层的输出都向后传递，直到获得足够丰富的信息。
 
+use crate::ast_context::RegexAstProvider;
 use crate::ast_context::{AstContextProvider, CompletionContext};
 use crate::lsp_provider::LspAstProvider;
 use crate::treesitter_provider::TreeSitterAstProvider;
-use crate::ast_context::RegexAstProvider;
 use async_trait::async_trait;
 use std::sync::Arc;
 

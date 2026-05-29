@@ -78,7 +78,9 @@ pub struct FimCompleter {
 
 impl FimCompleter {
     pub fn new(backend_url: &str) -> Self {
-        Self { backend_url: backend_url.to_string() }
+        Self {
+            backend_url: backend_url.to_string(),
+        }
     }
 
     /// FIM-format completion — core method
@@ -273,14 +275,10 @@ impl ContextBuilder {
         let last_line = lines.last().unwrap_or(&"").trim();
 
         if last_line.ends_with('{') {
-            return Some(
-                "You are inside a code block that expects a closing brace.".to_string(),
-            );
+            return Some("You are inside a code block that expects a closing brace.".to_string());
         }
         if last_line.starts_with("fn ") || last_line.starts_with("pub fn ") {
-            return Some(
-                "You are defining a function. Complete the function body.".to_string(),
-            );
+            return Some("You are defining a function. Complete the function body.".to_string());
         }
         if last_line.starts_with("impl ") {
             return Some("You are in an impl block.".to_string());
@@ -365,12 +363,10 @@ fn extract_prefix_overlap(text: &str, prefix: &str) -> String {
 fn dedup_candidates(candidates: Vec<FimCandidate>) -> Vec<FimCandidate> {
     let mut result = Vec::new();
     for c in candidates {
-        let is_dup = result
-            .iter()
-            .any(|existing: &FimCandidate| {
-                let sim = text_similarity(&existing.text, &c.text);
-                sim > 0.8
-            });
+        let is_dup = result.iter().any(|existing: &FimCandidate| {
+            let sim = text_similarity(&existing.text, &c.text);
+            sim > 0.8
+        });
         if !is_dup {
             result.push(c);
         }
@@ -636,9 +632,7 @@ impl SmartCompleter {
             .await;
 
         if self.tracker.should_adjust().await {
-            tracing::warn!(
-                "[Completion] Acceptance rate < 30%, consider adjusting parameters"
-            );
+            tracing::warn!("[Completion] Acceptance rate < 30%, consider adjusting parameters");
         }
     }
 }
@@ -654,7 +648,10 @@ pub async fn completion_loop_stats(tracker: &AcceptanceTracker) -> String {
     for (lang, (shown, accepted, lang_rate)) in &by_lang {
         out.push_str(&format!(
             "  {}: {}/{} ({:.0}%)\n",
-            lang, accepted, shown, lang_rate * 100.0
+            lang,
+            accepted,
+            shown,
+            lang_rate * 100.0
         ));
     }
     out
@@ -678,9 +675,24 @@ mod tests {
     #[test]
     fn test_dedup_similar() {
         let candidates = vec![
-            FimCandidate { text: "hello world".to_string(), score: 0.5, syntax_valid: true, prefix_overlap: "".to_string() },
-            FimCandidate { text: "hello world again".to_string(), score: 0.5, syntax_valid: true, prefix_overlap: "".to_string() },
-            FimCandidate { text: "completely different".to_string(), score: 0.5, syntax_valid: true, prefix_overlap: "".to_string() },
+            FimCandidate {
+                text: "hello world".to_string(),
+                score: 0.5,
+                syntax_valid: true,
+                prefix_overlap: "".to_string(),
+            },
+            FimCandidate {
+                text: "hello world again".to_string(),
+                score: 0.5,
+                syntax_valid: true,
+                prefix_overlap: "".to_string(),
+            },
+            FimCandidate {
+                text: "completely different".to_string(),
+                score: 0.5,
+                syntax_valid: true,
+                prefix_overlap: "".to_string(),
+            },
         ];
         let deduped = dedup_candidates(candidates);
         assert_eq!(deduped.len(), 2);
@@ -689,8 +701,18 @@ mod tests {
     #[test]
     fn test_rank_order() {
         let mut candidates = vec![
-            FimCandidate { text: "x".to_string(), score: 0.0, syntax_valid: false, prefix_overlap: "".to_string() },
-            FimCandidate { text: "fn helper() -> u32 { 42 }".to_string(), score: 0.0, syntax_valid: true, prefix_overlap: "".to_string() },
+            FimCandidate {
+                text: "x".to_string(),
+                score: 0.0,
+                syntax_valid: false,
+                prefix_overlap: "".to_string(),
+            },
+            FimCandidate {
+                text: "fn helper() -> u32 { 42 }".to_string(),
+                score: 0.0,
+                syntax_valid: true,
+                prefix_overlap: "".to_string(),
+            },
         ];
         rank_candidates(&mut candidates);
         assert!(candidates[0].syntax_valid);
@@ -707,7 +729,11 @@ mod tests {
     #[test]
     fn test_syntax_context_detection() {
         let builder = ContextBuilder::new();
-        assert!(builder.detect_syntax_context("fn main() {\n    ", "").is_some());
+        assert!(
+            builder
+                .detect_syntax_context("fn main() {\n    ", "")
+                .is_some()
+        );
         assert!(builder.detect_syntax_context("if x > 0 {\n", "").is_some());
         assert_eq!(builder.detect_syntax_context("let x = 5;", ""), None);
     }

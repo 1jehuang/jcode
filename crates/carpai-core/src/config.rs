@@ -1,6 +1,6 @@
-use std::path::PathBuf;
-use serde::{de::Error as _, Deserialize, Serialize};
 use carpai_internal::AppConfig;
+use serde::{Deserialize, Serialize, de::Error as _};
+use std::path::PathBuf;
 
 /// Layer 1: Core configuration (extends Layer 0 AppConfig)
 ///
@@ -14,7 +14,6 @@ pub struct CoreConfig {
     pub base: AppConfig,
 
     // === Storage ===
-
     /// Root data directory for all local storage (sessions, memory, cache)
     pub data_dir: PathBuf,
 
@@ -27,7 +26,6 @@ pub struct CoreConfig {
     pub memory_subdir: String,
 
     // === Concurrency ===
-
     /// Maximum number of tools that can execute concurrently
     #[serde(default = "default_max_concurrent_tools")]
     pub max_concurrent_tools: usize,
@@ -37,13 +35,11 @@ pub struct CoreConfig {
     pub max_agent_iterations: usize,
 
     // === Completion Provider (for SidecarInferenceBackend) ===
-
     /// Provider configuration
     #[serde(default)]
     pub completion_provider: ProviderConfig,
 
     // === Caching ===
-
     /// Maximum in-memory cache size in MB
     #[serde(default = "default_cache_size")]
     pub cache_size_mb: usize,
@@ -165,14 +161,30 @@ impl Default for ProviderConfig {
 
 // --- Defaults ---
 
-fn default_session_dir() -> String { "sessions".into() }
-fn default_memory_dir() -> String { "memory".into() }
-fn default_max_concurrent_tools() -> usize { 5 }
-fn default_max_iterations() -> usize { 100 }
-fn default_cache_size() -> usize { 512 }
-fn default_disk_cache() -> bool { true }
-fn default_provider_type() -> String { "local".into() }
-fn default_timeout() -> u64 { 30 }
+fn default_session_dir() -> String {
+    "sessions".into()
+}
+fn default_memory_dir() -> String {
+    "memory".into()
+}
+fn default_max_concurrent_tools() -> usize {
+    5
+}
+fn default_max_iterations() -> usize {
+    100
+}
+fn default_cache_size() -> usize {
+    512
+}
+fn default_disk_cache() -> bool {
+    true
+}
+fn default_provider_type() -> String {
+    "local".into()
+}
+fn default_timeout() -> u64 {
+    30
+}
 
 // --- Error type ---
 

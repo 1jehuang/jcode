@@ -36,13 +36,27 @@
 #[macro_export]
 macro_rules! tool_defaults {
     () => {
-        fn is_read_only(&self) -> bool { false }
-        fn is_destructive(&self) -> bool { false }
-        fn max_result_size_chars(&self) -> Option<usize> { None }
-        fn mcp_source_info(&self) -> Option<&str> { None }
-        fn aliases(&self) -> &[&str] { &[] }
-        fn is_concurrency_safe(&self) -> bool { false }
-        fn is_enabled(&self) -> bool { true }
+        fn is_read_only(&self) -> bool {
+            false
+        }
+        fn is_destructive(&self) -> bool {
+            false
+        }
+        fn max_result_size_chars(&self) -> Option<usize> {
+            None
+        }
+        fn mcp_source_info(&self) -> Option<&str> {
+            None
+        }
+        fn aliases(&self) -> &[&str] {
+            &[]
+        }
+        fn is_concurrency_safe(&self) -> bool {
+            false
+        }
+        fn is_enabled(&self) -> bool {
+            true
+        }
     };
 }
 
@@ -128,37 +142,49 @@ macro_rules! build_tool_adapter {
         schema: $schema:expr,
         execute: $execute:expr
         $(,)?
-    ) => {
-        {
-            use $crate::Tool;
-            use async_trait::async_trait;
+    ) => {{
+        use async_trait::async_trait;
+        use $crate::Tool;
 
-            struct Adapter {
-                name: String,
-                desc: String,
-                schema: serde_json::Value,
-            }
-
-            #[async_trait]
-            impl Tool for Adapter {
-                fn name(&self) -> &str { &self.name }
-                fn description(&self) -> &str { &self.desc }
-                fn parameters_schema(&self) -> serde_json::Value { self.schema.clone() }
-                fn is_read_only(&self) -> bool { false }
-                fn is_destructive(&self) -> bool { false }
-
-                async fn execute(&self, input: serde_json::Value, ctx: $crate::ToolContext) -> anyhow::Result<$crate::ToolOutput> {
-                    ($execute)(input, ctx).await
-                }
-            }
-
-            std::sync::Arc::new(Adapter {
-                name: $name.to_string(),
-                desc: $desc.to_string(),
-                schema: $schema,
-            }) as std::sync::Arc<dyn Tool>
+        struct Adapter {
+            name: String,
+            desc: String,
+            schema: serde_json::Value,
         }
-    };
+
+        #[async_trait]
+        impl Tool for Adapter {
+            fn name(&self) -> &str {
+                &self.name
+            }
+            fn description(&self) -> &str {
+                &self.desc
+            }
+            fn parameters_schema(&self) -> serde_json::Value {
+                self.schema.clone()
+            }
+            fn is_read_only(&self) -> bool {
+                false
+            }
+            fn is_destructive(&self) -> bool {
+                false
+            }
+
+            async fn execute(
+                &self,
+                input: serde_json::Value,
+                ctx: $crate::ToolContext,
+            ) -> anyhow::Result<$crate::ToolOutput> {
+                ($execute)(input, ctx).await
+            }
+        }
+
+        std::sync::Arc::new(Adapter {
+            name: $name.to_string(),
+            desc: $desc.to_string(),
+            schema: $schema,
+        }) as std::sync::Arc<dyn Tool>
+    }};
 }
 
 /// `tool_matcher!` — 生成工具名称匹配函数（含别名），译自 `toolMatchesName()`
@@ -174,7 +200,10 @@ macro_rules! tool_matcher {
         }
 
         /// 按名称查找工具（包括别名）
-        pub fn find_by_name<'a>(tools: &'a [std::sync::Arc<dyn $crate::Tool>], name: &str) -> Option<&'a std::sync::Arc<dyn $crate::Tool>> {
+        pub fn find_by_name<'a>(
+            tools: &'a [std::sync::Arc<dyn $crate::Tool>],
+            name: &str,
+        ) -> Option<&'a std::sync::Arc<dyn $crate::Tool>> {
             tools.iter().find(|t| matches_name(t.as_ref(), name))
         }
     };

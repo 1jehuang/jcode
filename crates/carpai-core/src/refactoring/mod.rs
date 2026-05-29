@@ -12,8 +12,8 @@
 pub mod engine;
 
 // --- Edit Operations ---
-pub mod precise_edit;
 pub mod atomic_edit;
+pub mod precise_edit;
 
 // --- Diff & Preview ---
 pub mod diff_engine;
@@ -28,8 +28,8 @@ pub mod verify_pipeline;
 pub mod delivery_pipeline;
 
 // Re-export key types
-pub use engine::RefactorEngine;
-pub use precise_edit::{EditOperation, EditResult, MatchStrategy, IndentStyle};
 pub use atomic_edit::{AtomicEditCoordinator, TransactionStatus};
 pub use compilation::{CompilationEngine, FixEngine};
-pub use diff_engine::{DiffOp, DiffHunk, StructuredPatch, WordDiff};
+pub use diff_engine::{DiffHunk, DiffOp, StructuredPatch, WordDiff};
+pub use engine::RefactorEngine;
+pub use precise_edit::{EditOperation, EditResult, IndentStyle, MatchStrategy};

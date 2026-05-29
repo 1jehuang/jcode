@@ -12,20 +12,20 @@
 //!     EnhancedEmbeddingEngine, FileActivityTracker,
 //!     SymbolIndex, SemanticIndex
 //! };
-//! 
+//!
 //! // 创建引擎
 //! let engine = EnhancedEmbeddingEngine::with_defaults();
 //! let result = engine.embed_code("fn main() {}", "rust").await?;
-//! 
+//!
 //! // 追踪文件活动
 //! let tracker = FileActivityTracker::with_defaults();
 //! tracker.record_access(Path::new("src/main.rs"));
-//! 
+//!
 //! // 符号索引
 //! let symbol_idx = SymbolIndex::with_defaults();
 //! symbol_idx.add_symbol("main", SymbolLocation::new(...));
 //! let results = symbol_idx.prefix_search("ma", 10);
-//! 
+//!
 //! // 语义索引
 //! let semantic_idx = SemanticIndex::with_defaults();
 //! semantic_idx.index_code_chunk("id", &embedding, metadata).await?;
@@ -33,42 +33,24 @@
 
 pub mod enhanced_engine;
 pub mod file_tracker;
-pub mod symbol_index;
 pub mod semantic_index;
+pub mod symbol_index;
 
 // 重新导出主要类型
 pub use enhanced_engine::{
-    EnhancedEmbeddingEngine,
-    EmbeddingConfig,
-    EmbeddingModel,
-    EmbeddingResult,
-    CodeChunk,
-    ChunkType,
+    ChunkType, CodeChunk, EmbeddingConfig, EmbeddingModel, EmbeddingResult, EnhancedEmbeddingEngine,
 };
 
 pub use file_tracker::{
-    FileActivityTracker,
-    ActivityConfig,
-    FileActivityRecord,
+    ActivityConfig, ActivityStats, FileActivityRecord, FileActivityTracker, RelevanceBreakdown,
     RelevanceScore,
-    RelevanceBreakdown,
-    ActivityStats,
 };
 
 pub use symbol_index::{
-    SymbolIndex,
-    SymbolIndexConfig,
-    SymbolLocation,
-    SymbolKind,
-    SymbolIndexStats,
+    SymbolIndex, SymbolIndexConfig, SymbolIndexStats, SymbolKind, SymbolLocation,
 };
 
 pub use semantic_index::{
-    SemanticIndex,
-    SemanticIndexConfig,
-    VectorDatabase,
-    InMemoryVectorDB,
-    VectorSearchResult,
-    SemanticSearchResult,
-    SimilarFunctionResult,
+    InMemoryVectorDB, SemanticIndex, SemanticIndexConfig, SemanticSearchResult,
+    SimilarFunctionResult, VectorDatabase, VectorSearchResult,
 };

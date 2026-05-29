@@ -36,5 +36,9 @@ fn bench_span_create_and_finish(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, bench_metric_recording, bench_span_create_and_finish);
+criterion_group!(
+    benches,
+    bench_metric_recording,
+    bench_span_create_and_finish
+);
 criterion_main!(benches);

@@ -1,0 +1,360 @@
+    Blocking waiting for file lock on build directory
+    Checking carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)
+error: `self` parameter is only allowed in associated functions
+   --> crates\carpai-core\src\completion\fallback.rs:297:45
+    |
+297 |     pub async fn register_model_performance(&self, perf: ModelPerformance) {
+    |                                             ^^^^^ not semantically valid as function parameter
+    |
+    = note: associated functions are those in `impl` or `trait` definitions
+
+error: `self` parameter is only allowed in associated functions
+   --> crates\carpai-core\src\completion\fallback.rs:307:36
+    |
+307 |     pub async fn select_best_model(&self) -> InferenceTarget {
+    |                                    ^^^^^ not semantically valid as function parameter
+    |
+    = note: associated functions are those in `impl` or `trait` definitions
+
+error: `self` parameter is only allowed in associated functions
+   --> crates\carpai-core\src\completion\fallback.rs:370:34
+    |
+370 |     pub async fn select_with_moa(&self, prompt: &str) -> InferenceTarget {
+    |                                  ^^^^^ not semantically valid as function parameter
+    |
+    = note: associated functions are those in `impl` or `trait` definitions
+
+error: `self` parameter is only allowed in associated functions
+   --> crates\carpai-core\src\completion\fallback.rs:380:33
+    |
+380 |     pub async fn smart_recovery(&self) -> bool {
+    |                                 ^^^^^ not semantically valid as function parameter
+    |
+    = note: associated functions are those in `impl` or `trait` definitions
+
+error[E0432]: unresolved imports `export::SessionExporter`, `export::ExportFormat`, `export::ExportMeta`
+  --> crates\carpai-core\src\session\mod.rs:34:18
+   |
+34 | pub use export::{SessionExporter, ExportFormat, ExportMeta};
+   |                  ^^^^^^^^^^^^^^^  ^^^^^^^^^^^^  ^^^^^^^^^^ no `ExportMeta` in `session::export`
+   |                  |                |
+   |                  |                no `ExportFormat` in `session::export`
+   |                  no `SessionExporter` in `session::export`
+
+error[E0432]: unresolved import `protocol::ProtocolAdapter`
+  --> crates\carpai-core\src\memory\mod.rs:44:9
+   |
+44 | pub use protocol::ProtocolAdapter;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^ no `ProtocolAdapter` in `memory::protocol`
+
+error[E0432]: unresolved imports `semantic::SemanticMemory`, `semantic::SemanticGraph`
+  --> crates\carpai-core\src\memory\mod.rs:45:20
+   |
+45 | pub use semantic::{SemanticMemory, SemanticGraph};
+   |                    ^^^^^^^^^^^^^^  ^^^^^^^^^^^^^ no `SemanticGraph` in `memory::semantic`
+   |                    |
+   |                    no `SemanticMemory` in `memory::semantic`
+
+error[E0432]: unresolved import `hierarchical::MemoryPipeline`
+  --> crates\carpai-core\src\memory\mod.rs:48:44
+   |
+48 | pub use hierarchical::{HierarchicalMemory, MemoryPipeline};
+   |                                            ^^^^^^^^^^^^^^ no `MemoryPipeline` in `memory::hierarchical`
+
+error[E0432]: unresolved import `knowledge_graph::CodeKnowledgeGraph`
+  --> crates\carpai-core\src\memory\mod.rs:49:27
+   |
+49 | pub use knowledge_graph::{CodeKnowledgeGraph, NodeType, EdgeType};
+   |                           ^^^^^^^^^^^^^^^^^^ no `CodeKnowledgeGraph` in `memory::knowledge_graph`
+   |
+help: a similar name exists in the module
+   |
+49 - pub use knowledge_graph::{CodeKnowledgeGraph, NodeType, EdgeType};
+49 + pub use knowledge_graph::{KnowledgeGraph, NodeType, EdgeType};
+   |
+
+error[E0425]: cannot find value `history_bytes` in this scope
+   --> crates\carpai-core\src\completion\cache_aware.rs:266:13
+    |
+266 |             history_bytes,
+    |             ^^^^^^^^^^^^^
+    |
+help: a local variable with a similar name exists
+    |
+266 -             history_bytes,
+266 +             history_chars,
+    |
+
+warning: unused import: `FallbackStrategy`
+  --> crates\carpai-core\src\sidecar_inference.rs:19:55
+   |
+19 | use crate::completion::fallback::{AutoFallbackRouter, FallbackStrategy};
+   |                                                       ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `SubAgentProgress`
+  --> crates\carpai-core\src\agent\parallel_coordinator.rs:26:60
+   |
+26 |     AgentRunner, SubAgentConfig, SubAgentId, SubAgentPool, SubAgentProgress, SubAgentResult,
+   |                                                            ^^^^^^^^^^^^^^^^
+
+warning: unused import: `HashSet`
+ --> crates\carpai-core\src\session\compat.rs:8:33
+  |
+8 | use std::collections::{HashMap, HashSet};
+  |                                 ^^^^^^^
+
+warning: unused import: `Duration`
+  --> crates\carpai-core\src\completion\cache_tracker.rs:16:17
+   |
+16 | use std::time::{Duration, Instant};
+   |                 ^^^^^^^^
+
+warning: unused imports: `Duration` and `Instant`
+  --> crates\carpai-core\src\completion\moa_learner.rs:16:17
+   |
+16 | use std::time::{Duration, Instant};
+   |                 ^^^^^^^^  ^^^^^^^
+
+warning: unused import: `warn`
+  --> crates\carpai-core\src\lsp_engine.rs:19:21
+   |
+19 | use tracing::{info, warn};
+   |                     ^^^^
+
+error[E0382]: borrow of moved value: `task`
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:172:22
+    |
+119 |     pub async fn submit_task(&self, task: ParallelTask) -> Result<(), String> {
+    |                                     ---- move occurs because `task` has type `ParallelTask`, which does not implement the `Copy` trait
+...
+165 |             task,
+    |             ---- value moved here
+...
+172 |             task_id: task.id.clone(),
+    |                      ^^^^^^^ value borrowed here after move
+    |
+help: consider cloning the value if the performance cost is acceptable
+    |
+165 |             task: task.clone(),
+    |                 ++++++++++++++
+
+error[E0282]: type annotations needed for `Vec<_>`
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:181:13
+    |
+181 |         let mut to_remove = Vec::new();
+    |             ^^^^^^^^^^^^^   ---------- type must be known at this point
+    |
+help: consider giving `to_remove` an explicit type, where the type for type parameter `T` is specified
+    |
+181 |         let mut to_remove: Vec<T> = Vec::new();
+    |                          ++++++++
+
+error[E0382]: use of moved value: `instance`
+   --> crates\carpai-core\src\lsp_engine.rs:135:50
+    |
+132 |             if let Ok(instance) = self.spawn_server(config).await {
+    |                       --------
+    |                       |
+    |                       this reinitialization might get skipped
+    |                       move occurs because `instance` has type `LsInstance`, which does not implement the `Copy` trait
+133 |                 let mut servers = self.servers.write().await;
+134 |                 for lang in &config.language_ids {
+    |                 -------------------------------- inside of this loop
+135 |                     servers.insert(lang.clone(), instance);
+    |                                                  ^^^^^^^^ value moved here, in previous iteration of loop
+    |
+note: if `LsInstance` implemented `Clone`, you could clone the value
+   --> crates\carpai-core\src\lsp_engine.rs:98:1
+    |
+ 98 | struct LsInstance {
+    | ^^^^^^^^^^^^^^^^^ consider implementing `Clone` for this type
+...
+135 |                     servers.insert(lang.clone(), instance);
+    |                                                  -------- you could clone this value
+
+error[E0599]: no method named `read_exact` found for struct `tokio::io::BufReader<R>` in the current scope
+   --> crates\carpai-core\src\lsp_engine.rs:188:16
+    |
+188 |         reader.read_exact(&mut body_buf).await.map_err(|e| e.to_string())?;
+    |                ^^^^^^^^^^ method not found in `tokio::io::BufReader<&mut tokio::process::ChildStdout>`
+    |
+   ::: C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tokio-1.52.3\src\io\util\async_read_ext.rs:323:12
+    |
+323 |         fn read_exact<'a>(&'a mut self, buf: &'a mut [u8]) -> ReadExact<'a, Self>
+    |            ---------- the method is available for `tokio::io::BufReader<&mut tokio::process::ChildStdout>` here
+    |
+    = help: items from traits can only be used if the trait is in scope
+help: trait `AsyncReadExt` which provides `read_exact` is implemented but not in scope; perhaps you want to import it
+    |
+ 13 + use tokio::io::AsyncReadExt;
+    |
+
+error[E0599]: no method named `read_exact` found for struct `tokio::io::BufReader<R>` in the current scope
+   --> crates\carpai-core\src\lsp_engine.rs:213:16
+    |
+213 |         reader.read_exact(&mut body_buf).await.map_err(|e| e.to_string())?;
+    |                ^^^^^^^^^^ method not found in `tokio::io::BufReader<&mut tokio::process::ChildStdout>`
+    |
+   ::: C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tokio-1.52.3\src\io\util\async_read_ext.rs:323:12
+    |
+323 |         fn read_exact<'a>(&'a mut self, buf: &'a mut [u8]) -> ReadExact<'a, Self>
+    |            ---------- the method is available for `tokio::io::BufReader<&mut tokio::process::ChildStdout>` here
+    |
+    = help: items from traits can only be used if the trait is in scope
+help: trait `AsyncReadExt` which provides `read_exact` is implemented but not in scope; perhaps you want to import it
+    |
+ 13 + use tokio::io::AsyncReadExt;
+    |
+
+error[E0499]: cannot borrow `child` as mutable more than once at a time
+   --> crates\carpai-core\src\lsp_engine.rs:220:22
+    |
+219 |         let stdin = child.stdin.as_mut().ok_or("No stdin")?;
+    |                     ----- first mutable borrow occurs here
+220 |         let stdout = child.stdout.as_mut().ok_or("No stdout")?;
+    |                      ^^^^^ second mutable borrow occurs here
+...
+235 |         let _response = Self::send_rpc_and_read_response(stdin, stdout, &init_msg).await?;
+    |                                                          ----- first borrow later used here
+
+error[E0599]: no method named `select_best_model` found for reference `&Arc<AutoFallbackRouter>` in the current scope
+  --> crates\carpai-core\src\sidecar_inference.rs:80:28
+   |
+80 |             match fallback.select_best_model().await {
+   |                            ^^^^^^^^^^^^^^^^^ method not found in `&Arc<AutoFallbackRouter>`
+
+error[E0277]: the trait bound `Arc<dyn AgentRunner>: AgentRunner` is not satisfied
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:100:55
+    |
+100 |         let pool = Arc::new(SubAgentPool::new(config, runner));
+    |                             -----------------         ^^^^^^ the trait `AgentRunner` is not implemented for `Arc<dyn AgentRunner>`
+    |                             |
+    |                             required by a bound introduced by this call
+    |
+help: the trait `AgentRunner` is implemented for `AutonomousAgent`
+   --> crates\carpai-core\src\agent\runtime.rs:348:1
+    |
+348 | impl AgentRunner for AutonomousAgent {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `SubAgentPool::new`
+   --> crates\jcode-tool-core\src\sub_agent.rs:260:53
+    |
+260 |     pub fn new(config: SubAgentConfig, runner: impl AgentRunner + 'static) -> Self {
+    |                                                     ^^^^^^^^^^^ required by this bound in `SubAgentPool::new`
+
+error[E0277]: the trait bound `f64: Eq` is not satisfied
+   --> crates\carpai-core\src\performance\bug_detector.rs:28:41
+    |
+ 17 | #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    |                                   -- in this derive macro expansion
+...
+ 28 |     ContextBlowup { session_id: String, growth_rate: f64 },
+    |                                         ^^^^^^^^^^^^^^^^ the trait `Eq` is not implemented for `f64`
+    |
+    = help: the following other types implement trait `Eq`:
+              i128
+              i16
+              i32
+              i64
+              i8
+              isize
+              u128
+              u16
+            and 4 others
+note: required by a bound in `std::cmp::AssertParamIsEq`
+   --> C:\Users\lenovo\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\core\src\cmp.rs:379:31
+    |
+379 | pub struct AssertParamIsEq<T: Eq + PointeeSized> {
+    |                               ^^ required by this bound in `AssertParamIsEq`
+
+error[E0277]: the trait bound `f64: Hash` is not satisfied
+  --> crates\carpai-core\src\performance\bug_detector.rs:28:41
+   |
+17 | #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+   |                                       ---- in this derive macro expansion
+...
+28 |     ContextBlowup { session_id: String, growth_rate: f64 },
+   |                                         ^^^^^^^^^^^^^^^^ the trait `Hash` is not implemented for `f64`
+   |
+   = help: the following other types implement trait `Hash`:
+             i128
+             i16
+             i32
+             i64
+             i8
+             isize
+             u128
+             u16
+           and 4 others
+
+error[E0027]: pattern does not mention field `cache_control`
+  --> crates\carpai-core\src\performance\cache_tracker.rs:50:13
+   |
+50 |             ContentBlock::Text { text } => text,
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing field `cache_control`
+   |
+help: include the missing field in the pattern
+   |
+50 |             ContentBlock::Text { text, cache_control } => text,
+   |                                      +++++++++++++++
+help: if you don't care about this missing field, you can explicitly ignore it
+   |
+50 |             ContentBlock::Text { text, cache_control: _ } => text,
+   |                                      ++++++++++++++++++
+help: or always ignore missing fields here
+   |
+50 |             ContentBlock::Text { text, .. } => text,
+   |                                      ++++
+
+error[E0069]: `return;` in a function whose return type is not `()`
+  --> crates\carpai-core\src\performance\cache_tracker.rs:51:18
+   |
+44 | pub fn stable_message_hash(msg: &TrackedMessage) -> u64 {
+   |                                                     --- expected `u64` because of this return type
+...
+51 |             _ => return,
+   |                  ^^^^^^ return type is not `()`
+   |
+help: give the `return` a value of the expected type
+   |
+51 |             _ => return 42,
+   |                         ++
+
+error[E0499]: cannot borrow `store` as mutable more than once at a time
+   --> crates\carpai-core\src\local_memory_backend.rs:236:35
+    |
+228 |         let primary = store
+    |                       ----- first mutable borrow occurs here
+...
+236 |             if let Some(merged) = store.remove(merge_id.as_str()) {
+    |                                   ^^^^^ second mutable borrow occurs here
+...
+242 |         primary.reinforcements.extend(add_reinforcements);
+    |         ---------------------- first borrow later used here
+
+warning: value assigned to `valid` is never read
+  --> crates\carpai-core\src\tools\tool_call_repair.rs:78:21
+   |
+78 |                     valid = false;
+   |                     ^^^^^^^^^^^^^
+   |
+   = help: maybe it is overwritten before being read?
+   = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+error[E0596]: cannot borrow `*self` as mutable, as it is behind a `&` reference
+   --> crates\carpai-core\src\completion\cache_aware.rs:274:25
+    |
+274 |         let estimated = self.build().iter().map(|m| {
+    |                         ^^^^ `self` is a `&` reference, so it cannot be borrowed as mutable
+    |
+help: consider changing this to be a mutable reference
+    |
+273 |     pub fn validate_context_window(&mut self, max_tokens: usize) -> Result<(), String> {
+    |                                     +++
+
+Some errors have detailed explanations: E0027, E0069, E0277, E0282, E0382, E0425, E0432, E0499, E0596...
+For more information about an error, try `rustc --explain E0027`.
+warning: `carpai-core` (lib) generated 7 warnings
+error: could not compile `carpai-core` (lib) due to 24 previous errors; 7 warnings emitted

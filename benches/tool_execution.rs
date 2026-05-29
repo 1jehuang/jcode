@@ -25,5 +25,9 @@ fn bench_tool_registry_lookup_unknown(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, bench_tool_registry_lookup, bench_tool_registry_lookup_unknown);
+criterion_group!(
+    benches,
+    bench_tool_registry_lookup,
+    bench_tool_registry_lookup_unknown
+);
 criterion_main!(benches);

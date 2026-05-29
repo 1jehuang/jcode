@@ -10,8 +10,8 @@
 //! - `carpai-server` binary must be built and in PORT
 //! - Mock provider available (no external API keys needed)
 
-use crate::helpers::*;
 use crate::fixtures::*;
+use crate::helpers::*;
 use std::time::Instant;
 
 /// Test: Server starts and passes health check
@@ -31,11 +31,16 @@ async fn server_standalone_health_check() -> Result<()> {
 
     // Start server
     let mut server = start_server(&config_path, port).await?;
-    report.add(TestAssertion::passed(format!("Server started on port {}", port)));
+    report.add(TestAssertion::passed(format!(
+        "Server started on port {}",
+        port
+    )));
 
     // Wait for readiness
     wait_for_port(port, Duration::from_secs(10)).await?;
-    report.add(TestAssertion::passed("Server port is accepting connections"));
+    report.add(TestAssertion::passed(
+        "Server port is accepting connections",
+    ));
 
     // Perform health check
     let client = reqwest::Client::builder()
@@ -55,12 +60,12 @@ async fn server_standalone_health_check() -> Result<()> {
     } else {
         TestAssertion::failed(
             "Health check status unexpected",
-            format!("Status: {}", response.status())
+            format!("Status: {}", response.status()),
         )
     });
 
     // Validate response time
-    assert_response_time(response_time, 2000);  // Max 2 seconds
+    assert_response_time(response_time, 2000); // Max 2 seconds
     report.add(TestAssertion::passed(format!(
         "Health check responded in {}ms",
         response_time.as_millis()
@@ -74,7 +79,7 @@ async fn server_standalone_health_check() -> Result<()> {
     } else {
         TestAssertion::failed(
             "Missing required field",
-            "Health response missing 'status' field"
+            "Health response missing 'status' field",
         )
     });
 
@@ -82,10 +87,7 @@ async fn server_standalone_health_check() -> Result<()> {
     report.add(if status_healthy {
         TestAssertion::passed("Server reports healthy status")
     } else {
-        TestAssertion::failed(
-            "Server not healthy",
-            format!("Status: {}", body["status"])
-        )
+        TestAssertion::failed("Server not healthy", format!("Status: {}", body["status"]))
     });
 
     // Log full health response
@@ -134,7 +136,7 @@ async fn server_standalone_grpc_connectivity() -> Result<()> {
         Err(e) => {
             report.add(TestAssertion::failed(
                 "Failed to connect to gRPC port",
-                e.to_string()
+                e.to_string(),
             ));
         }
     }
@@ -172,10 +174,7 @@ async fn server_standalone_rest_chat_completion() -> Result<()> {
     let url = format!("http://127.0.0.1:{}/v1/chat/completions", port);
 
     let start_time = Instant::now();
-    let response = client.post(&url)
-        .json(&request_body)
-        .send()
-        .await?;
+    let response = client.post(&url).json(&request_body).send().await?;
     let latency = start_time.elapsed();
 
     // Validate HTTP status
@@ -185,12 +184,12 @@ async fn server_standalone_rest_chat_completion() -> Result<()> {
     } else {
         TestAssertion::failed(
             "Unexpected status code",
-            format!("Status: {} (expected 200)", response.status())
+            format!("Status: {} (expected 200)", response.status()),
         )
     });
 
     // Validate response time (should be reasonable even with mock)
-    assert_response_time(latency, 15000);  // 15s max for processing
+    assert_response_time(latency, 15000); // 15s max for processing
     report.add(TestAssertion::passed(format!(
         "Completion latency: {}ms",
         latency.as_millis()
@@ -208,13 +207,14 @@ async fn server_standalone_rest_chat_completion() -> Result<()> {
         } else {
             TestAssertion::failed(
                 format!("Missing required field '{}'", field),
-                "OpenAI compatibility broken"
+                "OpenAI compatibility broken",
             )
         });
     }
 
     // Validate choices array structure
-    let has_choices = response_json.get("choices")
+    let has_choices = response_json
+        .get("choices")
         .and_then(|c| c.as_array())
         .map(|arr| !arr.is_empty())
         .unwrap_or(false);
@@ -224,18 +224,20 @@ async fn server_standalone_rest_chat_completion() -> Result<()> {
     } else {
         TestAssertion::failed(
             "Invalid choices structure",
-            "Expected non-empty array in 'choices'"
+            "Expected non-empty array in 'choices'",
         )
     });
 
     // Validate message content exists
-    let content_exists = response_json.pointer("/choices/0/message/content").is_some();
+    let content_exists = response_json
+        .pointer("/choices/0/message/content")
+        .is_some();
     report.add(if content_exists {
         TestAssertion::passed("Response message has content field")
     } else {
         TestAssertion::failed(
             "Missing message content",
-            "Expected /choices/0/message/content path"
+            "Expected /choices/0/message/content path",
         )
     });
 
@@ -263,7 +265,9 @@ async fn server_standalone_protocol_consistency() -> Result<()> {
 
     let mut server = start_server(&config_path, port).await?;
     wait_for_port(port, Duration::from_secs(10)).await?;
-    report.add(TestAssertion::passed("Server ready for protocol comparison test"));
+    report.add(TestAssertion::passed(
+        "Server ready for protocol comparison test",
+    ));
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
@@ -273,7 +277,8 @@ async fn server_standalone_protocol_consistency() -> Result<()> {
 
     // Make REST request
     let rest_url = format!("http://127.0.0.1:{}/v1/chat/completions", port);
-    let rest_response = client.post(&rest_url)
+    let rest_response = client
+        .post(&rest_url)
         .json(&request_payload)
         .send()
         .await?
@@ -292,7 +297,7 @@ async fn server_standalone_protocol_consistency() -> Result<()> {
     } else {
         TestAssertion::failed(
             "Wrong object type",
-            format!("Got: {}", rest_response["object"])
+            format!("Got: {}", rest_response["object"]),
         )
     });
 
@@ -303,7 +308,7 @@ async fn server_standalone_protocol_consistency() -> Result<()> {
     } else {
         TestAssertion::warning(
             "Usage stats missing",
-            "May be optional depending on implementation"
+            "May be optional depending on implementation",
         )
     });
 
@@ -312,10 +317,7 @@ async fn server_standalone_protocol_consistency() -> Result<()> {
     report.add(if has_model {
         TestAssertion::passed("Response specifies model used")
     } else {
-        TestAssertion::failed(
-            "Model field missing",
-            "Required by OpenAI spec"
-        )
+        TestAssertion::failed("Model field missing", "Required by OpenAI spec")
     });
 
     tracing::info!(
@@ -356,17 +358,10 @@ async fn server_standalone_concurrent_requests() -> Result<()> {
     for i in 0..concurrent_count {
         let client_clone = client.clone();
         let url_clone = url.clone();
-        let payload = build_chat_completion_request(
-            &format!("Concurrent request {}", i),
-            None
-        );
+        let payload = build_chat_completion_request(&format!("Concurrent request {}", i), None);
 
         handles.push(tokio::spawn(async move {
-            client_clone
-                .post(&url_clone)
-                .json(&payload)
-                .send()
-                .await
+            client_clone.post(&url_clone).json(&payload).send().await
         }));
     }
 
@@ -400,7 +395,7 @@ async fn server_standalone_concurrent_requests() -> Result<()> {
     } else {
         TestAssertion::failed(
             "Some concurrent requests failed",
-            format!("Success: {}, Failure: {}", success_count, failure_count)
+            format!("Success: {}, Failure: {}", success_count, failure_count),
         )
     });
 
@@ -432,7 +427,8 @@ async fn server_standalone_error_handling() -> Result<()> {
     let base_url = format!("http://127.0.0.1:{}", port);
 
     // Test 1: Non-existent endpoint returns 404
-    let resp404 = client.get(&format!("{}/nonexistent", base_url))
+    let resp404 = client
+        .get(&format!("{}/nonexistent", base_url))
         .send()
         .await?;
 
@@ -442,12 +438,13 @@ async fn server_standalone_error_handling() -> Result<()> {
     } else {
         TestAssertion::failed(
             "Bad status for missing endpoint",
-            format!("Expected 404, got {}", resp404.status())
+            format!("Expected 404, got {}", resp404.status()),
         )
     });
 
     // Test 2: Malformed JSON returns 400
-    let bad_json_resp = client.post(&format!("{}/v1/chat/completions", base_url))
+    let bad_json_resp = client
+        .post(&format!("{}/v1/chat/completions", base_url))
         .header("Content-Type", "application/json")
         .body("{invalid json")
         .send()
@@ -459,13 +456,14 @@ async fn server_standalone_error_handling() -> Result<()> {
     } else {
         TestAssertion::failed(
             "Bad status for invalid JSON",
-            format!("Expected 400, got {}", bad_json_resp.status())
+            format!("Expected 400, got {}", bad_json_resp.status()),
         )
     });
 
     // Test 3: Missing required fields returns 422
-    let incomplete_req = json!({"model": "test"});  // Missing messages
-    let incomplete_resp = client.post(&format!("{}/v1/chat/completions", base_url))
+    let incomplete_req = json!({"model": "test"}); // Missing messages
+    let incomplete_resp = client
+        .post(&format!("{}/v1/chat/completions", base_url))
         .json(&incomplete_req)
         .send()
         .await?;
@@ -476,7 +474,7 @@ async fn server_standalone_error_handling() -> Result<()> {
     } else {
         TestAssertion::failed(
             "Unexpected status for incomplete request",
-            format!("Expected 4xx, got {}", incomplete_resp.status())
+            format!("Expected 4xx, got {}", incomplete_resp.status()),
         )
     });
 

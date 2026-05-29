@@ -149,7 +149,7 @@ impl PlanVerifier {
 
         for step in steps {
             total_tokens += step.estimated_tokens;
-            
+
             // Check risk level
             if step.risk_level > self.max_risk_tolerance {
                 high_risk_count += 1;
@@ -190,11 +190,12 @@ impl PlanVerifier {
         }
 
         // Calculate confidence score
-        let errors = issues.iter()
+        let errors = issues
+            .iter()
             .filter(|i| matches!(i.severity, IssueSeverity::Error | IssueSeverity::Critical))
             .count();
         let warnings = issues.len() - errors;
-        
+
         let confidence = if errors > 0 {
             0.0
         } else if warnings > 0 {
@@ -249,10 +250,9 @@ impl PlanVerifier {
             }
             PlanAction::DeleteFile => {
                 for path in &step.target_files {
-                    let is_important = path.to_str().unwrap_or("")
-                        .ends_with(".env") || 
-                        path.to_str().unwrap_or("").contains("/etc/");
-                    
+                    let is_important = path.to_str().unwrap_or("").ends_with(".env")
+                        || path.to_str().unwrap_or("").contains("/etc/");
+
                     if is_important {
                         issues.push(VerificationIssue {
                             step_id: step.id.clone(),
@@ -266,9 +266,10 @@ impl PlanVerifier {
             }
             PlanAction::RunCommand => {
                 let desc_lower = step.description.to_lowercase();
-                if desc_lower.contains("rm -rf") ||
-                   desc_lower.contains("drop database") ||
-                   desc_lower.contains("format") {
+                if desc_lower.contains("rm -rf")
+                    || desc_lower.contains("drop database")
+                    || desc_lower.contains("format")
+                {
                     issues.push(VerificationIssue {
                         step_id: step.id.clone(),
                         severity: IssueSeverity::Critical,
@@ -286,39 +287,43 @@ impl PlanVerifier {
 
     /// Generate rollback plan for all steps
     pub fn generate_rollback_plan(&self, steps: &[PlanStep]) -> Vec<(String, RollbackStrategy)> {
-        steps.iter().rev().filter_map(|step| {
-            let strategy = match step.action {
-                PlanAction::WriteFile | PlanAction::EditBlock | PlanAction::MultiFileEdit => {
-                    Some(RollbackStrategy {
-                        method: RollbackMethod::GitRevert,
+        steps
+            .iter()
+            .rev()
+            .filter_map(|step| {
+                let strategy = match step.action {
+                    PlanAction::WriteFile | PlanAction::EditBlock | PlanAction::MultiFileEdit => {
+                        Some(RollbackStrategy {
+                            method: RollbackMethod::GitRevert,
+                            description: format!(
+                                "git checkout -- {:?}",
+                                step.target_files.first()?
+                            ),
+                        })
+                    }
+                    PlanAction::CreateFile => Some(RollbackStrategy {
+                        method: RollbackMethod::FileBackupRestore,
                         description: format!(
-                            "git checkout -- {:?}",
+                            "Remove newly created file: {:?}",
                             step.target_files.first()?
                         ),
-                    })
-                }
-                PlanAction::CreateFile => Some(RollbackStrategy {
-                    method: RollbackMethod::FileBackupRestore,
-                    description: format!(
-                        "Remove newly created file: {:?}",
-                        step.target_files.first()?
-                    ),
-                }),
-                PlanAction::DeleteFile => Some(RollbackStrategy {
-                    method: RollbackMethod::GitRevert,
-                    description: format!(
-                        "git restore {:?} from previous commit",
-                        step.target_files.first()?
-                    ),
-                }),
-                PlanAction::RunCommand => Some(RollbackStrategy {
-                    method: RollbackMethod::ManualIntervention,
-                    description: "Manual review of command effects required".into(),
-                }),
-                _ => None,
-            };
-            strategy.map(|s| (step.id.clone(), s))
-        }).collect()
+                    }),
+                    PlanAction::DeleteFile => Some(RollbackStrategy {
+                        method: RollbackMethod::GitRevert,
+                        description: format!(
+                            "git restore {:?} from previous commit",
+                            step.target_files.first()?
+                        ),
+                    }),
+                    PlanAction::RunCommand => Some(RollbackStrategy {
+                        method: RollbackMethod::ManualIntervention,
+                        description: "Manual review of command effects required".into(),
+                    }),
+                    _ => None,
+                };
+                strategy.map(|s| (step.id.clone(), s))
+            })
+            .collect()
     }
 }
 
@@ -343,7 +348,7 @@ mod tests {
             risk_level: RiskLevel::Safe,
             ..Default::default()
         }];
-        
+
         let result = v.verify(&steps, "plan1");
         assert!(result.is_feasible);
         assert_eq!(result.issues.len(), 0);
@@ -361,10 +366,15 @@ mod tests {
             risk_level: RiskLevel::Critical,
             ..Default::default()
         }];
-        
+
         let result = v.verify(&steps, "plan2");
         assert!(!result.is_feasible);
-        assert!(result.issues.iter().any(|i| i.severity == IssueSeverity::Critical));
+        assert!(
+            result
+                .issues
+                .iter()
+                .any(|i| i.severity == IssueSeverity::Critical)
+        );
     }
 
     #[test]
@@ -380,10 +390,15 @@ mod tests {
             risk_level: RiskLevel::Low,
             ..Default::default()
         }];
-        
+
         let result = v.verify(&steps, "plan3");
         assert!(!result.is_feasible);
-        assert!(result.issues.iter().any(|i| i.category == IssueCategory::FileNotFound));
+        assert!(
+            result
+                .issues
+                .iter()
+                .any(|i| i.category == IssueCategory::FileNotFound)
+        );
     }
 
     #[test]
@@ -409,16 +424,15 @@ mod tests {
                 ..Default::default()
             },
         ];
-        
+
         let rollback = v.generate_rollback_plan(&steps);
         assert_eq!(rollback.len(), 2);
     }
 
     #[test]
     fn test_token_budget_exceeded() {
-        let v = PlanVerifier::new(tempfile::tempdir().unwrap())
-            .with_token_budget(100);
-        
+        let v = PlanVerifier::new(tempfile::tempdir().unwrap()).with_token_budget(100);
+
         let steps = vec![PlanStep {
             id: "s1".into(),
             description: "Big task".into(),
@@ -428,8 +442,13 @@ mod tests {
             risk_level: RiskLevel::Safe,
             ..Default::default()
         }];
-        
+
         let result = v.verify(&steps, "plan4");
-        assert!(result.issues.iter().any(|i| i.category == IssueCategory::ResourceExceeded));
+        assert!(
+            result
+                .issues
+                .iter()
+                .any(|i| i.category == IssueCategory::ResourceExceeded)
+        );
     }
 }

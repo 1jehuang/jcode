@@ -1,4 +1,4 @@
-﻿//! **Fine-grained Resource Tracker** �?Tracks VRAM, memory bandwidth, and compute utilization at a granular level.
+//! **Fine-grained Resource Tracker** �?Tracks VRAM, memory bandwidth, and compute utilization at a granular level.
 //!
 //! ## Features
 //!
@@ -36,7 +36,12 @@ pub struct ResourceRequirement {
 }
 
 impl ResourceRequirement {
-    pub fn new(vram_gb: f64, memory_bandwidth_gbs: f64, compute_tflops: f64, estimated_duration_ms: u64) -> Self {
+    pub fn new(
+        vram_gb: f64,
+        memory_bandwidth_gbs: f64,
+        compute_tflops: f64,
+        estimated_duration_ms: u64,
+    ) -> Self {
         Self {
             vram_gb,
             memory_bandwidth_gbs,
@@ -64,7 +69,13 @@ impl ResourceRequirement {
 
         // KV Cache (key + value for each layer)
         // Each token needs: num_layers * hidden_size * 2 (k+v) * 2 bytes (FP16)
-        let kv_cache_gb = (num_layers as f64 * hidden_size as f64 * batch_size as f64 * seq_len as f64 * 2.0 * 2.0) / 1e9;
+        let kv_cache_gb = (num_layers as f64
+            * hidden_size as f64
+            * batch_size as f64
+            * seq_len as f64
+            * 2.0
+            * 2.0)
+            / 1e9;
 
         // Activations (~20% of model weights during inference)
         let activations_gb = model_weights_gb * 0.2;
@@ -165,7 +176,12 @@ pub struct NodeResourceState {
 }
 
 impl NodeResourceState {
-    pub fn new(node_id: NodeId, total_vram_gb: f64, total_memory_bandwidth_gbs: f64, total_compute_tflops: f64) -> Self {
+    pub fn new(
+        node_id: NodeId,
+        total_vram_gb: f64,
+        total_memory_bandwidth_gbs: f64,
+        total_compute_tflops: f64,
+    ) -> Self {
         Self {
             node_id,
             total_vram_gb,
@@ -184,14 +200,23 @@ impl NodeResourceState {
     /// Check if the node has sufficient resources for a requirement
     pub fn can_allocate(&self, req: &ResourceRequirement) -> bool {
         let available_vram = self.total_vram_gb - self.used_vram_gb - self.reserved_vram_gb;
-        let available_bw = self.total_memory_bandwidth_gbs - self.used_memory_bandwidth_gbs - self.reserved_memory_bandwidth_gbs;
-        let available_compute = self.total_compute_tflops - self.used_compute_tflops - self.reserved_compute_tflops;
+        let available_bw = self.total_memory_bandwidth_gbs
+            - self.used_memory_bandwidth_gbs
+            - self.reserved_memory_bandwidth_gbs;
+        let available_compute =
+            self.total_compute_tflops - self.used_compute_tflops - self.reserved_compute_tflops;
 
-        available_vram >= req.vram_gb && available_bw >= req.memory_bandwidth_gbs && available_compute >= req.compute_tflops
+        available_vram >= req.vram_gb
+            && available_bw >= req.memory_bandwidth_gbs
+            && available_compute >= req.compute_tflops
     }
 
     /// Allocate resources for a task
-    pub fn allocate(&mut self, task_id: Option<Uuid>, req: ResourceRequirement) -> Result<AllocationId, String> {
+    pub fn allocate(
+        &mut self,
+        task_id: Option<Uuid>,
+        req: ResourceRequirement,
+    ) -> Result<AllocationId, String> {
         if !self.can_allocate(&req) {
             return Err(format!(
                 "Insufficient resources on node {}: VRAM={:.1}/{:.1} GB, BW={:.1}/{:.1} GB/s, Compute={:.1}/{:.1} TFLOPS",
@@ -258,10 +283,16 @@ impl NodeResourceState {
     /// Reserve resources (without immediate usage)
     pub fn reserve(&mut self, req: &ResourceRequirement) -> Result<(), String> {
         let available_vram = self.total_vram_gb - self.used_vram_gb - self.reserved_vram_gb;
-        let available_bw = self.total_memory_bandwidth_gbs - self.used_memory_bandwidth_gbs - self.reserved_memory_bandwidth_gbs;
-        let available_compute = self.total_compute_tflops - self.used_compute_tflops - self.reserved_compute_tflops;
+        let available_bw = self.total_memory_bandwidth_gbs
+            - self.used_memory_bandwidth_gbs
+            - self.reserved_memory_bandwidth_gbs;
+        let available_compute =
+            self.total_compute_tflops - self.used_compute_tflops - self.reserved_compute_tflops;
 
-        if available_vram < req.vram_gb || available_bw < req.memory_bandwidth_gbs || available_compute < req.compute_tflops {
+        if available_vram < req.vram_gb
+            || available_bw < req.memory_bandwidth_gbs
+            || available_compute < req.compute_tflops
+        {
             return Err("Insufficient resources for reservation".to_string());
         }
 
@@ -275,7 +306,8 @@ impl NodeResourceState {
     /// Cancel a reservation
     pub fn unreserve(&mut self, req: &ResourceRequirement) {
         self.reserved_vram_gb = (self.reserved_vram_gb - req.vram_gb).max(0.0);
-        self.reserved_memory_bandwidth_gbs = (self.reserved_memory_bandwidth_gbs - req.memory_bandwidth_gbs).max(0.0);
+        self.reserved_memory_bandwidth_gbs =
+            (self.reserved_memory_bandwidth_gbs - req.memory_bandwidth_gbs).max(0.0);
         self.reserved_compute_tflops = (self.reserved_compute_tflops - req.compute_tflops).max(0.0);
     }
 
@@ -283,7 +315,8 @@ impl NodeResourceState {
     pub fn utilization(&self) -> ResourceUtilization {
         ResourceUtilization {
             vram_ratio: self.used_vram_gb / self.total_vram_gb.max(0.001),
-            memory_bw_ratio: self.used_memory_bandwidth_gbs / self.total_memory_bandwidth_gbs.max(0.001),
+            memory_bw_ratio: self.used_memory_bandwidth_gbs
+                / self.total_memory_bandwidth_gbs.max(0.001),
             compute_ratio: self.used_compute_tflops / self.total_compute_tflops.max(0.001),
         }
     }
@@ -316,7 +349,9 @@ pub struct ResourceUtilization {
 
 impl ResourceUtilization {
     pub fn is_overloaded(&self, threshold: f64) -> bool {
-        self.vram_ratio > threshold || self.memory_bw_ratio > threshold || self.compute_ratio > threshold
+        self.vram_ratio > threshold
+            || self.memory_bw_ratio > threshold
+            || self.compute_ratio > threshold
     }
 }
 
@@ -340,12 +375,19 @@ impl ResourceManager {
     }
 
     /// Register a new node with its hardware capabilities
-    pub fn register_node(&mut self, node_id: NodeId, vram_gb: f64, memory_bandwidth_gbs: f64, compute_tflops: f64) {
+    pub fn register_node(
+        &mut self,
+        node_id: NodeId,
+        vram_gb: f64,
+        memory_bandwidth_gbs: f64,
+        compute_tflops: f64,
+    ) {
         let reserved_vram = vram_gb * self.default_reservation_ratio;
         let reserved_bw = memory_bandwidth_gbs * self.default_reservation_ratio;
         let reserved_compute = compute_tflops * self.default_reservation_ratio;
 
-        let mut state = NodeResourceState::new(node_id, vram_gb, memory_bandwidth_gbs, compute_tflops);
+        let mut state =
+            NodeResourceState::new(node_id, vram_gb, memory_bandwidth_gbs, compute_tflops);
         state.reserved_vram_gb = reserved_vram;
         state.reserved_memory_bandwidth_gbs = reserved_bw;
         state.reserved_compute_tflops = reserved_compute;
@@ -366,7 +408,11 @@ impl ResourceManager {
     pub fn unregister_node(&mut self, node_id: &NodeId) -> Result<(), String> {
         if let Some(state) = self.node_states.remove(node_id) {
             if !state.allocations.is_empty() {
-                warn!("Unregistering node {} with {} active allocations", node_id, state.allocations.len());
+                warn!(
+                    "Unregistering node {} with {} active allocations",
+                    node_id,
+                    state.allocations.len()
+                );
             }
             Ok(())
         } else {
@@ -399,13 +445,19 @@ impl ResourceManager {
                 // Prefer nodes with lower utilization
                 let score_a = util_a.vram_ratio + util_a.memory_bw_ratio + util_a.compute_ratio;
                 let score_b = util_b.vram_ratio + util_b.memory_bw_ratio + util_b.compute_ratio;
-                score_b.partial_cmp(&score_a).unwrap_or(std::cmp::Ordering::Equal)
+                score_b
+                    .partial_cmp(&score_a)
+                    .unwrap_or(std::cmp::Ordering::Equal)
             })
             .map(|(id, _)| *id)
     }
 
     /// Release an allocation
-    pub fn release_allocation(&mut self, node_id: &NodeId, alloc_id: &AllocationId) -> Result<(), String> {
+    pub fn release_allocation(
+        &mut self,
+        node_id: &NodeId,
+        alloc_id: &AllocationId,
+    ) -> Result<(), String> {
         if let Some(state) = self.node_states.get_mut(node_id) {
             state.release(alloc_id)
         } else {
@@ -415,7 +467,9 @@ impl ResourceManager {
 
     /// Get resource utilization for a node
     pub fn get_utilization(&self, node_id: &NodeId) -> Option<ResourceUtilization> {
-        self.node_states.get(node_id).map(|state| state.utilization())
+        self.node_states
+            .get(node_id)
+            .map(|state| state.utilization())
     }
 
     /// Get cluster-wide resource summary
@@ -440,7 +494,11 @@ impl ResourceManager {
             total_nodes: self.node_states.len(),
             total_vram_gb: total_vram,
             used_vram_gb: used_vram,
-            vram_utilization: if total_vram > 0.0 { used_vram / total_vram } else { 0.0 },
+            vram_utilization: if total_vram > 0.0 {
+                used_vram / total_vram
+            } else {
+                0.0
+            },
             total_memory_bandwidth_gbs: total_bw,
             used_memory_bandwidth_gbs: used_bw,
             total_compute_tflops: total_compute,
@@ -482,11 +540,11 @@ mod tests {
     fn test_resource_requirement_estimation() {
         // Qwen-7B: 7B params, 32 layers, hidden_size=4096
         let req = ResourceRequirement::estimate_for_transformer(
-            7.0,   // 7B params
-            32,    // layers
-            4096,  // hidden size
-            1,     // batch size
-            512,   // sequence length
+            7.0,  // 7B params
+            32,   // layers
+            4096, // hidden size
+            1,    // batch size
+            512,  // sequence length
         );
 
         assert!(req.vram_gb > 10.0, "Expected >10GB VRAM for 7B model");

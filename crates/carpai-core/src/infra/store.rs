@@ -1,8 +1,8 @@
-use std::path::PathBuf;
 use async_trait::async_trait;
-use tokio::io::AsyncWriteExt;
 use carpai_internal::*;
-use tracing::{info, debug};
+use std::path::PathBuf;
+use tokio::io::AsyncWriteExt;
+use tracing::{debug, info};
 
 pub struct LocalFileSessionStore {
     base_path: PathBuf,
@@ -26,10 +26,7 @@ impl LocalFileSessionStore {
 
 #[async_trait]
 impl SessionStore for LocalFileSessionStore {
-    async fn create_session(
-        &self,
-        meta: SessionMeta,
-    ) -> Result<SessionId, SessionError> {
+    async fn create_session(&self, meta: SessionMeta) -> Result<SessionId, SessionError> {
         self.ensure_dir().await?;
 
         let id = meta.id.clone();
@@ -53,10 +50,7 @@ impl SessionStore for LocalFileSessionStore {
         Ok(id)
     }
 
-    async fn load_session(
-        &self,
-        id: &SessionId,
-    ) -> Result<Option<LoadedSession>, SessionError> {
+    async fn load_session(&self, id: &SessionId) -> Result<Option<LoadedSession>, SessionError> {
         let path = self.session_file(id);
 
         if !path.exists() {
@@ -102,7 +96,9 @@ impl SessionStore for LocalFileSessionStore {
         id: &SessionId,
         updates: SessionMetaUpdate,
     ) -> Result<(), SessionError> {
-        let loaded = self.load_session(id).await?
+        let loaded = self
+            .load_session(id)
+            .await?
             .ok_or_else(|| SessionError::NotFound(id.to_string()))?;
 
         let mut new_meta = loaded.meta;
@@ -129,18 +125,24 @@ impl SessionStore for LocalFileSessionStore {
 
         let mut out_lines = Vec::new();
         out_lines.push("# META".to_string());
-        out_lines.push(serde_json::to_string(&new_meta)
-            .map_err(|e| SessionError::Serialization(e.to_string()))?);
+        out_lines.push(
+            serde_json::to_string(&new_meta)
+                .map_err(|e| SessionError::Serialization(e.to_string()))?,
+        );
 
         for msg in &loaded.messages {
-            out_lines.push(serde_json::to_string(msg)
-                .map_err(|e| SessionError::Serialization(e.to_string()))?);
+            out_lines.push(
+                serde_json::to_string(msg)
+                    .map_err(|e| SessionError::Serialization(e.to_string()))?,
+            );
         }
 
         if let Some(ref snap) = loaded.compaction {
             out_lines.push("# COMPACTION".to_string());
-            out_lines.push(serde_json::to_string(snap)
-                .map_err(|e| SessionError::Serialization(e.to_string()))?);
+            out_lines.push(
+                serde_json::to_string(snap)
+                    .map_err(|e| SessionError::Serialization(e.to_string()))?,
+            );
         }
 
         let new_content = out_lines.join("\n") + "\n";
@@ -152,11 +154,7 @@ impl SessionStore for LocalFileSessionStore {
         Ok(())
     }
 
-    async fn delete_session(
-        &self,
-        id: &SessionId,
-        hard: bool,
-    ) -> Result<(), SessionError> {
+    async fn delete_session(&self, id: &SessionId, hard: bool) -> Result<(), SessionError> {
         let path = self.session_file(id);
 
         if !path.exists() {
@@ -168,10 +166,13 @@ impl SessionStore for LocalFileSessionStore {
                 .await
                 .map_err(|e| SessionError::Storage(e.to_string()))?;
         } else {
-            self.update_meta(id, SessionMetaUpdate {
-                state: Some(SessionState::Deleted),
-                ..Default::default()
-            })
+            self.update_meta(
+                id,
+                SessionMetaUpdate {
+                    state: Some(SessionState::Deleted),
+                    ..Default::default()
+                },
+            )
             .await?;
         }
 
@@ -208,10 +209,13 @@ impl SessionStore for LocalFileSessionStore {
         }
 
         drop(file);
-        self.update_meta(session_id, SessionMetaUpdate {
-            last_active_at: Some(chrono::Utc::now()),
-            ..Default::default()
-        })
+        self.update_meta(
+            session_id,
+            SessionMetaUpdate {
+                last_active_at: Some(chrono::Utc::now()),
+                ..Default::default()
+            },
+        )
         .await?;
 
         debug!(session_id = %session_id, count = ids.len(), "Messages appended");
@@ -224,7 +228,9 @@ impl SessionStore for LocalFileSessionStore {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<StoredMessage>, SessionError> {
-        let loaded = self.load_session(session_id).await?
+        let loaded = self
+            .load_session(session_id)
+            .await?
             .ok_or_else(|| SessionError::NotFound(session_id.to_string()))?;
 
         let end = (offset + limit).min(loaded.messages.len());
@@ -236,21 +242,22 @@ impl SessionStore for LocalFileSessionStore {
     }
 
     async fn message_count(&self, session_id: &SessionId) -> Result<usize, SessionError> {
-        let loaded = self.load_session(session_id).await?
+        let loaded = self
+            .load_session(session_id)
+            .await?
             .ok_or_else(|| SessionError::NotFound(session_id.to_string()))?;
 
         Ok(loaded.messages.len())
     }
 
-    async fn set_state(
-        &self,
-        id: &SessionId,
-        new_state: SessionState,
-    ) -> Result<(), SessionError> {
-        self.update_meta(id, SessionMetaUpdate {
-            state: Some(new_state),
-            ..Default::default()
-        })
+    async fn set_state(&self, id: &SessionId, new_state: SessionState) -> Result<(), SessionError> {
+        self.update_meta(
+            id,
+            SessionMetaUpdate {
+                state: Some(new_state),
+                ..Default::default()
+            },
+        )
         .await
     }
 
@@ -319,10 +326,7 @@ impl SessionStore for LocalFileSessionStore {
         Ok(None)
     }
 
-    async fn list_sessions(
-        &self,
-        filter: SessionFilter,
-    ) -> Result<Vec<SessionMeta>, SessionError> {
+    async fn list_sessions(&self, filter: SessionFilter) -> Result<Vec<SessionMeta>, SessionError> {
         self.ensure_dir().await?;
 
         let mut entries = tokio::fs::read_dir(&self.base_path)
@@ -331,7 +335,11 @@ impl SessionStore for LocalFileSessionStore {
 
         let mut sessions = Vec::new();
 
-        while let Some(entry) = entries.next_entry().await.map_err(|e| SessionError::Storage(e.to_string()))? {
+        while let Some(entry) = entries
+            .next_entry()
+            .await
+            .map_err(|e| SessionError::Storage(e.to_string()))?
+        {
             let path = entry.path();
 
             if !path.extension().map(|e| e == "jsonl").unwrap_or(false) {
@@ -379,10 +387,7 @@ impl SessionStore for LocalFileSessionStore {
         Ok(sessions.into_iter().skip(offset).take(limit).collect())
     }
 
-    async fn count_sessions(
-        &self,
-        filter: &SessionFilter,
-    ) -> Result<usize, SessionError> {
+    async fn count_sessions(&self, filter: &SessionFilter) -> Result<usize, SessionError> {
         let sessions = self.list_sessions(filter.clone()).await?;
         Ok(sessions.len())
     }

@@ -79,7 +79,11 @@ pub enum AutoModeEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransitionResult {
     /// 状态已变更
-    Changed { from: AutoModeState, to: AutoModeState, action: Option<String> },
+    Changed {
+        from: AutoModeState,
+        to: AutoModeState,
+        action: Option<String>,
+    },
     /// 无变化 (事件被忽略或当前状态不处理)
     NoChange,
 }
@@ -131,7 +135,10 @@ impl AutoModeStateMachine {
     }
 
     pub fn with_config(config: AutoModeConfig) -> Self {
-        Self { config, ..Self::new() }
+        Self {
+            config,
+            ..Self::new()
+        }
     }
 
     /// 处理事件并返回状态转换结果
@@ -169,10 +176,7 @@ impl AutoModeStateMachine {
 
                     AutoModeEvent::YoloAllow { .. } => {
                         new_successes = new_successes.saturating_add(1);
-                        tracing::debug!(
-                            successes = new_successes,
-                            "YOLO allowed"
-                        );
+                        tracing::debug!(successes = new_successes, "YOLO allowed");
                     }
 
                     AutoModeEvent::YoloAsk { confidence } => {
@@ -193,7 +197,11 @@ impl AutoModeStateMachine {
 
                     AutoModeEvent::YoloBlock { reason, confidence } => {
                         new_state = Some(AutoModeState::Cooldown {
-                            reason: format!("YOLO 阻止 (置信度 {:.0}%): {}", confidence * 100.0, reason),
+                            reason: format!(
+                                "YOLO 阻止 (置信度 {:.0}%): {}",
+                                confidence * 100.0,
+                                reason
+                            ),
                             since: Instant::now(),
                             duration: Duration::from_secs(self.config.cooldown_secs),
                         });
@@ -208,18 +216,18 @@ impl AutoModeStateMachine {
                     }
 
                     AutoModeEvent::UserRejectWhileActive => {
-                        if new_successes > 0 && (new_total - new_successes) >= self.config.auto_exit_on_rejects {
+                        if new_successes > 0
+                            && (new_total - new_successes) >= self.config.auto_exit_on_rejects
+                        {
                             // 连续拒绝过多 -> 退出 Auto
                             self.state = AutoModeState::Inactive;
                             return TransitionResult::Changed {
                                 from: old_state,
                                 to: AutoModeState::Inactive,
-                                action: Some(
-                                    format!(
-                                        "因连续 {} 次拒绝, 自动退出 Auto 模式",
-                                        self.config.auto_exit_on_rejects
-                                    )
-                                ),
+                                action: Some(format!(
+                                    "因连续 {} 次拒绝, 自动退出 Auto 模式",
+                                    self.config.auto_exit_on_rejects
+                                )),
                             };
                         }
                         new_successes = 0; // 重置连续成功计数
@@ -251,8 +259,11 @@ impl AutoModeStateMachine {
                 }
 
                 // 仅更新内部计数器 (不改变状态)
-                if let AutoModeState::Active { consecutive_successes, total_decisions, .. } =
-                    &mut self.state
+                if let AutoModeState::Active {
+                    consecutive_successes,
+                    total_decisions,
+                    ..
+                } = &mut self.state
                 {
                     *consecutive_successes = new_successes;
                     *total_decisions = new_total;
@@ -261,7 +272,12 @@ impl AutoModeStateMachine {
             }
 
             // -- Cooldown 状态 --
-            (AutoModeState::Cooldown { since, duration, .. }, event) => {
+            (
+                AutoModeState::Cooldown {
+                    since, duration, ..
+                },
+                event,
+            ) => {
                 match event {
                     AutoModeEvent::UserDeactivate => {
                         self.state = AutoModeState::Inactive;
@@ -396,14 +412,23 @@ mod tests {
         // 第三次拒绝应退出
         let result = sm.handle_event(AutoModeEvent::UserRejectWhileActive);
         assert!(!sm.is_active());
-        matches!(result, TransitionResult::Changed { action: Some(_), .. });
+        matches!(
+            result,
+            TransitionResult::Changed {
+                action: Some(_),
+                ..
+            }
+        );
     }
 
     #[test]
     fn test_confirm_during_cooldown_reactivates() {
         let mut sm = AutoModeStateMachine::new();
         sm.handle_event(AutoModeEvent::UserActivate);
-        sm.handle_event(AutoModeEvent::YoloBlock { confidence: 0.9, reason: "test".into() });
+        sm.handle_event(AutoModeEvent::YoloBlock {
+            confidence: 0.9,
+            reason: "test".into(),
+        });
         assert!(sm.is_in_cooldown());
 
         sm.handle_event(AutoModeEvent::UserConfirmWhileActive);

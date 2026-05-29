@@ -672,6 +672,7 @@ impl Session {
         let mut session = Self {
             id: session_id,
             parent_id,
+            user_id: None,
             title,
             custom_title: None,
             created_at: now,
@@ -718,7 +719,7 @@ impl Session {
         let mut session = Self {
             id,
             parent_id,
-            title,
+            user_id: None,
             custom_title: None,
             created_at: now,
             updated_at: now,

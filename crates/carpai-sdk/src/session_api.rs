@@ -1,8 +1,8 @@
 // Session CRUD API types for CarpAI SDK
 
+use crate::types::{ChatMessage, RequestId, SessionId, TokenUsage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use crate::types::{RequestId, SessionId, ChatMessage, TokenUsage};
 
 /// Create a new session request
 #[derive(Debug, Clone, Serialize, Deserialize)]

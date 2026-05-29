@@ -11,7 +11,7 @@
 //! - **延迟初始化**: Handler 注册在连接建立前排队, 连接后批量应用
 //! - **扩展名路由**: 根据文件扩展名自动选择合适的 LSP 服务器
 
-use crate::types::{LspDiagnostic, LspSeverity, LspReference, LspStartOptions};
+use crate::types::{LspDiagnostic, LspReference, LspSeverity, LspStartOptions};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use lsp_types::*;
@@ -70,18 +70,10 @@ pub trait LspClient: Send + Sync {
     ) -> Result<T>;
 
     /// 发送通知 (无需响应)
-    async fn send_notification(
-        &self,
-        method: &str,
-        params: impl Into<JsonValue>,
-    ) -> Result<()>;
+    async fn send_notification(&self, method: &str, params: impl Into<JsonValue>) -> Result<()>;
 
     /// 注册通知处理器
-    fn on_notification(
-        &self,
-        method: &str,
-        handler: Box<dyn Fn(JsonValue) + Send + Sync>,
-    );
+    fn on_notification(&self, method: &str, handler: Box<dyn Fn(JsonValue) + Send + Sync>);
 
     /// 注册请求处理器 (需要返回值)
     fn on_request<TParams, TResult>(
@@ -104,7 +96,7 @@ type NotificationHandler = Box<dyn Fn(JsonValue) + Send + Sync>;
 type RequestHandlerInner = Box<dyn erased_serde::Serialize + Send + Sync>;
 
 /// 基于 JSON-RPC over stdio 的 LSP 客户端实现
-/// 
+///
 /// 移植自 Claude Code `createLSPClient()` 工厂函数:
 /// - 闭包状态管理模式
 /// - Handler 延迟排队机制
@@ -151,8 +143,7 @@ pub struct StdioLspClient {
     pending_request_handlers: Vec<(String, RequestHandlerInner)>,
 
     /// 已激活的通知 handlers
-    active_notification_handlers:
-        HashMap<String, Vec<Box<dyn Fn(JsonValue) + Send + Sync>>>,
+    active_notification_handlers: HashMap<String, Vec<Box<dyn Fn(JsonValue) + Send + Sync>>>,
 
     /// 崩溃回调
     on_crash: Option<Box<dyn Fn(anyhow::Error) + Send + Sync>>,
@@ -160,7 +151,7 @@ pub struct StdioLspClient {
 
 impl StdioLspClient {
     /// 创建新的 stdio LSP 客户端实例
-    /// 
+    ///
     /// 对应 Claude Code: `export function createLSPClient(serverName, onCrash?)`
     pub fn new(server_name: &str) -> Self {
         Self {
@@ -179,8 +170,8 @@ impl StdioLspClient {
     }
 
     /// 设置进程崩溃回调
-    /// 
-    /// Claude Code 注释: "Called when the server process exits unexpectedly 
+    ///
+    /// Claude Code 注释: "Called when the server process exits unexpectedly
     /// (non-zero exit code during operation, not during intentional stop)"
     pub fn on_crash<F>(mut self, callback: F) -> Self
     where
@@ -193,10 +184,9 @@ impl StdioLspClient {
     /// 检查启动状态 (对应 Claude Code checkStartFailed)
     fn check_start_failed(&self) -> Result<()> {
         if self.start_failed {
-            Err(self
-                .start_error
-                .clone()
-                .unwrap_or_else(|| anyhow::anyhow!("LSP server {} failed to start", self.server_name)))
+            Err(self.start_error.clone().unwrap_or_else(|| {
+                anyhow::anyhow!("LSP server {} failed to start", self.server_name)
+            }))
         } else {
             Ok(())
         }
@@ -255,7 +245,9 @@ impl LspClient for StdioLspClient {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped()) // 捕获 stderr 用于日志
             .current_dir(if let Some(ref opts) = options {
-                opts.cwd.clone().unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+                opts.cwd
+                    .clone()
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
             } else {
                 std::env::current_dir().unwrap_or_default()
             })
@@ -303,21 +295,27 @@ impl LspClient for StdioLspClient {
 
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
         self.check_start_failed()?;
-        
+
         info!("Initializing LSP server: {}", self.server_name);
-        
+
         // TODO: 实现实际的 JSON-RPC initialize 请求
         // 这需要建立基于 stdin/stdout 的 jsonrpc 通信层
         // Claude Code 使用 vscode-jsonrpc 库
-        
+
         // 返回模拟的能力声明
         // 实际实现应从服务器的 InitializeResult 中获取
         let result = InitializeResult {
             capabilities: ServerCapabilities {
-                text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::INCREMENTAL)),
+                text_document_sync: Some(TextDocumentSyncCapability::Kind(
+                    TextDocumentSyncKind::INCREMENTAL,
+                )),
                 completion_provider: Some(CompletionOptions {
                     resolve_provider: Some(true),
-                    trigger_characters: Some(vec![".".to_string(), ":".to_string(), "<".to_string()]),
+                    trigger_characters: Some(vec![
+                        ".".to_string(),
+                        ":".to_string(),
+                        "<".to_string(),
+                    ]),
                     ..Default::default()
                 }),
                 hover_provider: Some(HoverCapability::Simple(true)),
@@ -350,7 +348,7 @@ impl LspClient for StdioLspClient {
         // 标记为已初始化, 并刷新延迟 handlers
         // 注意: 由于 Rust borrow checker, 这里无法直接修改 self
         // 实际实现中应该使用 Arc<Mutex<Self>> 包装
-        
+
         info!("LSP server {} initialized successfully", self.server_name);
         Ok(result)
     }
@@ -363,36 +361,31 @@ impl LspClient for StdioLspClient {
         self.check_start_failed()?;
 
         debug!("LSP request -> {}: {}", self.server_name, method);
-        
+
         // TODO: 实际发送 JSON-RPC 请求到 stdin
         // 并从 stdout 读取响应
-        
+
         // 返回类型占位符
         Err(anyhow::anyhow!("send_request not yet fully implemented"))
     }
 
-    async fn send_notification(
-        &self,
-        method: &str,
-        params: impl Into<JsonValue>,
-    ) -> Result<()> {
+    async fn send_notification(&self, method: &str, params: impl Into<JsonValue>) -> Result<()> {
         self.check_start_failed()?;
 
         debug!("LSP notification -> {}: {}", self.server_name, method);
-        
+
         // TODO: 实际发送通知
         Ok(())
     }
 
-    fn on_notification(
-        &self,
-        method: &str,
-        handler: Box<dyn Fn(JsonValue) + Send + Sync>,
-    ) {
+    fn on_notification(&self, method: &str, handler: Box<dyn Fn(JsonValue) + Send + Sync>) {
         // 如果尚未初始化, 加入延迟队列 (Claude Code 设计)
         if !self.initialized {
             // 注意: 需要 &mut self, 这里简化处理
-            warn!("Notification handler registered before initialization for {}", method);
+            warn!(
+                "Notification handler registered before initialization for {}",
+                method
+            );
         }
         // 否则直接加入活跃集合
         // self.active_notification_handlers.entry(method).or_default().push(handler);
@@ -402,8 +395,7 @@ impl LspClient for StdioLspClient {
         &self,
         method: &str,
         handler: Box<dyn Fn(TParams) -> TResult + Send + Sync>,
-    )
-    where
+    ) where
         TParams: serde::de::DeserializeOwned + Send + 'static,
         TResult: serde::Serialize + Send + 'static,
     {
@@ -416,30 +408,39 @@ impl LspClient for StdioLspClient {
             self.is_stopping = true;
 
             info!("Stopping LSP server: {}", self.server_name);
-            
+
             // 发送 shutdown 请求
-            if let Err(e) = self.send_notification("shutdown", serde_json::json!(null)).await {
+            if let Err(e) = self
+                .send_notification("shutdown", serde_json::json!(null))
+                .await
+            {
                 warn!("Failed to send shutdown notification: {}", e);
             }
-            
+
             // 发送 exit 通知
-            if let Err(e) = self.send_notification("exit", serde_json::json!(null)).await {
+            if let Err(e) = self
+                .send_notification("exit", serde_json::json!(null))
+                .await
+            {
                 warn!("Failed to send exit notification: {}", e);
             }
 
             // 等待进程退出 (最多 5 秒)
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                child.wait(),
-            ).await {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await {
                 Ok(Ok(status)) => {
-                    info!("LSP server {} exited with status: {}", self.server_name, status);
+                    info!(
+                        "LSP server {} exited with status: {}",
+                        self.server_name, status
+                    );
                 }
                 Ok(Err(e)) => {
                     warn!("Error waiting for LSP server exit: {}", e);
                 }
                 Err(_) => {
-                    warn!("LPS server {} did not exit gracefully, killing...", self.server_name);
+                    warn!(
+                        "LPS server {} did not exit gracefully, killing...",
+                        self.server_name
+                    );
                     child.kill().ok();
                 }
             }
@@ -462,16 +463,16 @@ impl LspClient for StdioLspClient {
 pub struct LspServerEntry {
     /// 服务器唯一标识
     pub id: String,
-    
+
     /// 显示名称
     pub name: String,
-    
+
     /// 启动命令
     pub command: String,
-    
+
     /// 启动参数模板
     pub args_template: Vec<String>,
-    
+
     /// 支持的文件扩展名
     pub extensions: Vec<String>,
 
@@ -480,7 +481,7 @@ pub struct LspServerEntry {
 }
 
 /// LSP 服务器管理器
-/// 
+///
 /// 移植自 Claude Code `LSPServerManager.ts`:
 /// - 管理多个 LSP 服务器实例
 /// - 按文件扩展名路由到正确的服务器
@@ -488,10 +489,10 @@ pub struct LspServerEntry {
 pub struct LspServerManager {
     /// 已注册的服务器
     servers: HashMap<String, LspServerEntry>,
-    
+
     /// 活跃的服务器客户端实例
     active_clients: HashMap<String, Arc<std::sync::Mutex<Box<dyn LspClient>>>>,
-    
+
     /// 扩展名 -> 服务器 ID 映射
     extension_map: HashMap<String, String>,
 }
@@ -510,16 +511,23 @@ impl LspServerManager {
     pub fn register_server(&mut self, entry: LspServerEntry) {
         // 构建扩展名映射
         for ext in &entry.extensions {
-            self.extension_map.insert(ext.to_lowercase(), entry.id.clone());
+            self.extension_map
+                .insert(ext.to_lowercase(), entry.id.clone());
         }
         self.servers.insert(entry.id.clone(), entry);
-        info!("Registered LSP server: {} (extensions: {:?})", entry.name, entry.extensions);
+        info!(
+            "Registered LSP server: {} (extensions: {:?})",
+            entry.name, entry.extensions
+        );
     }
 
     /// 根据文件路径获取或创建对应的 LSP 客户端
-    /// 
+    ///
     /// 这是核心路由方法 - 根据扩展名自动选择合适的 LSP 服务器
-    pub async fn get_client_for_file(&mut self, file_path: &PathBuf) -> Result<Arc<std::sync::Mutex<Box<dyn LspClient>>>> {
+    pub async fn get_client_for_file(
+        &mut self,
+        file_path: &PathBuf,
+    ) -> Result<Arc<std::sync::Mutex<Box<dyn LspClient>>>> {
         // 从文件路径提取扩展名
         let extension = file_path
             .extension()
@@ -545,25 +553,34 @@ impl LspServerManager {
     }
 
     /// 启动指定服务器并返回客户端
-    async fn start_server(&mut self, server_id: &str) -> Result<Arc<std::sync::Mutex<Box<dyn LspClient>>>> {
-        let entry = self.servers.get(server_id).cloned().ok_or_else(|| {
-            anyhow::anyhow!("Unknown LSP server: {}", server_id)
-        })?;
+    async fn start_server(
+        &mut self,
+        server_id: &str,
+    ) -> Result<Arc<std::sync::Mutex<Box<dyn LspClient>>>> {
+        let entry = self
+            .servers
+            .get(server_id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Unknown LSP server: {}", server_id))?;
 
         info!("Starting LSP server: {} ({})", entry.name, server_id);
 
         let mut client = Box::new(StdioLspClient::new(&entry.name)) as Box<dyn LspClient>;
-        
-        client.start(
-            &entry.command,
-            &entry.args_template,
-            None, // TODO: 从配置传入 options
-        ).await?;
+
+        client
+            .start(
+                &entry.command,
+                &entry.args_template,
+                None, // TODO: 从配置传入 options
+            )
+            .await?;
 
         // 执行 initialize
         let init_params = InitializeParams {
             process_id: Some(std::process::id()),
-            root_uri: Some(Url::from_file_path(std::env::current_dir().unwrap_or_default()).unwrap()),
+            root_uri: Some(
+                Url::from_file_path(std::env::current_dir().unwrap_or_default()).unwrap(),
+            ),
             capabilities: ClientCapabilities {
                 text_document: Some(TextDocumentClientCapabilities {
                     completion: Some(CompletionClientCapabilities {
@@ -588,13 +605,14 @@ impl LspServerManager {
         client.initialize(init_params).await?;
 
         let client_arc = Arc::new(std::sync::Mutex::new(client));
-        self.active_clients.insert(server_id.to_string(), client_arc.clone());
+        self.active_clients
+            .insert(server_id.to_string(), client_arc.clone());
 
         Ok(client_arc)
     }
 
     /// 获取文件的诊断信息
-    /// 
+    ///
     /// 移植自 Claude Code LSP 功能: diagnostics/references/symbols
     pub async fn get_diagnostics(&self, _file_path: &PathBuf) -> Result<Vec<LspDiagnostic>> {
         // TODO: 调用 textDocument/diagnostic 请求
@@ -604,9 +622,9 @@ impl LspServerManager {
 
     /// 获取符号引用位置
     pub async fn get_references(
-        &self, 
-        _file_path: &PathBuf, 
-        _line: u32, 
+        &self,
+        _file_path: &PathBuf,
+        _line: u32,
         _column: u32,
     ) -> Result<Vec<LspReference>> {
         // TODO: 调用 textDocument/references 请求

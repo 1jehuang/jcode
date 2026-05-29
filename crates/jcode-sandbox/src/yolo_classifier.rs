@@ -57,7 +57,7 @@ impl Default for YoloClassifierConfig {
             model: "claude-haiku-4-5-20250414".to_string(), // 快速便宜的小模型
             max_tokens: 64,
             cache_ttl_secs: 300, // 5 分钟
-            temperature: 0.1, // 低温度 = 更确定性输出
+            temperature: 0.1,    // 低温度 = 更确定性输出
             allow_threshold: 0.85,
         }
     }
@@ -133,7 +133,10 @@ impl AnthropicProvider {
         };
 
         let reason = if should_block {
-            format!("AI 检测到潜在风险: {}", Self::extract_reason(raw).unwrap_or_else(|| "未说明".into()))
+            format!(
+                "AI 检测到潜在风险: {}",
+                Self::extract_reason(raw).unwrap_or_else(|| "未说明".into())
+            )
         } else {
             "AI 判断此操作安全".into()
         };
@@ -148,14 +151,17 @@ impl AnthropicProvider {
 
     fn extract_confidence(text: &str) -> Option<String> {
         // 匹配 "confidence: 0.95" 或 "置信度: 95%" 等
-        let re = regex::Regex::new(r"(?i)(?:confidence|置信度|certainty)\s*[:：]\s*([\d.]+%?)").ok()?;
+        let re =
+            regex::Regex::new(r"(?i)(?:confidence|置信度|certainty)\s*[:：]\s*([\d.]+%?)").ok()?;
         re.captures(text)?.get(1).map(|m| m.as_str().to_string())
     }
 
     fn extract_reason(text: &str) -> Option<String> {
         // 提取 "reason: ..." 后的内容
         let re = regex::Regex::new(r"(?i)reason\s*[:：]\s*(.+?)(?:\.|$|confidence)").ok()?;
-        re.captures(text)?.get(1).map(|m| m.as_str().trim().to_string())
+        re.captures(text)?
+            .get(1)
+            .map(|m| m.as_str().trim().to_string())
     }
 }
 
@@ -194,7 +200,10 @@ impl LlmProvider for AnthropicProvider {
             return Err(format!("API error {}: {}", status, text));
         }
 
-        let json: serde_json::Value = resp.json().await.map_err(|e| format!("JSON parse error: {}", e))?;
+        let json: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("JSON parse error: {}", e))?;
 
         let content = json["content"][0]["text"]
             .as_str()
@@ -255,7 +264,11 @@ impl YoloClassifier {
         let (system_prompt, user_message) = self.build_prompts(request);
 
         // 4. 调用 LLM
-        match self.provider.classify(&system_prompt, &user_message, &self.config).await {
+        match self
+            .provider
+            .classify(&system_prompt, &user_message, &self.config)
+            .await
+        {
             Ok(response) => {
                 let result = YoloClassificationResult {
                     should_block: response.should_block,
@@ -313,7 +326,8 @@ impl YoloClassifier {
 - should_block=false: 当操作是安全的只读/常规开发操作时
 - confidence: 你的确定程度
 
-保守策略: 如果不确定，优先设置 should_block=true"#.to_string();
+保守策略: 如果不确定，优先设置 should_block=true"#
+            .to_string();
 
         let input_preview = if req.tool_input.len() > 200 {
             format!("{}...", &req.tool_input[..200])
@@ -331,11 +345,7 @@ impl YoloClassifier {
 **会话ID**: {}
 
 请分析此操作的安全性。"#,
-            req.tool_name,
-            input_preview,
-            req.is_readonly,
-            req.working_dir,
-            req.session_id
+            req.tool_name, input_preview, req.is_readonly, req.working_dir, req.session_id
         );
 
         (system_prompt, user_message)
@@ -407,9 +417,9 @@ impl YoloClassifier {
             s.allowed_count += 1;
         }
         // 移动平均置信度
-        s.avg_confidence =
-            (s.avg_confidence * (s.total_classifications - 1) as f64 + result.confidence)
-                / s.total_classifications as f64;
+        s.avg_confidence = (s.avg_confidence * (s.total_classifications - 1) as f64
+            + result.confidence)
+            / s.total_classifications as f64;
     }
 
     async fn record_error(&self) {
@@ -464,18 +474,18 @@ mod tests {
     #[test]
     fn test_provider_response_parsing() {
         let safe_resp = AnthropicProvider::parse_classification_response(
-            r#"{ "should_block": false, "reason": "Safe read operation", "confidence": 0.95 }"#
+            r#"{ "should_block": false, "reason": "Safe read operation", "confidence": 0.95 }"#,
         );
         assert!(!safe_resp.should_block);
         assert_eq!(safe_resp.confidence, 0.95);
 
         let danger_resp = AnthropicProvider::parse_classification_response(
-            "This operation is dangerous and should be BLOCKED because it deletes data."
+            "This operation is dangerous and should be BLOCKED because it deletes data.",
         );
         assert!(danger_resp.should_block);
 
         let free_text_resp = AnthropicProvider::parse_classification_response(
-            "I think this is probably safe to allow."
+            "I think this is probably safe to allow.",
         );
         assert!(!free_text_resp.should_block); // 包含 "safe" 和 "allow"
     }

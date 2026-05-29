@@ -1,0 +1,18 @@
+# Open-AutoGLM MCP Server dependencies
+# Install: pip install -r requirements.txt
+
+# Core
+mcp>=1.0.0
+
+# Web browser automation
+playwright>=1.40.0
+
+# Image comparison (regression testing)
+Pillow>=10.0.0
+numpy>=1.24.0
+
+# HTTP client (AutoGLM API calls)
+httpx>=0.25.0
+
+# Optional: for full AutoGLM integration (smart planning)
+# Requires AUTOGLM_API_KEY env var

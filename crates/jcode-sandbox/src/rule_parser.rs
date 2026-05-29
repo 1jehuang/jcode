@@ -22,19 +22,14 @@ use std::sync::LazyLock;
 ///   "Bash(git status:*)"      -> tool=Bash, pattern="git status:*", match=Prefix
 ///   "Bash(git *)"            -> tool=Bash, pattern="git *", match=Wildcard
 ///   "Write"                   -> tool=Write, pattern="", match=Exact(全量)
-static RULE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^(\w+)(?:\((.*)\))?$"#).expect("rule regex must compile")
-});
+static RULE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"^(\w+)(?:\((.*)\))?$"#).expect("rule regex must compile"));
 
 /// 前缀模式检测: 模式以 * 结尾 (如 "git status:*")
-static PREFIX_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r".*:\*$").unwrap()
-});
+static PREFIX_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r".*:\*$").unwrap());
 
 /// 通配符检测: 模式包含 * 或 ?
-static WILDCARD_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[*?[\]]").unwrap()
-});
+static WILDCARD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[*?[\]]").unwrap());
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum ParseError {
@@ -83,11 +78,7 @@ impl PermissionRuleParser {
             .captures(trimmed)
             .ok_or_else(|| ParseError::InvalidFormat(trimmed.to_string()))?;
 
-        let tool_name = caps
-            .get(1)
-            .unwrap()
-            .as_str()
-            .to_string();
+        let tool_name = caps.get(1).unwrap().as_str().to_string();
 
         if tool_name.is_empty() {
             return Err(ParseError::EmptyToolName);
@@ -97,32 +88,47 @@ impl PermissionRuleParser {
 
         let (pattern, match_type) = match pattern_str {
             Some(ps) if ps.is_empty() => (
-                RulePattern { content: String::new(), match_type: RuleMatch::Exact },
+                RulePattern {
+                    content: String::new(),
+                    match_type: RuleMatch::Exact,
+                },
                 RuleMatch::Exact,
             ),
             Some(ps) => {
                 // 检测前缀模式: "cmd:*"
-if PREFIX_SUFFIX_RE.is_match(ps) || ps.ends_with(":*") {
+                if PREFIX_SUFFIX_RE.is_match(ps) || ps.ends_with(":*") {
                     (
-                        RulePattern { content: ps.to_string(), match_type: RuleMatch::Prefix },
+                        RulePattern {
+                            content: ps.to_string(),
+                            match_type: RuleMatch::Prefix,
+                        },
                         RuleMatch::Prefix,
                     )
                 } else if WILDCARD_RE.is_match(ps) {
                     // 包含通配符字符
                     (
-                        RulePattern { content: ps.to_string(), match_type: RuleMatch::Wildcard },
+                        RulePattern {
+                            content: ps.to_string(),
+                            match_type: RuleMatch::Wildcard,
+                        },
                         RuleMatch::Wildcard,
                     )
                 } else {
                     // 纯精确匹配
                     (
-                        RulePattern { content: ps.to_string(), match_type: RuleMatch::Exact },
+                        RulePattern {
+                            content: ps.to_string(),
+                            match_type: RuleMatch::Exact,
+                        },
                         RuleMatch::Exact,
                     )
                 }
             }
             None => (
-                RulePattern { content: String::new(), match_type: RuleMatch::Exact },
+                RulePattern {
+                    content: String::new(),
+                    match_type: RuleMatch::Exact,
+                },
                 RuleMatch::Exact,
             ),
         };
@@ -158,8 +164,7 @@ if PREFIX_SUFFIX_RE.is_match(ps) || ps.ends_with(":*") {
             rule.behavior = default_behavior;
         }
 
-        Ok(rule
-        )
+        Ok(rule)
     }
 
     /// 批量加载规则 (每行一条)
@@ -199,11 +204,7 @@ if PREFIX_SUFFIX_RE.is_match(ps) || ps.ends_with(":*") {
     /// 匹配工具调用到规则
     ///
     /// 返回第一个匹配的规则 (按优先级从高到低)
-    pub fn match_tool_call(
-        &self,
-        tool_name: &str,
-        input: &str,
-    ) -> Option<&PermissionRule> {
+    pub fn match_tool_call(&self, tool_name: &str, input: &str) -> Option<&PermissionRule> {
         for rule in &self.rules {
             if !Self::tool_matches(&rule.tool_name, tool_name) {
                 continue;
@@ -286,9 +287,7 @@ if PREFIX_SUFFIX_RE.is_match(ps) || ps.ends_with(":*") {
     /// 2. B 的匹配范围 ⊇ A 的匹配范围 (B 能匹配所有 A 能匹配的情况)
     ///
     /// Returns: (shadowed_indices, reason_for_each)
-    pub fn detect_shadowed_rules(
-        &self,
-    ) -> Vec<(usize, String)> {
+    pub fn detect_shadowed_rules(&self) -> Vec<(usize, String)> {
         let mut shadowed = Vec::new();
 
         for (i, rule_a) in self.rules.iter().enumerate() {
@@ -360,12 +359,10 @@ if PREFIX_SUFFIX_RE.is_match(ps) || ps.ends_with(":*") {
 
                 // 检查是否匹配相同的目标范围
                 if a.tool_name.eq_ignore_ascii_case(&b.tool_name) {
-                    let both_allow =
-                        matches!(a.behavior, DecisionBehavior::Allow)
-                            && matches!(b.behavior, DecisionBehavior::Allow);
-                    let both_deny =
-                        matches!(a.behavior, DecisionBehavior::Deny { .. })
-                            && matches!(b.behavior, DecisionBehavior::Deny { .. });
+                    let both_allow = matches!(a.behavior, DecisionBehavior::Allow)
+                        && matches!(b.behavior, DecisionBehavior::Allow);
+                    let both_deny = matches!(a.behavior, DecisionBehavior::Deny { .. })
+                        && matches!(b.behavior, DecisionBehavior::Deny { .. });
                     let one_allow_one_deny = (matches!(a.behavior, DecisionBehavior::Allow)
                         && matches!(b.behavior, DecisionBehavior::Deny { .. }))
                         || (matches!(a.behavior, DecisionBehavior::Deny { .. })
@@ -441,7 +438,12 @@ mod tests {
     #[test]
     fn test_parse_allow_prefix() {
         let p = PermissionRuleParser::new();
-        let r = p.parse_with_behavior("Allow:Read(*)", DecisionBehavior::Ask { reason: "x".into() }).unwrap();
+        let r = p
+            .parse_with_behavior(
+                "Allow:Read(*)",
+                DecisionBehavior::Ask { reason: "x".into() },
+            )
+            .unwrap();
         assert_eq!(r.behavior, DecisionBehavior::Allow);
     }
 
@@ -457,14 +459,22 @@ mod tests {
         let mut p = PermissionRuleParser::new();
         p.add_rule(PermissionRule {
             tool_name: "Bash".into(),
-            pattern: RulePattern { content: "git push".into(), match_type: RuleMatch::Exact },
-            behavior: DecisionBehavior::Deny { reason: "low pri deny".into() },
+            pattern: RulePattern {
+                content: "git push".into(),
+                match_type: RuleMatch::Exact,
+            },
+            behavior: DecisionBehavior::Deny {
+                reason: "low pri deny".into(),
+            },
             priority: 1,
             description: None,
         });
         p.add_rule(PermissionRule {
             tool_name: "Bash".into(),
-            pattern: RulePattern { content: "".into(), match_type: RuleMatch::Exact },
+            pattern: RulePattern {
+                content: "".into(),
+                match_type: RuleMatch::Exact,
+            },
             behavior: DecisionBehavior::Allow,
             priority: 10,
             description: Some("允许所有 Bash".into()),
@@ -479,14 +489,22 @@ mod tests {
         let mut p = PermissionRuleParser::new();
         p.add_rule(PermissionRule {
             tool_name: "Bash".into(),
-            pattern: RulePattern { content: "rm -rf *".into(), match_type: RuleMatch::Wildcard },
-            behavior: DecisionBehavior::Deny { reason: "dangerous".into() },
+            pattern: RulePattern {
+                content: "rm -rf *".into(),
+                match_type: RuleMatch::Wildcard,
+            },
+            behavior: DecisionBehavior::Deny {
+                reason: "dangerous".into(),
+            },
             priority: 5,
             description: None,
         });
         p.add_rule(PermissionRule {
             tool_name: "Bash".into(),
-            pattern: RulePattern { content: "rm -rf *".into(), match_type: RuleMatch::Wildcard },
+            pattern: RulePattern {
+                content: "rm -rf *".into(),
+                match_type: RuleMatch::Wildcard,
+            },
             behavior: DecisionBehavior::Allow,
             priority: 5,
             description: None,
@@ -499,13 +517,15 @@ mod tests {
     #[test]
     fn test_batch_load() {
         let mut p = PermissionRuleParser::new();
-        let rules = p.load_rules(
-            "# 这是注释\n\
+        let rules = p
+            .load_rules(
+                "# 这是注释\n\
              Allow:Read(*)\n\
              Deny:Bash(rm -rf /)\n\
              \n\
              Write(./src/*)",
-        ).unwrap();
+            )
+            .unwrap();
         assert_eq!(rules.len(), 3); // 注释和空行跳过
     }
 }

@@ -12,12 +12,8 @@ use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
 use crate::{
-    LspError, LspResult,
+    DiagnosticsManager, DocumentSyncManager, LspError, LspOperations, LspResult, LspResultCache,
     LspServerManager,
-    DocumentSyncManager,
-    DiagnosticsManager,
-    LspResultCache,
-    LspOperations,
 };
 
 /// 工作区 ID（唯一标识符）
@@ -147,14 +143,12 @@ impl MultiWorkspaceManager {
         }
 
         // 生成工作区 ID 和名称
-        let workspace_name = name
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| {
-                path.file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("workspace")
-                    .to_string()
-            });
+        let workspace_name = name.map(|s| s.to_string()).unwrap_or_else(|| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("workspace")
+                .to_string()
+        });
 
         let workspace_id = WorkspaceId(format!("ws_{}", uuid::Uuid::new_v4()));
 
@@ -165,10 +159,8 @@ impl MultiWorkspaceManager {
         );
 
         // 创建工作区组件
-        let server_manager = Arc::new(
-            LspServerManager::new()
-                .with_workspace(path.to_string_lossy().as_ref())
-        );
+        let server_manager =
+            Arc::new(LspServerManager::new().with_workspace(path.to_string_lossy().as_ref()));
 
         let document_sync = Arc::new(DocumentSyncManager::new());
         let diagnostics = Arc::new(DiagnosticsManager::new());
@@ -286,7 +278,10 @@ impl MultiWorkspaceManager {
     }
 
     /// 获取工作区实例
-    pub async fn get_workspace(&self, workspace_id: &WorkspaceId) -> Option<Arc<WorkspaceInstance>> {
+    pub async fn get_workspace(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Option<Arc<WorkspaceInstance>> {
         self.workspaces.read().await.get(workspace_id).cloned()
     }
 
@@ -307,31 +302,36 @@ impl MultiWorkspaceManager {
     }
 
     /// 根据文件路径确定所属工作区
-    pub async fn resolve_workspace_for_file(&self, file_path: &str) -> LspResult<Option<WorkspaceId>> {
+    pub async fn resolve_workspace_for_file(
+        &self,
+        file_path: &str,
+    ) -> LspResult<Option<WorkspaceId>> {
         let file_path_buf = PathBuf::from(file_path);
 
         // 查找包含该文件的工作区
         let best_match = {
             let workspaces = self.workspaces.read().await;
-            
+
             let mut best_match: Option<(WorkspaceId, usize)> = None;
-            
+
             for (id, workspace) in workspaces.iter() {
                 if file_path_buf.starts_with(&workspace.path) {
                     let depth = file_path_buf
                         .strip_prefix(&workspace.path)
                         .map(|p| p.components().count())
                         .unwrap_or(0);
-                    
+
                     match &best_match {
                         None => best_match = Some((id.clone(), depth)),
-                        Some((_, existing_depth)) => if depth < *existing_depth {
-                            best_match = Some((id.clone(), depth));
-                        },
+                        Some((_, existing_depth)) => {
+                            if depth < *existing_depth {
+                                best_match = Some((id.clone(), depth));
+                            }
+                        }
                     }
                 }
             }
-            
+
             best_match.map(|(id, _)| id)
         };
 
@@ -344,7 +344,9 @@ impl MultiWorkspaceManager {
         query: &str,
     ) -> LspResult<Vec<lsp_types::SymbolInformation>> {
         if !self.config.cross_workspace_refs {
-            return Err(LspError::StartFailed("Cross-workspace references disabled".to_string()));
+            return Err(LspError::StartFailed(
+                "Cross-workspace references disabled".to_string(),
+            ));
         }
 
         debug!("Searching for symbol '{}' across all workspaces", query);
@@ -360,10 +362,7 @@ impl MultiWorkspaceManager {
                     }
                 }
                 Err(e) => {
-                    warn!(
-                        "Failed to search in workspace '{}': {}",
-                        workspace.name, e
-                    );
+                    warn!("Failed to search in workspace '{}': {}", workspace.name, e);
                 }
             }
         }
@@ -394,14 +393,14 @@ impl MultiWorkspaceManager {
         for (id, workspace) in workspaces.iter() {
             // 获取该工作区中有错误的文件列表
             let files_with_errors = workspace.diagnostics.get_files_with_errors().await;
-            
+
             // 收集这些文件的诊断信息
             let mut workspace_diags = Vec::new();
             for (file_path, _error_count) in files_with_errors {
                 let file_diags = workspace.diagnostics.get_file_diagnostics(&file_path).await;
                 workspace_diags.extend(file_diags);
             }
-            
+
             all_diagnostics.insert(id.clone(), workspace_diags);
         }
 
@@ -432,20 +431,14 @@ impl MultiWorkspaceManager {
         let mut closed = Vec::new();
         for workspace_id in idle_workspaces {
             if let Err(e) = self.close_workspace(&workspace_id).await {
-                warn!(
-                    "Failed to close idle workspace '{}': {}",
-                    workspace_id, e
-                );
+                warn!("Failed to close idle workspace '{}': {}", workspace_id, e);
             } else {
                 closed.push(workspace_id);
             }
         }
 
         if !closed.is_empty() {
-            info!(
-                "Cleaned up {} idle workspaces",
-                closed.len()
-            );
+            info!("Cleaned up {} idle workspaces", closed.len());
         }
 
         closed

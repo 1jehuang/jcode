@@ -31,13 +31,22 @@ struct HandlerEntry {
 impl std::cmp::Ord for HandlerEntry {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         // 先按 priority 排序 (升序), 同 priority 按 id 排序 (保证稳定排序)
-        self.handler.priority()
+        self.handler
+            .priority()
             .cmp(&other.handler.priority())
             .then(self.id.cmp(&other.id))
     }
 }
-impl PartialOrd for HandlerEntry { fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(other)) } }
-impl PartialEq for HandlerEntry { fn eq(&self, other: &Self) -> bool { self.id == other.id } }
+impl PartialOrd for HandlerEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for HandlerEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
 impl Eq for HandlerEntry {}
 
 /// Hook EventBus — 发布/订阅核心
@@ -224,11 +233,7 @@ impl HookEventBus {
     }
 
     /// 便捷方法: 发送 SsrfCheck 事件
-    pub async fn emit_ssrf_check(
-        &self,
-        url: &str,
-        session_id: Option<String>,
-    ) -> bool {
+    pub async fn emit_ssrf_check(&self, url: &str, session_id: Option<String>) -> bool {
         use crate::events::{HookEvent, SsrfCheckEvent};
 
         let event = HookEventData::SsrfCheck(SsrfCheckEvent {
@@ -260,7 +265,8 @@ impl HookEventBus {
     /// 列出所有已注册的事件类型和对应的 Handler 数量
     pub async fn list_registered_types(&self) -> Vec<(HookEventType, usize)> {
         let handlers = self.handlers.read().await;
-        handlers.iter()
+        handlers
+            .iter()
             .map(|(k, v)| (k.clone(), v.len()))
             .collect::<Vec<_>>()
     }
@@ -269,7 +275,10 @@ impl HookEventBus {
     pub async fn list_handlers_for(&self, event_type: &HookEventType) -> Vec<(usize, String)> {
         let handlers = self.handlers.read().await;
         match handlers.get(event_type) {
-            Some(list) => list.iter().map(|e| (e.id, e.handler.name().to_string())).collect(),
+            Some(list) => list
+                .iter()
+                .map(|e| (e.id, e.handler.name().to_string()))
+                .collect(),
             None => vec![],
         }
     }
@@ -293,7 +302,8 @@ mod tests {
             HookAction::Allow
         });
 
-        bus.register(HookEventType::SessionStart, Arc::new(handler)).await;
+        bus.register(HookEventType::SessionStart, Arc::new(handler))
+            .await;
 
         let event = HookEventData::SessionStart(SessionStartEvent {
             base: HookEvent::new(HookEventType::SessionStart, None),
@@ -320,9 +330,12 @@ mod tests {
             panic!("This should not be reached!")
         });
 
-        bus.register(HookEventType::PreToolCall, Arc::new(handler1)).await;
-        bus.register(HookEventType::PreToolCall, Arc::new(handler2)).await;
-        bus.register(HookEventType::PreToolCall, Arc::new(handler3)).await;
+        bus.register(HookEventType::PreToolCall, Arc::new(handler1))
+            .await;
+        bus.register(HookEventType::PreToolCall, Arc::new(handler2))
+            .await;
+        bus.register(HookEventType::PreToolCall, Arc::new(handler3))
+            .await;
 
         let event = HookEventData::PreToolCall(PreToolCallEvent {
             base: HookEvent::new(HookEventType::PreToolCall, None),
@@ -347,14 +360,17 @@ mod tests {
         let h1 = {
             let eo = eo.clone();
             ClosureHandler::new("p10").with_priority(10).wrap(move |e| {
-                eo.write().await.push(10); HookAction::Allow
+                eo.write().await.push(10);
+                HookAction::Allow
             })
         };
         // Note: The closure approach above won't work directly. Simplifying:
 
         // Just verify that the count works
         let _h1 = handler;
-        let count = bus.handler_count(&HookEventType::Custom("test".into())).await;
+        let count = bus
+            .handler_count(&HookEventType::Custom("test".into()))
+            .await;
         assert_eq!(count, 3);
     }
 
@@ -365,12 +381,20 @@ mod tests {
         struct OnceHandler;
         #[async_trait::async_trait]
         impl HookHandler for OnceHandler {
-            async fn handle(&self, _e: &HookEventData) -> HookAction { HookAction::Allow }
-            fn name(&self) -> &str { "once" }
-            fn once(&self) -> bool { true }
+            async fn handle(&self, _e: &HookEventData) -> HookAction {
+                HookAction::Allow
+            }
+            fn name(&self) -> &str {
+                "once"
+            }
+            fn once(&self) -> bool {
+                true
+            }
         }
 
-        let id = bus.register(HookEventType::SessionEnd, Arc::new(OnceHandler)).await;
+        let id = bus
+            .register(HookEventType::SessionEnd, Arc::new(OnceHandler))
+            .await;
 
         // Emit twice
         let event = HookEventData::SessionEnd(SessionEndEvent {
@@ -380,10 +404,10 @@ mod tests {
             duration_secs: 0.0,
             total_turns: 0,
         });
-        
+
         let _ = bus.emit(event).await;
         // After first emit, the once handler should be removed
-        
+
         let count = bus.handler_count(&HookEventType::SessionEnd).await;
         assert_eq!(count, 0, "Once handler should auto-remove after first call");
     }
@@ -392,14 +416,17 @@ mod tests {
     async fn test_disable_bus() {
         let bus = HookEventBus::new();
 
-        let handler = ClosureHandler::new("no-run", |_event| {
-            panic!("Should not run when disabled")
-        });
-        bus.register(HookEventType::SsrfCheck, Arc::new(handler)).await;
+        let handler =
+            ClosureHandler::new("no-run", |_event| panic!("Should not run when disabled"));
+        bus.register(HookEventType::SsrfCheck, Arc::new(handler))
+            .await;
 
         bus.disable().await;
 
         let action = bus.emit_ssrf_check("http://example.com", None).await;
-        assert!(matches!(action, HookAction::Allow), "Disabled bus should always allow");
+        assert!(
+            matches!(action, HookAction::Allow),
+            "Disabled bus should always allow"
+        );
     }
 }

@@ -1,13 +1,17 @@
-use std::sync::Arc;
 use async_trait::async_trait;
 use carpai_internal::inference_backend::*;
+use std::sync::Arc;
 
 pub struct MockInferenceBackend;
 
 fn extract_text(content: &ChatContent) -> String {
     match content {
         ChatContent::Text(s) => s.clone(),
-        ChatContent::Parts(parts) => parts.iter().filter_map(|p| p.text.clone()).collect::<Vec<_>>().join(" "),
+        ChatContent::Parts(parts) => parts
+            .iter()
+            .filter_map(|p| p.text.clone())
+            .collect::<Vec<_>>()
+            .join(" "),
     }
 }
 
@@ -52,13 +56,14 @@ impl InferenceBackend for MockInferenceBackend {
     async fn stream_chat(
         &self,
         _request: ChatCompletionRequest,
-    ) -> Result<Box<dyn tokio_stream::Stream<Item = Result<StreamChunk, InferenceError>> + Send>, InferenceError> {
+    ) -> Result<
+        Box<dyn tokio_stream::Stream<Item = Result<StreamChunk, InferenceError>> + Send>,
+        InferenceError,
+    > {
         Ok(Box::new(tokio_stream::iter(vec![])))
     }
 
-    async fn list_models_with_routing(
-        &self,
-    ) -> Result<Vec<RoutedModelInfo>, InferenceError> {
+    async fn list_models_with_routing(&self) -> Result<Vec<RoutedModelInfo>, InferenceError> {
         Ok(vec![])
     }
 

@@ -2,24 +2,24 @@
 //!
 //! 用于捕捉代码库中的跨文件、跨模块依赖关系。
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use serde::{Serialize, Deserialize};
 
 /// 知识图谱节点
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KGNode {
-    pub id: String,          // 唯一标识符 (e.g., "crate::module::FunctionName")
-    pub name: String,        // 符号名称
-    pub kind: NodeType,      // 类型 (Function, Struct, etc.)
-    pub file_path: String,   // 所在文件路径
-    pub summary: String,     // AI 生成的功能摘要
+    pub id: String,        // 唯一标识符 (e.g., "crate::module::FunctionName")
+    pub name: String,      // 符号名称
+    pub kind: NodeType,    // 类型 (Function, Struct, etc.)
+    pub file_path: String, // 所在文件路径
+    pub summary: String,   // AI 生成的功能摘要
 }
 
 /// 知识图谱边（关系）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KGEdge {
-    pub source: String,      // 源节点 ID
-    pub target: String,      // 目标节点 ID
+    pub source: String,         // 源节点 ID
+    pub target: String,         // 目标节点 ID
     pub relation: RelationType, // 关系类型 (Calls, Inherits, Uses)
 }
 
@@ -37,10 +37,10 @@ pub enum NodeType {
 /// 关系类型
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RelationType {
-    Calls,       // 函数调用
-    Inherits,    // 继承/实现
-    Uses,        // 使用类型/变量
-    Imports,     // 模块导入
+    Calls,    // 函数调用
+    Inherits, // 继承/实现
+    Uses,     // 使用类型/变量
+    Imports,  // 模块导入
 }
 
 /// 知识图谱管理器
@@ -68,7 +68,8 @@ impl KnowledgeGraph {
 
     /// 添加关系
     pub fn add_edge(&mut self, edge: KGEdge) {
-        self.adjacency_list.entry(edge.source.clone())
+        self.adjacency_list
+            .entry(edge.source.clone())
             .or_insert_with(HashSet::new)
             .insert(edge.target.clone());
         self.edges.push(edge);
@@ -77,7 +78,8 @@ impl KnowledgeGraph {
     /// 查询节点的直接依赖
     pub fn get_dependencies(&self, node_id: &str) -> Vec<&KGNode> {
         if let Some(neighbors) = self.adjacency_list.get(node_id) {
-            neighbors.iter()
+            neighbors
+                .iter()
                 .filter_map(|id| self.nodes.get(id))
                 .collect()
         } else {
@@ -87,7 +89,8 @@ impl KnowledgeGraph {
 
     /// 影响范围分析：找出所有引用了该节点的节点（反向查询）
     pub fn get_impact_analysis(&self, target_id: &str) -> Vec<&KGNode> {
-        self.edges.iter()
+        self.edges
+            .iter()
             .filter(|e| e.target == target_id)
             .filter_map(|e| self.nodes.get(&e.source))
             .collect()

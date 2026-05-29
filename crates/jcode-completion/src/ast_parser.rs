@@ -64,7 +64,7 @@ impl AstTree {
     }
 
     /// Get the node at a specific byte position
-    pub fn get_node_at_position(&self, byte_offset: usize) -> Option<tree_sitter::Node> {
+    pub fn get_node_at_position(&self, byte_offset: usize) -> Option<tree_sitter::Node<'_>> {
         let root = self.tree.root_node();
         Self::find_node_at_position(root, byte_offset)
     }
@@ -115,10 +115,7 @@ impl AstTree {
     }
 
     /// Extract scope information from a node
-    fn extract_scope_from_node(
-        &self,
-        node: tree_sitter::Node,
-    ) -> Option<(String, Option<String>)> {
+    fn extract_scope_from_node(&self, node: tree_sitter::Node) -> Option<(String, Option<String>)> {
         match self.language {
             Language::Rust => self.extract_rust_scope(node),
             Language::TypeScript => self.extract_ts_scope(node),
@@ -127,10 +124,7 @@ impl AstTree {
     }
 
     /// Extract Rust-specific scope information
-    fn extract_rust_scope(
-        &self,
-        node: tree_sitter::Node,
-    ) -> Option<(String, Option<String>)> {
+    fn extract_rust_scope(&self, node: tree_sitter::Node) -> Option<(String, Option<String>)> {
         match node.kind() {
             "function_item" => {
                 let name = self.get_node_name(node);
@@ -154,18 +148,13 @@ impl AstTree {
                 let name = self.get_node_name(node);
                 Some(("module".to_string(), name))
             }
-            "closure_expression" => {
-                Some(("closure".to_string(), None))
-            }
+            "closure_expression" => Some(("closure".to_string(), None)),
             _ => None,
         }
     }
 
     /// Extract TypeScript-specific scope information
-    fn extract_ts_scope(
-        &self,
-        node: tree_sitter::Node,
-    ) -> Option<(String, Option<String>)> {
+    fn extract_ts_scope(&self, node: tree_sitter::Node) -> Option<(String, Option<String>)> {
         match node.kind() {
             "function_declaration" | "arrow_function" => {
                 let name = self.get_node_name(node);
@@ -188,10 +177,7 @@ impl AstTree {
     }
 
     /// Extract Python-specific scope information
-    fn extract_python_scope(
-        &self,
-        node: tree_sitter::Node,
-    ) -> Option<(String, Option<String>)> {
+    fn extract_python_scope(&self, node: tree_sitter::Node) -> Option<(String, Option<String>)> {
         match node.kind() {
             "function_definition" => {
                 let name = self.get_node_name(node);
@@ -288,7 +274,8 @@ impl AstTree {
             // Search for variable declaration in parent scope
             for i in 0..parent.child_count() {
                 if let Some(sibling) = parent.child(i) {
-                    if sibling.kind() == "let_declaration" || sibling.kind() == "variable_declarator"
+                    if sibling.kind() == "let_declaration"
+                        || sibling.kind() == "variable_declarator"
                     {
                         let name_node = sibling.child_by_field_name("name")?;
                         if self.node_text(name_node) == var_name {
@@ -312,11 +299,7 @@ impl AstTree {
         symbols
     }
 
-    fn extract_symbols_recursive(
-        &self,
-        node: tree_sitter::Node,
-        symbols: &mut Vec<SymbolInfo>,
-    ) {
+    fn extract_symbols_recursive(&self, node: tree_sitter::Node, symbols: &mut Vec<SymbolInfo>) {
         // Check if this node is a symbol definition
         if let Some(symbol) = self.extract_symbol_from_node(node) {
             symbols.push(symbol);

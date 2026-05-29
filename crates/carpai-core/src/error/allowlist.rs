@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -74,12 +74,12 @@ impl AllowlistManager {
         let defaults = Self::get_default_entries();
         let entries = self.entries.clone();
         let categories = self.categories.clone();
-        
+
         tokio::spawn(async move {
             for entry in defaults {
                 let mut entries_lock = entries.write().await;
                 let _ = entries_lock.insert(entry.tool_name.clone(), entry.clone());
-                
+
                 let mut categories_lock = categories.write().await;
                 categories_lock
                     .entry(entry.category)
@@ -91,13 +91,17 @@ impl AllowlistManager {
 
     fn get_default_entries() -> Vec<AllowlistEntry> {
         let now = chrono::Utc::now();
-        
+
         vec![
             AllowlistEntry {
                 tool_name: "file_read".to_string(),
                 description: "Read file contents".to_string(),
                 category: ToolCategory::ReadOnly,
-                allowed_args: vec!["path".to_string(), "offset".to_string(), "length".to_string()],
+                allowed_args: vec![
+                    "path".to_string(),
+                    "offset".to_string(),
+                    "length".to_string(),
+                ],
                 blocked_args: vec![],
                 requires_confirmation: false,
                 created_at: now,
@@ -198,7 +202,7 @@ impl AllowlistManager {
         let entries = self.entries.read().await;
         if let Some(entry) = entries.get(tool_name) {
             let args_check = self.check_args(entry, tool_args);
-            
+
             if !args_check.allowed {
                 return CheckResult {
                     allowed: false,
@@ -284,17 +288,20 @@ impl AllowlistManager {
 
     pub async fn add_entry(&self, entry: AllowlistEntry) -> Result<()> {
         let mut entries = self.entries.write().await;
-        
+
         if entries.len() >= self.config.max_list_size {
             return Err(anyhow!("Allowlist is full"));
         }
 
         if entries.contains_key(&entry.tool_name) {
-            return Err(anyhow!("Tool '{}' is already in allowlist", entry.tool_name));
+            return Err(anyhow!(
+                "Tool '{}' is already in allowlist",
+                entry.tool_name
+            ));
         }
 
         entries.insert(entry.tool_name.clone(), entry.clone());
-        
+
         let mut categories = self.categories.write().await;
         categories
             .entry(entry.category)
@@ -306,7 +313,9 @@ impl AllowlistManager {
 
     pub async fn remove_entry(&self, tool_name: &str) -> Result<()> {
         let mut entries = self.entries.write().await;
-        let entry = entries.remove(tool_name).ok_or_else(|| anyhow!("Tool not found"))?;
+        let entry = entries
+            .remove(tool_name)
+            .ok_or_else(|| anyhow!("Tool not found"))?;
 
         let mut categories = self.categories.write().await;
         if let Some(tools) = categories.get_mut(&entry.category) {
@@ -318,7 +327,9 @@ impl AllowlistManager {
 
     pub async fn update_entry(&self, tool_name: &str, updated: AllowlistEntry) -> Result<()> {
         let mut entries = self.entries.write().await;
-        let existing = entries.get(tool_name).ok_or_else(|| anyhow!("Tool not found"))?;
+        let existing = entries
+            .get(tool_name)
+            .ok_or_else(|| anyhow!("Tool not found"))?;
 
         let old_category = existing.category.clone();
         let new_category = updated.category.clone();

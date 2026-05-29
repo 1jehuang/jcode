@@ -126,7 +126,9 @@ pub struct ServerConfig {
     pub tls_cert_path: Option<PathBuf>,
 }
 
-fn default_timeout() -> u64 { 30 }
+fn default_timeout() -> u64 {
+    30
+}
 
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -162,7 +164,9 @@ pub struct AuthConfig {
     pub token_refresh_secs: u64,
 }
 
-fn default_token_refresh() -> u64 { 3600 } // 1 hour
+fn default_token_refresh() -> u64 {
+    3600
+} // 1 hour
 
 impl Default for AuthConfig {
     fn default() -> Self {
@@ -231,13 +235,27 @@ pub struct PerformanceConfig {
     pub rate_limit_per_second: f64,
 }
 
-fn default_concurrency() -> usize { 10 }
-fn default_buffer_size() -> usize { 8192 }
-fn default_max_retries() -> u32 { 3 }
-fn default_retry_delay() -> u64 { 1000 }
-fn default_true() -> bool { true }
-fn default_request_timeout() -> u64 { 120 }
-fn default_rate_limit() -> f64 { 100.0 }
+fn default_concurrency() -> usize {
+    10
+}
+fn default_buffer_size() -> usize {
+    8192
+}
+fn default_max_retries() -> u32 {
+    3
+}
+fn default_retry_delay() -> u64 {
+    1000
+}
+fn default_true() -> bool {
+    true
+}
+fn default_request_timeout() -> u64 {
+    120
+}
+fn default_rate_limit() -> f64 {
+    100.0
+}
 
 impl Default for PerformanceConfig {
     fn default() -> Self {
@@ -277,8 +295,12 @@ pub struct OfflineConfig {
     pub auto_sync_on_reconnect: bool,
 }
 
-fn default_offline_cache_age() -> u64 { 24 }
-fn default_max_queue() -> usize { 1000 }
+fn default_offline_cache_age() -> u64 {
+    24
+}
+fn default_max_queue() -> usize {
+    1000
+}
 
 impl Default for OfflineConfig {
     fn default() -> Self {

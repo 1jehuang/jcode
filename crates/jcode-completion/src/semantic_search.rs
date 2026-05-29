@@ -32,7 +32,9 @@ impl Embedding {
             return 0.0;
         }
 
-        let dot_product: f32 = self.values.iter()
+        let dot_product: f32 = self
+            .values
+            .iter()
             .zip(other.values.iter())
             .map(|(a, b)| a * b)
             .sum();
@@ -113,7 +115,11 @@ impl SemanticCompleter {
     }
 
     /// Find semantically similar snippets to the query
-    pub async fn search_similar(&self, query_embedding: &Embedding, language: Option<&str>) -> Vec<(CodeSnippet, f32)> {
+    pub async fn search_similar(
+        &self,
+        query_embedding: &Embedding,
+        language: Option<&str>,
+    ) -> Vec<(CodeSnippet, f32)> {
         let snippets = self.snippets.read();
         let mut results = Vec::new();
 

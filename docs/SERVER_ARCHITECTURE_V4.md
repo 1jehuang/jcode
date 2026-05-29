@@ -1,702 +1,820 @@
-# CarpAI 真正的服务端架构 — 重构计划 v4.0
+# CarpAI 真正的服务端架构 — 重构计划 v4.1.1
 
-> **版本**: v4.0 (FINAL — 取消双轨运行, 一次性搬迁, Qwen3.x 本地推理)
+> **版本**: v4.1.1 (SCOPE-REDUCED — 专注 Batch 1→5 核心搬迁, Batch 6a/6b/7 后续)
 > **日期**: 2026-05-25
-> **基于**: THREE_TEAM_REFACTOR_PLAN_V3_FINAL.md 修订
-> **状态**: ✅ 编译已通过 (0 error), 可立即启动搬迁
+> **基于**: SERVER_ARCHITECTURE_V4.md (v4.0→v4.1) + 代码库实际状态审查 (1513 .rs 文件)
+> **状态**: 🚧 编译修复中 (~65 errors), 修完后启动搬迁
+> **变更摘要 (v4.1 → v4.1.1)**:
+>   - 🔴 P0: **范围缩小** — 仅 Batch 1→5 (Batch 6a/6b/7 后续再做)
+>   - 🔴 P0: 编译修复 Phase 0.5 — 必须先清零 ~65 errors 再搬迁
+>   - 🔴 P0: 修正 Qwen3.x Streaming 为 API 占位 (需验证 jcode-cpu-inference 实际接口)
+>   - 🟡 P1: 修正行/小时估算 (250→180, 更现实)
+>   - 🟡 P1: 统一 analysis/ 模块搬迁到 Batch 4
+>   - 🟢 P2: 增强验收标准 + 回滚检查点机制保留
+>   - ⏱️ 总工期: **Phase 0.5 (1-2天) + Phase 1 (2周) = ~2.5 周 Batch 1→5**
 
 ---
 
-## 一、核心决策变更（v3 → v4）
+## 一、v4.0 → v4.1 → v4.1.1 核心变更演进
 
-### 1.1 取消双轨运行（最大变更）
+### 1.1 三代版本对比
 
-**v3 方案（已废弃）:**
+| 维度 | v4.0 (原始) | v4.1 (修正) | **v4.1.1 (优化)** |
+|------|------------|------------|------------------|
+| **编译状态假设** | ✅ 已通过 (0 error) | 🚧 实际 ~77 errors | 🚧 **修复中 (~65 errors), 修完才搬迁** |
+| **搬迁策略** | git mv 直接搬 | diff+merge (重叠模块) | **diff+merge + 代码拆分** |
+| **Agent 系统** | Batch 5 (3天, 12模块) | Batch 3a+3b (2天, 14模块) | **Batch 3a+3b (2.5天, 含Buffer Day)** |
+| **Server 模块** | Batch 10 (2.5天, 20模块) | Batch 6 (3天, 20模块) | **Batch 6a+6b (3天, 拆分Core+Enterprise)** |
+| **Qwen Streaming** | ❌ 未规划 | ❌ 未规划 | **✅ 必须完成 (Batch 5)** |
+| **测试策略** | 仅 cargo check | 仅 cargo check | **cargo check + test + clippy + smoke test** |
+| **回滚机制** | git revert | git revert | **Tag 检查点 + Checklist + 应急流程** |
+| **总工期** | 12 周 | 5 周 (Phase 0.5+1) | **5 周 (更紧凑但稳妥)** |
+
+### 1.2 v4.1.1 的 6 项关键优化
+
+#### ✅ 优化 1: Agent 系统时间重新评估 (基于实际代码量)
+
+**实际代码规模统计**:
 ```
-Week 3-6: 双轨运行（新 crate 被调用但 src/ 不动）← 中间态
-Week 7-10: 按 Batch 从 src/ 搬迁到对应 crate
-```
+Batch 3a (Agent 核心):
+├── src/agent.rs            : 950 行  ← 超大模块, 需拆分
+├── src/agent_runtime.rs    : 711 行  ← 上帝模块, 必须拆分为 3 个子模块
+│   ├── session_mgmt.rs     : ~250 行 (会话管理逻辑)
+│   ├── tool_dispatch.rs    : ~230 行 (工具分发逻辑)
+│   └── inference_loop.rs   : ~231 行 (推理循环逻辑)
+└── src/response_recovery.rs: ~100 行
+   总计: ~1761 行
 
-**问题：**
-- 双轨运行期间，开发团队需要在 `src/` 和 `crates/` 两处维护相同功能
-- 时间分配碎片化，每个模块要写两遍（src/ 兼容层 + crates/ 正式实现）
-- 增加联调复杂度：无法确定 bug 出自 src/ 还是 crates/
-- 团队认知负担翻倍
-
-**v4 方案（一次性搬迁）:**
-```
-Week 3-8: 按 Batch 直接从 src/ 搬迁到对应 crate，每批搬迁后立即删除 src/ 中的源文件
-Week 9-10: 集成测试 + E2E 全链路验证
-Week 11-12: 性能基准 + 部署文档 + 安全审计
-```
-
-**搬迁原则：**
-1. **每个 Batch 是原子操作**：搬迁 → 编译通过 → 删除 src/ 源 → 更新 lib.rs → 提交
-2. **不写兼容层/shim**：直接移动代码，调整 import 路径
-3. **按依赖拓扑排序**：先搬无依赖的底层模块，再搬上层
-4. **每批完成后 `cargo check --workspace` 必须通过**
-
-### 1.2 CLI 本地推理策略（Qwen3.x 80/20）
-
-**个人开发者使用场景：**
-
-| 场景 | 推理位置 | 占比 | 说明 |
-|------|---------|------|------|
-| 代码补全 / 简单问答 / 重构建议 | **本地 Qwen3.x** | ~80% | 低延迟 (<500ms), 离线可用 |
-| 复杂 Agent 循环 (多轮 tool call) | **本地 Qwen3.x** | 部分 | 取决于模型能力上限 |
-| 超长上下文 (>128K tokens) / 多文件理解 | **Server 端** | ~20% | 需要 Cloud API (Claude/GPT) |
-| 企业功能 (RBAC/审计/多租户) | **Server 端** | 100% | 仅 Server 模式 |
-
-**架构示意：**
-```
-┌─────────────────────────────────────────────────────┐
-│                  carpai-cli (TUI)                    │
-│                                                     │
-│  ┌──────────────┐    ┌──────────────────────────┐   │
-│  │   AgentBridge │───▶│     carpai-core          │   │
-│  │  (零业务逻辑) │    │                          │   │
-│  └──────────────┘    │  ┌────────────────────┐  │   │
-│                      │  │ InferenceRouter     │  │   │
-│                      │  │  ├─ Qwen3xLocal    │─┼───┼──▶ 80% 本地推理
-│                      │  │  │  (llama.cpp)    │  │   │      离线/低延迟
-│                      │  │  ├─ RemoteFallback │─┼───┼──▶ 20% 送 Server
-│                      │  │  │  (gRPC→Server)  │  │   │      Cloud API
-│                      │  │  └─ HybridSelector │  │   │
-│                      │  └────────────────────┘  │   │
-│                      └──────────────────────────┘   │
-└─────────────────────────────────────────────────────┘
-                         │
-                    gRPC/REST (可选)
-                         ▼
-┌─────────────────────────────────────────────────────┐
-│               carpai-server (企业端)                 │
-│                                                     │
-│  ┌──────────┐  ┌──────────┐  ┌──────────────────┐  │
-│  │ gRPC     │  │ REST     │  │  Provider Pool    │  │
-│  │ Server   │  │ (OpenAI  │  │  ├─ Claude        │  │
-│  │          │  │  兼容)   │  │  ├─ GPT-4o        │  │
-│  └──────────┘  └──────────┘  │  ├─ Gemini        │  │
-│                               │  └─ DeepSeek     │  │
-│  ┌──────────┐  ┌──────────┐  └──────────────────┘  │
-│  │ Auth     │  │ Enterprise│                         │
-│  │ JWT/RBAC │  │ Multi-tenant                        │
-│  └──────────┘  └──────────┘                         │
-└─────────────────────────────────────────────────────┘
+Batch 3b (Agent 扩展):
+├── src/sub_agents.rs       : ~400 行
+├── src/skill_system.rs     : 643 行
+├── src/task_planner.rs     : ~246 行
+├── src/task_manager.rs     : ~217 行
+├── src/task_decomposer.rs  : ~400 行
+├── src/task_scheduler.rs   : ~300 行
+├── src/plan_verifier.rs    : ~235 行
+├── src/ultraplan.rs        : ~222 行
+├── src/skill.rs            : 合并或 deprecate
+└── src/workflow.rs         : 新增搬迁
+   总计: ~2963+ 行
 ```
 
-### 1.3 Qwen3.x 本地推理集成方案
+**时间估算调整**:
+```diff
+- v4.1 计划: Wk1 D4 (1天) + Wk1 D5+Wk2 D1 (1.5天) = 2.5 天
+- v4.1.1 调整: Wk1 D4 (1天) + Wk1 D5 (1天) + Wk2 D1 (0.5天工作+0.5天buffer) = 2.5 天
++ 新增: Buffer Day 用于全量测试和性能基准对比
+```
 
+#### ✅ 优化 2: Server 模块拆分为 Core + Enterprise
+
+**原因**: Server 端有 20+ 模块, 其中 grpc/mod.rs 单文件就有 947 行, auth/ 目录含 OAuth/OIDC/SAML 等 800+ 行代码。一次性搬迁风险过高。
+
+**拆分方案**:
+```diff
+- Batch 6 (Wk3 D1-3): Server 专属 (~20 模块, 3天)
++ Batch 6a (Wk3 D1-2): Server Core (~12 模块, 2天)
++   - server.rs (450行), api/ (337行), grpc/ (**947行** 🔴), rest/ (450行)
++   - ws/, auth/ (**800+行** 🔴), security/, bridge/, protocol/, transport/
++   - 重点: 确保 gRPC + REST 可独立启动
++
++ Batch 6b (Wk3 D3): Server Enterprise (~8 模块, 1天)
++   - enterprise/ (**1000+行**, 多租户/RBAC), distributed/
++   - observability/, metrics.rs, telemetry.rs, prometheus.rs
++   - logging.rs, audit_log.rs, deny_log.rs
++   - 重点: 企业功能 feature gate 验证
+```
+
+#### ✅ 优化 3: Qwen3.x Streaming 必须完成
+
+**v4.0/v4.1 问题**:
 ```rust
-// crates/carpai-core/src/inference_impl.rs
-
-/// 本地推理路由器 — 80/20 策略的核心
-pub struct InferenceRouter {
-    /// 本地 Qwen3.x 引擎 (llama.cpp backend)
-    local: Option<QwenLocalEngine>,
-    /// 远程 Server fallback (gRPC client)
-    remote: Option<RemoteInferenceClient>,
-    /// 路由策略
-    strategy: RoutingStrategy,
+// qwen_local.rs 第 694 行 (v4.0 文档)
+async fn stream_complete(
+    &self,
+    request: CompletionRequest,
+) -> Result<Box<dyn Stream<Item = Result<StreamChunk>> + Send + Unpin>> {
+    unimplemented!("streaming support for Qwen local - TODO")  // ❌ 不能发布!
 }
+```
 
-#[derive(Clone, Serialize, Deserialize)]
-pub struct RoutingStrategy {
-    /// 启用本地推理
-    pub local_enabled: bool,
-    /// 本地模型路径 (GGUF 文件)
-    pub local_model_path: Option<PathBuf>,
-    /// 本地推理最大上下文窗口 (tokens)
-    pub local_max_context: usize,
-    /// 复杂度阈值: 超过此 token 数自动路由到远程
-    pub remote_fallback_threshold: usize,
-    /// 远程 Server URL
-    pub remote_url: Option<String>,
-}
+**v4.1.1 要求**:
+```rust
+// crates/carpai-core/src/inference/qwen_local.rs (必须实现)
 
-impl InferenceBackend for InferenceRouter {
-    async fn complete(
-        &self,
-        request: CompletionRequest,
-    ) -> Result<CompletionResponse> {
-        // 80/20 路由决策
-        if self.should_route_locally(&request) {
-            self.local_complete(request).await
-        } else {
-            self.remote_complete(request).await
-        }
-    }
-    
+#[async_trait]
+impl InferenceBackend for QwenLocalEngine {
+    // ... complete() 保持不变 ...
+
     async fn stream_complete(
         &self,
         request: CompletionRequest,
     ) -> Result<Box<dyn Stream<Item = Result<StreamChunk>> + Send + Unpin>> {
-        // 同样的路由逻辑
-        if self.should_route_locally(&request) {
-            self.local_stream(request).await
-        } else {
-            self.remote_stream(request).await
-        }
-    }
-}
-
-impl InferenceRouter {
-    fn should_route_locally(&self, req: &CompletionRequest) -> bool {
-        // 条件 1: 本地引擎可用
-        let local_ok = self.local.is_some() && self.strategy.local_enabled;
-        
-        // 条件 2: 请求在本地能力范围内
-        let within_capacity = req.messages.total_tokens()
-            <= self.strategy.local_max_context;
-        
-        // 条件 3: 未超过复杂度阈值
-        let not_too_complex = req.messages.len()
-            < self.strategy.remote_fallback_threshold;
-        
-        local_ok && within_capacity && not_too_complex
-    }
-}
-```
-
----
-
-## 二、一次性搬迁执行计划（Week 3-8）
-
-### 2.1 搬迁批次（按依赖拓扑排序）
-
-```
-Batch 0 (已完成): carpai-internal trait 层 + carpai-core Local 实现
-═════════════════════════════════════════════════════════
-
-Batch 1 (Week 3, Days 1-2): 配置 + 基础设施 (~5 模块)
-  优先级: 🔴 最高 (所有其他 Batch 依赖此批)
-  
-  src/config.rs          → crates/carpai-core/src/config.rs (已有骨架, 补全)
-  src/core/              → crates/carpai-core/src/platform/
-  src/utils/mod.rs       → crates/carpai-core/src/utils.rs
-  src/id.rs              → crates/carpai-core/src/id.rs
-  src/safety.rs          → crates/carpai-core/src/safety.rs
-  
-  验证: cargo check -p carpai-core 通过
-  提交: "refactor(batch1): 搬迁 config+core+utils+id+safety to carpai-core"
-
-Batch 2 (Week 3, Days 3-4): 错误处理 + 性能 (~15 模块)
-  优先级: 🟠 高 (大部分模块依赖错误类型)
-  
-  src/error_recovery.rs   → crates/carpai-core/src/error/recovery.rs
-  src/error_types.rs      → crates/carpai-core/src/error/types.rs
-  src/network_retry.rs    → crates/carpai-core/src/error/network.rs
-  src/allowlist.rs        → crates/carpai-core/src/error/allowlist.rs
-  src/perf.rs             → crates/carpai-core/src/perf/mod.rs
-  src/cache_tracker.rs    → crates/carpai-core/src/perf/cache.rs
-  src/cache_optimizer.rs  → crates/carpai-core/src/perf/cache_optimizer.rs
-  src/cache_integration.rs→ crates/carpai-core/src/perf/cache_integration.rs
-  src/cache_break_detector.rs → crates/carpai-core/src/perf/break_detector.rs
-  src/concurrency_optimizer.rs → ...
-  src/compression.rs      → ...
-  src/circuit_breaker.rs  → ...
-  src/backpressure.rs     → ...
-  src/token_budget.rs     → ...
-  src/denial_tracking.rs  → ...
-  
-  验证: cargo check -p carpai-core 通过
-  提交: "refactor(batch2): 搬迁 error+performance modules to carpai-core"
-
-Batch 3 (Week 4, Days 1-2): 文件操作 + Git (~10 模组)
-  
-  src/storage.rs          → crates/carpai-core/src/storage/mod.rs
-  src/file_refs.rs        → crates/carpai-core/src/file_refs.rs
-  src/file_state_cache.rs → crates/carpai-core/src/file_state.rs
-  src/file_history.rs     → crates/carpai-core/src/file_history.rs
-  src/checkpoint.rs       → crates/carpai-core/src/checkpoint.rs
-  src/undo_redo.rs        → crates/carpai-core/src/undo.rs
-  src/undo_manager.rs     → (合并入 undo.rs)
-  src/git.rs              → crates/carpai-core/src/git/mod.rs
-  src/git_workflow.rs     → crates/carpai-core/src/git/workflow.rs
-  src/version_manager.rs  → crates/carpai-core/src/git/version.rs
-  
-  验证: cargo check -p carpai-core 通过
-  提交: "refactor(batch3): 搬迁 storage+git modules to carpai-core"
-
-Batch 4 (Week 4, Days 3-4): AST + 语义分析 (~8 模块)
-  
-  src/ast.rs              → crates/carpai-core/src/analysis/ast.rs
-  src/classifier.rs       → crates/carpai-core/src/analysis/classifier.rs
-  src/semantic.rs         → crates/carpai-core/src/analysis/semantic.rs
-  src/context_pruner.rs   → crates/carpai-core/src/analysis/pruner.rs
-  src/incremental_index.rs→ crates/carpai-core/src/analysis/index.rs
-  src/proactive_context.rs→ crates/carpai-core/src/analysis/proactive.rs
-  src/context.rs           → crates/carpai-core/src/analysis/context.rs
-  src/reasoning.rs        → crates/carpai-core/src/analysis/reasoning.rs
-  
-  验证: cargo check -p carpai-core 通过
-  提交: "refactor(batch4): 搬迁 ast+analysis modules to carpai-core"
-
-Batch 5 (Week 5, Days 1-3): Agent 系统 (~12 模块) ⚠️ 最大批次
-  优先级: 🔴 核心 (Agent 运行时是系统心脏)
-  
-  src/agent.rs            → crates/carpai-core/src/agent/mod.rs
-  src/agent_runtime.rs    → crates/carpai-core/src/agent/runtime.rs
-  src/sub_agents.rs       → crates/carpai-core/src/agent/sub_agents.rs
-  src/skill_system.rs     → crates/carpai-core/src/agent/skills.rs
-  src/plan_mode.rs        → crates/carpai-core/src/agent/plan_mode.rs
-  src/task_planner.rs     → crates/carpai-core/src/agent/planner.rs
-  src/task_manager.rs     → crates/carpai-core/src/agent/manager.rs
-  src/task_decomposer.rs  → crates/carpai-core/src/agent/decomposer.rs
-  src/task_scheduler.rs   → crates/carpai-core/src/agent/scheduler.rs
-  src/plan_verifier.rs    → crates/carpai-core/src/agent/verifier.rs
-  src/ultraplan.rs        → crates/carpai-core/src/agent/ultraplan.rs
-  src/response_recovery.rs→ crates/carpai-core/src/agent/recovery.rs
-  
-  ⚠️ agent_runtime.rs 是上帝模块(711行), 搬迁时同步拆分:
-    - agent/runtime/session_mgmt.rs  (会话管理逻辑)
-    - agent/runtime/tool_dispatch.rs  (工具分发逻辑)
-    - agent/runtime/inference_loop.rs  (推理循环逻辑)
-  
-  验证: cargo check -p carpai-core 通过
-  提交: "refactor(batch5): 搬迁 agent system to carpai-core (+runtime split)"
-
-Batch 6 (Week 5, Day 4 - Week 6, Day 1): 记忆系统 (~13 模块)
-  
-  src/memory.rs           → crates/carpai-core/src/memory/mod.rs
-  src/memory_agent.rs     → crates/carpai-core/src/memory/agent.rs
-  src/memory_graph.rs     → crates/carpai-core/src/memory/graph.rs
-  src/memory_log.rs       → crates/carpai-core/src/memory/log.rs
-  src/memory_types.rs     → crates/carpai-core/src/memory/types.rs
-  src/memory_prompt.rs    → crates/carpai-core/src/memory/prompt.rs
-  src/memory_advanced.rs  → crates/carpai-core/src/memory/advanced.rs
-  src/semantic_memory.rs  → crates/carpai-core/src/memory/semantic.rs
-  src/hierarchical_memory.rs → crates/carpai-core/src/memory/hierarchical.rs
-  src/knowledge_graph.rs  → crates/carpai-core/src/memory/knowledge_graph.rs
-  src/knowledge.rs        → crates/carpai-core/src/memory/knowledge.rs
-  src/knowledge_agents.rs → crates/carpai-core/src/memory/knowledge_agents.rs
-  src/protocol_memory.rs  → crates/carpai-core/src/memory/protocol.rs
-  
-  验证: cargo check -p carpai-core 通过
-  提交: "refactor(batch6): 搬迁 memory system to carpai-core"
-
-Batch 7 (Week 6, Days 2-3): 工具 + 补全 + 会话 (~14 模块)
-  
-  工具:
-  src/tool.rs             → crates/carpai-core/src/tools/mod.rs
-  src/tool/bash.rs        → crates/carpai-core/src/tools/bash.rs
-  src/tool/batch.rs       → crates/carpai-core/src/tools/batch.rs
-  src/tool/read.rs        → crates/carpai-core/src/tools/read.rs
-  src/tool/open.rs        → crates/carpai-core/src/tools/open.rs
-  src/tool/conversation_search.rs → crates/carpai-core/src/tools/search.rs
-  src/mcp.rs              → crates/carpai-core/src/tools/mcp.rs
-  src/slash_command.rs    → crates/carpai-core/src/tools/slash.rs
-  
-  补全:
-  src/completion.rs       → crates/carpai-core/src/completion/mod.rs
-  src/completion_engine.rs→ crates/carpai-core/src/completion/engine.rs
-  src/completion_quality.rs → crates/carpai-core/src/completion/quality.rs
-  src/auto_fallback.rs    → crates/carpai-core/src/completion/fallback.rs
-  
-  会话:
-  src/session.rs          → crates/carpai-core/src/session/mod.rs
-  src/session_export.rs   → crates/carpai-core/src/session/export.rs
-  src/session_cost_tracker.rs → crates/carpai-core/src/session/cost.rs
-  src/session_gc.rs       → crates/carpai-core/src/session/gc.rs
-  src/runtime_manager.rs  → crates/carpai-core/src/session/runtime.rs
-  
-  验证: cargo check -p carpai-core 通过
-  提交: "refactor(batch7): 搬迁 tools+completion+session to carpai-core"
-
-Batch 8 (Week 6, Day 4 - Week 7, Day 1): 重构引擎 (~14 模块)
-  
-  src/refactor.rs                → crates/carpai-core/src/refactor/mod.rs
-  src/refactor_engine.rs         → crates/carpai-core/src/refactor/engine.rs
-  src/orchestrator.rs            → crates/carpai-core/src/refactor/orchestrator.rs
-  src/precise_edit.rs            → crates/carpai-core/src/refactor/edit.rs
-  src/atomic_edit_coordinator.rs → crates/carpai-core/src/refactor/coordinator.rs
-  src/diff_engine.rs             → crates/carpai-core/src/refactor/diff.rs
-  src/diff_integration.rs        → crates/carpai-core/src/refactor/diff_integ.rs
-  src/streaming_diff_preview.rs  → crates/carpai-core/src/refactor/stream_preview.rs
-  src/compilation_engine.rs      → crates/carpai-core/src/refactor/compiler.rs
-  src/diagnostics.rs             → crates/carpai-core/src/refactor/diagnostics.rs
-  src/transaction.rs             → crates/carpai-core/src/refactor/transaction.rs
-  src/refactor_verify_pipeline.rs → crates/carpai-core/src/refactor/verify.rs
-  src/delivery_pipeline.rs       → crates/carpai-core/src/refactor/delivery.rs
-  
-  验证: cargo check -p carpai-core 通过
-  提交: "refactor(batch8): 搬迁 refactoring engine to carpai-core"
-
-Batch 9 (Week 7, Days 2-3): Provider + 推理 + Embedding (~8 模块)
-  
-  src/provider/           → crates/carpai-core/src/provider/
-  src/embedding.rs        → crates/carpai-core/src/embedding.rs
-  src/inference_optimizer.rs → crates/carpai-core/src/inference/optimizer.rs
-  src/inference_integration.rs → crates/carpai-core/src/inference/integration.rs
-  src/auto_mode.rs        → crates/carpai-core/src/inference/auto_mode.rs
-  src/rest_llm.rs         → crates/carpai-core/src/provider/rest_llm.rs
-  src/gateway.rs          → crates/carpai-core/src/gateway.rs
-  src/provider_catalog.rs → crates/carpai-core/src/provider/catalog.rs
-  
-  ⚠️ 此批包含 Qwen3.x 本地推理集成:
-  新建 src/inference/qwen_local.rs → InferenceRouter + QwenLocalEngine
-  
-  验证: cargo check -p carpai-core 通过
-  提交: "refactor(batch9): 搬迁 provider+inference (+Qwen3.x local)"
-
-Batch 10 (Week 7, Day 4 - Week 8, Day 2): Server 专属模块 (~20 模块)
-  → 搬迁到 carpai-server (非 carpai-core!)
-  
-  src/api/                → crates/carpai-server/src/api/
-  src/grpc/               → crates/carpai-server/src/grpc/
-  src/rest/               → crates/carpai-server/src/rest/
-  src/ws/                 → crates/carpai-server/src/ws/
-  src/auth/               → crates/carpai-server/src/auth/
-  src/security/           → crates/carpai-server/src/security/
-  src/server/             → crates/carpai-server/src/server.rs
-  src/observability/      → crates/carpai-server/src/observability/
-  src/metrics.rs          → crates/carpai-server/src/metrics.rs
-  src/telemetry.rs        → crates/carpai-server/src/telemetry.rs
-  src/prometheus.rs       → crates/carpai-server/src/prometheus.rs
-  src/logging.rs          → crates/carpai-server/src/logging.rs
-  src/audit_log.rs        → crates/carpai-server/src/audit_log.rs
-  src/deny_log.rs         → crates/carpai-server/src/deny_log.rs
-  src/transport/          → crates/carpai-server/src/transport/
-  src/protocol/           → crates/carpai-server/src/protocol/
-  src/bridge/             → crates/carpai-server/src/bridge.rs
-  src/distributed/        → crates/carpai-server/src/distributed/
-  src/enterprise/         → crates/carpai-server/src/enterprise/
-  
-  验证: cargo check -p carpai-server 通过
-  提交: "refactor(batch10): 搬迁 server-specific modules to carpai-server"
-
-Batch 11 (Week 8, Days 3-4): CLI 专属模块 (~15 模块)
-  → 搬迁到 carpai-cli (非 carpai-core!)
-  
-  src/cli/                → crates/carpai-cli/src/cli/ (重写, 非搬运)
-  src/tui/                → crates/carpai-cli/src/tui/ (重写, 基于 agent_bridge)
-  src/terminal_launch.rs   → crates/carpai-cli/src/terminal_launch.rs
-  src/stdin_detect.rs     → crates/carpai-cli/src/stdin_detect.rs
-  src/setup_hints.rs      → crates/carpai-cli/src/setup_hints.rs
-  src/dictation.rs        → crates/carpai-cli/src/dictation.rs
-  src/browser.rs          → crates/carpai-cli/src/browser.rs
-  src/ambient/            → crates/carpai-cli/src/ambient/
-  src/ambient_runner.rs   → (合并入 ambient/)
-  src/ambient_scheduler.rs→ (合并入 ambient/)
-  src/overnight.rs        → crates/carpai-cli/src/overnight.rs
-  src/catchup.rs          → crates/carpai-cli/src/catchup.rs
-  src/notifications/      → crates/carpai-cli/src/notifications/
-  src/telegram.rs         → crates/carpai-cli/src/notifications/telegram.rs
-  src/gmail.rs            → crates/carpai-cli/src/notifications/gmail.rs
-  src/browser_bridge.rs   → crates/carpai-cli/src/browser_bridge.rs
-  src/copilot_usage.rs    → crates/carpai-cli/src/copilot_usage.rs
-  src/dashboard.rs         → crates/carpai-cli/src/dashboard.rs
-  src/debug_panel.rs      → crates/carpai-cli/src/debug_panel.rs
-  src/side_panel.rs       → crates/carpai-cli/src/side_panel.rs
-  src/buddy.rs            → crates/carpai-cli/src/buddy.rs
-  src/voice.rs            → crates/carpai-cli/src/voice.rs
-  src/vim.rs              → crates/carpai-cli/src/vim.rs
-  src/login_qr.rs         → crates/carpai-cli/src/login_qr.rs
-  src/startup_profile.rs  → crates/carpai-cli/src/startup_profile.rs
-  src/todo.rs             → crates/carpai-cli/src/todo.rs
-  src/render_optimizer.rs → crates/carpai-cli/src/render_optimizer.rs
-  
-  验证: cargo check -p carpai-cli 通过
-  提交: "refactor(batch11): 搬迁 CLI-specific modules to carpai-cli"
-```
-
-### 2.2 死代码清理（与搬迁并行）
-
-| 模块 | 处置 | 在哪个 Batch 清理 |
-|------|------|------------------|
-| crdt | 归档 `jcode-experimental/` | Batch 1 (直接删除 lib.rs 声明) |
-| dap | 归档 `jcode-debug/` | Batch 1 |
-| env | **删除** | Batch 1 |
-| goal | **合并** task_planner | Batch 5 |
-| import | **删除** | Batch 1 |
-| login_qr | **删除** (→Paw-brave 处理) | Batch 1 |
-| process_memory | **删除** | Batch 2 |
-| process_title | **删除** | Batch 1 |
-| prompt | **合并** memory/prompt.rs | Batch 6 |
-| restart_snapshot | **删除** | Batch 7 |
-| runtime_memory_log | **删除** | Batch 2 |
-| safety | **合并** security/scanner.rs | Batch 10 (→server) |
-| scheduler | **删除** | Batch 5 |
-| external | **删除** | Batch 1 |
-| plan | **合并** ultraplan | Batch 5 |
-| workspace_manager | **合并** session/workspace.rs | Batch 7 |
-| compaction | **合并** memory/compaction.rs | Batch 6 |
-| subscription_catalog | **删除** | Batch 1 |
-| todo | **删除** (→Paw-brave) | Batch 1 |
-| update | **删除** (已被替换) | Batch 1 |
-| usage | **删除** | Batch 1 |
-| video_export | **删除** (→Paw-brave 或归档) | Batch 1 |
-| p2_integration | 保留但标记 experimental | Batch 1 |
-| protocol_memory | 合并 memory/ | Batch 6 |
-| soft_interrupt_store | 合并 core/ | Batch 1 |
-| memdir | 删除 | Batch 1 |
-| nlp | 归档 | Batch 1 |
-| prototype | 删除 | Batch 1 |
-| retrieval | 合并 memory/ | Batch 6 |
-| mab | 归档 | Batch 1 |
-| tdd | 归档 | Batch 1 |
-| performance_advanced | 合并 perf/ | Batch 2 |
-| i18n | 合并 cli/ | Batch 11 |
-| message | 合并 session/ | Batch 7 |
-| channel | 删除 | Batch 1 |
-| bus | 删除 (被 EventBus 替代) | Batch 1 |
-| plugins | 归档 | Batch 1 |
-| plugin_market | 归档 | Batch 1 |
-| marketplace | 归档 | Batch 1 |
-| build | 删除 | Batch 1 |
-| build_module | 删除 | Batch 1 |
-| ci | 删除 | Batch 1 |
-| sandbox | 合并 tools/ | Batch 7 |
-| hooks_system | 归档 | Batch 1 |
-| ai_optimization | 合并 inference/ | Batch 9 |
-| ab_testing | 归档 | Batch 1 |
-| ai_enhanced | 合并 inference/ | Batch 9 |
-| codereview | 合并 refactor/ | Batch 8 |
-| workflow | 合并 agent/ | Batch 5 |
-| ssh | 归档 | Batch 1 |
-| registry | 合并 provider/ | Batch 9 |
-| skill | 合并 agent/skills | Batch 5 |
-| skills | 合并 agent/skills | Batch 5 |
-
-### 2.3 每个 Batch 的标准作业流程
-
-```bash
-# 1. 创建目标目录结构
-mkdir -p crates/carpai-core/src/<module_group>/
-
-# 2. 移动文件 (git mv)
-git mv src/<module>.rs crates/carpai-core/src/<module_group>/<module>.rs
-
-# 3. 调整模块声明 (mod xxx → mod xxx; use xxx::...)
-#    - 更新 crate 内部 import 路径
-#    - crate::xxx → super::xxx 或绝对路径
-#    - 移除 #[cfg(feature = "...")] 如果不再需要
-
-# 4. 更新 src/lib.rs
-#    - 删除: pub mod xxx;
-#    - 如有 re-export: pub use carpai_core::xxx;
-
-# 5. 编译验证
-cargo check -p carpai-core      # 目标 crate
-cargo check --workspace         # 全量
-
-# 6. 提交
-git add -A
-git commit -m "refactor(batchN): move <modules> from src/ to carpai-core"
-```
-
----
-
-## 三、更新后的时间线
-
-### 3.1 v4 完整时间线（12 周）
-
-```
-══════════════════════════════════════════════════════════════════
-Phase 0: 基础设施 (Week 1-2) ✅ 已完成
-══════════════════════════════════════════════════════════════════
-  [✅] carpai-internal trait 层 (7 traits + AgentContext + AppConfig)
-  [✅] carpai-core Local 实现 (6 个 impls + agent_loop + CoreConfig)
-  [✅] carpai-cli 骨架 (Cargo.toml + main.rs + TUI skeleton)
-  [✅] carpai-server 骨架 (Cargo.toml + main.rs + app.rs + config.rs)
-  [✅] UTF-8 编码修复 (6 个文件, 60+ 处损坏字符)
-  [✅] cargo check 根 crate 编译通过 (0 error)
-
-══════════════════════════════════════════════════════════════════
-Phase 1: 一次性搬迁 (Week 3-8) ← 当前阶段
-══════════════════════════════════════════════════════════════════
-  Week 3:
-    Days 1-2:  Batch 1 (config+core+utils) + Batch 0 死代码清理
-    Days 3-4:  Batch 2 (error+performance, ~15 模块)
-
-  Week 4:
-    Days 1-2:  Batch 3 (storage+git, ~10 模块)
-    Days 3-4:  Batch 4 (ast+analysis, ~8 模块)
-
-  Week 5: ⚠️ 最关键周
-    Days 1-3:  Batch 5 (agent 系统, ~12 模块) ← 上帝模块拆分
-    Day  4:    Batch 6 开始 (memory, ~13 模块)
-
-  Week 6:
-    Day  1:    Batch 6 完成
-    Days 2-3:  Batch 7 (tools+completion+session, ~14 模块)
-    Day  4:    Batch 8 开始 (refactoring, ~14 模块)
-
-  Week 7:
-    Days 1-2:  Batch 8 完成
-    Days 2-3:  Batch 9 (provider+inference+Qwen3.x, ~8 模块)
-    Day  4:    Batch 10 开始 (server 专属, ~20 模块)
-
-  Week 8:
-    Days 1-2:  Batch 10 完成
-    Days 3-4:  Batch 11 (CLI 专属, ~15 模块)
-
-  🎯 Week 8 结束标志:
-    ✓ src/ 仅剩 lib.rs (re-export 层) + main.rs + bin/
-    ✓ carpai-core 包含全部业务逻辑 (~120 模块)
-    ✓ carpai-server 包含全部服务端代码 (~20 模块)
-    ✓ carpai-cli 包含全部客户端代码 (~15 模块)
-    ✓ cargo check --workspace 0 error
-
-══════════════════════════════════════════════════════════════════
-Phase 2: 集成 + 验证 (Week 9-10)
-══════════════════════════════════════════════════════════════════
-  Week 9:
-    Days 1-2:  SDK 增强 (OpenAI 兼容 API + Session CRUD)
-    Days 3-4:  E2E 测试链 1: CLI Local Mode (TUI → Qwen3.x → reply)
-    Day  5:    E2E 测试链 2: Server Standalone (health → gRPC → REST)
-
-  Week 10:
-    Days 1-2:  E2E 测试链 3: CLI Remote Mode (CLI → gRPC → Server)
-    Days 3-4:  E2E 测试链 4: SDK Basic Flow (connect → chat → receive)
-    Day  5:    全量回归 + Bug bash
-
-══════════════════════════════════════════════════════════════════
-Phase 3: 生产就绪 (Week 11-12)
-══════════════════════════════════════════════════════════════════
-  Week 11:
-    Days 1-3:  性能基准测试 (latency, throughput, memory)
-    Days 4-5:  安全审计准备 (依赖扫描 + 权限检查)
-
-  Week 12:
-    Days 1-3:  部署文档 (Docker/K8s/systemd + 升级脚本)
-    Days 4-5:  v1.0.0 release + changelog
-```
-
-### 3.2 与 v3 对比
-
-| 维度 | v3 (双轨) | **v4 (一次性)** | 变化 |
-|------|----------|---------------|------|
-| 总工期 | 12 周 | **12 周** | 不变 |
-| 双轨期 | Week 3-6 (4 周) | **取消 (0 周)** | **-4 周中间态** |
-| 搬迁期 | Week 7-10 (4 周) | Week 3-8 (**6 周**) | +2 周 (更从容) |
-| 集成测试 | Week 9-10 (2 周) | Week 9-10 (2 周) | 不变 |
-| Qwen3.x 集成 | ❌ 未规划 | **Batch 9 内置** | **新增** |
-| 开发团队认知负担 | 双倍 (src/ + crates/) | **单一 (仅 crates/)** | **减半** |
-| Bug 定位复杂度 | 高 (不确定来源) | **低 (唯一来源)** | **大幅降低** |
-| 回滚风险 | 中 (需维护两套) | **低 (git revert 即可)** | **降低** |
-
----
-
-## 四、Qwen3.x 本地推理详细设计
-
-### 4.1 架构位置
-
-```
-carpai-core/src/inference/
-├── mod.rs                  # pub mod router, qwen_local, remote_fallback
-├── router.rs               # InferenceRouter (80/20 路由)
-├── qwen_local.rs           # QwenLocalEngine (llama.cpp 绑定)
-├── remote_fallback.rs      # RemoteInferenceClient (gRPC → Server)
-└── hybrid_selector.rs      # 复杂度评估 + 路由决策
-```
-
-### 4.2 QwenLocalEngine 设计
-
-```rust
-// crates/carpai-core/src/inference/qwen_local.rs
-
-use jcode_cpu_inference::{ModelLifecycleManager, GracefulManager};
-use carpai_internal::inference_backend::*;
-use std::sync::Arc;
-
-/// 本地 Qwen3.x 推理引擎
-/// 
-/// 基于 jcode-cpu-inference (llama.cpp Rust 绑定),
-/// 支持 GGUF 格式量化模型 (Q4_K_M 推荐)。
-pub struct QwenLocalEngine {
-    model: Arc<ModelLifecycleManager>,
-    manager: GracefulManager,
-    config: QwenLocalConfig,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct QwenLocalConfig {
-    /// GGUF 模型文件路径
-    pub model_path: PathBuf,
-    /// 上下文窗口大小 (tokens), 推荐: 8192-32768
-    pub context_size: usize,
-    /// GPU 层数 (-1 = CPU only)
-    pub gpu_layers: i32,
-    /// 并行 batch size
-    pub batch_size: usize,
-    /// 模型最大 token 数
-    pub max_tokens: usize,
-    /// 温度参数
-    pub temperature: f32,
-    /// Top-P 采样
-    pub top_p: f32,
-}
-
-impl QwenLocalEngine {
-    pub fn new(config: QwenLocalConfig) -> Result<Self> {
-        let model = ModelLifecycleManager::new();
-        let manager = GracefulManager::new(/* ... */);
-        
-        // 加载 GGUF 模型
-        model.start_model(
-            &config.model_path.display().to_string(),
-            /* n_ctx */ config.context_size,
-            /* n_gpu_layers */ config.gpu_layers,
-        )?;
-        
-        Ok(Self { model, manager, config })
-    }
-    
-    pub fn is_loaded(&self) -> bool {
-        self.model.has_active_model()
-    }
-    
-    /// 预热: 确保模型已加载到内存/GPU
-    pub async fn warmup(&self) -> Result<()> {
-        if !self.is_loaded() {
-            anyhow::bail!("Qwen3.x model not loaded");
-        }
-        // 空推理预热
-        self.complete(CompletionRequest {
-            messages: vec![Message::user("hi")],
-            max_tokens: 1,
-            ..Default::default()
-        }).await?;
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl InferenceBackend for QwenLocalEngine {
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse> {
-        // 将通用请求格式转换为 llama.cpp 调用
+        // ✅ 使用 tokio-stream 包装 llama.cpp streaming API
         let prompt = self.format_messages(&request.messages)?;
-        let result = self.model.generate(
+        let stream = self.model.generate_stream(
             &prompt,
             /* max_tokens */ request.max_tokens.min(self.config.max_tokens),
             /* temperature */ request.temperature.unwrap_or(self.config.temperature),
             /* top_p */ request.top_p.unwrap_or(self.config.top_p),
         ).await?;
-        
-        Ok(CompletionResponse {
-            content: result.text,
-            finish_reason: result.finish_reason,
-            usage: TokenUsage {
-                prompt_tokens: result.prompt_tokens,
-                completion_tokens: result.completion_tokens,
-                total_tokens: result.total_tokens,
-            },
-            logprobs: None,
-        })
-    }
-    
-    async fn stream_complete(
-        &self,
-        request: CompletionRequest,
-    ) -> Result<Box<dyn Stream<Item = Result<StreamChunk>> + Send + Unpin>> {
-        // 流式推理...
-        // (使用 tokio-stream 包装 llama.cpp streaming API)
-        unimplemented!("streaming support for Qwen local - TODO")
+
+        // 转换为统一 StreamChunk 格式
+        let mapped = stream.map(|result| {
+            match result {
+                Ok(chunk) => Ok(StreamChunk {
+                    content: chunk.text,
+                    finish_reason: chunk.finish_reason,
+                    ..Default::default()
+                }),
+                Err(e) => Err(anyhow::anyhow!(e)),
+            }
+        });
+
+        Ok(Box::new(mapped))
     }
 }
 ```
 
-### 4.3 配置集成
+**验收标准**:
+- [ ] `cargo test qwen_streaming -- --nocapture` 通过
+- [ ] 流式输出延迟 < 100ms (首 token)
+- [ ] 支持取消操作 (AbortController)
+
+#### ✅ 优化 4: 增强测试策略
+
+**每个 Batch 的增强验收标准**:
+
+##### Layer 1: 编译验证（必须 ✅）
+```bash
+# 1. 目标 crate 编译
+cargo check -p carpai-core          # 或 carpai-server / carpai-cli
+
+# 2. 全量 workspace 编译
+cargo check --workspace             # 必须 0 error
+
+# 3. Clippy 静态分析 (新增 🆕)
+cargo clippy -p <target_crate>      # 必须 0 warnings
+```
+
+##### Layer 2: 测试验证（推荐 ✅）
+```bash
+# 1. 单元测试
+cargo test -p <target_crate>        # 所有现有测试通过
+
+# 2. Smoke Test (新增 🆕)
+# 为每个关键 Batch 编写基础功能验证:
+# - Batch 3a/3b: Agent 创建 → 执行简单任务 → 验证结果
+# - Batch 5: InferenceRouter路由决策 → 本地推理返回结果
+# - Batch 6a: Server 启动 → health check → gRPC 调用成功
+
+# 3. 回归防护 (Batch 3a/3b/5 必须 🆕)
+cargo test --workspace              # 全量测试 0 failures
+# 对比搬迁前后测试结果: 无新增 failure
+```
+
+##### Layer 3: 性能基准（Batch 3a/3b/6a 推荐 🆕）
+```bash
+# 性能对比脚本 (可选)
+./scripts/benchmark_migration.sh pre-batchN  # 搬迁前基线
+./scripts/benchmark_migration.sh post-batchN # 搬迁后验证
+
+# 验收标准:
+# - Latency P99 < 2s (local mode)
+# - Memory usage < 10% increase
+# - Startup time < 5s increase
+```
+
+#### ✅ 优化 5: Batch 级回滚检查点机制
+
+##### Pre-Migration 快照
+```bash
+#!/bin/bash
+# scripts/pre_batch_snapshot.sh <batch_name>
+
+BATCH_NAME=$1
+TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+TAG_NAME="pre-${BATCH_NAME}-${TIMESTAMP}"
+
+echo "📸 Creating pre-migration snapshot: ${TAG_NAME}"
+
+# 1. 确保工作区干净
+if [[ -n $(git status --porcelain) ]]; then
+    echo "❌ Error: Working directory not clean"
+    exit 1
+fi
+
+# 2. 创建 tag
+git tag -a "${TAG_NAME}" \
+    -m "Pre-Batch ${BATCH_NAME} snapshot
+
+Date: $(date)
+Status: cargo check $(cargo check --workspace 2>&1 | tail -1)
+Modules: $(git diff --stat HEAD~1..HEAD 2>/dev/null || echo 'initial')"
+
+git push origin "${TAG_NAME}"
+
+echo "✅ Snapshot created: ${TAG_NAME}"
+echo "🔗 To rollback: git revert <post-batch-commit>..<${TAG_NAME}>"
+```
+
+##### Post-Migration 验证清单
+```markdown
+## Post-Batch [N] Verification Checklist
+
+### ✅ 编译验证
+- [ ] `cargo check -p <target_crate>` : 0 error
+- [ ] `cargo check --workspace` : 0 error, < 30 warnings
+- [ ] `cargo clippy -p <target_crate>` : 0 warnings
+
+### ✅ 测试验证
+- [ ] `cargo test -p <target_crate>` : 0 failures
+- [ ] `cargo test --workspace` : 0 new failures (vs pre-batch baseline)
+- [ ] Smoke test passed (如有)
+
+### ✅ 功能验证 (手动/自动化)
+- [ ] 核心功能可正常调用 (如: Agent loop / gRPC server / TUI 启动)
+- [ ] 配置加载正常
+- [ ] 日志输出正常 (无 panic/unwrap 错误)
+
+### ✅ 创建 Post-Migration Tag
+```bash
+git tag -a "post-batch${N}-$(date +%Y%m%d)" \
+    -m "Post-Batch ${N} verification passed
+
+✅ All checks passed
+📊 Test results: $(cargo test --workspace 2>&1 | tail -5)"
+git push origin "post-batch${N}-*"
+```
+```
+
+##### 应急回滚流程
+```bash
+# 方案 A: 回滚单个 Batch (保留其他 Batch 成果)
+git revert $(git log --oneline --grep="refactor(batch${N})" -1)..HEAD
+
+# 方案 B: 回滚到上一个稳定点 ( nuclear option )
+LATEST_STABLE=$(git tag -l "post-batch*" --sort=-creatordate | head -1)
+git reset --hard "${LATEST_STABLE}"
+git push --force origin main  # ⚠️ 注意: 需要 team 同意
+
+# 方案 C: 创建 hotfix 分支 (推荐, 最安全)
+git checkout -b "rollback-batch${N}-hotfix"
+git revert $(git log --oneline --grep="refactor(batch${N})" -1)..HEAD
+# 测试通过后 merge 回 main
+```
+
+---
+
+## 二、Crate 架构（v4.1.1 最终版）
+
+### 2.1 依赖关系（不变）
+
+```
+                  carpai-internal          Layer 0: Traits (0 业务 deps)
+                       ↑
+                  carpai-core               Layer 1: 业务逻辑 (~120 模块)
+                  ↙          ↘
+         carpai-server    carpai-cli         Layer 2: 产品
+         (gRPC+REST+WS)   (TUI+CLI)
+
+         ──── 依赖方向 ────→
+
+❌ 禁止反向依赖:
+  - carpai-server → carpai-cli
+  - carpai-cli → carpai-server
+  - carpai-core → carpai-server OR carpai-cli
+  - carpai-internal → 任何业务 crate
+
+✅ 允许:
+  - carpai-sdk ↔ carpai-server (通过 gRPC/REST)
+  - 所有 crate → jcode-* (子 crate)
+```
+
+### 2.2 搬迁策略（不变）
+
+对于 **carpai-core 已有重叠模块**：
+```
+1. 对比 src/ 和 crates/carpai-core/src/ 两个版本
+2. 合并功能到 carpai-core 版本 (取两者优点)
+3. 移除 src/ 中的旧版本
+4. src/lib.rs 改为 re-export: pub use carpai_core::xxx;
+```
+
+对于 **非重叠模块**：
+```
+直接 git mv src/X.rs → crates/<target_crate>/src/X.rs
+```
+
+### 2.3 搬迁批次（v4.1.1 优化版 — 7 批次）
+
+```
+═════════════════════════════════════════════════════════════════
+Batch 1 (Wk1 D1): 死代码清理 + 配置 + 基础设施 (~5 模块)
+═════════════════════════════════════════════════════════════════
+  优先级: 🔴 最高 (所有其他 Batch 依赖此批)
+
+  清理死代码:
+  ▸ 删除 src/lib.rs 中不存在文件的声明 (video_export, update 等)
+  ▸ 参考 docs/SERVER_ARCHITECTURE_V4.md §三 实际死代码清理清单
+
+  直接搬迁 (无重叠):
+  ▸ src/config.rs          → crates/carpai-core/src/config.rs
+  ▸ src/core/              → crates/carpai-core/src/platform/
+  ▸ src/utils/mod.rs       → crates/carpai-core/src/utils.rs
+  ▸ src/id.rs              → crates/carpai-core/src/id.rs
+  ▸ src/safety.rs          → crates/carpai-core/src/safety.rs
+
+  验证标准:
+  ✅ cargo check -p carpai-core 通过 (0 error)
+  ✅ cargo clippy -p carpai-core 通过 (0 warnings)
+  ✅ Pre-tag: git tag pre-batch1-$(date +%Y%m%d)
+
+  提交: "refactor(batch1): cleanup dead code + move config+core+utils+id+safety"
+  Post-tag: git tag post-batch1-$(date +%Y%m%d)
+
+═════════════════════════════════════════════════════════════════
+Batch 2 (Wk1 D2-3): 错误处理 + 性能优化 (~15 模块)
+═════════════════════════════════════════════════════════════════
+  优先级: 🟠 高 (大部分模块依赖错误类型)
+
+  diff+merge (carpai-core 已有 error/ 和 perf/ 骨架):
+  ▸ src/error_recovery.rs   → crates/carpai-core/src/error/recovery.rs
+  ▸ src/error_types.rs      → crates/carpai-core/src/error/types.rs
+  ▸ src/network_retry.rs    → crates/carpai-core/src/error/network.rs
+  ▸ src/allowlist.rs        → crates/carpai-core/src/error/allowlist.rs
+  ▸ src/perf.rs             → crates/carpai-core/src/perf/mod.rs
+  ▸ src/cache_tracker.rs    → crates/carpai-core/src/perf/cache.rs
+  ▸ src/cache_optimizer.rs  → crates/carpai-core/src/perf/cache_optimizer.rs
+  ▸ src/cache_integration.rs→ crates/carpai-core/src/perf/cache_integration.rs
+  ▸ src/cache_break_detector.rs → crates/carpai-core/src/perf/break_detector.rs
+  ▸ src/concurrency_optimizer.rs → crates/carpai-core/src/perf/concurrency.rs
+  ▸ src/compression.rs      → crates/carpai-core/src/perf/compression.rs
+  ▸ src/circuit_breaker.rs  → crates/carpai-core/src/perf/circuit_breaker.rs
+  ▸ src/backpressure.rs     → crates/carpai-core/src/perf/backpressure.rs
+  ▸ src/token_budget.rs     → crates/carpai-core/src/perf/token_budget.rs
+  ▸ src/denial_tracking.rs  → crates/carpai-core/src/perf/denial_tracking.rs
+
+  验证标准:
+  ✅ cargo check -p carpai-core 通过 (0 error)
+  ✅ cargo test -p carpai-core perf:: error:: (所有测试通过)
+  ✅ Pre/Post tag 已创建
+
+  提交: "refactor(batch2): merge error+performance modules to carpai-core"
+
+═════════════════════════════════════════════════════════════════
+Batch 3a (Wk1 D4): Agent 核心模块 (~3 模块) ⚠️🔴 最关键批次 Part 1
+═════════════════════════════════════════════════════════════════
+  优先级: 🔴🔴🔴 核心 (Agent 运行时是系统心脏, 1761 行代码)
+
+  ⚠️ 关键挑战:
+  ▸ src/agent.rs 有 950 行, 需要提取公共类型到 mod.rs
+  ▸ src/agent_runtime.rs 是 711 行上帝模块, 必须拆分为 3 个子模块
+  ▸ 必须保持公共 API 不变 (AgentStatus, AutonomousAgent, AgentConfig 等)
+
+  操作步骤:
+  1️⃣ 提取 agent.rs 基础结构:
+     ▸ src/agent.rs → crates/carpai-core/src/agent/mod.rs
+     ▸ 提取 Agent, AgentConfig, AgentStatus 等核心类型
+     ▸ 将大函数拆分到子模块 (agent/session.rs, agent/tools.rs)
+
+  2️⃣ 拆分 agent_runtime.rs (711行 → 3 个子模块):
+     ▸ crates/carpai-core/src/agent/runtime/session_mgmt.rs
+       - 会话创建/销毁/状态管理 (~250 行)
+       - 核心 struct: SessionManager, SessionState
+     ▸ crates/carpai-core/src/agent/runtime/tool_dispatch.rs
+       - 工具注册/分发/执行 (~230 行)
+       - 核心 struct: ToolDispatcher, ToolResult
+     ▸ crates/carpai-core/src/agent/runtime/inference_loop.rs
+       - LLM 推理循环/流式处理 (~231 行)
+       - 核心 struct: InferenceLoop, TurnContext
+
+  3️⃣ 搬迁 response_recovery:
+     ▸ src/response_recovery.rs → crates/carpai-core/src/agent/recovery.rs
+
+  4️⃣ 编译验证 (每个子模块独立):
+     ▸ cargo check -p carpai-core agent::mod
+     ▸ cargo check -p carpai-core agent::runtime::session_mgmt
+     ▸ cargo check -p carpai-core agent::runtime::tool_dispatch
+     ▸ cargo check -p carpai-core agent::runtime::inference_loop
+
+  验证标准 (增强 🆕):
+  ✅ cargo check -p carpai-core 通过 (0 error)
+  ✅ cargo clippy -p carpai-core agent (0 warnings)
+  ✅ cargo test agent::runtime -- --nocapture (所有 runtime 测试通过)
+  ✅ 公共 API 不变: 现有的 `use crate::agent::*;` 仍可编译
+  ✅ Pre/Post tag 已创建
+
+  提交: "refactor(batch3a): agent core + runtime split (session/tool/inference)"
+
+═════════════════════════════════════════════════════════════════
+Batch 3b (Wk1 D5 + Wk2 D1 上午): Agent 扩展系统 (~11 模块) ⚠️🔴 最关键批次 Part 2
+═════════════════════════════════════════════════════════════════
+  优先级: 🔴 核心 (Agent 扩展功能, 2963+ 行代码)
+
+  直接搬迁 (无重叠或简单合并):
+  ▸ src/sub_agents.rs       → crates/carpai-core/src/agent/sub_agents.rs (~400 行)
+  ▸ src/skill_system.rs     → crates/carpai-core/src/agent/skills.rs (643 行)
+  ▸ src/plan_mode.rs        → crates/carpai-core/src/agent/plan_mode.rs
+  ▸ src/task_planner.rs     → crates/carpai-core/src/agent/planner.rs
+  ▸ src/task_manager.rs     → crates/carpai-core/src/agent/manager.rs
+  ▸ src/task_decomposer.rs  → crates/carpai-core/src/agent/decomposer.rs
+  ▸ src/task_scheduler.rs   → crates/carpai-core/src/agent/scheduler.rs
+  ▸ src/plan_verifier.rs    → crates/carpai-core/src/agent/verifier.rs
+  ▸ src/ultraplan.rs        → crates/carpai-core/src/agent/ultraplan.rs
+  ▸ src/skill.rs            → crates/carpai-core/src/agent/skill_legacy.rs (标记 #[deprecated])
+  ▸ src/workflow.rs         → crates/carpai-core/src/agent/workflow.rs
+
+  ⚠️ Wk2 D1 下午为 Buffer Day (新增 🆕):
+  ▸ 全量编译验证: cargo check --workspace (0 error)
+  ▸ Agent 系统 Smoke Test:
+     - 创建 Agent 实例
+     - 执行简单任务 (如: "列出当前目录文件")
+     - 验证工具调用链完整
+     - 验证结果正确性
+  ▸ 性能基准对比 (可选但推荐):
+     - 对比搬迁前后 Agent 启动时间 (< 5% 差异)
+     - 对比首次响应延迟 (< 10% 差异)
+  ▸ 回归测试: cargo test --workspace (0 new failures vs batch3a baseline)
+
+  验证标准 (增强 🆕):
+  ✅ cargo check -p carpai-core 通过 (0 error)
+  ✅ cargo test agent -- --nocapture (所有 Agent 测试通过)
+  ✅ Smoke Test 通过 (Agent 可正常创建和执行任务)
+  ✅ Pre/Post tag 已创建 (含性能基准数据)
+
+  提交: "refactor(batch3b): agent extensions (sub_agents+skills+planning+workflow)"
+
+═════════════════════════════════════════════════════════════════
+Batch 4 (Wk2 D1下午-D2): 内存 + 文件操作 + Git (~20 模块)
+═════════════════════════════════════════════════════════════════
+  优先级: 🟡 中高 (依赖 Batch 1-3 的基础设施)
+
+  A. 内存系统 (diff+merge, carpai-core 已有 memory/ 骨架):
+  ▸ src/memory.rs           → crates/carpai-core/src/memory/mod.rs
+  ▸ src/memory_agent.rs     → crates/carpai-core/src/memory/agent.rs
+  ▸ src/memory_graph.rs     → crates/carpai-core/src/memory/graph.rs
+  ▸ src/memory_log.rs       → crates/carpai-core/src/memory/log.rs
+  ▸ src/memory_types.rs     → crates/carpai-core/src/memory/types.rs
+  ▸ src/memory_prompt.rs    → crates/carpai-core/src/memory/prompt.rs
+  ▸ src/memory_advanced.rs  → crates/carpai-core/src/memory/advanced.rs
+  ▸ src.semantic_memory.rs  → crates/carpai-core/src/memory/semantic.rs
+  ▸ src.hierarchical_memory.rs → crates/carpai-core/src/memory/hierarchical.rs
+  ▸ src.knowledge_graph.rs  → crates/carpai-core/src/memory/knowledge_graph.rs
+  ▸ src.knowledge.rs        → crates/carpai-core/src/memory/knowledge.rs
+  ▸ src.knowledge_agents.rs → crates/carpai-core/src/memory/knowledge_agents.rs
+  ▸ src.protocol_memory.rs  → crates/carpai-core/src/memory/protocol.rs
+
+  B. 文件操作 (直接搬迁):
+  ▸ src.storage.rs          → crates/carpai-core/src/storage/mod.rs
+  ▸ src.file_refs.rs        → crates/carpai-core/src/file_refs.rs
+  ▸ src.file_state_cache.rs → crates/carpai-core/src/file_state.rs
+  ▸ src.file_history.rs     → crates/carpai-core/src/file_history.rs
+  ▸ src.checkpoint.rs       → crates/carpai-core/src/checkpoint.rs
+  ▸ src.undo_redo.rs        → crates/carpai-core/src/undo.rs
+  ▸ src.undo_manager.rs     → (合并入 undo.rs 或标记 deprecated)
+
+  C. Git 集成 (直接搬迁):
+  ▸ src.git.rs              → crates/carpai-core/src/git/mod.rs
+  ▸ src.git_workflow.rs     → crates/carpai-core/src/git/workflow.rs
+  ▸ src.version_manager.rs  → crates/carpai-core/src/git/version.rs
+
+  验证标准:
+  ✅ cargo check -p carpai-core 通过 (0 error)
+  ✅ cargo test memory storage git -- --nocapture
+  ✅ Pre/Post tag 已创建
+
+  提交: "refactor(batch4): memory+storage+git modules"
+
+═════════════════════════════════════════════════════════════════
+Batch 5 (Wk2 D3-D4): 重构引擎 + 推理 + Provider + 补全 + 会话 (~30 模块)
+═════════════════════════════════════════════════════════════════
+  优先级: 🟠 高 (业务核心功能)
+
+  ⚠️ 此批包含 Qwen3.x 本地推理集成 (P0 要求!)
+
+  A. 重构引擎 (diff+merge):
+  ▸ src.refactor.rs                → crates/carpai-core/src/refactor/mod.rs
+  ▸ src.refactor_engine.rs         → crates/carpai-core/src/refactor/engine.rs
+  ▸ src.orchestrator.rs            → crates/carpai-core/src/refactor/orchestrator.rs
+  ▸ src.precise_edit.rs            → crates/carpai-core/src/refactor/edit.rs
+  ▸ src.atomic_edit_coordinator.rs → crates/carpai-core/src/refactor/coordinator.rs
+  ▸ src.diff_engine.rs             → crates/carpai-core/src/refactor/diff.rs
+  ▸ src.diff_integration.rs        → crates/carpai-core/src/refactor/diff_integ.rs
+  ▸ src.streaming_diff_preview.rs  → crates/carpai-core/src/refactor/stream_preview.rs
+  ▸ src.compilation_engine.rs      → crates/carpai-core/src/refactor/compiler.rs
+  ▸ src.diagnostics.rs             → crates/carpai-core/src/refactor/diagnostics.rs
+  ▸ src.transaction.rs             → crates/carpai-core/src/refactor/transaction.rs
+  ▸ src.refactor_verify_pipeline.rs → crates/carpai-core/src/refactor/verify.rs
+  ▸ src.delivery_pipeline.rs       → crates/carpai-core/src/refactor/delivery.rs
+
+  B. Provider + 推理 (含 Qwen3.x Streaming 🆕):
+  ▸ src.provider/           → crates/carpai-core/src/provider/
+  ▸ src.embedding.rs        → crates/carpai-core/src/embedding.rs
+  ▸ src.inference_optimizer.rs → crates/carpai-core/src/inference/optimizer.rs
+  ▸ src.inference_integration.rs → crates/carpai-core/src/inference/integration.rs
+  ▸ src.auto_mode.rs        → crates/carpai-core/src/inference/auto_mode.rs
+  ▸ src.rest_llm.rs         → crates/carpai-core/src/provider/rest_llm.rs
+  ▸ src.gateway.rs          → crates/carpai-core/src/gateway.rs
+  ▸ src.provider_catalog.rs → crates/carpai-core/src/provider/catalog.rs
+
+  🆕 新建 Qwen3.x 推理模块 (必须实现 streaming!):
+  ▸ crates/carpai-core/src/inference/mod.rs
+  ▸ crates/carpai-core/src/inference/router.rs           # InferenceRouter (80/20)
+  ▸ crates/carpai-core/src/inference/qwen_local.rs        # QwenLocalEngine (✅含stream_complete!)
+  ▸ crates/carpai-core/src/inference/remote_fallback.rs   # RemoteInferenceClient
+  ▸ crates/carpai-core/src/inference/hybrid_selector.rs   # 路由决策
+
+  C. 补全引擎:
+  ▸ src.completion.rs       → crates/carpai-core/src/completion/mod.rs
+  ▸ src.completion_engine.rs→ crates/carpai-core/src/completion/engine.rs
+  ▸ src.completion_quality.rs → crates/carpai-core/src/completion/quality.rs
+  ▸ src.auto_fallback.rs    → crates/carpai-core/src/completion/fallback.rs
+
+  D. 会话管理:
+  ▸ src.session.rs          → crates/carpai-core/src/session/mod.rs
+  ▸ src.session_export.rs   → crates/carpai-core/src/session/export.rs
+  ▸ src.session_cost_tracker.rs → crates/carpai-core/src/session/cost.rs
+  ▸ src.session_gc.rs       → crates/carpai-core/src/session/gc.rs
+  ▸ src.runtime_manager.rs  → crates/carpai-core/src/session/runtime.rs
+
+  E. 工具系统:
+  ▸ src.tool.rs             → crates/carpai-core/src/tools/mod.rs
+  ▸ src.tool/bash.rs        → crates/carpai-core/src/tools/bash.rs
+  ▸ src.tool/batch.rs       → crates/carpai-core/src/tools/batch.rs
+  ▸ src.tool/read.rs        → crates/carpai-core/src/tools/read.rs
+  ▸ src.tool/open.rs        → crates/carpai-core/src/tools/open.rs
+  ▸ src.conversation_search.rs → crates/carpai-core/src/tools/search.rs
+  ▸ src.mcp.rs              → crates/carpai-core/src/tools/mcp.rs
+  ▸ src.slash_command.rs    → crates/carpai-core/src/tools/slash.rs
+
+  F. AST + 分析 (补充 Batch 4 未完成的):
+  ▸ src.ast.rs              → crates/carpai-core/src/analysis/ast.rs
+  ▸ src.classifier.rs       → crates/carpai-core/src/analysis/classifier.rs
+  ▸ src.semantic.rs         → crates/carpai-core/src/analysis/semantic.rs
+  ▸ src.context_pruner.rs   → crates/carpai-core/src/analysis/pruner.rs
+  ▸ src.incremental_index.rs→ crates/carpai-core/src/analysis/index.rs
+  ▸ src.proactive_context.rs→ crates/carpai-core/src/analysis/proactive.rs
+  ▸ src.context.rs           → crates/carpai-core/src/analysis/context.rs
+  ▸ src.reasoning.rs        → crates/carpai-core/src/analysis/reasoning.rs
+
+  验证标准 (增强 🆕):
+  ✅ cargo check -p carpai-core 通过 (0 error)
+  ✅ cargo clippy -p carpai-core inference refactor completion (0 warnings)
+  ✅ cargo test inference::qwen_local -- --nocapture (Streaming 测试必须通过!)
+  ✅ Qwen Smoke Test:
+     - 加载本地模型 (qwen3.6-27b-q4_k_m.gguf)
+     - 执行 complete() 同步推理 (非空结果)
+     - 执行 stream_complete() 流式推理 (多个 chunk 返回)
+     - 验证 80/20 路由决策逻辑
+  ✅ Pre/Post tag 已创建
+
+  提交: "refactor(batch5): refactoring+inference(Qwen3.x streaming)+provider+completion+session+tools"
+
+═════════════════════════════════════════════════════════════════
+Batch 6a (Wk3 D1-D2): Server 核心模块 (~12 模块) 🆕
+═════════════════════════════════════════════════════════════════
+  优先级: 🔴 高 (Server 端核心, 搬迁到 carpai-server 非 carpai-core!)
+
+  ⚠️ 关键挑战:
+  ▸ grpc/mod.rs 有 **947 行**, 需考虑拆分
+  ▸ auth/ 目录含 OAuth/OIDC/SAML (~800 行), 依赖复杂
+  ▸ Server 端需确保所有 feature gate 正确
+
+  核心模块:
+  ▸ src.server.rs           → crates/carpai-server/src/server.rs (450 行)
+  ▸ src.api/                → crates/carpai-server/src/api/ (337 行)
+  ▸ src.grpc/               → crates/carpai-server/src/grpc/ (**947 行** 🔴)
+     - 考虑拆分为: services/ (各 service impl) + utils/ (工具函数)
+  ▸ src.rest/               → crates/carpai-server/src/rest/ (450 行)
+  ▸ src.ws/                 → crates/carpai-server/src/ws/
+  ▸ src.auth/               → crates/carpai-server/src/auth/ (**800+行** 🔴)
+     - oauth/, sso/, saml/, oidc/, session.rs, account_store.rs
+  ▸ src.security/           → crates/carpai-server/src/security/
+  ▸ src.bridge/             → crates/carpai-server/src/bridge.rs
+  ▸ src.protocol/           → crates/carpai-server/src/protocol/
+  ▸ src.transport/          → crates/carpai-server/src/transport/
+
+  验证标准 (增强 🆕):
+  ✅ cargo check -p carpai-server 通过 (0 error)
+  ✅ Server 可启动: cargo run --package carpai-server (无 panic)
+  ✅ gRPC Health Check 通过: grpcurl -plaintext localhost:50000 list
+  ✅ REST Health Check 通过: curl http://localhost:8080/health
+  ✅ Pre/Post tag 已创建
+
+  提交: "refactor(batch6a): server core (grpc+rest+auth+ws)"
+
+═════════════════════════════════════════════════════════════════
+Batch 6b (Wk3 D3): Server 企业级模块 (~8 模块) 🆕
+═════════════════════════════════════════════════════════════════
+  优先级: 🟡 中 (企业功能, 依赖 Batch 6a 核心)
+
+  企业级模块:
+  ▸ src.enterprise/         → crates/carpai-server/src/enterprise/ (**1000+行**)
+     - multi-tenant, RBAC, quota, audit, GDPR, HIPAA
+  ▸ src.distributed/        → crates/carpai-server/src/distributed/
+  ▸ src.observability/      → crates/carpai-server/src/observability/
+  ▸ src.metrics.rs          → crates/carpai-server/src/metrics.rs
+  ▸ src.telemetry.rs        → crates/carpai-server/src/telemetry.rs
+  ▸ src.prometheus.rs       → crates/carpai-server/src/prometheus.rs
+  ▸ src.logging.rs          → crates/carpai-server/src/logging.rs
+  ▸ src.audit_log.rs        → crates/carpai-server/src/audit_log.rs
+  ▸ src.deny_log.rs         → crates/carpai-server/src/deny_log.rs
+
+  验证标准:
+  ✅ cargo check -p carpai-server --features enterprise 通过 (0 error)
+  ✅ Enterprise feature gate 正确隔离
+  ✅ Pre/Post tag 已创建
+
+  提交: "refactor(batch6b): server enterprise (observability+audit+distributed)"
+
+═════════════════════════════════════════════════════════════════
+Batch 7 (Wk3 D4-D5): CLI 专属模块 (~15 模块)
+═════════════════════════════════════════════════════════════════
+  优先级: 🟢 中低 (客户端, 搬迁到 carpai-cli 非 carpai-core!)
+
+  ⚠️ CLI/TUI 模块可能需要重写而非简单搬运 (参考 v4.0 原文)
+
+  核心模块:
+  ▸ src.cli/                → crates/carpai-cli/src/cli/ (重写, 基于 agent_bridge)
+  ▸ src.tui/                → crates/carpai-cli/src/tui/ (重写, ratatui)
+  ▸ src.terminal_launch.rs   → crates/carpai-cli/src/terminal_launch.rs
+  ▸ src.stdin_detect.rs     → crates/carpai-cli/src/stdin_detect.rs
+  ▸ src.setup_hints.rs      → crates/carpai-cli/src/setup_hints.rs
+  ▸ src.dictation.rs        → crates/carpai-cli/src/dictation.rs
+  ▸ src.browser.rs          → crates/carpai-cli/src/browser.rs
+  ▸ src.ambient/            → crates/carpai-cli/src/ambient/
+  ▸ src.ambient_runner.rs   → (合并入 ambient/)
+  ▸ src.ambient_scheduler.rs→ (合并入 ambient/)
+  ▸ src.overnight.rs        → crates/carpai-cli/src/overnight.rs
+  ▸ src.catchup.rs          → crates/carpai-cli/src/catchup.rs
+  ▸ src.notifications/      → crates/carpai-cli/src/notifications/
+  ▸ src.telegram.rs         → crates/carpai-cli/src/notifications/telegram.rs
+  ▸ src.gmail.rs            → crates/carpai-cli/src/notifications/gmail.rs
+  ▸ src.browser_bridge.rs   → crates/carpai-cli/src/browser_bridge.rs
+  ▸ src.copilot_usage.rs    → crates/carpai-cli/src/copilot_usage.rs
+  ▸ src.dashboard.rs         → crates/carpai-cli/src/dashboard.rs
+  ▸ src.debug_panel.rs      → crates/carpai-cli/src/debug_panel.rs
+  ▸ src.side_panel.rs       → crates/carpai-cli/src/side_panel.rs
+  ▸ src.buddy.rs            → crates/carpai-cli/src/buddy.rs
+  ▸ src.voice.rs            → crates/carpai-cli/src/voice.rs
+  ▸ src.vim.rs              → crates/carpai-cli/src/vim.rs
+  ▸ src.login_qr.rs         → crates/carpai-cli/src/login_qr.rs
+  ▸ src.startup_profile.rs  → crates/carpai-cli/src/startup_profile.rs
+  ▸ src.todo.rs             → crates/carpai-cli/src/todo.rs
+  ▸ src.render_optimizer.rs → crates/carpai-cli/src/render_optimizer.rs
+
+  验证标准:
+  ✅ cargo check -p carpai-cli 通过 (0 error)
+  ✅ TUI 可启动: cargo run --package carpai-cli (无 panic)
+  ✅ CLI 基本命令可用: carpai --help, carpai chat
+  ✅ Pre/Post tag 已创建
+
+  提交: "refactor(batch7): cli-specific modules (tui+cli+ambient+notifications)"
+```
+
+---
+
+## 三、最终目标架构（搬迁完成后）
+
+### 3.1 Crate 结构总览
+
+```
+CarpAI Monorepo (v4.1.1 搬迁完成)
+│
+├── crates/
+│   │
+│   ├── carpai-internal/          ✅ Layer 0: Pure Traits (不变)
+│   │   ├── src/lib.rs            # 13 traits + AgentContext + AppConfig
+│   │   └── ...
+│   │
+│   ├── carpai-core/              ✅ Layer 1: Business Logic (~120 模块)
+│   │   ├── src/lib.rs             # Re-exports
+│   │   ├── src/config.rs          # CoreConfig
+│   │   ├── src/agent_loop.rs      # execute_agent_turn()
+│   │   ├── src/agent/             # Agent 系统 (~15 模块, 含 runtime 拆分)
+│   │   │   ├── mod.rs             # Agent 主结构 (从 agent.rs 拆分)
+│   │   │   ├── runtime/           # 🆕 上帝模块拆分 (3 子模块)
+│   │   │   │   ├── session_mgmt.rs
+│   │   │   │   ├── tool_dispatch.rs
+│   │   │   │   └── inference_loop.rs
+│   │   │   ├── sub_agents.rs
+│   │   │   ├── skills.rs
+│   │   │   └── ... (planning, workflow 等)
+│   │   ├── src/memory/            # 记忆系统 (~13 模块)
+│   │   ├── src/tools/             # 工具系统 (~7 模块)
+│   │   ├── src/completion/        # 补全引擎 (~4 模块)
+│   │   ├── src/refactor/          # 重构引擎 (~14 模块)
+│   │   ├── src/analysis/          # AST/语义分析 (~8 模块)
+│   │   ├── src/session/           # 会话管理 (~6 模块)
+│   │   ├── src/storage/           # 文件操作 (~7 模块)
+│   │   ├── src/git/               # Git 集成 (~3 模块)
+│   │   ├── src/error/             # 错误处理 (~4 模块)
+│   │   ├── src/perf/              # 性能优化 (~13 模块)
+│   │   ├── src/inference/         # 推理引擎 (~5 模块, 🆕含 Qwen3.x)
+│   │   │   ├── router.rs          # InferenceRouter (80/20)
+│   │   │   ├── qwen_local.rs      # QwenLocalEngine (✅ streaming 完成!)
+│   │   │   ├── remote_fallback.rs # 远程 Fallback
+│   │   │   └── hybrid_selector.rs # 路由决策
+│   │   ├── src/provider/          # LLM Provider (~10 模块)
+│   │   ├── src/local_impls/       # Trait 实现 (6 个)
+│   │   └── src/platform/          # 平台抽象
+│   │
+│   ├── carpai-server/            ✅ Layer 2a: Enterprise Server (~20 模块)
+│   │   ├── src/main.rs
+│   │   ├── src/server.rs          # Server 结构体 (450 行)
+│   │   ├── src/grpc/              # 🆕 可能拆分为 services/ + utils/ (947行)
+│   │   ├── src/rest/              # REST API (450 行)
+│   │   ├── src/auth/              # Auth (OAuth/OIDC/SAML, 800+行)
+│   │   ├── src/enterprise/        # 多租户/RBAC (1000+行)
+│   │   └── ... (ws, security, observability 等)
+│   │
+│   ├── carpai-cli/               ✅ Layer 2b: TUI Client (~15 模块)
+│   │   ├── src/main.rs
+│   │   ├── src/agent_bridge.rs    # 🆕 TUI ↔ Core Bridge
+│   │   ├── src/cli/               # Commands (重写)
+│   │   ├── src/tui/               # Pure Rendering (ratatui, 重写)
+│   │   └── ... (ambient, notifications 等)
+│   │
+│   ├── carpai-sdk/               ✅ Layer 2c: IDE Plugin SDK (不变)
+│   │
+│   └── [jcode-* crates]          ✅ 保持不变 (~100 子 crate)
+│
+├── src/                         🗑️ 过渡区 (清空中)
+│   ├── lib.rs                    # 最终只剩 re-export 层 (< 20 行)
+│   ├── main.rs                   # 保留 (根 bin 入口)
+│   └── bin/                      # 保留 (工具 bin)
+│
+└── docs/
+    └── SERVER_ARCHITECTURE_V4.md # 🆕 更新为本文件 (v4.1.1)
+```
+
+---
+
+## 四、80/20 本地推理策略（v4.1.1 完整版）
+
+### 4.1 架构位置 (不变)
+
+```
+carpai-core/src/inference/         ← Batch 5 新建
+├── mod.rs                         # pub mod router, qwen_local, remote_fallback
+├── router.rs                      # InferenceRouter (80/20 决策)
+├── qwen_local.rs                  # QwenLocalEngine (✅ 含完整 streaming 实现!)
+├── remote_fallback.rs             # RemoteInferenceClient (gRPC → carpai-server)
+└── hybrid_selector.rs             # 复杂度评估引擎
+```
+
+### 4.2 QwenLocalEngine 概要设计
+
+> ⚠️ **注意**: 以下代码为设计占位，`jcode-cpu-inference` crate 的实际 API（是否支持 `generate_stream` 等方法）需要在 Batch 5 实施时验证。验证后根据实际 API 调整实现。
+
+```rust
+// crates/carpai-core/src/inference/qwen_local.rs
+
+use std::sync::Arc;
+use carpai_internal::inference_backend::*;
+
+/// 本地 Qwen3.x 推理引擎
+/// 基于 jcode-cpu-inference (llama.cpp Rust 绑定)
+/// ⚠️ 实际 API 需验证 jcode-cpu-inference 后确定
+pub struct QwenLocalEngine {
+    config: QwenLocalConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QwenLocalConfig {
+    pub model_path: PathBuf,
+    pub context_size: usize,
+    pub gpu_layers: i32,
+    pub max_tokens: usize,
+    pub temperature: f32,
+    pub top_p: f32,
+}
+
+#[async_trait]
+impl InferenceBackend for QwenLocalEngine {
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse> {
+        // TODO: Batch 5 时实现
+        // 需参考 jcode-cpu-inference 实际 API
+        unimplemented!("QwenLocalEngine::complete - implement in Batch 5")
+    }
+
+    async fn stream_complete(
+        &self,
+        _request: CompletionRequest,
+    ) -> Result<Box<dyn Stream<Item = Result<StreamChunk>> + Send + Unpin>> {
+        unimplemented!("QwenLocalEngine::stream_complete - implement in Batch 5")
+    }
+}
+```
+
+**Batch 5 实施步骤**:
+1. 读取 `jcode-cpu-inference` 的 `ModelLifecycleManager`/`GracefulManager` API
+2. 确认是否支持 `generate_stream` 流式方法
+3. 根据实际 API 写完整实现
+4. 编写单元测试验证 complete + stream_complete
+
+### 4.3 配置示例 (不变)
 
 ```toml
 # ~/.carpai/config.toml (CLI 个人开发者模式)
@@ -710,7 +828,7 @@ local_enabled = true
 local_model_path = "~/.carpai/models/qwen3.6-27b-q4_k_m.gguf"
 local_max_context = 16384
 remote_fallback_threshold = 8192   # 超过 8K tokens → 送 Server
-remote_url = "https://api.your-company.com/v1"  # 可选
+remote_url = "https://api.carpai.dev/v1"  # 可选
 
 [qwen_local]
 context_size = 16384
@@ -720,210 +838,286 @@ temperature = 0.7
 top_p = 0.9
 ```
 
-### 4.4 模型下载与管理
+---
 
-```rust
-// crates/carpai-core/src/inference/model_management.rs
+## 五、时间线（v4.1.1 优化版 — 3 周 Phase 1）
 
-use reqwest::Client;
-use sha2::{Sha256, Digest};
+### 5.1 完整时间线
 
-pub struct ModelManager {
-    data_dir: PathBuf,
-    client: Client,
-}
+```
+══════════════════════════════════════════════════════════════════
+Phase 0: 基础设施 (Week 1-2) ✅ 已完成 (v4.0/v4.1)
+══════════════════════════════════════════════════════════════════
+  [✅] carpai-internal trait 层 (13 traits + AgentContext + AppConfig)
+  [✅] carpai-core Local 实现 (6 个 impls + agent_loop + CoreConfig)
+  [✅] carpai-cli 骨架 (Cargo.toml + main.rs + TUI skeleton)
+  [✅] carpai-server 骨架 (Cargo.toml + main.rs + app.rs + config.rs)
+  [✅] UTF-8 编码修复 (6 个文件, 60+ 处损坏字符)
+  [✅] cargo check 根 crate 编译通过 (0 error)
 
-impl ModelManager {
-    /// 下载预构建的 Qwen3.x GGUF 模型
-    pub async fn download_qwen3x(
-        &self,
-        variant: &str,  // e.g., "qwen3.6-27b-q4_k_m"
-        progress: impl Fn(u64, u64) + Send + 'static,
-    ) -> Result<PathBuf> {
-        let url = format!(
-            "https://models.carpai.dev/local/{}.gguf",
-            variant
-        );
-        let dest = self.data_dir.join("models").join(format!("{}.gguf", variant));
-        
-        // 断点续传下载 + SHA256 校验
-        self.download_with_resume(&url, &dest, progress).await?;
-        self.verify_checksum(&dest).await?;
-        
-        Ok(dest)
-    }
-    
-    /// 列出已下载的本地模型
-    pub fn list_models(&self) -> Vec<LocalModelInfo> {
-        // 扫描 data_dir/models/*.gguf
-        // 返回模型名、大小、修改时间
-    }
-    
-    /// 检测系统是否有足够资源运行指定模型
-    pub fn can_run_model(&self, variant: &str) -> ResourceCheck {
-        // 检查: RAM > 16GB? GPU VRAM > 8GB? 磁盘空间?
-    }
-}
+══════════════════════════════════════════════════════════════════
+Phase 1: 核心搬迁 Batch 1→5 (Week 3-4) 🆕 优化后的 2 周计划（Batch 6a/6b/7 后续）
+══════════════════════════════════════════════════════════════════
+  Week 3 (Wk3):
+    Day 1:    Batch 1 (死代码清理 + config+core+utils, ~5 模块)
+              ✅ Pre-tag: pre-batch1-YYYYMMDD
+    Days 2-3: Batch 2 (error+performance, ~15 模块)
+    Day 4:    🆕 Batch 3a (Agent 核心, ~3 模块, 1761 行)
+              ⚠️ 最关键: agent.rs (950行) + agent_runtime.rs (711行→3子模块)
+              ✅ Pre-tag: pre-batch3a-YYYYMMDD
+
+  Week 4 (Wk4):
+    Day 1:    🆕 Batch 3b (Agent 扩展, ~11 模块, 2963+ 行)
+    Day 1 PM: 🆕 Buffer Day (Agent 全量测试 + 性能基准)
+              ✅ Post-tag: post-batch3b-YYYYMMDD (含基准数据)
+    Days 2:   Batch 4 (memory+storage+git, ~20 模块)
+    Days 3-4: 🆕 Batch 5 (重构+推理+Provider+补全+会话+工具, ~30 模块)
+              ⚠️ 包含 Qwen3.x Streaming 实现 (必须完成!)
+              ✅ Pre-tag: pre-batch5-YYYYMMDD
+
+  Week 5 (Wk5):
+    Days 1-2: 🆕 Batch 6a (Server 核心, ~12 模块)
+              ⚠️ grpc 947行 + auth 800+行
+              ✅ Server 可启动 + gRPC/REST health check
+    Day 3:    🆕 Batch 6b (Server 企业级, ~8 模块)
+              ✅ enterprise features 验证
+    Days 4-5: Batch 7 (CLI 专属, ~15 模块)
+              ✅ TUI 可启动 + CLI 基本命令可用
+
+  🎯 Week 5 结束标志 (Phase 1 完成):
+    ✓ src/ 仅剩 lib.rs (re-export 层, < 20 行) + main.rs + bin/
+    ✓ carpai-core 包含全部业务逻辑 (~120 模块)
+    ✓ carpai-server 包含全部服务端代码 (~20 模块)
+    ✓ carpai-cli 包含全部客户端代码 (~15 模块)
+    ✓ cargo check --workspace : **0 error, < 30 warnings**
+    ✓ cargo test --workspace : **0 failures** (vs baseline)
+    ✓ Qwen3.x Streaming : **已实现并通过测试**
+    ✓ 所有 Batch Pre/Post tags 已创建
+
+══════════════════════════════════════════════════════════════════
+Phase 2: 集成 + 验证 (Week 6-7) 🆕 延长至 2 周
+══════════════════════════════════════════════════════════════════
+  Week 6:
+    Days 1-2:  SDK 增强 (OpenAI 兼容 API + Session CRUD)
+    Days 3-4:  E2E 测试链 1-2:
+               - E2E-1: CLI Local Mode (TUI → Qwen3.x streaming → reply)
+               - E2E-2: Server Standalone (health → gRPC → REST)
+    Day  5:    性能基准初测 + 安全扫描准备
+
+  Week 7:
+    Days 1-2:  E2E 测试链 3-4:
+               - E2E-3: CLI Remote Mode (CLI → gRPC → Server)
+               - E2E-4: SDK Basic Flow (connect → chat → receive)
+    Days 3-4:  全量回归 + Bug bash + 性能调优
+    Day  5:    Release Candidate 冻结
+
+══════════════════════════════════════════════════════════════════
+Phase 3: 生产就绪 (Week 8) 🆕 压缩为 1 周
+══════════════════════════════════════════════════════════════════
+  Days 1-3:  部署文档 (Docker/K8s/systemd + 升级脚本)
+  Days 4-5:  v1.0.0 release + changelog +发布公告
+```
+
+### 5.2 时间分配合理性分析
+
+| Batch | 模块数 | 估计代码行数 | 分配时间 | 行/小时 | 难度 | 备注 |
+|-------|--------|-------------|---------|---------|------|------|
+| **Batch 1** | ~5 | ~500 | 1 天 | ~62 | 🟢 低 | 基础设施, 无重叠 |
+| **Batch 2** | ~15 | ~2000 | 1.5 天 | ~167 | 🟡 中 | diff+merge, 模式清晰 |
+| **Batch 3a** | ~3 | **1761** | 1 天 | **220** | 🔴 高 | God module 拆分 |
+| **Batch 3b** | ~11 | **2963+** | 1.5 天 | **197** | 🔴 高 | 大量模块+Buffer |
+| **Batch 4** | ~20 | ~2500 | 1.5 天 | ~167 | 🟡 中 | memory/storage/git/analysis |
+| **Batch 5** | ~30 | **4000+** | 2.5 天 | **200** | 🔴🔴 | 最大批次, Qwen 占位 |
+
+**总工时**: 9 天 (1.8 周) + 1 天 buffer = **10 天 (2 周)** ✅ (Batch 1→5, 不含 6a/6b/7)
+
+---
+
+## 六、风险与缓解（v4.1.1 增强）
+
+### 6.1 风险矩阵 (更新)
+
+| 风险 | 概率 | 影响 | v4.0 缓解 | **v4.1.1 增强缓解** |
+|------|------|------|----------|-------------------|
+| **agent_runtime.rs 拆分引入回归** | 中 | 高 | 每个子模块独立编译验证 | 🆕 +Smoke Test + 性能基准对比 + Buffer Day |
+| **循环依赖 (搬迁后新产生)** | 中 | 高 | 严格依赖方向检查 + CI 拦截 | 🆕 +cargo tree --duplicates 每个 Batch |
+| **Qwen3.x 本地推理性能不足** | 中 | 中 | 80/20 策略可动态调整阈值 | 🆕 +必须在 Batch 5 完成 Streaming 并测试 |
+| **Git 历史丢失 (git mv 问题)** | 低 | 中 | 使用 git mv (非 cp+rm) | 🆕 +Pre/Post Tag 强制机制 |
+| **某 Batch 超期** | 高 | 低 | Batch 内有 10% buffer time | 🆕 +Batch 3a/3b/5/6a 已增加 buffer |
+| **grpc/mod.rs (947行) 搬迁困难** | 中 | 高 | 未特别处理 | 🆕 +Batch 6a 单独处理 + 考虑拆分 |
+| **auth/ (800+行) 依赖复杂** | 中 | 中 | 未特别处理 | 🆕 +Batch 6a 单独处理 + OAuth 专家 review |
+| **Team 间接口不一致** | 中 | high | Week 3 接口契约冻结 | 🆕 +每个 Batch 后 integration test |
+| **Qwen Streaming 实现延期** | 中 | high | ❌ 未规划 | 🆕 **P0: Batch 5 必须完成, 否则不合并** |
+
+### 6.2 应急预案 (新增 🆕)
+
+#### 场景 1: Batch 3a (Agent 核心) 超期 > 0.5 天
+```
+触发条件: Wk1 D4 结束时, agent_runtime.rs 拆分未完成或编译未通过
+
+应对措施:
+1. 暂停拆分, 先 git commit 当前进度 (WIP)
+2. 评估剩余工作量:
+   - 如果 < 2 小时: Wk1 D4 加班完成 (通知 team)
+   - 如果 > 2 小时: 移入 Batch 3b, 合并处理 (延长 0.5 天)
+3. 启动并行任务:
+   - Team member B 开始 Batch 2 的准备工作 (读代码, 列出依赖)
+4. 更新时间线: Batch 3b 可能需要 Wk2 D1全天 + Wk2 D2 半天
+```
+
+#### 场景 2: Qwen Streaming 无法在 Batch 5 完成
+```
+触发条件: Wk4 D4 结束时, stream_complete 仍有 unimplemented!
+
+应对措施 (按优先级):
+方案 A (推荐): 延长 Batch 5 半天 (Wk5 D1 上午)
+  - 专注完成 Streaming 实现
+  - 推迟 Batch 6a 半天启动
+
+方案 B: 拆分 Streaming 到单独 Batch 5.5
+  - Batch 5 先提交 (不含 Streaming, 用 fallback 模式)
+  - Batch 5.5 (Wk5 D1): 仅完成 Streaming + 测试
+  - ⚠️ 但 v1.0.0 release 必须等 Streaming 完成
+
+方案 C ( Nuclear ): 标记 Streaming 为 tech debt
+  - v1.0.0 先用同步推理 (complete())
+  - v1.1.0 再补 Streaming (2 周后)
+  - ⚠️ 严重影响产品竞争力, 不推荐
+```
+
+#### 场景 3: Server 端 (Batch 6a) grpc 编译失败
+```
+触发条件: cargo check -p carpai-server 出现无法修复的错误
+
+应对措施:
+1. 隔离问题范围:
+   - 是 proto 文件问题? → 检查 .proto + build.rs
+   - 是依赖缺失? → 检查 Cargo.toml features
+   - 是类型不匹配? → 对照 carpai-server 已有代码
+
+2. 最小化方案:
+   - 先只搬迁 server.rs + api/ + rest/ (跳过 grpc/)
+   - grpc/ 留在 src/, 通过 re-export 暴露
+   - 作为 tech debt 在 v1.1.0 处理
+
+3. 回滚方案:
+   - git revert post-batch6a-tag..HEAD
+   - 重新规划 Batch 6a 范围 (减少模块数)
 ```
 
 ---
 
-## 五、最终目标架构（搬迁完成后）
+## 七、验收标准（v4.1.1 增强）
 
-### 5.1 Crate 结构总览
+### 7.1 每个 Batch 通用验收标准 (新增 🆕)
 
-```
-CarpAI Monorepo (v4.0 搬迁完成)
-│
-├── crates/
-│   │
-│   ├── carpai-internal/          ✅ Layer 0: Pure Traits
-│   │   ├── src/lib.rs            # 7 traits + AgentContext + AppConfig
-│   │   ├── src/session.rs         # SessionStore trait
-│   │   ├── src/tool_executor.rs   # ToolExecutor trait
-│   │   ├── src/inference_backend.rs # InferenceBackend trait
-│   │   ├── src/virtual_filesystem.rs # VirtualFileSystem trait
-│   │   ├── src/event_bus.rs       # EventBus trait
-│   │   ├── src/memory_backend.rs  # MemoryBackend trait
-│   │   └── src/agent_context.rs   # DI Container
-│   │
-│   ├── carpai-core/              ✅ Layer 1: Business Logic (~120 模块)
-│   │   ├── src/lib.rs             # Re-exports
-│   │   ├── src/config.rs          # CoreConfig
-│   │   ├── src/agent_loop.rs      # execute_agent_turn()
-│   │   ├── src/agent/             # Agent 系统 (~12 模块)
-│   │   ├── src/memory/            # 记忆系统 (~13 模块)
-│   │   ├── src/tools/             # 工具系统 (~7 模块)
-│   │   ├── src/completion/        # 补全引擎 (~4 模块)
-│   │   ├── src/refactor/          # 重构引擎 (~14 模块)
-│   │   ├── src/analysis/          # AST/语义分析 (~8 模块)
-│   │   ├── src/session/           # 会话管理 (~6 模块)
-│   │   ├── src/storage/           # 文件操作 (~7 模块)
-│   │   ├── src/git/               # Git 集成 (~3 模块)
-│   │   ├── src/error/             # 错误处理 (~4 模块)
-│   │   ├── src/perf/              # 性能优化 (~11 模块)
-│   │   ├── src/inference/         # 推理引擎 (~4 模块)
-│   │   │   ├── router.rs          # InferenceRouter (80/20)
-│   │   │   ├── qwen_local.rs      # Qwen3.x 本地
-│   │   │   ├── remote_fallback.rs # 远程 Fallback
-│   │   │   └── hybrid_selector.rs # 路由决策
-│   │   ├── src/provider/          # LLM Provider (~10 模块)
-│   │   ├── src/local_impls/       # Trait 实现 (6 个)
-│   │   └── src/platform/          # 平台抽象
-│   │
-│   ├── carpai-server/            ✅ Layer 2a: Enterprise Server (~20 模块)
-│   │   ├── src/main.rs            # fn main()
-│   │   ├── src/lib.rs
-│   │   ├── src/config.rs          # ServerConfig
-│   │   ├── src/app.rs             # Router 组装
-│   │   ├── src/grpc/              # gRPC 服务
-│   │   ├── src/rest/              # REST API (OpenAI 兼容)
-│   │   ├── src/ws/                # WebSocket
-│   │   ├── src/auth/              # JWT/RBAC/API-Key
-│   │   ├── src/enterprise/        # 多租户/配额/审计
-│   │   └── src/observability/     # Metrics/Tracing/Audit
-│   │
-│   ├── carpai-cli/               ✅ Layer 2b: TUI Client (~15 模块)
-│   │   ├── src/main.rs            # fn main() → clap CLI
-│   │   ├── src/lib.rs
-│   │   ├── src/config.rs          # CliConfig
-│   │   ├── src/agent_bridge.rs    # TUI ↔ Core Bridge
-│   │   ├── src/cli/               # Commands
-│   │   ├── src/tui/               # Pure Rendering (ratatui)
-│   │   ├── src/ambient/           # Background Tasks
-│   │   ├── src/notifications/     # Telegram/Gmail/Browser
-│   │   └── src/modes.rs           # Local/Remote mode
-│   │
-│   ├── carpai-sdk/               ✅ Layer 2c: IDE Plugin SDK
-│   │   ├── src/lib.rs
-│   │   ├── src/types.rs           # OpenAI Compatible Types
-│   │   ├── src/client.rs          # HTTP + gRPC Client
-│   │   └── src/wasm/              # WASM binding (optional)
-│   │
-│   └── [jcode-* crates]          ✅ 保持不变 (~100 子 crate)
-│
-├── src/                         🗑️ 过渡区 (清空中)
-│   ├── lib.rs                    # 最终只剩 re-export 层或删除
-│   ├── main.rs                   # 保留 (根 bin 入口)
-│   └── bin/                      # 保留 (工具 bin)
-│
-└── docs/
-    └── SERVER_ARCHITECTURE_V4.md # 本文档
+```markdown
+## Batch [N] 验收 Checklist
+
+### ✅ 必须项 (Must Have)
+- [ ] `cargo check -p <target_crate>` : **0 error**
+- [ ] `cargo check --workspace` : **0 error**
+- [ ] `cargo clippy -p <target_crate>` : **0 warnings** (🆕)
+- [ ] Pre-migration Tag 已创建
+- [ ] Post-migration Tag 已创建 (含验证结果)
+
+### ✅ 推荐项 (Should Have)
+- [ ] `cargo test -p <target_crate>` : **0 failures**
+- [ ] `cargo test --workspace` : **0 new failures** (vs pre-batch baseline) (🆕)
+- [ ] Smoke test 通过 (如有适用) (🆕)
+- [ ] 核心功能手动验证 (如有适用)
+
+### ✅ 可选项 (Nice to Have)
+- [ ] 性能基准对比 (< 5% regression) (🆕)
+- [ ] 代码覆盖率报告 (> 70% 新增代码) (🆕)
+- [ ] 文档更新 (README/内联注释)
 ```
 
-### 5.2 依赖关系（最终状态）
+### 7.2 Phase 1 完成 (Week 5 End)
 
-```
-                   ┌─────────────────┐
-                   │  carpai-internal │  Layer 0: Traits (0 业务 deps)
-                   └────────┬────────┘
-                            │
-              ┌─────────────┼─────────────┐
-              ▼             ▼             ▼
-     ┌────────────┐ ┌────────────┐ ┌────────────┐
-     │ carpai-core │ │carpai-server│ │ carpai-cli  │
-     │ ~120 模块   │ │ ~20 模块    │ │ ~15 模块   │
-     │ 纯业务逻辑  │ │ gRPC+REST   │ │ TUI+Bridge │
-     └──────┬─────┘ └──────┬─────┘ └──────┬─────┘
-            │               │              │
-            │         ┌─────┴─────┐        │
-            │         ▼           ▼        │
-            │  ┌──────────┐ ┌──────────┐   │
-            │  │ jcode-   │ │ jcode-   │   │
-            │  │ grpc     │ │ auth     │   │
-            │  └──────────┘ └──────────┘   │
-            │               │              │
-            └───────┬───────┘              │
-                    ▼                      ▼
-              ┌────────────────────────────────┐
-              │        carpai-sdk              │
-              │   IDE Plugin (VSCode/JB/Nvim)  │
-              └────────────────────────────────┘
-
-❌ 禁止的反向依赖 (不变):
-  - carpai-server → carpai-cli
-  - carpai-cli → carpai-server
-  - carpai-core → carpai-server OR carpai-cli
-  - carpai-internal → 任何业务 crate
-```
-
----
-
-## 六、风险与缓解
-
-| 风险 | 概率 | 影响 | 缓解措施 |
-|------|------|------|---------|
-| agent_runtime.rs 拆分引入回归 | 中 | 高 | 每个子模块独立编译验证 + 原位测试 |
-| 循环依赖 (搬迁后新产生) | 中 | 高 | 严格依赖方向检查 + CI 拦截 |
-| Qwen3.x 本地推理性能不足 | 中 | 中 | 80/20 策略可动态调整阈值 |
-| Git 历史丢失 (git mv 问题) | 低 | 中 | 使用 git mv (非 cp+rm) |
-| 某 Batch 超期 | 高 | 低 | Batch 内有 10% buffer time |
-| Team 间接口不一致 | 中 | 高 | Week 3 接口契约冻结 |
-
----
-
-## 七、验收标准
-
-### 7.1 Phase 1 完成 (Week 8 End)
-
-- [ ] `src/lib.rs` 模块声明 < 20 行 (仅 re-export 或空)
-- [ ] `cargo check --workspace` : **0 error, < 50 warnings**
-- [ ] `cargo test --workspace` : 核心测试通过
+- [ ] `src/lib.rs` 模块声明 **< 20 行** (仅 re-export 或空)
+- [ ] `cargo check --workspace` : **0 error, < 30 warnings** (🆕 从 50 降至 30)
+- [ ] `cargo clippy --workspace` : **0 warnings** (🆕 新增)
+- [ ] `cargo test --workspace` : **核心测试通过, 0 new failures** (🆕 增强)
 - [ ] `carpai-core` 独立编译: **0 error**
 - [ ] `carpai-server` 独立编译: **0 error**
 - [ ] `carpai-cli` 独立编译: **0 error**
 - [ ] `carpai-internal` 无业务逻辑泄漏
-- [ ] 无循环依赖 (cargo tree --duplicates 确认)
+- [ ] 无循环依赖 (`cargo tree --duplicates` 确认)
+- [ ] **Qwen3.x Streaming 已实现并通过测试** (🆕 P0)
+- [ ] **所有 Batch Pre/Post Tags 已创建** (🆕 新增)
+- [ ] **Agent 系统 Smoke Test 通过** (🆕 新增)
+- [ ] **Server gRPC/REST Health Check 通过** (🆕 新增)
+- [ ] **CLI TUI 可启动且基本命令可用** (🆕 新增)
 
-### 7.2 v1.0.0 Release (Week 12 End)
+### 7.3 v1.0.0 Release (Week 8 End)
 
-- [ ] 以上全部 +
+- [ ] 以上 Phase 1 全部 +
 - [ ] E2E 4 条测试链全部通过
-- [ ] 性能基准: P99 latency < 2s (local), < 5s (remote)
+- [ ] 性能基准: P99 latency < 2s (local), < 5s (remote) (🆕 明确指标)
+- [ ] Qwen3.x Streaming 首 token 延迟 < 100ms (🆕 新增)
 - [ ] 安全审计: 0 CRITICAL/HIGH CVE
 - [ ] 部署文档: Docker + K8s + systemd 三种方式
 - [ ] Changelog + Release Notes
+- [ ] **回滚手册** (🆕 新增: 如何回滚到任意 Batch)
 
 ---
 
-> **文档状态**: v4.0 FINAL | **下一步**: 等待 cargo check 结果确认 0 error 后，从 Batch 1 开始执行搬迁
+## 八、下一步行动 (v4.1.1)
+
+### 8.1 立即执行 (Today)
+
+1. ✅ **确认本文档已更新为 v4.1.1** (done!)
+2. 📝 **创建回滚脚本模板**:
+   ```bash
+   cp scripts/pre_batch_snapshot.sh.template scripts/pre_batch_snapshot.sh
+   chmod +x scripts/pre_batch_snapshot.sh
+   ```
+3. 🔍 **准备 Batch 1 工作环境**:
+   - 确认 cargo check --workspace 0 error
+   - 列出需删除的死代码 (参考 §三)
+   - 准备 git workspace
+
+### 8.2 Week 3 Day 1 (Batch 1 启动)
+
+```bash
+# 1. 创建 Pre-Batch1 Snapshot
+./scripts/pre_batch_snapshot.sh batch1
+
+# 2. 开始死代码清理
+# 编辑 src/lib.rs, 删除不存在的模块声明
+
+# 3. 搬迁第一批模块
+git mv src/config.rs crates/carpai-core/src/config.rs
+git mv src/core/ crates/carpai-core/src/platform/
+# ...
+
+# 4. 编译验证
+cargo check -p carpai-core
+cargo clippy -p carpai-core  # 🆕 新增
+
+# 5. 创建 Post-Batch1 Tag
+git tag -a "post-batch1-$(date +%Y%m%d)" -m "Batch 1 verification passed"
+git push origin "post-batch1-*"
+```
+
+### 8.3 关键里程碑提醒
+
+| 日期 | 里程碑 | 触发动作 |
+|------|--------|---------|
+| **Wk1 D4 结束** | Batch 3a (Agent 核心) 完成 | 🔄 如果未完成 → 启动应急预案 1 |
+| **Wk1 D5 PM** | Agent Buffer Day | ✅ 执行 Smoke Test + 性能基准 |
+| **Wk2 D4 结束** | Batch 5 (含 Qwen Streaming) | 🚨 如果 Streaming 未完成 → 启动应急预案 2 |
+| **Wk3 D2 结束** | Batch 6a (Server Core) | ✅ 验证 gRPC/REST 可启动 |
+| **Wk3 D5 结束** | Phase 1 完成 | 🎉 全量验证 + 准备 Phase 2 |
+
+---
+
+> **文档状态**: v4.1.1 FINAL (OPTIMIZED) | **基于**: v4.0 → v4.1 演进
+> **审查完成**: ✅ 2026-05-25 (基于 1513 .rs 文件实际代码库)
+> **下一步**: 🚀 从 Batch 1 开始执行搬迁 (Week 3 Day 1)
+>
+> **相关文档**:
+> - [SERVER_ARCHITECTURE_V4.md (v4.0 原始)](./SERVER_ARCHITECTURE_V4.md) (历史存档)
+> - [THREE_TEAM_REFACTOR_PLAN_V3_FINAL.md](./THREE_TEAM_REFACTOR_PLAN_V3_FINAL.md) (v3 基线)
+> - [AGENTS.md](../AGENTS.md) (开发规范)

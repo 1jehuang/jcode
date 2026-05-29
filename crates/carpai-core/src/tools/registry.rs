@@ -26,26 +26,20 @@
 //! - `carpai_internal::ToolCategory` for classification
 //! - `carpai_internal::ValidationResult` for parameter validation
 
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use anyhow::Result;
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
+#[allow(unused_imports)]
 use carpai_internal::{
-    tools::ToolDefinition as InternalToolDef,
-    tools::ToolResult,
-    tools::ToolError,
-    tool_executor::ToolCategory,
-    tool_executor::ToolRequest,
-    tool_executor::ToolResponse,
-    tool_executor::ToolSchema,
-    tool_executor::ToolContext,
-    tool_executor::ToolExecError,
-    tool_executor::ValidationResult,
-    tool_executor::ExecutionMode,
+    tool_executor::ExecutionMode, tool_executor::ToolCategory, tool_executor::ToolContext,
+    tool_executor::ToolExecError, tool_executor::ToolRequest, tool_executor::ToolResponse,
+    tool_executor::ToolSchema, tool_executor::ValidationResult,
+    tools::ToolDefinition as InternalToolDef, tools::ToolError, tools::ToolResult,
 };
 
 // ========================================================================
@@ -62,7 +56,11 @@ pub trait ToolHandler: Send + Sync {
     fn schema(&self) -> ToolSchema;
 
     /// Execute the tool with given parameters
-    async fn execute(&self, params: &Value, ctx: &ToolContext) -> Result<ToolResponse, ToolExecError>;
+    async fn execute(
+        &self,
+        params: &Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolResponse, ToolExecError>;
 
     /// Check if this tool is currently enabled
     fn is_enabled(&self) -> bool {
@@ -117,13 +115,24 @@ impl ToolHandler for ReadTool {
         }
     }
 
-    async fn execute(&self, params: &Value, _ctx: &ToolContext) -> Result<ToolResponse, ToolExecError> {
-        let file_path = params.get("file_path")
+    async fn execute(
+        &self,
+        params: &Value,
+        _ctx: &ToolContext,
+    ) -> Result<ToolResponse, ToolExecError> {
+        let file_path = params
+            .get("file_path")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolExecError::InvalidParameters("Missing file_path".to_string()))?;
 
-        let offset = params.get("offset").and_then(|v| v.as_u64()).map(|v| v as usize);
-        let limit = params.get("limit").and_then(|v| v.as_u64()).map(|v| v as usize);
+        let offset = params
+            .get("offset")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+        let limit = params
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
 
         let start = std::time::Instant::now();
 
@@ -142,7 +151,11 @@ impl ToolHandler for ReadTool {
                 if start_line >= total_lines {
                     return Ok(ToolResponse {
                         success: true,
-                        output: format!("File has {} lines, requested starting at line {}", total_lines, offset.unwrap_or(1)),
+                        output: format!(
+                            "File has {} lines, requested starting at line {}",
+                            total_lines,
+                            offset.unwrap_or(1)
+                        ),
                         data: Some(json!({"total_lines": total_lines})),
                         exit_code: Some(0),
                         duration_ms: start.elapsed().as_millis() as u64,
@@ -153,7 +166,8 @@ impl ToolHandler for ReadTool {
                 }
 
                 let selected: Vec<&&str> = lines[start_line..end_line].iter().collect();
-                let output = selected.iter()
+                let output = selected
+                    .iter()
                     .enumerate()
                     .map(|(i, line)| format!("{}→{}", i + start_line + 1, line))
                     .collect::<Vec<_>>()
@@ -175,7 +189,8 @@ impl ToolHandler for ReadTool {
                 })
             }
             Err(e) => Err(ToolExecError::ExecutionFailed(format!(
-                "Failed to read file '{}': {}", file_path, e
+                "Failed to read file '{}': {}",
+                file_path, e
             ))),
         }
     }
@@ -207,30 +222,45 @@ impl ToolHandler for WriteTool {
         }
     }
 
-    async fn execute(&self, params: &Value, _ctx: &ToolContext) -> Result<ToolResponse, ToolExecError> {
-        let file_path = params.get("file_path")
+    async fn execute(
+        &self,
+        params: &Value,
+        _ctx: &ToolContext,
+    ) -> Result<ToolResponse, ToolExecError> {
+        let file_path = params
+            .get("file_path")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolExecError::InvalidParameters("Missing file_path".to_string()))?;
-        let content = params.get("content")
+        let content = params
+            .get("content")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolExecError::InvalidParameters("Missing content".to_string()))?;
 
         let start = std::time::Instant::now();
 
-        if params.get("create_dirs").and_then(|v| v.as_bool()).unwrap_or(false) {
+        if params
+            .get("create_dirs")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
             if let Some(parent) = std::path::Path::new(file_path).parent() {
-                tokio::fs::create_dir_all(parent).await
-                    .map_err(|e| ToolExecError::ExecutionFailed(format!("Failed to create dirs: {}", e)))?;
+                tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                    ToolExecError::ExecutionFailed(format!("Failed to create dirs: {}", e))
+                })?;
             }
         }
 
-        tokio::fs::write(file_path, content).await
+        tokio::fs::write(file_path, content)
+            .await
             .map_err(|e| ToolExecError::ExecutionFailed(format!("Failed to write file: {}", e)))?;
 
         let bytes_written = content.len();
         Ok(ToolResponse {
             success: true,
-            output: format!("Successfully wrote {} bytes to {}", bytes_written, file_path),
+            output: format!(
+                "Successfully wrote {} bytes to {}",
+                bytes_written, file_path
+            ),
             data: Some(json!({"bytes_written": bytes_written})),
             exit_code: Some(0),
             duration_ms: start.elapsed().as_millis() as u64,
@@ -267,27 +297,39 @@ impl ToolHandler for EditTool {
         }
     }
 
-    async fn execute(&self, params: &Value, _ctx: &ToolContext) -> Result<ToolResponse, ToolExecError> {
-        let file_path = params.get("file_path").and_then(|v| v.as_str())
+    async fn execute(
+        &self,
+        params: &Value,
+        _ctx: &ToolContext,
+    ) -> Result<ToolResponse, ToolExecError> {
+        let file_path = params
+            .get("file_path")
+            .and_then(|v| v.as_str())
             .ok_or_else(|| ToolExecError::InvalidParameters("Missing file_path".to_string()))?;
-        let old_str = params.get("old_str").and_then(|v| v.as_str())
+        let old_str = params
+            .get("old_str")
+            .and_then(|v| v.as_str())
             .ok_or_else(|| ToolExecError::InvalidParameters("Missing old_str".to_string()))?;
-        let new_str = params.get("new_str").and_then(|v| v.as_str())
+        let new_str = params
+            .get("new_str")
+            .and_then(|v| v.as_str())
             .ok_or_else(|| ToolExecError::InvalidParameters("Missing new_str".to_string()))?;
 
         let start = std::time::Instant::now();
 
-        let content = tokio::fs::read_to_string(file_path).await
+        let content = tokio::fs::read_to_string(file_path)
+            .await
             .map_err(|e| ToolExecError::ExecutionFailed(format!("Failed to read file: {}", e)))?;
 
         if !content.contains(old_str) {
             return Err(ToolExecError::InvalidParameters(
-                "old_str not found in file".to_string()
+                "old_str not found in file".to_string(),
             ));
         }
 
         let new_content = content.replacen(old_str, new_str, 1);
-        tokio::fs::write(file_path, &new_content).await
+        tokio::fs::write(file_path, &new_content)
+            .await
             .map_err(|e| ToolExecError::ExecutionFailed(format!("Failed to write file: {}", e)))?;
 
         Ok(ToolResponse {
@@ -329,15 +371,24 @@ impl ToolHandler for BashTool {
         }
     }
 
-    async fn execute(&self, params: &Value, ctx: &ToolContext) -> Result<ToolResponse, ToolExecError> {
-        let command = params.get("command").and_then(|v| v.as_str())
+    async fn execute(
+        &self,
+        params: &Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolResponse, ToolExecError> {
+        let command = params
+            .get("command")
+            .and_then(|v| v.as_str())
             .ok_or_else(|| ToolExecError::InvalidParameters("Missing command".to_string()))?;
         let cwd = params.get("cwd").and_then(|v| v.as_str());
-        let _timeout_ms = params.get("timeout_ms").and_then(|v| v.as_u64())
+        let _timeout_ms = params
+            .get("timeout_ms")
+            .and_then(|v| v.as_u64())
             .unwrap_or(30000);
 
         let start = std::time::Instant::now();
-        let work_dir = cwd.map(std::path::PathBuf::from)
+        let work_dir = cwd
+            .map(std::path::PathBuf::from)
             .or_else(|| ctx.working_dir.clone());
 
         let output = tokio::process::Command::new("powershell")
@@ -345,7 +396,9 @@ impl ToolHandler for BashTool {
             .current_dir(work_dir.unwrap_or_default())
             .output()
             .await
-            .map_err(|e| ToolExecError::ExecutionFailed(format!("Failed to execute command: {}", e)))?;
+            .map_err(|e| {
+                ToolExecError::ExecutionFailed(format!("Failed to execute command: {}", e))
+            })?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -397,10 +450,18 @@ impl ToolHandler for GrepTool {
         }
     }
 
-    async fn execute(&self, params: &Value, ctx: &ToolContext) -> Result<ToolResponse, ToolExecError> {
-        let pattern = params.get("pattern").and_then(|v| v.as_str())
+    async fn execute(
+        &self,
+        params: &Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolResponse, ToolExecError> {
+        let pattern = params
+            .get("pattern")
+            .and_then(|v| v.as_str())
             .ok_or_else(|| ToolExecError::InvalidParameters("Missing pattern".to_string()))?;
-        let path = params.get("path").and_then(|v| v.as_str())
+        let path = params
+            .get("path")
+            .and_then(|v| v.as_str())
             .or_else(|| ctx.working_dir.as_ref().map(|p| p.to_str().unwrap_or(".")))
             .unwrap_or(".");
         let glob_pattern = params.get("glob").and_then(|v| v.as_str());
@@ -417,7 +478,9 @@ impl ToolHandler for GrepTool {
             .into_iter()
             .filter_map(|e| e.ok())
             .filter(|e| {
-                if !e.file_type().is_file() { return false; }
+                if !e.file_type().is_file() {
+                    return false;
+                }
                 if let Some(glob) = glob_pattern {
                     let file_name = e.file_name().to_string_lossy();
                     match glob::Pattern::new(glob) {
@@ -487,10 +550,18 @@ impl ToolHandler for GlobTool {
         }
     }
 
-    async fn execute(&self, params: &Value, ctx: &ToolContext) -> Result<ToolResponse, ToolExecError> {
-        let pattern = params.get("pattern").and_then(|v| v.as_str())
+    async fn execute(
+        &self,
+        params: &Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolResponse, ToolExecError> {
+        let pattern = params
+            .get("pattern")
+            .and_then(|v| v.as_str())
             .ok_or_else(|| ToolExecError::InvalidParameters("Missing pattern".to_string()))?;
-        let path = params.get("path").and_then(|v| v.as_str())
+        let path = params
+            .get("path")
+            .and_then(|v| v.as_str())
             .or_else(|| ctx.working_dir.as_ref().map(|p| p.to_str().unwrap_or(".")))
             .unwrap_or(".");
 
@@ -502,15 +573,19 @@ impl ToolHandler for GlobTool {
             format!("{}/**/{}", path, pattern)
         };
 
-        let matched: Vec<String> = glob::glob_with(&full_pattern, glob::MatchOptions {
-            case_sensitive: false,
-            require_literal_separator: false,
-            require_literal_leading_dot: false,
-        }).unwrap_or_else(|_| glob::glob(pattern).unwrap())
-            .filter_map(|r| r.ok())
-            .map(|p| p.to_string_lossy().to_string())
-            .take(500)
-            .collect();
+        let matched: Vec<String> = glob::glob_with(
+            &full_pattern,
+            glob::MatchOptions {
+                case_sensitive: false,
+                require_literal_separator: false,
+                require_literal_leading_dot: false,
+            },
+        )
+        .unwrap_or_else(|_| glob::glob(pattern).unwrap())
+        .filter_map(|r| r.ok())
+        .map(|p| p.to_string_lossy().to_string())
+        .take(500)
+        .collect();
 
         Ok(ToolResponse {
             success: true,
@@ -550,11 +625,20 @@ impl ToolHandler for ListDirTool {
         }
     }
 
-    async fn execute(&self, params: &Value, ctx: &ToolContext) -> Result<ToolResponse, ToolExecError> {
-        let dir_path = params.get("path").and_then(|v| v.as_str())
+    async fn execute(
+        &self,
+        params: &Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolResponse, ToolExecError> {
+        let dir_path = params
+            .get("path")
+            .and_then(|v| v.as_str())
             .or_else(|| ctx.working_dir.as_ref().map(|p| p.to_str().unwrap_or(".")))
             .unwrap_or(".");
-        let recursive = params.get("recursive").and_then(|v| v.as_bool()).unwrap_or(false);
+        let recursive = params
+            .get("recursive")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
         let start = std::time::Instant::now();
 
@@ -563,7 +647,8 @@ impl ToolHandler for ListDirTool {
             walker = walker.max_depth(1);
         }
 
-        let entries: Vec<Value> = walker.into_iter()
+        let entries: Vec<Value> = walker
+            .into_iter()
             .filter_map(|e| e.ok())
             .filter(|e| e.path() != std::path::Path::new(dir_path))
             .map(|e| {
@@ -615,10 +700,18 @@ impl ToolHandler for WebFetchTool {
         }
     }
 
-    async fn execute(&self, params: &Value, _ctx: &ToolContext) -> Result<ToolResponse, ToolExecError> {
-        let url = params.get("url").and_then(|v| v.as_str())
+    async fn execute(
+        &self,
+        params: &Value,
+        _ctx: &ToolContext,
+    ) -> Result<ToolResponse, ToolExecError> {
+        let url = params
+            .get("url")
+            .and_then(|v| v.as_str())
             .ok_or_else(|| ToolExecError::InvalidParameters("Missing url".to_string()))?;
-        let max_length = params.get("max_length").and_then(|v| v.as_u64())
+        let max_length = params
+            .get("max_length")
+            .and_then(|v| v.as_u64())
             .unwrap_or(50000) as usize;
 
         let start = std::time::Instant::now();
@@ -628,19 +721,25 @@ impl ToolHandler for WebFetchTool {
             .build()
             .map_err(|e| ToolExecError::Internal(anyhow::anyhow!("{}", e)))?;
 
-        let resp = client.get(url)
+        let resp = client
+            .get(url)
             .header("User-Agent", "CarpAI/1.0 (MCP Tool)")
             .send()
             .await
             .map_err(|e| ToolExecError::ExecutionFailed(format!("HTTP request failed: {}", e)))?;
 
         let status = resp.status();
-        let body = resp.text().await
-            .map_err(|e| ToolExecError::ExecutionFailed(format!("Failed to read response: {}", e)))?;
+        let body = resp.text().await.map_err(|e| {
+            ToolExecError::ExecutionFailed(format!("Failed to read response: {}", e))
+        })?;
 
         let content_length = body.len();
         let truncated = if content_length > max_length {
-            format!("{}...\n\n[TRUNCATED at {} chars]", &body[..max_length], max_length)
+            format!(
+                "{}...\n\n[TRUNCATED at {} chars]",
+                &body[..max_length],
+                max_length
+            )
         } else {
             body
         };
@@ -653,7 +752,11 @@ impl ToolHandler for WebFetchTool {
                 "url": url,
                 "content_length": content_length,
             })),
-            exit_code: if status.is_success() { Some(0) } else { Some(1) },
+            exit_code: if status.is_success() {
+                Some(0)
+            } else {
+                Some(1)
+            },
             duration_ms: start.elapsed().as_millis() as u64,
             request_id: String::new(),
             tool_name: "webfetch".to_string(),
@@ -741,13 +844,19 @@ impl ToolRegistry {
     async fn register_builtin_tools(&self) {
         let builtins: Vec<(String, SharedToolHandler)> = vec![
             ("read".to_string(), Arc::new(ReadTool) as SharedToolHandler),
-            ("write".to_string(), Arc::new(WriteTool) as SharedToolHandler),
+            (
+                "write".to_string(),
+                Arc::new(WriteTool) as SharedToolHandler,
+            ),
             ("edit".to_string(), Arc::new(EditTool) as SharedToolHandler),
             ("bash".to_string(), Arc::new(BashTool) as SharedToolHandler),
             ("grep".to_string(), Arc::new(GrepTool) as SharedToolHandler),
             ("glob".to_string(), Arc::new(GlobTool) as SharedToolHandler),
             ("ls".to_string(), Arc::new(ListDirTool) as SharedToolHandler),
-            ("webfetch".to_string(), Arc::new(WebFetchTool) as SharedToolHandler),
+            (
+                "webfetch".to_string(),
+                Arc::new(WebFetchTool) as SharedToolHandler,
+            ),
         ];
 
         let count = builtins.len();
@@ -806,7 +915,8 @@ impl ToolRegistry {
     /// Unregister all tools matching a prefix
     pub async fn unregister_prefix(&self, prefix: &str) -> Vec<String> {
         let mut tools = self.tools.write().await;
-        let to_remove: Vec<String> = tools.keys()
+        let to_remove: Vec<String> = tools
+            .keys()
             .filter(|k| k.starts_with(prefix))
             .cloned()
             .collect();
@@ -869,7 +979,9 @@ impl ToolRegistry {
         tool_name: &str,
         params: &Value,
     ) -> Result<ValidationResult, ToolError> {
-        let schema = self.get_tool_schema(tool_name).await
+        let schema = self
+            .get_tool_schema(tool_name)
+            .await
             .ok_or_else(|| ToolError::NotFound(tool_name.to_string()))?;
 
         let mut warnings = Vec::new();
@@ -917,11 +1029,14 @@ impl ToolRegistry {
         parameters: Value,
         context: ToolContext,
     ) -> Result<ToolResponse, ToolExecError> {
-        let resolved_name = self.resolve_name(tool_name).await
+        let resolved_name = self
+            .resolve_name(tool_name)
+            .await
             .ok_or_else(|| ToolExecError::NotFound(tool_name.to_string()))?;
 
         let tools = self.tools.read().await;
-        let handler = tools.get(&resolved_name)
+        let handler = tools
+            .get(&resolved_name)
             .ok_or_else(|| ToolExecError::NotFound(tool_name.to_string()))?
             .clone();
         drop(tools);
@@ -930,12 +1045,14 @@ impl ToolRegistry {
             return Err(ToolExecError::Disabled(resolved_name));
         }
 
-        let validation: ValidationResult = self.validate_params(&resolved_name, &parameters).await
+        let validation: ValidationResult = self
+            .validate_params(&resolved_name, &parameters)
+            .await
             .map_err(|e| ToolExecError::Internal(anyhow::anyhow!("{:?}", e)))?;
 
         if !validation.valid {
             return Err(ToolExecError::InvalidParameters(
-                validation.error.unwrap_or("Validation failed".to_string())
+                validation.error.unwrap_or("Validation failed".to_string()),
             ));
         }
 
@@ -1011,15 +1128,20 @@ impl ToolRegistry {
     }
 
     /// Filter tools by filter context
-    pub async fn filter_tools(&self, filter: &ToolFilterContext) -> Vec<(String, SharedToolHandler)> {
+    pub async fn filter_tools(
+        &self,
+        filter: &ToolFilterContext,
+    ) -> Vec<(String, SharedToolHandler)> {
         let tools = self.tools.read().await;
-        tools.iter()
+        tools
+            .iter()
             .filter(|(name, handler)| {
                 if filter.denied_tool_names.contains(*name) {
                     return false;
                 }
                 if let Some(ref allowed) = filter.allowed_tool_names
-                    && !allowed.contains(*name) {
+                    && !allowed.contains(*name)
+                {
                     return false;
                 }
                 if !handler.is_enabled() {
@@ -1100,18 +1222,19 @@ mod tests {
     async fn test_register_and_execute() {
         let registry = ToolRegistry::new(ToolRegistryConfig::default());
 
-        registry.register(
-            "test_tool".to_string(),
-            Arc::new(TestTool),
-        ).await;
+        registry
+            .register("test_tool".to_string(), Arc::new(TestTool))
+            .await;
 
         assert_eq!(registry.tool_count().await, 1);
 
-        let result = registry.execute(
-            "test_tool",
-            json!({"message": "hello"}),
-            ToolContext::default(),
-        ).await;
+        let result = registry
+            .execute(
+                "test_tool",
+                json!({"message": "hello"}),
+                ToolContext::default(),
+            )
+            .await;
 
         assert!(result.is_ok());
         let response = result.unwrap();
@@ -1122,16 +1245,13 @@ mod tests {
     #[tokio::test]
     async fn test_alias_resolution() {
         let registry = ToolRegistry::new(ToolRegistryConfig::default());
-        registry.register(
-            "my_tool".to_string(),
-            Arc::new(AliasedTestTool),
-        ).await;
+        registry
+            .register("my_tool".to_string(), Arc::new(AliasedTestTool))
+            .await;
 
-        let result = registry.execute(
-            "mt",
-            json!({}),
-            ToolContext::default(),
-        ).await;
+        let result = registry
+            .execute("mt", json!({}), ToolContext::default())
+            .await;
 
         assert!(result.is_ok());
     }
@@ -1192,7 +1312,11 @@ mod tests {
             }
         }
 
-        async fn execute(&self, params: &Value, _ctx: &ToolContext) -> Result<ToolResponse, ToolExecError> {
+        async fn execute(
+            &self,
+            params: &Value,
+            _ctx: &ToolContext,
+        ) -> Result<ToolResponse, ToolExecError> {
             let msg = params.get("message").and_then(|v| v.as_str()).unwrap_or("");
             Ok(ToolResponse {
                 success: true,
@@ -1228,7 +1352,11 @@ mod tests {
             vec!["mt", "my-tool"]
         }
 
-        async fn execute(&self, _params: &Value, _ctx: &ToolContext) -> Result<ToolResponse, ToolExecError> {
+        async fn execute(
+            &self,
+            _params: &Value,
+            _ctx: &ToolContext,
+        ) -> Result<ToolResponse, ToolExecError> {
             Ok(ToolResponse {
                 success: true,
                 output: "Aliased tool executed".to_string(),

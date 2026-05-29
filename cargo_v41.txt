@@ -1,0 +1,2880 @@
+warning: unused attribute `allow`
+    --> crates\jcode-tui-markdown\src\lib.rs:1347:5
+     |
+1347 |     #[allow(unreachable_patterns)]
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+note: the built-in attribute `allow` will be ignored, since it's applied to the macro invocation `matches`
+    --> crates\jcode-tui-markdown\src\lib.rs:1348:5
+     |
+1348 |     matches!(trimmed.chars().next(), Some('✓' | '✗' | '+' | '-' | '|'))
+     |     ^^^^^^^
+     = note: `#[warn(unused_attributes)]` (part of `#[warn(unused)]`) on by default
+
+warning: `jcode-tui-markdown` (lib) generated 1 warning (run `cargo fix --lib -p jcode-tui-markdown` to apply 1 suggestion)
+warning: hiding a lifetime that's elided elsewhere is confusing
+  --> crates\jcode-completion\src\ast_parser.rs:67:33
+   |
+67 |     pub fn get_node_at_position(&self, byte_offset: usize) -> Option<tree_sitter::Node> {
+   |                                 ^^^^^ the lifetime is elided here    ^^^^^^^^^^^^^^^^^ the same lifetime is hidden here
+   |
+   = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+   = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+   |
+67 |     pub fn get_node_at_position(&self, byte_offset: usize) -> Option<tree_sitter::Node<'_>> {
+   |                                                                                       ++++
+
+warning: `jcode-completion` (lib) generated 1 warning (run `cargo fix --lib -p jcode-completion` to apply 1 suggestion)
+warning: field `config` is never read
+   --> crates\jcode-unified-scheduler\src\batch_node_operations.rs:185:9
+    |
+182 | struct BatchOperation {
+    |        -------------- field in this struct
+...
+185 |     pub config: BatchOperationConfig,
+    |         ^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `max_parallel_probes` is never used
+   --> crates\jcode-unified-scheduler\src\batch_node_operations.rs:191:12
+    |
+189 | impl BatchOperation {
+    | ------------------- method in this implementation
+190 |     /// Maximum number of nodes to probe in parallel for this batch
+191 |     pub fn max_parallel_probes(&self) -> usize {
+    |            ^^^^^^^^^^^^^^^^^^^
+
+warning: `jcode-unified-scheduler` (lib) generated 2 warnings
+    Checking jcode-cpu-inference v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-cpu-inference)
+warning: unused import: `std::collections::HashMap`
+  --> crates\carpai-core\src\memory\protocol.rs:12:5
+   |
+12 | use std::collections::HashMap;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `ToolContext`, `ToolDefinition`, `ToolExecError`, and `ToolRequest`
+  --> crates\carpai-core\src\tools\mcp.rs:53:5
+   |
+53 |     ToolDefinition,
+   |     ^^^^^^^^^^^^^^
+54 |     ToolCategory,
+55 |     ToolRequest,
+   |     ^^^^^^^^^^^
+56 |     ToolResponse,
+57 |     ToolContext,
+   |     ^^^^^^^^^^^
+58 |     ToolSchema,
+59 |     ToolExecError,
+   |     ^^^^^^^^^^^^^
+
+warning: unused imports: `tool_executor::ToolRequest`, `tools::ToolDefinition as InternalToolDef`, and `tools::ToolResult`
+  --> crates\carpai-core\src\tools\registry.rs:38:5
+   |
+38 |     tools::ToolDefinition as InternalToolDef,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+39 |     tools::ToolResult,
+   |     ^^^^^^^^^^^^^^^^^
+...
+42 |     tool_executor::ToolRequest,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `ExecutionMode` and `ToolSchema`
+  --> crates\carpai-core\src\tools\slash_command.rs:43:5
+   |
+43 |     ToolSchema,
+   |     ^^^^^^^^^^
+44 |     ExecutionMode,
+   |     ^^^^^^^^^^^^^
+
+warning: unused import: `std::collections::HashMap`
+ --> crates\carpai-core\src\refactoring\diff_integration.rs:9:5
+  |
+9 | use std::collections::HashMap;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `Deserialize` and `Serialize`
+ --> crates\carpai-core\src\rest_llm.rs:1:13
+  |
+1 | use serde::{Deserialize, Serialize};
+  |             ^^^^^^^^^^^  ^^^^^^^^^
+
+warning: variable does not need to be mutable
+  --> crates\carpai-core\src\memory\compaction.rs:27:13
+   |
+27 |         let mut archived = 0usize;
+   |             ----^^^^^^^^
+   |             |
+   |             help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `archived`
+  --> crates\carpai-core\src\memory\compaction.rs:27:13
+   |
+27 |         let mut archived = 0usize;
+   |             ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_archived`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `initial_len`
+  --> crates\carpai-core\src\memory\compaction.rs:31:13
+   |
+31 |         let initial_len = memories.len();
+   |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_initial_len`
+
+warning: irrefutable `if let` pattern
+  --> crates\carpai-core\src\performance\cache_tracker.rs:48:12
+   |
+48 |         if let ContentBlock::Text { text, .. } = block {
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this pattern will always match, so the `if let` is useless
+   = help: consider replacing the `if let` with a `let`
+   = note: `#[warn(irrefutable_let_patterns)]` on by default
+
+warning: field `workspace` is never read
+  --> crates\carpai-core\src\agent\runtime.rs:42:5
+   |
+40 | pub struct AutonomousAgent {
+   |            --------------- field in this struct
+41 |     /// Workspace root directory
+42 |     workspace: PathBuf,
+   |     ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `workspace` is never read
+   --> crates\carpai-core\src\agent\runtime.rs:205:5
+    |
+203 | pub struct CrossFileAgent {
+    |            -------------- field in this struct
+204 |     agent: AutonomousAgent,
+205 |     workspace: PathBuf,
+    |     ^^^^^^^^^
+
+warning: field `progress_rx` is never read
+   --> crates\carpai-core\src\agent\sub_agents.rs:161:5
+    |
+156 | pub struct ParallelTaskScheduler {
+    |            --------------------- field in this struct
+...
+161 |     progress_rx: tokio::sync::Mutex<mpsc::Receiver<(String, SubAgentProgress)>>,
+    |     ^^^^^^^^^^^
+
+warning: field `config` is never read
+  --> crates\carpai-core\src\memory\protocol.rs:33:5
+   |
+32 | pub struct ProtocolAdapter {
+   |            --------------- field in this struct
+33 |     config: ProtocolAdapterConfig,
+   |     ^^^^^^
+   |
+   = note: `ProtocolAdapter` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `timeout` is never read
+   --> crates\carpai-core\src\completion\engine.rs:132:5
+    |
+128 | pub struct LocalCompletionProvider {
+    |            ----------------------- field in this struct
+...
+132 |     timeout: Duration,
+    |     ^^^^^^^
+
+warning: field `health_check_interval` is never read
+  --> crates\carpai-core\src\completion\fallback.rs:43:5
+   |
+39 | pub struct AutoFallbackRouter {
+   |            ------------------ field in this struct
+...
+43 |     health_check_interval: Duration,
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `session_id` is never read
+    --> crates\carpai-core\src\tools\mcp.rs:1115:5
+     |
+1111 | pub struct McpManager {
+     |            ---------- field in this struct
+...
+1115 |     session_id: String,
+     |     ^^^^^^^^^^
+
+warning: field `workspace` is never read
+  --> crates\carpai-core\src\refactoring\verify_pipeline.rs:53:5
+   |
+52 | struct AstRenamer {
+   |        ---------- field in this struct
+53 |     workspace: PathBuf,
+   |     ^^^^^^^^^
+
+warning: field `cache_ttl_seconds` is never read
+  --> crates\carpai-core\src\analysis\classifier.rs:65:5
+   |
+60 | pub struct LlmClassifier {
+   |            ------------- field in this struct
+...
+65 |     cache_ttl_seconds: u64,
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: `LlmClassifier` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: method `complete` is never used
+   --> crates\carpai-core\src\performance\concurrency.rs:103:14
+    |
+ 85 | impl RequestMerger {
+    | ------------------ method in this implementation
+...
+103 |     async fn complete(&mut self, key: u64, result: String) {
+    |              ^^^^^^^^
+
+warning: fields `models` and `fallback` are never read
+ --> crates\carpai-core\src\rest_llm.rs:4:5
+  |
+3 | pub struct InferenceRouter {
+  |            --------------- fields in this struct
+4 |     models: Vec<String>,
+  |     ^^^^^^
+5 |     fallback: String,
+  |     ^^^^^^^^
+
+warning: `carpai-core` (lib) generated 21 warnings (run `cargo fix --lib -p carpai-core` to apply 9 suggestions)
+   Compiling jcode-desktop v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-desktop)
+warning: unused import: `Context`
+ --> crates\jcode-mobile-sim\src\lib.rs:1:14
+  |
+1 | use anyhow::{Context, Result, anyhow, bail};
+  |              ^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `DispatchReport`, `ScreenshotSnapshot`, `UiNodeAction`, `diff_screenshots`, `hit_test_actionable`, `hit_test`, `render_text`, and `screenshot_snapshot`
+ --> crates\jcode-mobile-sim\src\lib.rs:3:5
+  |
+3 |     DispatchReport, ScenarioName, ScreenshotSnapshot, SimulatorAction, SimulatorStore,
+  |     ^^^^^^^^^^^^^^                ^^^^^^^^^^^^^^^^^^
+4 |     UiNodeAction, diff_screenshots, hit_test, hit_test_actionable, render_text,
+  |     ^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^  ^^^^^^^^  ^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^
+5 |     screenshot_snapshot,
+  |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `json`
+ --> crates\jcode-mobile-sim\src\lib.rs:8:25
+  |
+8 | use serde_json::{Value, json};
+  |                         ^^^^
+
+warning: function `required_str` is never used
+   --> crates\jcode-mobile-sim\src\lib.rs:646:4
+    |
+646 | fn required_str<'a>(params: &'a Value, field: &str) -> Result<&'a str> {
+    |    ^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `required_i32` is never used
+   --> crates\jcode-mobile-sim\src\lib.rs:653:4
+    |
+653 | fn required_i32(params: &Value, field: &str) -> Result<i32> {
+    |    ^^^^^^^^^^^^
+
+warning: function `text_action_for_node` is never used
+   --> crates\jcode-mobile-sim\src\lib.rs:661:4
+    |
+661 | fn text_action_for_node(
+    |    ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `keypress_action` is never used
+   --> crates\jcode-mobile-sim\src\lib.rs:694:4
+    |
+694 | fn keypress_action(
+    |    ^^^^^^^^^^^^^^^
+
+warning: function `wait_condition_matches` is never used
+   --> crates\jcode-mobile-sim\src\lib.rs:728:4
+    |
+728 | fn wait_condition_matches(store: &SimulatorStore, params: &Value) -> bool {
+    |    ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `fault_action` is never used
+   --> crates\jcode-mobile-sim\src\lib.rs:750:4
+    |
+750 | fn fault_action(kind: &str, params: &Value) -> Result<SimulatorAction> {
+    |    ^^^^^^^^^^^^
+
+warning: function `find_node_json` is never used
+   --> crates\jcode-mobile-sim\src\lib.rs:771:4
+    |
+771 | fn find_node_json<'a>(value: &'a Value, node_id: &str) -> Option<&'a Value> {
+    |    ^^^^^^^^^^^^^^
+
+warning: function `assert_optional_bool` is never used
+   --> crates\jcode-mobile-sim\src\lib.rs:791:4
+    |
+791 | fn assert_optional_bool(node: &Value, params: &Value, field: &str) -> Result<()> {
+    |    ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `assert_optional_string` is never used
+   --> crates\jcode-mobile-sim\src\lib.rs:806:4
+    |
+806 | fn assert_optional_string(node: &Value, params: &Value, field: &str) -> Result<()> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `find_matching_record` is never used
+   --> crates\jcode-mobile-sim\src\lib.rs:823:4
+    |
+823 | fn find_matching_record<'a>(
+    |    ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `record_matches` is never used
+   --> crates\jcode-mobile-sim\src\lib.rs:834:4
+    |
+834 | fn record_matches(record: &Value, params: &Value, typed_field: &str) -> bool {
+    |    ^^^^^^^^^^^^^^
+
+warning: function `describe_record_assertion` is never used
+   --> crates\jcode-mobile-sim\src\lib.rs:855:4
+    |
+855 | fn describe_record_assertion(params: &Value) -> String {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `now_ms` is never used
+   --> crates\jcode-mobile-sim\src\lib.rs:892:4
+    |
+892 | fn now_ms() -> u64 {
+    |    ^^^^^^
+
+warning: `jcode-mobile-sim` (lib) generated 16 warnings (run `cargo fix --lib -p jcode-mobile-sim` to apply 3 suggestions)
+    Checking carpai-server v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-server)
+    Checking carpai-cli v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-cli)
+warning: unused import: `HashSet`
+ --> crates\jcode-rag\src\indexing_layer.rs:3:33
+  |
+3 | use std::collections::{HashMap, HashSet};
+  |                                 ^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Path`
+ --> crates\jcode-rag\src\indexing_layer.rs:4:17
+  |
+4 | use std::path::{Path, PathBuf};
+  |                 ^^^^
+
+warning: unused import: `DateTime`
+ --> crates\jcode-rag\src\indexing_layer.rs:9:14
+  |
+9 | use chrono::{DateTime, Utc};
+  |              ^^^^^^^^
+
+warning: unused imports: `debug`, `error`, and `warn`
+  --> crates\jcode-rag\src\indexing_layer.rs:10:15
+   |
+10 | use tracing::{debug, error, info, warn};
+   |               ^^^^^  ^^^^^        ^^^^
+
+warning: unused imports: `HashMap` and `HashSet`
+ --> crates\jcode-rag\src\retrieval_layer.rs:3:24
+  |
+3 | use std::collections::{HashMap, HashSet};
+  |                        ^^^^^^^  ^^^^^^^
+
+warning: unused import: `Path`
+ --> crates\jcode-rag\src\retrieval_layer.rs:4:17
+  |
+4 | use std::path::{Path, PathBuf};
+  |                 ^^^^
+
+warning: unused import: `parking_lot::RwLock`
+ --> crates\jcode-rag\src\retrieval_layer.rs:6:5
+  |
+6 | use parking_lot::RwLock;
+  |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `DateTime` and `Utc`
+ --> crates\jcode-rag\src\retrieval_layer.rs:9:14
+  |
+9 | use chrono::{DateTime, Utc};
+  |              ^^^^^^^^  ^^^
+
+warning: unused imports: `debug` and `error`
+  --> crates\jcode-rag\src\retrieval_layer.rs:10:15
+   |
+10 | use tracing::{debug, error, info, warn};
+   |               ^^^^^  ^^^^^
+
+warning: unused import: `HashSet`
+ --> crates\jcode-rag\src\editing_layer.rs:3:33
+  |
+3 | use std::collections::{HashMap, HashSet};
+  |                                 ^^^^^^^
+
+warning: unused import: `Path`
+ --> crates\jcode-rag\src\editing_layer.rs:4:17
+  |
+4 | use std::path::{Path, PathBuf};
+  |                 ^^^^
+
+warning: unused import: `DiffStats`
+  --> crates\jcode-rag\src\editing_layer.rs:15:43
+   |
+15 |     TextDiff as TextDiffStruct, DiffType, DiffStats,
+   |                                           ^^^^^^^^^
+
+warning: unused imports: `HashMap` and `HashSet`
+ --> crates\jcode-rag\src\validation_layer.rs:3:24
+  |
+3 | use std::collections::{HashMap, HashSet};
+  |                        ^^^^^^^  ^^^^^^^
+
+warning: unused import: `Path`
+ --> crates\jcode-rag\src\validation_layer.rs:4:17
+  |
+4 | use std::path::{Path, PathBuf};
+  |                 ^^^^
+
+warning: unused imports: `DateTime` and `Utc`
+ --> crates\jcode-rag\src\validation_layer.rs:9:14
+  |
+9 | use chrono::{DateTime, Utc};
+  |              ^^^^^^^^  ^^^
+
+warning: unused imports: `debug`, `error`, and `warn`
+  --> crates\jcode-rag\src\validation_layer.rs:10:15
+   |
+10 | use tracing::{debug, error, info, warn};
+   |               ^^^^^  ^^^^^        ^^^^
+
+warning: unused imports: `ErrorSeverity` and `ParsedError`
+  --> crates\jcode-rag\src\validation_layer.rs:15:36
+   |
+15 |     CompilationResult, TestResult, ParsedError, ErrorSeverity,
+   |                                    ^^^^^^^^^^^  ^^^^^^^^^^^^^
+
+warning: unused import: `HashSet`
+ --> crates\jcode-rag\src\debugging_layer.rs:3:33
+  |
+3 | use std::collections::{HashMap, HashSet};
+  |                                 ^^^^^^^
+
+warning: unused import: `Path`
+ --> crates\jcode-rag\src\debugging_layer.rs:4:17
+  |
+4 | use std::path::{Path, PathBuf};
+  |                 ^^^^
+
+warning: unused imports: `debug`, `error`, and `warn`
+  --> crates\jcode-rag\src\debugging_layer.rs:10:15
+   |
+10 | use tracing::{debug, error, info, warn};
+   |               ^^^^^  ^^^^^        ^^^^
+
+warning: unused imports: `ExecutionStep`, `PathLocation`, and `StepType`
+  --> crates\jcode-rag\src\debugging_layer.rs:17:21
+   |
+17 |     ExecutionTrace, ExecutionStep, StepType, PathLocation, TraceConfig,
+   |                     ^^^^^^^^^^^^^  ^^^^^^^^  ^^^^^^^^^^^^
+
+warning: unused imports: `debug` and `error`
+  --> crates\jcode-rag\src\lib.rs:88:15
+   |
+88 | use tracing::{debug, error, info, warn};
+   |               ^^^^^  ^^^^^
+
+warning: unused import: `std::time::Instant`
+   --> crates\jcode-rag\src\lib.rs:999:5
+    |
+999 | use std::time::Instant;
+    |     ^^^^^^^^^^^^^^^^^^
+
+warning: value assigned to `final_state` is never read
+   --> crates\jcode-rag\src\lib.rs:801:31
+    |
+801 |           let mut final_state = FinalState::Failed {
+    |  _______________________________^
+802 | |             error: "Procedure not started".to_string(),
+803 | |             partial_changes: Vec::new(),
+804 | |         };
+    | |_________^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `all_warnings`
+   --> crates\jcode-rag\src\lib.rs:911:13
+    |
+911 |         let all_warnings: Vec<&String> = phases.iter()
+    |             ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_all_warnings`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `all_errors`
+   --> crates\jcode-rag\src\lib.rs:915:13
+    |
+915 |         let all_errors: Vec<&String> = phases.iter()
+    |             ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_all_errors`
+
+warning: field `config` is never read
+   --> crates\jcode-rag\src\lib.rs:707:5
+    |
+705 | pub struct RagToolchainOrchestrator {
+    |            ------------------------ field in this struct
+706 |     /// 配置
+707 |     config: OrchestratorConfig,
+    |     ^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `ctags_index` is never read
+  --> crates\jcode-rag\src\indexing_layer.rs:59:5
+   |
+56 | pub struct GlobalSymbolIndexer {
+   |            ------------------- field in this struct
+...
+59 |     ctags_index: Arc<RwLock<HashMap<String, Vec<String>>>>,
+   |     ^^^^^^^^^^^
+
+warning: field `config` is never read
+  --> crates\jcode-rag\src\editing_layer.rs:50:5
+   |
+49 | pub struct SafeEditor {
+   |            ---------- field in this struct
+50 |     config: EditingConfig,
+   |     ^^^^^^
+
+warning: field `config` is never read
+  --> crates\jcode-rag\src\validation_layer.rs:37:5
+   |
+36 | pub struct MultiLanguageValidator {
+   |            ---------------------- field in this struct
+37 |     config: ValidationConfig,
+   |     ^^^^^^
+
+warning: `jcode-rag` (lib) generated 30 warnings (run `cargo fix --lib -p jcode-rag` to apply 25 suggestions)
+    Checking jcode-agent-advanced v0.12.0 (D:\studying\Codecargo\CarpAI\crates\jcode-agent-advanced)
+warning: unused import: `std::collections::HashSet`
+ --> crates\jcode-sandbox\src\types.rs:5:5
+  |
+5 | use std::collections::HashSet;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `PathBuf`
+  --> crates\jcode-sandbox\src\safety_checker.rs:13:23
+   |
+13 | use std::path::{Path, PathBuf};
+   |                       ^^^^^^^
+
+warning: unused import: `YoloClassificationResult`
+  --> crates\jcode-sandbox\src\denial_tracker.rs:11:36
+   |
+11 | use crate::types::{PermissionMode, YoloClassificationResult};
+   |                                    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused variable: `match_type`
+  --> crates\jcode-sandbox\src\rule_parser.rs:98:23
+   |
+98 |         let (pattern, match_type) = match pattern_str {
+   |                       ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_match_type`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `blocked`
+   --> crates\jcode-sandbox\src\ssrf_guard.rs:401:33
+    |
+401 |                     if let Some(blocked) = self.check_ip(&addr.ip()) {
+    |                                 ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_blocked`
+
+warning: `jcode-sandbox` (lib) generated 5 warnings (run `cargo fix --lib -p jcode-sandbox` to apply 5 suggestions)
+warning: unused import: `tracing::info`
+  --> crates\jcode-build-engine\src\global_scheduler.rs:10:5
+   |
+10 | use tracing::info;
+   |     ^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `DateTime`
+ --> crates\jcode-build-engine\src\task_scheduler.rs:8:14
+  |
+8 | use chrono::{DateTime, Utc};
+  |              ^^^^^^^^
+
+warning: unused import: `std::time::Duration`
+  --> crates\jcode-build-engine\src\task_scheduler.rs:12:5
+   |
+12 | use std::time::Duration;
+   |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `info`
+ --> crates\jcode-build-engine\src\cache.rs:7:22
+  |
+7 | use tracing::{debug, info};
+  |                      ^^^^
+
+warning: unused import: `crate::error::Result`
+ --> crates\jcode-build-engine\src\api.rs:5:5
+  |
+5 | use crate::error::Result;
+  |     ^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::types::*`
+ --> crates\jcode-build-engine\src\api.rs:6:5
+  |
+6 | use crate::types::*;
+  |     ^^^^^^^^^^^^^^^
+
+warning: unused import: `std::sync::Arc`
+ --> crates\jcode-build-engine\src\api.rs:7:5
+  |
+7 | use std::sync::Arc;
+  |     ^^^^^^^^^^^^^^
+
+warning: variable does not need to be mutable
+  --> crates\jcode-build-engine\src\toolchain.rs:49:28
+   |
+49 |     pub fn register(&self, mut spec: ToolchainSpec) {
+   |                            ----^^^^
+   |                            |
+   |                            help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `node`, `global_event_rx`, `task_event_rx`, and `shutdown` are never read
+  --> crates\jcode-build-engine\src\lib.rs:91:5
+   |
+89 | pub struct BuildEngine {
+   |            ----------- fields in this struct
+90 |     global: Arc<GlobalScheduler>,
+91 |     node: Arc<NodeScheduler>,
+   |     ^^^^
+92 |     task: Arc<TaskScheduler>,
+93 |     global_event_rx: tokio::sync::broadcast::Receiver<GlobalSchedulerEvent>,
+   |     ^^^^^^^^^^^^^^^
+94 |     task_event_rx: tokio::sync::broadcast::Receiver<SchedulerEvent>,
+   |     ^^^^^^^^^^^^^
+95 |     shutdown: Arc<Notify>,
+   |     ^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `event_tx` is never read
+   --> crates\jcode-build-engine\src\global_scheduler.rs:150:5
+    |
+143 | pub struct GlobalScheduler {
+    |            --------------- field in this struct
+...
+150 |     event_tx: broadcast::Sender<GlobalSchedulerEvent>,
+    |     ^^^^^^^^
+
+warning: fields `key` and `size_bytes` are never read
+  --> crates\jcode-build-engine\src\cache.rs:10:5
+   |
+ 9 | struct CacheEntryInner {
+   |        --------------- fields in this struct
+10 |     key: String,
+   |     ^^^
+11 |     size_bytes: u64,
+   |     ^^^^^^^^^^
+
+warning: field `total_size` is never read
+  --> crates\jcode-build-engine\src\cache.rs:23:5
+   |
+19 | pub struct CacheManager {
+   |            ------------ field in this struct
+...
+23 |     total_size: Mutex<u64>,
+   |     ^^^^^^^^^^
+
+warning: `jcode-build-engine` (lib) generated 12 warnings (run `cargo fix --lib -p jcode-build-engine` to apply 8 suggestions)
+    Checking jcode-session-persist v0.12.0 (D:\studying\Codecargo\CarpAI\crates\jcode-session-persist)
+warning: unused import: `error`
+  --> crates\jcode-cpu-inference\src\graceful_manager.rs:17:27
+   |
+17 | use tracing::{info, warn, error, debug};
+   |                           ^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `error`
+  --> crates\jcode-cpu-inference\src\model_lifecycle_manager.rs:17:27
+   |
+17 | use tracing::{info, warn, error, debug};
+   |                           ^^^^^
+
+warning: unused variable: `stem`
+   --> crates\jcode-cpu-inference\src\graceful_manager.rs:197:21
+    |
+197 |                 let stem = path.file_stem()
+    |                     ^^^^ help: if this is intentional, prefix it with an underscore: `_stem`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `json_path`
+   --> crates\jcode-cpu-inference\src\graceful_manager.rs:257:13
+    |
+257 |         let json_path = format!("{}/{}.json", self.snapshot_dir, snapshot_name);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_json_path`
+
+warning: unused variable: `metadata`
+   --> crates\jcode-cpu-inference\src\graceful_manager.rs:342:13
+    |
+342 |         let metadata = if std::path::Path::new(&json_path).exists() {
+    |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_metadata`
+
+warning: unused variable: `child`
+  --> crates\jcode-cpu-inference\src\lib.rs:81:13
+   |
+81 |         let child = cmd.spawn()
+   |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_child`
+
+warning: unused variable: `new_instance`
+   --> crates\jcode-cpu-inference\src\model_lifecycle_manager.rs:206:13
+    |
+206 |         let new_instance = self.start_model(new_model, new_model_path, ctx_size, threads).await?;
+    |             ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_new_instance`
+
+warning: unused variable: `timeout_secs`
+   --> crates\jcode-cpu-inference\src\model_lifecycle_manager.rs:291:41
+    |
+291 |             Some(ModelState::Draining { timeout_secs, .. }) => {
+    |                                         ^^^^^^^^^^^^ help: try ignoring the field: `timeout_secs: _`
+
+warning: field `next_instance_id` is never read
+   --> crates\jcode-cpu-inference\src\graceful_manager.rs:557:5
+    |
+552 | pub struct GracefulManager {
+    |            --------------- field in this struct
+...
+557 |     next_instance_id: Arc<Mutex<u64>>,
+    |     ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `jcode-cpu-inference` (lib) generated 9 warnings (run `cargo fix --lib -p jcode-cpu-inference` to apply 8 suggestions)
+    Checking carpai v1.0.0 (D:\studying\Codecargo\CarpAI)
+error[E0432]: unresolved import `jsonl_store::JSONLStore`
+  --> crates\jcode-session-persist\src\lib.rs:29:9
+   |
+29 | pub use jsonl_store::JSONLStore;
+   |         ^^^^^^^^^^^^^----------
+   |         |            |
+   |         |            help: a similar name exists in the module: `JsonlStore`
+   |         no `JSONLStore` in `jsonl_store`
+
+error[E0432]: unresolved imports `session_manager::SessionHandle`, `session_manager::SessionLifecycle`
+  --> crates\jcode-session-persist\src\lib.rs:32:5
+   |
+32 |     SessionHandle,
+   |     ^^^^^^^^^^^^^
+   |     |
+   |     no `SessionHandle` in `session_manager`
+   |     help: a similar name exists in the module: `SessionManager`
+33 |     SessionLifecycle,
+   |     ^^^^^^^^^^^^^^^^ no `SessionLifecycle` in `session_manager`
+
+error[E0432]: unresolved imports `snapshot::SessionSnapshot`, `snapshot::Snapshotter`
+  --> crates\jcode-session-persist\src\lib.rs:35:20
+   |
+35 | pub use snapshot::{SessionSnapshot, Snapshotter};
+   |                    ^^^^^^^^^^^^^^^  ^^^^^^^^^^^
+   |                    |                |
+   |                    |                no `Snapshotter` in `snapshot`
+   |                    |                help: a similar name exists in the module: `Snapshot`
+   |                    no `SessionSnapshot` in `snapshot`
+
+error[E0432]: unresolved imports `summary::ConversationSummarizer`, `summary::ConversationSummary`
+  --> crates\jcode-session-persist\src\lib.rs:36:19
+   |
+36 | pub use summary::{ConversationSummarizer, ConversationSummary};
+   |                   ^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^ no `ConversationSummary` in `summary`
+   |                   |
+   |                   no `ConversationSummarizer` in `summary`
+   |
+   = help: consider importing this struct instead:
+           crate::types::ConversationSummary
+
+error: cannot find macro `warn` in this scope
+  --> crates\jcode-session-persist\src\jsonl_store.rs:66:21
+   |
+66 |                     warn!("Failed to parse JSONL line: {}", e);
+   |                     ^^^^
+   |
+   = note: `warn` is in scope, but it is an attribute: `#[warn]`
+help: consider importing this macro
+   |
+ 8 + use tracing::warn;
+   |
+
+error[E0425]: cannot find type `Message` in module `crate::types`
+  --> crates\jcode-session-persist\src\summary.rs:38:35
+   |
+38 |         messages: &[crate::types::Message],
+   |                                   ^^^^^^^ not found in `crate::types`
+   |
+help: there is an enum variant `crate::EventType::Message` and 1 other; try using the variant's enum
+   |
+38 -         messages: &[crate::types::Message],
+38 +         messages: &[crate::EventType],
+   |
+38 -         messages: &[crate::types::Message],
+38 +         messages: &[tokio::net::windows::named_pipe::PipeMode],
+   |
+
+warning: unused import: `std::collections::HashMap`
+ --> crates\jcode-session-persist\src\types.rs:5:5
+  |
+5 | use std::collections::HashMap;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `error`
+  --> crates\jcode-session-persist\src\jsonl_store.rs:12:22
+   |
+12 | use tracing::{debug, error, info};
+   |                      ^^^^^
+
+warning: unused imports: `debug`, `error`, and `warn`
+  --> crates\jcode-session-persist\src\session_manager.rs:12:15
+   |
+12 | use tracing::{debug, error, info, warn};
+   |               ^^^^^  ^^^^^        ^^^^
+
+error[E0277]: the trait bound `SessionInfo: Clone` is not satisfied
+    --> crates\jcode-session-persist\src\session_manager.rs:81:73
+     |
+  81 |         self.sessions.read().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
+     |                                                                         ^^^^^^ the trait `Clone` is not implemented for `SessionInfo`
+     |
+note: required by a bound in `std::option::Option::<&T>::cloned`
+    --> C:\Users\lenovo\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\core\src\option.rs:2104:12
+     |
+2102 |     pub fn cloned(self) -> Option<T>
+     |            ------ required by a bound in this associated function
+2103 |     where
+2104 |         T: Clone,
+     |            ^^^^^ required by this bound in `Option::<&T>::cloned`
+help: consider annotating `SessionInfo` with `#[derive(Clone)]`
+     |
+  24 + #[derive(Clone)]
+  25 | pub struct SessionInfo {
+     |
+
+error[E0277]: the trait bound `SessionInfo: Clone` is not satisfied
+    --> crates\jcode-session-persist\src\session_manager.rs:143:14
+     |
+ 143 |             .cloned()
+     |              ^^^^^^ the trait `Clone` is not implemented for `SessionInfo`
+     |
+note: required by a bound in `cloned`
+    --> C:\Users\lenovo\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\core\src\iter\traits\iterator.rs:3486:12
+     |
+3484 |     fn cloned<'a, T>(self) -> Cloned<Self>
+     |        ------ required by a bound in this associated function
+3485 |     where
+3486 |         T: Clone + 'a,
+     |            ^^^^^ required by this bound in `Iterator::cloned`
+help: consider annotating `SessionInfo` with `#[derive(Clone)]`
+     |
+  24 + #[derive(Clone)]
+  25 | pub struct SessionInfo {
+     |
+
+error[E0599]: the method `collect` exists for struct `Cloned<Filter<Values<'_, SessionId, SessionInfo>, {closure@...}>>`, but its trait bounds were not satisfied
+   --> crates\jcode-session-persist\src\session_manager.rs:144:14
+    |
+140 | /         self.sessions.read().unwrap_or_else(|e| e.into_inner())
+141 | |             .values()
+142 | |             .filter(|s| s.state == SessionState::Active)
+143 | |             .cloned()
+144 | |             .collect()
+    | |             -^^^^^^^ method cannot be called due to unsatisfied trait bounds
+    | |_____________|
+    |
+    |
+   ::: C:\Users\lenovo\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\core\src\iter\adapters\cloned.rs:18:1
+    |
+ 18 |   pub struct Cloned<I> {
+    |   -------------------- doesn't satisfy `_: Iterator`
+    |
+    = note: the following trait bounds were not satisfied:
+            `Cloned<Filter<std::collections::hash_map::Values<'_, SessionId, SessionInfo>, {closure@crates\jcode-session-persist\src\session_manager.rs:142:21: 142:24}>>: Iterator`
+            which is required by `&mut Cloned<Filter<std::collections::hash_map::Values<'_, SessionId, SessionInfo>, {closure@crates\jcode-session-persist\src\session_manager.rs:142:21: 142:24}>>: Iterator`
+    = note: the full name for the type has been written to 'd:\studying\Codecargo\CarpAI\target\debug\deps\jcode_session_persist-52323408046733cc.long-type-803836985308499378.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+
+error[E0432]: unresolved import `super::ErrorCategory`
+  --> crates\jcode-agent-advanced\src\model_fallback.rs:19:13
+   |
+19 | use super::{ErrorCategory, TerminalState};
+   |             ^^^^^^^^^^^^^ no `ErrorCategory` in the root
+   |
+   = help: consider importing this enum instead:
+           crate::error_recovery::ErrorCategory
+
+error[E0425]: cannot find value `MAX_PARALLEL_TOOLS` in this scope
+   --> crates\jcode-agent-advanced\src\types.rs:315:33
+    |
+315 |             max_parallel_tools: MAX_PARALLEL_TOOLS,
+    |                                 ^^^^^^^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this constant
+    |
+  6 + use crate::MAX_PARALLEL_TOOLS;
+    |
+
+error[E0425]: cannot find value `ABORT_GRACE_PERIOD_MS` in this scope
+   --> crates\jcode-agent-advanced\src\types.rs:326:36
+    |
+326 |             abort_grace_period_ms: ABORT_GRACE_PERIOD_MS,
+    |                                    ^^^^^^^^^^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this constant
+    |
+  6 + use crate::ABORT_GRACE_PERIOD_MS;
+    |
+
+error[E0425]: cannot find value `BACKOFF_INITIAL_MS` in this scope
+   --> crates\jcode-agent-advanced\src\error_recovery.rs:161:43
+    |
+161 |                     Duration::from_millis(BACKOFF_INITIAL_MS)
+    |                                           ^^^^^^^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this constant
+    |
+ 13 + use crate::BACKOFF_INITIAL_MS;
+    |
+
+error[E0425]: cannot find value `BACKOFF_INITIAL_MS` in this scope
+   --> crates\jcode-agent-advanced\src\error_recovery.rs:215:22
+    |
+215 |             base_ms: BACKOFF_INITIAL_MS,
+    |                      ^^^^^^^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this constant
+    |
+ 13 + use crate::BACKOFF_INITIAL_MS;
+    |
+
+error[E0425]: cannot find value `BACKOFF_JITTER_FACTOR` in this scope
+   --> crates\jcode-agent-advanced\src\error_recovery.rs:216:28
+    |
+216 |             jitter_factor: BACKOFF_JITTER_FACTOR,
+    |                            ^^^^^^^^^^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this constant
+    |
+ 13 + use crate::BACKOFF_JITTER_FACTOR;
+    |
+
+error[E0425]: cannot find value `BACKOFF_MAX_MS` in this scope
+   --> crates\jcode-agent-advanced\src\error_recovery.rs:231:32
+    |
+231 |                 Some(delay.min(BACKOFF_MAX_MS as f64) as u64)
+    |                                ^^^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this constant
+    |
+ 13 + use crate::BACKOFF_MAX_MS;
+    |
+
+error[E0425]: cannot find value `BACKOFF_MAX_MS` in this scope
+   --> crates\jcode-agent-advanced\src\error_recovery.rs:236:50
+    |
+236 |                 let capped_delay = raw_delay.min(BACKOFF_MAX_MS as f64);
+    |                                                  ^^^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this constant
+    |
+ 13 + use crate::BACKOFF_MAX_MS;
+    |
+
+error[E0425]: cannot find value `MAX_RETRY_ATTEMPTS` in this scope
+   --> crates\jcode-agent-advanced\src\error_recovery.rs:314:27
+    |
+314 |         Self::exponential(MAX_RETRY_ATTEMPTS)
+    |                           ^^^^^^^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this constant
+    |
+ 13 + use crate::MAX_RETRY_ATTEMPTS;
+    |
+
+error[E0425]: cannot find value `MAX_FALLBACK_DEPTH` in this scope
+  --> crates\jcode-agent-advanced\src\model_fallback.rs:99:24
+   |
+99 |             max_depth: MAX_FALLBACK_DEPTH,
+   |                        ^^^^^^^^^^^^^^^^^^ not found in this scope
+   |
+help: consider importing this constant
+   |
+12 + use crate::MAX_FALLBACK_DEPTH;
+   |
+
+error[E0603]: struct import `AgentLoopConfig` is private
+   --> crates\jcode-agent-advanced\src\lib.rs:30:33
+    |
+ 30 | pub use agent_loop::{AgentLoop, AgentLoopConfig, LoopEvent, TerminalState};
+    |                                 ^^^^^^^^^^^^^^^ private struct import
+    |
+note: the struct import `AgentLoopConfig` is defined here...
+   --> crates\jcode-agent-advanced\src\agent_loop.rs:9:20
+    |
+  9 | use crate::types::{AgentLoopConfig, LoopEvent, TerminalState};
+    |                    ^^^^^^^^^^^^^^^
+note: ...and refers to the struct `AgentLoopConfig` which is defined here
+   --> crates\jcode-agent-advanced\src\types.rs:267:1
+    |
+267 | pub struct AgentLoopConfig {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^ you could import this directly
+help: import `AgentLoopConfig` through the re-export
+    |
+ 30 | pub use agent_loop::{AgentLoop, types::AgentLoopConfig, LoopEvent, TerminalState};
+    |                                 +++++++
+
+error[E0603]: enum import `LoopEvent` is private
+   --> crates\jcode-agent-advanced\src\lib.rs:30:50
+    |
+ 30 | pub use agent_loop::{AgentLoop, AgentLoopConfig, LoopEvent, TerminalState};
+    |                                                  ^^^^^^^^^ private enum import
+    |
+note: the enum import `LoopEvent` is defined here...
+   --> crates\jcode-agent-advanced\src\agent_loop.rs:9:37
+    |
+  9 | use crate::types::{AgentLoopConfig, LoopEvent, TerminalState};
+    |                                     ^^^^^^^^^
+note: ...and refers to the enum `LoopEvent` which is defined here
+   --> crates\jcode-agent-advanced\src\types.rs:183:1
+    |
+183 | pub enum LoopEvent {
+    | ^^^^^^^^^^^^^^^^^^ you could import this directly
+help: import `LoopEvent` through the re-export
+    |
+ 30 | pub use agent_loop::{AgentLoop, AgentLoopConfig, types::LoopEvent, TerminalState};
+    |                                                  +++++++
+
+error[E0603]: enum import `TerminalState` is private
+   --> crates\jcode-agent-advanced\src\lib.rs:30:61
+    |
+ 30 | pub use agent_loop::{AgentLoop, AgentLoopConfig, LoopEvent, TerminalState};
+    |                                                             ^^^^^^^^^^^^^ private enum import
+    |
+note: the enum import `TerminalState` is defined here...
+   --> crates\jcode-agent-advanced\src\agent_loop.rs:9:48
+    |
+  9 | use crate::types::{AgentLoopConfig, LoopEvent, TerminalState};
+    |                                                ^^^^^^^^^^^^^
+note: ...and refers to the enum `TerminalState` which is defined here
+   --> crates\jcode-agent-advanced\src\types.rs:168:1
+    |
+168 | pub enum TerminalState {
+    | ^^^^^^^^^^^^^^^^^^^^^^ you could import this directly
+help: import `TerminalState` through the re-export
+    |
+ 30 | pub use agent_loop::{AgentLoop, AgentLoopConfig, LoopEvent, types::TerminalState};
+    |                                                             +++++++
+
+warning: unused import: `Instant`
+ --> crates\jcode-agent-advanced\src\types.rs:7:27
+  |
+7 | use std::time::{Duration, Instant};
+  |                           ^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `jcode_provider_core::models::*`
+  --> crates\jcode-agent-advanced\src\types.rs:11:5
+   |
+11 | use jcode_provider_core::models::*;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `tokio_stream::StreamExt`
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:197:13
+    |
+197 |         use tokio_stream::StreamExt;
+    |             ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `thiserror::Error`
+  --> crates\jcode-agent-advanced\src\error_recovery.rs:17:5
+   |
+17 | use thiserror::Error;
+   |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `error`
+ --> crates\carpai-cli\src\ambient\scheduler.rs:8:21
+  |
+8 | use tracing::{info, error};
+  |                     ^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+  --> crates\jcode-session-persist\src\metadata.rs:62:13
+   |
+62 |         let mut meta = self.metadata.read().unwrap_or_else(|e| e.into_inner());
+   |             ----^^^^
+   |             |
+   |             help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+error[E0596]: cannot borrow data in dereference of `std::sync::RwLockReadGuard<'_, HashMap<SessionId, SessionMetadata>>` as mutable
+  --> crates\jcode-session-persist\src\metadata.rs:64:26
+   |
+64 |         if let Some(m) = meta.get_mut(session_id) {
+   |                          ^^^^ cannot borrow as mutable
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `std::sync::RwLockReadGuard<'_, HashMap<SessionId, SessionMetadata>>`
+
+warning: variable does not need to be mutable
+  --> crates\jcode-session-persist\src\metadata.rs:98:13
+   |
+98 |         let mut meta = self.metadata.read().unwrap_or_else(|e| e.into_inner());
+   |             ----^^^^
+   |             |
+   |             help: remove this `mut`
+
+error[E0596]: cannot borrow data in dereference of `std::sync::RwLockReadGuard<'_, HashMap<SessionId, SessionMetadata>>` as mutable
+   --> crates\jcode-session-persist\src\metadata.rs:100:26
+    |
+100 |         if let Some(m) = meta.get_mut(session_id) {
+    |                          ^^^^ cannot borrow as mutable
+    |
+    = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `std::sync::RwLockReadGuard<'_, HashMap<SessionId, SessionMetadata>>`
+
+Some errors have detailed explanations: E0277, E0425, E0432, E0596, E0599.
+For more information about an error, try `rustc --explain E0277`.
+error[E0382]: use of moved value: `req.id`
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:249:45
+    |
+237 | ...                   exec(req, signal),
+    |                            --- value moved here
+...
+249 | ...                               id: req.id,
+    |                                       ^^^^^^ value used here after move
+    |
+    = note: move occurs because `req` has type `ToolCallRequest`, which does not implement the `Copy` trait
+
+error[E0310]: the parameter type `F` may not live long enough
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:213:21
+    |
+213 | /                     join_set.spawn(async move {
+214 | |                         let _permit = sem.acquire().await.unwrap();
+...   |
+256 | |                     });
+    | |                      ^
+    | |                      |
+    | |______________________the parameter type `F` must be valid for the static lifetime...
+    |                        ...so that the type `F` will meet its required lifetime bounds
+    |
+help: consider adding an explicit lifetime bound
+    |
+194 |         F: Fn(ToolCallRequest, Arc<AbortSignal>) -> Fut + Clone + 'static,
+    |                                                                 +++++++++
+
+error[E0311]: the parameter type `F` may not live long enough
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:213:21
+    |
+188 |           &self,
+    |           ----- the parameter type `F` must be valid for the anonymous lifetime defined here...
+...
+213 | /                     join_set.spawn(async move {
+214 | |                         let _permit = sem.acquire().await.unwrap();
+...   |
+256 | |                     });
+    | |______________________^ ...so that the type `F` will meet its required lifetime bounds
+    |
+help: consider adding an explicit lifetime bound
+    |
+187 ~     pub async fn execute_plan<'a, F, Fut>(
+188 ~         &'a self,
+189 |         plan: &ExecutionPlan,
+190 |         requests: HashMap<String, ToolCallRequest>,
+191 |         tool_executor: F,
+192 ~     ) -> impl Stream<Item = LoopEvent> + 'a 
+193 |     where
+194 ~         F: Fn(ToolCallRequest, Arc<AbortSignal>) -> Fut + Clone + 'a,
+    |
+
+error[E0311]: the parameter type `F` may not live long enough
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:213:21
+    |
+189 |           plan: &ExecutionPlan,
+    |                 -------------- the parameter type `F` must be valid for the anonymous lifetime defined here...
+...
+213 | /                     join_set.spawn(async move {
+214 | |                         let _permit = sem.acquire().await.unwrap();
+...   |
+256 | |                     });
+    | |______________________^ ...so that the type `F` will meet its required lifetime bounds
+    |
+help: consider adding an explicit lifetime bound
+    |
+187 ~     pub async fn execute_plan<'a, F, Fut>(
+188 |         &self,
+189 ~         plan: &'a ExecutionPlan,
+190 |         requests: HashMap<String, ToolCallRequest>,
+...
+193 |     where
+194 ~         F: Fn(ToolCallRequest, Arc<AbortSignal>) -> Fut + Clone + 'a,
+    |
+
+error[E0597]: `plan` does not live long enough
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:304:27
+    |
+290 |     ) -> impl Stream<Item = LoopEvent> + '_ 
+    |          ---------------------------------- return type of async function `impl Stream<Item = LoopEvent> + '_` contains a lifetime `'1`
+...
+298 |         let plan = graph.default_plan_all_parallel();
+    |             ---- binding `plan` declared here
+...
+304 |         self.execute_plan(&plan, request_map, tool_executor).await
+    |         ------------------^^^^^-----------------------------
+    |         |                 |
+    |         |                 borrowed value does not live long enough
+    |         argument requires that `plan` is borrowed for `'1`
+305 |     }
+    |     - `plan` dropped here while still borrowed
+    |
+note: this call may capture more lifetimes than intended, because Rust 2024 has adjusted the `impl Trait` lifetime capture rules
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:304:9
+    |
+304 |         self.execute_plan(&plan, request_map, tool_executor).await
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: use the precise capturing `use<...>` syntax to make the captures explicit
+    |
+192 |     ) -> impl Stream<Item = LoopEvent> + '_ + use<'_, F, Fut> 
+    |                                             +++++++++++++++++
+
+error[E0277]: the trait bound `AbortController: Clone` is not satisfied
+   --> crates\jcode-agent-advanced\src\types.rs:102:5
+    |
+ 99 | #[derive(Debug, Clone)]
+    |                 ----- in this derive macro expansion
+...
+102 |     pub abort_controller: AbortController,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Clone` is not implemented for `AbortController`
+    |
+help: consider annotating `AbortController` with `#[derive(Clone)]`
+   --> crates\jcode-agent-advanced\src\abort_controller.rs:194:1
+    |
+194 + #[derive(Clone)]
+195 | pub struct AbortController {
+    |
+
+error[E0433]: failed to resolve: use of unresolved module or unlinked crate `carpai`
+   --> crates\carpai-server\src\grpc\agent_service.rs:117:27
+    |
+117 |             choices: vec![carpai::agent::ChatChoiceChunk {
+    |                           ^^^^^^ use of unresolved module or unlinked crate `carpai`
+    |
+    = help: if you wanted to use a crate named `carpai`, use `cargo add carpai` to add it to your `Cargo.toml`
+
+error[E0425]: cannot find function `grpc_server_with_ctx` in module `crate::grpc`
+  --> crates\carpai-server\src\app.rs:43:40
+   |
+43 |         let grpc_router = crate::grpc::grpc_server_with_ctx(Arc::clone(&ctx));
+   |                                        ^^^^^^^^^^^^^^^^^^^^ not found in `crate::grpc`
+   |
+help: consider importing this function
+   |
+ 7 + use crate::grpc::server::grpc_server_with_ctx;
+   |
+help: if you import `grpc_server_with_ctx`, refer to it directly
+   |
+43 -         let grpc_router = crate::grpc::grpc_server_with_ctx(Arc::clone(&ctx));
+43 +         let grpc_router = grpc_server_with_ctx(Arc::clone(&ctx));
+   |
+
+error[E0433]: failed to resolve: use of unresolved module or unlinked crate `carpai`
+  --> crates\carpai-server\src\grpc\agent_service.rs:65:27
+   |
+65 |             choices: vec![carpai::agent::ChatChoice {
+   |                           ^^^^^^ use of unresolved module or unlinked crate `carpai`
+   |
+   = help: if you wanted to use a crate named `carpai`, use `cargo add carpai` to add it to your `Cargo.toml`
+help: consider importing this module
+   |
+ 6 + use crate::grpc::carpai::agent;
+   |
+help: if you import `agent`, refer to it directly
+   |
+65 -             choices: vec![carpai::agent::ChatChoice {
+65 +             choices: vec![agent::ChatChoice {
+   |
+
+error[E0433]: failed to resolve: use of unresolved module or unlinked crate `carpai`
+  --> crates\carpai-server\src\grpc\agent_service.rs:67:31
+   |
+67 |                 message: Some(carpai::agent::ChatMessage {
+   |                               ^^^^^^ use of unresolved module or unlinked crate `carpai`
+   |
+   = help: if you wanted to use a crate named `carpai`, use `cargo add carpai` to add it to your `Cargo.toml`
+help: consider importing this module
+   |
+ 6 + use crate::grpc::carpai::agent;
+   |
+help: if you import `agent`, refer to it directly
+   |
+67 -                 message: Some(carpai::agent::ChatMessage {
+67 +                 message: Some(agent::ChatMessage {
+   |
+
+error[E0433]: failed to resolve: use of unresolved module or unlinked crate `carpai`
+  --> crates\carpai-server\src\grpc\agent_service.rs:74:25
+   |
+74 |             usage: Some(carpai::agent::UsageInfo {
+   |                         ^^^^^^ use of unresolved module or unlinked crate `carpai`
+   |
+   = help: if you wanted to use a crate named `carpai`, use `cargo add carpai` to add it to your `Cargo.toml`
+help: consider importing this module
+   |
+ 6 + use crate::grpc::carpai::agent;
+   |
+help: if you import `agent`, refer to it directly
+   |
+74 -             usage: Some(carpai::agent::UsageInfo {
+74 +             usage: Some(agent::UsageInfo {
+   |
+
+error[E0433]: failed to resolve: use of unresolved module or unlinked crate `carpai`
+   --> crates\carpai-server\src\grpc\agent_service.rs:119:29
+    |
+119 |                 delta: Some(carpai::agent::ChatMessage {
+    |                             ^^^^^^ use of unresolved module or unlinked crate `carpai`
+    |
+    = help: if you wanted to use a crate named `carpai`, use `cargo add carpai` to add it to your `Cargo.toml`
+help: consider importing this module
+    |
+  6 + use crate::grpc::carpai::agent;
+    |
+help: if you import `agent`, refer to it directly
+    |
+119 -                 delta: Some(carpai::agent::ChatMessage {
+119 +                 delta: Some(agent::ChatMessage {
+    |
+
+error[E0405]: cannot find trait `Session` in crate `carpai_internal`
+   --> crates\carpai-server\src\grpc\agent_service.rs:182:47
+    |
+182 |         let session: Box<dyn carpai_internal::Session> = self.ctx.agent_ctx.sessions.load_session(&session_id)
+    |                                               ^^^^^^^ not found in `carpai_internal`
+
+error[E0422]: cannot find struct, variant or union type `ChatMessage` in this scope
+   --> crates\carpai-server\src\grpc\agent_service.rs:201:13
+    |
+201 |             ChatMessage {
+    |             ^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing one of these structs
+    |
+  6 + use crate::grpc::carpai::agent::ChatMessage;
+    |
+  6 + use crate::rest::ChatMessage;
+    |
+  6 + use carpai_core::ChatMessage;
+    |
+  6 + use carpai_internal::ChatMessage;
+    |
+
+warning: `jcode-session-persist` (lib) generated 5 warnings
+error: could not compile `jcode-session-persist` (lib) due to 11 previous errors; 5 warnings emitted
+warning: build failed, waiting for other jobs to finish...
+error[E0425]: cannot find type `NextLayeredService` in module `axum::middleware`
+   --> crates\carpai-server\src\enterprise\multi_tenant.rs:148:49
+    |
+148 | pub fn tenant_middleware() -> axum::middleware::NextLayeredService {
+    |                                                 ^^^^^^^^^^^^^^^^^^ not found in `axum::middleware`
+
+warning: unused import: `Streaming`
+  --> crates\carpai-server\src\grpc\agent_service.rs:13:40
+   |
+13 | use tonic::{Request, Response, Status, Streaming};
+   |                                        ^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `header::HeaderName`
+ --> crates\carpai-server\src\auth\api_key.rs:5:12
+  |
+5 |     http::{header::HeaderName, StatusCode},
+  |            ^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `HeaderValue` and `RequestPartsExt`
+ --> crates\carpai-server\src\enterprise\multi_tenant.rs:8:28
+  |
+8 |     http::{request::Parts, HeaderValue},
+  |                            ^^^^^^^^^^^
+9 |     RequestPartsExt,
+  |     ^^^^^^^^^^^^^^^
+
+warning: unused import: `File`
+  --> crates\carpai-server\src\enterprise\audit.rs:12:30
+   |
+12 | use tokio::fs::{OpenOptions, File};
+   |                              ^^^^
+
+warning: unused imports: `AppConfig` and `AppMode`
+ --> crates\carpai-server\src\service\context.rs:7:33
+  |
+7 | use carpai_core::{AgentContext, AppConfig, AppMode};
+  |                                 ^^^^^^^^^  ^^^^^^^
+
+warning: unused import: `tokio_stream::StreamExt`
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:295:13
+    |
+295 |         use tokio_stream::StreamExt;
+    |             ^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0382]: borrow of moved value: `node`
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:118:54
+    |
+114 |             while let Some(node) = queue.pop_front() {
+    |                            ---- move occurs because `node` has type `std::string::String`, which does not implement the `Copy` trait
+115 |                 current_layer.push(node);
+    |                                    ---- value moved here
+...
+118 |                 for dependent in self.dependents.get(&node).unwrap_or(&vec![]) {
+    |                                                      ^^^^^ value borrowed here after move
+    |
+help: consider cloning the value if the performance cost is acceptable
+    |
+115 |                 current_layer.push(node.clone());
+    |                                        ++++++++
+
+error: future cannot be sent between threads safely
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:213:30
+    |
+213 |                     join_set.spawn(async move {
+    |                              ^^^^^ future created by async block is not `Send`
+    |
+note: captured value is not `Send`
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:237:29
+    |
+237 | ...                   exec(req, signal),
+    |                       ^^^^ has type `F` which is not `Send`
+note: required by a bound in `JoinSet::<T>::spawn`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tokio-1.52.3\src\task\join_set.rs:145:12
+    |
+142 |     pub fn spawn<F>(&mut self, task: F) -> AbortHandle
+    |            ----- required by a bound in this associated function
+...
+145 |         F: Send + 'static,
+    |            ^^^^ required by this bound in `JoinSet::<T>::spawn`
+help: consider further restricting type parameter `F` with trait `Send`
+    |
+194 |         F: Fn(ToolCallRequest, Arc<AbortSignal>) -> Fut + Clone + std::marker::Send,
+    |                                                                 +++++++++++++++++++
+
+error[E0195]: lifetime parameters or bounds on associated function `from_request_parts` do not match the trait declaration
+   --> crates\carpai-server\src\enterprise\multi_tenant.rs:110:32
+    |
+110 |     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+    |                                ^ lifetimes do not match associated function in trait
+    |
+   ::: C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\axum-core-0.4.5\src\extract\mod.rs:58:5
+    |
+ 58 |     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection>;
+    |     ------------------------------------------------------------------------------------------- lifetimes in impl do not match this associated function in trait
+
+Some errors have detailed explanations: E0277, E0310, E0311, E0382, E0425, E0432, E0597, E0603.
+warning: variable does not need to be mutable
+   --> crates\carpai-server\src\auth\rbac.rs:225:5
+    |
+225 |     mut req: Request,
+    |     ----^^^
+    |     |
+    |     help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+error: future cannot be sent between threads safely
+   --> crates\carpai-cli\src\ambient\runner.rs:52:30
+    |
+ 52 |                   let handle = tokio::spawn(async move {
+    |  ______________________________^
+ 53 | |                     info!(task = %name, "Background task started");
+ 54 | |                     Box::new(task).run(cancel).await;
+ 55 | |                     info!(task = %name, "Background task finished");
+ 56 | |                     drop(p);
+ 57 | |                 });
+    | |__________________^ future created by async block is not `Send`
+    |
+    = help: within `{async block@crates\carpai-cli\src\ambient\runner.rs:52:43: 52:53}`, the trait `Send` is not implemented for `impl Future<Output = ()>`
+note: future is not `Send` as it awaits another future which is not `Send`
+   --> crates\carpai-cli\src\ambient\runner.rs:54:21
+    |
+ 54 |                     Box::new(task).run(cancel).await;
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^ await occurs here on type `impl Future<Output = ()>`, which is not `Send`
+note: required by a bound in `tokio::spawn`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tokio-1.52.3\src\task\spawn.rs:176:21
+    |
+174 |     pub fn spawn<F>(future: F) -> JoinHandle<F::Output>
+    |            ----- required by a bound in this function
+175 |     where
+176 |         F: Future + Send + 'static,
+    |                     ^^^^ required by this bound in `spawn`
+help: `Send` can be made part of the associated future's guarantees for all implementations of `BackgroundTask::run`
+    |
+ 20 -     async fn run(self: Box<Self>, cancel: tokio_util::sync::CancellationToken);
+ 20 +     fn run(self: Box<Self>, cancel: tokio_util::sync::CancellationToken) -> impl std::future::Future<Output = ()> + Send;
+    |
+
+warning: `jcode-agent-advanced` (lib) generated 5 warnings
+error: could not compile `jcode-agent-advanced` (lib) due to 21 previous errors; 5 warnings emitted
+error: future cannot be sent between threads safely
+   --> crates\carpai-cli\src\ambient\scheduler.rs:42:9
+    |
+ 42 | /         tokio::spawn(async move {
+ 43 | |             let mut timer = interval(interval_dur);
+ 44 | |             // Skip the first immediate tick
+ 45 | |             timer.tick().await;
+...   |
+ 59 | |         });
+    | |__________^ future created by async block is not `Send`
+    |
+    = help: within `{async block@crates\carpai-cli\src\ambient\scheduler.rs:42:22: 42:32}`, the trait `Send` is not implemented for `impl Future<Output = ()>`
+note: future is not `Send` as it awaits another future which is not `Send`
+   --> crates\carpai-cli\src\ambient\scheduler.rs:51:25
+    |
+ 51 |                         task.execute().await;
+    |                         ^^^^^^^^^^^^^^ await occurs here on type `impl Future<Output = ()>`, which is not `Send`
+note: required by a bound in `tokio::spawn`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tokio-1.52.3\src\task\spawn.rs:176:21
+    |
+174 |     pub fn spawn<F>(future: F) -> JoinHandle<F::Output>
+    |            ----- required by a bound in this function
+175 |     where
+176 |         F: Future + Send + 'static,
+    |                     ^^^^ required by this bound in `spawn`
+help: `Send` can be made part of the associated future's guarantees for all implementations of `ambient::scheduler::ScheduledTask::execute`
+    |
+ 19 -     async fn execute(&self);
+ 19 +     fn execute(&self) -> impl std::future::Future<Output = ()> + Send;
+    |
+
+error[E0277]: the trait bound `AxumRouter<std::sync::Arc<ServerContext>>: From<AxumRouter>` is not satisfied
+   --> crates\carpai-server\src\app.rs:53:20
+    |
+ 53 |             .merge(ws_router)
+    |              ----- ^^^^^^^^^ the trait `From<AxumRouter>` is not implemented for `AxumRouter<std::sync::Arc<ServerContext>>`
+    |              |
+    |              required by a bound introduced by this call
+    |
+    = note: required for `AxumRouter` to implement `Into<AxumRouter<std::sync::Arc<ServerContext>>>`
+note: required by a bound in `AxumRouter::<S>::merge`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\axum-0.7.9\src\routing\mod.rs:232:12
+    |
+230 |     pub fn merge<R>(self, other: R) -> Self
+    |            ----- required by a bound in this associated function
+231 |     where
+232 |         R: Into<Router<S>>,
+    |            ^^^^^^^^^^^^^^^ required by this bound in `Router::<S>::merge`
+
+error[E0277]: `ServerContext` doesn't implement `std::fmt::Debug`
+    --> crates\carpai-server\src\grpc\agent_service.rs:21:5
+     |
+  18 | #[derive(Debug)]
+     |          ----- in this derive macro expansion
+...
+  21 |     ctx: Arc<ServerContext>,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+     |
+help: the trait `std::fmt::Debug` is not implemented for `ServerContext`
+    --> crates\carpai-server\src\service\context.rs:15:1
+     |
+  15 | pub struct ServerContext {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^
+     = note: add `#[derive(Debug)]` to `ServerContext` or manually `impl std::fmt::Debug for ServerContext`
+help: the trait `std::fmt::Debug` is implemented for `std::sync::Arc<T, A>`
+    --> C:\Users\lenovo\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\alloc\src\sync.rs:3700:1
+     |
+3700 | impl<T: ?Sized + fmt::Debug, A: Allocator> fmt::Debug for Arc<T, A> {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0308]: mismatched types
+   --> crates\carpai-server\src\grpc\agent_service.rs:162:53
+    |
+162 |         self.ctx.agent_ctx.sessions.append_messages(session_id, vec![message])
+    |                                     --------------- ^^^^^^^^^^ expected `&SessionId`, found `SessionId`
+    |                                     |
+    |                                     arguments to this method are incorrect
+    |
+note: method defined here
+   --> crates\carpai-internal\src\session.rs:254:14
+    |
+254 |     async fn append_messages(
+    |              ^^^^^^^^^^^^^^^
+help: consider borrowing here
+    |
+162 |         self.ctx.agent_ctx.sessions.append_messages(&session_id, vec![message])
+    |                                                     +
+
+error[E0063]: missing field `message_id` in initializer of `AppendMessageResponse`
+   --> crates\carpai-server\src\grpc\agent_service.rs:166:26
+    |
+166 |         Ok(Response::new(AppendMessageResponse {
+    |                          ^^^^^^^^^^^^^^^^^^^^^ missing `message_id`
+
+error[E0223]: ambiguous associated type
+  --> crates\carpai-server\src\grpc\health_service.rs:21:21
+   |
+21 |             status: HealthCheckResponse::ServingStatus::Serving as i32,
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if there were a trait named `Example` with associated type `ServingStatus` implemented for `HealthCheckResponse`, you could use the fully-qualified path
+   |
+21 -             status: HealthCheckResponse::ServingStatus::Serving as i32,
+21 +             status: <HealthCheckResponse as Example>::ServingStatus::Serving as i32,
+   |
+
+error[E0308]: mismatched types
+  --> crates\carpai-server\src\rest\mod.rs:33:5
+   |
+32 |   pub fn router(_config: &ServerConfig) -> Router {
+   |                                            ------ expected `AxumRouter` because of return type
+33 | /     Router::new()
+34 | |         .route("/chat/completions", post(chat_completions))
+35 | |         .route("/completions", post(completions))
+36 | |         .route("/sessions", get(list_sessions))
+...  |
+39 | |         .route("/tools/:name", post(execute_tool))
+40 | |         .route("/health", get(health_check))
+   | |____________________________________________^ expected `Router`, found `Router<Arc<ServerContext>>`
+   |
+   = note: expected struct `AxumRouter<()>`
+              found struct `AxumRouter<std::sync::Arc<ServerContext>>`
+
+warning: `carpai-cli` (lib) generated 1 warning
+error: could not compile `carpai-cli` (lib) due to 2 previous errors; 1 warning emitted
+Some errors have detailed explanations: E0063, E0195, E0223, E0277, E0308, E0405, E0422, E0425, E0433.
+For more information about an error, try `rustc --explain E0063`.
+warning: `carpai-server` (lib) generated 6 warnings
+error: could not compile `carpai-server` (lib) due to 16 previous errors; 6 warnings emitted
+error[E0432]: unresolved import `opentelemetry_sdk::metrics::MeterProvider`
+ --> src\observability\metrics.rs:2:34
+  |
+2 | use opentelemetry_sdk::metrics::{MeterProvider, PeriodicReader};
+  |                                  ^^^^^^^^^^^^^
+  |                                  |
+  |                                  no `MeterProvider` in `metrics`
+  |                                  help: a similar name exists in the module: `meter_provider`
+  |
+  = help: consider importing this trait instead:
+          opentelemetry::metrics::MeterProvider
+
+error[E0425]: cannot find function `sse_data_line` in module `crate::util`
+   --> src\tool\codesearch.rs:117:46
+    |
+117 |             if let Some(data) = crate::util::sse_data_line(line)
+    |                                              ^^^^^^^^^^^^^ not found in `crate::util`
+    |
+help: consider importing one of these functions
+    |
+  1 + use crate::core::sse_data_line;
+    |
+  1 + use jcode_core::util::sse_data_line;
+    |
+help: if you import `sse_data_line`, refer to it directly
+    |
+117 -             if let Some(data) = crate::util::sse_data_line(line)
+117 +             if let Some(data) = sse_data_line(line)
+    |
+
+error[E0425]: cannot find function `shutdown_meter_provider` in module `global`
+   --> src\observability\metrics.rs:79:29
+    |
+ 79 |     if let Err(e) = global::shutdown_meter_provider() {
+    |                             ^^^^^^^^^^^^^^^^^^^^^^^
+    |
+   ::: C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\opentelemetry-0.27.1\src\global\trace.rs:443:1
+    |
+443 | pub fn shutdown_tracer_provider() {
+    | --------------------------------- similarly named function `shutdown_tracer_provider` defined here
+    |
+help: a function with a similar name exists
+    |
+ 79 -     if let Err(e) = global::shutdown_meter_provider() {
+ 79 +     if let Err(e) = global::shutdown_tracer_provider() {
+    |
+
+error[E0425]: cannot find value `short_name` in this scope
+   --> src\session.rs:738:30
+    |
+738 |             short_name: Some(short_name),
+    |                              ^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `run_git_pull_ff_only` in module `update`
+   --> src\cli\hot_exec.rs:139:29
+    |
+139 |     if let Err(e) = update::run_git_pull_ff_only(&repo_dir, true) {
+    |                             ^^^^^^^^^^^^^^^^^^^^ not found in `update`
+
+error[E0425]: cannot find function `run_git_pull_ff_only` in module `update`
+   --> src\cli\hot_exec.rs:226:37
+    |
+226 |         if let Err(error) = update::run_git_pull_ff_only(&repo_dir, true) {
+    |                                     ^^^^^^^^^^^^^^^^^^^^ not found in `update`
+
+error[E0425]: cannot find function `check_for_update_blocking` in module `update`
+   --> src\cli\hot_exec.rs:337:19
+    |
+337 |     match update::check_for_update_blocking() {
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^ not found in `update`
+
+error[E0425]: cannot find function `download_and_install_blocking_with_progress` in module `update`
+   --> src\cli\hot_exec.rs:346:27
+    |
+346 |             match update::download_and_install_blocking_with_progress(&release, |progress| {
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in `update`
+
+error[E0425]: cannot find function `format_download_progress_bar` in module `update`
+   --> src\cli\hot_exec.rs:350:29
+    |
+350 |                     update::format_download_progress_bar(progress)
+    |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in `update`
+    |
+help: consider importing this function
+    |
+  1 + use jcode_update_core::format_download_progress_bar;
+    |
+help: if you import `format_download_progress_bar`, refer to it directly
+    |
+350 -                     update::format_download_progress_bar(progress)
+350 +                     format_download_progress_bar(progress)
+    |
+
+error[E0425]: cannot find function `run_git_pull_ff_only` in module `update`
+   --> src\cli\hot_exec.rs:444:13
+    |
+444 |     update::run_git_pull_ff_only(&repo_dir, true)?;
+    |             ^^^^^^^^^^^^^^^^^^^^ not found in `update`
+
+error[E0425]: cannot find function `check_for_update_blocking` in module `update`
+   --> src\cli\hot_exec.rs:486:23
+    |
+486 |         match update::check_for_update_blocking() {
+    |                       ^^^^^^^^^^^^^^^^^^^^^^^^^ not found in `update`
+
+error[E0425]: cannot find function `download_and_install_blocking_with_progress` in module `update`
+   --> src\cli\hot_exec.rs:494:29
+    |
+494 |                     update::download_and_install_blocking_with_progress(&release, |progress| {
+    |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in `update`
+
+error[E0425]: cannot find function `format_download_progress_bar` in module `update`
+   --> src\cli\hot_exec.rs:498:37
+    |
+498 | ...                   update::format_download_progress_bar(progress)
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in `update`
+    |
+help: consider importing this function
+    |
+  1 + use jcode_update_core::format_download_progress_bar;
+    |
+help: if you import `format_download_progress_bar`, refer to it directly
+    |
+498 -                             update::format_download_progress_bar(progress)
+498 +                             format_download_progress_bar(progress)
+    |
+
+error[E0425]: cannot find function `run_git_pull_ff_only` in module `update`
+   --> src\cli\hot_exec.rs:520:13
+    |
+520 |     update::run_git_pull_ff_only(&repo_dir, true)?;
+    |             ^^^^^^^^^^^^^^^^^^^^ not found in `update`
+
+error[E0433]: failed to resolve: use of unresolved module or unlinked crate `video_export`
+   --> src\cli\tui_launch.rs:289:13
+    |
+289 |             video_export::export_swarm_video(
+    |             ^^^^^^^^^^^^ use of unresolved module or unlinked crate `video_export`
+    |
+    = help: if you wanted to use a crate named `video_export`, use `cargo add video_export` to add it to your `Cargo.toml`
+help: consider importing this module
+    |
+  3 + use crate::video_export;
+    |
+
+error[E0433]: failed to resolve: use of unresolved module or unlinked crate `video_export`
+   --> src\cli\tui_launch.rs:399:9
+    |
+399 |         video_export::export_video(
+    |         ^^^^^^^^^^^^ use of unresolved module or unlinked crate `video_export`
+    |
+    = help: if you wanted to use a crate named `video_export`, use `cargo add video_export` to add it to your `Cargo.toml`
+help: consider importing this module
+    |
+  3 + use crate::video_export;
+    |
+
+error[E0425]: cannot find function `spawn_background_session_update` in module `crate::update`
+   --> src\tui\app\state_ui_maintenance.rs:110:32
+    |
+110 |                 crate::update::spawn_background_session_update(session_id);
+    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in `crate::update`
+
+error[E0425]: cannot find function `sse_data_line` in module `crate::util`
+    --> src\provider\anthropic.rs:1519:49
+     |
+1519 |         } else if let Some(rest) = crate::util::sse_data_line(line) {
+     |                                                 ^^^^^^^^^^^^^ not found in `crate::util`
+     |
+help: consider importing one of these functions
+     |
+   6 + use crate::core::sse_data_line;
+     |
+   6 + use jcode_core::util::sse_data_line;
+     |
+help: if you import `sse_data_line`, refer to it directly
+     |
+1519 -         } else if let Some(rest) = crate::util::sse_data_line(line) {
+1519 +         } else if let Some(rest) = sse_data_line(line) {
+     |
+
+error[E0425]: cannot find function `sse_data_line` in module `crate::util`
+   --> src\provider\copilot.rs:834:50
+    |
+834 |                 if let Some(data) = crate::util::sse_data_line(&line) {
+    |                                                  ^^^^^^^^^^^^^ not found in `crate::util`
+    |
+help: consider importing one of these functions
+    |
+  1 + use crate::core::sse_data_line;
+    |
+  1 + use jcode_core::util::sse_data_line;
+    |
+help: if you import `sse_data_line`, refer to it directly
+    |
+834 -                 if let Some(data) = crate::util::sse_data_line(&line) {
+834 +                 if let Some(data) = sse_data_line(&line) {
+    |
+
+error[E0425]: cannot find function `sse_data_line` in module `crate::util`
+   --> src\provider\openai\stream.rs:686:50
+    |
+686 |                 if let Some(data) = crate::util::sse_data_line(line) {
+    |                                                  ^^^^^^^^^^^^^ not found in `crate::util`
+    |
+help: consider importing one of these functions
+    |
+  1 + use crate::core::sse_data_line;
+    |
+  1 + use jcode_core::util::sse_data_line;
+    |
+help: if you import `sse_data_line`, refer to it directly
+    |
+686 -                 if let Some(data) = crate::util::sse_data_line(line) {
+686 +                 if let Some(data) = sse_data_line(line) {
+    |
+
+error[E0425]: cannot find function `sse_data_line` in module `crate::util`
+   --> src\provider\openrouter_sse_stream.rs:298:47
+    |
+298 |                 if let Some(d) = crate::util::sse_data_line(line) {
+    |                                               ^^^^^^^^^^^^^ not found in `crate::util`
+    |
+help: consider importing one of these functions
+    |
+  1 + use crate::core::sse_data_line;
+    |
+  1 + use jcode_core::util::sse_data_line;
+    |
+help: if you import `sse_data_line`, refer to it directly
+    |
+298 -                 if let Some(d) = crate::util::sse_data_line(line) {
+298 +                 if let Some(d) = sse_data_line(line) {
+    |
+
+error[E0425]: cannot find function `get_embedder` in module `crate::embedding`
+   --> src\server\debug_server_state.rs:157:40
+    |
+157 |         let result = crate::embedding::get_embedder();
+    |                                        ^^^^^^^^^^^^ not found in `crate::embedding`
+    |
+note: found an item that was configured out
+   --> src\embedding.rs:117:8
+    |
+116 | #[cfg(feature = "embeddings")]
+    |       ---------------------- the item is gated behind the `embeddings` feature
+117 | pub fn get_embedder() -> Result<Arc<Embedder>> {
+    |        ^^^^^^^^^^^^
+
+error[E0425]: cannot find function `unload_now` in module `crate::embedding`
+   --> src\server\debug_server_state.rs:175:42
+    |
+175 |         let unloaded = crate::embedding::unload_now();
+    |                                          ^^^^^^^^^^ not found in `crate::embedding`
+    |
+note: found an item that was configured out
+   --> src\embedding.rs:286:8
+    |
+285 | #[cfg(feature = "embeddings")]
+    |       ---------------------- the item is gated behind the `embeddings` feature
+286 | pub fn unload_now() -> bool {
+    |        ^^^^^^^^^^
+
+error[E0425]: cannot find function `get_embedder` in module `crate::embedding`
+   --> src\server\server_impl.rs:601:41
+    |
+601 |                 match crate::embedding::get_embedder() {
+    |                                         ^^^^^^^^^^^^ not found in `crate::embedding`
+    |
+note: found an item that was configured out
+   --> src\embedding.rs:117:8
+    |
+116 | #[cfg(feature = "embeddings")]
+    |       ---------------------- the item is gated behind the `embeddings` feature
+117 | pub fn get_embedder() -> Result<Arc<Embedder>> {
+    |        ^^^^^^^^^^^^
+
+error[E0425]: cannot find function `maybe_unload_if_idle` in module `crate::embedding`
+   --> src\server\server_impl.rs:874:50
+    |
+874 |                 let unloaded = crate::embedding::maybe_unload_if_idle(idle_for);
+    |                                                  ^^^^^^^^^^^^^^^^^^^^ not found in `crate::embedding`
+    |
+note: found an item that was configured out
+   --> src\embedding.rs:219:8
+    |
+218 | #[cfg(feature = "embeddings")]
+    |       ---------------------- the item is gated behind the `embeddings` feature
+219 | pub fn maybe_unload_if_idle(idle_for: Duration) -> bool {
+    |        ^^^^^^^^^^^^^^^^^^^^
+
+error[E0425]: cannot find function `sse_data_line` in module `crate::util`
+   --> src\sidecar.rs:729:46
+    |
+729 |             if let Some(data) = crate::util::sse_data_line(&line) {
+    |                                              ^^^^^^^^^^^^^ not found in `crate::util`
+    |
+help: consider importing one of these functions
+    |
+ 11 + use crate::core::sse_data_line;
+    |
+ 11 + use jcode_core::util::sse_data_line;
+    |
+help: if you import `sse_data_line`, refer to it directly
+    |
+729 -             if let Some(data) = crate::util::sse_data_line(&line) {
+729 +             if let Some(data) = sse_data_line(&line) {
+    |
+
+warning: unused import: `crate::core::util`
+ --> src\utils\mod.rs:8:5
+  |
+8 | use crate::core::util;
+  |     ^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `std::collections::HashMap`
+  --> src\ultraplan.rs:10:5
+   |
+10 | use std::collections::HashMap;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::sync::Arc`
+  --> src\api\middleware\tenant.rs:13:5
+   |
+13 | use std::sync::Arc;
+   |     ^^^^^^^^^^^^^^
+
+warning: unused import: `Request`
+ --> src\security\rate_limiter.rs:7:12
+  |
+7 |     http::{Request, StatusCode},
+  |            ^^^^^^^
+
+warning: unused import: `std::fmt`
+  --> src\tool\lifecycle.rs:14:5
+   |
+14 | use std::fmt;
+   |     ^^^^^^^^
+
+warning: unused import: `std::path::Path`
+  --> src\tool\diff_edit.rs:10:5
+   |
+10 | use std::path::Path;
+   |     ^^^^^^^^^^^^^^^
+
+warning: unused import: `tracing::info`
+  --> src\tool\mod.rs:52:5
+   |
+52 | use tracing::info;
+   |     ^^^^^^^^^^^^^
+
+warning: unexpected `cfg` condition value: `claude-code-validate`
+   --> src\tool\mod.rs:458:15
+    |
+458 |         #[cfg(feature = "claude-code-validate")]
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: expected values for `feature` are: `audit`, `claude-code-enhanced`, `cli`, `default`, `dev-bins`, `embeddings`, `enterprise`, `gpu-discovery`, `jemalloc`, `jemalloc-prof`, `pdf`, `redis`, and `server`
+    = help: consider adding `claude-code-validate` as a feature in `Cargo.toml`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+    = note: `#[warn(unexpected_cfgs)]` on by default
+
+warning: unused imports: `LogRecord`, `LoggerProvider as _`, `Logger`, and `Severity`
+ --> src\observability\logger.rs:1:27
+  |
+1 | use opentelemetry::logs::{LogRecord, Logger, LoggerProvider as _, Severity};
+  |                           ^^^^^^^^^  ^^^^^^  ^^^^^^^^^^^^^^^^^^^  ^^^^^^^^
+
+warning: unused import: `LogExporter`
+ --> src\observability\logger.rs:3:26
+  |
+3 | use opentelemetry_otlp::{LogExporter, WithExportConfig};
+  |                          ^^^^^^^^^^^
+
+warning: unused import: `metrics::MeterProvider as _`
+ --> src\observability\metrics.rs:1:29
+  |
+1 | use opentelemetry::{global, metrics::MeterProvider as _};
+  |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `http::StatusCode`
+  --> src\observability\metrics.rs:48:16
+   |
+48 |     use axum::{http::StatusCode, routing::get, Router};
+   |                ^^^^^^^^^^^^^^^^
+
+warning: unused import: `WithTonicConfig`
+ --> src\observability\tracer.rs:2:44
+  |
+2 | use opentelemetry_otlp::{WithExportConfig, WithTonicConfig};
+  |                                            ^^^^^^^^^^^^^^^
+
+warning: unused import: `self`
+ --> src\observability\tracer.rs:5:16
+  |
+5 |     resource::{self, Resource},
+  |                ^^^^
+
+warning: unused import: `std::collections::HashMap`
+ --> src\diff_integration.rs:9:5
+  |
+9 | use std::collections::HashMap;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::path::PathBuf`
+  --> src\embedding.rs:13:5
+   |
+13 | use std::path::PathBuf;
+   |     ^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::storage::jcode_dir`
+  --> src\embedding.rs:20:5
+   |
+20 | use crate::storage::jcode_dir;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: use of deprecated struct `security::password_hasher::LegacySha256Hasher`: Use PasswordHasher with Argon2id instead
+   --> src\security\password_hasher.rs:146:6
+    |
+146 | impl LegacySha256Hasher {
+    |      ^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+error[E0277]: the trait bound `NoOpMiddleware<QuantaInstant>: RateLimitingMiddleware<QuantaInstant>` is not satisfied
+   --> src\security\rate_limiter.rs:42:60
+    |
+ 42 | pub fn create_rate_limit_layer(config: RateLimitConfig) -> IpGovernorLayer {
+    |                                                            ^^^^^^^^^^^^^^^ unsatisfied trait bound
+    |
+    = help: the trait `governor::middleware::RateLimitingMiddleware<governor::clock::quanta::QuantaInstant>` is not implemented for `NoOpMiddleware<QuantaInstant>`
+note: there are multiple different versions of crate `governor` in the dependency graph
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.6.3\src\middleware.rs:170:1
+    |
+170 | pub trait RateLimitingMiddleware<P: clock::Reference>: fmt::Debug {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this is the expected trait
+    |
+   ::: C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.10.4\src\middleware.rs:172:1
+    |
+172 | pub trait RateLimitingMiddleware<P: clock::Reference>: fmt::Debug {
+    | ----------------------------------------------------------------- this is the found trait
+    = help: you can use `cargo tree` to explore your dependency tree
+help: the following other types implement trait `governor::middleware::RateLimitingMiddleware<P>`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.6.3\src\middleware.rs:226:1
+    |
+226 | impl<P: clock::Reference> RateLimitingMiddleware<P> for NoOpMiddleware<P> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `governor::middleware::NoOpMiddleware<P>`
+...
+253 | impl<P: clock::Reference> RateLimitingMiddleware<P> for StateInformationMiddleware {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `governor::middleware::StateInformationMiddleware`
+    = note: there are multiple different versions of crate `governor` in the dependency graph
+    = help: you can use `cargo tree` to explore your dependency tree
+note: required by a bound in `GovernorLayer`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tower_governor-0.4.3\src\lib.rs:30:8
+    |
+ 27 | pub struct GovernorLayer<K, M>
+    |            ------------- required by a bound in this struct
+...
+ 30 |     M: RateLimitingMiddleware<QuantaInstant>,
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `GovernorLayer`
+    = note: the full name for the type has been written to 'd:\studying\Codecargo\CarpAI\target\debug\deps\jcode-45a332b56fb04885.long-type-10944267602192736749.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+
+error[E0277]: the trait bound `NoOpMiddleware<QuantaInstant>: RateLimitingMiddleware<QuantaInstant>` is not satisfied
+   --> src\security\rate_limiter.rs:57:18
+    |
+ 57 |     pub general: IpGovernorLayer,
+    |                  ^^^^^^^^^^^^^^^ unsatisfied trait bound
+    |
+    = help: the trait `governor::middleware::RateLimitingMiddleware<governor::clock::quanta::QuantaInstant>` is not implemented for `NoOpMiddleware<QuantaInstant>`
+note: there are multiple different versions of crate `governor` in the dependency graph
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.6.3\src\middleware.rs:170:1
+    |
+170 | pub trait RateLimitingMiddleware<P: clock::Reference>: fmt::Debug {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this is the expected trait
+    |
+   ::: C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.10.4\src\middleware.rs:172:1
+    |
+172 | pub trait RateLimitingMiddleware<P: clock::Reference>: fmt::Debug {
+    | ----------------------------------------------------------------- this is the found trait
+    = help: you can use `cargo tree` to explore your dependency tree
+help: the following other types implement trait `governor::middleware::RateLimitingMiddleware<P>`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.6.3\src\middleware.rs:226:1
+    |
+226 | impl<P: clock::Reference> RateLimitingMiddleware<P> for NoOpMiddleware<P> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `governor::middleware::NoOpMiddleware<P>`
+...
+253 | impl<P: clock::Reference> RateLimitingMiddleware<P> for StateInformationMiddleware {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `governor::middleware::StateInformationMiddleware`
+    = note: there are multiple different versions of crate `governor` in the dependency graph
+    = help: you can use `cargo tree` to explore your dependency tree
+note: required by a bound in `GovernorLayer`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tower_governor-0.4.3\src\lib.rs:30:8
+    |
+ 27 | pub struct GovernorLayer<K, M>
+    |            ------------- required by a bound in this struct
+...
+ 30 |     M: RateLimitingMiddleware<QuantaInstant>,
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `GovernorLayer`
+    = note: the full name for the type has been written to 'd:\studying\Codecargo\CarpAI\target\debug\deps\jcode-45a332b56fb04885.long-type-10944267602192736749.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+
+error[E0282]: type annotations needed
+   --> src\provider\copilot.rs:835:24
+    |
+835 |                     if data.trim() == "[DONE]" {
+    |                        ^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+   --> src\server\debug_server_state.rs:165:26
+    |
+165 |                 "error": err.to_string(),
+    |                          ^^^ cannot infer type
+
+error[E0599]: no method named `set_metadata` found for struct `tonic::Status` in the current scope
+   --> src\core\error.rs:140:24
+    |
+140 |                 status.set_metadata(tonic::metadata::MetadataMap::new());
+    |                        ^^^^^^^^^^^^
+    |
+help: there is a method `metadata` with a similar name, but with different arguments
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tonic-0.11.0\src\status.rs:509:5
+    |
+509 |     pub fn metadata(&self) -> &MetadataMap {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0308]: mismatched types
+   --> src\core\error.rs:160:35
+    |
+160 |                 status.set_source(source.clone());
+    |                        ---------- ^^^^^^^^^^^^^^ expected `Arc<dyn Error + Send + Sync>`, found `&Error`
+    |                        |
+    |                        arguments to this method are incorrect
+    |
+    = note: expected struct `std::sync::Arc<(dyn std::error::Error + std::marker::Send + std::marker::Sync + 'static)>`
+            found reference `&anyhow::Error`
+note: method defined here
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tonic-0.11.0\src\status.rs:580:12
+    |
+580 |     pub fn set_source(&mut self, source: Arc<dyn Error + Send + Sync + 'static>) -> &mut Status {
+    |            ^^^^^^^^^^
+
+error[E0608]: cannot index into a value of type `uuid::fmt::Simple`
+  --> src\id.rs:12:50
+   |
+12 |     format!("session-{}", Uuid::new_v4().simple()[..8].to_lowercase())
+   |                                                  ^^^^^
+
+error[E0277]: the trait bound `api::rest_api::ChatMessage: serde::Serialize` is not satisfied
+    --> src\api\rest_api.rs:185:17
+     |
+ 185 | #[derive(Debug, Serialize)]
+     |                 ^^^^^^^^^ unsatisfied trait bound
+...
+ 188 |     pub message: ChatMessage,
+     |     --- required by a bound introduced by this call
+     |
+help: the trait `Serialize` is not implemented for `api::rest_api::ChatMessage`
+    --> src\api\rest_api.rs:170:1
+     |
+ 170 | pub struct ChatMessage {
+     | ^^^^^^^^^^^^^^^^^^^^^^
+     = note: for local types consider adding `#[derive(serde::Serialize)]` to your `api::rest_api::ChatMessage` type
+     = note: for types from other crates check whether the crate offers a `serde` feature flag
+     = help: the following other types implement trait `Serialize`:
+               &'a T
+               &'a mut T
+               ()
+               (T,)
+               (T0, T1)
+               (T0, T1, T2)
+               (T0, T1, T2, T3)
+               (T0, T1, T2, T3, T4)
+             and 2272 others
+note: required by a bound in `agent::_::_serde::ser::SerializeStruct::serialize_field`
+    --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde_core-1.0.228\src\ser\mod.rs:1917:21
+     |
+1915 |     fn serialize_field<T>(&mut self, key: &'static str, value: &T) -> Result<(), Self::Error>
+     |        --------------- required by a bound in this associated function
+1916 |     where
+1917 |         T: ?Sized + Serialize;
+     |                     ^^^^^^^^^ required by this bound in `SerializeStruct::serialize_field`
+     = note: this error originates in the derive macro `Serialize` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `rest::rest_api::ChatMessage: serde::Serialize` is not satisfied
+    --> src\rest\..\api\rest_api.rs:185:17
+     |
+ 185 | #[derive(Debug, Serialize)]
+     |                 ^^^^^^^^^ unsatisfied trait bound
+...
+ 188 |     pub message: ChatMessage,
+     |     --- required by a bound introduced by this call
+     |
+help: the trait `Serialize` is not implemented for `rest::rest_api::ChatMessage`
+    --> src\rest\..\api\rest_api.rs:170:1
+     |
+ 170 | pub struct ChatMessage {
+     | ^^^^^^^^^^^^^^^^^^^^^^
+     = note: for local types consider adding `#[derive(serde::Serialize)]` to your `rest::rest_api::ChatMessage` type
+     = note: for types from other crates check whether the crate offers a `serde` feature flag
+     = help: the following other types implement trait `Serialize`:
+               &'a T
+               &'a mut T
+               ()
+               (T,)
+               (T0, T1)
+               (T0, T1, T2)
+               (T0, T1, T2, T3)
+               (T0, T1, T2, T3, T4)
+             and 2272 others
+note: required by a bound in `agent::_::_serde::ser::SerializeStruct::serialize_field`
+    --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde_core-1.0.228\src\ser\mod.rs:1917:21
+     |
+1915 |     fn serialize_field<T>(&mut self, key: &'static str, value: &T) -> Result<(), Self::Error>
+     |        --------------- required by a bound in this associated function
+1916 |     where
+1917 |         T: ?Sized + Serialize;
+     |                     ^^^^^^^^^ required by this bound in `SerializeStruct::serialize_field`
+     = note: this error originates in the derive macro `Serialize` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoOpMiddleware<QuantaInstant>: RateLimitingMiddleware<QuantaInstant>` is not satisfied
+   --> src\security\rate_limiter.rs:51:5
+    |
+ 51 |     GovernorLayer::<SmartIpKeyExtractor, NoOpMiddleware>::new(conf)
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+    |
+    = help: the trait `governor::middleware::RateLimitingMiddleware<governor::clock::quanta::QuantaInstant>` is not implemented for `NoOpMiddleware<QuantaInstant>`
+note: there are multiple different versions of crate `governor` in the dependency graph
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.6.3\src\middleware.rs:170:1
+    |
+170 | pub trait RateLimitingMiddleware<P: clock::Reference>: fmt::Debug {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this is the expected trait
+    |
+   ::: C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.10.4\src\middleware.rs:172:1
+    |
+172 | pub trait RateLimitingMiddleware<P: clock::Reference>: fmt::Debug {
+    | ----------------------------------------------------------------- this is the found trait
+    = help: you can use `cargo tree` to explore your dependency tree
+help: the following other types implement trait `governor::middleware::RateLimitingMiddleware<P>`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.6.3\src\middleware.rs:226:1
+    |
+226 | impl<P: clock::Reference> RateLimitingMiddleware<P> for NoOpMiddleware<P> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `governor::middleware::NoOpMiddleware<P>`
+...
+253 | impl<P: clock::Reference> RateLimitingMiddleware<P> for StateInformationMiddleware {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `governor::middleware::StateInformationMiddleware`
+    = note: there are multiple different versions of crate `governor` in the dependency graph
+    = help: you can use `cargo tree` to explore your dependency tree
+note: required by a bound in `GovernorLayer`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tower_governor-0.4.3\src\lib.rs:30:8
+    |
+ 27 | pub struct GovernorLayer<K, M>
+    |            ------------- required by a bound in this struct
+...
+ 30 |     M: RateLimitingMiddleware<QuantaInstant>,
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `GovernorLayer`
+    = note: the full name for the type has been written to 'd:\studying\Codecargo\CarpAI\target\debug\deps\jcode-45a332b56fb04885.long-type-10944267602192736749.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+
+error[E0599]: no function or associated item named `new` found for struct `GovernorLayer<K, M>` in the current scope
+  --> src\security\rate_limiter.rs:51:59
+   |
+51 |     GovernorLayer::<SmartIpKeyExtractor, NoOpMiddleware>::new(conf)
+   |                                                           ^^^ function or associated item not found in `GovernorLayer<SmartIpKeyExtractor, NoOpMiddleware<QuantaInstant>>`
+
+error[E0277]: the trait bound `NoOpMiddleware<QuantaInstant>: RateLimitingMiddleware<QuantaInstant>` is not satisfied
+   --> src\security\rate_limiter.rs:72:22
+    |
+ 72 |               general: create_rate_limit_layer(RateLimitConfig {
+    |  ______________________^
+ 73 | |                 rps: 10,
+ 74 | |                 burst_size: 20,
+ 75 | |             }),
+    | |______________^ unsatisfied trait bound
+    |
+    = help: the trait `governor::middleware::RateLimitingMiddleware<governor::clock::quanta::QuantaInstant>` is not implemented for `NoOpMiddleware<QuantaInstant>`
+note: there are multiple different versions of crate `governor` in the dependency graph
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.6.3\src\middleware.rs:170:1
+    |
+170 | pub trait RateLimitingMiddleware<P: clock::Reference>: fmt::Debug {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this is the expected trait
+    |
+   ::: C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.10.4\src\middleware.rs:172:1
+    |
+172 | pub trait RateLimitingMiddleware<P: clock::Reference>: fmt::Debug {
+    | ----------------------------------------------------------------- this is the found trait
+    = help: you can use `cargo tree` to explore your dependency tree
+help: the following other types implement trait `governor::middleware::RateLimitingMiddleware<P>`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.6.3\src\middleware.rs:226:1
+    |
+226 | impl<P: clock::Reference> RateLimitingMiddleware<P> for NoOpMiddleware<P> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `governor::middleware::NoOpMiddleware<P>`
+...
+253 | impl<P: clock::Reference> RateLimitingMiddleware<P> for StateInformationMiddleware {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `governor::middleware::StateInformationMiddleware`
+    = note: there are multiple different versions of crate `governor` in the dependency graph
+    = help: you can use `cargo tree` to explore your dependency tree
+note: required by a bound in `GovernorLayer`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tower_governor-0.4.3\src\lib.rs:30:8
+    |
+ 27 | pub struct GovernorLayer<K, M>
+    |            ------------- required by a bound in this struct
+...
+ 30 |     M: RateLimitingMiddleware<QuantaInstant>,
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `GovernorLayer`
+    = note: the full name for the type has been written to 'd:\studying\Codecargo\CarpAI\target\debug\deps\jcode-45a332b56fb04885.long-type-10944267602192736749.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+
+error[E0277]: the trait bound `NoOpMiddleware<QuantaInstant>: RateLimitingMiddleware<QuantaInstant>` is not satisfied
+   --> src\security\rate_limiter.rs:76:19
+    |
+ 76 |               auth: create_rate_limit_layer(RateLimitConfig {
+    |  ___________________^
+ 77 | |                 rps: 2,
+ 78 | |                 burst_size: 5,
+ 79 | |             }),
+    | |______________^ unsatisfied trait bound
+    |
+    = help: the trait `governor::middleware::RateLimitingMiddleware<governor::clock::quanta::QuantaInstant>` is not implemented for `NoOpMiddleware<QuantaInstant>`
+note: there are multiple different versions of crate `governor` in the dependency graph
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.6.3\src\middleware.rs:170:1
+    |
+170 | pub trait RateLimitingMiddleware<P: clock::Reference>: fmt::Debug {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this is the expected trait
+    |
+   ::: C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.10.4\src\middleware.rs:172:1
+    |
+172 | pub trait RateLimitingMiddleware<P: clock::Reference>: fmt::Debug {
+    | ----------------------------------------------------------------- this is the found trait
+    = help: you can use `cargo tree` to explore your dependency tree
+help: the following other types implement trait `governor::middleware::RateLimitingMiddleware<P>`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.6.3\src\middleware.rs:226:1
+    |
+226 | impl<P: clock::Reference> RateLimitingMiddleware<P> for NoOpMiddleware<P> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `governor::middleware::NoOpMiddleware<P>`
+...
+253 | impl<P: clock::Reference> RateLimitingMiddleware<P> for StateInformationMiddleware {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `governor::middleware::StateInformationMiddleware`
+    = note: there are multiple different versions of crate `governor` in the dependency graph
+    = help: you can use `cargo tree` to explore your dependency tree
+note: required by a bound in `GovernorLayer`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tower_governor-0.4.3\src\lib.rs:30:8
+    |
+ 27 | pub struct GovernorLayer<K, M>
+    |            ------------- required by a bound in this struct
+...
+ 30 |     M: RateLimitingMiddleware<QuantaInstant>,
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `GovernorLayer`
+    = note: the full name for the type has been written to 'd:\studying\Codecargo\CarpAI\target\debug\deps\jcode-45a332b56fb04885.long-type-10944267602192736749.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+
+error[E0277]: the trait bound `NoOpMiddleware<QuantaInstant>: RateLimitingMiddleware<QuantaInstant>` is not satisfied
+   --> src\security\rate_limiter.rs:80:25
+    |
+ 80 |               completion: create_rate_limit_layer(RateLimitConfig {
+    |  _________________________^
+ 81 | |                 rps: 5,
+ 82 | |                 burst_size: 10,
+ 83 | |             }),
+    | |______________^ unsatisfied trait bound
+    |
+    = help: the trait `governor::middleware::RateLimitingMiddleware<governor::clock::quanta::QuantaInstant>` is not implemented for `NoOpMiddleware<QuantaInstant>`
+note: there are multiple different versions of crate `governor` in the dependency graph
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.6.3\src\middleware.rs:170:1
+    |
+170 | pub trait RateLimitingMiddleware<P: clock::Reference>: fmt::Debug {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this is the expected trait
+    |
+   ::: C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.10.4\src\middleware.rs:172:1
+    |
+172 | pub trait RateLimitingMiddleware<P: clock::Reference>: fmt::Debug {
+    | ----------------------------------------------------------------- this is the found trait
+    = help: you can use `cargo tree` to explore your dependency tree
+help: the following other types implement trait `governor::middleware::RateLimitingMiddleware<P>`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.6.3\src\middleware.rs:226:1
+    |
+226 | impl<P: clock::Reference> RateLimitingMiddleware<P> for NoOpMiddleware<P> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `governor::middleware::NoOpMiddleware<P>`
+...
+253 | impl<P: clock::Reference> RateLimitingMiddleware<P> for StateInformationMiddleware {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `governor::middleware::StateInformationMiddleware`
+    = note: there are multiple different versions of crate `governor` in the dependency graph
+    = help: you can use `cargo tree` to explore your dependency tree
+note: required by a bound in `GovernorLayer`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tower_governor-0.4.3\src\lib.rs:30:8
+    |
+ 27 | pub struct GovernorLayer<K, M>
+    |            ------------- required by a bound in this struct
+...
+ 30 |     M: RateLimitingMiddleware<QuantaInstant>,
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `GovernorLayer`
+    = note: the full name for the type has been written to 'd:\studying\Codecargo\CarpAI\target\debug\deps\jcode-45a332b56fb04885.long-type-10944267602192736749.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+
+error[E0277]: the trait bound `NoOpMiddleware<QuantaInstant>: RateLimitingMiddleware<QuantaInstant>` is not satisfied
+   --> src\security\rate_limiter.rs:84:19
+    |
+ 84 |               chat: create_rate_limit_layer(RateLimitConfig {
+    |  ___________________^
+ 85 | |                 rps: 3,
+ 86 | |                 burst_size: 8,
+ 87 | |             }),
+    | |______________^ unsatisfied trait bound
+    |
+    = help: the trait `governor::middleware::RateLimitingMiddleware<governor::clock::quanta::QuantaInstant>` is not implemented for `NoOpMiddleware<QuantaInstant>`
+note: there are multiple different versions of crate `governor` in the dependency graph
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.6.3\src\middleware.rs:170:1
+    |
+170 | pub trait RateLimitingMiddleware<P: clock::Reference>: fmt::Debug {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this is the expected trait
+    |
+   ::: C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.10.4\src\middleware.rs:172:1
+    |
+172 | pub trait RateLimitingMiddleware<P: clock::Reference>: fmt::Debug {
+    | ----------------------------------------------------------------- this is the found trait
+    = help: you can use `cargo tree` to explore your dependency tree
+help: the following other types implement trait `governor::middleware::RateLimitingMiddleware<P>`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\governor-0.6.3\src\middleware.rs:226:1
+    |
+226 | impl<P: clock::Reference> RateLimitingMiddleware<P> for NoOpMiddleware<P> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `governor::middleware::NoOpMiddleware<P>`
+...
+253 | impl<P: clock::Reference> RateLimitingMiddleware<P> for StateInformationMiddleware {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `governor::middleware::StateInformationMiddleware`
+    = note: there are multiple different versions of crate `governor` in the dependency graph
+    = help: you can use `cargo tree` to explore your dependency tree
+note: required by a bound in `GovernorLayer`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tower_governor-0.4.3\src\lib.rs:30:8
+    |
+ 27 | pub struct GovernorLayer<K, M>
+    |            ------------- required by a bound in this struct
+...
+ 30 |     M: RateLimitingMiddleware<QuantaInstant>,
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `GovernorLayer`
+    = note: the full name for the type has been written to 'd:\studying\Codecargo\CarpAI\target\debug\deps\jcode-45a332b56fb04885.long-type-10944267602192736749.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+
+error[E0308]: mismatched types
+   --> src\security\password_hasher.rs:103:32
+    |
+103 |         if parsed.algorithm != argon2::Algorithm::Argon2id {
+    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `Ident<'_>`, found `Algorithm`
+    |
+help: call `Into::into` on this expression to convert `argon2::Algorithm` into `Ident<'_>`
+    |
+103 |         if parsed.algorithm != argon2::Algorithm::Argon2id.into() {
+    |                                                           +++++++
+
+error[E0308]: mismatched types
+   --> src\tool\mod.rs:430:9
+    |
+429 |     fn estimate_tokens(s: &str) -> usize {
+    |                                    ----- expected `usize` because of return type
+430 |         crate::util::estimate_tokens(s)
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `usize`, found `u64`
+    |
+help: you can convert a `u64` to a `usize` and panic if the converted value doesn't fit
+    |
+430 |         crate::util::estimate_tokens(s).try_into().unwrap()
+    |                                        ++++++++++++++++++++
+
+error[E0609]: no field `default_level` on type `&observability::config::LoggingConfig`
+  --> src\observability\logger.rs:13:52
+   |
+13 |         .unwrap_or_else(|_| EnvFilter::new(&config.default_level));
+   |                                                    ^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `level`, `json_format`, `otlp_endpoint`, `loki_endpoint`
+
+error[E0599]: no method named `with` found for struct `tracing_subscriber::Registry` in the current scope
+    --> src\observability\logger.rs:16:42
+     |
+  16 |     let subscriber = Registry::default().with(filter);
+     |                                          ^^^^ method not found in `tracing_subscriber::Registry`
+     |
+    ::: C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tracing-subscriber-0.3.23\src\layer\mod.rs:1502:8
+     |
+1502 |     fn with<L>(self, layer: L) -> Layered<L, Self>
+     |        ---- the method is available for `tracing_subscriber::Registry` here
+     |
+     = help: items from traits can only be used if the trait is in scope
+help: trait `SubscriberExt` which provides `with` is implemented but not in scope; perhaps you want to import it
+     |
+   1 + use tracing_subscriber::prelude::__tracing_subscriber_SubscriberExt;
+     |
+
+error[E0277]: the trait bound `std::string::String: From<&std::option::Option<std::string::String>>` is not satisfied
+   --> src\observability\logger.rs:65:24
+    |
+ 65 |         .with_endpoint(&config.otlp_endpoint)
+    |          ------------- ^^^^^^^^^^^^^^^^^^^^^ the trait `From<&std::option::Option<std::string::String>>` is not implemented for `std::string::String`
+    |          |
+    |          required by a bound introduced by this call
+    |
+    = help: the following other types implement trait `From<T>`:
+              `std::string::String` implements `From<&mut str>`
+              `std::string::String` implements `From<&std::string::String>`
+              `std::string::String` implements `From<&str>`
+              `std::string::String` implements `From<Box<str>>`
+              `std::string::String` implements `From<Cow<'_, str>>`
+              `std::string::String` implements `From<Schedule>`
+              `std::string::String` implements `From<SensitiveString>`
+              `std::string::String` implements `From<aliasable::string::AliasableString>`
+            and 20 others
+    = note: required for `&std::option::Option<std::string::String>` to implement `Into<std::string::String>`
+note: required by a bound in `with_endpoint`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\opentelemetry-otlp-0.27.0\src\exporter\mod.rs:185:25
+    |
+185 |     fn with_endpoint<T: Into<String>>(self, endpoint: T) -> Self;
+    |                         ^^^^^^^^^^^^ required by this bound in `WithExportConfig::with_endpoint`
+
+error[E0599]: no method named `with_max_queue_size` found for struct `BatchLogProcessorBuilder<E, R>` in the current scope
+  --> src\observability\logger.rs:70:10
+   |
+69 |       let processor = BatchLogProcessor::builder(exporter, opentelemetry_sdk::runtime::Tokio)
+   |  _____________________-
+70 | |         .with_max_queue_size(2048)
+   | |         -^^^^^^^^^^^^^^^^^^^ method not found in `BatchLogProcessorBuilder<opentelemetry_otlp::LogExporter, Tokio>`
+   | |_________|
+   |
+
+error[E0277]: `std::option::Option<std::string::String>` doesn't implement `std::fmt::Display`
+  --> src\observability\logger.rs:82:67
+   |
+82 |     tracing::info!("OTLP log exporter initialized (endpoint={})", config.otlp_endpoint);
+   |                                                             --    ^^^^^^^^^^^^^^^^^^^^ `std::option::Option<std::string::String>` cannot be formatted with the default formatter
+   |                                                             |
+   |                                                             required by this formatting parameter
+   |
+   = help: the trait `std::fmt::Display` is not implemented for `std::option::Option<std::string::String>`
+   = note: in format strings you may be able to use `{:?}` (or {:#?} for pretty-print) instead
+   = note: this error originates in the macro `$crate::__macro_support::format_args` which comes from the expansion of the macro `tracing::info` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0599]: no function or associated item named `builder` found for struct `opentelemetry_sdk::Resource` in the current scope
+   --> src\observability\tracer.rs:24:30
+    |
+ 24 |     let resource = Resource::builder()
+    |                              ^^^^^^^ function or associated item not found in `opentelemetry_sdk::Resource`
+    |
+note: if you're trying to build a new `opentelemetry_sdk::Resource` consider using one of the following associated functions:
+      opentelemetry_sdk::Resource::empty
+      opentelemetry_sdk::Resource::new
+      opentelemetry_sdk::Resource::new_with_defaults
+      opentelemetry_sdk::Resource::from_schema_url
+      opentelemetry_sdk::Resource::from_detectors
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\opentelemetry_sdk-0.27.1\src\resource\mod.rs:71:5
+    |
+ 71 |       pub fn empty() -> Self {
+    |       ^^^^^^^^^^^^^^^^^^^^^^
+...
+ 84 |       pub fn new<T: IntoIterator<Item = KeyValue>>(kvs: T) -> Self {
+    |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+102 |       pub fn new_with_defaults<T: IntoIterator<Item = KeyValue>>(keys: T) -> Self {
+    |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+114 | /     pub fn from_schema_url<KV, S>(kvs: KV, schema_url: S) -> Self
+115 | |     where
+116 | |         KV: IntoIterator<Item = KeyValue>,
+117 | |         S: Into<Cow<'static, str>>,
+    | |___________________________________^
+...
+140 |       pub fn from_detectors(timeout: Duration, detectors: Vec<Box<dyn ResourceDetector>>) -> Self {
+    |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0609]: no field `service_name` on type `&TracingConfig`
+  --> src\observability\tracer.rs:26:50
+   |
+26 |             KeyValue::new("service.name", config.service_name.clone()),
+   |                                                  ^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `enabled`, `otlp_endpoint`, `sample_ratio`, `export_interval_secs`
+
+error[E0609]: no field `service_version` on type `&TracingConfig`
+  --> src\observability\tracer.rs:27:53
+   |
+27 |             KeyValue::new("service.version", config.service_version.clone()),
+   |                                                     ^^^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `enabled`, `otlp_endpoint`, `sample_ratio`, `export_interval_secs`
+
+error[E0609]: no field `environment` on type `&TracingConfig`
+  --> src\observability\tracer.rs:28:60
+   |
+28 |             KeyValue::new("deployment.environment", config.environment.clone()),
+   |                                                            ^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `enabled`, `otlp_endpoint`, `sample_ratio`, `export_interval_secs`
+
+error[E0609]: no field `export_timeout_secs` on type `&TracingConfig`
+  --> src\observability\tracer.rs:51:54
+   |
+51 |             .with_timeout(Duration::from_secs(config.export_timeout_secs))
+   |                                                      ^^^^^^^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `enabled`, `otlp_endpoint`, `sample_ratio`, `export_interval_secs`
+
+error[E0599]: no method named `with_max_queue_size` found for struct `BatchSpanProcessorBuilder<E, R>` in the current scope
+  --> src\observability\tracer.rs:55:14
+   |
+54 |           let span_processor = trace::BatchSpanProcessor::builder(otlp_exporter, opentelemetry_sdk::runtime::Tokio)
+   |  ______________________________-
+55 | |             .with_max_queue_size(config.max_queue_size)
+   | |             -^^^^^^^^^^^^^^^^^^^ method not found in `BatchSpanProcessorBuilder<opentelemetry_otlp::SpanExporter, Tokio>`
+   | |_____________|
+   |
+
+error[E0609]: no field `max_queue_size` on type `&TracingConfig`
+  --> src\observability\tracer.rs:55:41
+   |
+55 |             .with_max_queue_size(config.max_queue_size)
+   |                                         ^^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `enabled`, `otlp_endpoint`, `sample_ratio`, `export_interval_secs`
+
+error[E0308]: mismatched types
+  --> src\observability\tracer.rs:85:12
+   |
+85 |     if let Err(e) = global::shutdown_tracer_provider() {
+   |            ^^^^^^   ---------------------------------- this expression has type `()`
+   |            |
+   |            expected `()`, found `Result<_, _>`
+   |
+   = note: expected unit type `()`
+                   found enum `std::result::Result<_, _>`
+
+error[E0063]: missing field `user_id` in initializer of `session::Session`
+   --> src\session.rs:672:27
+    |
+672 |         let mut session = Self {
+    |                           ^^^^ missing `user_id`
+
+error[E0063]: missing field `user_id` in initializer of `session::Session`
+   --> src\session.rs:718:27
+    |
+718 |         let mut session = Self {
+    |                           ^^^^ missing `user_id`
+
+error[E0599]: no variant or associated item named `Error` found for enum `UpdateCheckResult` in the current scope
+   --> src\cli\startup.rs:135:40
+    |
+135 |             update::UpdateCheckResult::Error(e) => {
+    |                                        ^^^^^ variant or associated item not found in `UpdateCheckResult`
+    |
+   ::: src\update.rs:9:1
+    |
+  9 | pub enum UpdateCheckResult {
+    | -------------------------- variant or associated item `Error` not found for this enum
+
+error[E0599]: no variant or associated item named `NoUpdate` found for enum `UpdateCheckResult` in the current scope
+   --> src\cli\startup.rs:138:40
+    |
+138 |             update::UpdateCheckResult::NoUpdate => {}
+    |                                        ^^^^^^^^ variant or associated item not found in `UpdateCheckResult`
+    |
+   ::: src\update.rs:9:1
+    |
+  9 | pub enum UpdateCheckResult {
+    | -------------------------- variant or associated item `NoUpdate` not found for this enum
+
+error[E0308]: mismatched types
+    --> src\cli\startup.rs:127:32
+     |
+ 127 |                     .unwrap_or(path);
+     |                      --------- ^^^^ expected `PathBuf`, found `String`
+     |                      |
+     |                      arguments to this method are incorrect
+     |
+help: the return type of this call is `std::string::String` due to the type of the argument passed
+    --> src\cli\startup.rs:125:33
+     |
+ 125 |                   let exec_path = build::client_update_candidate(false)
+     |  _________________________________^
+ 126 | |                     .map(|(p, _)| p)
+ 127 | |                     .unwrap_or(path);
+     | |________________________________----^
+     |                                  |
+     |                                  this argument influences the return type of `unwrap_or`
+note: method defined here
+    --> C:\Users\lenovo\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\core\src\option.rs:1038:18
+     |
+1038 |     pub const fn unwrap_or(self, default: T) -> T
+     |                  ^^^^^^^^^
+help: call `Into::into` on this expression to convert `std::string::String` into `std::path::PathBuf`
+     |
+ 127 |                     .unwrap_or(path.into());
+     |                                    +++++++
+
+error[E0061]: this function takes 0 arguments but 1 argument was supplied
+   --> src\tui\app\conversation_state.rs:682:25
+    |
+682 |                     id: id::new_id("message"),
+    |                         ^^^^^^^^^^ --------- unexpected argument of type `&'static str`
+    |
+note: function defined here
+   --> src\id.rs:3:8
+    |
+  3 | pub fn new_id() -> String {
+    |        ^^^^^^
+help: remove the extra argument
+    |
+682 -                     id: id::new_id("message"),
+682 +                     id: id::new_id(),
+    |
+
+error[E0631]: type mismatch in function arguments
+    --> src\tui\app\remote\server_events.rs:1143:80
+     |
+1143 |                 .or_else(|| crate::id::extract_session_name(&from_session).map(str::to_string))
+     |                                                                            --- ^^^^^^^^^^^^^^
+     |                                                                            |   |
+     |                                                                            |   expected due to this
+     |                                                                            |   found signature defined here
+     |                                                                            required by a bound introduced by this call
+     |
+     = note: expected function signature `fn(std::string::String) -> _`
+                found function signature `fn(&str) -> _`
+note: required by a bound in `std::option::Option::<T>::map`
+    --> C:\Users\lenovo\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\core\src\option.rs:1162:12
+     |
+1160 |     pub const fn map<U, F>(self, f: F) -> Option<U>
+     |                  --- required by a bound in this associated function
+1161 |     where
+1162 |         F: [const] FnOnce(T) -> U + [const] Destruct,
+     |            ^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Option::<T>::map`
+help: consider wrapping the function in a closure
+     |
+1143 |                 .or_else(|| crate::id::extract_session_name(&from_session).map(|arg0: std::string::String| str::to_string(/* &str */)))
+     |                                                                                +++++++++++++++++++++++++++               ++++++++++++
+help: call `Option::as_deref()` first
+     |
+1143 |                 .or_else(|| crate::id::extract_session_name(&from_session).as_deref().map(str::to_string))
+     |                                                                           +++++++++++
+
+error[E0282]: type annotations needed
+    --> src\provider\anthropic.rs:1520:20
+     |
+1520 |             data = rest.to_string();
+     |                    ^^^^ cannot infer type
+
+warning: value assigned to `tool_results_dirty` is never read
+   --> src\agent\turn_streaming_broadcast.rs:817:29
+    |
+817 | ...                   tool_results_dirty = true;
+    |                       ^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `tool_results_dirty` is never read
+   --> src\agent\turn_streaming_broadcast.rs:828:29
+    |
+828 | ...                   tool_results_dirty = true;
+    |                       ^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: value assigned to `tool_results_dirty` is never read
+   --> src\agent\turn_streaming_broadcast.rs:723:25
+    |
+723 |                         tool_results_dirty = true;
+    |                         ^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: value assigned to `tool_results_dirty` is never read
+   --> src\agent\turn_streaming_broadcast.rs:736:29
+    |
+736 | ...                   tool_results_dirty = true;
+    |                       ^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: unused variable: `token`
+  --> src\api\middleware\tenant.rs:63:22
+   |
+63 | fn decode_jwt_claims(token: &str) -> Result<TenantContext, Box<dyn std::error::Error>> {
+   |                      ^^^^^ help: if this is intentional, prefix it with an underscore: `_token`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `input`
+  --> src\tool\lifecycle.rs:67:36
+   |
+67 |     async fn validate_input(&self, input: &Value) -> ValidationResult {
+   |                                    ^^^^^ help: if this is intentional, prefix it with an underscore: `_input`
+
+warning: unused variable: `input`
+  --> src\tool\lifecycle.rs:86:39
+   |
+86 |     async fn check_permissions(&self, input: &Value) -> PermissionResult {
+   |                                       ^^^^^ help: if this is intentional, prefix it with an underscore: `_input`
+
+warning: unused variable: `input`
+  --> src\tool\lifecycle.rs:92:32
+   |
+92 |     fn tool_use_summary(&self, input: &Value) -> Option<String> {
+   |                                ^^^^^ help: if this is intentional, prefix it with an underscore: `_input`
+
+warning: unused variable: `session_name`
+  --> src\cli\tui_launch.rs:21:9
+   |
+21 |     let session_name = crate::process_title::session_name(session_id);
+   |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_session_name`
+
+warning: unused variable: `session_name`
+   --> src\tui\app\helpers.rs:466:9
+    |
+466 |     let session_name = crate::process_title::session_name(session_id);
+    |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_session_name`
+
+warning: unused variable: `signature`
+   --> src\tdd\mod.rs:372:13
+    |
+372 |         let signature = Self::extract_signature(&content, function_name)?;
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_signature`
+
+Some errors have detailed explanations: E0061, E0063, E0277, E0282, E0308, E0425, E0432, E0433, E0599...
+For more information about an error, try `rustc --explain E0061`.
+warning: `carpai` (lib) generated 29 warnings
+error: could not compile `carpai` (lib) due to 65 previous errors; 29 warnings emitted

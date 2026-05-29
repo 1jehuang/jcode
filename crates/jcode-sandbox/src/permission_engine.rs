@@ -20,8 +20,7 @@ use crate::denial_tracker::DenialTracker;
 use crate::rule_parser::PermissionRuleParser;
 use crate::safety_checker::SafetyChecker;
 use crate::types::{
-    CommandSeverity, DecisionBehavior, PermissionDecision, PermissionMode,
-    SafetyViolationType,
+    CommandSeverity, DecisionBehavior, PermissionDecision, PermissionMode, SafetyViolationType,
 };
 use CommandSeverity as CmdSev;
 use serde::{Deserialize, Serialize};
@@ -161,8 +160,9 @@ impl PermissionEngine {
         }
 
         // -- Step 3: 规则匹配 --
-        let matched_rule =
-            self.rule_parser.match_tool_call(&request.tool_name, &request.tool_input);
+        let matched_rule = self
+            .rule_parser
+            .match_tool_call(&request.tool_name, &request.tool_input);
 
         if let Some(rule) = matched_rule {
             tracing::info!(
@@ -214,10 +214,7 @@ impl PermissionEngine {
                     if request.is_readonly || self.is_safe_read_tool(&request.tool_name) {
                         PermissionDecision::allow(mode)
                     } else {
-                        PermissionDecision::ask(
-                            format!("{} 操作需要确认", request.tool_name),
-                            mode,
-                        )
+                        PermissionDecision::ask(format!("{} 操作需要确认", request.tool_name), mode)
                     }
                 }
             }
@@ -227,16 +224,12 @@ impl PermissionEngine {
                 if request.is_readonly || self.is_safe_read_tool(&request.tool_name) {
                     return PermissionDecision::allow(mode);
                 }
-                PermissionDecision::ask(
-                    format!("请确认 {} 操作", request.tool_name),
-                    mode,
-                )
+                PermissionDecision::ask(format!("请确认 {} 操作", request.tool_name), mode)
             }
 
-            PermissionMode::Plan => PermissionDecision::deny(
-                "当前处于计划模式，不允许执行任何修改操作",
-                mode,
-            ),
+            PermissionMode::Plan => {
+                PermissionDecision::deny("当前处于计划模式，不允许执行任何修改操作", mode)
+            }
         }
     }
 
@@ -246,10 +239,12 @@ impl PermissionEngine {
 
     /// 仅执行安全检查步骤
     async fn safety_check(&self, req: &PermissionRequest) -> Option<PermissionDecision> {
-        let check_result = self.safety_checker.check_tool_call(&crate::safety_checker::ToolSafetyRequest {
-            tool_name: req.tool_name.clone(),
-            tool_input: req.tool_input.clone(),
-        });
+        let check_result =
+            self.safety_checker
+                .check_tool_call(&crate::safety_checker::ToolSafetyRequest {
+                    tool_name: req.tool_name.clone(),
+                    tool_input: req.tool_input.clone(),
+                });
 
         if !check_result.safe {
             if check_result.force_approval {
@@ -299,7 +294,11 @@ impl PermissionEngine {
 
     /// YOLO AI 分类 (仅 Auto 模式使用)
     #[cfg(feature = "ai-classifier")]
-    async fn yolo_classify(&self, req: &PermissionRequest, mode: PermissionMode) -> PermissionDecision {
+    async fn yolo_classify(
+        &self,
+        req: &PermissionRequest,
+        mode: PermissionMode,
+    ) -> PermissionDecision {
         let classifier_guard = self.yolo_classifier.read().await;
         match classifier_guard.as_ref() {
             Some(classifier) => {
@@ -315,10 +314,14 @@ impl PermissionEngine {
                             PermissionDecision::allow(mode)
                         } else {
                             // 中等置信度 -> 需要用户确认
-                            PermissionDecision::ask(format!(
-                                "{} (置信度 {:.0}%)",
-                                result.reason, result.confidence * 100.0
-                            ), mode)
+                            PermissionDecision::ask(
+                                format!(
+                                    "{} (置信度 {:.0}%)",
+                                    result.reason,
+                                    result.confidence * 100.0
+                                ),
+                                mode,
+                            )
                         }
                     }
                     Err(e) => {
@@ -400,7 +403,9 @@ impl PermissionEngine {
     /// 此方法需要内部可变性支持。当前实现返回一个临时占位，
     /// 生产环境中应将 rule_parser 包装在 Arc<RwLock<>> 中。
     /// 作为替代方案，请使用 `load_rules_from_text` 的批量接口或重新构造 Engine。
-    pub async fn rules_mut(&self) -> std::result::Result<tokio::sync::RwLockWriteGuard<'_, PermissionRuleParser>, String> {
+    pub async fn rules_mut(
+        &self,
+    ) -> std::result::Result<tokio::sync::RwLockWriteGuard<'_, PermissionRuleParser>, String> {
         Err("规则动态加载 API 需要重构: 请通过 PermissionEngine::with_rules() 构造或使用 load_rules_from_text(). 当前限制: Arc<PermissionRuleParser> 不支持 &self -> &mut".into())
     }
 
@@ -425,8 +430,15 @@ impl PermissionEngine {
     fn is_safe_read_tool(&self, tool_name: &str) -> bool {
         matches!(
             tool_name.to_lowercase().as_str(),
-            "read" | "fileread" | "glob" | "grep" | "list_files" | "search" | "webfetch"
-                | "web_search" | "ls"
+            "read"
+                | "fileread"
+                | "glob"
+                | "grep"
+                | "list_files"
+                | "search"
+                | "webfetch"
+                | "web_search"
+                | "ls"
         )
     }
 

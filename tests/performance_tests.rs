@@ -66,18 +66,22 @@ mod tests {
         assert!(stats.avg_time > Duration::ZERO);
         assert!(stats.avg_time < stats.total_time); // avg should be less than total
 
-        println!("✓ Multiple calls: {} calls, total={:?}, avg={:?}",
-                 stats.calls, stats.total_time, stats.avg_time);
+        println!(
+            "✓ Multiple calls: {} calls, total={:?}, avg={:?}",
+            stats.calls, stats.total_time, stats.avg_time
+        );
     }
 
     #[tokio::test]
     async fn test_perf_timer_time_async_closure() {
         let mut timer = PerfTimer::new("closure_op");
 
-        let result = timer.time_async(async {
-            sleep(Duration::from_millis(50)).await;
-            42
-        }).await;
+        let result = timer
+            .time_async(async {
+                sleep(Duration::from_millis(50)).await;
+                42
+            })
+            .await;
 
         assert_eq!(result, 42);
         assert_eq!(timer.calls, 1);
@@ -194,7 +198,11 @@ mod tests {
 
         // Should have processed 100 events in a very short time
         // So throughput should be high (>100 events/sec)
-        assert!(throughput > 100.0, "Throughput seems low: {:.2}", throughput);
+        assert!(
+            throughput > 100.0,
+            "Throughput seems low: {:.2}",
+            throughput
+        );
 
         println!("✓ Throughput calculation: {:.2} items/sec", throughput);
     }
@@ -263,9 +271,7 @@ mod tests {
         let monitor = PerformanceMonitor::new(true);
 
         // Time an operation through monitor
-        let result: u32 = monitor
-            .time_operation("test_timer", async { 42 })
-            .await;
+        let result: u32 = monitor.time_operation("test_timer", async { 42 }).await;
 
         assert_eq!(result, 42);
 
@@ -299,7 +305,10 @@ mod tests {
         let metrics = monitor.collect_metrics().await;
         assert_eq!(metrics.timers.len(), 3, "Should have 3 timers");
 
-        println!("✓ Multiple metrics: {} timers recorded", metrics.timers.len());
+        println!(
+            "✓ Multiple metrics: {} timers recorded",
+            metrics.timers.len()
+        );
     }
 
     #[tokio::test]
@@ -314,7 +323,10 @@ mod tests {
         assert!(result);
 
         let metrics = monitor.collect_metrics().await;
-        assert!(metrics.timers.is_empty(), "Disabled monitor should not record");
+        assert!(
+            metrics.timers.is_empty(),
+            "Disabled monitor should not record"
+        );
 
         println!("✓ Disabled monitor doesn't record");
     }
@@ -347,7 +359,8 @@ mod tests {
         let result = time_it!(monitor, "macro_test", {
             sleep(Duration::from_millis(25)).await;
             "macro_result"
-        }).await;
+        })
+        .await;
 
         assert_eq!(result, "macro_result");
 
@@ -364,39 +377,39 @@ mod tests {
     #[test]
     fn test_perf_timer_no_start() {
         let mut timer = PerfTimer::new("no_start");
-        
+
         // Calling stop without start should return ZERO
         let duration = timer.stop();
         assert_eq!(duration, Duration::ZERO);
         assert_eq!(timer.calls, 0); // No call recorded
-        
+
         println!("✓ Stop without start returns ZERO");
     }
 
     #[test]
     fn test_perf_timer_stop_twice() {
         let mut timer = PerfTimer::new("double_stop");
-        
+
         timer.start();
         // In reality we'd sleep here, but for testing skip it
         let _duration1 = timer.stop();
         let duration2 = timer.stop();
-        
+
         // Second stop without new start should return ZERO
         assert_eq!(duration2, Duration::ZERO);
         assert_eq!(timer.calls, 1); // Only one call recorded
-        
+
         println!("✓ Double stop handled correctly");
     }
 
     #[test]
     fn test_throughput_counter_empty_window() {
         let counter = ThroughputCounter::new("empty", 60);
-        
+
         // With no counts, throughput should be 0
         let throughput = counter.throughput();
         assert_eq!(throughput, 0.0);
-        
+
         println!("✓ Empty counter returns 0 throughput");
     }
 
@@ -404,14 +417,14 @@ mod tests {
     fn test_perf_stats_zero_calls() {
         let timer = PerfTimer::new("zero_calls");
         let stats = timer.stats();
-        
+
         assert_eq!(stats.calls, 0);
         assert_eq!(stats.total_time, Duration::ZERO);
         assert_eq!(stats.avg_time, Duration::ZERO);
-        
+
         let display = format!("{}", stats);
         assert!(display.contains("0 calls"));
-        
+
         println!("✓ Zero calls stats work");
     }
 }

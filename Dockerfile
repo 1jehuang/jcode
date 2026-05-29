@@ -1,60 +1,22 @@
-# CarpAI Server - Production Docker Image
-# Multi-stage build for minimal image size
-
-# ============================================================================
-# Stage 1: Builder
-# ============================================================================
-FROM rust:1.75-bookworm AS builder
+FROM rust:1.85-slim-bookworm AS builder
 
 WORKDIR /app
-
-# Install build dependencies
-RUN apt-get update && apt-get install -y /
-    pkg-config /
-    libssl-dev /
-    protobuf-compiler /
-    && rm -rf /var/lib/apt/lists/*
-
-# Copy workspace
 COPY . .
 
-# Build in release mode with optimizations
-RUN cargo build --release -p carpai-server
+RUN apt-get update && apt-get install -y protobuf-compiler && rm -rf /var/lib/apt/lists/*
 
-# ============================================================================
-# Stage 2: Runtime
-# ============================================================================
+# Build carpai-server binary
+RUN cargo build --release --no-default-features --features "server,enterprise" --bin jcode-server
+
 FROM debian:bookworm-slim
+WORKDIR /app
 
-# Create non-root user
-RUN groupadd -r carpai && useradd -r -g carpai -m carpai
+RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*
 
-# Install runtime dependencies
-RUN apt-get update && apt-get install -y /
-    ca-certificates /
-    libssl3 /
-    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /app/target/release/jcode-server /app/jcode-server
+COPY config/enterprise.toml /app/config/enterprise.toml
 
-# Copy binary from builder
-COPY --from=builder /app/target/release/carpai-server /usr/local/bin/carpai-server
+EXPOSE 8080 9090 50051
 
-# Create data directory
-RUN mkdir -p /var/lib/carpai/data && chown -R carpai:carpai /var/lib/carpai
-
-# Switch to non-root user
-USER carpai
-
-# Expose ports
-EXPOSE 8080 50051
-
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 /
-    CMD curl -f http://localhost:8080/health || exit 1
-
-# Set environment variables
-ENV CARPAI_SERVER__PORT=8080
-ENV CARPAI_SERVER__LISTEN_ADDR=0.0.0.0
-ENV RUST_LOG=info
-
-# Run server
-ENTRYPOINT ["carpai-server"]
+ENTRYPOINT ["/app/jcode-server"]
+CMD ["--config", "/app/config/enterprise.toml"]

@@ -204,7 +204,11 @@ impl McpClientManager {
     }
 
     /// Register and immediately connect to a server.
-    pub async fn register_and_connect<C>(&self, config: McpServerConfig, client: C) -> Result<(), McpClientError>
+    pub async fn register_and_connect<C>(
+        &self,
+        config: McpServerConfig,
+        client: C,
+    ) -> Result<(), McpClientError>
     where
         C: McpClient + Send + Sync + 'static,
     {
@@ -212,7 +216,8 @@ impl McpClientManager {
         let mut clients = self.clients.write().await;
         if clients.contains_key(&name) {
             return Err(McpClientError::ConnectionError(format!(
-                "Client '{}' already exists", name
+                "Client '{}' already exists",
+                name
             )));
         }
 
@@ -227,7 +232,10 @@ impl McpClientManager {
     }
 
     /// Connect all registered servers that have auto_connect enabled.
-    pub async fn connect_all<F>(&self, client_factory: F) -> Vec<(String, Result<(), McpClientError>)>
+    pub async fn connect_all<F>(
+        &self,
+        client_factory: F,
+    ) -> Vec<(String, Result<(), McpClientError>)>
     where
         F: Fn(&McpServerConfig) -> Box<dyn McpClient + Send + Sync>,
     {
@@ -274,7 +282,11 @@ impl McpClientManager {
     }
 
     /// Get a client by server name.
-    pub async fn get_client(&self, name: &str) -> Option<tokio::sync::RwLockReadGuard<'_, HashMap<String, Box<dyn McpClient + Send + Sync>>>> {
+    pub async fn get_client(
+        &self,
+        name: &str,
+    ) -> Option<tokio::sync::RwLockReadGuard<'_, HashMap<String, Box<dyn McpClient + Send + Sync>>>>
+    {
         let clients = self.clients.read().await;
         if clients.contains_key(name) {
             // Note: we can't return a reference to the value directly due to the trait object
@@ -295,7 +307,9 @@ impl McpClientManager {
             let tools = client.list_tools().await.unwrap_or_default();
             servers.push(McpServerInfo {
                 name: name.clone(),
-                transport: config.map(|c| c.transport.clone()).unwrap_or(McpTransport::Stdio),
+                transport: config
+                    .map(|c| c.transport.clone())
+                    .unwrap_or(McpTransport::Stdio),
                 status: client.status(),
                 tools,
                 error: None,
@@ -372,14 +386,23 @@ impl McpClient for HttpMcpClient {
                     .await
                     .map_err(|e| McpClientError::ProtocolError(e.to_string()))?;
 
-                if let Some(tools_array) = data.as_array().or_else(|| data.get("tools").and_then(|v| v.as_array())) {
+                if let Some(tools_array) = data
+                    .as_array()
+                    .or_else(|| data.get("tools").and_then(|v| v.as_array()))
+                {
                     self.tools = tools_array
                         .iter()
                         .filter_map(|t| {
                             Some(McpToolDefinition {
                                 name: t.get("name")?.as_str()?.to_string(),
-                                description: t.get("description").and_then(|d| d.as_str()).map(String::from),
-                                input_schema: t.get("inputSchema").or_else(|| t.get("input_schema")).cloned(),
+                                description: t
+                                    .get("description")
+                                    .and_then(|d| d.as_str())
+                                    .map(String::from),
+                                input_schema: t
+                                    .get("inputSchema")
+                                    .or_else(|| t.get("input_schema"))
+                                    .cloned(),
                             })
                         })
                         .collect();
@@ -499,8 +522,14 @@ mod tests {
 
     #[test]
     fn test_mcp_connection_status_order() {
-        assert_ne!(McpConnectionStatus::Connected, McpConnectionStatus::Disconnected);
-        assert_ne!(McpConnectionStatus::Connected, McpConnectionStatus::Connecting);
+        assert_ne!(
+            McpConnectionStatus::Connected,
+            McpConnectionStatus::Disconnected
+        );
+        assert_ne!(
+            McpConnectionStatus::Connected,
+            McpConnectionStatus::Connecting
+        );
         assert_ne!(McpConnectionStatus::Connected, McpConnectionStatus::Error);
     }
 
@@ -518,10 +547,16 @@ mod tests {
 
         // Register a config without a client factory (won't auto-connect since factory always returns something to connect)
         // This test just verifies that the method doesn't panic
-        let config = McpServerConfig::stdio("nonexistent", "python", vec!["does-not-exist.py".to_string()]);
+        let config = McpServerConfig::stdio(
+            "nonexistent",
+            "python",
+            vec!["does-not-exist.py".to_string()],
+        );
         manager.register(config).await;
 
-        let results = manager.connect_all(|_| Box::new(HttpMcpClient::new("dummy"))).await;
+        let results = manager
+            .connect_all(|_| Box::new(HttpMcpClient::new("dummy")))
+            .await;
         // The connect will fail (IO error), but shouldn't panic
         assert_eq!(results.len(), 1);
         assert!(results[0].1.is_err());

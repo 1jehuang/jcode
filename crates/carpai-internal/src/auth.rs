@@ -26,7 +26,11 @@ pub trait AuthProvider: Send + Sync {
     async fn authenticate(&self, username: &str, password: &str) -> Result<AuthToken, AuthError>;
 
     /// Check if user has required permission
-    async fn check_permission(&self, user_id: &str, permission: &Permission) -> Result<bool, AuthError>;
+    async fn check_permission(
+        &self,
+        user_id: &str,
+        permission: &Permission,
+    ) -> Result<bool, AuthError>;
 
     /// Refresh an expiring token
     async fn refresh_token(&self, refresh_token: &str) -> Result<AuthToken, AuthError>;
@@ -164,7 +168,9 @@ impl ApiKeyValidator {
         }
 
         // Check alphanumeric (no special chars except underscore/hyphen)
-        key_part.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+        key_part
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
     }
 }
 

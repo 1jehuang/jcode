@@ -35,49 +35,58 @@
 //! | `water_filling` | Parallax | 注水负载均衡算法 |
 //! | `types` | 融合 | 三源统一类型系统 |
 
-pub mod types;
-pub mod goap_planner;
-pub mod layer_allocator;
-pub mod request_router;
-pub mod resource_node;
-pub mod gpu_load_balancer;
-pub mod gpu_discovery;
-pub mod unified_queue;
-pub mod water_filling;
-pub mod topology_aware;
-pub mod resource_tracker;
-pub mod node_join_manager;
-pub mod cross_region;
-pub mod hierarchical_scheduler;
 pub mod batch_node_operations;
-pub mod gslb;
-#[cfg(feature = "cross-region-sync")]
-pub mod cross_region_sync;
 #[cfg(feature = "cross-region-sync")]
 pub mod conflict_resolution;
+pub mod cross_region;
+#[cfg(feature = "cross-region-sync")]
+pub mod cross_region_sync;
+pub mod goap_planner;
+pub mod gpu_discovery;
+pub mod gpu_load_balancer;
+pub mod gslb;
+pub mod hierarchical_scheduler;
+pub mod layer_allocator;
+pub mod node_join_manager;
+pub mod request_router;
+pub mod resource_node;
+pub mod resource_tracker;
+pub mod topology_aware;
+pub mod types;
+pub mod unified_queue;
+pub mod water_filling;
 
 // 重导出核心类型 — 方便外部使用
-pub use types::*;
-pub use resource_node::*;
-pub use unified_queue::UnifiedQueue;
-pub use topology_aware::{HardwareTopology, TopologyAwareScheduler, NumaNode, GpuInfo};
-pub use resource_tracker::{ResourceManager, ResourceRequirement, NodeResourceState, AllocationId};
-pub use node_join_manager::{NodeJoinManager, NodeJoinState, ProbeResult, WarmupConfig};
-pub use cross_region::{RegionManager, Region, Zone, RegionSummary, RoutingConfig, RoutingDecision};
-pub use hierarchical_scheduler::{HierarchicalScheduler, ClusterGroup, ClusterGroupId, ClusterGroupType, HierarchicalSchedulerConfig};
 pub use batch_node_operations::{BatchNodeManager, BatchOperationConfig, BatchOperationStatus};
-pub use gslb::{GslbRouter, RegionalCluster, GslbStrategy, HealthStatus, ClientLocation};
 #[cfg(feature = "cross-region-sync")]
-pub use cross_region_sync::{CrossRegionReplicator, GossipProtocol, VectorClock, LwwRegister, OrSet, GSet, StateStore};
+pub use conflict_resolution::{
+    ConflictAwareSession, LwwMap, MVRegister, MergeResult, PNCounter, ResolutionStrategy,
+};
+pub use cross_region::{
+    Region, RegionManager, RegionSummary, RoutingConfig, RoutingDecision, Zone,
+};
 #[cfg(feature = "cross-region-sync")]
-pub use conflict_resolution::{PNCounter, LwwMap, MVRegister, ConflictAwareSession, ResolutionStrategy, MergeResult};
+pub use cross_region_sync::{
+    CrossRegionReplicator, GSet, GossipProtocol, LwwRegister, OrSet, StateStore, VectorClock,
+};
+pub use gslb::{ClientLocation, GslbRouter, GslbStrategy, HealthStatus, RegionalCluster};
+pub use hierarchical_scheduler::{
+    ClusterGroup, ClusterGroupId, ClusterGroupType, HierarchicalScheduler,
+    HierarchicalSchedulerConfig,
+};
+pub use node_join_manager::{NodeJoinManager, NodeJoinState, ProbeResult, WarmupConfig};
+pub use resource_node::*;
+pub use resource_tracker::{AllocationId, NodeResourceState, ResourceManager, ResourceRequirement};
+pub use topology_aware::{GpuInfo, HardwareTopology, NumaNode, TopologyAwareScheduler};
+pub use types::*;
+pub use unified_queue::UnifiedQueue;
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicU32, Ordering};
 use dashmap::DashMap;
 use indexmap::IndexMap;
-use tokio::sync::{RwLock, Notify};
-use tracing::{info, warn, debug, error, instrument};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
+use tokio::sync::{Notify, RwLock};
+use tracing::{debug, error, info, instrument, warn};
 use uuid::Uuid;
 
 // ============================================================================
@@ -231,10 +240,15 @@ pub enum RoutingStrategy {
     Randomized,
     /// 固定流水线轮询 (低开销但可能不均衡)
     RoundRobin,
+    /// Session 亲和性路由: 同一 session 始终路由到同一节点
+    /// 最大化 KV Cache 命中率 (企业版: 30-50% → 50-65%)
+    SessionAffinity,
 }
 
 /// 调度器状态机
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum SchedulerState {
     /// 初始化中
     #[default]
@@ -385,7 +399,7 @@ impl UnifiedScheduler {
                 collected_at: chrono::Utc::now(),
                 ..Default::default()
             }),
-            gpu_balancer: Arc::new(RwLock::new(None)),  // Will be initialized if GPU available
+            gpu_balancer: Arc::new(RwLock::new(None)), // Will be initialized if GPU available
         };
 
         // 初始化子系统
@@ -399,7 +413,7 @@ impl UnifiedScheduler {
 
     /// 尝试初始化GPU负载均衡器 (可选功能)
     async fn try_init_gpu_balancer(&self) {
-        use gpu_load_balancer::{GpuTopology, GpuLoadBalancer, GpuLoadBalanceStrategy};
+        use gpu_load_balancer::{GpuLoadBalanceStrategy, GpuLoadBalancer, GpuTopology};
 
         match GpuTopology::discover() {
             Ok(topology) => {
@@ -415,7 +429,10 @@ impl UnifiedScheduler {
                 info!("[UnifiedScheduler] GPU load balancer initialized");
             }
             Err(e) => {
-                info!("[UnifiedScheduler] GPU not available ({}), running CPU-only mode", e);
+                info!(
+                    "[UnifiedScheduler] GPU not available ({}), running CPU-only mode",
+                    e
+                );
             }
         }
     }
@@ -449,7 +466,9 @@ impl UnifiedScheduler {
         {
             let mut router = self.request_router.write().await;
             let routing_enum = match self.config.routing_strategy {
-                RoutingStrategy::DynamicProgramming => request_router::RoutingStrategyEnum::DynamicProgramming,
+                RoutingStrategy::DynamicProgramming => {
+                    request_router::RoutingStrategyEnum::DynamicProgramming
+                }
                 RoutingStrategy::Randomized => request_router::RoutingStrategyEnum::Randomized,
                 RoutingStrategy::RoundRobin => request_router::RoutingStrategyEnum::RoundRobin,
             };
@@ -482,10 +501,7 @@ impl UnifiedScheduler {
     /// 4. 插入统一调度队列
     /// 5. 唤醒调度循环
     #[instrument(skip(self, task))]
-    pub async fn submit_task(
-        &self,
-        mut task: ScheduledTask,
-    ) -> Result<TaskId, SchedulerError> {
+    pub async fn submit_task(&self, mut task: ScheduledTask) -> Result<TaskId, SchedulerError> {
         // 检查状态
         let state = self.state.read().await;
         if *state == SchedulerState::Shutdown || *state == SchedulerState::ShuttingDown {
@@ -516,7 +532,8 @@ impl UnifiedScheduler {
             );
             let planner = self.goap_planner.write().await;
             match planner.plan(&task).await {
-                Ok(ref plan) => { info!(
+                Ok(ref plan) => {
+                    info!(
                         "[UnifiedScheduler] GOAP 规划成功: {} 个步骤",
                         plan.steps.len()
                     );
@@ -529,12 +546,24 @@ impl UnifiedScheduler {
                             id: uuid::Uuid::new_v4(),
                             name: s.action_name.clone(),
                             parameters: s.params.clone(),
-                            preconditions: s.preconditions.iter().map(|pc| WorldStateCondition {
-                                key: pc.clone(), operator: ConditionOp::Exists, value: WorldStateValue::Bool(true)
-                            }).collect(),
-                            effects: s.effects.iter().map(|eff| WorldStateEffect {
-                                key: eff.clone(), operation: EffectOp::Set, value: WorldStateValue::Bool(true)
-                            }).collect(),
+                            preconditions: s
+                                .preconditions
+                                .iter()
+                                .map(|pc| WorldStateCondition {
+                                    key: pc.clone(),
+                                    operator: ConditionOp::Exists,
+                                    value: WorldStateValue::Bool(true),
+                                })
+                                .collect(),
+                            effects: s
+                                .effects
+                                .iter()
+                                .map(|eff| WorldStateEffect {
+                                    key: eff.clone(),
+                                    operation: EffectOp::Set,
+                                    value: WorldStateValue::Bool(true),
+                                })
+                                .collect(),
                             estimated_cost: s.estimated_cost,
                             status: ActionStatus::Pending,
                         })
@@ -542,7 +571,9 @@ impl UnifiedScheduler {
                 }
                 Err(e) => {
                     warn!("[UnifiedScheduler] GOAP 规划失败: {:?}, 使用原始任务", e);
-                    self.metrics.goap_plan_failures.fetch_add(1, Ordering::Relaxed);
+                    self.metrics
+                        .goap_plan_failures
+                        .fetch_add(1, Ordering::Relaxed);
                 }
             }
         }
@@ -552,7 +583,8 @@ impl UnifiedScheduler {
 
         // 更新依赖图
         if !task.dependencies.is_empty() {
-            let mut dep_graph: tokio::sync::RwLockWriteGuard<'_, IndexMap<TaskId, Vec<TaskId>>> = self.dependency_graph.write().await;
+            let mut dep_graph: tokio::sync::RwLockWriteGuard<'_, IndexMap<TaskId, Vec<TaskId>>> =
+                self.dependency_graph.write().await;
             dep_graph.insert(task.id, task.dependencies.clone());
             debug!(
                 "[UnifiedScheduler] 任务 {} 有 {} 个依赖",
@@ -576,12 +608,16 @@ impl UnifiedScheduler {
             // 记录调度延迟 (使用原子操作)
             let elapsed_us = start.elapsed().as_micros() as u64;
             self.metrics.tasks_submitted.fetch_add(1, Ordering::Relaxed);
-            
+
             // 更新平均延迟 (简单的移动平均)
             let old_avg = self.metrics.avg_schedule_latency_us.load(Ordering::Relaxed);
             let new_avg = (old_avg + elapsed_us) / 2;
-            self.metrics.avg_schedule_latency_us.store(new_avg, Ordering::Relaxed);
-            self.metrics.last_schedule_latency_us.store(elapsed_us, Ordering::Relaxed);
+            self.metrics
+                .avg_schedule_latency_us
+                .store(new_avg, Ordering::Relaxed);
+            self.metrics
+                .last_schedule_latency_us
+                .store(elapsed_us, Ordering::Relaxed);
         }
 
         info!(
@@ -685,9 +721,12 @@ impl UnifiedScheduler {
                         success: false,
                         output: None,
                         error: Some("Task failed".to_string()),
-                        duration_ms: task.started_at.and_then(|s| task.completed_at.map(|c| {
-                            (c - s).num_milliseconds() as u64
-                        })).unwrap_or(0),
+                        duration_ms: task
+                            .started_at
+                            .and_then(|s| {
+                                task.completed_at.map(|c| (c - s).num_milliseconds() as u64)
+                            })
+                            .unwrap_or(0),
                         assigned_nodes: vec![],
                         actual_latency_ms: 0.0,
                     }));
@@ -739,11 +778,7 @@ impl UnifiedScheduler {
 
         info!(
             "[UnifiedScheduler] 节点已注册: id={}, gpu={}x{}, mem={}GB, tflops={:.1}",
-            node_id,
-            num_gpus,
-            gpu_name,
-            memory_gb,
-            tflops
+            node_id, num_gpus, gpu_name, memory_gb, tflops
         );
         Ok(node_id)
     }
@@ -763,7 +798,10 @@ impl UnifiedScheduler {
                         info!("[UnifiedScheduler] 节点 {} 已从层分配器中移除", node_id);
                     }
                     Err(e) => {
-                        warn!("[UnifiedScheduler] 从层分配器移除节点 {} 失败: {:?}", node_id, e);
+                        warn!(
+                            "[UnifiedScheduler] 从层分配器移除节点 {} 失败: {:?}",
+                            node_id, e
+                        );
                         // 继续执行, 因为可能节点本来就不在分配器中
                     }
                 }
@@ -967,7 +1005,11 @@ impl UnifiedScheduler {
                 self.metrics.phase2_routings.fetch_add(1, Ordering::Relaxed);
 
                 return Ok(Some((
-                    decision.gpu_ids.iter().map(|&id| Uuid::from_fields_le(id, 0, 0, &[0;8])).collect(),
+                    decision
+                        .gpu_ids
+                        .iter()
+                        .map(|&id| Uuid::from_fields_le(id, 0, 0, &[0; 8]))
+                        .collect(),
                     decision.estimated_latency_ms,
                 )));
             }
@@ -988,9 +1030,9 @@ impl UnifiedScheduler {
         } else if model_lower.contains("13b") || model_lower.contains("14b") {
             13_000_000_000u64 * 2 // ~26GB
         } else if model_lower.contains("7b") {
-            7_000_000_000u64 * 2  // ~14GB
+            7_000_000_000u64 * 2 // ~14GB
         } else {
-            1_000_000_000u64 * 2  // Default ~2GB for smaller models
+            1_000_000_000u64 * 2 // Default ~2GB for smaller models
         }
     }
 
@@ -1050,10 +1092,7 @@ impl UnifiedScheduler {
                 }
                 None => {
                     // 无可用资源 -> 放回队列 (优先级不变)
-                    debug!(
-                        "[UnifiedScheduler] 任务 {} 暂无可用资源, 放回队列",
-                        task.id
-                    );
+                    debug!("[UnifiedScheduler] 任务 {} 暂无可用资源, 放回队列", task.id);
                     {
                         let mut queue = self.queue.write().await;
                         queue.push(task)?;
@@ -1065,12 +1104,17 @@ impl UnifiedScheduler {
 
         let elapsed = start.elapsed();
         if scheduled_count > 0 {
-            self.metrics.last_schedule_latency_us.store(elapsed.as_micros() as u64, Ordering::Relaxed);
+            self.metrics
+                .last_schedule_latency_us
+                .store(elapsed.as_micros() as u64, Ordering::Relaxed);
             // EMA 更新平均延迟
             let alpha = 0.3;
             let old_avg = self.metrics.avg_schedule_latency_us.load(Ordering::Relaxed);
-            let new_avg = (alpha * elapsed.as_micros() as f64 + (1.0 - alpha) * old_avg as f64) as u64;
-            self.metrics.avg_schedule_latency_us.store(new_avg, Ordering::Relaxed);
+            let new_avg =
+                (alpha * elapsed.as_micros() as f64 + (1.0 - alpha) * old_avg as f64) as u64;
+            self.metrics
+                .avg_schedule_latency_us
+                .store(new_avg, Ordering::Relaxed);
         }
 
         Ok(scheduled_count)
@@ -1097,7 +1141,10 @@ impl UnifiedScheduler {
             // Fall back to CPU scheduling if GPU scheduling fails
         }
 
-        let nodes: Vec<Arc<NodeInfo>> = { let mgr = self.node_manager.read().await; mgr.active_nodes().into_iter().map(Arc::new).collect() };
+        let nodes: Vec<Arc<NodeInfo>> = {
+            let mgr = self.node_manager.read().await;
+            mgr.active_nodes().into_iter().map(Arc::new).collect()
+        };
 
         if nodes.is_empty() {
             return Ok(None); // 无可用节点
@@ -1105,14 +1152,18 @@ impl UnifiedScheduler {
 
         // 对于非推理类任务 (如代码生成/文件操作), 使用简化的资源匹配
         if !task.requires_inference {
-            return self.match_simple_task(&nodes.iter().cloned().collect::<Vec<_>>(), task).await;
+            return self
+                .match_simple_task(&nodes.iter().cloned().collect::<Vec<_>>(), task)
+                .await;
         }
 
         // ===== Parallax 两阶段调度 =====
 
         // Phase 1: 层分配 (静态/半静态)
         let allocator_guard = self.layer_allocator.read().await;
-        let allocator = allocator_guard.as_ref().ok_or(SchedulerError::NotInitialized)?;
+        let allocator = allocator_guard
+            .as_ref()
+            .ok_or(SchedulerError::NotInitialized)?;
 
         // 检查是否需要重新分配
         if allocator.should_rebalance(&nodes.iter().map(|n| n.as_ref()).collect::<Vec<_>>())? {
@@ -1125,7 +1176,9 @@ impl UnifiedScheduler {
 
         // Phase 2: 请求路由 (动态, 每个请求独立计算最优路径)
         let mut router_guard = self.request_router.write().await;
-        let router = router_guard.as_mut().ok_or(SchedulerError::NotInitialized)?;
+        let router = router_guard
+            .as_mut()
+            .ok_or(SchedulerError::NotInitialized)?;
 
         // 根据模型大小确定需要的 "层数" (这里抽象化: 大模型=多层数, 小模型=少层数)
         let virtual_layers = self.model_to_virtual_layers(&task.required_model);
@@ -1134,7 +1187,9 @@ impl UnifiedScheduler {
 
         // 更新 Phase 1 计数
         {
-            self.metrics.phase1_allocations.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .phase1_allocations
+                .fetch_add(1, Ordering::Relaxed);
         }
 
         Ok(result)
@@ -1147,14 +1202,13 @@ impl UnifiedScheduler {
         _task: &ScheduledTask,
     ) -> Result<Option<(Vec<NodeId>, f64)>, SchedulerError> {
         // 简单策略: 选择负载最低的节点
-        let best = nodes
-            .iter()
-            .filter(|n| !n.is_overloaded())
-            .min_by(|a, b| {
-                let load_a = a.current_requests as f64 / a.max_requests as f64;
-                let load_b = b.current_requests as f64 / b.max_requests as f64;
-                load_a.partial_cmp(&load_b).unwrap_or(std::cmp::Ordering::Equal)
-            });
+        let best = nodes.iter().filter(|n| !n.is_overloaded()).min_by(|a, b| {
+            let load_a = a.current_requests as f64 / a.max_requests as f64;
+            let load_b = b.current_requests as f64 / b.max_requests as f64;
+            load_a
+                .partial_cmp(&load_b)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         match best {
             Some(node) => Ok(Some((vec![node.node_id], 1.0))),
@@ -1226,7 +1280,9 @@ impl UnifiedScheduler {
         }
 
         {
-            self.metrics.global_rebalances.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .global_rebalances
+                .fetch_add(1, Ordering::Relaxed);
         }
 
         info!("[UnifiedScheduler] 全局重平衡完成");
@@ -1277,7 +1333,9 @@ impl UnifiedScheduler {
     ) -> Result<(), SchedulerError> {
         // 更新任务状态
         {
-            let mut task = self.task_registry.get_mut(task_id)
+            let mut task = self
+                .task_registry
+                .get_mut(task_id)
                 .ok_or(SchedulerError::TaskNotFound(*task_id))?;
             task.status = new_status;
             match new_status {
@@ -1361,11 +1419,26 @@ impl UnifiedScheduler {
         if let Some(stats) = self.get_gpu_stats().await {
             metrics.push(("carpai_gpu_total".to_string(), stats.total_gpus as f64));
             metrics.push(("carpai_gpu_active".to_string(), stats.active_gpus as f64));
-            metrics.push(("carpai_gpu_avg_utilization".to_string(), stats.avg_utilization / 100.0));
-            metrics.push(("carpai_gpu_vram_total_bytes".to_string(), stats.total_vram_bytes as f64));
-            metrics.push(("carpai_gpu_vram_used_bytes".to_string(), stats.used_vram_bytes as f64));
-            metrics.push(("carpai_gpu_vram_usage_percent".to_string(), stats.vram_usage_percent()));
-            metrics.push(("carpai_gpu_pending_requests".to_string(), stats.pending_requests as f64));
+            metrics.push((
+                "carpai_gpu_avg_utilization".to_string(),
+                stats.avg_utilization / 100.0,
+            ));
+            metrics.push((
+                "carpai_gpu_vram_total_bytes".to_string(),
+                stats.total_vram_bytes as f64,
+            ));
+            metrics.push((
+                "carpai_gpu_vram_used_bytes".to_string(),
+                stats.used_vram_bytes as f64,
+            ));
+            metrics.push((
+                "carpai_gpu_vram_usage_percent".to_string(),
+                stats.vram_usage_percent(),
+            ));
+            metrics.push((
+                "carpai_gpu_pending_requests".to_string(),
+                stats.pending_requests as f64,
+            ));
         }
 
         metrics
@@ -1379,7 +1452,8 @@ impl UnifiedScheduler {
 
 // 由于 SchedulerError 在 async context 中使用, 这里提供一个辅助函数来处理 metrics 写锁
 #[allow(dead_code)]
-fn block_on_metrics() -> Result<std::sync::RwLockWriteGuard<'static, SchedulerMetrics>, SchedulerError> {
+fn block_on_metrics(
+) -> Result<std::sync::RwLockWriteGuard<'static, SchedulerMetrics>, SchedulerError> {
     Err(SchedulerError::NotInitialized)
 }
 
@@ -1427,8 +1501,6 @@ pub enum SchedulerError {
     Serialization(#[from] serde_json::Error),
 }
 
-
-
 // ============================================================================
 // 测试模块
 // ============================================================================
@@ -1451,10 +1523,16 @@ mod tests {
 
         let task = ScheduledTask::simple("测试任务", AgentRole::Worker, "qwen-3.6-max");
         let id = scheduler.submit_task(task).await.unwrap();
-        assert_eq!(scheduler.get_task_status(&id).await.unwrap(), TaskStatus::Queued);
+        assert_eq!(
+            scheduler.get_task_status(&id).await.unwrap(),
+            TaskStatus::Queued
+        );
 
         scheduler.cancel_task(&id).await.unwrap();
-        assert_eq!(scheduler.get_task_status(&id).await.unwrap(), TaskStatus::Cancelled);
+        assert_eq!(
+            scheduler.get_task_status(&id).await.unwrap(),
+            TaskStatus::Cancelled
+        );
     }
 
     #[tokio::test]

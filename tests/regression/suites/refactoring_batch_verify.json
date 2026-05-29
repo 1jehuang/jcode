@@ -1,0 +1,12 @@
+[
+    {"action": "navigate", "url": "http://localhost:8080", "screenshot_after": true, "description": "homepage"},
+    {"action": "navigate", "url": "http://localhost:8080/login", "screenshot_after": true, "description": "login_page"},
+    {"action": "type", "selector": "#email", "text": "admin@carpai.dev"},
+    {"action": "type", "selector": "#password", "text": "test123"},
+    {"action": "click", "selector": "button[type='submit']"},
+    {"action": "wait", "seconds": 2},
+    {"action": "screenshot", "description": "dashboard_after_login"},
+    {"action": "navigate", "url": "http://localhost:8080/settings", "screenshot_after": true, "description": "settings_page"},
+    {"action": "navigate", "url": "http://localhost:8080/api/health", "screenshot_after": true, "description": "health_check"},
+    {"action": "assert_text", "text": "ok"}
+]

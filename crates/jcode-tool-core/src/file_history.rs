@@ -89,7 +89,12 @@ impl FileHistory {
 
     /// 对将要编辑的文件进行备份（编辑前调用）
     /// 源自 Claude Code 的 `fileHistoryTrackEdit()`
-    pub fn track_edit(&mut self, file_path: &Path, content: &str, message_id: &str) -> anyhow::Result<()> {
+    pub fn track_edit(
+        &mut self,
+        file_path: &Path,
+        content: &str,
+        message_id: &str,
+    ) -> anyhow::Result<()> {
         // 确保文件被追踪
         let path = file_path.to_path_buf();
         if !self.tracked_files.contains(&path) {
@@ -116,7 +121,12 @@ impl FileHistory {
         }
 
         // 查找或创建消息快照
-        if let Some(msg_snap) = self.snapshots.iter_mut().rev().find(|s| s.message_id == message_id) {
+        if let Some(msg_snap) = self
+            .snapshots
+            .iter_mut()
+            .rev()
+            .find(|s| s.message_id == message_id)
+        {
             // 替换相同文件的旧快照
             msg_snap.files.retain(|f| f.path != path);
             msg_snap.files.push(snapshot);
@@ -139,8 +149,7 @@ impl FileHistory {
         let mut files = Vec::new();
         for path in &self.tracked_files {
             if path.exists() {
-                let content = std::fs::read_to_string(path)
-                    .unwrap_or_else(|_| String::new());
+                let content = std::fs::read_to_string(path).unwrap_or_else(|_| String::new());
                 files.push(FileSnapshot {
                     path: path.clone(),
                     content,
@@ -165,7 +174,10 @@ impl FileHistory {
     /// 源自 Claude Code 的 `fileHistoryRewind()`
     pub fn rewind_to(&self, message_id: &str) -> anyhow::Result<RewindResult> {
         // 找到目标消息及之前的所有快照
-        let index = self.snapshots.iter().position(|s| s.message_id == message_id);
+        let index = self
+            .snapshots
+            .iter()
+            .position(|s| s.message_id == message_id);
         let index = match index {
             Some(i) => i,
             None => anyhow::bail!("Snapshot not found for message: {}", message_id),
@@ -262,7 +274,9 @@ impl FileHistory {
 }
 
 impl Default for FileHistory {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// 回滚结果
@@ -329,11 +343,13 @@ mod tests {
 
         // 编辑后创建快照
         fs::write(&file_path, "modified content").unwrap();
-        fh.track_edit(&file_path, "original content", "msg-1").unwrap();
+        fh.track_edit(&file_path, "original content", "msg-1")
+            .unwrap();
 
         // 再次编辑
         fs::write(&file_path, "final content").unwrap();
-        fh.track_edit(&file_path, "modified content", "msg-2").unwrap();
+        fh.track_edit(&file_path, "modified content", "msg-2")
+            .unwrap();
 
         // 回滚到 msg-1
         let result = fh.rewind_to("msg-1").unwrap();
@@ -376,7 +392,8 @@ mod tests {
         fh.track_file(PathBuf::from("test.txt"));
 
         // Track an edit (no disk backup since backup_dir exists but no actual file)
-        fh.track_edit(Path::new("test.txt"), "content", "msg-1").unwrap();
+        fh.track_edit(Path::new("test.txt"), "content", "msg-1")
+            .unwrap();
 
         // Copy backups
         let result = fh.copy_backups_for_resume(&dst);

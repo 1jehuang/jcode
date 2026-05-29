@@ -19,7 +19,10 @@ impl MemoryBackend for MockMemoryBackend {
         Ok(None)
     }
 
-    async fn search(&self, _query: &EnhancedMemoryQuery) -> Result<Vec<EnhancedMemoryEntry>, MemoryError> {
+    async fn search(
+        &self,
+        _query: &EnhancedMemoryQuery,
+    ) -> Result<Vec<EnhancedMemoryEntry>, MemoryError> {
         Ok(vec![])
     }
 
@@ -27,7 +30,11 @@ impl MemoryBackend for MockMemoryBackend {
         Ok(())
     }
 
-    async fn update(&self, _id: &str, _updates: &EnhancedMemoryUpdate) -> Result<EnhancedMemoryEntry, MemoryError> {
+    async fn update(
+        &self,
+        _id: &str,
+        _updates: &EnhancedMemoryUpdate,
+    ) -> Result<EnhancedMemoryEntry, MemoryError> {
         Err(MemoryError::NotFound(_id.into()))
     }
 
@@ -40,23 +47,45 @@ impl MemoryBackend for MockMemoryBackend {
         Ok(vec![])
     }
 
-    async fn upsert_embedding(&self, _memory_id: &str, _embedding: Vec<f32>) -> Result<(), MemoryError> {
+    async fn upsert_embedding(
+        &self,
+        _memory_id: &str,
+        _embedding: Vec<f32>,
+    ) -> Result<(), MemoryError> {
         Ok(())
     }
 
-    async fn find_duplicate(&self, _content: &str, _threshold: f32) -> Result<Option<String>, MemoryError> {
+    async fn find_duplicate(
+        &self,
+        _content: &str,
+        _threshold: f32,
+    ) -> Result<Option<String>, MemoryError> {
         Ok(None)
     }
 
-    async fn reinforce(&self, _id: &str, _session_id: &str, _message_index: usize) -> Result<(), MemoryError> {
+    async fn reinforce(
+        &self,
+        _id: &str,
+        _session_id: &str,
+        _message_index: usize,
+    ) -> Result<(), MemoryError> {
         Ok(())
     }
 
-    async fn consolidate(&self, _primary_id: &str, _merge_ids: &[String]) -> Result<EnhancedMemoryEntry, MemoryError> {
+    async fn consolidate(
+        &self,
+        _primary_id: &str,
+        _merge_ids: &[String],
+    ) -> Result<EnhancedMemoryEntry, MemoryError> {
         Err(MemoryError::NotFound(_primary_id.into()))
     }
 
-    async fn get_by_scope(&self, _scope: MemoryScope, _project_id: Option<&str>, _limit: usize) -> Result<Vec<EnhancedMemoryEntry>, MemoryError> {
+    async fn get_by_scope(
+        &self,
+        _scope: MemoryScope,
+        _project_id: Option<&str>,
+        _limit: usize,
+    ) -> Result<Vec<EnhancedMemoryEntry>, MemoryError> {
         Ok(vec![])
     }
 

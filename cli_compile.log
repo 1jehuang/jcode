@@ -1,0 +1,8 @@
+﻿cargo :     Blocking waiting for file lock on build directory
+所在位置 行:1 字符: 1
++ cargo check -p carpai-cli 2>&1 | Out-File -FilePath cli_compile.log - ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Blocking wa...build directory:St 
+   ring) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 

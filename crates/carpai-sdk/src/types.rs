@@ -123,7 +123,9 @@ impl CompletionRequest {
             return Err(CarpAiError::Validation {
                 message: "Prompt exceeds maximum length of 100,000 characters".to_string(),
                 field: Some("prompt".to_string()),
-                suggestion: Some("Consider splitting into smaller chunks or using file context".to_string()),
+                suggestion: Some(
+                    "Consider splitting into smaller chunks or using file context".to_string(),
+                ),
             });
         }
 

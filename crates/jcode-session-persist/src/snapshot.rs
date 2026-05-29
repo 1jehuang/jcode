@@ -35,7 +35,9 @@ pub struct SnapshotManager {
 impl SnapshotManager {
     /// 创建新的快照管理器
     pub fn new(snapshot_dir: &Path) -> Self {
-        Self { snapshot_dir: snapshot_dir.to_path_buf() }
+        Self {
+            snapshot_dir: snapshot_dir.to_path_buf(),
+        }
     }
 
     /// 创建快照
@@ -45,7 +47,7 @@ impl SnapshotManager {
         data: &[u8],
     ) -> anyhow::Result<Snapshot> {
         let id = format!("snap_{}", uuid::Uuid::new_v4());
-        
+
         let metadata = SnapshotMetadata {
             id: id.clone(),
             session_id: session_id.clone(),
@@ -66,7 +68,7 @@ impl SnapshotManager {
         if !self.snapshot_dir.exists() {
             tokio::fs::create_dir_all(&self.snapshot_dir).await?;
         }
-        
+
         let file_path = self.snapshot_dir.join(format!("{}.snap", id));
         tokio::fs::write(&file_path, serde_json::to_string(&snapshot)?).await?;
 
@@ -77,7 +79,7 @@ impl SnapshotManager {
     /// 恢复快照
     pub async fn restore_snapshot(&self, snapshot_id: &str) -> anyhow::Result<Snapshot> {
         let file_path = self.snapshot_dir.join(format!("{}.snap", snapshot_id));
-        
+
         if !file_path.exists() {
             return Err(anyhow::anyhow!("Snapshot not found: {}", snapshot_id));
         }
@@ -99,17 +101,18 @@ impl SnapshotManager {
         }
 
         let mut snapshots = Vec::new();
-        
+
         let mut entries = tokio::fs::read_dir(&self.snapshot_dir).await?;
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
-            
+
             if path.extension().and_then(|e| e.to_str()) == Some("snap") {
                 let content = tokio::fs::read_to_string(&path).await?;
-                
+
                 match serde_json::from_str::<Snapshot>(&content) {
                     Ok(snapshot) => {
-                        if session_id.is_none() || Some(&snapshot.metadata.session_id) == session_id {
+                        if session_id.is_none() || Some(&snapshot.metadata.session_id) == session_id
+                        {
                             snapshots.push(snapshot.metadata);
                         }
                     }
@@ -126,7 +129,7 @@ impl SnapshotManager {
     /// 删除快照
     pub async fn delete_snapshot(&self, snapshot_id: &str) -> anyhow::Result<()> {
         let file_path = self.snapshot_dir.join(format!("{}.snap", snapshot_id));
-        
+
         if file_path.exists() {
             tokio::fs::remove_file(&file_path).await?;
             info!("Deleted snapshot {}", snapshot_id);

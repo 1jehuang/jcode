@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 mod scaffolder;
 
-pub use scaffolder::{ProjectScaffolder, ScaffoldConfig, GeneratedProject};
+pub use scaffolder::{GeneratedProject, ProjectScaffolder, ScaffoldConfig};
 
 /// Builder 模式入口
 pub struct ProjectBuilder {
@@ -41,13 +41,29 @@ impl ProjectBuilder {
         }
     }
 
-    pub fn language(mut self, lang: &str) -> Self { self.language = lang.to_string(); self }
-    pub fn framework(mut self, fw: &str) -> Self { self.framework = fw.to_string(); self }
-    pub fn with_docker(mut self, yes: bool) -> Self { self.with_docker = yes; self }
-    pub fn with_swagger(mut self, yes: bool) -> Self { self.with_swagger = yes; self }
-    pub fn with_ci(mut self, yes: bool) -> Self { self.with_ci = yes; self }
+    pub fn language(mut self, lang: &str) -> Self {
+        self.language = lang.to_string();
+        self
+    }
+    pub fn framework(mut self, fw: &str) -> Self {
+        self.framework = fw.to_string();
+        self
+    }
+    pub fn with_docker(mut self, yes: bool) -> Self {
+        self.with_docker = yes;
+        self
+    }
+    pub fn with_swagger(mut self, yes: bool) -> Self {
+        self.with_swagger = yes;
+        self
+    }
+    pub fn with_ci(mut self, yes: bool) -> Self {
+        self.with_ci = yes;
+        self
+    }
     pub fn add_file(mut self, path: &str, content: &str) -> Self {
-        self.extra_files.insert(path.to_string(), content.to_string());
+        self.extra_files
+            .insert(path.to_string(), content.to_string());
         self
     }
 

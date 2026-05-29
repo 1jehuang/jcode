@@ -11,12 +11,18 @@ pub enum BuildEngineError {
     CompilationFailed(String),
     ToolchainNotFound(String),
     DependencyError(String),
-    Timeout { operation: String, timeout_secs: u64 },
+    Timeout {
+        operation: String,
+        timeout_secs: u64,
+    },
     Cancelled(String),
     CacheError(String),
     ContainerError(String),
     EnvironmentError(String),
-    ImagePullError { image: String, detail: String },
+    ImagePullError {
+        image: String,
+        detail: String,
+    },
     NoAvailableNodes(String),
     SchedulingFailed(String),
     InsufficientResources(String),
@@ -33,7 +39,10 @@ impl fmt::Display for BuildEngineError {
             Self::CompilationFailed(msg) => write!(f, "Compilation failed: {}", msg),
             Self::ToolchainNotFound(msg) => write!(f, "Toolchain not found: {}", msg),
             Self::DependencyError(msg) => write!(f, "Dependency error: {}", msg),
-            Self::Timeout { operation, timeout_secs } => {
+            Self::Timeout {
+                operation,
+                timeout_secs,
+            } => {
                 write!(f, "{} timed out after {}s", operation, timeout_secs)
             }
             Self::Cancelled(msg) => write!(f, "Cancelled: {}", msg),
@@ -63,11 +72,15 @@ impl std::error::Error for BuildEngineError {
 }
 
 impl From<io::Error> for BuildEngineError {
-    fn from(err: io::Error) -> Self { Self::Io(err) }
+    fn from(err: io::Error) -> Self {
+        Self::Io(err)
+    }
 }
 
 impl From<serde_json::Error> for BuildEngineError {
-    fn from(err: serde_json::Error) -> Self { Self::Serialization(err.to_string()) }
+    fn from(err: serde_json::Error) -> Self {
+        Self::Serialization(err.to_string())
+    }
 }
 
 pub type Result<T> = std::result::Result<T, BuildEngineError>;

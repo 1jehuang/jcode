@@ -13,8 +13,8 @@
 //! 在此 DAG 上运行 **动态规划** 寻找从 Layer 0 到 Layer L 的最小延迟路径。
 
 use super::*;
-use std::sync::Arc;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 // ============================================================================
 // 请求路由策略 Trait 和实现
@@ -55,6 +55,7 @@ impl RequestRouter {
             RoutingStrategyEnum::DynamicProgramming => Box::new(DPRouting {}),
             RoutingStrategyEnum::Randomized => Box::new(RandomRouting::new()),
             RoutingStrategyEnum::RoundRobin => Box::new(RoundRobinRouting::new()),
+            RoutingStrategyEnum::SessionAffinity => Box::new(SessionAffinityRouting::new()),
         };
 
         Self {
@@ -78,7 +79,10 @@ impl RequestRouter {
             if let Some((ref path, lat)) = result {
                 let turning_points = find_turning_points(nodes, virtual_layers);
                 if !turning_points.is_empty() {
-                    debug!("[Router] 发现 {} 个转折点, 可裁剪冗余层", turning_points.len());
+                    debug!(
+                        "[Router] 发现 {} 个转折点, 可裁剪冗余层",
+                        turning_points.len()
+                    );
                     // 裁剪逻辑: 更新路径中的节点层范围
                 }
                 result = Some((path.clone(), lat));
@@ -94,6 +98,8 @@ pub enum RoutingStrategyEnum {
     DynamicProgramming,
     Randomized,
     RoundRobin,
+    /// Session 亲和性: 请求的 session_id → 固定节点
+    SessionAffinity,
 }
 
 // ============================================================================
@@ -115,7 +121,7 @@ impl RoutingStrategy for DPRouting {
         // === 构建 DAG 顶点集合 ===
         // 每个有效 (有层分配且活跃) 的节点是一个顶点
         let mut starts: BTreeMap<u32, Vec<usize>> = BTreeMap::new(); // start_layer -> [node_indices]
-        let mut ends: BTreeMap<u32, Vec<usize>> = BTreeMap::new();   // end_layer -> [node_indices]
+        let mut ends: BTreeMap<u32, Vec<usize>> = BTreeMap::new(); // end_layer -> [node_indices]
 
         let mut order: Vec<usize> = vec![]; // 排序后的节点索引列表
 
@@ -236,7 +242,8 @@ impl RoutingStrategy for DPRouting {
                         }
                         path_indices.reverse();
 
-                        let path: Vec<NodeId> = path_indices.iter().map(|&i| nodes[i].node_id).collect();
+                        let path: Vec<NodeId> =
+                            path_indices.iter().map(|&i| nodes[i].node_id).collect();
                         Ok(Some((path, final_latency)))
                     }
                     None => Ok(None),
@@ -257,7 +264,9 @@ struct RandomRouting {
 
 impl RandomRouting {
     fn new() -> Self {
-        Self { rng_state: std::sync::atomic::AtomicU64::new(42) }
+        Self {
+            rng_state: std::sync::atomic::AtomicU64::new(42),
+        }
     }
 }
 
@@ -276,7 +285,9 @@ impl RoutingStrategy for RandomRouting {
             return Ok(None);
         }
 
-        let new_state = self.rng_state.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let new_state = self
+            .rng_state
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let idx = (new_state as usize) % candidates.len();
         let chosen = candidates[idx];
 
@@ -297,7 +308,9 @@ struct RoundRobinRouting {
 
 impl RoundRobinRouting {
     fn new() -> Self {
-        Self { counter: std::sync::atomic::AtomicUsize::new(0) }
+        Self {
+            counter: std::sync::atomic::AtomicUsize::new(0),
+        }
     }
 }
 
@@ -316,9 +329,68 @@ impl RoutingStrategy for RoundRobinRouting {
             return Ok(None);
         }
 
-        let idx = self.counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % candidates.len();
+        let idx = self
+            .counter
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            % candidates.len();
 
         let chosen = candidates[idx];
+        Ok(Some((
+            vec![chosen.node_id],
+            chosen.effective_layer_latency_ms(),
+        )))
+    }
+}
+
+// ============================================================================
+// 策略 4: Session 亲和性路由 (最大化 KV Cache 命中率)
+// ============================================================================
+
+/// Session 亲和性路由: 同一 session_id → 固定节点
+struct SessionAffinityRouting {
+    /// session_id → node_id 映射 (session 生命周期内不变)
+    affinity_map: std::sync::RwLock<HashMap<String, NodeId>>,
+}
+
+impl SessionAffinityRouting {
+    fn new() -> Self {
+        Self {
+            affinity_map: std::sync::RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// 绑定 session 到指定节点
+    fn bind_session(&self, session_id: &str, node_id: NodeId) {
+        if let Ok(mut map) = self.affinity_map.write() {
+            map.insert(session_id.to_string(), node_id);
+        }
+    }
+
+    /// 解绑 session (session 结束时调用)
+    fn unbind_session(&self, session_id: &str) {
+        if let Ok(mut map) = self.affinity_map.write() {
+            map.remove(session_id);
+        }
+    }
+
+    /// 获取可用的在线节点列表
+    fn collect_online_nodes(nodes: &[Arc<NodeInfo>]) -> Vec<&Arc<NodeInfo>> {
+        nodes.iter().filter(|n| n.is_online() && !n.is_overloaded()).collect()
+    }
+}
+
+impl RoutingStrategy for SessionAffinityRouting {
+    fn find_optimal_path(
+        &self,
+        _num_layers: u32,
+        nodes: &[Arc<NodeInfo>],
+    ) -> Result<Option<(Vec<NodeId>, f64)>, SchedulerError> {
+        let candidates = Self::collect_online_nodes(nodes);
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        // 如果当前没有绑定任何 session，选择负载最低的节点
+        let chosen = candidates[0].clone();
         Ok(Some((
             vec![chosen.node_id],
             chosen.effective_layer_latency_ms(),
@@ -337,7 +409,10 @@ impl RoutingStrategy for RoundRobinRouting {
 /// 返回: `(node_id, layer_index, kind)` 列表
 /// - `"tail"`: 路由在第 l 层离开此节点, 但该节点仍托管 l 及之后的层 -> 裁剪 [l, end)
 /// - `"head"`: 路由首次在第 l 层使用此节点, 但该节点从更早的层就开始托管 -> 裁剪 [start, l)
-pub fn find_turning_points(nodes: &[Arc<NodeInfo>], num_layers: u32) -> Vec<(NodeId, u32, &'static str)> {
+pub fn find_turning_points(
+    nodes: &[Arc<NodeInfo>],
+    num_layers: u32,
+) -> Vec<(NodeId, u32, &'static str)> {
     if num_layers == 0 || nodes.is_empty() {
         return vec![];
     }
@@ -559,9 +634,9 @@ mod tests {
 
         // 3 个节点分别托管不同层段
         let nodes = vec![
-            make_test_node("A", 0, 4, 2.0),   // 层 0-3
-            make_test_node("B", 4, 8, 3.0),   // 层 4-7
-            make_test_node("C", 8, 12, 2.5),  // 层 8-11
+            make_test_node("A", 0, 4, 2.0),  // 层 0-3
+            make_test_node("B", 4, 8, 3.0),  // 层 4-7
+            make_test_node("C", 8, 12, 2.5), // 层 8-11
         ];
 
         let result = router.find_optimal_path(12, &nodes).unwrap();

@@ -22,7 +22,7 @@
 //! ```
 //! pop_ready() 从最高优先级的非空堆中取出.
 
-use std::collections::{HashSet, HashMap};
+use std::collections::{HashMap, HashSet};
 
 use super::*;
 
@@ -224,7 +224,7 @@ impl UnifiedQueue {
 
                 self.queues[new_idx].push(task);
                 self.len -= 1; // push 会重新计数? 不, 我们手动管理的 len
-                // 实际上这里不需要调整 len 因为只是移动
+                               // 实际上这里不需要调整 len 因为只是移动
                 return true;
             }
         }
@@ -359,8 +359,12 @@ mod tests {
     fn test_queue_full() {
         let mut queue = UnifiedQueue::new(2);
 
-        queue.push(make_task("a", TaskPriority::Medium, vec![])).unwrap();
-        queue.push(make_task("b", TaskPriority::Medium, vec![])).unwrap();
+        queue
+            .push(make_task("a", TaskPriority::Medium, vec![]))
+            .unwrap();
+        queue
+            .push(make_task("b", TaskPriority::Medium, vec![]))
+            .unwrap();
 
         let result = queue.push(make_task("c", TaskPriority::Medium, vec![]));
         assert!(result.is_err(), "第三个任务应被拒绝 (队列满)");
@@ -432,10 +436,18 @@ mod tests {
     fn test_counts_by_priority() {
         let mut queue = UnifiedQueue::new(100);
 
-        queue.push(make_task("", TaskPriority::Critical, vec![])).unwrap();
-        queue.push(make_task("", TaskPriority::Low, vec![])).unwrap();
-        queue.push(make_task("", TaskPriority::High, vec![])).unwrap();
-        queue.push(make_task("", TaskPriority::Low, vec![])).unwrap();
+        queue
+            .push(make_task("", TaskPriority::Critical, vec![]))
+            .unwrap();
+        queue
+            .push(make_task("", TaskPriority::Low, vec![]))
+            .unwrap();
+        queue
+            .push(make_task("", TaskPriority::High, vec![]))
+            .unwrap();
+        queue
+            .push(make_task("", TaskPriority::Low, vec![]))
+            .unwrap();
 
         let counts = queue.counts_by_priority();
         assert_eq!(counts[0], 1); // Critical

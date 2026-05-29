@@ -59,7 +59,8 @@ impl TreeSitterAstProvider {
                 nodes.push(AstNode {
                     kind: "function",
                     name: cap[cap.len() - 1].to_string(),
-                    start_line: i, end_line: i,
+                    start_line: i,
+                    end_line: i,
                 });
             }
             // 结构体定义
@@ -67,7 +68,8 @@ impl TreeSitterAstProvider {
                 nodes.push(AstNode {
                     kind: "struct",
                     name: cap[cap.len() - 1].to_string(),
-                    start_line: i, end_line: i,
+                    start_line: i,
+                    end_line: i,
                 });
             }
         }
@@ -75,8 +77,14 @@ impl TreeSitterAstProvider {
     }
 
     /// 根据光标位置找到所在的 AST 节点
-    pub fn find_enclosing_node<'a>(&self, nodes: &'a [AstNode], line: usize) -> Option<&'a AstNode> {
-        nodes.iter().find(|n| n.start_line <= line && line <= n.end_line)
+    pub fn find_enclosing_node<'a>(
+        &self,
+        nodes: &'a [AstNode],
+        line: usize,
+    ) -> Option<&'a AstNode> {
+        nodes
+            .iter()
+            .find(|n| n.start_line <= line && line <= n.end_line)
             .or_else(|| nodes.iter().filter(|n| n.start_line <= line).last())
     }
 }
@@ -98,14 +106,22 @@ impl AstContextProvider for TreeSitterAstProvider {
         let enclosing = self.find_enclosing_node(&nodes, line);
 
         // 判断作用域
-        let scope = if before_cursor.contains(".") { ScopeKind::MethodChain }
-        else if before_cursor.contains("::") { ScopeKind::Import }
-        else if before_cursor.contains(": ") || before_cursor.ends_with("=") { ScopeKind::Assignment }
-        else if before_cursor.ends_with('(') || before_cursor.ends_with(',') { ScopeKind::FunctionArg }
-        else if let Some(n) = enclosing { 
-            match n.kind { "struct" => ScopeKind::StructField, _ => ScopeKind::Expression }
-        }
-        else { ScopeKind::Expression };
+        let scope = if before_cursor.contains(".") {
+            ScopeKind::MethodChain
+        } else if before_cursor.contains("::") {
+            ScopeKind::Import
+        } else if before_cursor.contains(": ") || before_cursor.ends_with("=") {
+            ScopeKind::Assignment
+        } else if before_cursor.ends_with('(') || before_cursor.ends_with(',') {
+            ScopeKind::FunctionArg
+        } else if let Some(n) = enclosing {
+            match n.kind {
+                "struct" => ScopeKind::StructField,
+                _ => ScopeKind::Expression,
+            }
+        } else {
+            ScopeKind::Expression
+        };
 
         let prefix = before_cursor
             .rsplit(|c: char| !c.is_alphanumeric() && c != '_' && c != '.')
@@ -114,7 +130,10 @@ impl AstContextProvider for TreeSitterAstProvider {
             .to_string();
 
         Some(CompletionContext {
-            file_path: String::new(), line, column, prefix,
+            file_path: String::new(),
+            line,
+            column,
+            prefix,
             expected_type: None,
             scope,
             parent_symbol: enclosing.map(|n| n.name.clone()),

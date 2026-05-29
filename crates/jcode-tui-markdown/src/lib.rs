@@ -1344,7 +1344,8 @@ fn looks_like_line_oriented_transcript_line(line: &str) -> bool {
         return true;
     }
 
-    #[allow(unreachable_patterns)]
+    // 注释：#[allow(unreachable_patterns)] 在 matches! 宏上无效，被编译器忽略
+    // 这里保持 matches! 调用不变，模式是穷尽的
     matches!(trimmed.chars().next(), Some('✓' | '✗' | '+' | '-' | '|'))
 }
 

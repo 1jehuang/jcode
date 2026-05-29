@@ -1,6 +1,5 @@
-
-use std::net::SocketAddr;
 use jcode::grpc::GrpcServerBuilder;
+use std::net::SocketAddr;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -11,8 +10,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(50051);
 
     // 绑定地址可配置，默认 0.0.0.0
-    let bind_addr = std::env::var("JCODE_BIND_ADDR")
-        .unwrap_or_else(|_| "0.0.0.0".to_string());
+    let bind_addr = std::env::var("JCODE_BIND_ADDR").unwrap_or_else(|_| "0.0.0.0".to_string());
 
     let addr: SocketAddr = format!("{}:{}", bind_addr, grpc_port)
         .parse()

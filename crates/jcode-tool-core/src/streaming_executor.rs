@@ -57,9 +57,9 @@ pub static CONCURRENT_SAFE_TOOLS: &[&str] = &[
     "grep",      // Content search - no side effects
     "glob",      // File pattern matching - no side effects
     "ls",        // Directory listing - no side effects
-    "agentgrep",  // Agent-aware grep - no side effects
-    "webfetch",   // HTTP GET - no local side effects
-    "websearch",  // Web search API - no local side effects
+    "agentgrep", // Agent-aware grep - no side effects
+    "webfetch",  // HTTP GET - no local side effects
+    "websearch", // Web search API - no local side effects
 ];
 
 /// Status of a tracked tool in the execution pipeline.
@@ -171,9 +171,7 @@ pub struct ExecutorConfig {
 
 impl Default for ExecutorConfig {
     fn default() -> Self {
-        Self {
-            max_concurrent: 4,
-        }
+        Self { max_concurrent: 4 }
     }
 }
 
@@ -310,8 +308,7 @@ impl StreamingToolExecutor {
             let mut made_progress = false;
 
             for i in 0..self.tools.len() {
-                if self.tools[i].status == ToolStatus::Completed
-                    && self.tools[i].results.is_some()
+                if self.tools[i].status == ToolStatus::Completed && self.tools[i].results.is_some()
                 {
                     if let Some(ref tx) = self.event_tx {
                         // Clone needed data before mutating status (avoids E0502 borrow conflict)
@@ -498,8 +495,7 @@ impl StreamingToolExecutor {
 
     /// Check if all tools have been yielded (or there were none).
     fn all_yielded(&self) -> bool {
-        self.tools.iter().all(|t| t.status == ToolStatus::Yielded)
-            || self.tools.is_empty()
+        self.tools.iter().all(|t| t.status == ToolStatus::Yielded) || self.tools.is_empty()
     }
 
     /// Check if all tools are done (completed or yielded, nothing executing/queued).

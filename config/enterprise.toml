@@ -1,9 +1,14 @@
-# CarpAI Enterprise 默认部署配置
+# CarpAI Enterprise 生产部署配置
 #
-# 此配置适配：
-# - 5台 128G/4G显存 台式机（固定服务器）
-# - 20台网吧空闲电脑（动态节点）
-# - 200台员工笔记本（闲置资源）
+# 适配硬件：
+# - 主机1 (192.168.0.102): 12G显存 + 32G内存 (控制面 + GLM5.1 CPU)
+# - 主机2 (192.168.0.103): 16G显存 + 64G内存 (DS V4 Flash 层0-21)
+# - 主机3 (192.168.0.104): 16G显存 + 64G内存 (DS V4 Flash 层22-42 + Kimi K2.6)
+#
+# 模型架构:
+#   Qwen3.6-27B (CPU常驻) ─→ 路由调度器 ─┬→ DS V4 Flash (GPU动态换入)
+#                                         ├→ Kimi K2.6   (GPU动态换入)
+#                                         └→ GLM5.1      (CPU常驻)
 
 # ====================
 # 服务器配置
@@ -16,11 +21,35 @@ admin_port = 8001
 node_port = 8002
 log_level = "info"
 json_log = false
-max_body_mb = 32
+max_body_mb = 64
 request_timeout_secs = 600
 
 # ====================
-# 数据库配置（推荐 SQLite，轻量无依赖）
+# 集群节点配置
+# ====================
+[[cluster.nodes]]
+id = "host1"
+address = "192.168.0.102:8002"
+role = "primary"
+vram_gb = 12
+ram_gb = 32
+
+[[cluster.nodes]]
+id = "host2"
+address = "192.168.0.103:8002"
+role = "worker"
+vram_gb = 16
+ram_gb = 64
+
+[[cluster.nodes]]
+id = "host3"
+address = "192.168.0.104:8002"
+role = "worker"
+vram_gb = 16
+ram_gb = 64
+
+# ====================
+# 数据库配置
 # ====================
 [database]
 url = "sqlite://./data/carpai_enterprise.db?mode=rwc"
@@ -32,105 +61,140 @@ auto_migrate = true
 # 模型配置
 # ====================
 [models]
-# 默认模型
-default_model = "qwen3-72b-int4"
-# 模型缓存目录（存放 GGUF 量化文件）
+# 默认模型 — 由 Qwen3.6 路由调度
+default_model = "qwen3.6-27b"
 model_cache_dir = "./models"
-# 启动时自动加载的模型
-warm_up_models = ["qwen3-72b-int4"]
+# 启动时仅加载 CPU 常驻模型（Qwen3.6 + GLM5.1）
+# DS V4 Flash 和 Kimi K2.6 按需热加载
+warm_up_models = ["qwen3.6-27b", "glm5-9b-int4"]
 
-# --- 模型列表 ---
+# ---------- 指挥官：Qwen3.6-27B (CPU常驻，路由调度) ----------
 [[models.supported_models]]
-name = "qwen3-72b-int4"
-display_name = "通义千问 3.5 72B (Q4_K_M)"
-model_type = "Chat"
+name = "qwen3.6-27b"
+display_name = "Qwen3.6 27B (Q4_K_M) — 指挥官"
+model_type = "Router"
+description = "CPU常驻，负责意图理解、任务拆分、模型路由、结果聚合"
 quantized = true
 quantization = "Q4_K_M"
-gguf_path = "./models/qwen3-72b-Q4_K_M.gguf"
-min_memory_gb = 36.0
-supports_distributed = true
+gguf_path = "./models/qwen3.6-27b-Q4_K_M.gguf"
+min_memory_gb = 16.5
+supports_distributed = false
 num_layers = 80
 context_window = 32768
 supports_streaming = true
 supports_function_calling = true
 provider = "llamacpp"
+# CPU 推理配置
+[models.supported_models.cpu]
+offload_layers = 0           # 0层卸载到GPU，纯CPU推理
+threads = 8                   # CPU线程数
+batch_size = 512
 
+# ---------- 专家1：DS V4 Flash (GPU动态换入，3卡分布式) ----------
 [[models.supported_models]]
-name = "qwq-32b-int4"
-display_name = "QwQ 32B (Q4_K_M)"
-model_type = "Chat"
-quantized = true
-quantization = "Q4_K_M"
-gguf_path = "./models/qwq-32b-Q4_K_M.gguf"
-min_memory_gb = 18.0
-supports_distributed = true
-num_layers = 40
-context_window = 32768
-supports_streaming = true
-supports_function_calling = true
-provider = "llamacpp"
-
-[[models.supported_models]]
-name = "deepseek-r1-32b-int4"
-display_name = "DeepSeek R1 32B (Q4_K_M)"
+name = "ds-v4-flash"
+display_name = "DeepSeek V4 Flash (Q3_K_M) — 复杂推理/代码"
 model_type = "Code"
+description = "MoE 284B总参/13B激活，GPU分布式层并行"
 quantized = true
-quantization = "Q4_K_M"
-gguf_path = "./models/deepseek-r1-32b-Q4_K_M.gguf"
-min_memory_gb = 18.0
+quantization = "Q3_K_M"
+gguf_path = "./models/deepseek-v4-flash-Q3_K_M.gguf"
+min_memory_gb = 0.0
 supports_distributed = true
-num_layers = 40
-context_window = 16384
+num_layers = 43
+context_window = 65536
 supports_streaming = true
 supports_function_calling = true
 provider = "llamacpp"
+hot_swap = true                # 按需热加载/卸载
+hot_swap_priority = 1          # GPU 换入优先级（高）
+# 分布式层分配
+[models.supported_models.distributed]
+host1_layers = "0-9"           # 12G显存 → 10层
+host2_layers = "10-24"         # 16G显存 → 15层
+host3_layers = "25-42"         # 16G显存 → 18层（含CPU兜底3层）
 
+# ---------- 专家2：Kimi K2.6 (GPU动态换入) ----------
+[[models.supported_models]]
+name = "kimi-k2.6"
+display_name = "Kimi K2.6 (int4) — 长上下文/Agent"
+model_type = "Agent"
+description = "MoE 1T总参/32B激活，256K上下文，多模态"
+quantized = true
+quantization = "int4"
+gguf_path = "./models/kimi-k2.6-int4.gguf"
+min_memory_gb = 0.0
+supports_distributed = true
+num_layers = 61
+context_window = 262144
+supports_streaming = true
+supports_function_calling = true
+provider = "llamacpp"
+hot_swap = true                # 按需热加载/卸载
+hot_swap_priority = 2          # GPU 换入优先级（低）
+[models.supported_models.distributed]
+host1_layers = "0-14"          # 12G显存 → 15层
+host2_layers = "15-30"         # 16G显存 → 16层
+host3_layers = "31-60"         # 16G显存 → 30层（含CPU兜底）
+
+# ---------- 专家3：GLM5.1 (CPU常驻或GPU轻量) ----------
 [[models.supported_models]]
 name = "glm5-9b-int4"
-display_name = "GLM 5 9B (Q4_K_M)"
+display_name = "GLM 5.1 9B (Q4_K_M) — 中文/轻量"
 model_type = "Chat"
+description = "CPU常驻，中文优化，轻量快速响应"
 quantized = true
 quantization = "Q4_K_M"
 gguf_path = "./models/glm5-9b-Q4_K_M.gguf"
-min_memory_gb = 6.0
+min_memory_gb = 5.5
 supports_distributed = false
 num_layers = 28
 context_window = 8192
 supports_streaming = true
 supports_function_calling = true
 provider = "llamacpp"
-
-# 作为备用也可以配置 DeepSeek 云端 API
-[[models.supported_models]]
-name = "deepseek-chat"
-display_name = "DeepSeek Chat (云端)"
-model_type = "Chat"
-quantized = false
-quantization = ""
-min_memory_gb = 0.0
-supports_distributed = false
-num_layers = 0
-context_window = 64000
-supports_streaming = true
-supports_function_calling = true
-provider = "deepseek-api"
-api_base_url = "https://api.deepseek.com/v1"
-api_key_env = "DEEPSEEK_API_KEY"
+# CPU 推理配置（也可选 GPU 轻量 offload）
+[models.supported_models.cpu]
+offload_layers = 0
+threads = 4
+batch_size = 256
 
 # ====================
-# 调度配置
+# 路由调度配置（MoA 策略）
 # ====================
 [scheduling]
-max_concurrent_tasks = 32
-max_queue_size = 2048
+max_concurrent_tasks = 16
+max_queue_size = 1024
 heartbeat_timeout_secs = 30
-min_bootstrap_nodes = 1
-allocation_strategy = "dp"        # 动态规划，平衡流水线与延迟
-routing_strategy = "dp"          # 动态规划路由
-enable_goap = true                # 启用 GOAP 任务规划
-enable_dynamic_nodes = true       # 启用动态节点调度
-enable_virtual_memory = true      # 启用虚拟内存推理
+min_bootstrap_nodes = 3
+# 路由策略：智能路由（基于任务类型分配模型）
+allocation_strategy = "moa"          # Mixture of Agents 策略
+routing_strategy = "intent-aware"    # 基于意图感知的路由
+enable_goap = true
+enable_dynamic_nodes = true
+enable_virtual_memory = true
 vm_large_file_threshold_mb = 4096
+
+# 路由规则配置
+[scheduling.routing_rules]
+# 代码/架构类 → DS V4 Flash
+code_tasks = "ds-v4-flash"
+# 简单对话/中文 → GLM5.1
+chat_tasks = "glm5-9b-int4"
+# 长文档/多模态/Agent → Kimi K2.6
+long_context_tasks = "kimi-k2.6"
+# 复杂推理/多步 → Qwen3.6 或 DS V4
+reasoning_tasks = "auto"             # 自动判断
+# 默认兜底
+default = "qwen3.6-27b"
+
+# GPU 热切换配置
+[scheduling.gpu_swap]
+enabled = true
+swap_strategy = "lru"                # 最近最少使用换出
+swap_timeout_secs = 10               # 换入换出超时
+idle_unload_secs = 300               # 空闲5分钟后卸载
+prefetch_on_request = true           # 收到请求预加载
 
 # ====================
 # 认证配置
@@ -149,12 +213,12 @@ session_timeout_minutes = 120
 [limits]
 free_org_max_users = 5
 free_org_daily_token_limit = 100000
-free_org_concurrent_limit = 2
-enterprise_org_max_users = 0         # 0 = 不限
-enterprise_org_daily_token_limit = 0 # 0 = 不限
-enterprise_org_concurrent_limit = 0  # 0 = 不限
-max_tokens_per_request = 16384
-rate_limit_per_minute = 60
+free_org_concurrent_limit = 5
+enterprise_org_max_users = 0
+enterprise_org_daily_token_limit = 0
+enterprise_org_concurrent_limit = 0
+max_tokens_per_request = 65536
+rate_limit_per_minute = 120
 
 # ====================
 # 审计日志
@@ -162,7 +226,7 @@ rate_limit_per_minute = 60
 [audit]
 enabled = true
 retention_days = 90
-log_request_body = true
+log_request_body = false
 log_response_body = false
 
 # ====================
@@ -172,5 +236,5 @@ log_response_body = false
 enabled = true
 mmap_dir = "./kv_cache_mmap"
 max_mmap_file_gb = 64
-preallocate_mb = 1024
-swap_latency_tolerance_ms = 100
+preallocate_mb = 2048
+swap_latency_tolerance_ms = 200

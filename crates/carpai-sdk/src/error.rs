@@ -150,7 +150,10 @@ impl CarpAiError {
             Self::Connection { .. }
                 | Self::RateLimit { .. }
                 | Self::Timeout { .. }
-                | Self::Server { status: 500..=599, .. }
+                | Self::Server {
+                    status: 500..=599,
+                    ..
+                }
                 | Self::Offline { queued: true, .. }
         )
     }
@@ -182,15 +185,16 @@ impl CarpAiError {
                 "Check your network connection and ensure {} is reachable",
                 endpoint
             )),
-            Self::RateLimit { retry_after_secs, .. } => Some(format!(
-                "Wait {} seconds before retrying",
-                retry_after_secs
-            )),
+            Self::RateLimit {
+                retry_after_secs, ..
+            } => Some(format!("Wait {} seconds before retrying", retry_after_secs)),
             Self::Timeout { operation, .. } => Some(format!(
                 "Increase timeout for '{}' or check server performance",
                 operation
             )),
-            Self::Config { .. } => Some("Check your configuration file and environment variables".to_string()),
+            Self::Config { .. } => {
+                Some("Check your configuration file and environment variables".to_string())
+            }
             _ => None,
         }
     }

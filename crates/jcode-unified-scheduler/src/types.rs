@@ -58,8 +58,8 @@ impl AgentRole {
     /// 获取角色的计算需求权重 (影响调度时的资源分配偏好)
     pub fn compute_weight(&self) -> f64 {
         match self {
-            AgentRole::Coordinator => 0.3,  // 低 CPU, 高内存 (分析/规划)
-            AgentRole::Worker => 1.0,       // 高 CPU + GPU (编码/编译)
+            AgentRole::Coordinator => 0.3,   // 低 CPU, 高内存 (分析/规划)
+            AgentRole::Worker => 1.0,        // 高 CPU + GPU (编码/编译)
             AgentRole::Specialist(_) => 0.7, // 中等
             AgentRole::General => 0.5,       // 中等偏低
         }
@@ -463,12 +463,7 @@ impl ScheduledTask {
     }
 
     /// 设置资源约束
-    pub fn with_resources(
-        mut self,
-        memory_mb: u64,
-        tflops: f64,
-        max_latency_ms: f64,
-    ) -> Self {
+    pub fn with_resources(mut self, memory_mb: u64, tflops: f64, max_latency_ms: f64) -> Self {
         self.min_memory_mb = Some(memory_mb);
         self.min_tflops = Some(tflops);
         self.max_latency_ms = Some(max_latency_ms);
@@ -476,11 +471,10 @@ impl ScheduledTask {
     }
 
     /// 所有依赖是否都已解决
-    pub fn dependencies_met(
-        &self,
-        completed_tasks: &std::collections::HashSet<TaskId>,
-    ) -> bool {
-        self.dependencies.iter().all(|id| completed_tasks.contains(id))
+    pub fn dependencies_met(&self, completed_tasks: &std::collections::HashSet<TaskId>) -> bool {
+        self.dependencies
+            .iter()
+            .all(|id| completed_tasks.contains(id))
     }
 }
 
@@ -617,11 +611,11 @@ pub struct NodeInfo {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NodeStatus {
-    Standby,   // 待命 (空闲)
-    Active,    // 活跃 (有层分配)
-    Overloaded,// 过载
-    Offline,   // 离线
-    Degraded,  // 降级
+    Standby,    // 待命 (空闲)
+    Active,     // 活跃 (有层分配)
+    Overloaded, // 过载
+    Offline,    // 离线
+    Degraded,   // 降级
 }
 
 impl std::fmt::Display for NodeStatus {
@@ -638,8 +632,7 @@ impl std::fmt::Display for NodeStatus {
 
 impl NodeInfo {
     pub fn is_overloaded(&self) -> bool {
-        self.status == NodeStatus::Overloaded
-            || self.current_requests >= self.max_requests
+        self.status == NodeStatus::Overloaded || self.current_requests >= self.max_requests
     }
 
     pub fn is_online(&self) -> bool {

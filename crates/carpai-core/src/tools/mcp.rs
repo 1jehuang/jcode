@@ -35,29 +35,25 @@
 //! ## Bidirectional mode
 //! Run `carpai mcp bridge` to start both server and client simultaneously.
 
-use std::collections::HashMap;
-use std::sync::Arc;
 use anyhow::Result;
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use tokio::sync::{Mutex, RwLock};
-use tokio::io::{AsyncRead, AsyncWrite};
-use tracing::{info, warn, debug, error};
-use uuid::Uuid;
 use once_cell::sync::OnceCell;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{Mutex, RwLock};
+use tracing::{debug, error, info, warn};
+use uuid::Uuid;
 
 #[allow(unused_imports)]
 use crate::config::CoreConfig;
+#[allow(unused_imports)]
 use carpai_internal::{
-    ToolDefinition,
-    ToolCategory,
-    ToolRequest,
-    ToolResponse,
-    ToolContext,
-    ToolSchema,
-    ToolExecError,
+    ToolCategory, ToolContext, ToolDefinition, ToolExecError, ToolRequest, ToolResponse, ToolSchema,
 };
+
 
 // ========================================================================
 // Protocol Types
@@ -111,23 +107,43 @@ pub struct JsonRpcError {
 
 impl JsonRpcError {
     pub fn parse_error(msg: impl Into<String>) -> Self {
-        Self { code: -32700, message: msg.into(), data: None }
+        Self {
+            code: -32700,
+            message: msg.into(),
+            data: None,
+        }
     }
 
     pub fn invalid_request(msg: impl Into<String>) -> Self {
-        Self { code: -32600, message: msg.into(), data: None }
+        Self {
+            code: -32600,
+            message: msg.into(),
+            data: None,
+        }
     }
 
     pub fn method_not_found(msg: impl Into<String>) -> Self {
-        Self { code: -32601, message: msg.into(), data: None }
+        Self {
+            code: -32601,
+            message: msg.into(),
+            data: None,
+        }
     }
 
     pub fn invalid_params(msg: impl Into<String>) -> Self {
-        Self { code: -32602, message: msg.into(), data: None }
+        Self {
+            code: -32602,
+            message: msg.into(),
+            data: None,
+        }
     }
 
     pub fn internal_error(msg: impl Into<String>) -> Self {
-        Self { code: -32603, message: msg.into(), data: None }
+        Self {
+            code: -32603,
+            message: msg.into(),
+            data: None,
+        }
     }
 }
 
@@ -238,10 +254,7 @@ pub enum ToolCallContent {
     #[serde(rename = "text")]
     Text { text: String },
     #[serde(rename = "image")]
-    Image {
-        data: String,
-        mime_type: String,
-    },
+    Image { data: String, mime_type: String },
     #[serde(rename = "resource")]
     Resource {
         uri: String,
@@ -290,7 +303,11 @@ pub enum ResourceContent {
     #[serde(rename = "text")]
     Text { text: String, uri: String },
     #[serde(rename = "blob")]
-    Blob { blob: String, mime_type: String, uri: String },
+    Blob {
+        blob: String,
+        mime_type: String,
+        uri: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -352,7 +369,10 @@ pub enum PromptContent {
     #[serde(rename = "image")]
     Image { data: String, mime_type: String },
     #[serde(rename = "resource")]
-    Resource { uri: String, mime_type: Option<String> },
+    Resource {
+        uri: String,
+        mime_type: Option<String>,
+    },
 }
 
 // ========================================================================
@@ -417,13 +437,15 @@ impl ProcessMcpTransport {
     }
 
     fn get_stdin(&mut self) -> Result<&mut tokio::process::ChildStdin> {
-        self.child.as_mut()
+        self.child
+            .as_mut()
             .and_then(|c| c.stdin.as_mut())
             .ok_or_else(|| anyhow::anyhow!("No stdin available"))
     }
 
     fn get_stdout(&mut self) -> Result<&mut tokio::process::ChildStdout> {
-        self.child.as_mut()
+        self.child
+            .as_mut()
             .and_then(|c| c.stdout.as_mut())
             .ok_or_else(|| anyhow::anyhow!("No stdout available"))
     }
@@ -562,7 +584,10 @@ impl HttpSseTransport {
                 let body = resp.text().await?;
                 self.session_id = Some(body);
             } else {
-                return Err(anyhow::anyhow!("Failed to establish SSE session: {}", resp.status()));
+                return Err(anyhow::anyhow!(
+                    "Failed to establish SSE session: {}",
+                    resp.status()
+                ));
             }
         }
         Ok(self.session_id.as_deref().unwrap())
@@ -574,12 +599,12 @@ impl McpTransport for HttpSseTransport {
     async fn send(&mut self, request: JsonRpcRequest) -> Result<JsonRpcResponse> {
         self.ensure_session().await?;
 
-        let url = format!("{}/message?sessionId={}", self.base_url, self.session_id.as_deref().unwrap());
-        let resp = self.client
-            .post(&url)
-            .json(&request)
-            .send()
-            .await?;
+        let url = format!(
+            "{}/message?sessionId={}",
+            self.base_url,
+            self.session_id.as_deref().unwrap()
+        );
+        let resp = self.client.post(&url).json(&request).send().await?;
 
         if !resp.status().is_success() {
             return Err(anyhow::anyhow!("HTTP error: {}", resp.status()));
@@ -590,7 +615,9 @@ impl McpTransport for HttpSseTransport {
     }
 
     async fn recv_notification(&mut self) -> Result<JsonRpcRequest> {
-        Err(anyhow::anyhow!("SSE notification receive not yet implemented"))
+        Err(anyhow::anyhow!(
+            "SSE notification receive not yet implemented"
+        ))
     }
 
     async fn close(&mut self) -> Result<()> {
@@ -604,7 +631,8 @@ impl McpTransport for HttpSseTransport {
 // ========================================================================
 
 /// Callback type for tool execution
-pub type ToolHandler = Arc<dyn Fn(CallToolRequest) -> std::future::Ready<Result<CallToolResult>> + Send + Sync>;
+pub type ToolHandler =
+    Arc<dyn Fn(CallToolRequest) -> std::future::Ready<Result<CallToolResult>> + Send + Sync>;
 
 /// MCP Server configuration
 #[derive(Debug, Clone)]
@@ -658,11 +686,7 @@ impl McpServer {
     }
 
     /// Register a tool handler
-    pub async fn register_tool(
-        &self,
-        definition: McpToolDefinition,
-        handler: ToolHandler,
-    ) {
+    pub async fn register_tool(&self, definition: McpToolDefinition, handler: ToolHandler) {
         let tool_name = definition.name.clone();
         let mut tools = self.tools.write().await;
         tools.insert(tool_name.clone(), (definition, handler));
@@ -697,9 +721,10 @@ impl McpServer {
             "resources/read" => self.handle_resources_read(id, request.params).await,
             "prompts/list" => self.handle_prompts_list(id).await,
             "prompts/get" => self.handle_prompts_get(id, request.params).await,
-            _ => JsonRpcResponse::error(id, JsonRpcError::method_not_found(format!(
-                "Unknown method: {}", request.method
-            ))),
+            _ => JsonRpcResponse::error(
+                id,
+                JsonRpcError::method_not_found(format!("Unknown method: {}", request.method)),
+            ),
         }
     }
 
@@ -726,10 +751,8 @@ impl McpServer {
 
     async fn handle_tools_list(&self, id: JsonRpcId) -> JsonRpcResponse {
         let tools = self.tools.read().await;
-        let definitions: Vec<McpToolDefinition> = tools
-            .values()
-            .map(|(def, _)| def.clone())
-            .collect();
+        let definitions: Vec<McpToolDefinition> =
+            tools.values().map(|(def, _)| def.clone()).collect();
 
         let result = ListToolsResult { tools: definitions };
         JsonRpcResponse::success(id, json!(result))
@@ -738,20 +761,24 @@ impl McpServer {
     async fn handle_tools_call(&self, id: JsonRpcId, params: Option<Value>) -> JsonRpcResponse {
         let call_req: CallToolRequest = match params.and_then(|p| serde_json::from_value(p).ok()) {
             Some(req) => req,
-            None => return JsonRpcResponse::error(id, JsonRpcError::invalid_params("Missing tool call parameters")),
+            None => {
+                return JsonRpcResponse::error(
+                    id,
+                    JsonRpcError::invalid_params("Missing tool call parameters"),
+                );
+            }
         };
 
         let tools = self.tools.read().await;
         match tools.get(&call_req.name) {
-            Some((_, handler)) => {
-                match handler(call_req).await {
-                    Ok(result) => JsonRpcResponse::success(id, json!(result)),
-                    Err(e) => JsonRpcResponse::error(id, JsonRpcError::internal_error(e.to_string())),
-                }
-            }
-            None => JsonRpcResponse::error(id, JsonRpcError::method_not_found(format!(
-                "Tool not found: {}", call_req.name
-            ))),
+            Some((_, handler)) => match handler(call_req).await {
+                Ok(result) => JsonRpcResponse::success(id, json!(result)),
+                Err(e) => JsonRpcResponse::error(id, JsonRpcError::internal_error(e.to_string())),
+            },
+            None => JsonRpcResponse::error(
+                id,
+                JsonRpcError::method_not_found(format!("Tool not found: {}", call_req.name)),
+            ),
         }
     }
 
@@ -764,10 +791,16 @@ impl McpServer {
     }
 
     async fn handle_resources_read(&self, id: JsonRpcId, params: Option<Value>) -> JsonRpcResponse {
-        let read_req: ReadResourceRequest = match params.and_then(|p| serde_json::from_value(p).ok()) {
-            Some(req) => req,
-            None => return JsonRpcResponse::error(id, JsonRpcError::invalid_params("Missing read parameters")),
-        };
+        let read_req: ReadResourceRequest =
+            match params.and_then(|p| serde_json::from_value(p).ok()) {
+                Some(req) => req,
+                None => {
+                    return JsonRpcResponse::error(
+                        id,
+                        JsonRpcError::invalid_params("Missing read parameters"),
+                    );
+                }
+            };
 
         let result = ReadResourceResult {
             contents: vec![ResourceContent::Text {
@@ -789,7 +822,12 @@ impl McpServer {
     async fn handle_prompts_get(&self, id: JsonRpcId, params: Option<Value>) -> JsonRpcResponse {
         let get_req: GetPromptRequest = match params.and_then(|p| serde_json::from_value(p).ok()) {
             Some(req) => req,
-            None => return JsonRpcResponse::error(id, JsonRpcError::invalid_params("Missing prompt get parameters")),
+            None => {
+                return JsonRpcResponse::error(
+                    id,
+                    JsonRpcError::invalid_params("Missing prompt get parameters"),
+                );
+            }
         };
 
         let prompts = self.prompts.read().await;
@@ -806,9 +844,10 @@ impl McpServer {
                 };
                 JsonRpcResponse::success(id, json!(result))
             }
-            None => JsonRpcResponse::error(id, JsonRpcError::method_not_found(format!(
-                "Prompt not found: {}", get_req.name
-            ))),
+            None => JsonRpcResponse::error(
+                id,
+                JsonRpcError::method_not_found(format!("Prompt not found: {}", get_req.name)),
+            ),
         }
     }
 }
@@ -834,7 +873,9 @@ impl JsonRpcResponse {
         Self {
             jsonrpc: "2.0".to_string(),
             id: JsonRpcId::Null,
-            result: JsonRpcResult::Success { result: json!(null) },
+            result: JsonRpcResult::Success {
+                result: json!(null),
+            },
         }
     }
 }
@@ -891,7 +932,9 @@ impl<T: McpTransport> McpClient<T> {
             params: Some(json!(InitializeRequest {
                 protocol_version: "2024-11-05".to_string(),
                 capabilities: ClientCapabilities {
-                    roots: Some(RootsCapability { list_changed: false }),
+                    roots: Some(RootsCapability {
+                        list_changed: false
+                    }),
                     sampling: None,
                 },
                 client_info: self.config.client_info.clone(),
@@ -921,9 +964,11 @@ impl<T: McpTransport> McpClient<T> {
 
                 Ok(init_result)
             }
-            JsonRpcResult::Error { error } => {
-                Err(anyhow::anyhow!("MCP initialize failed: {} ({})", error.message, error.code))
-            }
+            JsonRpcResult::Error { error } => Err(anyhow::anyhow!(
+                "MCP initialize failed: {} ({})",
+                error.message,
+                error.code
+            )),
         }
     }
 
@@ -973,9 +1018,11 @@ impl<T: McpTransport> McpClient<T> {
                 let call_result: CallToolResult = serde_json::from_value(result)?;
                 Ok(call_result)
             }
-            JsonRpcResult::Error { error } => {
-                Err(anyhow::anyhow!("MCP tools/call '{}' failed: {}", name, error.message))
-            }
+            JsonRpcResult::Error { error } => Err(anyhow::anyhow!(
+                "MCP tools/call '{}' failed: {}",
+                name,
+                error.message
+            )),
         }
     }
 
@@ -997,9 +1044,10 @@ impl<T: McpTransport> McpClient<T> {
                 let list_result: ListResourcesResult = serde_json::from_value(result)?;
                 Ok(list_result.resources)
             }
-            JsonRpcResult::Error { error } => {
-                Err(anyhow::anyhow!("MCP resources/list failed: {}", error.message))
-            }
+            JsonRpcResult::Error { error } => Err(anyhow::anyhow!(
+                "MCP resources/list failed: {}",
+                error.message
+            )),
         }
     }
 
@@ -1202,7 +1250,8 @@ impl McpManager {
 
     async fn connect_server(&self, entry: &McpServerConfigEntry) -> Result<()> {
         let client = if let Some(ref pool) = self.shared_pool {
-            pool.get_or_create(&entry.name, &entry.command, &entry.args).await?
+            pool.get_or_create(&entry.name, &entry.command, &entry.args)
+                .await?
         } else {
             let transport = ProcessMcpTransport::spawn(&entry.command, &entry.args)?;
 
@@ -1246,17 +1295,25 @@ impl McpManager {
     }
 
     /// Call a tool on a specific MCP server
-    pub async fn call_tool(&self, mcp_tool_name: &str, arguments: Option<Value>) -> Result<CallToolResult> {
+    pub async fn call_tool(
+        &self,
+        mcp_tool_name: &str,
+        arguments: Option<Value>,
+    ) -> Result<CallToolResult> {
         let parts: Vec<&str> = mcp_tool_name.splitn(3, "__").collect();
         if parts.len() != 3 || parts[0] != "mcp" {
-            return Err(anyhow::anyhow!("Invalid MCP tool name format: {}", mcp_tool_name));
+            return Err(anyhow::anyhow!(
+                "Invalid MCP tool name format: {}",
+                mcp_tool_name
+            ));
         }
 
         let server_name = parts[1];
         let tool_name = parts[2];
 
         let clients = self.clients.read().await;
-        let client = clients.get(server_name)
+        let client = clients
+            .get(server_name)
             .ok_or_else(|| anyhow::anyhow!("MCP server not connected: {}", server_name))?;
 
         client.call_tool(tool_name, arguments).await
@@ -1317,7 +1374,10 @@ impl Default for McpBridgeConfig {
 
 impl McpBridge {
     pub fn new(config: McpBridgeConfig) -> Self {
-        let server = config.server_config.as_ref().map(|sc| Arc::new(McpServer::new(sc.clone())));
+        let server = config
+            .server_config
+            .as_ref()
+            .map(|sc| Arc::new(McpServer::new(sc.clone())));
 
         let manager_config = McpManagerConfig {
             servers: config.mcp_servers.clone(),
@@ -1399,17 +1459,25 @@ impl McpTool {
         let result = self.manager.call_tool(&self.name, arguments).await?;
         let duration_ms = start.elapsed().as_millis() as u64;
 
-        let output_text: Vec<String> = result.content.iter().map(|c| match c {
-            ToolCallContent::Text { text } => text.clone(),
-            ToolCallContent::Image { .. } => "[image]".to_string(),
-            ToolCallContent::Resource { uri, .. } => format!("[resource: {}]", uri),
-        }).collect();
+        let output_text: Vec<String> = result
+            .content
+            .iter()
+            .map(|c| match c {
+                ToolCallContent::Text { text } => text.clone(),
+                ToolCallContent::Image { .. } => "[image]".to_string(),
+                ToolCallContent::Resource { uri, .. } => format!("[resource: {}]", uri),
+            })
+            .collect();
 
         Ok(ToolResponse {
             success: result.is_error != Some(true),
             output: output_text.join("\n"),
             data: None,
-            exit_code: if result.is_error == Some(true) { Some(1) } else { Some(0) },
+            exit_code: if result.is_error == Some(true) {
+                Some(1)
+            } else {
+                Some(0)
+            },
             duration_ms,
             request_id: Uuid::new_v4().to_string(),
             tool_name: self.name.clone(),
@@ -1538,22 +1606,34 @@ impl AuditLogger {
             .iter()
             .filter(|e| {
                 if let Some(ref uid) = filter.user_id {
-                    if e.user_id.as_ref() != Some(uid) { return false; }
+                    if e.user_id.as_ref() != Some(uid) {
+                        return false;
+                    }
                 }
                 if let Some(ref sid) = filter.session_id {
-                    if e.session_id.as_ref() != Some(sid) { return false; }
+                    if e.session_id.as_ref() != Some(sid) {
+                        return false;
+                    }
                 }
                 if let Some(ref tn) = filter.tool_name {
-                    if &e.tool_name != tn { return false; }
+                    if &e.tool_name != tn {
+                        return false;
+                    }
                 }
                 if let Some(s) = filter.success {
-                    if e.success != s { return false; }
+                    if e.success != s {
+                        return false;
+                    }
                 }
                 if let Some(since) = filter.since {
-                    if e.timestamp < since { return false; }
+                    if e.timestamp < since {
+                        return false;
+                    }
                 }
                 if let Some(until) = filter.until {
-                    if e.timestamp > until { return false; }
+                    if e.timestamp > until {
+                        return false;
+                    }
                 }
                 true
             })
@@ -1579,8 +1659,16 @@ impl AuditLogger {
         } else {
             0.0
         };
-        let unique_tools = entries.iter().map(|e| e.tool_name.clone()).collect::<std::collections::HashSet<_>>().len();
-        let unique_users = entries.iter().filter_map(|e| e.user_id.clone()).collect::<std::collections::HashSet<_>>().len();
+        let unique_tools = entries
+            .iter()
+            .map(|e| e.tool_name.clone())
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        let unique_users = entries
+            .iter()
+            .filter_map(|e| e.user_id.clone())
+            .collect::<std::collections::HashSet<_>>()
+            .len();
 
         Ok(AuditLogStats {
             total_entries: total,

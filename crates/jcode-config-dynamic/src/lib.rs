@@ -11,31 +11,26 @@
 //! 4. **Feature Flag 服务**: GrowthBook 集成式动态开关
 
 mod config_merger;
+mod feature_flags;
 mod file_watcher;
 mod safe_writer;
-mod feature_flags;
 
 // Re-export public types
 pub use config_merger::{
-    ConfigMerger, MergedConfig, ConfigSourcePriority, 
-    MergeOptions, SecurityCheckResult,
+    ConfigMerger, ConfigSourcePriority, MergeOptions, MergedConfig, SecurityCheckResult,
 };
-pub use file_watcher::{ConfigFileWatcher, ConfigCache};
-pub use safe_writer::{
-    SafeConfigWriter, SafeWriteOptions, WriteProtectionError,
-};
-pub use feature_flags::{
-    FeatureFlagService, FeatureFlagValue, FeatureFlagConfig,
-};
+pub use feature_flags::{FeatureFlagConfig, FeatureFlagService, FeatureFlagValue};
+pub use file_watcher::{ConfigCache, ConfigFileWatcher};
+pub use safe_writer::{SafeConfigWriter, SafeWriteOptions, WriteProtectionError};
 
 // ============================================================================
 // 配置来源类型定义 (扩展 jcode-config-types)
 // ============================================================================
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use std::collections::HashMap;
 use serde_json::Value as JsonValue;
+use std::collections::HashMap;
+use std::path::PathBuf;
 
 /// 配置来源标识
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -70,7 +65,7 @@ pub struct MergedConfig {
 // ============================================================================
 
 /// 全局配置 (~/.jcode/config.json)
-/// 
+///
 /// 移植自 Claude Code GlobalConfig 类型, 保留 JCode 特有字段
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -93,10 +88,16 @@ pub struct GlobalConfig {
     #[serde(rename = "cachedStatsigGates", skip_serializing_if = "Option::is_none")]
     pub cached_statsig_gates: Option<HashMap<String, bool>>,
     /// 缓存的动态配置值
-    #[serde(rename = "cachedDynamicConfigs", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "cachedDynamicConfigs",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cached_dynamic_configs: Option<HashMap<String, JsonValue>>,
     /// 缓存的 GrowthBook features
-    #[serde(rename = "cachedGrowthBookFeatures", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "cachedGrowthBookFeatures",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cached_growthbook_features: Option<HashMap<String, String>>,
 
     // === UI/显示 ===

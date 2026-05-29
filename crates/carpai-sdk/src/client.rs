@@ -114,7 +114,11 @@ impl CarpAiClient {
 
         // Create rate limiter (semaphore-based)
         let permits = config.performance.rate_limit_per_second as usize;
-        let rate_limiter = Arc::new(tokio::sync::Semaphore::new(if permits > 0 { permits } else { 100 }));
+        let rate_limiter = Arc::new(tokio::sync::Semaphore::new(if permits > 0 {
+            permits
+        } else {
+            100
+        }));
 
         Ok(Self {
             config,
@@ -211,12 +215,17 @@ impl CarpAiClient {
                 Ok(response)
             }
             Err(e) => {
-                if e.is_recoverable() && self.config.offline.enabled && self.config.offline.queue_requests_when_offline {
+                if e.is_recoverable()
+                    && self.config.offline.enabled
+                    && self.config.offline.queue_requests_when_offline
+                {
                     self.queue_request(RequestType::Completion(request)).await?;
                     Err(CarpAiError::Offline {
                         message: "Server unavailable, request queued".to_string(),
                         queued: true,
-                        suggestion: Some("Request will be sent when connection is restored".to_string()),
+                        suggestion: Some(
+                            "Request will be sent when connection is restored".to_string(),
+                        ),
                     })
                 } else {
                     Err(e)
@@ -260,7 +269,10 @@ impl CarpAiClient {
     ///     Ok(())
     /// }
     /// ```
-    pub async fn chat_complete(&self, request: ChatCompletionRequest) -> Result<ChatCompletionResponse> {
+    pub async fn chat_complete(
+        &self,
+        request: ChatCompletionRequest,
+    ) -> Result<ChatCompletionResponse> {
         if !self.is_online() && self.config.offline.enabled {
             return Err(CarpAiError::Offline {
                 message: "Chat completion not available offline".to_string(),
@@ -343,10 +355,12 @@ impl CarpAiClient {
 
         match &result {
             Ok(_) => {
-                self.is_online.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.is_online
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
             }
             Err(_) => {
-                self.is_online.store(false, std::sync::atomic::Ordering::Relaxed);
+                self.is_online
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
             }
         }
 
@@ -354,7 +368,10 @@ impl CarpAiClient {
     }
 
     /// Handle completion in offline mode
-    async fn handle_offline_completion(&self, request: CompletionRequest) -> Result<CompletionResponse> {
+    async fn handle_offline_completion(
+        &self,
+        request: CompletionRequest,
+    ) -> Result<CompletionResponse> {
         if let Some(cached) = self.cache.get(&request) {
             tracing::info!("Using cached response for offline request");
             let mut response = cached;
@@ -384,7 +401,9 @@ impl CarpAiClient {
             return Err(CarpAiError::Offline {
                 message: "Request queue is full".to_string(),
                 queued: false,
-                suggestion: Some("Some requests may have been dropped. Try again later.".to_string()),
+                suggestion: Some(
+                    "Some requests may have been dropped. Try again later.".to_string(),
+                ),
             });
         }
 

@@ -2,8 +2,10 @@
 //!
 //! Run with: cargo bench -p carpai-sdk
 
+use carpai_sdk::{
+    CacheConfig, CacheManager, CompletionRequest, CompletionResponse, RequestId, TokenUsage,
+};
 use criterion::{black_box, criterion_group, criterion_main, Criterion, Throughput};
-use carpai_sdk::{CacheConfig, CacheManager, CompletionRequest, CompletionResponse, RequestId, TokenUsage};
 use std::time::Duration;
 
 fn create_test_request(prompt: &str) -> CompletionRequest {
@@ -140,7 +142,8 @@ fn bench_cache_concurrent(c: &mut Criterion) {
             for i in 0..10 {
                 let cache_clone = cache.clone();
                 let handle = std::thread::spawn(move || {
-                    let request = create_test_request(&format!("Thread {} Item {}", i, black_box(1)));
+                    let request =
+                        create_test_request(&format!("Thread {} Item {}", i, black_box(1)));
                     let response = create_test_response();
                     cache_clone.put(&request, response).unwrap();
                     cache_clone.get(&request);

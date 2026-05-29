@@ -255,11 +255,21 @@ impl std::str::FromStr for TransportType {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConnectionState {
     Pending,
-    Connected { capabilities: ServerCapabilities, server_info: Option<McpServerInfo> },
-    Disconnected { reason: String },
-    Failed { error: String, retryable: bool },
+    Connected {
+        capabilities: ServerCapabilities,
+        server_info: Option<McpServerInfo>,
+    },
+    Disconnected {
+        reason: String,
+    },
+    Failed {
+        error: String,
+        retryable: bool,
+    },
     Connecting,
-    Reconnecting { attempt: u32 },
+    Reconnecting {
+        attempt: u32,
+    },
 }
 
 impl ConnectionState {
@@ -272,7 +282,13 @@ impl ConnectionState {
     }
 
     pub fn can_reconnect(&self) -> bool {
-        matches!(self, Self::Failed { retryable: true, .. })
+        matches!(
+            self,
+            Self::Failed {
+                retryable: true,
+                ..
+            }
+        )
     }
 
     pub fn as_str(&self) -> &'static str {

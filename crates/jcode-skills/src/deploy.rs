@@ -95,7 +95,10 @@ impl DeploySkill {
         if !status.success() {
             anyhow::bail!("rsync exited with status: {}", status);
         }
-        Ok(format!("Deployed {} -> {}:{} (port {})", artifact_path, host, remote_path, port))
+        Ok(format!(
+            "Deployed {} -> {}:{} (port {})",
+            artifact_path, host, remote_path, port
+        ))
     }
 
     /// 执行 Docker 部署
@@ -111,7 +114,10 @@ impl DeploySkill {
             .await
             .map_err(|e| anyhow::anyhow!("Docker pull failed: {}", e))?;
         if !pull_status.success() {
-            anyhow::bail!("Docker pull failed: image '{}' not found or unavailable", image_name);
+            anyhow::bail!(
+                "Docker pull failed: image '{}' not found or unavailable",
+                image_name
+            );
         }
 
         // Stop & remove existing container (best-effort)
@@ -125,8 +131,16 @@ impl DeploySkill {
             .await;
 
         // Build docker run args using owned Strings
-        let mut args: Vec<String> = vec!["run", "-d", "--name", container_name, "--restart=unless-stopped"]
-            .into_iter().map(String::from).collect();
+        let mut args: Vec<String> = vec![
+            "run",
+            "-d",
+            "--name",
+            container_name,
+            "--restart=unless-stopped",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
         for port_mapping in ports {
             args.push("-p".to_string());
             args.push(port_mapping.clone());
@@ -143,7 +157,10 @@ impl DeploySkill {
             anyhow::bail!("Docker run exited with status: {}", run_status);
         }
 
-        Ok(format!("Docker container '{}' started from '{}'", container_name, image_name))
+        Ok(format!(
+            "Docker container '{}' started from '{}'",
+            container_name, image_name
+        ))
     }
 
     /// Kubernetes 部署（支持 apply/helm 两种模式）
@@ -153,7 +170,9 @@ impl DeploySkill {
     ) -> anyhow::Result<String> {
         match kube_config.mode {
             K8sDeployMode::Helm => {
-                let release_name = kube_config.helm_release_name.as_deref()
+                let release_name = kube_config
+                    .helm_release_name
+                    .as_deref()
                     .unwrap_or("my-release");
                 let mut args: Vec<String> = vec![
                     "upgrade".to_string(),
@@ -173,10 +192,17 @@ impl DeploySkill {
                 if !status.success() {
                     anyhow::bail!("helm upgrade exited with status: {}", status);
                 }
-                Ok(format!("Helm release '{}' deployed from {}", release_name, manifest_path))
+                Ok(format!(
+                    "Helm release '{}' deployed from {}",
+                    release_name, manifest_path
+                ))
             }
             K8sDeployMode::Apply => {
-                let mut args: Vec<String> = vec!["apply".to_string(), "-f".to_string(), manifest_path.to_string()];
+                let mut args: Vec<String> = vec![
+                    "apply".to_string(),
+                    "-f".to_string(),
+                    manifest_path.to_string(),
+                ];
                 if let Some(ref ns) = kube_config.namespace {
                     args.push("--namespace".to_string());
                     args.push(ns.clone());
@@ -189,7 +215,10 @@ impl DeploySkill {
                 if !status.success() {
                     anyhow::bail!("kubectl apply exited with status: {}", status);
                 }
-                Ok(format!("Kubernetes manifests applied from {}", manifest_path))
+                Ok(format!(
+                    "Kubernetes manifests applied from {}",
+                    manifest_path
+                ))
             }
         }
     }
@@ -198,7 +227,10 @@ impl DeploySkill {
     fn parse_deploy_config(params: &HashMap<String, String>) -> DeployConfig {
         DeployConfig {
             target: DeployTarget::from_str(
-                params.get("deploy_target").map(|s| s.as_str()).unwrap_or("local"),
+                params
+                    .get("deploy_target")
+                    .map(|s| s.as_str())
+                    .unwrap_or("local"),
             ),
             artifact_path: params
                 .get("artifact_path")
@@ -241,7 +273,10 @@ impl DeploySkill {
                 .await
                 .map_err(|_| anyhow::anyhow!("Failed to check prerequisite: {}", cmd))?;
             if !output.status.success() {
-                anyhow::bail!("Required command not found: {}. Please install it first.", cmd);
+                anyhow::bail!(
+                    "Required command not found: {}. Please install it first.",
+                    cmd
+                );
             }
         }
         Ok(())
@@ -272,10 +307,19 @@ impl KuDeployConfig {
     fn from_params(params: &HashMap<String, String>) -> Self {
         Self {
             mode: K8sDeployMode::from_str(
-                params.get("k8s_mode").map(|s| s.as_str()).unwrap_or("apply"),
+                params
+                    .get("k8s_mode")
+                    .map(|s| s.as_str())
+                    .unwrap_or("apply"),
             ),
-            namespace: params.get("k8s_namespace").cloned().filter(|s| !s.is_empty()),
-            helm_release_name: params.get("helm_release_name").cloned().filter(|s| !s.is_empty()),
+            namespace: params
+                .get("k8s_namespace")
+                .cloned()
+                .filter(|s| !s.is_empty()),
+            helm_release_name: params
+                .get("helm_release_name")
+                .cloned()
+                .filter(|s| !s.is_empty()),
         }
     }
 }
@@ -309,7 +353,10 @@ impl Skill for DeploySkill {
 
         let message = match config.target {
             DeployTarget::Local => {
-                let target_dir = input.parameters.get("target_dir").cloned()
+                let target_dir = input
+                    .parameters
+                    .get("target_dir")
+                    .cloned()
                     .unwrap_or_else(|| "./deploy".to_string());
                 Self::deploy_local(&config.artifact_path, &target_dir).await?
             }
@@ -317,13 +364,24 @@ impl Skill for DeploySkill {
                 if config.host.is_empty() {
                     anyhow::bail!("host required for SSH deploy");
                 }
-                Self::deploy_ssh(&config.artifact_path, &config.host, &config.remote_path, config.port).await?
+                Self::deploy_ssh(
+                    &config.artifact_path,
+                    &config.host,
+                    &config.remote_path,
+                    config.port,
+                )
+                .await?
             }
             DeployTarget::Docker => {
                 if config.docker_image.is_empty() || config.container_name.is_empty() {
                     anyhow::bail!("docker_image and container_name required for Docker deploy");
                 }
-                Self::deploy_docker(&config.docker_image, &config.container_name, &config.port_mappings).await?
+                Self::deploy_docker(
+                    &config.docker_image,
+                    &config.container_name,
+                    &config.port_mappings,
+                )
+                .await?
             }
             DeployTarget::Kubernetes => {
                 let kube_cfg = KuDeployConfig::from_params(&input.parameters);
@@ -331,10 +389,8 @@ impl Skill for DeploySkill {
             }
         };
 
-        let metrics: HashMap<String, f64> = [
-            ("deploy_target".into(), config.target as usize as f64),
-        ]
-        .into();
+        let metrics: HashMap<String, f64> =
+            [("deploy_target".into(), config.target as usize as f64)].into();
 
         tracing::info!("[Deploy] {}", message);
 

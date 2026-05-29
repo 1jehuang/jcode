@@ -1,16 +1,14 @@
-//! OpenTelemetry Unified Observability
+//! Observability (Metrics + Tracing + Health)
 //!
-//! Provides unified export for:
-//! - Traces → Jaeger/Tempo
-//! - Metrics → Prometheus/VictoriaMetrics
-//! - Logs → Loki/Elasticsearch
+//! This module provides observability infrastructure for CarpAI Server:
+//! - Prometheus metrics collection
+//! - OpenTelemetry distributed tracing
+//! - gRPC/HTTP health checks
 
-pub mod config;
-pub mod logger;
 pub mod metrics;
-pub mod tracer;
+pub mod tracing;
+pub mod health;
 
-pub use config::ObservabilityConfig;
-pub use logger::{init_logger, shutdown_logger};
-pub use metrics::{init_metrics, shutdown_metrics};
-pub use tracer::{init_tracer, shutdown_tracer};
+pub use metrics::{MetricsCollector, register_metrics};
+pub use tracing::init_tracing;
+pub use health::{HealthChecker, HealthStatus, ServiceHealth};

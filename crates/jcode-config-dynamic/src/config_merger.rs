@@ -45,7 +45,7 @@ impl ConfigMerger {
     ///
     /// # Arguments
     /// * `sources` - 按 (优先级, 值) 排列的配置源列表
-    /// 
+    ///
     /// # Returns
     /// 包含合并结果和来源映射的 `MergedConfig`
     pub fn merge(sources: Vec<(ConfigSourcePriority, JsonValue)>) -> MergedConfig {
@@ -68,20 +68,13 @@ impl ConfigMerger {
         let mut source_map = HashMap::new();
 
         for (priority, value) in &sources {
-            result = Self::deep_merge(
-                result.clone(),
-                value.clone(),
-                &options,
-            );
+            result = Self::deep_merge(result.clone(), value.clone(), &options);
 
             // 记录每个顶层 key 的来源优先级
             if let Some(obj) = result.as_object() {
                 for key in obj.keys() {
                     if !source_map.contains_key(key) {
-                        source_map.insert(
-                            key.to_string(),
-                            *priority,
-                        );
+                        source_map.insert(key.to_string(), *priority);
                     }
                 }
             }
@@ -93,7 +86,10 @@ impl ConfigMerger {
             source_map.len()
         );
 
-        MergedConfig { value: result, source_map }
+        MergedConfig {
+            value: result,
+            source_map,
+        }
     }
 
     /// 深度合并两个 JSON 值
@@ -105,17 +101,10 @@ impl ConfigMerger {
     fn deep_merge(base: JsonValue, override_val: JsonValue, options: &MergeOptions) -> JsonValue {
         match (&base, &override_val) {
             // 两个都是 Object -> 递归合并
-            (
-                JsonValue::Object(mut base_map),
-                JsonValue::Object(override_map),
-            ) => {
+            (JsonValue::Object(mut base_map), JsonValue::Object(override_map)) => {
                 for (key, val) in override_map {
                     let merged = if base_map.contains_key(key) {
-                        Self::deep_merge(
-                            base_map.remove(key).unwrap(),
-                            val.clone(),
-                            options,
-                        )
+                        Self::deep_merge(base_map.remove(key).unwrap(), val.clone(), options)
                     } else {
                         val.clone()
                     };
@@ -162,7 +151,7 @@ impl ConfigMerger {
     }
 
     /// 为数组元素生成唯一键用于去重
-    /// 
+    ///
     /// 对于对象使用 JSON 序列化作为 key
     /// 对于基本类型直接用字符串表示
     fn array_item_key(item: &JsonValue) -> String {
@@ -176,7 +165,7 @@ impl ConfigMerger {
     }
 
     /// 执行安全敏感检查
-    /// 
+    ///
     /// 移植自 Claude Code hasSkipDangerousModePermissionPrompt():
     /// ```typescript
     /// // projectSettings 被排除在某些安全敏感检查之外

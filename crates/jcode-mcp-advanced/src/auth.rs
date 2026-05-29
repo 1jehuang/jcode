@@ -122,23 +122,34 @@ impl McpAuthManager {
 
     /// 获取客户端信息
     pub fn get_client_info(&self, server_name: &str) -> Option<McpOAuthClientInfo> {
-        self.clients.lock().unwrap_or_else(|e| e.into_inner()).get(server_name).cloned()
+        self.clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(server_name)
+            .cloned()
     }
 
     /// 启动 PKCE OAuth 流程
     /// 源自 Claude Code 的 `performMCPOAuthFlow()`
-    pub fn start_pkce_flow(&self, server_name: &str, redirect_uri: &str) -> anyhow::Result<PkceChallenge> {
+    pub fn start_pkce_flow(
+        &self,
+        server_name: &str,
+        redirect_uri: &str,
+    ) -> anyhow::Result<PkceChallenge> {
         let code_verifier = generate_code_verifier();
         let code_challenge = sha256_base64_url(&code_verifier);
         let state = uuid::Uuid::new_v4().to_string();
 
         let mut verifiers = self.verifiers.lock().unwrap_or_else(|e| e.into_inner());
-        verifiers.insert(server_name.to_string(), PkceState {
-            code_verifier,
-            state: state.clone(),
-            redirect_uri: redirect_uri.to_string(),
-            created_at: Instant::now(),
-        });
+        verifiers.insert(
+            server_name.to_string(),
+            PkceState {
+                code_verifier,
+                state: state.clone(),
+                redirect_uri: redirect_uri.to_string(),
+                created_at: Instant::now(),
+            },
+        );
 
         Ok(PkceChallenge {
             code_challenge,
@@ -157,7 +168,8 @@ impl McpAuthManager {
         received_state: &str,
     ) -> anyhow::Result<()> {
         let mut verifiers = self.verifiers.lock().unwrap_or_else(|e| e.into_inner());
-        let pkce = verifiers.remove(server_name)
+        let pkce = verifiers
+            .remove(server_name)
             .ok_or_else(|| anyhow::anyhow!("No PKCE flow in progress for '{}'", server_name))?;
 
         // 验证 state 防止 CSRF
@@ -189,7 +201,11 @@ impl McpAuthManager {
 
     /// 获取 PKCE verifier（用于回调）
     pub fn get_pkce_verifier(&self, server_name: &str) -> Option<PkceState> {
-        self.verifiers.lock().unwrap_or_else(|e| e.into_inner()).get(server_name).cloned()
+        self.verifiers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(server_name)
+            .cloned()
     }
 
     /// 清理过期的 PKCE verifier
@@ -206,7 +222,9 @@ impl McpAuthManager {
 }
 
 impl Default for McpAuthManager {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// PKCE Challenge 参数
@@ -274,7 +292,9 @@ mod tests {
     #[test]
     fn test_pkce_flow() {
         let mgr = McpAuthManager::new();
-        let challenge = mgr.start_pkce_flow("test-server", "http://localhost:12345/callback").unwrap();
+        let challenge = mgr
+            .start_pkce_flow("test-server", "http://localhost:12345/callback")
+            .unwrap();
 
         assert_eq!(challenge.code_challenge_method, "S256");
         assert!(!challenge.state.is_empty());
@@ -321,13 +341,16 @@ mod tests {
     #[test]
     fn test_invalidate() {
         let mgr = McpAuthManager::new();
-        mgr.save_tokens("server-1", McpOAuthTokens {
-            access_token: "abc".into(),
-            refresh_token: None,
-            expires_at: None,
-            scope: None,
-            token_type: "Bearer".into(),
-        });
+        mgr.save_tokens(
+            "server-1",
+            McpOAuthTokens {
+                access_token: "abc".into(),
+                refresh_token: None,
+                expires_at: None,
+                scope: None,
+                token_type: "Bearer".into(),
+            },
+        );
         mgr.invalidate_tokens("server-1");
         assert!(mgr.get_tokens("server-1").is_none());
     }
@@ -342,11 +365,14 @@ mod tests {
     #[test]
     fn test_client_info() {
         let mgr = McpAuthManager::new();
-        mgr.save_client_info("server-1", McpOAuthClientInfo {
-            client_id: "my-client".into(),
-            client_secret: Some("secret".into()),
-            redirect_uri: "http://localhost:12345/callback".into(),
-        });
+        mgr.save_client_info(
+            "server-1",
+            McpOAuthClientInfo {
+                client_id: "my-client".into(),
+                client_secret: Some("secret".into()),
+                redirect_uri: "http://localhost:12345/callback".into(),
+            },
+        );
         let info = mgr.get_client_info("server-1");
         assert!(info.is_some());
         assert_eq!(info.unwrap().client_id, "my-client");

@@ -17,9 +17,9 @@
 //! ```
 
 use super::*;
-use std::collections::{HashSet};
 use std::cmp::Ordering;
-use tracing::{info, debug, warn};
+use std::collections::HashSet;
+use tracing::{debug, info, warn};
 
 // ============================================================================
 // 层分配器主结构体
@@ -321,7 +321,9 @@ impl LayerAllocator {
 
     /// 是否存在完整 pipeline
     pub fn has_full_pipeline(&self, _nodes: &[&NodeInfo]) -> bool {
-        self.pipelines.iter().any(|p| p.is_complete(self.total_layers))
+        self.pipelines
+            .iter()
+            .any(|p| p.is_complete(self.total_layers))
     }
 
     // ========================================================================
@@ -446,8 +448,8 @@ impl LayerAllocator {
         // 后缀和 (用于剪枝)
         let mut suffix_sum = vec![0usize; n + 1];
         for i in (0..n).rev() {
-            suffix_sum[i] =
-                suffix_sum[i + 1] + self.estimate_node_capacity(&self.active_nodes[i], true) as usize;
+            suffix_sum[i] = suffix_sum[i + 1]
+                + self.estimate_node_capacity(&self.active_nodes[i], true) as usize;
         }
 
         let max_pipes = std::cmp::min(n, suffix_sum[0] / L);
@@ -459,7 +461,7 @@ impl LayerAllocator {
         let mut best_score: f64 = f64::NEG_INFINITY;
         let mut best_k = 1;
         let mut best_path: std::collections::HashMap<
-            (usize, Vec<i32>, usize),   // (gpu_index, open_residuals, finished)
+            (usize, Vec<i32>, usize), // (gpu_index, open_residuals, finished)
             DpAction,
         > = std::collections::HashMap::new();
 
@@ -473,10 +475,7 @@ impl LayerAllocator {
 
             if s_star < f64::INFINITY {
                 let score = (k_target * k_target) as f64 / s_star;
-                debug!(
-                    "[DP] k={} -> s*={}, score={:.2}",
-                    k_target, s_star, score
-                );
+                debug!("[DP] k={} -> s*={}, score={:.2}", k_target, s_star, score);
                 if score > best_score {
                     best_score = score;
                     best_k = k_target;
@@ -519,8 +518,7 @@ impl LayerAllocator {
         n: usize,
         #[allow(non_snake_case)] L: usize,
         suffix_sum: &[usize],
-    ) -> Result<std::collections::HashMap<(usize, Vec<i32>, usize), DpAction>, SchedulerError>
-    {
+    ) -> Result<std::collections::HashMap<(usize, Vec<i32>, usize), DpAction>, SchedulerError> {
         use std::collections::HashMap;
         let mut memo: HashMap<(usize, Vec<i32>, usize), DpAction> = HashMap::new();
 
@@ -543,8 +541,10 @@ impl LayerAllocator {
             // 终止条件: 所有 pipeline 都完成且没有开放的
             if finished == k_target && open_residuals.is_empty() {
                 memo.entry((i, open_residuals, finished))
-                    .or_insert_with(|| DpAction { kind: DpActionKind::Done, min_cost: 0.0 })
-                ;
+                    .or_insert_with(|| DpAction {
+                        kind: DpActionKind::Done,
+                        min_cost: 0.0,
+                    });
                 return 0.0;
             }
 
@@ -562,11 +562,26 @@ impl LayerAllocator {
                 return f64::INFINITY;
             }
 
-            let cap_i = allocator.estimate_node_capacity(&allocator.active_nodes[i], /*is_start*/ true) as i32;
+            let cap_i = allocator
+                .estimate_node_capacity(&allocator.active_nodes[i], /*is_start*/ true)
+                as i32;
 
             // Option 1: 跳过此节点
-            let mut best = solve(i + 1, open_residuals.clone(), finished, k_target, n, L, suffix_sum, allocator, memo);
-            let mut best_action = DpAction { kind: DpActionKind::Skip, min_cost: best };
+            let mut best = solve(
+                i + 1,
+                open_residuals.clone(),
+                finished,
+                k_target,
+                n,
+                L,
+                suffix_sum,
+                allocator,
+                memo,
+            );
+            let mut best_action = DpAction {
+                kind: DpActionKind::Skip,
+                min_cost: best,
+            };
 
             // Option 2: 分配到已有的开放 pipeline
             for j in 0..open_residuals.len() {
@@ -574,58 +589,132 @@ impl LayerAllocator {
 
                 if r_after <= 0 {
                     // 尝试关闭 (加上 LM Head)
-                    let cap_close = allocator.estimate_node_capacity(&allocator.active_nodes[i], /*lm_head=*/ false) as i64;
+                    let cap_close = allocator
+                        .estimate_node_capacity(&allocator.active_nodes[i], /*lm_head=*/ false)
+                        as i64;
                     let r_after_close = open_residuals[j] - cap_close as i32;
 
                     if r_after_close <= 0 {
                         let mut new_open = open_residuals.clone();
                         new_open.remove(j);
-                        let cost = 1.0 + solve(i + 1, new_open, finished + 1, k_target, n, L, suffix_sum, allocator, memo);
+                        let cost = 1.0
+                            + solve(
+                                i + 1,
+                                new_open,
+                                finished + 1,
+                                k_target,
+                                n,
+                                L,
+                                suffix_sum,
+                                allocator,
+                                memo,
+                            );
                         if cost < best {
                             best = cost;
-                            best_action = DpAction { kind: DpActionKind::AssignToExisting(j, true), min_cost: cost };
+                            best_action = DpAction {
+                                kind: DpActionKind::AssignToExisting(j, true),
+                                min_cost: cost,
+                            };
                         }
                     } else {
                         let mut new_open = open_residuals.clone();
                         new_open[j] = r_after_close;
                         new_open.sort();
-                        let cost = 1.0 + solve(i + 1, new_open, finished, k_target, n, L, suffix_sum, allocator, memo);
+                        let cost = 1.0
+                            + solve(
+                                i + 1,
+                                new_open,
+                                finished,
+                                k_target,
+                                n,
+                                L,
+                                suffix_sum,
+                                allocator,
+                                memo,
+                            );
                         if cost < best {
                             best = cost;
-                            best_action = DpAction { kind: DpActionKind::AssignToExisting(j, false), min_cost: cost };
+                            best_action = DpAction {
+                                kind: DpActionKind::AssignToExisting(j, false),
+                                min_cost: cost,
+                            };
                         }
                     }
                 } else {
                     let mut new_open = open_residuals.clone();
                     new_open[j] = r_after;
                     new_open.sort();
-                    let cost = 1.0 + solve(i + 1, new_open, finished, k_target, n, L, suffix_sum, allocator, memo);
+                    let cost = 1.0
+                        + solve(
+                            i + 1,
+                            new_open,
+                            finished,
+                            k_target,
+                            n,
+                            L,
+                            suffix_sum,
+                            allocator,
+                            memo,
+                        );
                     if cost < best {
                         best = cost;
-                        best_action = DpAction { kind: DpActionKind::AssignToExisting(j, false), min_cost: cost };
+                        best_action = DpAction {
+                            kind: DpActionKind::AssignToExisting(j, false),
+                            min_cost: cost,
+                        };
                     }
                 }
             }
 
             // Option 3: 开启新的 pipeline
             if new_needed > 0 {
-                let c_start = allocator.estimate_node_capacity(&allocator.active_nodes[i], /*input_embed=*/ true) as i64;
+                let c_start = allocator
+                    .estimate_node_capacity(&allocator.active_nodes[i], /*input_embed=*/ true)
+                    as i64;
                 let r_new = L as i64 - c_start;
 
                 if r_new <= 0 {
-                    let cost = 1.0 + solve(i + 1, open_residuals.clone(), finished + 1, k_target, n, L, suffix_sum, allocator, memo);
+                    let cost = 1.0
+                        + solve(
+                            i + 1,
+                            open_residuals.clone(),
+                            finished + 1,
+                            k_target,
+                            n,
+                            L,
+                            suffix_sum,
+                            allocator,
+                            memo,
+                        );
                     if cost < best {
                         best = cost;
-                        best_action = DpAction { kind: DpActionKind::StartNew(0, true), min_cost: cost };
+                        best_action = DpAction {
+                            kind: DpActionKind::StartNew(0, true),
+                            min_cost: cost,
+                        };
                     }
                 } else {
                     let mut new_open = open_residuals.clone();
                     new_open.push(r_new as i32);
                     new_open.sort();
-                    let cost = 1.0 + solve(i + 1, new_open, finished, k_target, n, L, suffix_sum, allocator, memo);
+                    let cost = 1.0
+                        + solve(
+                            i + 1,
+                            new_open,
+                            finished,
+                            k_target,
+                            n,
+                            L,
+                            suffix_sum,
+                            allocator,
+                            memo,
+                        );
                     if cost < best {
                         best = cost;
-                        best_action = DpAction { kind: DpActionKind::StartNew(r_new, false), min_cost: cost };
+                        best_action = DpAction {
+                            kind: DpActionKind::StartNew(r_new, false),
+                            min_cost: cost,
+                        };
                     }
                 }
             }
@@ -651,13 +740,24 @@ impl LayerAllocator {
         let mut i = 0usize;
 
         while i < n && finished < best_k {
-            let key = ({
-                let mut ol: Vec<i64> = open_list.iter().map(|(r, _)| *r).collect();
-                ol.sort();
-                ol
-            }, finished);
+            let key = (
+                {
+                    let mut ol: Vec<i64> = open_list.iter().map(|(r, _)| *r).collect();
+                    ol.sort();
+                    ol
+                },
+                finished,
+            );
 
-            let action = path.get(&(i, key.0.clone().into_iter().map(|x| x as i32).collect::<Vec<i32>>(), key.1));
+            let action = path.get(&(
+                i,
+                key.0
+                    .clone()
+                    .into_iter()
+                    .map(|x| x as i32)
+                    .collect::<Vec<i32>>(),
+                key.1,
+            ));
 
             match action.map(|a| a.kind.clone()) {
                 Some(DpActionKind::Done) | Some(DpActionKind::Skip) => {
@@ -753,7 +853,14 @@ impl LayerAllocator {
             .map(|(&c, &p)| if p > 0.0 { c as f64 / p } else { f64::INFINITY })
             .fold(0.0f64, |a, b| a.max(b));
 
-        let lam = binary_search_lambda(&caps, &powers, L as f64, lo, hi, self.water_filling_max_iters);
+        let lam = binary_search_lambda(
+            &caps,
+            &powers,
+            L as f64,
+            lo,
+            hi,
+            self.water_filling_max_iters,
+        );
 
         debug!("[WaterFilling] λ = {:.6}", lam);
 
@@ -790,10 +897,7 @@ impl LayerAllocator {
             }
         } else if remaining < 0 {
             // 不应发生 (floor 之和 ≤ L)
-            warn!(
-                "[WaterFilling] 整数化异常: 剩余 {} (应为 ≥ 0)",
-                remaining
-            );
+            warn!("[WaterFilling] 整数化异常: 剩余 {} (应为 ≥ 0)", remaining);
         }
 
         // 5. 安全钳位检查
@@ -850,9 +954,7 @@ impl LayerAllocator {
     // ========================================================================
 
     fn init_layer_loads(&mut self) {
-        self.layer_loads = (0..self.total_layers)
-            .map(LayerLoad::new)
-            .collect();
+        self.layer_loads = (0..self.total_layers).map(LayerLoad::new).collect();
     }
 
     fn get_lightest_layer(&self) -> Option<&LayerLoad> {
@@ -861,11 +963,17 @@ impl LayerAllocator {
             .min_by_key(|l| (l.current_kv_size, l.layer_id))
     }
 
-    fn get_pipeline_nodes(&self, pipeline_idx: usize) -> Result<Vec<Arc<NodeInfo>>, SchedulerError> {
+    fn get_pipeline_nodes(
+        &self,
+        pipeline_idx: usize,
+    ) -> Result<Vec<Arc<NodeInfo>>, SchedulerError> {
         let pipe = self
             .pipelines
             .get(pipeline_idx)
-            .ok_or(SchedulerError::AllocationFailed(format!("Pipeline {} 不存在", pipeline_idx)))?;
+            .ok_or(SchedulerError::AllocationFailed(format!(
+                "Pipeline {} 不存在",
+                pipeline_idx
+            )))?;
 
         pipe.node_ids
             .iter()
@@ -945,19 +1053,13 @@ impl LayerAllocator {
     /// 2. 清除该节点托管的所有层
     /// 3. 检查是否需要全局重平衡
     /// 4. 如果需要, 执行全局重平衡以恢复完整的 Pipeline
-    pub fn remove_node_and_rebalance(
-        &mut self,
-        node_id: NodeId,
-    ) -> Result<(), SchedulerError> {
-        info!(
-            "[LayerAllocator] 开始移除节点 {} 并重新平衡",
-            node_id
-        );
+    pub fn remove_node_and_rebalance(&mut self, node_id: NodeId) -> Result<(), SchedulerError> {
+        info!("[LayerAllocator] 开始移除节点 {} 并重新平衡", node_id);
 
         // 1. 从活跃节点列表中移除
         let initial_count = self.active_nodes.len();
         self.active_nodes.retain(|n| n.node_id != node_id);
-        
+
         if self.active_nodes.len() == initial_count {
             warn!("[LayerAllocator] 节点 {} 不在活跃列表中", node_id);
             return Err(SchedulerError::NodeNotFound(node_id));
@@ -980,19 +1082,18 @@ impl LayerAllocator {
 
         // 3. 检查是否仍然有完整 Pipeline 并决定是否需要重平衡
         let total_layers = self.total_layers;
-        
+
         // 预先计算节点引用并检查
-        let nodes_refs_for_check: Vec<&NodeInfo> = self.active_nodes.iter().map(|n| n.as_ref()).collect();
+        let nodes_refs_for_check: Vec<&NodeInfo> =
+            self.active_nodes.iter().map(|n| n.as_ref()).collect();
         let needs_rebalance = total_layers > 0 && !self.has_full_pipeline(&nodes_refs_for_check);
-        
+
         // 清除借用
         drop(nodes_refs_for_check);
 
         if needs_rebalance {
-            warn!(
-                "[LayerAllocator] 移除节点后 Pipeline 不完整, 需要全局重平衡"
-            );
-            
+            warn!("[LayerAllocator] 移除节点后 Pipeline 不完整, 需要全局重平衡");
+
             // 4. 执行全局重平衡
             self.global_rebalance()?;
         } else {
@@ -1043,15 +1144,13 @@ impl LayerAllocator {
 
         // 尝试将未覆盖的层分配给现有节点
         let nodes_refs: Vec<&NodeInfo> = self.active_nodes.iter().map(|n| n.as_ref()).collect();
-        
+
         // 简单的贪心修复: 找到容量最大的节点来接管这些层
-        if let Some(best_node) = nodes_refs.into_iter()
-            .max_by(|a, b| {
-                let cap_a = self.estimate_node_capacity(a, false);
-                let cap_b = self.estimate_node_capacity(b, false);
-                cap_a.cmp(&cap_b)
-            }) 
-        {
+        if let Some(best_node) = nodes_refs.into_iter().max_by(|a, b| {
+            let cap_a = self.estimate_node_capacity(a, false);
+            let cap_b = self.estimate_node_capacity(b, false);
+            cap_a.cmp(&cap_b)
+        }) {
             info!(
                 "[LayerAllocator] 使用节点 {} 接管 {} 个未覆盖的层",
                 best_node.node_id,
@@ -1083,7 +1182,7 @@ enum DpActionKind {
     Skip,
     AssignToExisting(usize, bool), // (pipeline_index, closed)
     #[allow(dead_code)]
-    StartNew(i64, bool),           // (residual, closed immediately)
+    StartNew(i64, bool), // (residual, closed immediately)
 }
 
 #[derive(Debug, Clone)]
@@ -1178,11 +1277,7 @@ mod tests {
         let nodes = make_test_nodes();
         let node_refs: Vec<&NodeInfo> = nodes.iter().collect();
 
-        let mut allocator = LayerAllocator::new(
-            AllocationStrategy::Greedy,
-            0.25,
-            40,
-        );
+        let mut allocator = LayerAllocator::new(AllocationStrategy::Greedy, 0.25, 40);
 
         let result = allocator.allocate_from_standby(&node_refs, 12);
         assert!(result.is_ok(), "贪心分配应成功");
@@ -1194,11 +1289,7 @@ mod tests {
         let nodes = make_test_nodes();
         let node_refs: Vec<&NodeInfo> = nodes.iter().collect();
 
-        let mut allocator = LayerAllocator::new(
-            AllocationStrategy::DynamicProgramming,
-            0.25,
-            40,
-        );
+        let mut allocator = LayerAllocator::new(AllocationStrategy::DynamicProgramming, 0.25, 40);
 
         let result = allocator.allocate_from_standby(&node_refs, 12);
         assert!(result.is_ok());
@@ -1266,18 +1357,18 @@ mod tests {
         let node_refs: Vec<&NodeInfo> = nodes.iter().collect();
 
         let mut allocator = LayerAllocator::new(AllocationStrategy::Greedy, 0.25, 40);
-        
+
         // 先进行分配
         allocator.allocate_from_standby(&node_refs, 12).unwrap();
         assert!(!allocator.pipelines().is_empty());
-        
+
         // 移除第一个节点
         let first_node_id = nodes[0].node_id;
         let result = allocator.remove_node_and_rebalance(first_node_id);
-        
+
         // 移除应该成功
         assert!(result.is_ok(), "节点移除应该成功");
-        
+
         // 验证节点已被移除
         assert_eq!(allocator.active_nodes.len(), nodes.len() - 1);
     }
@@ -1289,11 +1380,11 @@ mod tests {
 
         let mut allocator = LayerAllocator::new(AllocationStrategy::Greedy, 0.25, 40);
         allocator.allocate_from_standby(&node_refs, 12).unwrap();
-        
+
         // 尝试移除不存在的节点
         let fake_id = uuid::Uuid::new_v4();
         let result = allocator.remove_node_and_rebalance(fake_id);
-        
+
         assert!(result.is_err(), "移除不存在的节点应该失败");
     }
 
@@ -1304,17 +1395,17 @@ mod tests {
 
         let mut allocator = LayerAllocator::new(AllocationStrategy::Greedy, 0.25, 40);
         allocator.allocate_from_standby(&node_refs, 12).unwrap();
-        
+
         // 模拟某些层失去托管（手动清除）
         if let Some(layer) = allocator.layer_loads.get_mut(0) {
             layer.hosting_nodes.clear();
             layer.current_kv_size = 0;
         }
-        
+
         // 尝试修复
         let result = allocator.repair_pipeline_gaps();
         assert!(result.is_ok());
-        
+
         // 验证第0层现在有节点托管
         if let Some(layer) = allocator.layer_loads.get(0) {
             assert!(layer.host_count() > 0, "修复后第0层应该有节点托管");

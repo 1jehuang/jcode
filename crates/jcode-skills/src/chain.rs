@@ -27,10 +27,16 @@ pub struct ChainCaller<'a> {
 }
 
 impl<'a> ChainCaller<'a> {
-    pub fn new(engine: &'a SkillsEngine) -> Self { Self { engine } }
+    pub fn new(engine: &'a SkillsEngine) -> Self {
+        Self { engine }
+    }
 
     /// 按顺序执行技能链，自动将前一个技能的产物传递给下一个技能
-    pub async fn execute(&self, skill_names: &[&str], context: ChainContext) -> anyhow::Result<ChainResult> {
+    pub async fn execute(
+        &self,
+        skill_names: &[&str],
+        context: ChainContext,
+    ) -> anyhow::Result<ChainResult> {
         let mut results = Vec::new();
         let mut all_success = true;
         let mut summary = String::new();
@@ -46,12 +52,21 @@ impl<'a> ChainCaller<'a> {
                 }
             };
 
-            tracing::info!("[Chain] Step {}/{}: {} ({})", i + 1, skill_names.len(), name, skill.description());
+            tracing::info!(
+                "[Chain] Step {}/{}: {} ({})",
+                i + 1,
+                skill_names.len(),
+                name,
+                skill.description()
+            );
 
             // 将累积产物和上下文注入参数
             let mut parameters = context.extra.clone();
             if !accumulated_artifacts.is_empty() {
-                parameters.insert("prev_artifacts".to_string(), accumulated_artifacts.join(","));
+                parameters.insert(
+                    "prev_artifacts".to_string(),
+                    accumulated_artifacts.join(","),
+                );
             }
             parameters.insert("project_root".to_string(), context.project_root.clone());
             parameters.insert("target_branch".to_string(), context.target_branch.clone());
@@ -69,8 +84,18 @@ impl<'a> ChainCaller<'a> {
                 }
             }
 
-            let status = if output.status == SkillStatus::Success { "✅" } else { "❌" };
-            summary.push_str(&format!("{} Step {}: {} — {}\n", status, i + 1, name, output.message));
+            let status = if output.status == SkillStatus::Success {
+                "✅"
+            } else {
+                "❌"
+            };
+            summary.push_str(&format!(
+                "{} Step {}: {} — {}\n",
+                status,
+                i + 1,
+                name,
+                output.message
+            ));
 
             if output.status != SkillStatus::Success {
                 all_success = false;
@@ -79,6 +104,11 @@ impl<'a> ChainCaller<'a> {
             results.push(output);
         }
 
-        Ok(ChainResult { results, all_success, summary, accumulated_artifacts })
+        Ok(ChainResult {
+            results,
+            all_success,
+            summary,
+            accumulated_artifacts,
+        })
     }
 }

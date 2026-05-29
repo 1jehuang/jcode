@@ -122,7 +122,10 @@ impl BehaviorLearner {
         let max_session_duration = Duration::from_hours(4); // Use Duration type
         if session_duration > max_session_duration {
             let hours_in_session = session_duration.as_secs_f64() / 3600.0;
-            debug!("Long session detected: {:.2} hours, applying temporal decay", hours_in_session);
+            debug!(
+                "Long session detected: {:.2} hours, applying temporal decay",
+                hours_in_session
+            );
         }
 
         // Add to event history
@@ -184,7 +187,9 @@ impl BehaviorLearner {
         templates.sort_by(|a, b| {
             let weight_a = prefs.structure_preferences.get(a).unwrap_or(&0.0);
             let weight_b = prefs.structure_preferences.get(b).unwrap_or(&0.0);
-            weight_b.partial_cmp(weight_a).unwrap_or(std::cmp::Ordering::Equal)
+            weight_b
+                .partial_cmp(weight_a)
+                .unwrap_or(std::cmp::Ordering::Equal)
         });
 
         templates.truncate(5);
@@ -221,7 +226,11 @@ impl BehaviorLearner {
         if let Some(accepted_idx) = event.accepted_index {
             if let Some(accepted_text) = event.offered_completions.get(accepted_idx) {
                 self.extract_and_update_naming_pattern(&mut prefs, accepted_text);
-                self.extract_and_update_structure_pattern(&mut prefs, &event.context, accepted_text);
+                self.extract_and_update_structure_pattern(
+                    &mut prefs,
+                    &event.context,
+                    accepted_text,
+                );
             }
         }
 
@@ -236,7 +245,10 @@ impl BehaviorLearner {
         // Update file type preferences
         if let Some(ext) = PathBuf::from(&event.file_path).extension() {
             if let Some(ext_str) = ext.to_str() {
-                let pref = prefs.file_type_preferences.entry(ext_str.to_string()).or_insert(0.5);
+                let pref = prefs
+                    .file_type_preferences
+                    .entry(ext_str.to_string())
+                    .or_insert(0.5);
                 if event.accepted_index.is_some() {
                     *pref = (*pref + 0.05).min(1.0);
                 } else {
@@ -252,20 +264,33 @@ impl BehaviorLearner {
     /// Extract naming convention from accepted text
     fn extract_and_update_naming_pattern(&self, prefs: &mut UserPreferences, text: &str) {
         // Detect snake_case
-        if text.contains('_') && text.chars().all(|c| c.is_lowercase() || c == '_' || c.is_digit(10)) {
-            let weight = prefs.naming_convention.entry("snake_case".to_string()).or_insert(0.5);
+        if text.contains('_')
+            && text
+                .chars()
+                .all(|c| c.is_lowercase() || c == '_' || c.is_digit(10))
+        {
+            let weight = prefs
+                .naming_convention
+                .entry("snake_case".to_string())
+                .or_insert(0.5);
             *weight = (*weight + 0.1).min(1.0);
         }
 
         // Detect camelCase
         if text.chars().any(|c| c.is_uppercase()) && !text.starts_with(char::is_uppercase) {
-            let weight = prefs.naming_convention.entry("camelCase".to_string()).or_insert(0.5);
+            let weight = prefs
+                .naming_convention
+                .entry("camelCase".to_string())
+                .or_insert(0.5);
             *weight = (*weight + 0.1).min(1.0);
         }
 
         // Detect PascalCase
         if text.starts_with(char::is_uppercase) {
-            let weight = prefs.naming_convention.entry("PascalCase".to_string()).or_insert(0.5);
+            let weight = prefs
+                .naming_convention
+                .entry("PascalCase".to_string())
+                .or_insert(0.5);
             *weight = (*weight + 0.1).min(1.0);
         }
     }
@@ -310,7 +335,9 @@ impl BehaviorLearner {
     /// Get top used libraries
     fn get_top_libraries(&self, limit: usize) -> Vec<(String, u32)> {
         let prefs = self.preferences.read();
-        let mut libs: Vec<_> = prefs.library_usage.iter()
+        let mut libs: Vec<_> = prefs
+            .library_usage
+            .iter()
             .map(|(k, v)| (k.clone(), *v))
             .collect();
 
@@ -334,7 +361,10 @@ impl BehaviorLearner {
     }
 
     /// Load preferences from disk
-    async fn load_preferences(&self, path: &PathBuf) -> Result<UserPreferences, Box<dyn std::error::Error>> {
+    async fn load_preferences(
+        &self,
+        path: &PathBuf,
+    ) -> Result<UserPreferences, Box<dyn std::error::Error>> {
         let content = fs::read_to_string(path).await?;
         let prefs: UserPreferences = serde_json::from_str(&content)?;
         Ok(prefs)
@@ -349,12 +379,18 @@ impl BehaviorLearner {
 
             match pattern.as_str() {
                 "snake_case" => {
-                    if text.contains('_') && text.chars().all(|c| c.is_lowercase() || c == '_' || c.is_digit(10)) {
+                    if text.contains('_')
+                        && text
+                            .chars()
+                            .all(|c| c.is_lowercase() || c == '_' || c.is_digit(10))
+                    {
                         return true;
                     }
                 }
                 "camelCase" => {
-                    if text.chars().any(|c| c.is_uppercase()) && !text.starts_with(char::is_uppercase) {
+                    if text.chars().any(|c| c.is_uppercase())
+                        && !text.starts_with(char::is_uppercase)
+                    {
                         return true;
                     }
                 }

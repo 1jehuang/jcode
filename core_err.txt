@@ -1,0 +1,14 @@
+    Checking carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)
+error: unexpected closing delimiter: `}`
+   --> crates\carpai-core\src\agent_loop.rs:384:1
+    |
+303 | pub fn build_local_agent_context(config: &crate::config::CoreConfig) -> AgentContext {
+    |                                                                                      - the nearest open delimiter
+...
+371 |         ))
+    |          - missing open `(` for this delimiter
+...
+384 | }
+    | ^ unexpected closing delimiter
+
+error: could not compile `carpai-core` (lib) due to 1 previous error

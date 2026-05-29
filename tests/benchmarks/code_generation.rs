@@ -237,7 +237,8 @@ impl CodeGenerationBenchmark {
         let mut results = Vec::new();
 
         for (i, test_case) in self.test_cases.iter().enumerate() {
-            println!("[{}/{}] Running: {} ({:?})",
+            println!(
+                "[{}/{}] Running: {} ({:?})",
                 i + 1,
                 self.test_cases.len(),
                 test_case.name,
@@ -374,10 +375,7 @@ impl CodeGenerationBenchmark {
             request = request.header("Authorization", format!("Bearer {}", api_key));
         }
 
-        let response = request
-            .json(&request_body)
-            .send()
-            .await?;
+        let response = request.json(&request_body).send().await?;
 
         if !response.status().is_success() {
             anyhow::bail!("API request failed: {}", response.status());
@@ -405,7 +403,10 @@ impl CodeGenerationBenchmark {
 
         // Calculate aggregate metrics
         let scores: Vec<f64> = results.iter().map(|r| r.composite_score).collect();
-        let times: Vec<f64> = results.iter().map(|r| r.generation_time_ms as f64).collect();
+        let times: Vec<f64> = results
+            .iter()
+            .map(|r| r.generation_time_ms as f64)
+            .collect();
 
         let overall_composite_score = if scores.is_empty() {
             0.0
@@ -426,21 +427,16 @@ impl CodeGenerationBenchmark {
         let p95 = percentile(&sorted_times, 95);
         let p99 = percentile(&sorted_times, 99);
 
-        let syntax_rate = results.iter()
-            .filter(|r| r.syntactic_correctness)
-            .count() as f64 / total as f64;
+        let syntax_rate =
+            results.iter().filter(|r| r.syntactic_correctness).count() as f64 / total as f64;
 
-        let compile_rate = results.iter()
-            .filter(|r| r.compilable)
-            .count() as f64 / total as f64;
+        let compile_rate = results.iter().filter(|r| r.compilable).count() as f64 / total as f64;
 
-        let avg_test_pass_rate = results.iter()
-            .map(|r| r.test_pass_rate)
-            .sum::<f64>() / total as f64;
+        let avg_test_pass_rate =
+            results.iter().map(|r| r.test_pass_rate).sum::<f64>() / total as f64;
 
-        let avg_security_score = results.iter()
-            .map(|r| r.security_score)
-            .sum::<f64>() / total as f64;
+        let avg_security_score =
+            results.iter().map(|r| r.security_score).sum::<f64>() / total as f64;
 
         // Category breakdown
         let category_scores = self.calculate_category_scores(&results);
@@ -470,50 +466,82 @@ impl CodeGenerationBenchmark {
         }
     }
 
-    fn calculate_category_scores(&self, results: &[EvaluationMetrics]) -> HashMap<CodeCategory, CategoryScore> {
+    fn calculate_category_scores(
+        &self,
+        results: &[EvaluationMetrics],
+    ) -> HashMap<CodeCategory, CategoryScore> {
         let mut categories: HashMap<CodeCategory, Vec<&EvaluationMetrics>> = HashMap::new();
 
         for (i, result) in results.iter().enumerate() {
             if i < self.test_cases.len() {
                 let category = self.test_cases[i].category.clone();
-                categories.entry(category).or_insert_with(Vec::new).push(result);
+                categories
+                    .entry(category)
+                    .or_insert_with(Vec::new)
+                    .push(result);
             }
         }
 
-        categories.into_iter().map(|(cat, metrics)| {
-            let avg_score = metrics.iter().map(|m| m.composite_score).sum::<f64>() / metrics.len() as f64;
-            let avg_pass_rate = metrics.iter().map(|m| m.test_pass_rate).sum::<f64>() / metrics.len() as f64;
+        categories
+            .into_iter()
+            .map(|(cat, metrics)| {
+                let avg_score =
+                    metrics.iter().map(|m| m.composite_score).sum::<f64>() / metrics.len() as f64;
+                let avg_pass_rate =
+                    metrics.iter().map(|m| m.test_pass_rate).sum::<f64>() / metrics.len() as f64;
 
-            (cat, CategoryScore {
-                category: cat.clone(),
-                test_count: metrics.len(),
-                average_composite_score: avg_score,
-                average_test_pass_rate: avg_pass_rate,
+                (
+                    cat,
+                    CategoryScore {
+                        category: cat.clone(),
+                        test_count: metrics.len(),
+                        average_composite_score: avg_score,
+                        average_test_pass_rate: avg_pass_rate,
+                    },
+                )
             })
-        }).collect()
+            .collect()
     }
 
-    fn calculate_difficulty_scores(&self, results: &[EvaluationMetrics]) -> HashMap<DifficultyLevel, DifficultyScore> {
-        let mut difficulties: HashMap<DifficultyLevel, Vec<(usize, &EvaluationMetrics)>> = HashMap::new();
+    fn calculate_difficulty_scores(
+        &self,
+        results: &[EvaluationMetrics],
+    ) -> HashMap<DifficultyLevel, DifficultyScore> {
+        let mut difficulties: HashMap<DifficultyLevel, Vec<(usize, &EvaluationMetrics)>> =
+            HashMap::new();
 
         for (i, result) in results.iter().enumerate() {
             if i < self.test_cases.len() {
                 let difficulty = self.test_cases[i].difficulty.clone();
-                difficulties.entry(difficulty).or_insert_with(Vec::new).push((i, result));
+                difficulties
+                    .entry(difficulty)
+                    .or_insert_with(Vec::new)
+                    .push((i, result));
             }
         }
 
-        difficulties.into_iter().map(|(diff, metrics)| {
-            let avg_score = metrics.iter().map(|(_, m)| m.composite_score).sum::<f64>() / metrics.len() as f64;
-            let avg_time = metrics.iter().map(|(_, m)| m.generation_time_ms as f64).sum::<f64>() / metrics.len() as f64;
+        difficulties
+            .into_iter()
+            .map(|(diff, metrics)| {
+                let avg_score = metrics.iter().map(|(_, m)| m.composite_score).sum::<f64>()
+                    / metrics.len() as f64;
+                let avg_time = metrics
+                    .iter()
+                    .map(|(_, m)| m.generation_time_ms as f64)
+                    .sum::<f64>()
+                    / metrics.len() as f64;
 
-            (diff, DifficultyScore {
-                difficulty: diff.clone(),
-                test_count: metrics.len(),
-                average_composite_score: avg_score,
-                average_generation_time_ms: avg_time,
+                (
+                    diff,
+                    DifficultyScore {
+                        difficulty: diff.clone(),
+                        test_count: metrics.len(),
+                        average_composite_score: avg_score,
+                        average_generation_time_ms: avg_time,
+                    },
+                )
             })
-        }).collect()
+            .collect()
     }
 }
 
@@ -541,11 +569,12 @@ fn check_syntax(code: &str, language: &ProgrammingLanguage) -> bool {
 }
 
 fn is_compiled_language(language: &ProgrammingLanguage) -> bool {
-    matches!(language,
-        ProgrammingLanguage::Rust |
-        ProgrammingLanguage::Go |
-        ProgrammingLanguage::Java |
-        ProgrammingLanguage::Cpp
+    matches!(
+        language,
+        ProgrammingLanguage::Rust
+            | ProgrammingLanguage::Go
+            | ProgrammingLanguage::Java
+            | ProgrammingLanguage::Cpp
     )
 }
 
@@ -592,15 +621,16 @@ fn calculate_security_score(issues: &[SecurityIssue]) -> f64 {
         return 100.0;
     }
 
-    let penalty: f64 = issues.iter().map(|issue| {
-        match issue.severity {
+    let penalty: f64 = issues
+        .iter()
+        .map(|issue| match issue.severity {
             SecuritySeverity::Critical => 25.0,
             SecuritySeverity::High => 15.0,
             SecuritySeverity::Medium => 8.0,
             SecuritySeverity::Low => 3.0,
             SecuritySeverity::Info => 1.0,
-        }
-    }).sum();
+        })
+        .sum();
 
     (100.0 - penalty).max(0.0)
 }
@@ -796,8 +826,7 @@ async fn test_code_generation_benchmark() {
         .unwrap_or_else(|_| "http://localhost:8081".to_string());
 
     let api_key = std::env::var("CARPAI_API_KEY").ok();
-    let model_name = std::env::var("CARPAI_MODEL")
-        .unwrap_or_else(|_| "gpt-4".to_string());
+    let model_name = std::env::var("CARPAI_MODEL").unwrap_or_else(|_| "gpt-4".to_string());
 
     let benchmark = CodeGenerationBenchmark::new(carpai_url, api_key, model_name);
 
@@ -808,8 +837,14 @@ async fn test_code_generation_benchmark() {
     print_benchmark_summary(&result);
 
     // Assertions for CI
-    assert!(result.overall_composite_score > 0.0, "Overall score should be > 0");
-    assert!(result.completed_tests > 0, "At least one test should complete");
+    assert!(
+        result.overall_composite_score > 0.0,
+        "Overall score should be > 0"
+    );
+    assert!(
+        result.completed_tests > 0,
+        "At least one test should complete"
+    );
 }
 
 fn print_benchmark_summary(result: &BenchmarkResult) {
@@ -818,34 +853,64 @@ fn print_benchmark_summary(result: &BenchmarkResult) {
     println!("{}", "=".repeat(80));
 
     println!("\n📊 Overall Metrics:");
-    println!("   Composite Score:    {:.1}/100", result.overall_composite_score);
-    println!("   Tests Completed:    {}/{}", result.completed_tests, result.total_tests);
+    println!(
+        "   Composite Score:    {:.1}/100",
+        result.overall_composite_score
+    );
+    println!(
+        "   Tests Completed:    {}/{}",
+        result.completed_tests, result.total_tests
+    );
     println!("   Tests Failed:       {}", result.failed_tests);
 
     println!("\n⏱️  Performance:");
-    println!("   Avg Generation:     {:.0}ms", result.average_generation_time_ms);
-    println!("   P50:                {:.0}ms", result.p50_generation_time_ms);
-    println!("   P95:                {:.0}ms", result.p95_generation_time_ms);
-    println!("   P99:                {:.0}ms", result.p99_generation_time_ms);
+    println!(
+        "   Avg Generation:     {:.0}ms",
+        result.average_generation_time_ms
+    );
+    println!(
+        "   P50:                {:.0}ms",
+        result.p50_generation_time_ms
+    );
+    println!(
+        "   P95:                {:.0}ms",
+        result.p95_generation_time_ms
+    );
+    println!(
+        "   P99:                {:.0}ms",
+        result.p99_generation_time_ms
+    );
 
     println!("\n✅ Quality Metrics:");
-    println!("   Syntax Correctness: {:.1}%", result.syntactic_correctness_rate * 100.0);
-    println!("   Compilation Rate:   {:.1}%", result.compilation_success_rate * 100.0);
-    println!("   Avg Test Pass Rate: {:.1}%", result.average_test_pass_rate * 100.0);
-    println!("   Avg Security Score: {:.1}/100", result.average_security_score);
+    println!(
+        "   Syntax Correctness: {:.1}%",
+        result.syntactic_correctness_rate * 100.0
+    );
+    println!(
+        "   Compilation Rate:   {:.1}%",
+        result.compilation_success_rate * 100.0
+    );
+    println!(
+        "   Avg Test Pass Rate: {:.1}%",
+        result.average_test_pass_rate * 100.0
+    );
+    println!(
+        "   Avg Security Score: {:.1}/100",
+        result.average_security_score
+    );
 
     println!("\n📂 Category Breakdown:");
     for (category, score) in &result.category_scores {
-        println!("   {:?}: {:.1}/100 ({} tests)",
-            category,
-            score.average_composite_score,
-            score.test_count
+        println!(
+            "   {:?}: {:.1}/100 ({} tests)",
+            category, score.average_composite_score, score.test_count
         );
     }
 
     println!("\n🎯 Difficulty Breakdown:");
     for (difficulty, score) in &result.difficulty_scores {
-        println!("   {:?}: {:.1}/100, avg {:.0}ms ({} tests)",
+        println!(
+            "   {:?}: {:.1}/100, avg {:.0}ms ({} tests)",
             difficulty,
             score.average_composite_score,
             score.average_generation_time_ms,

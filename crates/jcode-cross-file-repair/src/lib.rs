@@ -20,20 +20,22 @@
 //! ```
 
 mod ast;
-mod dependency;
-mod type_checker;
-mod self_correction;
-mod file_processor;
-mod error_detector;
 pub mod bridge;
+mod dependency;
+mod error_detector;
+mod file_processor;
+mod self_correction;
+mod type_checker;
 
-pub use ast::{AstAdapter, AstNode, LanguageKind, AstEdit, AstEditOp, TreeSitterAstAdapter};
-pub use dependency::{DependencyAnalyzer, DependencyGraph, DependencyEdge, DepKind};
-pub use type_checker::TypeChecker;
-pub use self_correction::{SelfCorrectionLoop, CorrectionIteration, Fix, FixType, AiFixRequest, AiFixProvider};
-pub use file_processor::CrossFileProcessor;
-pub use error_detector::{ErrorDetector, CodeError, MismatchDirection};
+pub use ast::{AstAdapter, AstEdit, AstEditOp, AstNode, LanguageKind, TreeSitterAstAdapter};
 pub use bridge::EditBridge;
+pub use dependency::{DepKind, DependencyAnalyzer, DependencyEdge, DependencyGraph};
+pub use error_detector::{CodeError, ErrorDetector, MismatchDirection};
+pub use file_processor::CrossFileProcessor;
+pub use self_correction::{
+    AiFixProvider, AiFixRequest, CorrectionIteration, Fix, FixType, SelfCorrectionLoop,
+};
+pub use type_checker::TypeChecker;
 
 use std::sync::Arc;
 
@@ -64,7 +66,8 @@ impl<A: AstAdapter> CrossFileRepairEngine<A> {
         let processor = CrossFileProcessor::new(self.ast_adapter.clone());
         let processed = processor.process_edits(edits, &deps).await?;
 
-        let final_edits = self.correction_loop
+        let final_edits = self
+            .correction_loop
             .run(processed, &self.type_checker)
             .await?;
 

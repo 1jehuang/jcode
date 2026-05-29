@@ -26,7 +26,7 @@ use tracing::{debug, info};
 pub struct ConfigCache {
     /// 缓存的配置内容
     pub config: JsonValue,
-    
+
     /// 文件最后修改时间
     pub mtime: DateTime<Utc>,
 }
@@ -47,13 +47,13 @@ impl Default for ConfigCache {
 pub struct ConfigFileWatcher {
     /// 监听的配置文件路径
     config_path: PathBuf,
-    
+
     /// 内存缓存 (Arc<RwLock<> 支持并发读写)
     cache: Arc<RwLock<ConfigCache>>,
-    
+
     /// 轮询间隔
     poll_interval_ms: u64,
-    
+
     /// 是否已启动
     is_running: Arc<RwLock<bool>>,
 }
@@ -89,8 +89,7 @@ impl ConfigFileWatcher {
 
         info!(
             "ConfigFileWatcher started on {:?} (interval={}ms)",
-            self.config_path,
-            self.poll_interval_ms
+            self.config_path, self.poll_interval_ms
         );
 
         let path = self.config_path.clone();
@@ -99,10 +98,10 @@ impl ConfigFileWatcher {
         let interval_ms = self.poll_interval_ms;
 
         let handle = tokio::spawn(async move {
-            use tokio::time::{interval, Duration};
-            
+            use tokio::time::{Duration, interval};
+
             let mut ticker = interval(Duration::from_millis(interval_ms));
-            
+
             loop {
                 ticker.tick().await;
 
@@ -122,7 +121,9 @@ impl ConfigFileWatcher {
                 // 获取文件元数据
                 match fs::metadata(&path).await {
                     Ok(meta) => {
-                        let modified: DateTime<Utc> = meta.modified().ok()
+                        let modified: DateTime<Utc> = meta
+                            .modified()
+                            .ok()
                             .and_then(|t| t.into())
                             .unwrap_or_else(Utc::now);
 
@@ -136,20 +137,18 @@ impl ConfigFileWatcher {
 
                         // mtime 变更 -> 重新读取并解析
                         match fs::read_to_string(&path).await {
-                            Ok(content) => {
-                                match serde_json::from_str::<JsonValue>(&content) {
-                                    Ok(parsed) => {
-                                        let mut guard = cache.write().await;
-                                        guard.config = parsed;
-                                        guard.mtime = modified;
-                                        
-                                        debug!("Config hot-reloaded from {:?}", path);
-                                    }
-                                    Err(e) => {
-                                        warn!("Failed to parse updated config {:?}: {}", path, e);
-                                    }
+                            Ok(content) => match serde_json::from_str::<JsonValue>(&content) {
+                                Ok(parsed) => {
+                                    let mut guard = cache.write().await;
+                                    guard.config = parsed;
+                                    guard.mtime = modified;
+
+                                    debug!("Config hot-reloaded from {:?}", path);
                                 }
-                            }
+                                Err(e) => {
+                                    warn!("Failed to parse updated config {:?}: {}", path, e);
+                                }
+                            },
                             Err(e) => {
                                 warn!("Failed to read updated config {:?}: {}", path, e);
                             }
@@ -188,9 +187,11 @@ impl ConfigFileWatcher {
     pub async fn force_refresh(&self) -> Result<JsonValue> {
         let content = fs::read_to_string(&self.config_path).await?;
         let parsed: JsonValue = serde_json::from_str(&content)?;
-        
+
         let meta = fs::metadata(&self.config_path).await?;
-        let modified: DateTime<Utc> = meta.modified().ok()
+        let modified: DateTime<Utc> = meta
+            .modified()
+            .ok()
             .and_then(|t| t.into())
             .unwrap_or_else(Utc::now);
 

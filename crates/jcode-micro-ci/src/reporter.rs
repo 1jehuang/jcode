@@ -90,9 +90,7 @@ impl Issue {
         if let Some(re) = re {
             if let Some(caps) = re.captures(msg) {
                 let file = caps.get(1).map(|m| m.as_str().to_string());
-                let line = caps
-                    .get(2)
-                    .and_then(|m| m.as_str().parse::<u32>().ok());
+                let line = caps.get(2).and_then(|m| m.as_str().parse::<u32>().ok());
                 return (file, line);
             }
         }
@@ -104,15 +102,24 @@ impl CiReport {
     /// 生成人类可读的报告
     pub fn to_string(&self) -> String {
         let icon = if self.passed { "✅" } else { "❌" };
-        let mut out = format!(
-            "\n{} Micro CI Report\n{}\n\n",
-            icon, "═".repeat(50)
-        );
+        let mut out = format!("\n{} Micro CI Report\n{}\n\n", icon, "═".repeat(50));
 
         // 按严重级别分组输出
-        let errors: Vec<_> = self.issues.iter().filter(|i| i.severity == "error").collect();
-        let warnings: Vec<_> = self.issues.iter().filter(|i| i.severity == "warning").collect();
-        let infos: Vec<_> = self.issues.iter().filter(|i| i.severity == "info").collect();
+        let errors: Vec<_> = self
+            .issues
+            .iter()
+            .filter(|i| i.severity == "error")
+            .collect();
+        let warnings: Vec<_> = self
+            .issues
+            .iter()
+            .filter(|i| i.severity == "warning")
+            .collect();
+        let infos: Vec<_> = self
+            .issues
+            .iter()
+            .filter(|i| i.severity == "info")
+            .collect();
 
         if !errors.is_empty() {
             out.push_str(&format!("🔴 Errors ({}):\n", errors.len()));
@@ -148,14 +155,19 @@ impl CiReport {
 
         out.push_str(&format!(
             "\nStats:\n  AST:  {}ms\n  Type: {}ms\n  AI:   {}ms\n  Total: {}ms\n",
-            self.stats.ast_time_ms, self.stats.type_time_ms,
-            self.stats.ai_time_ms, self.stats.total_time_ms
+            self.stats.ast_time_ms,
+            self.stats.type_time_ms,
+            self.stats.ai_time_ms,
+            self.stats.total_time_ms
         ));
         out.push_str(&format!(
             "Issues: {} errors, {} warnings\n",
             self.stats.errors, self.stats.warnings
         ));
-        out.push_str(&format!("Verdict: {}\n", if self.passed { "✅ PASS" } else { "❌ FAIL" }));
+        out.push_str(&format!(
+            "Verdict: {}\n",
+            if self.passed { "✅ PASS" } else { "❌ FAIL" }
+        ));
         out
     }
 
@@ -175,7 +187,10 @@ impl CiReport {
                 "warning" => "🟡",
                 _ => "🔵",
             };
-            out.push_str(&format!("- {} `[{}]` {}", emoji, issue.phase, issue.message));
+            out.push_str(&format!(
+                "- {} `[{}]` {}",
+                emoji, issue.phase, issue.message
+            ));
             if let Some(fix) = &issue.fix_suggestion {
                 out.push_str(&format!("\n  - *Fix:* {}", fix));
             }
@@ -186,8 +201,10 @@ impl CiReport {
             "\n## Stats\n\n| Phase | Time |\n|-------|------|\n\
              | AST | {}ms |\n| Type | {}ms |\n| AI | {}ms |\n| **Total** | **{}ms** |\n\n\
              **Verdict:** {}\n",
-            self.stats.ast_time_ms, self.stats.type_time_ms,
-            self.stats.ai_time_ms, self.stats.total_time_ms,
+            self.stats.ast_time_ms,
+            self.stats.type_time_ms,
+            self.stats.ai_time_ms,
+            self.stats.total_time_ms,
             if self.passed { "✅ PASS" } else { "❌ FAIL" }
         ));
         out

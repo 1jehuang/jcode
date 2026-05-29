@@ -26,7 +26,10 @@ pub trait InferenceEngine: Send + Sync {
     async fn stream_infer(
         &self,
         request: InferenceRequest,
-    ) -> Result<Pin<Box<dyn tokio_stream::Stream<Item = Result<TokenChunk, InferenceError>> + Send>>, InferenceError>;
+    ) -> Result<
+        Pin<Box<dyn tokio_stream::Stream<Item = Result<TokenChunk, InferenceError>> + Send>>,
+        InferenceError,
+    >;
 
     /// Get available models
     fn list_models(&self) -> Vec<ModelInfo>;
@@ -230,7 +233,10 @@ mod tests {
             total_tokens: 150,
         };
 
-        assert_eq!(usage.total_tokens, usage.prompt_tokens + usage.completion_tokens);
+        assert_eq!(
+            usage.total_tokens,
+            usage.prompt_tokens + usage.completion_tokens
+        );
     }
 
     #[test]

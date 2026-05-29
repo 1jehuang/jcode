@@ -1,0 +1,56 @@
+CarpAI {{ .Chart.AppVersion }} has been deployed successfully!
+
+## Accessing CarpAI
+
+1. **Internal Cluster IP**:
+   The CarpAI server is available at:
+     Service: {{ include "carpai.fullname" . }}.{{ .Values.global.namespace }}.svc.cluster.local
+     Ports: HTTP {{ (index .Values.server.ports 0).containerPort }}, gRPC {{ (index .Values.server.ports 1).containerPort }}
+
+2. **Ingress** (if enabled):
+   {{- if .Values.ingress.enabled }}
+   {{- range .Values.ingress.hosts }}
+   URL: https://{{ .host }}
+   {{- end }}
+   {{- else }}
+   Ingress is not enabled. Use port-forward to access:
+     kubectl port-forward -n {{ .Values.global.namespace }} svc/{{ include "carpai.fullname" . }} 8080:{{ (index .Values.server.ports 0).containerPort }}
+   {{- end }}
+
+3. **PostgreSQL** ({{ if .Values.postgresql.enabled }}deployed internally{{ else }}external{{ end }}):
+   {{- if .Values.postgresql.enabled }}
+   Host: {{ include "carpai.fullname" . }}-postgres.{{ .Values.global.namespace }}.svc.cluster.local
+   Port: {{ .Values.postgresql.port }}
+   Database: {{ .Values.postgresql.database }}
+   User: {{ .Values.postgresql.user }}
+   {{- end }}
+
+4. **Redis Cluster** ({{ if .Values.redis.enabled }}deployed internally{{ else }}external{{ end }}):
+   {{- if .Values.redis.enabled }}
+   Host: {{ include "carpai.fullname" . }}-redis-node.{{ .Values.global.namespace }}.svc.cluster.local
+   Port: {{ .Values.redis.port }}
+   {{- end }}
+
+5. **Monitoring** ({{ if .Values.monitoring.enabled }}deployed{{ else }}disabled{{ end }}):
+   {{- if .Values.monitoring.enabled }}
+   Prometheus metrics: http://{{ include "carpai.fullname" . }}:{{ (index .Values.server.ports 3).containerPort }}/metrics
+   {{- end }}
+
+## Useful Commands
+
+Check pod status:
+  kubectl get pods -n {{ .Values.global.namespace }}
+
+View logs:
+  kubectl logs -n {{ .Values.global.namespace }} -l app.kubernetes.io/name={{ include "carpai.name" . }}
+
+Scale the deployment:
+  kubectl scale deployment/{{ include "carpai.fullname" . }} --replicas=5 -n {{ .Values.global.namespace }}
+
+Uninstall CarpAI:
+  helm uninstall {{ .Release.Name }} -n {{ .Values.global.namespace }}
+
+## Configuration
+
+To customize your deployment, create a custom values file:
+  helm upgrade {{ .Release.Name }} ./deploy/helm/carpai -f my-values.yaml -n {{ .Values.global.namespace }}

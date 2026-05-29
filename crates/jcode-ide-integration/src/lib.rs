@@ -25,32 +25,29 @@
 //! - **可插拔架构**: Provider/IDE/LSP 均可热插拔
 //! - **隐私安全**: 代码不出本机 (除非用户明确授权远程会话)
 
-pub mod types;
 pub mod ide_detector;
 pub mod lsp_client;
 pub mod mcp_ide_bridge;
+pub mod types;
 
 // Re-export main types for convenience
 pub use types::{
-    IdeType, IdeTransport, IdeLockfileContent, DetectedIdeInfo,
-    McpIdeConfig, LspStartOptions, LspDiagnostic, LspSeverity, LspReference,
-    IdeConnectionStatus,
+    DetectedIdeInfo, IdeConnectionStatus, IdeLockfileContent, IdeTransport, IdeType, LspDiagnostic,
+    LspReference, LspSeverity, LspStartOptions, McpIdeConfig,
 };
 
 // Re-export IDE detection & connection
 pub use ide_detector::{
-    IdeDetector, IdeDetectorConfig, IdeConnectionManager, IdeConnectionCallbacks,
+    IdeConnectionCallbacks, IdeConnectionManager, IdeDetector, IdeDetectorConfig,
 };
 
 // Re-export LSP client
-pub use lsp_client::{
-    LspClient, StdioLspClient, LspServerManager, LspServerEntry,
-};
+pub use lsp_client::{LspClient, LspServerEntry, LspServerManager, StdioLspClient};
 
 // Re-export MCP bridge
 pub use mcp_ide_bridge::{
-    McpIdeBridge, DynamicMcpConfig, IdeRpcMethod, IdeRpcResponse,
-    FileLocation, TextEditOperation, McpToolDefinition,
+    DynamicMcpConfig, FileLocation, IdeRpcMethod, IdeRpcResponse, McpIdeBridge, McpToolDefinition,
+    TextEditOperation,
 };
 
 // ============================================================================
@@ -72,20 +69,25 @@ pub fn get_builtin_lsp_servers() -> Vec<LspServerEntry> {
             extensions: vec![".rs".to_string()],
             lazy_start: true,
         },
-
         // === TypeScript/JavaScript: typescript-language-server ===
         LspServerEntry {
             id: "typescript".to_string(),
             name: "TypeScript Language Server".to_string(),
             command: "typescript-language-server".to_string(),
-            args_template: vec!["typescript-language-server".to_string(), "--stdio".to_string()],
+            args_template: vec![
+                "typescript-language-server".to_string(),
+                "--stdio".to_string(),
+            ],
             extensions: vec![
-                ".ts".to_string(), ".tsx".to_string(), ".js".to_string(), 
-                ".jsx".to_string(), ".mjs".to_string(), ".cjs".to_string(),
+                ".ts".to_string(),
+                ".tsx".to_string(),
+                ".js".to_string(),
+                ".jsx".to_string(),
+                ".mjs".to_string(),
+                ".cjs".to_string(),
             ],
             lazy_start: true,
         },
-
         // === Python: pylsp (python-lsp-server) ===
         LspServerEntry {
             id: "pylsp".to_string(),
@@ -95,7 +97,6 @@ pub fn get_builtin_lsp_servers() -> Vec<LspServerEntry> {
             extensions: vec![".py".to_string(), ".pyi".to_string()],
             lazy_start: true,
         },
-
         // === Go: gopls ===
         LspServerEntry {
             id: "gopls".to_string(),
@@ -105,7 +106,6 @@ pub fn get_builtin_lsp_servers() -> Vec<LspServerEntry> {
             extensions: vec![".go".to_string()],
             lazy_start: true,
         },
-
         // === C/C++: clangd ===
         LspServerEntry {
             id: "clangd".to_string(),
@@ -113,12 +113,16 @@ pub fn get_builtin_lsp_servers() -> Vec<LspServerEntry> {
             command: "clangd".to_string(),
             args_template: vec!["clangd".to_string(), "--background-index".to_string()],
             extensions: vec![
-                ".c".to_string(), ".cpp".to_string(), ".cc".to_string(),
-                ".cxx".to_string(), ".h".to_string(), ".hpp".to_string(), ".hxx".to_string(),
+                ".c".to_string(),
+                ".cpp".to_string(),
+                ".cc".to_string(),
+                ".cxx".to_string(),
+                ".h".to_string(),
+                ".hpp".to_string(),
+                ".hxx".to_string(),
             ],
             lazy_start: true,
         },
-
         // === Java: jdtls ===
         LspServerEntry {
             id: "jdtls".to_string(),
@@ -128,7 +132,6 @@ pub fn get_builtin_lsp_servers() -> Vec<LspServerEntry> {
             extensions: vec![".java".to_string()],
             lazy_start: true,
         },
-
         // === HTML: html-languageserver ===
         LspServerEntry {
             id: "html".to_string(),
@@ -136,12 +139,13 @@ pub fn get_builtin_lsp_servers() -> Vec<LspServerEntry> {
             command: "html-languageserver".to_string(),
             args_template: vec!["html-languageserver".to_string(), "--stdio".to_string()],
             extensions: vec![
-                ".html".to_string(), ".htm".to_string(), 
-                ".vue".to_string(), ".svelte".to_string(),
+                ".html".to_string(),
+                ".htm".to_string(),
+                ".vue".to_string(),
+                ".svelte".to_string(),
             ],
             lazy_start: false,
         },
-
         // === CSS: css-languageserver ===
         LspServerEntry {
             id: "css".to_string(),
@@ -151,7 +155,6 @@ pub fn get_builtin_lsp_servers() -> Vec<LspServerEntry> {
             extensions: vec![".css".to_string(), ".scss".to_string(), ".less".to_string()],
             lazy_start: false,
         },
-
         // === JSON: json-languageserver ===
         LspServerEntry {
             id: "json".to_string(),
@@ -161,7 +164,6 @@ pub fn get_builtin_lsp_servers() -> Vec<LspServerEntry> {
             extensions: vec![".json".to_string()],
             lazy_start: false,
         },
-
         // === YAML: yaml-language-server ===
         LspServerEntry {
             id: "yaml".to_string(),
@@ -171,7 +173,6 @@ pub fn get_builtin_lsp_servers() -> Vec<LspServerEntry> {
             extensions: vec![".yml".to_string(), ".yaml".to_string()],
             lazy_start: false,
         },
-
         // === Markdown: marksman ===
         LspServerEntry {
             id: "markdown".to_string(),
@@ -181,7 +182,6 @@ pub fn get_builtin_lsp_servers() -> Vec<LspServerEntry> {
             extensions: vec![".md".to_string(), ".markdown".to_string()],
             lazy_start: false,
         },
-
         // === TOML: taplo ===
         LspServerEntry {
             id: "toml".to_string(),

@@ -16,29 +16,31 @@
 //   10. notification.rs  — 多渠道通知系统
 // ════════════════════════════════════════════════════════════════
 
-pub mod repl;
-pub mod notebook;
-pub mod workflow;
-pub mod mermaid;
-pub mod usage_overlay;
-pub mod config_wizard;
-pub mod powershell;
-pub mod kairos_file;
 pub mod brief_mode;
+pub mod config_wizard;
+pub mod kairos_file;
+pub mod mermaid;
+pub mod notebook;
 pub mod notification;
+pub mod powershell;
+pub mod repl;
+pub mod usage_overlay;
+pub mod workflow;
 
 // 重导出核心类型
-pub use repl::{ReplExecutor, ReplResult, ReplLanguage, ReplConfig};
-pub use notebook::{NotebookEditor, NotebookCell, CellType, Notebook};
-pub use workflow::{WorkflowEngine, WorkflowDefinition, WorkflowStep, WorkflowResult, WorkflowContext};
-pub use mermaid::{MermaidRenderer, MermaidDiagram, DiagramType};
-pub use usage_overlay::{UsageOverlay, UsageStats, TokenUsage};
-pub use config_wizard::{ConfigWizard, WizardStep, WizardResult};
-pub use powershell::PowerShellBridge;
-pub use kairos_file::KairosFileTransfer;
 pub use brief_mode::{BriefFormatter, BriefOutput};
-pub use notification::{NotificationDispatcher, NotificationMessage};
+pub use config_wizard::{ConfigWizard, WizardResult, WizardStep};
+pub use kairos_file::KairosFileTransfer;
+pub use mermaid::{DiagramType, MermaidDiagram, MermaidRenderer};
+pub use notebook::{CellType, Notebook, NotebookCell, NotebookEditor};
 pub use notification::NotificationLevel;
+pub use notification::{NotificationDispatcher, NotificationMessage};
+pub use powershell::PowerShellBridge;
+pub use repl::{ReplConfig, ReplExecutor, ReplLanguage, ReplResult};
+pub use usage_overlay::{TokenUsage, UsageOverlay, UsageStats};
+pub use workflow::{
+    WorkflowContext, WorkflowDefinition, WorkflowEngine, WorkflowResult, WorkflowStep,
+};
 
 /// 所有 P2 功能的统一初始化入口
 pub struct P2FeatureSet {

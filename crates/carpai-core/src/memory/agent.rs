@@ -8,7 +8,6 @@
 //! These will be unified when the memory system is fully integrated.
 
 #[allow(dead_code)]
-
 use crate::memory::core_types::{EnhancedMemoryEntry, EnhancedMemoryQuery, TrustLevel};
 use std::collections::HashMap;
 
@@ -32,7 +31,7 @@ impl MemoryAgent {
     /// Query memories
     pub async fn query(&self, query: &EnhancedMemoryQuery) -> Vec<&EnhancedMemoryEntry> {
         let mut results = Vec::new();
-        
+
         for entry in self.storage.values() {
             // Apply filters
             if let Some(ref scope) = query.scope {
@@ -40,26 +39,26 @@ impl MemoryAgent {
                     continue;
                 }
             }
-            
+
             if let Some(min_trust) = query.min_trust_level {
                 if entry.trust_level < min_trust {
                     continue;
                 }
             }
-            
+
             if let Some(ref filter) = query.content_filter {
                 if !entry.content.contains(filter) {
                     continue;
                 }
             }
-            
+
             results.push(entry);
-            
+
             if results.len() >= query.limit {
                 break;
             }
         }
-        
+
         results
     }
 
@@ -77,12 +76,12 @@ impl MemoryAgent {
     pub fn get_stats(&self) -> MemoryAgentStats {
         let mut by_scope: HashMap<String, usize> = HashMap::new();
         let mut total_accesses = 0u64;
-        
+
         for entry in self.storage.values() {
             *by_scope.entry(format!("{:?}", entry.scope)).or_insert(0) += 1;
             total_accesses += entry.access_count;
         }
-        
+
         MemoryAgentStats {
             total_entries: self.storage.len(),
             by_scope,
@@ -112,7 +111,7 @@ mod tests {
     #[tokio::test]
     async fn test_store_and_query() {
         let mut agent = MemoryAgent::new();
-        
+
         let entry = EnhancedMemoryEntry {
             id: "mem1".to_string(),
             content: "Test memory".to_string(),
@@ -125,9 +124,9 @@ mod tests {
             access_count: 0,
             last_accessed: None,
         };
-        
+
         agent.store(entry).await;
-        
+
         let query = EnhancedMemoryQuery {
             content_filter: Some("Test".to_string()),
             embedding: None,
@@ -137,7 +136,7 @@ mod tests {
             limit: 10,
             offset: 0,
         };
-        
+
         let results = agent.query(&query).await;
         assert_eq!(results.len(), 1);
     }

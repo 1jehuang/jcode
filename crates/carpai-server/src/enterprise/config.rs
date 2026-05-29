@@ -159,7 +159,8 @@ pub struct SchedulingConfig {
     pub min_bootstrap_nodes: usize,
     /// 分配策略: "greedy" | "dp"
     pub allocation_strategy: String,
-    /// 路由策略: "dp" | "random" | "round_robin"
+    /// 路由策略: "dp" | "random" | "round_robin" | "session_affinity"
+    /// session_affinity: 同一 session 始终路由到同一节点，最大化 KV Cache 命中率
     pub routing_strategy: String,
     /// 启用 GOAP 任务规划
     pub enable_goap: bool,

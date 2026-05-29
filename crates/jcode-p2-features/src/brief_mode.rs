@@ -30,19 +30,19 @@ enum LineFormat {
 pub struct BriefConfig {
     /// 最大行数 (0=不限制)
     pub max_lines: usize,
-    
+
     /// 每行最大字符数
     pub max_line_width: usize,
-    
+
     /// 是否高亮关键字
     pub highlight_keywords: bool,
-    
+
     /// 关键字列表
     pub keywords: Vec<String>,
-    
+
     /// 是否使用表格格式化结构化数据
     pub use_tables: bool,
-    
+
     /// 截断时显示的省略标记
     pub truncation_marker: String,
 }
@@ -54,13 +54,25 @@ impl Default for BriefConfig {
             max_line_width: 120,
             highlight_keywords: true,
             keywords: vec![
-                "error".to_string(), "Error".to_string(), "ERROR".to_string(),
-                "warning".to_string(), "Warning".to_string(),
-                "success".to_string(), "Success".to_string(),
-                "failed".to_string(), "Failed".to_string(),
-                "->".to_string(), "==>".to_string(), "=>".to_string(),
-                "/dev/".to_string(), ".rs:".to_string(), ".ts:".to_string(), ".py:".to_string(),
-                "[OK]".to_string(), "[✓]".to_string(), "[✗]".to_string(),
+                "error".to_string(),
+                "Error".to_string(),
+                "ERROR".to_string(),
+                "warning".to_string(),
+                "Warning".to_string(),
+                "success".to_string(),
+                "Success".to_string(),
+                "failed".to_string(),
+                "Failed".to_string(),
+                "->".to_string(),
+                "==>".to_string(),
+                "=>".to_string(),
+                "/dev/".to_string(),
+                ".rs:".to_string(),
+                ".ts:".to_string(),
+                ".py:".to_string(),
+                "[OK]".to_string(),
+                "[✓]".to_string(),
+                "[✗]".to_string(),
             ],
             use_tables: true,
             truncation_marker: "...".into(),
@@ -87,18 +99,26 @@ pub struct BriefFormatter {
 }
 
 impl Default for BriefFormatter {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl BriefFormatter {
-    pub fn new() -> Self { Self { config: BriefConfig::default() } }
-    
-    pub fn with_config(config: BriefConfig) -> Self { Self { config } }
+    pub fn new() -> Self {
+        Self {
+            config: BriefConfig::default(),
+        }
+    }
+
+    pub fn with_config(config: BriefConfig) -> Self {
+        Self { config }
+    }
 
     /// 将任意文本转换为 Brief 输出
     pub fn format(&self, input: &str) -> BriefOutput {
         let original_count = input.lines().count();
-        
+
         if original_count == 0 || original_count <= self.config.max_lines / 2 {
             // 太短不需要压缩
             return BriefOutput {
@@ -123,7 +143,7 @@ impl BriefFormatter {
                 }
                 LineFormat::Truncate { head, tail } => {
                     processed.push(format!("{}{}", head, self.config.truncation_marker));
-                    
+
                     if !tail.is_empty() && line_count < self.config.max_lines {
                         // 显示截断提示
                         // 不追加尾部内容
@@ -153,7 +173,9 @@ impl BriefFormatter {
         let compressed_line_count = compressed.lines().count();
         let ratio = if original_count > 0 {
             (compressed_line_count as f32 / original_count as f32) * 100.0
-        } else { 100.0 };
+        } else {
+            100.0
+        };
 
         BriefOutput {
             text: compressed,
@@ -188,7 +210,7 @@ impl BriefFormatter {
 
         for line in diff_text.lines() {
             let trimmed = line.trim();
-            
+
             if trimmed.starts_with('+') {
                 added += 1;
                 if self.config.highlight_keywords {
@@ -255,7 +277,11 @@ impl BriefFormatter {
 
             LineFormat::Truncate {
                 head: highlighted[..end].to_string(),
-                tail: if highlighted.len() > end { format!("...{}", &highlighted[highlighted.len()-10..]) } else { String::new() },
+                tail: if highlighted.len() > end {
+                    format!("...{}", &highlighted[highlighted.len() - 10..])
+                } else {
+                    String::new()
+                },
             }
         } else {
             LineFormat::Keep(highlighted)
@@ -268,10 +294,7 @@ impl BriefFormatter {
         for kw in &self.config.keywords {
             if line.contains(kw) {
                 // 用 ANSI bold 包裹关键词
-                result = result.replace(
-                    kw,
-                    &format!("\x1b[1m{}\x1b[0m", kw),
-                );
+                result = result.replace(kw, &format!("\x1b[1m{}\x1b[0m", kw));
             }
         }
 

@@ -64,14 +64,20 @@ impl StepStatus {
             StepStatus::Skipped => "skipped",
         }
     }
-    
+
     pub fn from_status_str(s: &str) -> Self {
         match s {
             "approved" => StepStatus::Approved,
-            "rejected" => StepStatus::Rejected { reason: "".to_string() },
+            "rejected" => StepStatus::Rejected {
+                reason: "".to_string(),
+            },
             "executing" => StepStatus::Executing,
-            "completed" => StepStatus::Completed { output_summary: None },
-            "failed" => StepStatus::Failed { error: "".to_string() },
+            "completed" => StepStatus::Completed {
+                output_summary: None,
+            },
+            "failed" => StepStatus::Failed {
+                error: "".to_string(),
+            },
             "skipped" => StepStatus::Skipped,
             _ => StepStatus::Pending,
         }
@@ -82,46 +88,46 @@ impl StepStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PlanStep {
     pub id: String,
-    
+
     /// 序号 (从1开始)
     pub sequence: u32,
-    
+
     /// 简短描述 (一行)
     pub title: String,
-    
+
     /// 详细说明 (可选)
     pub description: Option<String>,
-    
+
     /// 要执行的工具名
     pub tool_name: Option<String>, // None = 说明性步骤
-    
+
     /// 工具参数 (JSON)
     pub tool_input: Option<serde_json::Value>,
-    
+
     /// 预期影响 (文件变更/命令等)
     pub expected_impact: Option<String>,
-    
+
     /// 当前状态
     pub status: String,
-    
+
     /// 创建时间
     pub created_at: DateTime<Utc>,
-    
+
     /// 完成时间
     pub completed_at: Option<DateTime<Utc>>,
-    
+
     /// 用户备注 (审批时添加)
     pub user_note: Option<String>,
-    
+
     /// 内容描述
     pub content: String,
-    
+
     /// 分配给的会话
     pub assigned_to: Option<String>,
-    
+
     /// 优先级
     pub priority: Option<u8>,
-    
+
     /// 依赖的步骤 ID 列表
     pub blocked_by: Vec<String>,
 }
@@ -172,7 +178,10 @@ impl PlanStep {
     }
 
     pub fn is_terminal(&self) -> bool {
-        matches!(self.status.as_str(), "completed" | "failed" | "skipped" | "rejected")
+        matches!(
+            self.status.as_str(),
+            "completed" | "failed" | "skipped" | "rejected"
+        )
     }
 }
 
@@ -180,28 +189,28 @@ impl PlanStep {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Plan {
     pub id: PlanId,
-    
+
     /// 计划标题
     pub title: String,
-    
+
     /// 用户请求 / 目标描述
     pub goal: String,
-    
+
     /// 有序步骤列表 (保持插入顺序)
     pub steps: IndexMap<StepId, PlanStep>,
-    
+
     /// 当前模式
     pub mode: PlanMode,
-    
+
     /// 创建时间
     pub created_at: DateTime<Utc>,
-    
+
     /// 最后更新时间
     pub updated_at: DateTime<Utc>,
-    
+
     /// 当前正在执行的步骤
     pub current_step_index: Option<usize>,
-    
+
     /// 统计信息
     pub stats: PlanStats,
 }
@@ -273,9 +282,8 @@ impl Plan {
 
     /// 审批通过单个步骤
     pub fn approve_step(&mut self, step_id: &StepId) -> Result<(), String> {
-        let step = self.steps.get_mut(step_id)
-            .ok_or("Step not found")?;
-        
+        let step = self.steps.get_mut(step_id).ok_or("Step not found")?;
+
         if step.status == "pending" {
             step.status = "approved".to_string();
             self.stats.approved_count += 1;
@@ -287,10 +295,13 @@ impl Plan {
     }
 
     /// 拒绝单个步骤
-    pub fn reject_step(&mut self, step_id: &StepId, _reason: impl Into<String>) -> Result<(), String> {
-        let step = self.steps.get_mut(step_id)
-            .ok_or("Step not found")?;
-        
+    pub fn reject_step(
+        &mut self,
+        step_id: &StepId,
+        _reason: impl Into<String>,
+    ) -> Result<(), String> {
+        let step = self.steps.get_mut(step_id).ok_or("Step not found")?;
+
         if step.status == "pending" || step.status == "approved" {
             step.status = "rejected".to_string();
             self.stats.rejected_count += 1;
@@ -314,9 +325,8 @@ impl Plan {
 
     /// 跳过步骤
     pub fn skip_step(&mut self, step_id: &StepId) -> Result<(), String> {
-        let step = self.steps.get_mut(step_id)
-            .ok_or("Step not found")?;
-        
+        let step = self.steps.get_mut(step_id).ok_or("Step not found")?;
+
         if !step.is_terminal() {
             step.status = "skipped".to_string();
             self.stats.skipped_count += 1;
@@ -336,8 +346,7 @@ impl Plan {
         }
 
         // 至少需要有一个已批准的可执行步骤
-        let has_approved = self.steps.values()
-            .any(|s| s.is_executable());
+        let has_approved = self.steps.values().any(|s| s.is_executable());
 
         if !has_approved && !self.steps.is_empty() {
             return Err("No approved executable steps".into());
@@ -369,8 +378,7 @@ impl Plan {
             return Err("Not in execute mode".into());
         }
 
-        let step = self.steps.get_mut(step_id)
-            .ok_or("Step not found")?;
+        let step = self.steps.get_mut(step_id).ok_or("Step not found")?;
 
         if !step.is_executable() {
             return Err(format!("Step '{}' is not executable", step.title));
@@ -381,9 +389,12 @@ impl Plan {
         Ok(())
     }
 
-    pub fn complete_step(&mut self, step_id: &StepId, _summary: Option<String>) -> Result<(), String> {
-        let step = self.steps.get_mut(step_id)
-            .ok_or("Step not found")?;
+    pub fn complete_step(
+        &mut self,
+        step_id: &StepId,
+        _summary: Option<String>,
+    ) -> Result<(), String> {
+        let step = self.steps.get_mut(step_id).ok_or("Step not found")?;
 
         if step.status == "executing" {
             step.status = "completed".to_string();
@@ -397,8 +408,7 @@ impl Plan {
     }
 
     pub fn fail_step(&mut self, step_id: &StepId, _error: impl Into<String>) -> Result<(), String> {
-        let step = self.steps.get_mut(step_id)
-            .ok_or("Step not found")?;
+        let step = self.steps.get_mut(step_id).ok_or("Step not found")?;
 
         if step.status == "executing" {
             step.status = "failed".to_string();
@@ -418,8 +428,11 @@ impl Plan {
 
     /// 获取计划完成百分比
     pub fn progress_percent(&self) -> f64 {
-        if self.stats.total_steps == 0 { return 100.0; }      
-        let done = self.stats.completed_count + self.stats.skipped_count + self.stats.rejected_count;
+        if self.stats.total_steps == 0 {
+            return 100.0;
+        }
+        let done =
+            self.stats.completed_count + self.stats.skipped_count + self.stats.rejected_count;
         (done as f64 / self.stats.total_steps as f64) * 100.0
     }
 
@@ -429,7 +442,8 @@ impl Plan {
             format!("## 计划: {}", self.title),
             format!("目标: {}", self.goal),
             format!("模式: {:?}", self.mode),
-            format!("进度: {:.0}% ({}/{})",
+            format!(
+                "进度: {:.0}% ({}/{})",
                 self.progress_percent(),
                 self.stats.completed_count + self.stats.skipped_count,
                 self.stats.total_steps
@@ -454,7 +468,10 @@ impl Plan {
                 status_icon,
                 step.sequence,
                 step.title,
-                step.user_note.as_ref().map(|n| format!(" ({})", n)).unwrap_or_default()
+                step.user_note
+                    .as_ref()
+                    .map(|n| format!(" ({})", n))
+                    .unwrap_or_default()
             ));
         }
 
@@ -520,11 +537,23 @@ impl VersionedPlan {
     }
 
     pub fn execution_state(&self) -> serde_json::Value {
-        let active = self.items.iter().filter(|i| i.status == "executing").count();
-        let completed = self.items.iter().filter(|i| i.status == "completed").count();
+        let active = self
+            .items
+            .iter()
+            .filter(|i| i.status == "executing")
+            .count();
+        let completed = self
+            .items
+            .iter()
+            .filter(|i| i.status == "completed")
+            .count();
         let failed = self.items.iter().filter(|i| i.status == "failed").count();
-        let pending = self.items.iter().filter(|i| i.status == "pending" || i.status == "approved").count();
-        
+        let pending = self
+            .items
+            .iter()
+            .filter(|i| i.status == "pending" || i.status == "approved")
+            .count();
+
         serde_json::json!({
             "active": active,
             "completed": completed,
@@ -641,7 +670,10 @@ pub struct AssignmentAffinityResult {
     pub loads: std::collections::HashMap<String, u32>,
 }
 
-pub fn assignment_affinities_for_task(_plan: &VersionedPlan, _task_id: &str) -> Result<AssignmentAffinityResult, String> {
+pub fn assignment_affinities_for_task(
+    _plan: &VersionedPlan,
+    _task_id: &str,
+) -> Result<AssignmentAffinityResult, String> {
     Ok(AssignmentAffinityResult::default())
 }
 
@@ -661,30 +693,36 @@ pub fn combine_assignment_text(content: &str, message: Option<&str>) -> String {
 }
 
 pub fn explicit_task_blocked_reason(plan: &VersionedPlan, task_id: &str) -> Option<String> {
-    plan.items.iter()
+    plan.items
+        .iter()
         .find(|i| i.id == task_id)
-        .and_then(|item| {
-            match item.status.as_str() {
-                "completed" | "failed" | "skipped" | "rejected" => Some(format!("Task is {}", item.status)),
-                _ => None,
+        .and_then(|item| match item.status.as_str() {
+            "completed" | "failed" | "skipped" | "rejected" => {
+                Some(format!("Task is {}", item.status))
             }
+            _ => None,
         })
 }
 
 pub fn next_unassigned_runnable_item_id(plan: &VersionedPlan) -> Option<String> {
-    plan.items.iter()
+    plan.items
+        .iter()
         .find(|i| (i.status == "pending" || i.status == "approved") && i.assigned_to.is_none())
         .map(|i| i.id.clone())
 }
 
 pub fn newly_ready_item_ids(before: &[PlanStep], after: &[PlanStep]) -> Vec<String> {
-    let before_ids: std::collections::HashSet<_> = before.iter()
+    let before_ids: std::collections::HashSet<_> = before
+        .iter()
         .filter(|i| i.status == "pending" || i.status == "approved")
         .map(|i| i.id.clone())
         .collect();
-    
-    after.iter()
-        .filter(|i| (i.status == "pending" || i.status == "approved") && !before_ids.contains(&i.id))
+
+    after
+        .iter()
+        .filter(|i| {
+            (i.status == "pending" || i.status == "approved") && !before_ids.contains(&i.id)
+        })
         .map(|i| i.id.clone())
         .collect()
 }
@@ -704,7 +742,11 @@ pub fn task_control_action_allows_status(action: &TaskControlAction, status: &st
     }
 }
 
-pub fn task_control_status_error(action: &TaskControlAction, status: &str, task_id: &str) -> String {
+pub fn task_control_status_error(
+    action: &TaskControlAction,
+    status: &str,
+    task_id: &str,
+) -> String {
     format!(
         "Cannot {} task '{}' (current status: '{}')",
         action.as_str(),
@@ -713,17 +755,23 @@ pub fn task_control_status_error(action: &TaskControlAction, status: &str, task_
     )
 }
 
-pub fn task_control_target_item_id(items: &[PlanStep], target_session: &str, action: &TaskControlAction) -> Option<String> {
+pub fn task_control_target_item_id(
+    items: &[PlanStep],
+    target_session: &str,
+    action: &TaskControlAction,
+) -> Option<String> {
     match action {
-        TaskControlAction::Reassign | TaskControlAction::Replace => {
-            items.iter().find(|i| i.assigned_to.as_deref() == Some(target_session)).map(|i| i.id.clone())
-        }
+        TaskControlAction::Reassign | TaskControlAction::Replace => items
+            .iter()
+            .find(|i| i.assigned_to.as_deref() == Some(target_session))
+            .map(|i| i.id.clone()),
         _ => next_unassigned_runnable_item_id_internal(items),
     }
 }
 
 fn next_unassigned_runnable_item_id_internal(items: &[PlanStep]) -> Option<String> {
-    items.iter()
+    items
+        .iter()
         .find(|i| (i.status == "pending" || i.status == "approved") && i.assigned_to.is_none())
         .map(|i| i.id.clone())
 }

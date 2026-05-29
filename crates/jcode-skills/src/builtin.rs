@@ -207,7 +207,7 @@ impl CodeReviewSkill {
             security_rules: Arc::new(RwLock::new(Vec::new())),
             performance_rules: Arc::new(RwLock::new(Vec::new())),
         };
-        
+
         skill.register_builtin_rules();
         skill
     }
@@ -243,7 +243,7 @@ impl CodeReviewSkill {
                 recommendation: "Validate input before unwrapping or use expect() with message",
             },
         ];
-        
+
         // 性能规则
         let perf_rules = vec![
             PerformanceRule {
@@ -271,13 +271,15 @@ impl CodeReviewSkill {
                 name: "Blocking I/O in Async Context",
                 severity: SeverityLevel::High,
                 category: PerfCategory::IO,
-                pattern: regex::Regex::new(r"(std::fs::read_to_string|tokio::fs::read)\.await").unwrap(),
+                pattern: regex::Regex::new(r"(std::fs::read_to_string|tokio::fs::read)\.await")
+                    .unwrap(),
                 description: "Synchronous file read in async context blocks the executor",
-                optimization: "Use tokio::fs::read or spawn_blocking_task for CPU-intensive operations",
+                optimization:
+                    "Use tokio::fs::read or spawn_blocking_task for CPU-intensive operations",
                 expected_improvement: Some(50.0),
             },
         ];
-        
+
         *self.security_rules.blocking_write() = sec_rules;
         *self.performance_rules.blocking_write() = perf_rules;
     }
@@ -291,26 +293,22 @@ impl CodeReviewSkill {
         language: &str,
     ) -> CodeReviewResult {
         info!("Starting code review for {}", file_path);
-        
+
         // 1. 安全审查
         let security_issues = self.perform_security_review(code, file_path).await;
-        
+
         // 2. 性能审查
         let performance_issues = self.perform_performance_review(code, file_path).await;
-        
+
         // 3. 风格检查
         let style_issues = self.perform_style_check(code, file_path).await;
-        
+
         // 4. 最佳实践检查
         let best_practices = self.check_best_practices(code, file_path, language).await;
-        
+
         // 计算总体评分
-        let summary = self.calculate_summary(
-            &security_issues,
-            &performance_issues,
-            &style_issues,
-        );
-        
+        let summary = self.calculate_summary(&security_issues, &performance_issues, &style_issues);
+
         CodeReviewResult {
             file_path: file_path.to_string(),
             overall_score: summary.score,
@@ -325,14 +323,14 @@ impl CodeReviewSkill {
     async fn perform_security_review(&self, code: &str, file_path: &str) -> Vec<SecurityIssue> {
         let rules = self.security_rules.read().await;
         let mut issues = Vec::new();
-        
+
         for rule in rules.iter() {
             if let Some(caps) = rule.pattern.find(code) {
                 let start = caps.start();
                 let end = caps.end();
                 let affected_code = code[start..end.min(start + 80)].to_string();
                 let line = code[..start].matches('\n').count() as u32 + 1;
-                
+
                 issues.push(SecurityIssue {
                     severity: rule.severity,
                     rule_id: rule.id.to_string(),
@@ -342,25 +340,32 @@ impl CodeReviewSkill {
                     line: Some(line),
                     affected_code: Some(affected_code),
                     recommendation: rule.recommendation.to_string(),
-                    reference_url: Some(format!("https://cwe.mitre.org/data/definitions/{}", rule.id)),
+                    reference_url: Some(format!(
+                        "https://cwe.mitre.org/data/definitions/{}",
+                        rule.id
+                    )),
                 });
             }
         }
-        
+
         issues
     }
 
-    async fn perform_performance_review(&self, code: &str, file_path: &str) -> Vec<PerformanceIssue> {
+    async fn perform_performance_review(
+        &self,
+        code: &str,
+        file_path: &str,
+    ) -> Vec<PerformanceIssue> {
         let rules = self.performance_rules.read().await;
         let mut issues = Vec::new();
-        
+
         for rule in rules.iter() {
             if let Some(caps) = rule.pattern.find(code) {
                 let start = caps.start();
                 let end = caps.end();
                 let affected_code = code[start..end.min(start + 80)].to_string();
                 let line = code[..start].matches('\n').count() as u32 + 1;
-                
+
                 issues.push(PerformanceIssue {
                     severity: rule.severity,
                     perf_category: rule.category,
@@ -374,13 +379,13 @@ impl CodeReviewSkill {
                 });
             }
         }
-        
+
         issues
     }
 
     async fn perform_style_check(&self, code: &str, file_path: &str) -> Vec<StyleIssue> {
         let mut issues = Vec::new();
-        
+
         // 检查行长度
         for (idx, line) in code.lines().enumerate() {
             if line.len() > 100 {
@@ -394,7 +399,7 @@ impl CodeReviewSkill {
                 });
             }
         }
-        
+
         // 检查尾随空格
         for (idx, line) in code.lines().enumerate() {
             if line.ends_with(' ') && !line.trim().is_empty() {
@@ -408,50 +413,64 @@ impl CodeReviewSkill {
                 });
             }
         }
-        
+
         issues
     }
 
-    async fn check_best_practices(&self, code: &str, _file_path: &str, language: &str) -> Vec<BestPracticeSuggestion> {
+    async fn check_best_practices(
+        &self,
+        code: &str,
+        _file_path: &str,
+        language: &str,
+    ) -> Vec<BestPracticeSuggestion> {
         let mut suggestions = Vec::new();
-        
+
         if language == "rust" {
             if code.contains(".unwrap()") && !code.contains(".expect(\"") {
                 suggestions.push(BestPracticeSuggestion {
                     category: PracticeCategory::ErrorHandling,
                     title: "Prefer expect() over unwrap()".to_string(),
-                    description: "Using unwrap() can cause panics; prefer expect() with descriptive messages".to_string(),
+                    description:
+                        "Using unwrap() can cause panics; prefer expect() with descriptive messages"
+                            .to_string(),
                     current_implementation: None,
-                    recommended_approach: "Replace .unwrap() with .expect(\"Descriptive message\")".to_string(),
-                    reference: Some("https://doc.rust-lang.org/book/ch09-error-handling.html".to_string()),
+                    recommended_approach: "Replace .unwrap() with .expect(\"Descriptive message\")"
+                        .to_string(),
+                    reference: Some(
+                        "https://doc.rust-lang.org/book/ch09-error-handling.html".to_string(),
+                    ),
                 });
             }
-            
+
             if !code.contains("#[cfg(test)]") && !code.contains("#[test]") {
                 suggestions.push(BestPracticeSuggestion {
                     category: PracticeCategory::Testing,
                     title: "Add unit tests".to_string(),
                     description: "No tests found in this file".to_string(),
                     current_implementation: None,
-                    recommended_approach: "Add #[cfg(test)] mod tests { ... } with unit and integration tests".to_string(),
+                    recommended_approach:
+                        "Add #[cfg(test)] mod tests { ... } with unit and integration tests"
+                            .to_string(),
                     reference: Some("https://doc.rust-lang.org/book/ch11-testing.html".to_string()),
                 });
             }
         }
-        
+
         if language == "python" {
             if !code.contains(": ") && code.contains("def ") {
                 suggestions.push(BestPracticeSuggestion {
                     category: PracticeCategory::ApiDesign,
                     title: "Add type hints".to_string(),
-                    description: "Functions should have type annotations for better IDE support".to_string(),
+                    description: "Functions should have type annotations for better IDE support"
+                        .to_string(),
                     current_implementation: None,
-                    recommended_approach: "Add type hints to function parameters and return values".to_string(),
+                    recommended_approach: "Add type hints to function parameters and return values"
+                        .to_string(),
                     reference: Some("https://peps.python.org/pep-0484/".to_string()),
                 });
             }
         }
-        
+
         suggestions
     }
 
@@ -462,35 +481,56 @@ impl CodeReviewSkill {
         style_issues: &[StyleIssue],
     ) -> ReviewSummary {
         let issue_counts = IssueCounts {
-            critical_security: security_issues.iter().filter(|i| i.severity == SeverityLevel::Critical).count(),
-            high_security: security_issues.iter().filter(|i| i.severity == SeverityLevel::High).count(),
-            medium_security: security_issues.iter().filter(|i| i.severity == SeverityLevel::Medium).count(),
-            low_security: security_issues.iter().filter(|i| i.severity == SeverityLevel::Low).count(),
-            critical_perf: performance_issues.iter().filter(|i| i.severity == SeverityLevel::Critical).count(),
-            high_perf: performance_issues.iter().filter(|i| i.severity == SeverityLevel::High).count(),
-            medium_perf: performance_issues.iter().filter(|i| i.severity == SeverityLevel::Medium).count(),
+            critical_security: security_issues
+                .iter()
+                .filter(|i| i.severity == SeverityLevel::Critical)
+                .count(),
+            high_security: security_issues
+                .iter()
+                .filter(|i| i.severity == SeverityLevel::High)
+                .count(),
+            medium_security: security_issues
+                .iter()
+                .filter(|i| i.severity == SeverityLevel::Medium)
+                .count(),
+            low_security: security_issues
+                .iter()
+                .filter(|i| i.severity == SeverityLevel::Low)
+                .count(),
+            critical_perf: performance_issues
+                .iter()
+                .filter(|i| i.severity == SeverityLevel::Critical)
+                .count(),
+            high_perf: performance_issues
+                .iter()
+                .filter(|i| i.severity == SeverityLevel::High)
+                .count(),
+            medium_perf: performance_issues
+                .iter()
+                .filter(|i| i.severity == SeverityLevel::Medium)
+                .count(),
             style_violations: style_issues.len(),
         };
-        
+
         let security_score = 100u8.saturating_sub(
-            (issue_counts.critical_security * 25 +
-             issue_counts.high_security * 10 +
-             issue_counts.medium_security * 5 +
-             issue_counts.low_security * 1) as u8
+            (issue_counts.critical_security * 25
+                + issue_counts.high_security * 10
+                + issue_counts.medium_security * 5
+                + issue_counts.low_security * 1) as u8,
         );
-        
+
         let performance_score = 100u8.saturating_sub(
-            (issue_counts.critical_perf * 20 +
-             issue_counts.high_perf * 10 +
-             issue_counts.medium_perf * 5) as u8
+            (issue_counts.critical_perf * 20
+                + issue_counts.high_perf * 10
+                + issue_counts.medium_perf * 5) as u8,
         );
-        
+
         let style_score = 100u8.saturating_sub((issue_counts.style_violations.min(20) * 5) as u8);
-        
-        let overall_score = ((security_score as u32 * 35 +
-                           performance_score as u32 * 35 +
-                           style_score as u32 * 30) / 100) as u8;
-        
+
+        let overall_score =
+            ((security_score as u32 * 35 + performance_score as u32 * 35 + style_score as u32 * 30)
+                / 100) as u8;
+
         ReviewSummary {
             score: overall_score,
             security_score,
@@ -503,31 +543,37 @@ impl CodeReviewSkill {
 
 #[async_trait]
 impl Skill for CodeReviewSkill {
-    fn name(&self) -> &'static str { "code_review" }
-    
-    fn description(&self) -> &'static str { 
-        "代码审查：安全审查(OWASP Top 10) + 性能审查(O(n)分析) + 风格检查 + 最佳实践" 
+    fn name(&self) -> &'static str {
+        "code_review"
     }
-    
+
+    fn description(&self) -> &'static str {
+        "代码审查：安全审查(OWASP Top 10) + 性能审查(O(n)分析) + 风格检查 + 最佳实践"
+    }
+
     fn definition(&self) -> SkillDef {
-        SkillDef { 
-            name: "code_review", 
-            description: self.description(), 
-            version: "2.0", 
-            required_params: &["project_root", "file_path"] 
+        SkillDef {
+            name: "code_review",
+            description: self.description(),
+            version: "2.0",
+            required_params: &["project_root", "file_path"],
         }
     }
-    
+
     async fn execute(&self, input: SkillInput) -> anyhow::Result<SkillOutput> {
-        let root = input.parameters.get("project_root")
+        let root = input
+            .parameters
+            .get("project_root")
             .cloned()
             .unwrap_or_else(|| ".".into());
-        let file_path = input.parameters.get("file_path")
+        let file_path = input
+            .parameters
+            .get("file_path")
             .cloned()
             .unwrap_or_else(|| "unknown".into());
-        
+
         info!("[CodeReview] Running on {} ({})", file_path, root);
-        
+
         // 读取文件内容
         let code = match tokio::fs::read_to_string(&file_path).await {
             Ok(c) => c,
@@ -540,16 +586,16 @@ impl Skill for CodeReviewSkill {
                 });
             }
         };
-        
+
         // 推断语言
         let language = infer_language_from_path(&file_path);
-        
+
         // 执行完整审查
         let review_result = self.review_code(&code, &file_path, &language).await;
-        
+
         // 生成报告
         let _report = generate_review_report(&review_result);
-        
+
         Ok(SkillOutput {
             status: if review_result.overall_score >= 70 {
                 SkillStatus::Success
@@ -600,30 +646,53 @@ fn infer_language_from_path(path: &str) -> String {
 /// 生成审查报告文本
 fn generate_review_report(result: &CodeReviewResult) -> String {
     use std::fmt::Write;
-    
+
     let mut report = String::new();
     writeln!(report, "# Code Review Report: {}", result.file_path).unwrap();
     writeln!(report, "\n## Overall Score: {}/100", result.overall_score).unwrap();
     writeln!(report, "- Security: {}/100", result.summary.security_score).unwrap();
-    writeln!(report, "- Performance: {}/100", result.summary.performance_score).unwrap();
+    writeln!(
+        report,
+        "- Performance: {}/100",
+        result.summary.performance_score
+    )
+    .unwrap();
     writeln!(report, "- Style: {}/100", result.summary.style_score).unwrap();
-    
+
     if !result.security_issues.is_empty() {
-        writeln!(report, "\n## 🔒 Security Issues ({})", result.security_issues.len()).unwrap();
+        writeln!(
+            report,
+            "\n## 🔒 Security Issues ({})",
+            result.security_issues.len()
+        )
+        .unwrap();
         for issue in &result.security_issues {
-            writeln!(report, "- [{}] {}: {} (line {:?})", 
-                issue.severity, issue.rule_id, issue.title, issue.line).unwrap();
+            writeln!(
+                report,
+                "- [{}] {}: {} (line {:?})",
+                issue.severity, issue.rule_id, issue.title, issue.line
+            )
+            .unwrap();
         }
     }
-    
+
     if !result.performance_issues.is_empty() {
-        writeln!(report, "\n## ⚡ Performance Issues ({})", result.performance_issues.len()).unwrap();
+        writeln!(
+            report,
+            "\n## ⚡ Performance Issues ({})",
+            result.performance_issues.len()
+        )
+        .unwrap();
         for issue in &result.performance_issues {
-            writeln!(report, "- [{}] {}: {} (line {:?})",
-                issue.severity, issue.perf_category, issue.title, issue.line).unwrap();
+            writeln!(
+                report,
+                "- [{}] {}: {} (line {:?})",
+                issue.severity, issue.perf_category, issue.title, issue.line
+            )
+            .unwrap();
         }
     }
-    
+
     report
 }
 
@@ -632,20 +701,41 @@ pub struct CiPipelineSkill;
 
 #[async_trait]
 impl Skill for CiPipelineSkill {
-    fn name(&self) -> &'static str { "ci_pipeline" }
-    fn description(&self) -> &'static str { "CI流水线：构建 + 测试 + 部署" }
+    fn name(&self) -> &'static str {
+        "ci_pipeline"
+    }
+    fn description(&self) -> &'static str {
+        "CI流水线：构建 + 测试 + 部署"
+    }
     fn definition(&self) -> SkillDef {
-        SkillDef { name: "ci_pipeline", description: self.description(), version: "1.0", required_params: &["project_root", "target_branch"] }
+        SkillDef {
+            name: "ci_pipeline",
+            description: self.description(),
+            version: "1.0",
+            required_params: &["project_root", "target_branch"],
+        }
     }
     async fn execute(&self, input: SkillInput) -> anyhow::Result<SkillOutput> {
-        let root = input.parameters.get("project_root").cloned().unwrap_or_default();
-        let branch = input.parameters.get("target_branch").cloned().unwrap_or_else(|| "main".into());
+        let root = input
+            .parameters
+            .get("project_root")
+            .cloned()
+            .unwrap_or_default();
+        let branch = input
+            .parameters
+            .get("target_branch")
+            .cloned()
+            .unwrap_or_else(|| "main".into());
         info!("[CI Pipeline] Branch={}, Root={}", branch, root);
         Ok(SkillOutput {
             status: SkillStatus::Success,
             message: format!("CI pipeline for {} completed", branch),
             artifacts: vec!["build.log".into(), "test_report.xml".into()],
-            metrics: [("build_time_secs".into(), 45.0), ("test_coverage".into(), 87.5)].into(),
+            metrics: [
+                ("build_time_secs".into(), 45.0),
+                ("test_coverage".into(), 87.5),
+            ]
+            .into(),
         })
     }
 }
@@ -655,13 +745,26 @@ pub struct FullstackScaffoldSkill;
 
 #[async_trait]
 impl Skill for FullstackScaffoldSkill {
-    fn name(&self) -> &'static str { "fullstack_scaffold" }
-    fn description(&self) -> &'static str { "生成全栈项目：前后端代码 + Docker + CI/CD" }
+    fn name(&self) -> &'static str {
+        "fullstack_scaffold"
+    }
+    fn description(&self) -> &'static str {
+        "生成全栈项目：前后端代码 + Docker + CI/CD"
+    }
     fn definition(&self) -> SkillDef {
-        SkillDef { name: "fullstack_scaffold", description: self.description(), version: "1.0", required_params: &["project_name", "language", "framework"] }
+        SkillDef {
+            name: "fullstack_scaffold",
+            description: self.description(),
+            version: "1.0",
+            required_params: &["project_name", "language", "framework"],
+        }
     }
     async fn execute(&self, input: SkillInput) -> anyhow::Result<SkillOutput> {
-        let name = input.parameters.get("project_name").cloned().unwrap_or_else(|| "my-app".into());
+        let name = input
+            .parameters
+            .get("project_name")
+            .cloned()
+            .unwrap_or_else(|| "my-app".into());
         info!("[Scaffold] Generating {}", name);
         Ok(SkillOutput {
             status: SkillStatus::Success,

@@ -19,17 +19,17 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use super::AbortSignal;
-use crate::types::{ToolResult, LoopEvent};
+use crate::types::{LoopEvent, ToolResult};
 
 /// 工具调用请求
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolCallRequest {
     /// 工具调用 ID (唯一)
     pub id: String,
-    
+
     /// 工具名称
     pub name: String,
-    
+
     /// 工具输入参数
     pub input: serde_json::Value,
 }
@@ -62,40 +62,51 @@ impl DependencyGraph {
             dependents: HashMap::new(),
         }
     }
-    
+
     /// 添加节点 (工具名)
     pub fn add_node(&mut self, name: String) {
         self.nodes.insert(name.clone());
-        self.dependencies.entry(name.clone()).or_insert_with(Vec::new);
+        self.dependencies
+            .entry(name.clone())
+            .or_insert_with(Vec::new);
         self.dependents.entry(name).or_insert_with(Vec::new);
     }
-    
+
     /// 添加依赖边: after 依赖 before (before 必须在 after 之前执行)
-    /// 
+    ///
     /// 例如: tool_b 的输入需要 tool_a 的输出 -> add_edge("tool_a", "tool_b")
     pub fn add_edge(&mut self, before: String, after: String) -> Result<(), String> {
         if !self.nodes.contains(&before) || !self.nodes.contains(&after) {
             return Err(format!("节点不存在: {before} 或 {after}"));
         }
-        
+
         // 避免重复边
         if !self.dependencies.get(&after).unwrap().contains(&before) {
-            self.dependencies.get_mut(&after).unwrap().push(before.clone());
+            self.dependencies
+                .get_mut(&after)
+                .unwrap()
+                .push(before.clone());
             self.dependents.get_mut(&before).unwrap().push(after);
         }
-        
+
         Ok(())
     }
-    
+
     /// 解析为执行计划 (Kahn 算法拓扑排序)
     pub fn resolve_execution_plan(&self) -> Result<ExecutionPlan, String> {
         let mut in_degree: HashMap<String, usize> = HashMap::new();
-        
+
         // 计算入度
         for node in &self.nodes {
-            in_degree.insert(node.clone(), self.dependencies.get(node.as_str()).map(|v| v.len()).unwrap_or(0));
+            in_degree.insert(
+                node.clone(),
+                self.dependencies
+                    .get(node.as_str())
+                    .map(|v| v.len())
+                    .unwrap_or(0),
+            );
         }
-        
+
         // 初始化队列 (入度为 0 的节点)
         let mut queue: VecDeque<String> = VecDeque::new();
         for (node, degree) in &in_degree {
@@ -103,17 +114,17 @@ impl DependencyGraph {
                 queue.push_back(node.clone());
             }
         }
-        
+
         let mut layers: Vec<Vec<String>> = vec![];
         let mut remaining = self.nodes.len();
-        
+
         while !queue.is_empty() {
             let mut current_layer: Vec<String> = vec![];
-            
+
             // 取出当前所有入度为 0 的节点作为一层
             while let Some(node) = queue.pop_front() {
-                current_layer.push(node);
-                
+                current_layer.push(node.clone());
+
                 // 更新依赖此节点的节点的入度
                 for dependent in self.dependents.get(&node).unwrap_or(&vec![]) {
                     if let Some(degree) = in_degree.get_mut(dependent) {
@@ -124,22 +135,22 @@ impl DependencyGraph {
                     }
                 }
             }
-            
+
             layers.push(current_layer);
             remaining -= layers.last().unwrap().len();
         }
-        
+
         // 检测环
         if remaining > 0 {
             return Err("检测到循环依赖，无法解析执行顺序".to_string());
         }
-        
+
         Ok(ExecutionPlan {
             total_steps: layers.len(),
             layers,
         })
     }
-    
+
     /// 获取无依赖时的默认计划 (全部并行)
     pub fn default_plan_all_parallel(&self) -> ExecutionPlan {
         ExecutionPlan {
@@ -147,12 +158,12 @@ impl DependencyGraph {
             layers: vec![self.nodes.iter().cloned().collect()],
         }
     }
-    
+
     /// 节点数量
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
-    
+
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
@@ -168,7 +179,7 @@ impl Default for DependencyGraph {
 pub struct ParallelToolExecutor {
     /// 最大并发数
     max_parallel: usize,
-    
+
     /// Abort 信号
     abort_signal: Arc<AbortSignal>,
 }
@@ -180,26 +191,24 @@ impl ParallelToolExecutor {
             abort_signal,
         }
     }
-    
+
     /// 根据执行计划并行执行多个工具
-    /// 
+    ///
     /// 返回一个 Stream，按完成顺序产出结果 (非启动顺序)
     pub async fn execute_plan<F, Fut>(
         &self,
         plan: &ExecutionPlan,
         requests: HashMap<String, ToolCallRequest>,
         tool_executor: F,
-    ) -> impl Stream<Item = LoopEvent> + '_ 
+    ) -> impl Stream<Item = LoopEvent> + use<F, Fut>
     where
-        F: Fn(ToolCallRequest, Arc<AbortSignal>) -> Fut + Clone,
+        F: Fn(ToolCallRequest, Arc<AbortSignal>) -> Fut + Clone + 'static + Send,
         Fut: std::future::Future<Output = ToolResult> + Send + 'static,
     {
-        use tokio_stream::StreamExt;
-        
         let semaphore = Arc::new(Semaphore::new(self.max_parallel));
         let mut join_set = JoinSet::new();
         let mut result_tx_buffer: Vec<LoopEvent> = vec![];
-        
+
         // 按层执行 (层间有序，层内并行)
         for layer in &plan.layers {
             // 启动当前层的所有任务
@@ -209,44 +218,45 @@ impl ParallelToolExecutor {
                     let exec = tool_executor.clone();
                     let signal = self.abort_signal.clone();
                     let sem = semaphore.clone();
-                    
+                    let req_id = req.id.clone();
+                    let req_name = req.name.clone();
+
                     join_set.spawn(async move {
                         let _permit = sem.acquire().await.unwrap();
-                        
+
                         // 发送开始事件
                         let start_event = LoopEvent::ToolExecutionStart {
-                            id: req.id.clone(),
-                            name: req.name.clone(),
+                            id: req_id.clone(),
+                            name: req_name.clone(),
                         };
-                        
+
                         // 检查 abort
                         if signal.is_aborted() {
                             return vec![
                                 start_event,
                                 LoopEvent::ToolExecutionFailed {
-                                    id: req.id,
+                                    id: req_id,
                                     error: "操作被中断".to_string(),
                                     retryable: false,
                                 },
                             ];
                         }
-                        
+
                         // 执行工具
                         match tokio::time::timeout(
-                            Duration::from_secs(120),  // 默认超时
+                            Duration::from_secs(120), // 默认超时
                             exec(req, signal),
-                        ).await {
+                        )
+                        .await
+                        {
                             Ok(result) => {
-                                vec![
-                                    start_event,
-                                    LoopEvent::ToolResultReady { result },
-                                ]
+                                vec![start_event, LoopEvent::ToolResultReady { result }]
                             }
                             Err(_) => {
                                 vec![
                                     start_event,
                                     LoopEvent::ToolExecutionFailed {
-                                        id: req.id,
+                                        id: req_id,
                                         error: "工具执行超时".to_string(),
                                         retryable: true,
                                     },
@@ -256,7 +266,7 @@ impl ParallelToolExecutor {
                     });
                 }
             }
-            
+
             // 等待当前层全部完成
             while let Some(result) = join_set.join_next().await {
                 match result {
@@ -273,7 +283,7 @@ impl ParallelToolExecutor {
                 }
             }
         }
-        
+
         // 转换为流
         async_stream::stream! {
             for event in result_tx_buffer {
@@ -287,20 +297,16 @@ impl ParallelToolExecutor {
         &self,
         requests: Vec<ToolCallRequest>,
         tool_executor: F,
-    ) -> impl Stream<Item = LoopEvent> + '_ 
+    ) -> impl Stream<Item = LoopEvent> + use<F, Fut>
     where
-        F: Fn(ToolCallRequest, Arc<AbortSignal>) -> Fut + Clone,
+        F: Fn(ToolCallRequest, Arc<AbortSignal>) -> Fut + Clone + 'static + Send,
         Fut: std::future::Future<Output = ToolResult> + Send + 'static,
     {
-        use tokio_stream::StreamExt;
-        
         let graph = DependencyGraph::new();
         let plan = graph.default_plan_all_parallel();
-        let request_map: HashMap<String, ToolCallRequest> = requests
-            .into_iter()
-            .map(|r| (r.id.clone(), r))
-            .collect();
-        
+        let request_map: HashMap<String, ToolCallRequest> =
+            requests.into_iter().map(|r| (r.id.clone(), r)).collect();
+
         self.execute_plan(&plan, request_map, tool_executor).await
     }
 }

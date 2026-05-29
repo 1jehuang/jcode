@@ -10,6 +10,48 @@ pub const ALL_CLAUDE_MODELS: &[&str] = &[
     "claude-sonnet-4-20250514",
 ];
 
+/// Available Qwen models used by model lists and provider routing.
+pub const ALL_QWEN_MODELS: &[&str] = &[
+    "qwen3.7-max",
+    "qwen3.6-plus",
+    "qwen3.6-27b",
+    "qwen3-72b",
+    "qwen3-32b",
+    "qwen3-14b",
+    "qwen3-7b",
+    "qwen2.5-coder-32b",
+    "qwen2.5-coder-14b",
+    "qwen2.5-72b",
+    "qwen-turbo",
+    "qwen-plus",
+    "qwen-max",
+];
+
+/// Available DeepSeek models.
+pub const ALL_DEEPSEEK_MODELS: &[&str] = &[
+    "deepseek-v4-pro",
+    "deepseek-v4-flash",
+    "deepseek-chat",
+    "deepseek-r1",
+];
+
+/// Available GLM (Zhipu) models.
+pub const ALL_GLM_MODELS: &[&str] = &[
+    "glm-5.1",
+    "glm-5-9b",
+    "glm-4.7",
+    "glm-4.5",
+    "glm-4-plus",
+];
+
+/// Available Kimi (Moonshot) models.
+pub const ALL_KIMI_MODELS: &[&str] = &[
+    "kimi-2.6",
+    "kimi-k2.5",
+    "kimi-k2",
+    "kimi-for-coding",
+];
+
 /// Available OpenAI models used by model lists and provider routing.
 pub const ALL_OPENAI_MODELS: &[&str] = &[
     "gpt-5.5",
@@ -57,6 +99,10 @@ pub fn provider_key_from_hint(provider_hint: Option<&str>) -> Option<&'static st
         "copilot" | "github copilot" => Some("copilot"),
         "antigravity" => Some("antigravity"),
         "gemini" | "google gemini" => Some("gemini"),
+        "qwen" | "qwen3" | "qwen3.6" | "dashscope" => Some("qwen"),
+        "deepseek" | "deepseek-v4" => Some("deepseek"),
+        "glm" | "glm5" | "zhipu" | "zai" => Some("zai"),
+        "kimi" | "moonshot" | "kimi-k2" | "kimi2" => Some("kimi"),
         "cursor" => Some("cursor"),
         _ => None,
     }
@@ -129,6 +175,14 @@ pub fn provider_for_model_with_hint(
         Some("openai")
     } else if model.starts_with("gemini-") {
         Some("gemini")
+    } else if model.starts_with("qwen") {
+        Some("qwen")
+    } else if model.starts_with("deepseek-") {
+        Some("deepseek")
+    } else if model.starts_with("glm-") {
+        Some("zai")
+    } else if model.starts_with("kimi-") {
+        Some("kimi")
     } else {
         None
     }
@@ -195,6 +249,44 @@ pub fn context_limit_for_model_with_provider_and_cache(
         || model.starts_with("gemini-3")
     {
         return Some(1_000_000);
+    }
+
+    // Qwen models
+    if model.starts_with("qwen") {
+        if model.starts_with("qwen3.7-max") {
+            return Some(1_000_000); // 1M context for flagship
+        }
+        if model.starts_with("qwen3.6-plus") {
+            return Some(1_000_000);
+        }
+        if model.starts_with("qwen3.6-27b") {
+            return Some(32_768);
+        }
+        return Some(128_000);
+    }
+
+    // DeepSeek models
+    if model.starts_with("deepseek") {
+        if model.starts_with("deepseek-v4") {
+            return Some(1_000_000); // 1M context
+        }
+        return Some(64_000);
+    }
+
+    // GLM (Zhipu) models
+    if model.starts_with("glm") {
+        if model.starts_with("glm-5") || model.starts_with("glm5") {
+            return Some(8_192);
+        }
+        return Some(128_000);
+    }
+
+    // Kimi (Moonshot) models
+    if model.starts_with("kimi") {
+        if model.starts_with("kimi-2.6") || model.starts_with("kimi-k2.6") {
+            return Some(262_144); // 256K context
+        }
+        return Some(128_000);
     }
 
     None

@@ -3,10 +3,10 @@
 //! 将 TokenCacheOptimizer 集成到提供的 Anthropic API 调用流程中。
 //! 挂载点: src/provider/anthropic.rs 的 complete_split() 和 stream_response()
 
-use super::cache_optimizer::{TokenCacheOptimizer, CacheOptimizerConfig};
+use super::cache_optimizer::{CacheOptimizerConfig, TokenCacheOptimizer};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// 全局缓存优化器实例
 static CACHE_OPTIMIZER: std::sync::OnceLock<Arc<TokenCacheOptimizer>> = std::sync::OnceLock::new();
@@ -16,10 +16,10 @@ static CACHE_ENABLED: AtomicBool = AtomicBool::new(true);
 /// 初始化全局缓存优化器
 pub fn init_cache_optimizer() {
     let config = CacheOptimizerConfig {
-        l1_capacity: 100_000,  // 10万条
-        l2_capacity_mb: 1024,  // 1GB
-        dedup_ratio: 0.3,      // 30%压缩
-        prefetch_depth: 3,     // 预取3步
+        l1_capacity: 100_000, // 10万条
+        l2_capacity_mb: 1024, // 1GB
+        dedup_ratio: 0.3,     // 30%压缩
+        prefetch_depth: 3,    // 预取3步
     };
     let _ = CACHE_OPTIMIZER.set(Arc::new(TokenCacheOptimizer::new(config)));
 }
@@ -54,10 +54,7 @@ pub async fn pre_api_call(prompt_hash: u64, prefix_tokens: &[u32]) -> Option<Vec
     let optimizer = cache_optimizer()?;
 
     // 1. 计算缓存键
-    let key = TokenCacheOptimizer::compute_cache_key(
-        &prompt_hash.to_string(),
-        prefix_tokens,
-    );
+    let key = TokenCacheOptimizer::compute_cache_key(&prompt_hash.to_string(), prefix_tokens);
 
     // 2. 查找 L1/L2 缓存
     if let Some(entry) = optimizer.get(key).await {
@@ -86,10 +83,7 @@ pub async fn post_api_call(
         None => return,
     };
 
-    let key = TokenCacheOptimizer::compute_cache_key(
-        &prompt_hash.to_string(),
-        prefix_tokens,
-    );
+    let key = TokenCacheOptimizer::compute_cache_key(&prompt_hash.to_string(), prefix_tokens);
 
     let entry = super::cache_optimizer::TokenCacheEntry {
         tokens: prefix_tokens.to_vec(),

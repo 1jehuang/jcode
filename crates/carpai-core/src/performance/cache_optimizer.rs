@@ -32,10 +32,10 @@ pub struct CacheOptimizerConfig {
 impl Default for CacheOptimizerConfig {
     fn default() -> Self {
         Self {
-            l1_capacity: 100_000,  // 10万条token序列
-            l2_capacity_mb: 1024,  // 1GB 磁盘缓存
-            dedup_ratio: 0.3,      // 30% 压缩率
-            prefetch_depth: 3,     // 预取3步
+            l1_capacity: 100_000, // 10万条token序列
+            l2_capacity_mb: 1024, // 1GB 磁盘缓存
+            dedup_ratio: 0.3,     // 30% 压缩率
+            prefetch_depth: 3,    // 预取3步
         }
     }
 }
@@ -53,7 +53,11 @@ pub struct CacheStats {
 
 impl CacheStats {
     pub fn hit_rate(&self) -> f64 {
-        if self.total_requests == 0 { 0.0 } else { self.hits as f64 / self.total_requests as f64 }
+        if self.total_requests == 0 {
+            0.0
+        } else {
+            self.hits as f64 / self.total_requests as f64
+        }
     }
 }
 
@@ -87,7 +91,9 @@ pub struct TokenCacheOptimizer {
 impl TokenCacheOptimizer {
     pub fn new(config: CacheOptimizerConfig) -> Self {
         Self {
-            l1: Arc::new(RwLock::new(LruCache::new(std::num::NonZero::new(config.l1_capacity).unwrap()))),
+            l1: Arc::new(RwLock::new(LruCache::new(
+                std::num::NonZero::new(config.l1_capacity).unwrap(),
+            ))),
             l2: Arc::new(RwLock::new(HashMap::new())),
             frequency_map: Arc::new(RwLock::new(HashMap::new())),
             prefix_index: Arc::new(RwLock::new(HashMap::new())),
@@ -108,7 +114,8 @@ impl TokenCacheOptimizer {
                 stats.hits += 1;
                 stats.total_requests += 1;
                 stats.avg_latency_us = (stats.avg_latency_us * (stats.total_requests as f64 - 1.0)
-                    + start.elapsed().as_micros() as f64) / stats.total_requests as f64;
+                    + start.elapsed().as_micros() as f64)
+                    / stats.total_requests as f64;
                 // 提升频率
                 self.update_frequency(key).await;
                 return Some(entry.clone());
@@ -126,7 +133,8 @@ impl TokenCacheOptimizer {
                 stats.hits += 1;
                 stats.total_requests += 1;
                 stats.avg_latency_us = (stats.avg_latency_us * (stats.total_requests as f64 - 1.0)
-                    + start.elapsed().as_micros() as f64) / stats.total_requests as f64;
+                    + start.elapsed().as_micros() as f64)
+                    / stats.total_requests as f64;
                 self.update_frequency(key).await;
                 return Some(entry.clone());
             }
@@ -216,7 +224,8 @@ impl TokenCacheOptimizer {
         let mut stats = self.stats.write().await;
         stats.hit_rate = stats.hit_rate();
         let l1_len = self.l1.read().await.len();
-        stats.memory_usage_mb = (l1_len * std::mem::size_of::<TokenCacheEntry>()) as f64 / (1024.0 * 1024.0);
+        stats.memory_usage_mb =
+            (l1_len * std::mem::size_of::<TokenCacheEntry>()) as f64 / (1024.0 * 1024.0);
         stats.clone()
     }
 
@@ -308,14 +317,18 @@ mod tests {
         };
         cache.put(10, entry).await;
 
-        let entries = vec![(1u64, 10u64, TokenCacheEntry {
-            tokens: vec![1],
-            prompt_hash: 1,
-            response_prefix: vec![2],
-            created_at: Instant::now(),
-            access_count: 0,
-            frequency: 0.7,
-        })];
+        let entries = vec![(
+            1u64,
+            10u64,
+            TokenCacheEntry {
+                tokens: vec![1],
+                prompt_hash: 1,
+                response_prefix: vec![2],
+                created_at: Instant::now(),
+                access_count: 0,
+                frequency: 0.7,
+            },
+        )];
         cache.build_prefix_index(&entries).await;
 
         let prefetched = cache.prefetch(&[1]).await;

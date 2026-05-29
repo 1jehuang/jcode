@@ -29,13 +29,13 @@ use std::collections::{HashMap, HashSet};
 /// 工作流步骤动作类型
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActionType {
-    Shell,           // 执行 Shell 命令
-    ToolCall,        // 调用工具
-    Notification,    // 发送通知
-    Condition,        // 条件分支
-    Parallel,         // 并行执行一组子步骤
-    SubWorkflow,      // 嵌套子工作流
-    WaitForInput,     // 等待用户输入
+    Shell,        // 执行 Shell 命令
+    ToolCall,     // 调用工具
+    Notification, // 发送通知
+    Condition,    // 条件分支
+    Parallel,     // 并行执行一组子步骤
+    SubWorkflow,  // 嵌套子工作流
+    WaitForInput, // 等待用户输入
 }
 
 /// 单个工作流步骤
@@ -44,7 +44,7 @@ pub struct WorkflowStep {
     pub id: String,
     pub name: String,
     pub action: ActionType,
-    
+
     // -- 动作参数 (根据 action 类型选择使用) --
     /// Shell 命令
     pub command: Option<String>,
@@ -82,9 +82,9 @@ pub struct WorkflowStep {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ErrorStrategy {
-    Fail,           // 失败则整个工作流终止
-    Continue,       // 跳过此步继续
-    Retry,          // 重试 (配合 retry_count)
+    Fail,                                  // 失败则整个工作流终止
+    Continue,                              // 跳过此步继续
+    Retry,                                 // 重试 (配合 retry_count)
     Fallback { fallback_step_id: String }, // 回退到指定步骤
 }
 
@@ -96,19 +96,19 @@ pub struct WorkflowDefinition {
     pub description: Option<String>,
     pub version: String,
     pub author: Option<String>,
-    
+
     /// 全局变量
     pub variables: HashMap<String, serde_json::Value>,
-    
+
     /// 有序步骤列表
     pub steps: Vec<WorkflowStep>,
-    
+
     /// 全局错误处理
     pub on_error: ErrorStrategy,
-    
+
     /// 全局超时
     pub timeout_secs: Option<u64>,
-    
+
     /// 标签 (用于搜索/分类)
     pub tags: Vec<String>,
 }
@@ -118,16 +118,16 @@ pub struct WorkflowDefinition {
 pub struct WorkflowResult {
     pub workflow_id: String,
     pub success: bool,
-    
+
     /// 每步结果
     pub step_results: HashMap<String, StepResult>,
-    
+
     /// 最终输出变量
     pub output_variables: HashMap<String, serde_json::Value>,
-    
+
     /// 总耗时 (ms)
     pub duration_ms: u64,
-    
+
     /// 错误信息 (如果失败)
     pub error: Option<String>,
 }
@@ -146,16 +146,16 @@ pub struct StepResult {
 pub struct WorkflowContext {
     /// 变量存储 (支持模板替换)
     pub variables: HashMap<String, serde_json::Value>,
-    
+
     /// 已完成的步骤
     pub completed_steps: HashSet<String>,
-    
+
     /// 当前正在执行的步骤
     pub running_steps: HashSet<String>,
-    
+
     /// 步骤结果缓存
     pub step_results: HashMap<String, StepResult>,
-    
+
     /// 取消信号
     pub cancelled: tokio::sync::watch::Sender<bool>,
 }
@@ -175,7 +175,7 @@ impl WorkflowContext {
     /// 渲染模板字符串 ({{variable}} 替换)
     pub fn render_template(&self, template: &str) -> String {
         let mut result = template.to_string();
-        
+
         for (key, value) in &self.variables {
             let placeholder = format!("{{{{{}}}}}", key);
             let replacement = match value {
@@ -206,7 +206,9 @@ pub struct WorkflowEngine {
 }
 
 impl Default for WorkflowEngine {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl WorkflowEngine {
@@ -243,7 +245,9 @@ impl WorkflowEngine {
         workflow_id: &str,
         initial_vars: Option<HashMap<String, serde_json::Value>>,
     ) -> Result<WorkflowResult, String> {
-        let def = self.registered_workflows.get(workflow_id)
+        let def = self
+            .registered_workflows
+            .get(workflow_id)
             .ok_or(format!("Workflow '{}' not found", workflow_id))?
             .clone();
 
@@ -253,7 +257,7 @@ impl WorkflowEngine {
         let result = self.execute_workflow(&def, &mut ctx).await;
 
         let duration_ms = start.elapsed().as_millis() as u64;
-        
+
         let final_result = match result {
             Ok(steps_map) => WorkflowResult {
                 workflow_id: workflow_id.to_string(),
@@ -286,14 +290,17 @@ impl WorkflowEngine {
 
         for step in &def.steps {
             if step.skip {
-                results.insert(step.id.clone(), StepResult {
-                    step_id: step.id.clone(),
-                    success: true,
-                    output: None,
-                    duration_ms: 0,
-                    error: None,
-                    retries: 0,
-                });
+                results.insert(
+                    step.id.clone(),
+                    StepResult {
+                        step_id: step.id.clone(),
+                        success: true,
+                        output: None,
+                        duration_ms: 0,
+                        error: None,
+                        retries: 0,
+                    },
+                );
                 continue;
             }
 
@@ -313,14 +320,17 @@ impl WorkflowEngine {
 
             // 执行步骤
             let step_result = self.execute_step(step, ctx).await;
-            
+
             match step_result {
                 Ok(sr) => {
                     ctx.completed_steps.insert(step.id.clone());
                     ctx.step_results.insert(step.id.clone(), sr);
                     let output_ref = ctx.step_results.get(&step.id).unwrap();
                     if let Some(output) = &output_ref.output {
-                        ctx.set_var(format!("{}.output", step.name.replace(' ', "_").to_lowercase()), output.clone());
+                        ctx.set_var(
+                            format!("{}.output", step.name.replace(' ', "_").to_lowercase()),
+                            output.clone(),
+                        );
                     }
                 }
                 Err(_) => {
@@ -354,10 +364,10 @@ impl WorkflowEngine {
             ActionType::Shell => {
                 if let Some(cmd) = &step.command {
                     let rendered_cmd = _ctx.render_template(cmd);
-                    
+
                     // TODO: 通过 CommandSandbox 安全检查后执行
                     // let output = execute_shell_command(&rendered_cmd, step.timeout_secs).await?;
-                    
+
                     Ok(StepResult {
                         step_id: step.id.clone(),
                         success: true,
@@ -395,7 +405,7 @@ impl WorkflowEngine {
             ActionType::Notification => {
                 // TODO: 发送通知
                 tracing::info!(template = ?&step.template, "Workflow notification");
-                
+
                 Ok(StepResult {
                     step_id: step.id.clone(),
                     success: true,
@@ -405,9 +415,7 @@ impl WorkflowEngine {
                     retries: 0,
                 })
             }
-            _ => {
-                Err(format!("Action type {:?} not yet implemented", step.action))
-            }
+            _ => Err(format!("Action type {:?} not yet implemented", step.action)),
         }
     }
 

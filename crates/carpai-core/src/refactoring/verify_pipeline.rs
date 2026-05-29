@@ -4,7 +4,7 @@
 //!
 //! 闭环: 知识图谱分析 → AST语义重构 → 编译验证 → 结果报告
 //!
-//! 打通: src/knowledge_agents/ (7-Agent) 
+//! 打通: src/knowledge_agents/ (7-Agent)
 //!       src/refactor/semantic.rs (AstRenamer)
 //!       src/compilation_engine.rs (CompilationEngine + FixEngine)
 
@@ -23,7 +23,10 @@ struct ScannedFile {
 
 mod project_scanner {
     use super::*;
-    pub async fn scan_project(_workspace: &std::path::Path, _config: &PipelineConfig) -> Result<Vec<ScannedFile>, String> {
+    pub async fn scan_project(
+        _workspace: &std::path::Path,
+        _config: &PipelineConfig,
+    ) -> Result<Vec<ScannedFile>, String> {
         Ok(vec![])
     }
 }
@@ -44,7 +47,11 @@ struct SymbolInfo {
 
 mod file_analyzer {
     use super::*;
-    pub async fn analyze_files(_workspace: &std::path::Path, _files: &[String], _depth: usize) -> Result<Vec<FileAnalysisResult>, String> {
+    pub async fn analyze_files(
+        _workspace: &std::path::Path,
+        _files: &[String],
+        _depth: usize,
+    ) -> Result<Vec<FileAnalysisResult>, String> {
         Ok(vec![])
     }
 }
@@ -55,10 +62,17 @@ struct AstRenamer {
 
 impl AstRenamer {
     fn new(workspace: &Path) -> Self {
-        Self { workspace: workspace.to_path_buf() }
+        Self {
+            workspace: workspace.to_path_buf(),
+        }
     }
 
-    async fn rename_ast(&self, _file: &str, _old_symbol: &str, _new_name: &str) -> Result<String, String> {
+    async fn rename_ast(
+        &self,
+        _file: &str,
+        _old_symbol: &str,
+        _new_name: &str,
+    ) -> Result<String, String> {
         Ok(format!("renamed {} -> {}", _old_symbol, _new_name))
     }
 }
@@ -80,7 +94,9 @@ pub struct RefactorVerifyPipeline {
 
 impl RefactorVerifyPipeline {
     pub fn new(workspace: &Path) -> Self {
-        Self { workspace: workspace.to_path_buf() }
+        Self {
+            workspace: workspace.to_path_buf(),
+        }
     }
 
     /// 执行完整闭环: 分析 → 重构 → 验证
@@ -153,7 +169,9 @@ impl RefactorVerifyPipeline {
                 if sym.len() > 40 {
                     let short_name = &sym[..30];
                     match renamer.rename_ast(&file_info.file, sym, short_name).await {
-                        Ok(msg) => applied.push(format!("Renamed '{}' → '{}': {}", sym, short_name, msg)),
+                        Ok(msg) => {
+                            applied.push(format!("Renamed '{}' → '{}': {}", sym, short_name, msg))
+                        }
                         Err(_) => {}
                     }
                 }
@@ -164,10 +182,18 @@ impl RefactorVerifyPipeline {
             let mut fn_lines = 0usize;
             for line in &lines {
                 let t = line.trim();
-                if t.starts_with("fn ") || t.starts_with("pub fn ") { in_fn = true; fn_lines = 0; }
-                if in_fn { fn_lines += 1; }
+                if t.starts_with("fn ") || t.starts_with("pub fn ") {
+                    in_fn = true;
+                    fn_lines = 0;
+                }
+                if in_fn {
+                    fn_lines += 1;
+                }
                 if in_fn && t == "}" && fn_lines > 100 {
-                    applied.push(format!("Long function ({} lines) in {}", fn_lines, file_info.file));
+                    applied.push(format!(
+                        "Long function ({} lines) in {}",
+                        fn_lines, file_info.file
+                    ));
                     in_fn = false;
                 }
             }
@@ -187,7 +213,9 @@ impl RefactorVerifyPipeline {
         }
 
         // 尝试修复
-        let fixes = fix_engine.fix_errors(&result.errors, &result.raw_output).await?;
+        let fixes = fix_engine
+            .fix_errors(&result.errors, &result.raw_output)
+            .await?;
         let recheck = engine.cargo_check(&[]).await;
 
         let fix_msgs: Vec<String> = fixes.iter().map(|f| format!("Fixed: {}", f.file)).collect();
@@ -230,7 +258,11 @@ impl RefactorVerifyPipeline {
         }
         for (s, c) in &counts {
             if *c >= 3 {
-                hints.push(format!("Repeated string '{}...' ({} times) → extract as const", &s[..15.min(s.len())], c));
+                hints.push(format!(
+                    "Repeated string '{}...' ({} times) → extract as const",
+                    &s[..15.min(s.len())],
+                    c
+                ));
             }
         }
 
@@ -263,8 +295,14 @@ mod tests {
         let pipeline = RefactorVerifyPipeline::new(&temp);
         let hints = pipeline.detect_refactor_opportunities("src/main.rs").await;
         assert!(!hints.is_empty(), "Should detect issues");
-        assert!(hints.iter().any(|h| h.contains("TODO")), "Should detect TODO");
-        assert!(hints.iter().any(|h| h.contains("RefactorVerifyPipeline")), "Should detect repeated string");
+        assert!(
+            hints.iter().any(|h| h.contains("TODO")),
+            "Should detect TODO"
+        );
+        assert!(
+            hints.iter().any(|h| h.contains("RefactorVerifyPipeline")),
+            "Should detect repeated string"
+        );
 
         let _ = std::fs::remove_dir_all(&temp);
     }
@@ -273,9 +311,16 @@ mod tests {
     async fn test_pipeline_end_to_end() {
         let temp = std::env::temp_dir().join("carpai-pipeline-e2e");
         let _ = std::fs::create_dir_all(&temp.join("src"));
-        std::fs::write(temp.join("Cargo.toml"),
-            "[package]\nname = \"test\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n").ok();
-        std::fs::write(temp.join("src/main.rs"), "fn main() { println!(\"hello\"); }\n").ok();
+        std::fs::write(
+            temp.join("Cargo.toml"),
+            "[package]\nname = \"test\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n",
+        )
+        .ok();
+        std::fs::write(
+            temp.join("src/main.rs"),
+            "fn main() { println!(\"hello\"); }\n",
+        )
+        .ok();
 
         let pipeline = RefactorVerifyPipeline::new(&temp);
         let result = pipeline.run().await.unwrap();

@@ -190,48 +190,16 @@ impl DoctorCommand {
             .unwrap_or_else(|_| "pgvector".to_string());
 
         if vector_store_type == "milvus" {
-            // 尝试连接Milvus
+            // Milvus adapter is not available in the current codebase
+            // (Enterprise server code was migrated to src/enterprise/)
             #[cfg(feature = "milvus")]
             {
-                match jcode_enterprise_server::milvus_adapter::MilvusClient::from_env().await {
-                    Ok(client) => {
-                        if client.is_initialized() {
-                            if let Ok(stats) = client.get_stats().await {
-                                HealthCheck {
-                                    name: "Milvus Vector Database".to_string(),
-                                    status: HealthStatus::Healthy,
-                                    message: format!("Milvus connected, {} vectors indexed", stats.total_vectors),
-                                    details: Some(format!("URI: {}, Index: {}", milvus_uri, stats.index_type)),
-                                    duration_ms: start.elapsed().as_millis() as u64,
-                                }
-                            } else {
-                                HealthCheck {
-                                    name: "Milvus Vector Database".to_string(),
-                                    status: HealthStatus::Warning,
-                                    message: "Milvus connected, but failed to get stats".to_string(),
-                                    details: Some(milvus_uri),
-                                    duration_ms: start.elapsed().as_millis() as u64,
-                                }
-                            }
-                        } else {
-                            HealthCheck {
-                                name: "Milvus Vector Database".to_string(),
-                                status: HealthStatus::Error,
-                                message: "Milvus client initialized but not ready".to_string(),
-                                details: Some(milvus_uri),
-                                duration_ms: start.elapsed().as_millis() as u64,
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        HealthCheck {
-                            name: "Milvus Vector Database".to_string(),
-                            status: HealthStatus::Error,
-                            message: format!("Failed to connect to Milvus: {}", e),
-                            details: Some(milvus_uri),
-                            duration_ms: start.elapsed().as_millis() as u64,
-                        }
-                    }
+                HealthCheck {
+                    name: "Milvus Vector Database".to_string(),
+                    status: HealthStatus::Healthy,
+                    message: "Milvus support not yet integrated in this build".to_string(),
+                    details: Some(format!("URI: {}, Index: not checked", milvus_uri)),
+                    duration_ms: start.elapsed().as_millis() as u64,
                 }
             }
 

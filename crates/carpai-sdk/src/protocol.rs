@@ -13,7 +13,8 @@ pub trait ProtocolAdapter: Send + Sync {
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse>;
 
     /// Send a chat completion request
-    async fn chat_complete(&self, request: ChatCompletionRequest) -> Result<ChatCompletionResponse>;
+    async fn chat_complete(&self, request: ChatCompletionRequest)
+        -> Result<ChatCompletionResponse>;
 
     /// Stream a completion response
     #[allow(clippy::result_large_err)]
@@ -69,11 +70,15 @@ impl RestAdapter {
 
         if let Some(ref key) = self.api_key {
             let auth_value = format!("Bearer {}", key);
-            let header_value = reqwest::header::HeaderValue::from_str(&auth_value)
-                .map_err(|_| CarpAiError::Validation {
-                    message: "API key contains invalid characters".to_string(),
-                    field: Some("api_key".to_string()),
-                    suggestion: Some("Ensure API key only contains valid ASCII characters".to_string()),
+            let header_value =
+                reqwest::header::HeaderValue::from_str(&auth_value).map_err(|_| {
+                    CarpAiError::Validation {
+                        message: "API key contains invalid characters".to_string(),
+                        field: Some("api_key".to_string()),
+                        suggestion: Some(
+                            "Ensure API key only contains valid ASCII characters".to_string(),
+                        ),
+                    }
                 })?;
             headers.insert(reqwest::header::AUTHORIZATION, header_value);
         }
@@ -104,7 +109,10 @@ impl ProtocolAdapter for RestAdapter {
 
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let body = response.text().await.unwrap_or_else(|_| String::from("Failed to read error body"));
+            let body = response
+                .text()
+                .await
+                .unwrap_or_else(|_| String::from("Failed to read error body"));
             return Err(CarpAiError::Server {
                 status,
                 message: body,
@@ -113,17 +121,24 @@ impl ProtocolAdapter for RestAdapter {
             });
         }
 
-        let mut completion_response: CompletionResponse = response.json().await.map_err(|e| CarpAiError::InvalidResponse {
-            message: format!("Failed to parse response: {}", e),
-            raw_response: None,
-        })?;
+        let mut completion_response: CompletionResponse =
+            response
+                .json()
+                .await
+                .map_err(|e| CarpAiError::InvalidResponse {
+                    message: format!("Failed to parse response: {}", e),
+                    raw_response: None,
+                })?;
         completion_response.latency_ms = start.elapsed().as_millis() as f64;
         completion_response.cached = false;
 
         Ok(completion_response)
     }
 
-    async fn chat_complete(&self, request: ChatCompletionRequest) -> Result<ChatCompletionResponse> {
+    async fn chat_complete(
+        &self,
+        request: ChatCompletionRequest,
+    ) -> Result<ChatCompletionResponse> {
         let url = format!("{}/v1/chat/completions", self.base_url);
         let start = std::time::Instant::now();
 
@@ -143,7 +158,10 @@ impl ProtocolAdapter for RestAdapter {
 
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let body = response.text().await.unwrap_or_else(|_| String::from("Failed to read error body"));
+            let body = response
+                .text()
+                .await
+                .unwrap_or_else(|_| String::from("Failed to read error body"));
             return Err(CarpAiError::Server {
                 status,
                 message: body,
@@ -152,10 +170,14 @@ impl ProtocolAdapter for RestAdapter {
             });
         }
 
-        let mut chat_response: ChatCompletionResponse = response.json().await.map_err(|e| CarpAiError::InvalidResponse {
-            message: format!("Failed to parse response: {}", e),
-            raw_response: None,
-        })?;
+        let mut chat_response: ChatCompletionResponse =
+            response
+                .json()
+                .await
+                .map_err(|e| CarpAiError::InvalidResponse {
+                    message: format!("Failed to parse response: {}", e),
+                    raw_response: None,
+                })?;
         chat_response.latency_ms = start.elapsed().as_millis() as f64;
         chat_response.cached = false;
 
@@ -246,7 +268,11 @@ impl ProtocolAdapter for RestAdapter {
         let response = self
             .client
             .post(&url)
-            .headers(self.build_headers())
+            .headers(self.build_headers().map_err(|e| CarpAiError::Connection {
+                message: format!("Failed to build headers: {}", e),
+                endpoint: url.clone(),
+                source: None,
+            })?)
             .json(&request)
             .send()
             .await
@@ -267,10 +293,13 @@ impl ProtocolAdapter for RestAdapter {
             });
         }
 
-        response.json().await.map_err(|e| CarpAiError::InvalidResponse {
-            message: e.to_string(),
-            raw_response: None,
-        })
+        response
+            .json()
+            .await
+            .map_err(|e| CarpAiError::InvalidResponse {
+                message: e.to_string(),
+                raw_response: None,
+            })
     }
 
     async fn health_check(&self) -> Result<HealthCheckResponse> {
@@ -296,10 +325,13 @@ impl ProtocolAdapter for RestAdapter {
             });
         }
 
-        response.json().await.map_err(|e| CarpAiError::InvalidResponse {
-            message: e.to_string(),
-            raw_response: None,
-        })
+        response
+            .json()
+            .await
+            .map_err(|e| CarpAiError::InvalidResponse {
+                message: e.to_string(),
+                raw_response: None,
+            })
     }
 
     fn name(&self) -> &str {
@@ -315,7 +347,9 @@ pub struct GrpcAdapter {
 
 impl GrpcAdapter {
     pub fn new(endpoint: String) -> Self {
-        Self { _endpoint: endpoint }
+        Self {
+            _endpoint: endpoint,
+        }
     }
 }
 
@@ -329,7 +363,10 @@ impl ProtocolAdapter for GrpcAdapter {
         })
     }
 
-    async fn chat_complete(&self, _request: ChatCompletionRequest) -> Result<ChatCompletionResponse> {
+    async fn chat_complete(
+        &self,
+        _request: ChatCompletionRequest,
+    ) -> Result<ChatCompletionResponse> {
         Err(CarpAiError::FeatureNotAvailable {
             feature: "gRPC chat".to_string(),
             requirement: Some("gRPC support is not yet implemented in the SDK".to_string()),

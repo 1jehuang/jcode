@@ -174,7 +174,10 @@ impl MvccManager {
     /// 检查文件是否有写锁
     pub async fn is_locked(&self, file: &PathBuf) -> bool {
         let state = self.state.read().await;
-        state.get(file).and_then(|s| s.write_locked_by.as_ref()).is_some()
+        state
+            .get(file)
+            .and_then(|s| s.write_locked_by.as_ref())
+            .is_some()
     }
 
     /// 获取统计信息
@@ -193,7 +196,9 @@ impl MvccManager {
 }
 
 impl Default for MvccManager {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[cfg(test)]

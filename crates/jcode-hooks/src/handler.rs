@@ -78,7 +78,11 @@ where
     F: Fn(&HookEventData) -> HookAction + Send + Sync,
 {
     pub fn new(name: &str, handler: F) -> Self {
-        Self { name: name.to_string(), priority: 0, handler }
+        Self {
+            name: name.to_string(),
+            priority: 0,
+            handler,
+        }
     }
 
     pub fn with_priority(mut self, priority: i32) -> Self {

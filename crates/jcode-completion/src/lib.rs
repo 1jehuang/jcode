@@ -22,45 +22,57 @@
 //! 最终输出到编辑器
 
 mod ast_context;
-mod llm_candidate;
-mod memory_ranker;
-mod lsp_provider;
-mod treesitter_provider;
-mod unified_provider;
-mod streaming_prefetch;
-mod incremental_index;
+mod ast_parser;
 mod behavior_learner;
+mod collab_aware_completion;
+mod embedding_model;
+mod incremental_index;
+mod llm_candidate;
+mod lsp_provider;
+mod memory_ranker;
+mod metrics;
 mod multiline_completion;
 mod semantic_search;
-mod collab_aware_completion;
-mod metrics;
-mod ast_parser;
-mod embedding_model;
+mod streaming_prefetch;
+mod treesitter_provider;
+mod unified_provider;
 
-pub use ast_context::{AstContextProvider, CompletionContext, ScopeKind, RegexAstProvider};
-pub use llm_candidate::{CandidateGenerator, CompletionCandidate, CandidateKind, CompletionProvider, ProviderCandidateGenerator};
-pub use memory_ranker::{MemoryRanker, RankedCandidate, UsageTracker};
+pub use ast_context::{AstContextProvider, CompletionContext, RegexAstProvider, ScopeKind};
+pub use ast_parser::{
+    AstParserCache, AstTree, Language as ParserLanguage, SymbolInfo, SymbolKind as AstSymbolKind,
+};
+pub use behavior_learner::{
+    BehaviorLearner, CompletionContextSnapshot, CompletionEvent, LearningStatistics,
+    UserPreferences,
+};
+pub use collab_aware_completion::{CollabAwareCompleter, CollabStats, MemberEditingContext};
+pub use embedding_model::{
+    create_embedding_model, presets, EmbeddingBackend, EmbeddingModelConfig,
+};
+pub use incremental_index::{
+    ChangeType, FileChangeEvent, IncrementalIndex, IndexStatistics, SymbolEntry,
+    SymbolKind as IndexSymbolKind,
+};
+pub use llm_candidate::{
+    CandidateGenerator, CandidateKind, CompletionCandidate, CompletionProvider,
+    ProviderCandidateGenerator,
+};
 pub use lsp_provider::{LspAstProvider, LspConnection};
+pub use memory_ranker::{MemoryRanker, RankedCandidate, UsageTracker};
+pub use metrics::{get_metrics, CompletionMetrics};
+pub use multiline_completion::{MultilineCompleter, MultilineSnippet, Placeholder};
+pub use semantic_search::{
+    CodeSnippet, Embedding, SemanticCompleter, SemanticConfig, SemanticStats,
+};
+pub use streaming_prefetch::{PrefetchStatistics, StreamingPrefetcher};
 pub use treesitter_provider::TreeSitterAstProvider;
 pub use unified_provider::UnifiedContextProvider;
-pub use streaming_prefetch::{StreamingPrefetcher, PrefetchStatistics};
-pub use incremental_index::{IncrementalIndex, SymbolEntry, SymbolKind as IndexSymbolKind, FileChangeEvent, ChangeType, IndexStatistics};
-pub use behavior_learner::{BehaviorLearner, CompletionEvent, CompletionContextSnapshot, UserPreferences, LearningStatistics};
-pub use multiline_completion::{MultilineCompleter, MultilineSnippet, Placeholder};
-pub use semantic_search::{SemanticCompleter, CodeSnippet, Embedding, SemanticConfig, SemanticStats};
-pub use collab_aware_completion::{CollabAwareCompleter, MemberEditingContext, CollabStats};
-pub use metrics::{CompletionMetrics, get_metrics};
-pub use ast_parser::{AstTree, AstParserCache, Language as ParserLanguage, SymbolInfo, SymbolKind as AstSymbolKind};
-pub use embedding_model::{
-    EmbeddingBackend, EmbeddingModelConfig, create_embedding_model,
-    presets,
-};
 
 #[cfg(feature = "embeddings")]
 pub use embedding_model::{CandleEmbeddingModel, FallbackEmbeddingModel};
 
-use std::sync::Arc;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// 补全引擎 — LSP 精准定位 + Qwen 3.6 原生生成 + 记忆个性化 + 流式预取 + 行为学习
 ///
@@ -130,8 +142,15 @@ impl CompletionEngine {
 
         if let Some(cached) = self.prefetcher.get_cached(&temp_context).await {
             metrics.record_cache_hit();
-            let context = match self.ast.resolve_context(content, cursor_line, cursor_column).await {
-                Some(ctx) => CompletionContext { file_path: file_path.to_string(), ..ctx },
+            let context = match self
+                .ast
+                .resolve_context(content, cursor_line, cursor_column)
+                .await
+            {
+                Some(ctx) => CompletionContext {
+                    file_path: file_path.to_string(),
+                    ..ctx
+                },
                 None => return vec![],
             };
             let ranked = self.memory.rank_and_filter(cached, &context).await;
@@ -146,8 +165,15 @@ impl CompletionEngine {
         metrics.record_cache_miss();
 
         // Layer 1: LSP 获取精准上下文 (0.1-50ms)
-        let context = match self.ast.resolve_context(content, cursor_line, cursor_column).await {
-            Some(ctx) => CompletionContext { file_path: file_path.to_string(), ..ctx },
+        let context = match self
+            .ast
+            .resolve_context(content, cursor_line, cursor_column)
+            .await
+        {
+            Some(ctx) => CompletionContext {
+                file_path: file_path.to_string(),
+                ..ctx
+            },
             None => return vec![],
         };
 
@@ -168,11 +194,19 @@ impl CompletionEngine {
             prefix = context.prefix,
         );
 
-        let candidates = match self.provider.complete_simple(&prompt, "You are a code completion engine. Output ONLY the completion text.").await {
+        let candidates = match self
+            .provider
+            .complete_simple(
+                &prompt,
+                "You are a code completion engine. Output ONLY the completion text.",
+            )
+            .await
+        {
             Ok(text) => {
                 let cleaned = text.trim().to_string();
                 vec![llm_candidate::CompletionCandidate {
-                    label: cleaned.clone(), text: cleaned,
+                    label: cleaned.clone(),
+                    text: cleaned,
                     detail: context.expected_type.clone(),
                     kind: llm_candidate::CandidateKind::Snippet,
                     score: 0.95,
@@ -185,7 +219,9 @@ impl CompletionEngine {
         };
 
         // Store in prefetch cache for future use
-        self.prefetcher.store_completions(&context, candidates.clone()).await;
+        self.prefetcher
+            .store_completions(&context, candidates.clone())
+            .await;
 
         // Request prefetch for predicted next contexts
         self.prefetcher.request_prefetch(&context).await;
@@ -221,20 +257,24 @@ impl CompletionEngine {
 
         // Layer 5: 应用行为学习个性化分数
         for ranked_item in &mut ranked {
-            let personalization_score = self.behavior_learner.get_personalization_score(
-                &ranked_item.candidate.label,
-                file_path,
-            );
+            let personalization_score = self
+                .behavior_learner
+                .get_personalization_score(&ranked_item.candidate.label, file_path);
             // Blend personalization with existing score
             ranked_item.rank_score = ranked_item.rank_score * 0.8 + personalization_score * 0.2;
         }
 
         // Re-sort after personalization
-        ranked.sort_by(|a, b| b.rank_score.partial_cmp(&a.rank_score).unwrap_or(std::cmp::Ordering::Equal));
+        ranked.sort_by(|a, b| {
+            b.rank_score
+                .partial_cmp(&a.rank_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         // Record interaction for learning (assume first candidate would be accepted)
         if let Some(first) = ranked.first() {
-            self.prefetcher.record_completion_accepted(file_path, &first.candidate.label);
+            self.prefetcher
+                .record_completion_accepted(file_path, &first.candidate.label);
             metrics.record_acceptance();
 
             // Record detailed event for behavior learning
@@ -249,7 +289,7 @@ impl CompletionEngine {
                     expected_type: context.expected_type.clone(),
                 },
                 offered_completions: ranked.iter().map(|r| r.candidate.label.clone()).collect(),
-                accepted_index: Some(0), // Assume top choice accepted
+                accepted_index: Some(0),  // Assume top choice accepted
                 time_to_decision_ms: 500, // Placeholder
             };
             self.behavior_learner.record_completion_event(event).await;

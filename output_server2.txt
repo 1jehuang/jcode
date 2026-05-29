@@ -1,0 +1,233 @@
+    Blocking waiting for file lock on build directory
+warning: unused import: `std::sync::Arc`
+ --> crates\carpai-core\src\agent_loop.rs:9:5
+  |
+9 | use std::sync::Arc;
+  |     ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `std::collections::HashMap`
+  --> crates\carpai-core\src\memory\protocol.rs:12:5
+   |
+12 | use std::collections::HashMap;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `ToolContext`, `ToolDefinition`, `ToolExecError`, and `ToolRequest`
+  --> crates\carpai-core\src\tools\mcp.rs:53:19
+   |
+53 |     ToolCategory, ToolContext, ToolDefinition, ToolExecError, ToolRequest, ToolResponse, ToolSchema,
+   |                   ^^^^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^^^^^^  ^^^^^^^^^^^
+
+warning: unused imports: `tool_executor::ToolRequest`, `tools::ToolDefinition as InternalToolDef`, and `tools::ToolResult`
+  --> crates\carpai-core\src\tools\registry.rs:39:35
+   |
+39 |     tool_executor::ToolExecError, tool_executor::ToolRequest, tool_executor::ToolResponse,
+   |                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^
+40 |     tool_executor::ToolSchema, tool_executor::ValidationResult,
+41 |     tools::ToolDefinition as InternalToolDef, tools::ToolError, tools::ToolResult,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^                    ^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `ExecutionMode` and `ToolSchema`
+  --> crates\carpai-core\src\tools\slash_command.rs:40:37
+   |
+40 | use carpai_internal::{AgentContext, ExecutionMode, ToolCategory, ToolSchema};
+   |                                     ^^^^^^^^^^^^^                ^^^^^^^^^^
+
+warning: unused import: `std::collections::HashMap`
+ --> crates\carpai-core\src\refactoring\diff_integration.rs:9:5
+  |
+9 | use std::collections::HashMap;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `Deserialize` and `Serialize`
+ --> crates\carpai-core\src\rest_llm.rs:1:13
+  |
+1 | use serde::{Deserialize, Serialize};
+  |             ^^^^^^^^^^^  ^^^^^^^^^
+
+warning: variable does not need to be mutable
+  --> crates\carpai-core\src\memory\compaction.rs:26:13
+   |
+26 |         let mut archived = 0usize;
+   |             ----^^^^^^^^
+   |             |
+   |             help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `archived`
+  --> crates\carpai-core\src\memory\compaction.rs:26:13
+   |
+26 |         let mut archived = 0usize;
+   |             ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_archived`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `initial_len`
+  --> crates\carpai-core\src\memory\compaction.rs:30:13
+   |
+30 |         let initial_len = memories.len();
+   |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_initial_len`
+
+warning: irrefutable `if let` pattern
+  --> crates\carpai-core\src\performance\cache_tracker.rs:48:12
+   |
+48 |         if let ContentBlock::Text { text, .. } = block {
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this pattern will always match, so the `if let` is useless
+   = help: consider replacing the `if let` with a `let`
+   = note: `#[warn(irrefutable_let_patterns)]` on by default
+
+warning: field `workspace` is never read
+  --> crates\carpai-core\src\agent\runtime.rs:39:5
+   |
+37 | pub struct AutonomousAgent {
+   |            --------------- field in this struct
+38 |     /// Workspace root directory
+39 |     workspace: PathBuf,
+   |     ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `workspace` is never read
+   --> crates\carpai-core\src\agent\runtime.rs:209:5
+    |
+207 | pub struct CrossFileAgent {
+    |            -------------- field in this struct
+208 |     agent: AutonomousAgent,
+209 |     workspace: PathBuf,
+    |     ^^^^^^^^^
+
+warning: field `progress_rx` is never read
+   --> crates\carpai-core\src\agent\sub_agents.rs:164:5
+    |
+159 | pub struct ParallelTaskScheduler {
+    |            --------------------- field in this struct
+...
+164 |     progress_rx: tokio::sync::Mutex<mpsc::Receiver<(String, SubAgentProgress)>>,
+    |     ^^^^^^^^^^^
+
+warning: field `config` is never read
+  --> crates\carpai-core\src\memory\protocol.rs:32:5
+   |
+31 | pub struct ProtocolAdapter {
+   |            --------------- field in this struct
+32 |     config: ProtocolAdapterConfig,
+   |     ^^^^^^
+   |
+   = note: `ProtocolAdapter` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `timeout` is never read
+   --> crates\carpai-core\src\completion\engine.rs:132:5
+    |
+128 | pub struct LocalCompletionProvider {
+    |            ----------------------- field in this struct
+...
+132 |     timeout: Duration,
+    |     ^^^^^^^
+
+warning: field `health_check_interval` is never read
+  --> crates\carpai-core\src\completion\fallback.rs:43:5
+   |
+39 | pub struct AutoFallbackRouter {
+   |            ------------------ field in this struct
+...
+43 |     health_check_interval: Duration,
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `session_id` is never read
+    --> crates\carpai-core\src\tools\mcp.rs:1161:5
+     |
+1157 | pub struct McpManager {
+     |            ---------- field in this struct
+...
+1161 |     session_id: String,
+     |     ^^^^^^^^^^
+
+warning: field `workspace` is never read
+  --> crates\carpai-core\src\refactoring\verify_pipeline.rs:60:5
+   |
+59 | struct AstRenamer {
+   |        ---------- field in this struct
+60 |     workspace: PathBuf,
+   |     ^^^^^^^^^
+
+warning: field `cache_ttl_seconds` is never read
+  --> crates\carpai-core\src\analysis\classifier.rs:65:5
+   |
+60 | pub struct LlmClassifier {
+   |            ------------- field in this struct
+...
+65 |     cache_ttl_seconds: u64,
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: `LlmClassifier` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: method `complete` is never used
+   --> crates\carpai-core\src\performance\concurrency.rs:105:14
+    |
+ 85 | impl RequestMerger {
+    | ------------------ method in this implementation
+...
+105 |     async fn complete(&mut self, key: u64, result: String) {
+    |              ^^^^^^^^
+
+warning: fields `models` and `fallback` are never read
+ --> crates\carpai-core\src\rest_llm.rs:4:5
+  |
+3 | pub struct InferenceRouter {
+  |            --------------- fields in this struct
+4 |     models: Vec<String>,
+  |     ^^^^^^
+5 |     fallback: String,
+  |     ^^^^^^^^
+
+warning: unused return value of `Box::<T>::into_raw` that must be used
+  --> crates\carpai-core\src\platform\platform_info.rs:23:25
+   |
+23 |                         Box::into_raw(Box::new(()));
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: losing the pointer will leak memory
+   = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+   |
+23 |                         let _ = Box::into_raw(Box::new(()));
+   |                         +++++++
+
+warning: `carpai-core` (lib) generated 23 warnings (run `cargo fix --lib -p carpai-core` to apply 10 suggestions)
+   Compiling carpai-server v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-server)
+warning: carpai-server@0.1.0: carpai-server: protoc not found — skipping proto compilation
+error: mismatched closing delimiter: `)`
+   --> crates\carpai-server\src\grpc\agent_service.rs:201:58
+    |
+201 |         let messages = session.messages.iter().map(|msg| {
+    |                                                   -      ^ unclosed delimiter
+    |                                                   |
+    |                                                   closing delimiter possibly meant for this
+...
+234 |         }).collect();
+    |          ^ mismatched closing delimiter
+
+error: this file contains an unclosed delimiter
+   --> crates\carpai-server\src\grpc\agent_service.rs:249:3
+    |
+ 32 | impl AgentService for AgentServiceImpl {
+    |                                        - unclosed delimiter
+...
+135 |     ) -> Result<Response<AppendMessageResponse>, Status> {
+    |                                                          - unclosed delimiter
+...
+151 |             role: match role_str {
+    |                                  - this delimiter might not be properly closed...
+...
+179 |     }
+    |     - ...as it matches this but it has different indentation
+...
+249 | }
+    |  ^
+
+warning: carpai-server@0.1.0: carpai-server: protoc not found — skipping proto compilation
+error: could not compile `carpai-server` (lib) due to 2 previous errors

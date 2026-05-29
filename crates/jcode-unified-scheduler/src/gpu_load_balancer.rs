@@ -7,8 +7,8 @@
 //! - Multi-GPU pipeline parallelism
 //! - MIG (Multi-Instance GPU) support for A100/H100
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use serde::{Serialize, Deserialize};
 
 // ============================================================================
 // GPU Hardware Abstraction
@@ -55,14 +55,21 @@ pub struct GpuInfo {
 impl GpuInfo {
     /// Create estimated GpuInfo from model name (for systems without NVML)
     pub fn estimate(model: &str, gpu_id: u32) -> Self {
-        let vram_gb =
-            if model.contains("H100") || model.contains("A100") { 80.0 }
-            else if model.contains("A10") || model.contains("4090") || model.contains("3090") { 24.0 }
-            else if model.contains("V100") { 32.0 }
-            else if model.contains("3080") { 12.0 }
-            else if model.contains("4080") { 16.0 }
-            else if model.contains("4060") { 8.0 }
-            else { 16.0 };
+        let vram_gb = if model.contains("H100") || model.contains("A100") {
+            80.0
+        } else if model.contains("A10") || model.contains("4090") || model.contains("3090") {
+            24.0
+        } else if model.contains("V100") {
+            32.0
+        } else if model.contains("3080") {
+            12.0
+        } else if model.contains("4080") {
+            16.0
+        } else if model.contains("4060") {
+            8.0
+        } else {
+            16.0
+        };
 
         let vram_bytes = (vram_gb * 1024.0 * 1024.0 * 1024.0) as u64;
         Self {
@@ -70,7 +77,15 @@ impl GpuInfo {
             model: model.to_string(),
             total_vram_bytes: vram_bytes,
             available_vram_bytes: vram_bytes,
-            compute_capability: if model.contains("H100") { 9.0 } else if model.contains("A100") { 8.0 } else if model.contains("V100") { 7.0 } else { 8.5 },
+            compute_capability: if model.contains("H100") {
+                9.0
+            } else if model.contains("A100") {
+                8.0
+            } else if model.contains("V100") {
+                7.0
+            } else {
+                8.5
+            },
             has_tensor_cores: true,
             fp16_tflops: crate::gpu_discovery::estimate_fp16_tflops(model, 0),
             int8_tops: crate::gpu_discovery::estimate_int8_tops(model, 0),
@@ -164,15 +179,27 @@ impl GpuTopology {
         for (i, name) in known_models.iter().enumerate() {
             let gpu_id = i as u32;
             let gpu = GpuInfo::estimate(name, gpu_id);
-            interconnect_matrix.entry(gpu_id).or_insert_with(HashMap::new);
+            interconnect_matrix
+                .entry(gpu_id)
+                .or_insert_with(HashMap::new);
             gpus.insert(gpu_id, gpu);
         }
         let nvlink_groups = crate::gpu_discovery::detect_nvlink_groups(&gpus);
-        Self { gpus, numa_nodes: HashMap::new(), nvlink_groups, interconnect_matrix }
+        Self {
+            gpus,
+            numa_nodes: HashMap::new(),
+            nvlink_groups,
+            interconnect_matrix,
+        }
     }
 
     /// Find best GPU for a model based on VRAM and compute
-    pub fn find_best_gpu(&self, model_size_bytes: u64, batch_size: u32, seq_len: u32) -> Option<u32> {
+    pub fn find_best_gpu(
+        &self,
+        model_size_bytes: u64,
+        batch_size: u32,
+        seq_len: u32,
+    ) -> Option<u32> {
         let mut best_gpu: Option<(u32, f64)> = None;
 
         for (&gpu_id, gpu) in &self.gpus {
@@ -217,7 +244,9 @@ impl GpuTopology {
         }
 
         // Fallback: select top-N GPUs by compute score regardless of topology
-        let mut scored_gpus: Vec<_> = self.gpus.iter()
+        let mut scored_gpus: Vec<_> = self
+            .gpus
+            .iter()
             .filter(|(_, gpu)| gpu.available_vram_bytes >= model_size_per_gpu)
             .map(|(&id, gpu)| (id, gpu.compute_score()))
             .collect();
@@ -225,10 +254,11 @@ impl GpuTopology {
         scored_gpus.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
         Some(
-            scored_gpus.into_iter()
+            scored_gpus
+                .into_iter()
                 .take(num_gpus_needed as usize)
                 .map(|(id, _)| id)
-                .collect()
+                .collect(),
         )
     }
 
@@ -325,18 +355,10 @@ impl GpuLoadBalancer {
     /// Schedule an inference request to optimal GPU(s)
     pub fn schedule(&mut self, request: &GpuInferenceRequest) -> Option<GpuSchedulingDecision> {
         match self.strategy {
-            GpuLoadBalanceStrategy::LatencyOptimized => {
-                self.schedule_for_latency(request)
-            }
-            GpuLoadBalanceStrategy::ThroughputOptimized => {
-                self.schedule_for_throughput(request)
-            }
-            GpuLoadBalanceStrategy::PowerOptimized => {
-                self.schedule_for_power(request)
-            }
-            GpuLoadBalanceStrategy::Balanced => {
-                self.schedule_balanced(request)
-            }
+            GpuLoadBalanceStrategy::LatencyOptimized => self.schedule_for_latency(request),
+            GpuLoadBalanceStrategy::ThroughputOptimized => self.schedule_for_throughput(request),
+            GpuLoadBalanceStrategy::PowerOptimized => self.schedule_for_power(request),
+            GpuLoadBalanceStrategy::Balanced => self.schedule_balanced(request),
         }
     }
 
@@ -359,14 +381,22 @@ impl GpuLoadBalancer {
         })
     }
 
-    fn schedule_for_throughput(&mut self, request: &GpuInferenceRequest) -> Option<GpuSchedulingDecision> {
+    fn schedule_for_throughput(
+        &mut self,
+        request: &GpuInferenceRequest,
+    ) -> Option<GpuSchedulingDecision> {
         // Distribute to least loaded GPU that can fit the model
-        let mut candidates: Vec<_> = self.topology.gpus.iter()
-            .filter(|(_, gpu)| gpu.can_fit_model(
-                request.model_size_bytes,
-                request.batch_size,
-                request.seq_len,
-            ))
+        let mut candidates: Vec<_> = self
+            .topology
+            .gpus
+            .iter()
+            .filter(|(_, gpu)| {
+                gpu.can_fit_model(
+                    request.model_size_bytes,
+                    request.batch_size,
+                    request.seq_len,
+                )
+            })
             .collect();
 
         candidates.sort_by(|a, b| {
@@ -384,8 +414,10 @@ impl GpuLoadBalancer {
                 gpu_ids: vec![gpu_id],
                 estimated_latency_ms: estimated_latency,
                 expected_throughput: 1000.0 / estimated_latency.max(0.1),
-                reason: format!("Least loaded GPU ({} active requests)",
-                               self.active_requests.get(&gpu_id).unwrap_or(&0)),
+                reason: format!(
+                    "Least loaded GPU ({} active requests)",
+                    self.active_requests.get(&gpu_id).unwrap_or(&0)
+                ),
             })
         } else {
             None
@@ -394,19 +426,28 @@ impl GpuLoadBalancer {
 
     fn schedule_for_power(&self, request: &GpuInferenceRequest) -> Option<GpuSchedulingDecision> {
         // Prefer cooler, less power-hungry GPUs
-        let mut candidates: Vec<_> = self.topology.gpus.iter()
-            .filter(|(_, gpu)| gpu.can_fit_model(
-                request.model_size_bytes,
-                request.batch_size,
-                request.seq_len,
-            ))
+        let mut candidates: Vec<_> = self
+            .topology
+            .gpus
+            .iter()
+            .filter(|(_, gpu)| {
+                gpu.can_fit_model(
+                    request.model_size_bytes,
+                    request.batch_size,
+                    request.seq_len,
+                )
+            })
             .collect();
 
         candidates.sort_by(|a, b| {
             // Score based on temperature and power usage
-            let score_a = a.1.temperature_c as f64 + (a.1.power_watts as f64 / a.1.max_power_watts.max(1) as f64) * 100.0;
-            let score_b = b.1.temperature_c as f64 + (b.1.power_watts as f64 / b.1.max_power_watts.max(1) as f64) * 100.0;
-            score_a.partial_cmp(&score_b).unwrap_or(std::cmp::Ordering::Equal)
+            let score_a = a.1.temperature_c as f64
+                + (a.1.power_watts as f64 / a.1.max_power_watts.max(1) as f64) * 100.0;
+            let score_b = b.1.temperature_c as f64
+                + (b.1.power_watts as f64 / b.1.max_power_watts.max(1) as f64) * 100.0;
+            score_a
+                .partial_cmp(&score_b)
+                .unwrap_or(std::cmp::Ordering::Equal)
         });
 
         if let Some((gpu_id, gpu)) = candidates.first() {
@@ -417,8 +458,10 @@ impl GpuLoadBalancer {
                 gpu_ids: vec![gpu_id],
                 estimated_latency_ms: estimated_latency,
                 expected_throughput: 1000.0 / estimated_latency.max(0.1),
-                reason: format!("Most power-efficient GPU (temp: {}°C, power: {}W)",
-                               gpu.temperature_c, gpu.power_watts),
+                reason: format!(
+                    "Most power-efficient GPU (temp: {}°C, power: {}W)",
+                    gpu.temperature_c, gpu.power_watts
+                ),
             })
         } else {
             None
@@ -430,7 +473,11 @@ impl GpuLoadBalancer {
         let mut best: Option<(u32, f64, &GpuInfo)> = None;
 
         for (&gpu_id, gpu) in &self.topology.gpus {
-            if !gpu.can_fit_model(request.model_size_bytes, request.batch_size, request.seq_len) {
+            if !gpu.can_fit_model(
+                request.model_size_bytes,
+                request.batch_size,
+                request.seq_len,
+            ) {
                 continue;
             }
 
@@ -441,7 +488,8 @@ impl GpuLoadBalancer {
             let compute_score = gpu.compute_score() / 100.0; // Normalize
 
             // Weighted combination
-            let combined_score = latency_score * 0.4 + load_score * 0.3 + power_score * 0.15 + compute_score * 0.15;
+            let combined_score =
+                latency_score * 0.4 + load_score * 0.3 + power_score * 0.15 + compute_score * 0.15;
 
             match best {
                 None => best = Some((gpu_id, combined_score, gpu)),
@@ -473,19 +521,16 @@ impl GpuLoadBalancer {
 
         // Compute-bound time
         let compute_time_ms = match request.precision {
-            Precision::FP16 | Precision::BF16 => {
-                (total_flops / (gpu.fp16_tflops * 1e12)) * 1000.0
-            }
-            Precision::INT8 => {
-                (total_flops / (gpu.int8_tops * 1e12)) * 1000.0
-            }
+            Precision::FP16 | Precision::BF16 => (total_flops / (gpu.fp16_tflops * 1e12)) * 1000.0,
+            Precision::INT8 => (total_flops / (gpu.int8_tops * 1e12)) * 1000.0,
             Precision::FP32 => {
                 (total_flops / (gpu.fp16_tflops * 0.5 * 1e12)) * 1000.0 // FP32 ~ half FP16 throughput
             }
         };
 
         // Memory-bound time
-        let memory_time_ms = (request.model_size_bytes as f64 / (gpu.memory_bandwidth_gbps * 1e9)) * 1000.0;
+        let memory_time_ms =
+            (request.model_size_bytes as f64 / (gpu.memory_bandwidth_gbps * 1e9)) * 1000.0;
 
         // Take the bottleneck
         let base_latency = compute_time_ms.max(memory_time_ms);
@@ -521,23 +566,34 @@ impl GpuLoadBalancer {
     /// Get GPU utilization statistics
     pub fn get_stats(&self) -> GpuStats {
         let total_gpus = self.topology.gpus.len();
-        let active_gpus = self.active_requests.iter()
+        let active_gpus = self
+            .active_requests
+            .iter()
             .filter(|(_, count)| **count > 0)
             .count();
 
         let avg_utilization = if total_gpus > 0 {
-            self.topology.gpus.values()
+            self.topology
+                .gpus
+                .values()
                 .map(|gpu| gpu.utilization)
-                .sum::<u32>() as f64 / total_gpus as f64
+                .sum::<u32>() as f64
+                / total_gpus as f64
         } else {
             0.0
         };
 
-        let total_vram = self.topology.gpus.values()
+        let total_vram = self
+            .topology
+            .gpus
+            .values()
             .map(|gpu| gpu.total_vram_bytes)
             .sum::<u64>();
 
-        let used_vram = self.topology.gpus.values()
+        let used_vram = self
+            .topology
+            .gpus
+            .values()
             .map(|gpu| gpu.total_vram_bytes - gpu.available_vram_bytes)
             .sum::<u64>();
 
@@ -579,25 +635,28 @@ mod tests {
     fn create_test_topology() -> GpuTopology {
         let mut gpus = HashMap::new();
 
-        gpus.insert(0, GpuInfo {
-            gpu_id: 0,
-            model: "NVIDIA A100-SXM4-80GB".to_string(),
-            total_vram_bytes: 80 * 1024 * 1024 * 1024,
-            available_vram_bytes: 60 * 1024 * 1024 * 1024,
-            compute_capability: 8.0,
-            has_tensor_cores: true,
-            fp16_tflops: 312.0,
-            int8_tops: 624.0,
-            memory_bandwidth_gbps: 2039.0,
-            nvlink_bandwidth: HashMap::new(),
-            pcie_gen: 4,
-            pcie_lanes: 16,
-            numa_node: 0,
-            utilization: 5000,
-            temperature_c: 65,
-            power_watts: 250,
-            max_power_watts: 400,
-        });
+        gpus.insert(
+            0,
+            GpuInfo {
+                gpu_id: 0,
+                model: "NVIDIA A100-SXM4-80GB".to_string(),
+                total_vram_bytes: 80 * 1024 * 1024 * 1024,
+                available_vram_bytes: 60 * 1024 * 1024 * 1024,
+                compute_capability: 8.0,
+                has_tensor_cores: true,
+                fp16_tflops: 312.0,
+                int8_tops: 624.0,
+                memory_bandwidth_gbps: 2039.0,
+                nvlink_bandwidth: HashMap::new(),
+                pcie_gen: 4,
+                pcie_lanes: 16,
+                numa_node: 0,
+                utilization: 5000,
+                temperature_c: 65,
+                power_watts: 250,
+                max_power_watts: 400,
+            },
+        );
 
         GpuTopology {
             gpus,

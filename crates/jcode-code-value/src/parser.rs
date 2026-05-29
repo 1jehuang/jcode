@@ -90,14 +90,11 @@ impl CargoDiagnosticParser {
                 && msg.reason == "compiler-message"
                 && let Some(compiler_msg) = msg.message
                 && (compiler_msg.level == "warning" || compiler_msg.level == "error")
-                && let Some(parsed) =
-                    Self::extract_diagnostic(&compiler_msg, &msg.target, line)
+                && let Some(parsed) = Self::extract_diagnostic(&compiler_msg, &msg.target, line)
             {
                 diagnostics.push(parsed);
-            } else if let Ok(json_value) =
-                serde_json::from_str::<serde_json::Value>(line)
-                && let Some(reason) =
-                    json_value.get("reason").and_then(|v| v.as_str())
+            } else if let Ok(json_value) = serde_json::from_str::<serde_json::Value>(line)
+                && let Some(reason) = json_value.get("reason").and_then(|v| v.as_str())
                 && reason == "compiler-message"
                 && let Some(parsed) = Self::extract_from_value(&json_value, line)
             {
@@ -162,12 +159,8 @@ impl CargoDiagnosticParser {
             .get("file_name")
             .and_then(|v| v.as_str())?
             .to_string();
-        let line = primary_span
-            .get("line_start")
-            .and_then(|v| v.as_u64())? as usize;
-        let column = primary_span
-            .get("column_start")
-            .and_then(|v| v.as_u64())? as usize;
+        let line = primary_span.get("line_start").and_then(|v| v.as_u64())? as usize;
+        let column = primary_span.get("column_start").and_then(|v| v.as_u64())? as usize;
         let lint_code = msg
             .get("code")
             .and_then(|c| c.get("code"))

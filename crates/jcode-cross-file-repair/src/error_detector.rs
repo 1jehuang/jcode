@@ -19,33 +19,48 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone, PartialEq)]
 pub enum CodeError {
     TypeError {
-        file: String, line: usize, symbol: String,
-        expected: String, found: String, message: String,
+        file: String,
+        line: usize,
+        symbol: String,
+        expected: String,
+        found: String,
+        message: String,
     },
     FieldError {
-        file: String, line: usize, field: String,
-        struct_name: String, suggestion: Option<String>,
+        file: String,
+        line: usize,
+        field: String,
+        struct_name: String,
+        suggestion: Option<String>,
     },
     FieldMismatch {
-        api_file: String, api_field: String,
-        db_file: String, db_field: String,
+        api_file: String,
+        api_field: String,
+        db_file: String,
+        db_field: String,
         direction: MismatchDirection,
     },
     ApiFieldInconsistency {
-        file: String, endpoint: String,
+        file: String,
+        endpoint: String,
         request_field: String,
         response_field: String,
     },
     MissingDbField {
-        model_file: String, model_name: String,
-        missing_column: String, table: String,
+        model_file: String,
+        model_name: String,
+        missing_column: String,
+        table: String,
     },
     SyntaxError {
-        file: String, line: usize, column: usize,
+        file: String,
+        line: usize,
+        column: usize,
         message: String,
     },
     RouteError {
-        file: String, route: String,
+        file: String,
+        route: String,
         handler: Option<String>,
         existing_routes: Vec<String>,
     },
@@ -92,12 +107,16 @@ impl CodeError {
 pub struct ErrorDetector;
 
 impl ErrorDetector {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 
     /// 对项目执行全部七类检查
     pub fn analyze_project(&self, root: &str) -> Vec<CodeError> {
         let mut all = Vec::new();
-        if !std::path::Path::new(root).exists() { return all; }
+        if !std::path::Path::new(root).exists() {
+            return all;
+        }
 
         let files = self.collect_files(root);
 
@@ -124,11 +143,18 @@ impl ErrorDetector {
                 let path = entry.path();
                 if path.is_dir() {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    if name != "node_modules" && name != "target" && name != ".git" && !name.starts_with('.') {
+                    if name != "node_modules"
+                        && name != "target"
+                        && name != ".git"
+                        && !name.starts_with('.')
+                    {
                         self.collect_files_recursive(&path.to_string_lossy(), files);
                     }
                 } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                    if matches!(ext, "rs" | "ts" | "tsx" | "js" | "py" | "go" | "java" | "vue") {
+                    if matches!(
+                        ext,
+                        "rs" | "ts" | "tsx" | "js" | "py" | "go" | "java" | "vue"
+                    ) {
                         if let Ok(content) = std::fs::read_to_string(&path) {
                             files.push((path.to_string_lossy().to_string(), content));
                         }
@@ -151,10 +177,16 @@ impl ErrorDetector {
                     let value = cap[3].to_string();
                     if value.contains("String") && var_type == "i32" {
                         errors.push(CodeError::TypeError {
-                            file: file.clone(), line: line + 1,
+                            file: file.clone(),
+                            line: line + 1,
                             symbol: cap[1].to_string(),
-                            expected: var_type.clone(), found: "String".into(),
-                            message: format!("Variable '{}' assigned String but declared as {}", cap[1].to_string(), var_type),
+                            expected: var_type.clone(),
+                            found: "String".into(),
+                            message: format!(
+                                "Variable '{}' assigned String but declared as {}",
+                                cap[1].to_string(),
+                                var_type
+                            ),
                         });
                     }
                 }
@@ -174,7 +206,8 @@ impl ErrorDetector {
             let mut structs: HashMap<String, HashSet<String>> = HashMap::new();
             for cap in struct_def_re.captures_iter(content) {
                 let name = cap[1].to_string();
-                let fields: HashSet<String> = cap[2].split(',')
+                let fields: HashSet<String> = cap[2]
+                    .split(',')
                     .map(|f| f.trim().split(':').next().unwrap_or("").trim().to_string())
                     .filter(|f| !f.is_empty())
                     .collect();
@@ -185,14 +218,19 @@ impl ErrorDetector {
                 for cap in field_access_re.captures_iter(text) {
                     let obj = cap[1].to_string();
                     let field = cap[2].to_string();
-                    if matches!(field.as_str(), "len" | "is_empty" | "clone" | "to_string" | "as_str") {
+                    if matches!(
+                        field.as_str(),
+                        "len" | "is_empty" | "clone" | "to_string" | "as_str"
+                    ) {
                         continue;
                     }
                     if let Some(fields) = structs.get(&obj) {
                         if !fields.contains(&field) {
                             errors.push(CodeError::FieldError {
-                                file: file.clone(), line: line + 1,
-                                field, struct_name: obj.clone(),
+                                file: file.clone(),
+                                line: line + 1,
+                                field,
+                                struct_name: obj.clone(),
                                 suggestion: None,
                             });
                         }
@@ -213,13 +251,19 @@ impl ErrorDetector {
         let api_struct_re = Regex::new(r"(Response|Request|Dto|VO|Form)").unwrap();
 
         for (file, content) in files {
-            let is_api = file.contains("api") || file.contains("controller") || file.contains("handler");
-            let is_db = file.contains("model") || file.contains("entity") || file.contains("schema") || file.contains("migration");
+            let is_api =
+                file.contains("api") || file.contains("controller") || file.contains("handler");
+            let is_db = file.contains("model")
+                || file.contains("entity")
+                || file.contains("schema")
+                || file.contains("migration");
 
-            let struct_re = Regex::new(r"(?:pub\s+)?(?:struct|type)\s+(\w+)\s*\{([^}]*)\}").unwrap();
+            let struct_re =
+                Regex::new(r"(?:pub\s+)?(?:struct|type)\s+(\w+)\s*\{([^}]*)\}").unwrap();
             for cap in struct_re.captures_iter(content) {
                 let name = cap[1].to_string();
-                let fields: HashSet<String> = cap[2].split(',')
+                let fields: HashSet<String> = cap[2]
+                    .split(',')
                     .map(|f| f.trim().split(':').next().unwrap_or("").trim().to_string())
                     .filter(|f| !f.is_empty())
                     .collect();
@@ -240,15 +284,19 @@ impl ErrorDetector {
 
                 for field in &api_only {
                     errors.push(CodeError::FieldMismatch {
-                        api_file: "api".into(), api_field: format!("{}.{}", api_name, field),
-                        db_file: "db".into(), db_field: format!("{}.{}", db_name, field),
+                        api_file: "api".into(),
+                        api_field: format!("{}.{}", api_name, field),
+                        db_file: "db".into(),
+                        db_field: format!("{}.{}", db_name, field),
                         direction: MismatchDirection::ApiHasFieldNotInDb,
                     });
                 }
                 for field in &db_only {
                     errors.push(CodeError::FieldMismatch {
-                        api_file: "api".into(), api_field: format!("{}.{}", api_name, field),
-                        db_file: "db".into(), db_field: format!("{}.{}", db_name, field),
+                        api_file: "api".into(),
+                        api_field: format!("{}.{}", api_name, field),
+                        db_file: "db".into(),
+                        db_field: format!("{}.{}", db_name, field),
                         direction: MismatchDirection::DbHasFieldNotInApi,
                     });
                 }
@@ -261,15 +309,18 @@ impl ErrorDetector {
 
     fn detect_api_inconsistencies(&self, files: &[(String, String)]) -> Vec<CodeError> {
         let mut errors = Vec::new();
-        let request_re = Regex::new(r"(?:struct|class|interface)\s+(\w*Request\w*)\s*\{([^}]*)\}").unwrap();
-        let response_re = Regex::new(r"(?:struct|class|interface)\s+(\w*Response\w*)\s*\{([^}]*)\}").unwrap();
+        let request_re =
+            Regex::new(r"(?:struct|class|interface)\s+(\w*Request\w*)\s*\{([^}]*)\}").unwrap();
+        let response_re =
+            Regex::new(r"(?:struct|class|interface)\s+(\w*Response\w*)\s*\{([^}]*)\}").unwrap();
 
         for (file, content) in files {
             // Collect Request structs
             let mut request_fields: HashMap<String, HashSet<String>> = HashMap::new();
             for cap in request_re.captures_iter(content) {
                 let name = cap[1].to_string();
-                let fields: HashSet<String> = cap[2].split(',')
+                let fields: HashSet<String> = cap[2]
+                    .split(',')
                     .map(|f| f.trim().split(':').next().unwrap_or("").trim().to_string())
                     .filter(|f| !f.is_empty())
                     .collect();
@@ -280,7 +331,8 @@ impl ErrorDetector {
             let mut response_fields: HashMap<String, HashSet<String>> = HashMap::new();
             for cap in response_re.captures_iter(content) {
                 let name = cap[1].to_string();
-                let fields: HashSet<String> = cap[2].split(',')
+                let fields: HashSet<String> = cap[2]
+                    .split(',')
                     .map(|f| f.trim().split(':').next().unwrap_or("").trim().to_string())
                     .filter(|f| !f.is_empty())
                     .collect();
@@ -315,7 +367,8 @@ impl ErrorDetector {
         let mut errors = Vec::new();
 
         // Look for ORM model definitions and migration/schema files
-        let model_re = Regex::new(r"(?:struct|class)\s+(\w+Model|\w+Entity|\w+Table)\s*\{([^}]*)\}").unwrap();
+        let model_re =
+            Regex::new(r"(?:struct|class)\s+(\w+Model|\w+Entity|\w+Table)\s*\{([^}]*)\}").unwrap();
         let schema_re = Regex::new(r#"table_name\s*=\s*["'](\w+)["']"#).unwrap();
         let column_re = Regex::new(r#"column\s*\(\s*["'](\w+)["']"#).unwrap();
 
@@ -327,19 +380,27 @@ impl ErrorDetector {
                 // Extract model fields
                 for cap in model_re.captures_iter(content) {
                     let model_name = cap[1].to_string();
-                    let model_fields: HashSet<String> = cap[2].split(',')
+                    let model_fields: HashSet<String> = cap[2]
+                        .split(',')
                         .map(|f| f.trim().split(':').next().unwrap_or("").trim().to_string())
                         .filter(|f| !f.is_empty() && !f.starts_with("pub"))
                         .collect();
 
                     // Look for corresponding schema/migration
-                    let table_name = schema_re.captures(&content)
+                    let table_name = schema_re
+                        .captures(&content)
                         .and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
-                        .unwrap_or_else(|| model_name.replace("Model", "").replace("Entity", "").to_lowercase());
+                        .unwrap_or_else(|| {
+                            model_name
+                                .replace("Model", "")
+                                .replace("Entity", "")
+                                .to_lowercase()
+                        });
 
                     // If this is also a schema file, check columns
                     if is_schema {
-                        let schema_columns: HashSet<String> = column_re.captures_iter(&content)
+                        let schema_columns: HashSet<String> = column_re
+                            .captures_iter(&content)
                             .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
                             .collect();
 
@@ -369,7 +430,10 @@ impl ErrorDetector {
             if file.ends_with(".rs") {
                 // Use tree-sitter for Rust syntax errors
                 let mut parser = tree_sitter::Parser::new();
-                if parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
+                if parser
+                    .set_language(&tree_sitter_rust::LANGUAGE.into())
+                    .is_err()
+                {
                     continue;
                 }
 
@@ -385,16 +449,28 @@ impl ErrorDetector {
 
                 for (line_idx, line) in content.lines().enumerate() {
                     for ch in line.chars() {
-                        if escape { escape = false; continue; }
-                        if ch == '\\' && in_string { escape = true; continue; }
-                        if ch == '"' { in_string = !in_string; continue; }
-                        if in_string { continue; }
+                        if escape {
+                            escape = false;
+                            continue;
+                        }
+                        if ch == '\\' && in_string {
+                            escape = true;
+                            continue;
+                        }
+                        if ch == '"' {
+                            in_string = !in_string;
+                            continue;
+                        }
+                        if in_string {
+                            continue;
+                        }
 
                         match ch {
                             '{' | '(' | '[' => brace_depth += 1,
                             '}' | ')' | ']' => {
-                                if brace_depth > 0 { brace_depth -= 1; }
-                                else {
+                                if brace_depth > 0 {
+                                    brace_depth -= 1;
+                                } else {
                                     errors.push(CodeError::SyntaxError {
                                         file: file.clone(),
                                         line: line_idx + 1,
@@ -438,8 +514,10 @@ impl ErrorDetector {
                 column: start.column + 1,
                 message: format!(
                     "Syntax error at {}:{}-{}:{}",
-                    start.row + 1, start.column + 1,
-                    end.row + 1, end.column + 1
+                    start.row + 1,
+                    start.column + 1,
+                    end.row + 1,
+                    end.column + 1
                 ),
             });
         }
@@ -467,7 +545,8 @@ impl ErrorDetector {
                 if !handler_re.is_match(after_route.split('\n').next().unwrap_or("")) {
                     if let Some(_line) = content.lines().position(|l| l.contains(&route)) {
                         errors.push(CodeError::RouteError {
-                            file: file.clone(), route,
+                            file: file.clone(),
+                            route,
                             handler: None,
                             existing_routes: routes.clone(),
                         });

@@ -89,9 +89,9 @@ pub struct AutoFixResult {
     pub remaining_issues: Vec<Diagnostic>,
 }
 
-/// 验证配置
+/// 重构验证配置
 #[derive(Debug, Clone)]
-pub struct VerifyConfig {
+pub struct RefactorVerifyConfig {
     /// 最大修复迭代次数
     pub max_iterations: usize,
     /// 每次验证超时
@@ -104,7 +104,7 @@ pub struct VerifyConfig {
     pub workspace_root: PathBuf,
 }
 
-impl Default for VerifyConfig {
+impl Default for RefactorVerifyConfig {
     fn default() -> Self {
         Self {
             max_iterations: 5,
@@ -118,13 +118,13 @@ impl Default for VerifyConfig {
 
 /// 验证引擎
 pub struct VerifyEngine {
-    config: VerifyConfig,
+    config: RefactorVerifyConfig,
     #[allow(dead_code)]
     project_type_cache: Arc<RwLock<HashMap<PathBuf, String>>>,
 }
 
 impl VerifyEngine {
-    pub fn new(config: VerifyConfig) -> Self {
+    pub fn new(config: RefactorVerifyConfig) -> Self {
         Self {
             config,
             project_type_cache: Arc::new(RwLock::new(HashMap::new())),

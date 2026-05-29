@@ -12,13 +12,13 @@
 //! - 自动缓存与去重
 
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
-use serde::{Deserialize, Serialize};
 
 /// Embedding 模型类型
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -59,25 +59,25 @@ impl std::fmt::Display for EmbeddingModel {
 pub struct EmbeddingConfig {
     /// 主模型
     pub primary_model: EmbeddingModel,
-    
+
     /// 备用模型 (离线/降级)
     pub fallback_model: Option<EmbeddingModel>,
-    
+
     /// 向量维度
     pub dimensions: usize,
-    
+
     /// 批量大小 (每次请求的最大 chunk 数)
     pub batch_size: usize,
-    
+
     /// API 密钥 (对于云端模型)
     pub api_key: Option<String>,
-    
+
     /// API 端点 URL
     pub api_endpoint: Option<String>,
-    
+
     /// 是否启用缓存
     pub enable_cache: bool,
-    
+
     /// 缓存最大条目数
     pub cache_max_size: usize,
 }
@@ -157,10 +157,10 @@ pub enum ChunkType {
 /// 增强版 Embedding 引擎
 pub struct EnhancedEmbeddingEngine {
     config: EmbeddingConfig,
-    
+
     /// LRU 缓存 (text hash -> embedding)
     cache: Arc<RwLock<lru::LruCache<String, EmbeddingResult>>>,
-    
+
     /// 统计信息
     stats: Arc<RwLock<EmbeddingStats>>,
 }
@@ -184,7 +184,7 @@ impl EnhancedEmbeddingEngine {
     /// 创建新的增强版 Embedding 引擎
     pub fn new(config: EmbeddingConfig) -> Self {
         let cache = lru::LruCache::new(std::num::NonZero::new(config.cache_max_size).unwrap());
-        
+
         Self {
             config,
             cache: Arc::new(RwLock::new(cache)),
@@ -198,16 +198,12 @@ impl EnhancedEmbeddingEngine {
     }
 
     /// 嵌入单段代码
-    pub async fn embed_code(
-        &self,
-        code: &str,
-        language: &str,
-    ) -> Result<EmbeddingResult> {
+    pub async fn embed_code(&self, code: &str, language: &str) -> Result<EmbeddingResult> {
         let start = std::time::Instant::now();
-        
+
         // 预处理代码
         let preprocessed = self.preprocess_code(code, language);
-        
+
         // 检查缓存
         let cache_key = self.compute_cache_key(&preprocessed);
         {
@@ -218,50 +214,44 @@ impl EnhancedEmbeddingEngine {
                 return Ok(cached.clone());
             }
         }
-        
+
         // 生成 embedding
         let result = match self.config.primary_model {
             EmbeddingModel::OpenAILarge | EmbeddingModel::OpenAISmall => {
                 self.call_openai_api(&preprocessed).await?
             }
-            EmbeddingModel::QwenEmbedding => {
-                self.call_qwen_api(&preprocessed).await?
-            }
-            EmbeddingModel::LocalSentenceTransformers => {
-                self.embed_locally(&preprocessed).await?
-            }
+            EmbeddingModel::QwenEmbedding => self.call_qwen_api(&preprocessed).await?,
+            EmbeddingModel::LocalSentenceTransformers => self.embed_locally(&preprocessed).await?,
         };
-        
+
         // 更新统计
         let duration_ms = start.elapsed().as_millis() as u64;
         let mut stats = self.stats.write().await;
         stats.total_requests += 1;
         stats.total_embeddings += 1;
-        stats.avg_latency_ms = (stats.avg_latency_ms * (stats.total_requests - 1) as f64 
-            + duration_ms as f64) / stats.total_requests as f64;
+        stats.avg_latency_ms = (stats.avg_latency_ms * (stats.total_requests - 1) as f64
+            + duration_ms as f64)
+            / stats.total_requests as f64;
         stats.total_tokens += estimate_tokens(&preprocessed) as u64;
-        
+
         // 存入缓存
         if self.config.enable_cache {
             let mut cache = self.cache.write().await;
             cache.put(cache_key, result.clone());
         }
-        
+
         Ok(result)
     }
 
     /// 批量嵌入多个代码块 (优化吞吐量)
-    pub async fn embed_batch(
-        &self,
-        chunks: &[CodeChunk],
-    ) -> Result<Vec<EmbeddingResult>> {
+    pub async fn embed_batch(&self, chunks: &[CodeChunk]) -> Result<Vec<EmbeddingResult>> {
         let mut results = Vec::with_capacity(chunks.len());
-        
+
         for chunk in chunks {
             let result = self.embed_code(&chunk.content, &chunk.language).await?;
             results.push(result);
         }
-        
+
         Ok(results)
     }
 
@@ -284,17 +274,17 @@ impl EnhancedEmbeddingEngine {
         code.lines()
             .filter(|line| {
                 let trimmed = line.trim_start();
-                
+
                 // 移除单行注释
                 if trimmed.starts_with("//") {
                     return false;
                 }
-                
+
                 // 移除文档注释 (/// 和 //!)
                 if trimmed.starts_with("///") || trimmed.starts_with("//!") {
                     return false;
                 }
-                
+
                 true
             })
             .map(|line| line.trim_end()) // 标准化行尾空白
@@ -307,12 +297,12 @@ impl EnhancedEmbeddingEngine {
         code.lines()
             .filter(|line| {
                 let trimmed = line.trim_start();
-                
+
                 // 移除单行注释
                 if trimmed.starts_with("#") && !trimmed.starts_with("#![") {
                     return false;
                 }
-                
+
                 true
             })
             .map(|line| line.trim_end())
@@ -325,12 +315,12 @@ impl EnhancedEmbeddingEngine {
         code.lines()
             .filter(|line| {
                 let trimmed = line.trim_start();
-                
+
                 // 移除单行注释
                 if trimmed.starts_with("//") {
                     return false;
                 }
-                
+
                 true
             })
             .map(|line| line.trim_end())
@@ -343,12 +333,12 @@ impl EnhancedEmbeddingEngine {
         code.lines()
             .filter(|line| {
                 let trimmed = line.trim_start();
-                
+
                 // 移除单行注释
                 if trimmed.starts_with("//") {
                     return false;
                 }
-                
+
                 true
             })
             .map(|line| line.trim_end())
@@ -361,12 +351,12 @@ impl EnhancedEmbeddingEngine {
         code.lines()
             .filter(|line| {
                 let trimmed = line.trim_start();
-                
+
                 // 移除单行注释
                 if trimmed.starts_with("//") {
                     return false;
                 }
-                
+
                 true
             })
             .map(|line| line.trim_end())
@@ -385,9 +375,9 @@ impl EnhancedEmbeddingEngine {
 
     /// 计算缓存键 (基于内容哈希)
     fn compute_cache_key(&self, content: &str) -> String {
-        use std::hash::{Hash, Hasher};
         use std::hash::DefaultHasher;
-        
+        use std::hash::{Hash, Hasher};
+
         let mut hasher = DefaultHasher::new();
         content.hash(&mut hasher);
         format!("{:x}", hasher.finish())
@@ -397,9 +387,9 @@ impl EnhancedEmbeddingEngine {
     async fn call_openai_api(&self, content: &str) -> Result<EmbeddingResult> {
         // TODO: 实现实际的 API 调用
         // 这里返回模拟数据用于开发测试
-        
+
         warn!("OpenAI embedding API not yet implemented, using mock data");
-        
+
         Ok(EmbeddingResult {
             embedding: self.mock_embedding(self.config.dimensions),
             token_count: estimate_tokens(content),
@@ -411,9 +401,9 @@ impl EnhancedEmbeddingEngine {
     /// 调用 Qwen Embedding API
     async fn call_qwen_api(&self, content: &str) -> Result<EmbeddingResult> {
         // TODO: 实现 Qwen API 调用 (或使用 DashScope SDK)
-        
+
         warn!("Qwen embedding API not yet implemented, using mock data");
-        
+
         Ok(EmbeddingResult {
             embedding: self.mock_embedding(self.config.dimensions),
             token_count: estimate_tokens(content),
@@ -426,9 +416,9 @@ impl EnhancedEmbeddingEngine {
     async fn embed_locally(&self, content: &str) -> Result<EmbeddingResult> {
         // TODO: 集成本地模型 (如 all-MiniLM-L6-v2)
         // 可以使用 candle-rs 或 ort (ONNX Runtime)
-        
+
         warn!("Local embedding model not yet implemented, using mock data");
-        
+
         Ok(EmbeddingResult {
             embedding: self.mock_embedding(384), // sentence-transformers 通常 384 维
             token_count: estimate_tokens(content),
@@ -440,7 +430,7 @@ impl EnhancedEmbeddingEngine {
     /// 生成模拟 embedding 向量 (仅用于开发测试)
     fn mock_embedding(&self, dimensions: usize) -> Vec<f32> {
         use rand::Rng;
-        
+
         let mut rng = rand::rng();
         (0..dimensions)
             .map(|_| rng.random_range(-1.0..1.0))
@@ -525,7 +515,7 @@ mod tests {
     #[tokio::test]
     async fn test_embed_rust_code() {
         let engine = EnhancedEmbeddingEngine::with_defaults();
-        
+
         let rust_code = r#"
 fn calculate_fibonacci(n: u64) -> u64 {
     if n <= 1 {
@@ -540,7 +530,7 @@ struct FibonacciCache {
 "#;
 
         let result = engine.embed_code(rust_code, "rust").await.unwrap();
-        
+
         assert_eq!(result.embedding.len(), 1024); // Qwen 默认维度
         assert!(result.token_count > 10);
         assert_eq!(result.model, EmbeddingModel::QwenEmbedding);
@@ -549,7 +539,7 @@ struct FibonacciCache {
     #[test]
     fn test_preprocess_rust() {
         let engine = EnhancedEmbeddingEngine::with_defaults();
-        
+
         let code = r#"
 // This is a comment
 fn example() {
@@ -559,7 +549,7 @@ fn example() {
 "#;
 
         let preprocessed = engine.preprocess_rust(code);
-        
+
         assert!(!preprocessed.contains("// This is a comment"));
         assert!(!preprocessed.contains("// inline comment"));
         assert!(preprocessed.contains("fn example()"));
@@ -569,11 +559,11 @@ fn example() {
     #[test]
     fn test_cache_key_deterministic() {
         let engine = EnhancedEmbeddingEngine::with_defaults();
-        
+
         let key1 = engine.compute_cache_key("hello world");
         let key2 = engine.compute_cache_key("hello world");
         let key3 = engine.compute_cache_key("different text");
-        
+
         assert_eq!(key1, key2); // 相同内容应该有相同键
         assert_ne!(key1, key3); // 不同内容应该有不同键
     }
@@ -581,13 +571,13 @@ fn example() {
     #[tokio::test]
     async fn test_stats_tracking() {
         let engine = EnhancedEmbeddingEngine::with_defaults();
-        
+
         // 第一次调用 (miss)
         let _ = engine.embed_code("test code", "rust").await.unwrap();
         let stats1 = engine.get_stats().await;
         assert_eq!(stats1.total_requests, 1);
         assert_eq!(stats1.cache_hits, 0);
-        
+
         // 第二次相同内容 (hit)
         let _ = engine.embed_code("test code", "rust").await.unwrap();
         let stats2 = engine.get_stats().await;

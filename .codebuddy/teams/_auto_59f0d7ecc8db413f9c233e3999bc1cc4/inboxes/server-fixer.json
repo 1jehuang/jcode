@@ -1,0 +1,38 @@
+[
+  {
+    "id": "msg-1779688129546-ej2lea",
+    "from": "team-lead",
+    "to": "server-fixer",
+    "type": "message",
+    "content": "Report your current status and what you've completed so far.",
+    "timestamp": "2026-05-25T05:48:49.546Z",
+    "read": true
+  },
+  {
+    "id": "msg-1779688602361-v0eaxv",
+    "from": "team-lead",
+    "to": "server-fixer",
+    "type": "message",
+    "content": "Report your current status and what you've completed.",
+    "timestamp": "2026-05-25T05:56:42.361Z",
+    "read": true
+  },
+  {
+    "id": "msg-1779688711193-zd1z58",
+    "from": "team-lead",
+    "to": "server-fixer",
+    "type": "message",
+    "content": "Please send a status update on what you've completed and what's remaining.",
+    "timestamp": "2026-05-25T05:58:31.193Z",
+    "read": true
+  },
+  {
+    "id": "msg-1779688770747-fkhw4h",
+    "from": "team-lead",
+    "to": "server-fixer",
+    "type": "message",
+    "content": "Please provide a brief status update - what have you completed and what remains?",
+    "timestamp": "2026-05-25T05:59:30.747Z",
+    "read": true
+  }
+]

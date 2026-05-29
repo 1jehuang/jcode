@@ -10,7 +10,7 @@
 //! - **导出格式**：支持 unified diff / HTML / JSON 输出
 
 use anyhow::Result;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiffPreviewConfig {
@@ -25,7 +25,13 @@ pub struct DiffPreviewConfig {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum OutputFormat { #[default] TerminalAnsi, Html, UnifiedDiff, Json }
+pub enum OutputFormat {
+    #[default]
+    TerminalAnsi,
+    Html,
+    UnifiedDiff,
+    Json,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileDiffPreview {
@@ -52,7 +58,12 @@ pub struct DiffLinePreview {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DiffLineKind { Context, Addition, Deletion, HunkHeader }
+pub enum DiffLineKind {
+    Context,
+    Addition,
+    Deletion,
+    HunkHeader,
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DiffStats {
@@ -113,20 +124,32 @@ impl StreamingDiffPreview {
         let hunks = match (&old, &new) {
             (Some(o), Some(n)) => self.compute_hunks(o, n),
             (Some(odel), None) => vec![DiffHunkPreview {
-                old_start: 1, new_start: 0,
-                lines: odel.lines().enumerate().map(|(i, l)| DiffLinePreview {
-                    kind: DiffLineKind::Deletion,
-                    line_number_old: Some(i + 1), line_number_new: None,
-                    content: l.to_string(),
-                }).collect(),
+                old_start: 1,
+                new_start: 0,
+                lines: odel
+                    .lines()
+                    .enumerate()
+                    .map(|(i, l)| DiffLinePreview {
+                        kind: DiffLineKind::Deletion,
+                        line_number_old: Some(i + 1),
+                        line_number_new: None,
+                        content: l.to_string(),
+                    })
+                    .collect(),
             }],
             (None, Some(ndel)) => vec![DiffHunkPreview {
-                old_start: 0, new_start: 1,
-                lines: ndel.lines().enumerate().map(|(i, l)| DiffLinePreview {
-                    kind: DiffLineKind::Addition,
-                    line_number_old: None, line_number_new: Some(i + 1),
-                    content: l.to_string(),
-                }).collect(),
+                old_start: 0,
+                new_start: 1,
+                lines: ndel
+                    .lines()
+                    .enumerate()
+                    .map(|(i, l)| DiffLinePreview {
+                        kind: DiffLineKind::Addition,
+                        line_number_old: None,
+                        line_number_new: Some(i + 1),
+                        content: l.to_string(),
+                    })
+                    .collect(),
             }],
             (None, None) => Vec::new(),
         };
@@ -162,7 +185,8 @@ impl StreamingDiffPreview {
                             content: val,
                         });
                     }
-                    old_line += 1; new_line += 1;
+                    old_line += 1;
+                    new_line += 1;
                 }
                 similar::ChangeTag::Delete => {
                     if current_hunk.is_none() {
@@ -204,9 +228,14 @@ impl StreamingDiffPreview {
 
             if let Some(ref hunk) = current_hunk
                 && hunk.lines.len() > self.config.context_lines * 2 + 20
-                    && let Some(h) = current_hunk.take() { hunks.push(h); }
+                && let Some(h) = current_hunk.take()
+            {
+                hunks.push(h);
+            }
         }
-        if let Some(h) = current_hunk.take() { hunks.push(h); }
+        if let Some(h) = current_hunk.take() {
+            hunks.push(h);
+        }
         hunks
     }
 
@@ -231,13 +260,23 @@ impl StreamingDiffPreview {
         let mut out = String::new();
 
         for fd in &session.diffs {
-            out.push_str(&format!("{}--- {}\x1b[0m\n", cfg.color_header, fd.file_path));
-            out.push_str(&format!("{}+++ {}\x1b[0m\n", cfg.color_header, fd.file_path));
+            out.push_str(&format!(
+                "{}--- {}\x1b[0m\n",
+                cfg.color_header, fd.file_path
+            ));
+            out.push_str(&format!(
+                "{}+++ {}\x1b[0m\n",
+                cfg.color_header, fd.file_path
+            ));
 
             for hunk in &fd.hunks {
                 out.push_str(&format!(
                     "{}@@ -{},{} +{},{} @@\x1b[0m\n",
-                    cfg.color_header, hunk.old_start, fd.stats.deletions, hunk.new_start, fd.stats.additions
+                    cfg.color_header,
+                    hunk.old_start,
+                    fd.stats.deletions,
+                    hunk.new_start,
+                    fd.stats.additions
                 ));
 
                 for line in &hunk.lines {
@@ -284,7 +323,10 @@ impl StreamingDiffPreview {
         for fd in &session.diffs {
             out.push_str(&format!("--- {}\n+++\n", fd.file_path));
             for hunk in &fd.hunks {
-                out.push_str(&format!("@@ -{},{} +{},{} @@\n", hunk.old_start, fd.stats.deletions, hunk.new_start, fd.stats.additions));
+                out.push_str(&format!(
+                    "@@ -{},{} +{},{} @@\n",
+                    hunk.old_start, fd.stats.deletions, hunk.new_start, fd.stats.additions
+                ));
                 for line in &hunk.lines {
                     let p = match line.kind {
                         DiffLineKind::Addition => "+",
@@ -304,7 +346,9 @@ impl StreamingDiffPreview {
 }
 
 impl Default for StreamingDiffPreview {
-    fn default() -> Self { Self::with_defaults() }
+    fn default() -> Self {
+        Self::with_defaults()
+    }
 }
 
 #[cfg(test)]
@@ -316,9 +360,11 @@ mod tests {
         let preview = StreamingDiffPreview::with_defaults();
         let mut session = preview.create_session();
 
-        preview.add_file_diff(&mut session, "test.rs",
+        preview.add_file_diff(
+            &mut session,
+            "test.rs",
             Some("fn foo() {\n    1;\n}\n"),
-            Some("fn foo() {\n    42;\n}\n")
+            Some("fn foo() {\n    42;\n}\n"),
         );
 
         assert_eq!(session.diffs.len(), 1);
@@ -335,9 +381,11 @@ mod tests {
         let preview = StreamingDiffPreview::with_defaults();
         let mut session = preview.create_session();
 
-        preview.add_file_diff(&mut session, "new_file.rs",
+        preview.add_file_diff(
+            &mut session,
+            "new_file.rs",
             None,
-            Some("fn brand_new() {\n    println!(\"hello\");\n}")
+            Some("fn brand_new() {\n    println!(\"hello\");\n}"),
         );
 
         assert_eq!(session.diffs[0].stats.additions, 3);

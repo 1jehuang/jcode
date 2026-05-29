@@ -93,19 +93,19 @@ impl From<&str> for LanguageId {
 pub struct ServerConfig {
     /// 命令名
     pub command: String,
-    
+
     /// 命令参数
     pub args: Vec<String>,
-    
+
     /// 环境变量
     pub env_vars: Vec<(String, String)>,
-    
+
     /// 关联的语言
     pub languages: Vec<LanguageId>,
-    
+
     /// 文件扩展名模式 (用于自动选择 server)
     pub file_patterns: Vec<String>,
-    
+
     /// 是否按需启动 (懒加载)
     pub lazy_start: bool,
 }
@@ -137,7 +137,6 @@ fn builtin_server_configs() -> Vec<ServerConfig> {
             file_patterns: vec!["*.rs".into()],
             lazy_start: true,
         },
-        
         // === TypeScript/JavaScript: typescript-language-server ===
         ServerConfig {
             command: "typescript-language-server".into(),
@@ -145,12 +144,15 @@ fn builtin_server_configs() -> Vec<ServerConfig> {
             env_vars: vec![],
             languages: vec![LanguageId::TypeScript, LanguageId::JavaScript],
             file_patterns: vec![
-                "*.ts".into(), "*.tsx".into(), "*.js".into(), "*.jsx".into(),
-                "*.mjs".into(), "*.cjs".into(),
+                "*.ts".into(),
+                "*.tsx".into(),
+                "*.js".into(),
+                "*.jsx".into(),
+                "*.mjs".into(),
+                "*.cjs".into(),
             ],
             lazy_start: true,
         },
-        
         // === Python: pylsp (python-lsp-server) ===
         ServerConfig {
             command: "pylsp".into(),
@@ -160,7 +162,6 @@ fn builtin_server_configs() -> Vec<ServerConfig> {
             file_patterns: vec!["*.py".into(), "*.pyi".into()],
             lazy_start: true,
         },
-        
         // === Go: gopls ===
         ServerConfig {
             command: "gopls".into(),
@@ -170,7 +171,6 @@ fn builtin_server_configs() -> Vec<ServerConfig> {
             file_patterns: vec!["*.go".into()],
             lazy_start: true,
         },
-        
         // === C/C++: clangd ===
         ServerConfig {
             command: "clangd".into(),
@@ -182,12 +182,15 @@ fn builtin_server_configs() -> Vec<ServerConfig> {
             env_vars: vec![],
             languages: vec![LanguageId::Cpp, LanguageId::C],
             file_patterns: vec![
-                "*.cpp".into(), "*.c".into(), "*.cc".into(),
-                "*.h".into(), "*.hpp".into(), "*.hxx".into(),
+                "*.cpp".into(),
+                "*.c".into(),
+                "*.cc".into(),
+                "*.h".into(),
+                "*.hpp".into(),
+                "*.hxx".into(),
             ],
             lazy_start: true,
         },
-        
         // === Java: jdtls ===
         ServerConfig {
             command: "jdtls".into(),
@@ -197,17 +200,20 @@ fn builtin_server_configs() -> Vec<ServerConfig> {
             file_patterns: vec!["*.java".into()],
             lazy_start: true,
         },
-        
         // === HTML: html-languageserver ===
         ServerConfig {
             command: "html-languageserver".into(),
             args: vec!["--stdio".into()],
             env_vars: vec![],
             languages: vec![LanguageId::Html],
-            file_patterns: vec!["*.html".into(), "*.htm".into(), "*.vue".into(), "*.svelte".into()],
+            file_patterns: vec![
+                "*.html".into(),
+                "*.htm".into(),
+                "*.vue".into(),
+                "*.svelte".into(),
+            ],
             lazy_start: false,
         },
-        
         // === CSS: css-languageserver ===
         ServerConfig {
             command: "css-languageserver".into(),
@@ -217,7 +223,6 @@ fn builtin_server_configs() -> Vec<ServerConfig> {
             file_patterns: vec!["*.css".into(), "*.scss".into(), "*.less".into()],
             lazy_start: false,
         },
-        
         // === JSON: json-languageserver ===
         ServerConfig {
             command: "json-languageserver".into(),
@@ -227,7 +232,6 @@ fn builtin_server_configs() -> Vec<ServerConfig> {
             file_patterns: vec!["*.json".into()],
             lazy_start: false,
         },
-        
         // === YAML: yaml-language-server ===
         ServerConfig {
             command: "yaml-language-server".into(),
@@ -237,7 +241,6 @@ fn builtin_server_configs() -> Vec<ServerConfig> {
             file_patterns: vec!["*.yml".into(), "*.yaml".into()],
             lazy_start: false,
         },
-        
         // === Markdown: marksman ===
         ServerConfig {
             command: "marksman".into(),
@@ -247,7 +250,6 @@ fn builtin_server_configs() -> Vec<ServerConfig> {
             file_patterns: vec!["*.md".into(), "*.markdown".into()],
             lazy_start: false,
         },
-        
         // === TOML: taplo ===
         ServerConfig {
             command: "taplo".into(),
@@ -271,16 +273,16 @@ fn builtin_server_configs() -> Vec<ServerConfig> {
 pub struct LspServerManager {
     /// language_id -> LspClient (Arc 共享)
     servers: RwLock<HashMap<String, Arc<RwLock<LspClient>>>>,
-    
+
     /// 已知的 Server 配置
     configs: Vec<ServerConfig>,
-    
+
     /// workspace root URI
     workspace_root: String,
-    
+
     /// 扩展名 -> language_id 映射 (快速查找)
     ext_to_lang: HashMap<String, String>,
-    
+
     /// language_id -> config index 映射
     lang_to_config: HashMap<String, usize>,
 }
@@ -294,25 +296,28 @@ impl Default for LspServerManager {
 impl LspServerManager {
     pub fn new() -> Self {
         let configs = builtin_server_configs();
-        
+
         let mut ext_to_lang = HashMap::new();
         let mut lang_to_config = HashMap::new();
-        
+
         for (idx, cfg) in configs.iter().enumerate() {
             for lang in &cfg.languages {
                 lang_to_config.insert(lang.as_ref().to_string(), idx);
             }
-            
+
             for pattern in &cfg.file_patterns {
                 if let Some(ext) = pattern.strip_prefix('*') {
-                    ext_to_lang.insert(ext.to_lowercase(), 
-                        cfg.languages.first()
+                    ext_to_lang.insert(
+                        ext.to_lowercase(),
+                        cfg.languages
+                            .first()
                             .map(|l| l.as_ref().to_string())
-                            .unwrap_or_default());
+                            .unwrap_or_default(),
+                    );
                 }
             }
         }
-        
+
         Self {
             servers: RwLock::new(HashMap::new()),
             configs,
@@ -333,9 +338,12 @@ impl LspServerManager {
     /// - src/lsp_client.rs: server_for_file() 扩展名匹配
     /// - ide-integration: get_client_for_file() 路由
     /// - jcode-lsp: get_or_start_server_for_file() 懒加载
-    pub async fn get_or_start_server_for_file(&self, file_path: &str) -> Option<Arc<RwLock<LspClient>>> {
+    pub async fn get_or_start_server_for_file(
+        &self,
+        file_path: &str,
+    ) -> Option<Arc<RwLock<LspClient>>> {
         let lang = Self::detect_language_from_path(file_path);
-        
+
         let client = {
             let servers = self.servers.read().await;
             servers.get(lang.as_ref()).cloned()
@@ -363,33 +371,45 @@ impl LspServerManager {
     /// 手动启动一个 LSP Server
     ///
     /// 真正的实现！（不再是 TODO 或被注释）
-    pub async fn start_server(&self, config: ServerConfig) -> Result<Arc<RwLock<LspClient>>, String> {
+    pub async fn start_server(
+        &self,
+        config: ServerConfig,
+    ) -> Result<Arc<RwLock<LspClient>>, String> {
         let server_name = config.command.clone();
-        let lang_id = config.languages.first()
+        let lang_id = config
+            .languages
+            .first()
             .map(|l| l.as_ref().to_string())
             .unwrap_or_else(|| "unknown".to_string());
-        
-        info!("Starting LSP server: {} ({}) for language {}", server_name, lang_id, 
-               config.languages.iter().map(|l| l.as_ref()).collect::<Vec<_>>().join(","));
-        
+
+        info!(
+            "Starting LSP server: {} ({}) for language {}",
+            server_name,
+            lang_id,
+            config
+                .languages
+                .iter()
+                .map(|l| l.as_ref())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+
         // 创建 Client
         let client = LspClient::new(server_name.clone());
         let client_arc = Arc::new(RwLock::new(client));
-        
+
         // 启动进程并建立连接（需要 write lock）
         {
             let c = client_arc.write().await;
-            c.start(
-                &config.command,
-                &config.args,
-                Some(&self.workspace_root),
-            ).await.map_err(|e| e.to_string())?;
-            
+            c.start(&config.command, &config.args, Some(&self.workspace_root))
+                .await
+                .map_err(|e| e.to_string())?;
+
             // 初始化 LSP 协议
             let _root_uri = Url::from_file_path(&self.workspace_root).ok();
             c.initialize().await.map_err(|e| e.to_string())?;
         }
-        
+
         // 注册到所有关联语言
         {
             let mut servers = self.servers.write().await;
@@ -398,7 +418,10 @@ impl LspServerManager {
             }
         }
 
-        info!("LSP server {} started and initialized successfully", server_name);
+        info!(
+            "LSP server {} started and initialized successfully",
+            server_name
+        );
         Ok(client_arc)
     }
 
@@ -420,8 +443,7 @@ impl LspServerManager {
     /// 列出所有已启动的 Servers
     pub async fn list_running_servers(&self) -> Vec<(String, bool)> {
         let servers = self.servers.read().await;
-        servers.keys().map(|name| (name.clone(), true))
-            .collect()
+        servers.keys().map(|name| (name.clone(), true)).collect()
     }
 
     /// 检查是否有指定语言的 Server 在运行
@@ -443,7 +465,8 @@ impl LspServerManager {
     // --- 内部方法 -------------------------
 
     async fn find_config_for_language(&self, lang: &LanguageId) -> Option<&ServerConfig> {
-        self.lang_to_config.get(lang.as_ref())
+        self.lang_to_config
+            .get(lang.as_ref())
             .and_then(|&idx| self.configs.get(idx))
     }
 
@@ -457,7 +480,7 @@ impl LspServerManager {
         // 从文件扩展名推断
         if let Some(ext) = path.rsplit('.').next() {
             let ext_lower = ext.to_lowercase();
-            
+
             // 快速路径：直接查扩展名映射
             if let Some(lang) = Self::ext_to_lang_static(&ext_lower) {
                 return lang;
@@ -465,10 +488,12 @@ impl LspServerManager {
         }
 
         // 特殊文件名检测
-        let filename = path.rsplit('/').next()
+        let filename = path
+            .rsplit('/')
+            .next()
             .or_else(|| path.rsplit('\\').next())
             .unwrap_or(path);
-        
+
         match filename {
             "Dockerfile" | "Containerfile" => LanguageId::Shell,
             "Makefile" | "makefile" => LanguageId::Shell,
@@ -507,58 +532,60 @@ impl LspServerManager {
 #[async_trait::async_trait]
 impl super::LspOperations for LspServerManager {
     async fn goto_definition(
-        &self, 
-        file: &str, 
-        line: u32, 
-        character: u32
+        &self,
+        file: &str,
+        line: u32,
+        character: u32,
     ) -> LspResult<Vec<Location>> {
-        let client = self.get_or_start_server_for_file(file).await
+        let client = self
+            .get_or_start_server_for_file(file)
+            .await
             .ok_or(LspError::NoServer)?;
         let c = client.read().await;
         c.goto_definition(file, line, character).await
     }
 
     async fn find_references(
-        &self, 
-        file: &str, 
-        line: u32, 
-        character: u32
+        &self,
+        file: &str,
+        line: u32,
+        character: u32,
     ) -> LspResult<Vec<Location>> {
-        let client = self.get_or_start_server_for_file(file).await
+        let client = self
+            .get_or_start_server_for_file(file)
+            .await
             .ok_or(LspError::NoServer)?;
         let c = client.read().await;
         c.find_references(file, line, character).await
     }
 
-    async fn get_diagnostics(
-        &self, 
-        file: &str
-    ) -> LspResult<Vec<Diagnostic>> {
-        let client = self.get_or_start_server_for_file(file).await
+    async fn get_diagnostics(&self, file: &str) -> LspResult<Vec<Diagnostic>> {
+        let client = self
+            .get_or_start_server_for_file(file)
+            .await
             .ok_or(LspError::NoServer)?;
         let c = client.read().await;
         c.get_diagnostics(file).await
     }
 
     async fn get_completion(
-        &self, 
-        file: &str, 
-        line: u32, 
-        character: u32
+        &self,
+        file: &str,
+        line: u32,
+        character: u32,
     ) -> LspResult<Vec<CompletionItem>> {
-        let client = self.get_or_start_server_for_file(file).await
+        let client = self
+            .get_or_start_server_for_file(file)
+            .await
             .ok_or(LspError::NoServer)?;
         let c = client.read().await;
         c.get_completion(file, line, character).await
     }
 
-    async fn hover(
-        &self, 
-        file: &str, 
-        line: u32, 
-        character: u32
-    ) -> LspResult<Option<Hover>> {
-        let client = self.get_or_start_server_for_file(file).await
+    async fn hover(&self, file: &str, line: u32, character: u32) -> LspResult<Option<Hover>> {
+        let client = self
+            .get_or_start_server_for_file(file)
+            .await
             .ok_or(LspError::NoServer)?;
         let c = client.read().await;
         c.hover(file, line, character).await
@@ -566,20 +593,16 @@ impl super::LspOperations for LspServerManager {
 
     // --- Advanced operations (Phase 2) ------------------
 
-    async fn document_symbol(
-        &self,
-        file: &str,
-    ) -> LspResult<Vec<DocumentSymbol>> {
-        let client = self.get_or_start_server_for_file(file).await
+    async fn document_symbol(&self, file: &str) -> LspResult<Vec<DocumentSymbol>> {
+        let client = self
+            .get_or_start_server_for_file(file)
+            .await
             .ok_or(LspError::NoServer)?;
         let c = client.read().await;
         c.document_symbol(file).await
     }
 
-    async fn workspace_symbol(
-        &self,
-        query: &str,
-    ) -> LspResult<Vec<SymbolInformation>> {
+    async fn workspace_symbol(&self, query: &str) -> LspResult<Vec<SymbolInformation>> {
         // Workspace symbol doesn't require a specific file, use any running server
         // or start the first available one
         let servers = self.servers.read().await;
@@ -597,7 +620,9 @@ impl super::LspOperations for LspServerManager {
         line: u32,
         character: u32,
     ) -> LspResult<Vec<Location>> {
-        let client = self.get_or_start_server_for_file(file).await
+        let client = self
+            .get_or_start_server_for_file(file)
+            .await
             .ok_or(LspError::NoServer)?;
         let c = client.read().await;
         c.goto_implementation(file, line, character).await
@@ -609,7 +634,9 @@ impl super::LspOperations for LspServerManager {
         line: u32,
         character: u32,
     ) -> LspResult<Vec<CallHierarchyItem>> {
-        let client = self.get_or_start_server_for_file(file).await
+        let client = self
+            .get_or_start_server_for_file(file)
+            .await
             .ok_or(LspError::NoServer)?;
         let c = client.read().await;
         c.prepare_call_hierarchy(file, line, character).await
@@ -623,7 +650,9 @@ impl super::LspOperations for LspServerManager {
         range: Range,
         context: CodeActionContext,
     ) -> LspResult<Vec<CodeActionOrCommand>> {
-        let client = self.get_or_start_server_for_file(file).await
+        let client = self
+            .get_or_start_server_for_file(file)
+            .await
             .ok_or(LspError::NoServer)?;
         let c = client.read().await;
         c.code_action(file, range, context).await
@@ -636,7 +665,9 @@ impl super::LspOperations for LspServerManager {
         character: u32,
         new_name: &str,
     ) -> LspResult<WorkspaceEdit> {
-        let client = self.get_or_start_server_for_file(file).await
+        let client = self
+            .get_or_start_server_for_file(file)
+            .await
             .ok_or(LspError::NoServer)?;
         let c = client.read().await;
         c.rename_symbol(file, line, character, new_name).await

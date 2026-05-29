@@ -1,0 +1,33 @@
+{
+  "name": "carpai-vscode",
+  "displayName": "CarpAI Code Assistant",
+  "description": "AI code completions powered by CarpAI Server — local models, cache-optimized, self-hosted",
+  "version": "0.1.0",
+  "publisher": "carpai",
+  "engines": { "vscode": "^1.96.0" },
+  "categories": ["Programming Languages", "Machine Learning"],
+  "activationEvents": ["onLanguage:rust", "onLanguage:typescript", "onLanguage:python", "onLanguage:go"],
+  "main": "./extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "CarpAI",
+      "properties": {
+        "carpai.serverUrl": {
+          "type": "string",
+          "default": "http://localhost:8080",
+          "description": "CarpAI Server URL (e.g. http://localhost:8080)"
+        },
+        "carpai.model": {
+          "type": "string",
+          "default": "auto",
+          "description": "Model to use for completions (or 'auto' for router selection)"
+        },
+        "carpai.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable/disable CarpAI completions"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,92 @@
+# CarpAI Enterprise 单机调试配置
+#
+# 适配: 192.168.0.102 (12G显存 + 32G内存)
+# 模型: Qwen3.6-27B Q4_K_M (llama.cpp CPU推理)
+# 用途: 功能验证 → 成功后扩展到 3 机集群
+
+# ====================
+# 服务器配置
+# ====================
+[server]
+bind = "0.0.0.0"
+api_port = 8000
+grpc_port = 50051
+admin_port = 8001
+log_level = "debug"                # 调试阶段用 debug 级别
+json_log = false
+max_body_mb = 32
+request_timeout_secs = 600
+
+# ====================
+# 数据库配置（SQLite）
+# ====================
+[database]
+url = "sqlite://./data/carpai_debug.db?mode=rwc"
+max_connections = 5
+connect_timeout_secs = 30
+auto_migrate = true
+
+# ====================
+# 模型配置
+# ====================
+[models]
+default_model = "qwen3.6-27b"
+model_cache_dir = "./models"
+warm_up_models = ["qwen3.6-27b"]
+
+[[models.supported_models]]
+name = "qwen3.6-27b"
+display_name = "Qwen3.6 27B (Q4_K_M) — 单机调试"
+model_type = "Chat"
+quantized = true
+quantization = "Q4_K_M"
+gguf_path = "./models/qwen3.6-27b-Q4_K_M.gguf"
+min_memory_gb = 16.5
+supports_distributed = false
+num_layers = 80
+context_window = 16384               # 单机调试降低上下文减少内存
+supports_streaming = true
+supports_function_calling = true
+provider = "llamacpp"
+# CPU 推理 — 12G 显存可用于 offload 部分层加速
+[models.supported_models.cpu]
+offload_layers = 20                  # 12G显存可 offload ~20层
+threads = 8
+batch_size = 256
+
+# ====================
+# 调度配置（单机简化版）
+# ====================
+[scheduling]
+max_concurrent_tasks = 4             # 单机减小并发
+max_queue_size = 128
+allocation_strategy = "round-robin"  # 单机无需复杂策略
+enable_virtual_memory = true
+vm_large_file_threshold_mb = 2048
+
+# ====================
+# 虚拟内存
+# ====================
+[virtual_memory]
+enabled = true
+mmap_dir = "./kv_cache_mmap"
+max_mmap_file_gb = 20
+preallocate_mb = 512
+swap_latency_tolerance_ms = 150
+
+# ====================
+# 认证（调试阶段简化）
+# ====================
+[auth]
+jwt_secret_env = "CARPAI_JWT_SECRET"
+jwt_expiry_hours = 48
+api_key_hash = "sha256"
+allow_signup = true
+
+# ====================
+# 用量限制
+# ====================
+[limits]
+free_org_max_users = 10
+max_tokens_per_request = 8192
+rate_limit_per_minute = 30

@@ -11,8 +11,8 @@
 
 use super::*;
 use std::collections::HashMap;
-use std::time::Duration;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tracing::warn;
 
 // ============================================================================
@@ -52,7 +52,10 @@ impl NodeManager {
     }
 
     /// 注册新节点
-    pub async fn register_node(&mut self, hardware: NodeHardwareInfo) -> Result<NodeId, SchedulerError> {
+    pub async fn register_node(
+        &mut self,
+        hardware: NodeHardwareInfo,
+    ) -> Result<NodeId, SchedulerError> {
         let node_id = hardware.node_id;
         let now = chrono::Utc::now();
 
@@ -98,8 +101,11 @@ impl NodeManager {
         node_id: &NodeId,
         latency_ms: Option<f64>,
     ) -> Result<(), SchedulerError> {
-        let node = self.nodes.get_mut(node_id).ok_or(SchedulerError::NodeNotFound(*node_id))?;
-        
+        let node = self
+            .nodes
+            .get_mut(node_id)
+            .ok_or(SchedulerError::NodeNotFound(*node_id))?;
+
         let node_mut = Arc::make_mut(node);
         node_mut.last_heartbeat = chrono::Utc::now();
 
@@ -162,7 +168,8 @@ impl NodeManager {
 
     /// 最后注册的节点
     pub fn last_registered_node(&self) -> Option<&NodeInfo> {
-        self.last_registered.and_then(|id| self.nodes.get(&id).map(|n| n.as_ref()))
+        self.last_registered
+            .and_then(|id| self.nodes.get(&id).map(|n| n.as_ref()))
     }
 
     /// 心跳检查 — 将超时节点标记为离线
@@ -172,7 +179,10 @@ impl NodeManager {
 
         for (id, node) in &self.nodes {
             let elapsed = now.signed_duration_since(node.last_heartbeat);
-            if elapsed > chrono::Duration::from_std(self.heartbeat_timeout).unwrap_or(chrono::TimeDelta::seconds(0)) {
+            if elapsed
+                > chrono::Duration::from_std(self.heartbeat_timeout)
+                    .unwrap_or(chrono::TimeDelta::seconds(0))
+            {
                 expired.push(*id);
             }
         }
@@ -184,10 +194,7 @@ impl NodeManager {
         }
 
         if !expired.is_empty() {
-            warn!(
-                "[NodeManager] {} 个节点因心跳超时标记为离线",
-                expired.len()
-            );
+            warn!("[NodeManager] {} 个节点因心跳超时标记为离线", expired.len());
         }
 
         expired
@@ -195,11 +202,7 @@ impl NodeManager {
 
     /// 获取集群资源摘要
     pub fn cluster_summary(&self) -> ClusterResourceSummary {
-        let online: Vec<_> = self
-            .nodes
-            .values()
-            .filter(|n| n.is_online())
-            .collect();
+        let online: Vec<_> = self.nodes.values().filter(|n| n.is_online()).collect();
 
         let total_gpus: u32 = online.iter().map(|n| n.hardware.num_gpus).sum();
         let total_tflops: f64 = online.iter().map(|n| n.hardware.tflops_fp16).sum();
@@ -271,13 +274,19 @@ impl NodeInfo {
             return None;
         }
 
-        let total_kv_bytes = (self.hardware.memory_gb * 1024.0 * 1024.0 * 1024.0 * self.kvcache_mem_ratio) as u64;
+        let total_kv_bytes =
+            (self.hardware.memory_gb * 1024.0 * 1024.0 * 1024.0 * self.kvcache_mem_ratio) as u64;
         Some(total_kv_bytes / self.num_current_layers() as u64)
     }
 
     /// 解码器层容量 (能装多少层)
-    pub fn get_decoder_layer_capacity(&self, include_input_embed: bool, include_lm_head: bool) -> u32 {
-        let available_bytes = (self.hardware.memory_gb * 1024.0 * 1024.0 * 1024.0 * self.param_mem_ratio) as u64;
+    pub fn get_decoder_layer_capacity(
+        &self,
+        include_input_embed: bool,
+        include_lm_head: bool,
+    ) -> u32 {
+        let available_bytes =
+            (self.hardware.memory_gb * 1024.0 * 1024.0 * 1024.0 * self.param_mem_ratio) as u64;
 
         let embedding_reserve = if include_input_embed {
             // Embedding 参数: vocab_size * hidden_dim * bytes_per_element
@@ -298,8 +307,8 @@ impl NodeInfo {
 
         // 每层参数大小
         let bytes_per_layer = match self.hardware.device_type.as_str() {
-            "mlx" => 50_000_000,  // Apple Silicon 量化
-            _ => 100_000_000,      // FP16
+            "mlx" => 50_000_000, // Apple Silicon 量化
+            _ => 100_000_000,    // FP16
         };
 
         (usable / bytes_per_layer) as u32
@@ -321,8 +330,8 @@ impl NodeInfo {
     pub fn roofline_layer_latency_ms(&self) -> f64 {
         // 典型 Transformer 层参数 (以 7B 为基准)
         // FLOPs: ~2 * hidden_dim^2 * seq_len * batch_size (近似)
-        let flops_per_layer = 4_000_000_000f64;  // 4 GFLOPs (典型 7B 层, seq=512, batch=1)
-        let io_bytes_per_layer = 2_000_000f64;    // 2 MB (激活值)
+        let flops_per_layer = 4_000_000_000f64; // 4 GFLOPs (典型 7B 层, seq=512, batch=1)
+        let io_bytes_per_layer = 2_000_000f64; // 2 MB (激活值)
 
         let compute_bound = flops_per_layer / (self.hardware.tflops_fp16 * 1e9);
         let io_bound = io_bytes_per_layer / (self.hardware.memory_bandwidth_gbps * 1e6);
@@ -372,7 +381,9 @@ mod tests {
 
         // 多次心跳
         for i in 0..10 {
-            mgr.update_heartbeat(&id, Some(5.0 + i as f64 * 0.1)).await.unwrap();
+            mgr.update_heartbeat(&id, Some(5.0 + i as f64 * 0.1))
+                .await
+                .unwrap();
         }
         assert_eq!(mgr.total_heartbeats.load(Ordering::Relaxed), 11); // 含第一次 register
     }
@@ -381,8 +392,8 @@ mod tests {
     async fn test_cluster_summary() {
         let mut mgr = NodeManager::new();
 
-        let hw1 = create_gpu_node("RTX-4090");  // 80 TFLOPS, 24GB
-        let hw2 = create_gpu_node("RTX-3090");  // 71 TFLOPS, 24GB
+        let hw1 = create_gpu_node("RTX-4090"); // 80 TFLOPS, 24GB
+        let hw2 = create_gpu_node("RTX-3090"); // 71 TFLOPS, 24GB
         let hw3 = NodeHardwareInfo::gpu("M2-Ultra", 1, 27.0, 192.0, 800.0); // Apple Silicon
 
         mgr.register_node(hw1).await.ok();

@@ -9,13 +9,13 @@
 //! ## 检测流程
 //! 扫描项目文件 -> 识别语言/框架/构建工具 -> 加载模板 -> 生成配置
 
+mod generator;
 mod stack_detector;
 mod templates;
-mod generator;
 
-pub use stack_detector::{StackDetector, TechStack, Language, Framework, BuildTool};
-pub use templates::{CiTemplate, Platform};
 pub use generator::{CiGenerator, GeneratedConfig};
+pub use stack_detector::{BuildTool, Framework, Language, StackDetector, TechStack};
+pub use templates::{CiTemplate, Platform};
 
 use std::collections::HashMap;
 

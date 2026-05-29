@@ -38,7 +38,8 @@ impl ReconnectPolicy {
             return None;
         }
 
-        let base_ms = self.initial_backoff_ms
+        let base_ms = self
+            .initial_backoff_ms
             .saturating_mul(2u64.saturating_pow(attempt.saturating_sub(1)));
 
         let capped = base_ms.min(self.max_backoff_ms);
@@ -102,7 +103,7 @@ impl ConnectionManager {
             }
             _ => {}
         }
-        
+
         *self.state.write().await = new_state;
     }
 
@@ -124,7 +125,10 @@ impl ConnectionManager {
             connect_count: *self.connect_count.read().await,
             disconnect_count: *self.disconnect_count.read().await,
             current_attempt: *self.current_attempt.read().await,
-            uptime_secs: self.last_connected_at.read().await
+            uptime_secs: self
+                .last_connected_at
+                .read()
+                .await
                 .map(|t| t.elapsed().as_secs()),
             state: self.state.read().await.as_str().to_string(),
         }

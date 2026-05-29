@@ -90,7 +90,9 @@ impl FlagValue {
     pub fn as_bool(&self) -> bool {
         match self {
             FlagValue::Bool(b) => *b,
-            FlagValue::String(s) => matches!(s.to_lowercase().as_str(), "1" | "true" | "yes" | "on"),
+            FlagValue::String(s) => {
+                matches!(s.to_lowercase().as_str(), "1" | "true" | "yes" | "on")
+            }
             FlagValue::Number(n) => *n != 0.0,
         }
     }
@@ -113,7 +115,9 @@ impl FlagValue {
 }
 
 impl From<bool> for FlagValue {
-    fn from(b: bool) -> Self { FlagValue::Bool(b) }
+    fn from(b: bool) -> Self {
+        FlagValue::Bool(b)
+    }
 }
 
 /// 标志配置覆盖
@@ -162,7 +166,10 @@ impl FlagClient {
     }
 
     /// 设置远程评估器
-    pub fn with_remote_evaluator(mut self, evaluator: Box<dyn FlagEvaluator + Send + Sync>) -> Self {
+    pub fn with_remote_evaluator(
+        mut self,
+        evaluator: Box<dyn FlagEvaluator + Send + Sync>,
+    ) -> Self {
         self.remote_evaluator = Some(evaluator);
         self
     }
@@ -284,7 +291,9 @@ impl FlagClient {
 }
 
 impl Default for FlagClient {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// 所有特性标志列表

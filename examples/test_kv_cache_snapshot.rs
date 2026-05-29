@@ -40,18 +40,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let snapshots = manager.list_snapshots(None);
     println!("   Found {} snapshot(s)", snapshots.len());
     for snap in &snapshots {
-        println!("     - {} (model: {}, time: {})",
-            snap.request_id, snap.model_name, snap.timestamp);
+        println!(
+            "     - {} (model: {}, time: {})",
+            snap.request_id, snap.model_name, snap.timestamp
+        );
     }
     println!();
 
     println!("4. Testing save_kv_cache_snapshot (simulated)...");
-    match manager.save_kv_cache_snapshot(
-        "test-instance-001",
-        "qwen3.6-27b",
-        18000,
-        "test-request-002"
-    ).await {
+    match manager
+        .save_kv_cache_snapshot(
+            "test-instance-001",
+            "qwen3.6-27b",
+            18000,
+            "test-request-002",
+        )
+        .await
+    {
         Ok(name) => println!("   Snapshot saved: {}\n", name),
         Err(e) => println!("   Expected warning (llama.cpp not running): {}\n", e),
     }

@@ -13,10 +13,10 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 use std::future::Future;
 use std::sync::Arc;
-use tracing::debug;
 use std::time::{Duration, Instant};
 use tokio::sync::{RwLock, Semaphore};
 use tokio::time::timeout;
+use tracing::debug;
 
 /// P99 延迟目标
 pub const P99_TARGET_MS: u64 = 2000;
@@ -84,7 +84,9 @@ struct RequestMerger {
 
 impl RequestMerger {
     fn new() -> Self {
-        Self { pending: HashMap::new() }
+        Self {
+            pending: HashMap::new(),
+        }
     }
 
     /// 尝试合并请求。如果相同 key 正在处理，注册等待。
@@ -142,16 +144,23 @@ impl ConcurrencyController {
 
         // Log adaptive adjustment for monitoring
         if adjusted_max < MAX_CONCURRENT {
-            debug!("P99={}ms > target, reducing concurrency to {}", p99, adjusted_max);
+            debug!(
+                "P99={}ms > target, reducing concurrency to {}",
+                p99, adjusted_max
+            );
         }
 
         // Add new permits if we've reduced the max (for graceful degradation)
         let current_permits = self.semaphore.available_permits();
         if adjusted_max < current_permits && current_permits > 0 {
-            debug!("Concurrency adjusted: {} available permits (target max: {})", current_permits, adjusted_max);
+            debug!(
+                "Concurrency adjusted: {} available permits (target max: {})",
+                current_permits, adjusted_max
+            );
         }
 
-        let permit = self.semaphore
+        let permit = self
+            .semaphore
             .acquire()
             .await
             .map_err(|e| anyhow::anyhow!("Semaphore error: {}", e))?;
@@ -257,7 +266,12 @@ impl ConcurrencyOptimizer {
     }
 
     /// 提交请求并执行 (带优先级/合并/限流)
-    pub async fn execute<F, Fut, T>(&self, prompt: &str, priority: RequestPriority, f: F) -> Result<T>
+    pub async fn execute<F, Fut, T>(
+        &self,
+        prompt: &str,
+        priority: RequestPriority,
+        f: F,
+    ) -> Result<T>
     where
         F: FnOnce() -> Fut + Send,
         Fut: Future<Output = Result<T>> + Send,
@@ -271,7 +285,10 @@ impl ConcurrencyOptimizer {
             current
         };
         let merge_key = self.compute_merge_key(prompt);
-        debug!("[req#{}] Starting execution (priority={:?})", request_id, priority);
+        debug!(
+            "[req#{}] Starting execution (priority={:?})",
+            request_id, priority
+        );
 
         // 1. 尝试请求合并
         {
@@ -306,15 +323,21 @@ impl ConcurrencyOptimizer {
         // 4. 执行请求
         let result = match timeout(Duration::from_secs(30), f()).await {
             Ok(Ok(val)) => {
-                self.controller.release(start.elapsed().as_micros() as u64).await;
+                self.controller
+                    .release(start.elapsed().as_micros() as u64)
+                    .await;
                 val
             }
             Ok(Err(e)) => {
-                self.controller.release(start.elapsed().as_micros() as u64).await;
+                self.controller
+                    .release(start.elapsed().as_micros() as u64)
+                    .await;
                 return Err(e);
             }
             Err(_) => {
-                self.controller.release(start.elapsed().as_micros() as u64).await;
+                self.controller
+                    .release(start.elapsed().as_micros() as u64)
+                    .await;
                 anyhow::bail!("Request timed out after 30s");
             }
         };
@@ -324,7 +347,8 @@ impl ConcurrencyOptimizer {
         stats.total_requests += 1;
         stats.p99_latency_ms = self.controller.estimated_p99().await;
         stats.avg_latency_ms = (stats.avg_latency_ms * (stats.total_requests as f64 - 1.0)
-            + start.elapsed().as_millis() as f64) / stats.total_requests as f64;
+            + start.elapsed().as_millis() as f64)
+            / stats.total_requests as f64;
         stats.active_connections = *self.controller.active.read().await;
         stats.queue_depth = self.task_queue.read().await.len();
 
@@ -370,12 +394,18 @@ mod tests {
     #[tokio::test]
     async fn test_priority_ordering() {
         let urgent = RequestTask {
-            id: 1, priority: RequestPriority::Urgent, prompt: "urgent".into(),
-            created_at: Instant::now(), deadline: Instant::now(),
+            id: 1,
+            priority: RequestPriority::Urgent,
+            prompt: "urgent".into(),
+            created_at: Instant::now(),
+            deadline: Instant::now(),
         };
         let low = RequestTask {
-            id: 2, priority: RequestPriority::Low, prompt: "low".into(),
-            created_at: Instant::now(), deadline: Instant::now(),
+            id: 2,
+            priority: RequestPriority::Low,
+            prompt: "low".into(),
+            created_at: Instant::now(),
+            deadline: Instant::now(),
         };
         assert!(urgent > low);
     }

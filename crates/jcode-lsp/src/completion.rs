@@ -30,16 +30,16 @@ use tracing::debug;
 pub struct EnhancedCompletionItem {
     /// 原始补全项
     pub item: CompletionItem,
-    
+
     /// 是否包含 snippet
     pub has_snippet: bool,
-    
+
     /// 展开后的 snippet 文本
     pub expanded_snippet: Option<String>,
-    
+
     /// 需要的 import 语句
     pub required_imports: Vec<String>,
-    
+
     /// 使用频率分数 (用于排序)
     pub score: f64,
 }
@@ -50,13 +50,13 @@ pub struct EnhancedCompletionItem {
 pub enum CompletionSortStrategy {
     /// 默认 LSP 排序
     Default,
-    
+
     /// 根据上下文相关性排序
     Contextual,
-    
+
     /// 根据历史使用频率排序
     Frequency,
-    
+
     /// 综合评分 (推荐)
     Scored,
 }
@@ -66,16 +66,16 @@ pub enum CompletionSortStrategy {
 pub struct CompletionConfig {
     /// 最大缓存补全请求数
     max_cache_size: usize,
-    
+
     /// 是否启用 snippet 展开
     enable_snippets: bool,
-    
+
     /// 是否启用自动导入
     enable_auto_imports: bool,
-    
+
     /// 排序策略
     sort_strategy: CompletionSortStrategy,
-    
+
     /// 结果数量限制
     max_results: usize,
 }
@@ -95,10 +95,10 @@ impl Default for CompletionConfig {
 /// 补全管理器
 pub struct CompletionManager {
     config: CompletionConfig,
-    
+
     /// 补全缓存 (uri + position -> results)
     cache: Arc<RwLock<HashMap<String, Vec<EnhancedCompletionItem>>>>,
-    
+
     /// 使用频率统计 (item label -> count)
     usage_stats: Arc<RwLock<HashMap<String, u64>>>,
 }
@@ -138,7 +138,7 @@ impl CompletionManager {
     ) -> crate::LspResult<Vec<EnhancedCompletionItem>> {
         // 先获取基本补全列表
         let items = client.get_completion(file, line, character).await?;
-        
+
         if items.is_empty() {
             return Ok(vec![]);
         }
@@ -155,10 +155,10 @@ impl CompletionManager {
 
         for item in items.into_iter().take(self.config.max_results) {
             let mut enhanced = self.enhance_completion_item(client, item).await?;
-            
+
             // 计算评分
             enhanced.score = self.calculate_score(&enhanced, file, line, character);
-            
+
             enhanced_items.push(enhanced);
         }
 
@@ -169,8 +169,15 @@ impl CompletionManager {
             }
             CompletionSortStrategy::Contextual => {
                 enhanced_items.sort_by(|a, b| {
-                    a.item.sort_text.partial_cmp(&b.item.sort_text).unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| a.score.partial_cmp(&b.score).unwrap_or(std::cmp::Ordering::Equal))
+                    a.item
+                        .sort_text
+                        .partial_cmp(&b.item.sort_text)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| {
+                            a.score
+                                .partial_cmp(&b.score)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
                 });
             }
             CompletionSortStrategy::Frequency => {
@@ -182,7 +189,9 @@ impl CompletionManager {
             }
             CompletionSortStrategy::Scored => {
                 enhanced_items.sort_by(|a, b| {
-                    b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal)
+                    b.score
+                        .partial_cmp(&a.score)
+                        .unwrap_or(std::cmp::Ordering::Equal)
                 });
             }
         }
@@ -214,12 +223,12 @@ impl CompletionManager {
         }
 
         // 否则使用原始文本
-        item.item.text_edit.as_ref()
-            .map(|te| {
-                match te {
-                    lsp_types::CompletionTextEdit::Edit(edit) => edit.new_text.clone(),
-                    lsp_types::CompletionTextEdit::InsertAndReplace(op) => op.new_text.clone(),
-                }
+        item.item
+            .text_edit
+            .as_ref()
+            .map(|te| match te {
+                lsp_types::CompletionTextEdit::Edit(edit) => edit.new_text.clone(),
+                lsp_types::CompletionTextEdit::InsertAndReplace(op) => op.new_text.clone(),
             })
             .or_else(|| item.item.insert_text.clone())
             .unwrap_or_else(|| item.item.label.clone())
@@ -251,7 +260,8 @@ impl CompletionManager {
         let expanded_snippet = if has_snippet && self.config.enable_snippets {
             // TODO: 尝试 resolve 获取详细信息 (需要 LspClient 支持 completionItem/resolve)
             // 目前直接使用 insert_text
-            item.insert_text.clone()
+            item.insert_text
+                .clone()
                 .or_else(|| Some(item.label.clone()))
         } else {
             None
@@ -281,7 +291,7 @@ impl CompletionManager {
         _character: u32,
     ) -> f64 {
         let mut score = 100.0; // 基础分
-        
+
         // 因素 1: 使用频率 (+30)
         let freq = self.get_usage_frequency_sync(&item.item.label);
         score += (freq as f64).min(30.0) * 3.0;
@@ -312,7 +322,7 @@ impl CompletionManager {
 
         // 因素 6: 文本长度惩罚 (过长的文本降低优先级)
         let text_len = item.item.label.len();
-        
+
         if text_len > 30 {
             score -= ((text_len - 30) as f64) * 0.5;
         }
@@ -378,19 +388,21 @@ pub fn expand_simple_snippet(snippet: &str) -> Option<(String, Vec<usize>)> {
 
     // 找到所有 $N 形式的 tab stop
     let re = regex::Regex::new(r"\$([0-9]+)").ok()?;
-    
+
     for cap in re.captures_iter(snippet) {
         if let Some(num_match) = cap.get(1)
-            && let Ok(num) = num_match.as_str().parse::<usize>() {
-                if num > 0 { // 忽略 $0（它是最终光标位置）
-                    tab_stops.push(current_pos + num_match.start());
-                }
-                
-                // 替换为空字符串（tab stop 占位符）
-                if let Some(full_match) = cap.get(0) {
-                    text = text.replacen(full_match.as_str(), "", 1);
-                }
+            && let Ok(num) = num_match.as_str().parse::<usize>()
+        {
+            if num > 0 {
+                // 忽略 $0（它是最终光标位置）
+                tab_stops.push(current_pos + num_match.start());
             }
+
+            // 替换为空字符串（tab stop 占位符）
+            if let Some(full_match) = cap.get(0) {
+                text = text.replacen(full_match.as_str(), "", 1);
+            }
+        }
     }
 
     Some((text, tab_stops))
@@ -404,7 +416,7 @@ mod tests {
     fn test_expand_simple_snippet() {
         let snippet = "fn ${1:name}(${2:arg}: ${3:type}) {\n    ${0}\n}";
         let (expanded, tab_stops) = expand_simple_snippet(snippet).unwrap();
-        
+
         assert!(expanded.contains("fn name(arg: type)"));
         assert_eq!(tab_stops.len(), 3); // $1, $2, $3
     }
@@ -437,7 +449,7 @@ mod tests {
 
         let variables = HashMap::new();
         let result = manager.apply_completion(&item, &variables).await;
-        
+
         assert!(result.contains("fn name()"));
         assert!(result.contains("${cursor}")); // $0 被替换为光标标记
     }

@@ -19,10 +19,7 @@ pub use failover::{
     FailoverDecision, ProviderFailoverPrompt, classify_failover_error_message,
     parse_failover_prompt_message,
 };
-pub use feature_flags::{
-    FeatureFlag, FlagClient, FlagValue, FlagEvaluator,
-    FEATURE_FLAGS,
-};
+pub use feature_flags::{FEATURE_FLAGS, FeatureFlag, FlagClient, FlagEvaluator, FlagValue};
 pub use models::{
     ALL_CLAUDE_MODELS, ALL_OPENAI_MODELS, DEFAULT_CONTEXT_LIMIT, ModelCapabilities,
     context_limit_for_model, context_limit_for_model_with_provider,
@@ -36,9 +33,9 @@ pub use selection::{
     parse_provider_hint, provider_from_model_key, provider_key, provider_label,
 };
 pub use thinking::{
-    ThinkingConfig, model_supports_thinking, model_supports_adaptive_thinking,
-    should_enable_thinking_by_default, thinking_beta_header, build_thinking_param,
-    DEFAULT_THINKING_BUDGET_TOKENS, MAX_THINKING_BUDGET_TOKENS,
+    DEFAULT_THINKING_BUDGET_TOKENS, MAX_THINKING_BUDGET_TOKENS, ThinkingConfig,
+    build_thinking_param, model_supports_adaptive_thinking, model_supports_thinking,
+    should_enable_thinking_by_default, thinking_beta_header,
 };
 
 use anyhow::Result;

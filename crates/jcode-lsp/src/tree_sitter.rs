@@ -10,12 +10,12 @@
 //! 之前: BasicLanguageParser 用 `starts_with("fn ")` 逐行匹配 (伪 AST)
 //! 现在: TreeSitterParser 使用真正的 tree-sitter 绑定 (真 AST)
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::info;
-use serde::{Deserialize, Serialize};
 
 /// 语言标识符
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -133,38 +133,41 @@ pub enum NodeType {
 
 impl NodeType {
     pub fn is_declaration(&self) -> bool {
-        matches!(self,
-            Self::FunctionDeclaration |
-            Self::StructDeclaration |
-            Self::EnumDeclaration |
-            Self::TraitDeclaration |
-            Self::ImplDeclaration |
-            Self::ClassDeclaration |
-            Self::VariableDeclaration
+        matches!(
+            self,
+            Self::FunctionDeclaration
+                | Self::StructDeclaration
+                | Self::EnumDeclaration
+                | Self::TraitDeclaration
+                | Self::ImplDeclaration
+                | Self::ClassDeclaration
+                | Self::VariableDeclaration
         )
     }
 
     pub fn is_expression(&self) -> bool {
-        matches!(self,
-            Self::CallExpression |
-            Self::BinaryExpression |
-            Self::UnaryExpression |
-            Self::MemberExpression |
-            Self::IndexExpression |
-            Self::AssignmentExpression
+        matches!(
+            self,
+            Self::CallExpression
+                | Self::BinaryExpression
+                | Self::UnaryExpression
+                | Self::MemberExpression
+                | Self::IndexExpression
+                | Self::AssignmentExpression
         )
     }
 
     pub fn is_symbol_definition(&self) -> bool {
-        matches!(self,
-            Self::FunctionDeclaration |
-            Self::StructDeclaration |
-            Self::EnumDeclaration |
-            Self::TraitDeclaration |
-            Self::ClassDeclaration |
-            Self::InterfaceDeclaration |
-            Self::VariableDeclaration |
-            Self::TypeDefinition
+        matches!(
+            self,
+            Self::FunctionDeclaration
+                | Self::StructDeclaration
+                | Self::EnumDeclaration
+                | Self::TraitDeclaration
+                | Self::ClassDeclaration
+                | Self::InterfaceDeclaration
+                | Self::VariableDeclaration
+                | Self::TypeDefinition
         )
     }
 
@@ -176,7 +179,9 @@ impl NodeType {
             "enum_item" | "enum_declaration" => Self::EnumDeclaration,
             "trait_item" | "interface_declaration" => Self::TraitDeclaration,
             "impl_item" | "impl_block" => Self::ImplDeclaration,
-            "let_declaration" | "variable_declaration" | "field_declaration" => Self::VariableDeclaration,
+            "let_declaration" | "variable_declaration" | "field_declaration" => {
+                Self::VariableDeclaration
+            }
             "call_expression" => Self::CallExpression,
             "binary_expression" => Self::BinaryExpression,
             "unary_expression" => Self::UnaryExpression,
@@ -260,7 +265,13 @@ pub struct SourceLocation {
 
 impl SourceLocation {
     pub fn new(start_line: u32, start_col: u32, end_line: u32, end_col: u32) -> Self {
-        Self { file_index: 0, start_line, start_column: start_col, end_line, end_column: end_col }
+        Self {
+            file_index: 0,
+            start_line,
+            start_column: start_col,
+            end_line,
+            end_column: end_col,
+        }
     }
 
     pub fn contains(&self, line: u32, column: u32) -> bool {
@@ -274,15 +285,25 @@ impl SourceLocation {
 
     pub fn to_lsp_range(&self) -> lsp_types::Range {
         lsp_types::Range {
-            start: lsp_types::Position { line: self.start_line, character: self.start_column },
-            end: lsp_types::Position { line: self.end_line, character: self.end_column },
+            start: lsp_types::Position {
+                line: self.start_line,
+                character: self.start_column,
+            },
+            end: lsp_types::Position {
+                line: self.end_line,
+                character: self.end_column,
+            },
         }
     }
 }
 
 impl std::fmt::Display for SourceLocation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:{}-{}:{}", self.start_line, self.start_column, self.end_line, self.end_column)
+        write!(
+            f,
+            "{}:{}-{}:{}",
+            self.start_line, self.start_column, self.end_line, self.end_column
+        )
     }
 }
 
@@ -302,16 +323,26 @@ impl AstNode {
     pub fn new(node_type: NodeType, location: SourceLocation) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        
+
         Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            node_type, name: None, location, parent_id: None,
-            children: Vec::new(), type_info: None,
+            node_type,
+            name: None,
+            location,
+            parent_id: None,
+            children: Vec::new(),
+            type_info: None,
         }
     }
 
-    pub fn with_name(mut self, name: impl Into<String>) -> Self { self.name = Some(name.into()); self }
-    pub fn with_type(mut self, info: TypeInfo) -> Self { self.type_info = Some(info); self }
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+    pub fn with_type(mut self, info: TypeInfo) -> Self {
+        self.type_info = Some(info);
+        self
+    }
 
     pub fn add_child(&mut self, mut child: AstNode) {
         child.parent_id = Some(self.id);
@@ -319,17 +350,25 @@ impl AstNode {
     }
 
     pub fn find_by_type(&self, node_type: &NodeType) -> Option<&AstNode> {
-        if self.node_type == *node_type { return Some(self); }
+        if self.node_type == *node_type {
+            return Some(self);
+        }
         for child in &self.children {
-            if let Some(found) = child.find_by_type(node_type) { return Some(found); }
+            if let Some(found) = child.find_by_type(node_type) {
+                return Some(found);
+            }
         }
         None
     }
 
     pub fn find_all_by_type(&self, node_type: &NodeType) -> Vec<&AstNode> {
         let mut results = Vec::new();
-        if self.node_type == *node_type { results.push(self); }
-        for child in &self.children { results.extend(child.find_all_by_type(node_type)); }
+        if self.node_type == *node_type {
+            results.push(self);
+        }
+        for child in &self.children {
+            results.extend(child.find_all_by_type(node_type));
+        }
         results
     }
 
@@ -339,7 +378,9 @@ impl AstNode {
             return Some(self);
         }
         for child in &self.children {
-            if let Some(found) = child.find_symbol(name) { return Some(found); }
+            if let Some(found) = child.find_symbol(name) {
+                return Some(found);
+            }
         }
         None
     }
@@ -352,7 +393,9 @@ impl AstNode {
                 syms.push((name.as_str(), &self.node_type, self.location));
             }
         }
-        for child in &self.children { syms.extend(child.collect_symbols()); }
+        for child in &self.children {
+            syms.extend(child.collect_symbols());
+        }
         syms
     }
 
@@ -360,16 +403,26 @@ impl AstNode {
         if self.location.start_line == self.location.end_line {
             self.location.end_column - self.location.start_column
         } else {
-            (self.location.end_line - self.location.start_line) * 80 + self.location.end_column - self.location.start_column
+            (self.location.end_line - self.location.start_line) * 80 + self.location.end_column
+                - self.location.start_column
         }
     }
 
     pub fn depth(&self) -> u32 {
-        self.children.iter().map(|c| c.depth() + 1).max().unwrap_or(0)
+        self.children
+            .iter()
+            .map(|c| c.depth() + 1)
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn total_children(&self) -> usize {
-        self.children.len() + self.children.iter().map(|c| c.total_children()).sum::<usize>()
+        self.children.len()
+            + self
+                .children
+                .iter()
+                .map(|c| c.total_children())
+                .sum::<usize>()
     }
 }
 
@@ -384,7 +437,12 @@ pub struct TypeInfo {
 
 impl TypeInfo {
     pub fn new(type_name: impl Into<String>) -> Self {
-        Self { type_name: type_name.into(), nullable: false, is_reference: false, generic_params: Vec::new() }
+        Self {
+            type_name: type_name.into(),
+            nullable: false,
+            is_reference: false,
+            generic_params: Vec::new(),
+        }
     }
 
     pub fn display_name(&self) -> String {
@@ -394,8 +452,12 @@ impl TypeInfo {
             name.push_str(&self.generic_params.join(", "));
             name.push('>');
         }
-        if self.is_reference { name = format!("&{}", name); }
-        if self.nullable { name.push('?'); }
+        if self.is_reference {
+            name = format!("&{}", name);
+        }
+        if self.nullable {
+            name.push('?');
+        }
         name
     }
 }
@@ -414,9 +476,21 @@ pub struct SymbolEntry {
 /// 符号种类
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SymbolKind {
-    Function, Method, Struct, Enum, Trait, Interface,
-    Class, Variable, Constant, Parameter, TypeAlias,
-    Module, Field, Property, Unknown,
+    Function,
+    Method,
+    Struct,
+    Enum,
+    Trait,
+    Interface,
+    Class,
+    Variable,
+    Constant,
+    Parameter,
+    TypeAlias,
+    Module,
+    Field,
+    Property,
+    Unknown,
 }
 
 impl std::fmt::Display for SymbolKind {
@@ -465,7 +539,15 @@ pub struct ScopeInfo {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScopeType {
-    Global, Function, Block, Loop, IfElse, MatchArm, Struct, Impl, Unknown,
+    Global,
+    Function,
+    Block,
+    Loop,
+    IfElse,
+    MatchArm,
+    Struct,
+    Impl,
+    Unknown,
 }
 
 /// 诊断信息
@@ -479,7 +561,12 @@ pub struct DiagnosticInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DiagnosticSeverity { Error, Warning, Information, Hint }
+pub enum DiagnosticSeverity {
+    Error,
+    Warning,
+    Information,
+    Hint,
+}
 
 /// 解析统计信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -503,7 +590,12 @@ pub struct ParserConfig {
 
 impl Default for ParserConfig {
     fn default() -> Self {
-        Self { enable_incremental: true, enable_symbol_resolution: true, max_depth: 256, cache_size: 100 }
+        Self {
+            enable_incremental: true,
+            enable_symbol_resolution: true,
+            max_depth: 256,
+            cache_size: 100,
+        }
     }
 }
 
@@ -519,12 +611,18 @@ pub trait LanguageParser: Send + Sync {
 /// 解析错误
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
-    #[error("IO error: {0}")] Io(#[from] std::io::Error),
-    #[error("Parse failed: {0}")] ParseFailed(String),
-    #[error("Unsupported language: {0}")] UnsupportedLanguage(LanguageId),
-    #[error("Source too large: {0} bytes")] SourceTooLarge(usize),
-    #[error("Max depth exceeded: {0}")] MaxDepthExceeded(u32),
-    #[error("Internal error: {0}")] Internal(String),
+    #[error("IO error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Parse failed: {0}")]
+    ParseFailed(String),
+    #[error("Unsupported language: {0}")]
+    UnsupportedLanguage(LanguageId),
+    #[error("Source too large: {0} bytes")]
+    SourceTooLarge(usize),
+    #[error("Max depth exceeded: {0}")]
+    MaxDepthExceeded(u32),
+    #[error("Internal error: {0}")]
+    Internal(String),
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -535,29 +633,39 @@ pub enum ParseError {
 pub struct TreeSitterRustParser;
 
 impl TreeSitterRustParser {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 }
 
 impl Default for TreeSitterRustParser {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[async_trait::async_trait]
 impl LanguageParser for TreeSitterRustParser {
     async fn parse(&self, source: &str) -> Result<AstNode, ParseError> {
         let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_rust::LANGUAGE.into())
+        parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
             .map_err(|e| ParseError::ParseFailed(format!("Failed to set Rust language: {}", e)))?;
 
-        let tree = parser.parse(source, None)
-            .ok_or_else(|| ParseError::ParseFailed("tree-sitter parse returned None".to_string()))?;
+        let tree = parser.parse(source, None).ok_or_else(|| {
+            ParseError::ParseFailed("tree-sitter parse returned None".to_string())
+        })?;
 
         let root_node = tree.root_node();
         Ok(self.convert_node(&root_node, source))
     }
 
-    fn language_id(&self) -> LanguageId { LanguageId::Rust }
-    fn supported_extensions(&self) -> Vec<&str> { vec!["rs"] }
+    fn language_id(&self) -> LanguageId {
+        LanguageId::Rust
+    }
+    fn supported_extensions(&self) -> Vec<&str> {
+        vec!["rs"]
+    }
 }
 
 impl TreeSitterRustParser {
@@ -567,8 +675,10 @@ impl TreeSitterRustParser {
         let start = ts_node.start_position();
         let end = ts_node.end_position();
         let location = SourceLocation::new(
-            start.row as u32, start.column as u32,
-            end.row as u32, end.column as u32,
+            start.row as u32,
+            start.column as u32,
+            end.row as u32,
+            end.column as u32,
         );
 
         let mut ast_node = AstNode::new(node_type, location);
@@ -582,7 +692,9 @@ impl TreeSitterRustParser {
         let mut cursor = ts_node.walk();
         for child in ts_node.children(&mut cursor) {
             // 跳过琐碎节点 (注释、空白等)
-            if child.is_extra() { continue; }
+            if child.is_extra() {
+                continue;
+            }
             let child_ast = self.convert_node(&child, source);
             ast_node.add_child(child_ast);
         }
@@ -613,26 +725,38 @@ impl TreeSitterRustParser {
                 // field_identifier inside
                 self.find_child_of_type(node, "field_identifier", source)
             }
-            "call_expression" => {
-                self.find_child_of_type(node, "identifier", source)
-                    .or_else(|| self.find_child_of_type(node, "field_identifier", source))
-            }
+            "call_expression" => self
+                .find_child_of_type(node, "identifier", source)
+                .or_else(|| self.find_child_of_type(node, "field_identifier", source)),
             _ => None,
         }
     }
 
     /// 通过字段名查找子节点文本
-    fn find_child_by_field(&self, node: &tree_sitter::Node, field: &str, source: &str) -> Option<String> {
+    fn find_child_by_field(
+        &self,
+        node: &tree_sitter::Node,
+        field: &str,
+        source: &str,
+    ) -> Option<String> {
         let child = node.child_by_field_name(field)?;
         Some(child.utf8_text(source.as_bytes()).ok()?.to_string())
     }
 
     /// 通过节点类型查找子节点文本
-    fn find_child_of_type(&self, node: &tree_sitter::Node, kind: &str, source: &str) -> Option<String> {
+    fn find_child_of_type(
+        &self,
+        node: &tree_sitter::Node,
+        kind: &str,
+        source: &str,
+    ) -> Option<String> {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             if child.kind() == kind {
-                return child.utf8_text(source.as_bytes()).ok().map(|s| s.to_string());
+                return child
+                    .utf8_text(source.as_bytes())
+                    .ok()
+                    .map(|s| s.to_string());
             }
         }
         None
@@ -641,7 +765,9 @@ impl TreeSitterRustParser {
     /// 在语法树中查找指定位置处的符号定义
     pub fn find_symbol_at_position(&self, source: &str, line: u32, column: u32) -> Option<String> {
         let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_rust::LANGUAGE.into()).ok()?;
+        parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .ok()?;
         let tree = parser.parse(source, None)?;
         let root = tree.root_node();
 
@@ -653,10 +779,18 @@ impl TreeSitterRustParser {
         // 向上遍历找到命名节点
         let mut current = Some(node);
         while let Some(n) = current {
-            if n.is_named() && matches!(n.kind(),
-                "identifier" | "type_identifier" | "field_identifier" |
-                "function_item" | "struct_item" | "enum_item" | "trait_item"
-            ) {
+            if n.is_named()
+                && matches!(
+                    n.kind(),
+                    "identifier"
+                        | "type_identifier"
+                        | "field_identifier"
+                        | "function_item"
+                        | "struct_item"
+                        | "enum_item"
+                        | "trait_item"
+                )
+            {
                 return n.utf8_text(source.as_bytes()).ok().map(|s| s.to_string());
             }
             current = n.parent();
@@ -665,9 +799,16 @@ impl TreeSitterRustParser {
     }
 
     /// 获取指定位置的符号的精确作用域
-    pub fn get_scope_at_position(&self, source: &str, line: u32, column: u32) -> Option<Vec<String>> {
+    pub fn get_scope_at_position(
+        &self,
+        source: &str,
+        line: u32,
+        column: u32,
+    ) -> Option<Vec<String>> {
         let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_rust::LANGUAGE.into()).ok()?;
+        parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .ok()?;
         let tree = parser.parse(source, None)?;
         let root = tree.root_node();
 
@@ -706,7 +847,10 @@ impl TreeSitterRustParser {
     /// 收集文件中所有符号定义 (函数/结构体/枚举/trait)
     pub fn collect_all_definitions(&self, source: &str) -> Vec<(String, NodeType, SourceLocation)> {
         let mut parser = tree_sitter::Parser::new();
-        if parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
+        if parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .is_err()
+        {
             return Vec::new();
         }
         let tree = match parser.parse(source, None) {
@@ -732,10 +876,16 @@ impl TreeSitterRustParser {
             if let Some(name) = self.extract_node_name(node, source) {
                 let start = node.start_position();
                 let end = node.end_position();
-                defs.push((name, node_type, SourceLocation::new(
-                    start.row as u32, start.column as u32,
-                    end.row as u32, end.column as u32,
-                )));
+                defs.push((
+                    name,
+                    node_type,
+                    SourceLocation::new(
+                        start.row as u32,
+                        start.column as u32,
+                        end.row as u32,
+                        end.column as u32,
+                    ),
+                ));
             }
         }
 
@@ -748,9 +898,18 @@ impl TreeSitterRustParser {
     }
 
     /// 精确重命名: 只替换指定作用域内的符号 (不误改注释/字符串/其他作用域)
-    pub fn rename_symbol_precise(&self, source: &str, old_name: &str, new_name: &str, scope_line: Option<u32>) -> String {
+    pub fn rename_symbol_precise(
+        &self,
+        source: &str,
+        old_name: &str,
+        new_name: &str,
+        scope_line: Option<u32>,
+    ) -> String {
         let mut parser = tree_sitter::Parser::new();
-        if parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
+        if parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .is_err()
+        {
             // Fallback to word-boundary replace if tree-sitter unavailable
             let re = regex::Regex::new(&format!(r"\b{}\b", regex::escape(old_name))).unwrap();
             return re.replace_all(source, new_name).to_string();
@@ -801,7 +960,14 @@ impl TreeSitterRustParser {
                         let enc_start = enclosing.start_position().row as u32;
                         let enc_end = enclosing.end_position().row as u32;
                         if sl >= enc_start && sl <= enc_end {
-                            edits.push((byte_range.start, byte_range.end, name.replace(name, &edits.first().map(|e| e.2.clone()).unwrap_or_default())));
+                            edits.push((
+                                byte_range.start,
+                                byte_range.end,
+                                name.replace(
+                                    name,
+                                    &edits.first().map(|e| e.2.clone()).unwrap_or_default(),
+                                ),
+                            ));
                             // Actually we want to replace with new_name
                         }
                     }
@@ -825,8 +991,8 @@ impl TreeSitterRustParser {
         let mut current = node.parent();
         while let Some(parent) = current {
             match parent.kind() {
-                "line_comment" | "block_comment" | "string_literal" |
-                "raw_string_literal" | "char_literal" => return true,
+                "line_comment" | "block_comment" | "string_literal" | "raw_string_literal"
+                | "char_literal" => return true,
                 _ => {}
             }
             current = parent.parent();
@@ -835,12 +1001,16 @@ impl TreeSitterRustParser {
     }
 
     /// Find the enclosing definition (function/struct/etc.) for a node
-    fn find_enclosing_definition<'a>(&self, node: &'a tree_sitter::Node<'a>) -> Option<tree_sitter::Node<'a>> {
+    fn find_enclosing_definition<'a>(
+        &self,
+        node: &'a tree_sitter::Node<'a>,
+    ) -> Option<tree_sitter::Node<'a>> {
         let mut current = node.parent();
         while let Some(parent) = current {
             match parent.kind() {
-                "function_item" | "struct_item" | "enum_item" |
-                "trait_item" | "impl_item" => return Some(parent),
+                "function_item" | "struct_item" | "enum_item" | "trait_item" | "impl_item" => {
+                    return Some(parent);
+                }
                 _ => {}
             }
             current = parent.parent();
@@ -873,7 +1043,9 @@ impl TreeSitterParserManager {
         }
     }
 
-    pub fn with_defaults() -> Self { Self::new(ParserConfig::default()) }
+    pub fn with_defaults() -> Self {
+        Self::new(ParserConfig::default())
+    }
 
     /// 获取 Rust 专用的 parser (便捷方法)
     pub fn rust_parser(&self) -> Arc<TreeSitterRustParser> {
@@ -881,7 +1053,11 @@ impl TreeSitterParserManager {
     }
 
     /// 解析源代码
-    pub async fn parse_source(&self, source: &str, language: LanguageId) -> Result<ParseResult, ParseError> {
+    pub async fn parse_source(
+        &self,
+        source: &str,
+        language: LanguageId,
+    ) -> Result<ParseResult, ParseError> {
         info!(language = %language, length = source.len(), "Parsing source code");
 
         const MAX_SOURCE_SIZE: usize = 10 * 1024 * 1024;
@@ -892,7 +1068,8 @@ impl TreeSitterParserManager {
         let start_time = std::time::Instant::now();
 
         let parsers = self.parsers.read().await;
-        let parser = parsers.get(&language)
+        let parser = parsers
+            .get(&language)
             .ok_or_else(|| ParseError::UnsupportedLanguage(language.clone()))?;
 
         let root = parser.parse(source).await?;
@@ -907,7 +1084,14 @@ impl TreeSitterParserManager {
         let stats = self.calculate_stats(&root, source);
         let parse_duration_ms = start_time.elapsed().as_millis() as u64;
 
-        Ok(ParseResult { root, symbol_table, scopes, diagnostics, stats, parse_duration_ms })
+        Ok(ParseResult {
+            root,
+            symbol_table,
+            scopes,
+            diagnostics,
+            stats,
+            parse_duration_ms,
+        })
     }
 
     /// 解析文件
@@ -928,7 +1112,9 @@ impl TreeSitterParserManager {
             if cache.len() >= self.config.cache_size {
                 // 简单的 LRU: 删除最早的一半
                 let keys: Vec<_> = cache.keys().take(cache.len() / 2).cloned().collect();
-                for k in keys { cache.remove(&k); }
+                for k in keys {
+                    cache.remove(&k);
+                }
             }
             cache.insert(file_path.clone(), result.clone());
         }
@@ -937,15 +1123,25 @@ impl TreeSitterParserManager {
     }
 
     /// 构建符号表
-    fn build_symbol_table(&self, root: &AstNode) -> (HashMap<String, SymbolEntry>, HashMap<u64, ScopeInfo>) {
+    fn build_symbol_table(
+        &self,
+        root: &AstNode,
+    ) -> (HashMap<String, SymbolEntry>, HashMap<u64, ScopeInfo>) {
         let mut symbol_table = HashMap::new();
         let mut scopes = HashMap::new();
         let mut next_scope_id: u64 = 1;
 
-        scopes.insert(0, ScopeInfo {
-            id: 0, parent_id: None, scope_type: ScopeType::Global,
-            symbols: Vec::new(), start_location: root.location, end_location: root.location,
-        });
+        scopes.insert(
+            0,
+            ScopeInfo {
+                id: 0,
+                parent_id: None,
+                scope_type: ScopeType::Global,
+                symbols: Vec::new(),
+                start_location: root.location,
+                end_location: root.location,
+            },
+        );
 
         self.build_symbols_recursive(root, 0, &mut symbol_table, &mut scopes, &mut next_scope_id);
         (symbol_table, scopes)
@@ -959,7 +1155,9 @@ impl TreeSitterParserManager {
         scopes: &mut HashMap<u64, ScopeInfo>,
         next_scope_id: &mut u64,
     ) {
-        if node.node_type.is_symbol_definition() && let Some(ref name) = node.name {
+        if node.node_type.is_symbol_definition()
+            && let Some(ref name) = node.name
+        {
             let kind = match node.node_type {
                 NodeType::FunctionDeclaration => SymbolKind::Function,
                 NodeType::StructDeclaration => SymbolKind::Struct,
@@ -971,10 +1169,17 @@ impl TreeSitterParserManager {
                 _ => SymbolKind::Unknown,
             };
 
-            symbol_table.insert(name.clone(), SymbolEntry {
-                name: name.clone(), kind, definition_location: node.location,
-                node_id: node.id, scope_id: current_scope_id, type_info: node.type_info.clone(),
-            });
+            symbol_table.insert(
+                name.clone(),
+                SymbolEntry {
+                    name: name.clone(),
+                    kind,
+                    definition_location: node.location,
+                    node_id: node.id,
+                    scope_id: current_scope_id,
+                    type_info: node.type_info.clone(),
+                },
+            );
 
             if let Some(scope) = scopes.get_mut(&current_scope_id) {
                 scope.symbols.push(name.clone());
@@ -985,15 +1190,24 @@ impl TreeSitterParserManager {
             NodeType::FunctionDeclaration | NodeType::ImplDeclaration => {
                 let scope_id = *next_scope_id;
                 *next_scope_id += 1;
-                scopes.insert(scope_id, ScopeInfo {
-                    id: scope_id, parent_id: Some(current_scope_id),
-                    scope_type: ScopeType::Function, symbols: Vec::new(),
-                    start_location: node.location, end_location: node.location,
-                });
+                scopes.insert(
+                    scope_id,
+                    ScopeInfo {
+                        id: scope_id,
+                        parent_id: Some(current_scope_id),
+                        scope_type: ScopeType::Function,
+                        symbols: Vec::new(),
+                        start_location: node.location,
+                        end_location: node.location,
+                    },
+                );
                 Some(scope_id)
             }
-            NodeType::BlockStatement | NodeType::ForStatement | NodeType::WhileStatement |
-            NodeType::IfStatement | NodeType::MatchStatement => {
+            NodeType::BlockStatement
+            | NodeType::ForStatement
+            | NodeType::WhileStatement
+            | NodeType::IfStatement
+            | NodeType::MatchStatement => {
                 let scope_id = *next_scope_id;
                 *next_scope_id += 1;
                 let scope_type = match node.node_type {
@@ -1002,11 +1216,17 @@ impl TreeSitterParserManager {
                     NodeType::MatchStatement => ScopeType::MatchArm,
                     _ => ScopeType::Block,
                 };
-                scopes.insert(scope_id, ScopeInfo {
-                    id: scope_id, parent_id: Some(current_scope_id),
-                    scope_type, symbols: Vec::new(),
-                    start_location: node.location, end_location: node.location,
-                });
+                scopes.insert(
+                    scope_id,
+                    ScopeInfo {
+                        id: scope_id,
+                        parent_id: Some(current_scope_id),
+                        scope_type,
+                        symbols: Vec::new(),
+                        start_location: node.location,
+                        end_location: node.location,
+                    },
+                );
                 Some(scope_id)
             }
             _ => None,
@@ -1014,7 +1234,13 @@ impl TreeSitterParserManager {
 
         let effective_scope_id = new_scope_id.unwrap_or(current_scope_id);
         for child in &node.children {
-            self.build_symbols_recursive(child, effective_scope_id, symbol_table, scopes, next_scope_id);
+            self.build_symbols_recursive(
+                child,
+                effective_scope_id,
+                symbol_table,
+                scopes,
+                next_scope_id,
+            );
         }
     }
 
@@ -1034,14 +1260,17 @@ impl TreeSitterParserManager {
                 code: None,
             });
         }
-        for child in &node.children { self.check_for_errors(child, diagnostics); }
+        for child in &node.children {
+            self.check_for_errors(child, diagnostics);
+        }
     }
 
     fn calculate_stats(&self, root: &AstNode, source: &str) -> ParseStats {
         ParseStats {
             total_nodes: root.total_children() + 1,
             max_depth: root.depth(),
-            total_symbols: 0, total_scopes: 0,
+            total_symbols: 0,
+            total_scopes: 0,
             source_lines: source.lines().count(),
             source_chars: source.chars().count(),
         }

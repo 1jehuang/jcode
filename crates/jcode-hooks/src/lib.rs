@@ -36,13 +36,13 @@
 // ```
 // ════════════════════════════════════════════════════════════════
 
+mod bus;
 mod events;
 mod handler;
-mod bus;
 
+pub use bus::HookEventBus;
 pub use events::*;
-pub use handler::{HookHandler, HookAction};
-pub use bus::{HookEventBus};
+pub use handler::{HookAction, HookHandler};
 
 /// 便捷的 Hook 注册宏
 #[macro_export]

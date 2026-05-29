@@ -46,10 +46,17 @@ pub trait AstContextProvider: Send + Sync {
 pub struct RegexAstProvider;
 
 impl RegexAstProvider {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 
     /// 通过正则推断光标位置的上下文
-    fn infer_context(&self, content: &str, line: usize, column: usize) -> Option<CompletionContext> {
+    fn infer_context(
+        &self,
+        content: &str,
+        line: usize,
+        column: usize,
+    ) -> Option<CompletionContext> {
         let lines: Vec<&str> = content.lines().collect();
         let current_line = lines.get(line)?;
         let before_cursor = &current_line[..column.min(current_line.len())];
@@ -81,7 +88,8 @@ impl RegexAstProvider {
 
         Some(CompletionContext {
             file_path: String::new(),
-            line, column,
+            line,
+            column,
             prefix,
             expected_type: None,
             scope,

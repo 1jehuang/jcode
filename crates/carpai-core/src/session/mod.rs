@@ -8,30 +8,31 @@
 //! - Runtime management
 
 // --- Core Session Types ---
+pub mod compat;
 pub mod core_types;
 
 // --- Session Components ---
+pub mod cost_tracker;
 pub mod export;
 pub mod gc;
 pub mod runtime_manager;
+pub mod session_core;
+// session_main_full: depends on 11 inline sub-module files not yet in carpai-core
+// pub mod session_main_full;
 
-// NOTE: Enhanced cost tracker exists as scaffolding but is NOT yet integrated:
-// - cost_tracker: Detailed cost tracking with per-API-call records [2025-05-25]
-//   Status: Has detailed CostRecord struct, extends base SessionCostTracker
-//   References: Only uses session::core_types::SessionCostTracker
-//
-// DEAD CODE ANALYSIS RESULT (2025-05-25):
-// ✅ Confirmed: cost_tracker has ZERO references in carpai-core or parent crates
-// ⚠️ Decision: Keep as scaffolding until cost tracking requirements are finalized
-// 📅 Next action: Integrate when enhanced cost reporting is needed
+// Re-export key types from compat (migrated from root src/session.rs)
+pub use compat::{Session, SessionId, SessionStatus, StoredReplayEventKind};
 
-// Re-export key types
+// Re-export key types from core_types
 pub use core_types::{
-    SessionExport, SessionImport, SessionCostTracker, ImportResult,
-    GcConfig, GcResult, CostSummary, RuntimeState,
+    CostSummary, GcConfig, GcResult, ImportResult, RuntimeState, SessionExport,
+    SessionImport,
 };
 
 // Re-export components
-pub use export::SessionExporter;
+pub use cost_tracker::{SessionCostState, SessionCostTracker};
 pub use gc::SessionGc;
-pub use runtime_manager::{SessionRuntimeManager, ActiveSession, SessionStats};
+pub use runtime_manager::{
+    active_session_ids, find_active_session_id_by_pid, register_active_pid,
+    unregister_active_pid, ActiveSession, SessionRuntimeManager, SessionStats,
+};

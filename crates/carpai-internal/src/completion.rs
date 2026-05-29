@@ -19,7 +19,10 @@ pub trait CodeCompletion: Send + Sync {
     ///
     /// # Returns
     /// Ranked list of completion candidates
-    async fn complete(&self, request: CompletionRequest) -> Result<Vec<CompletionCandidate>, CompletionError>;
+    async fn complete(
+        &self,
+        request: CompletionRequest,
+    ) -> Result<Vec<CompletionCandidate>, CompletionError>;
 
     /// Prefetch completions asynchronously (non-blocking)
     /// Results will be cached for fast retrieval
@@ -158,7 +161,10 @@ mod tests {
 
     #[async_trait]
     impl CodeCompletion for MockCompletionEngine {
-        async fn complete(&self, _req: CompletionRequest) -> Result<Vec<CompletionCandidate>, CompletionError> {
+        async fn complete(
+            &self,
+            _req: CompletionRequest,
+        ) -> Result<Vec<CompletionCandidate>, CompletionError> {
             Ok(vec![CompletionCandidate {
                 id: "mock-1".to_string(),
                 text: "println!(\"Hello, world!\");".to_string(),

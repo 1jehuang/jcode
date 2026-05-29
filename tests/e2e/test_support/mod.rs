@@ -912,7 +912,10 @@ pub(crate) fn spawn_pty_child(mut cmd: Command) -> Result<PtyChild> {
         loop {
             match master.read(&mut buf) {
                 Ok(0) => break,
-                Ok(n) => output_clone.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&buf[..n]),
+                Ok(n) => output_clone
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extend_from_slice(&buf[..n]),
                 Err(_) => break,
             }
         }

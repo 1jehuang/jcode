@@ -56,7 +56,9 @@ impl UsageTracker {
         }
         // 模糊匹配: 检查文件中的其他模式
         let total_patterns: u32 = self.patterns.read().values().sum();
-        if total_patterns == 0 { return 0.0; }
+        if total_patterns == 0 {
+            return 0.0;
+        }
         0.0
     }
 
@@ -85,7 +87,9 @@ impl DefaultMemoryRanker {
     }
 
     #[allow(dead_code)]
-    pub fn tracker(&self) -> Arc<UsageTracker> { self.tracker.clone() }
+    pub fn tracker(&self) -> Arc<UsageTracker> {
+        self.tracker.clone()
+    }
 }
 
 #[async_trait]
@@ -106,7 +110,11 @@ impl MemoryRanker for DefaultMemoryRanker {
                     0.0
                 } else if c.label.starts_with(&context.prefix) {
                     0.2
-                } else if c.label.to_lowercase().contains(&context.prefix.to_lowercase()) {
+                } else if c
+                    .label
+                    .to_lowercase()
+                    .contains(&context.prefix.to_lowercase())
+                {
                     0.1
                 } else {
                     -0.5 // 不匹配的降权
@@ -122,12 +130,20 @@ impl MemoryRanker for DefaultMemoryRanker {
                     "default"
                 };
 
-                RankedCandidate { candidate: c, rank_score, reason }
+                RankedCandidate {
+                    candidate: c,
+                    rank_score,
+                    reason,
+                }
             })
             .filter(|r| r.rank_score > 0.0)
             .collect();
 
-        ranked.sort_by(|a, b| b.rank_score.partial_cmp(&a.rank_score).unwrap_or(std::cmp::Ordering::Equal));
+        ranked.sort_by(|a, b| {
+            b.rank_score
+                .partial_cmp(&a.rank_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         ranked.truncate(20);
         ranked
     }

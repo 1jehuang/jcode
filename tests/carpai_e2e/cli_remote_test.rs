@@ -12,8 +12,8 @@
 //! - Both `carpai` and `carpai-server` binaries available
 //! - Network connectivity between CLI and server
 
-use crate::helpers::*;
 use crate::fixtures::*;
+use crate::helpers::*;
 
 /// Test: CLI connects to remote server successfully
 ///
@@ -60,7 +60,7 @@ async fn cli_remote_connects_to_server() -> Result<()> {
                 "Server: {}, CLI: {}",
                 if server_alive { "alive" } else { "dead" },
                 if cli_alive { "alive" } else { "dead" }
-            )
+            ),
         )
     });
 
@@ -72,11 +72,14 @@ async fn cli_remote_connects_to_server() -> Result<()> {
     } else {
         TestAssertion::warning(
             "No initial output from CLI",
-            "May be normal depending on UI mode"
+            "May be normal depending on UI mode",
         )
     });
 
-    tracing::info!("CLI Remote Connection Output:\n{}", truncate_output_for_log(&output, 300));
+    tracing::info!(
+        "CLI Remote Connection Output:\n{}",
+        truncate_output_for_log(&output, 300)
+    );
 
     // Cleanup
     stop_server(&mut cli_process).await?;
@@ -140,7 +143,7 @@ async fn cli_remote_message_roundtrip() -> Result<()> {
     } else {
         TestAssertion::failed(
             "No response from server",
-            "Message may not have reached server or processing failed"
+            "Message may not have reached server or processing failed",
         )
     });
 
@@ -151,7 +154,7 @@ async fn cli_remote_message_roundtrip() -> Result<()> {
     } else {
         TestAssertion::warning(
             "Response content validation inconclusive",
-            "May need manual inspection"
+            "May need manual inspection",
         )
     });
 
@@ -219,7 +222,7 @@ async fn cli_remote_multi_turn_session() -> Result<()> {
     } else {
         TestAssertion::warning(
             "Context may not have been fully retained",
-            "Provider may not have emphasized '42' explicitly"
+            "Provider may not have emphasized '42' explicitly",
         )
     });
 
@@ -266,27 +269,30 @@ async fn cli_remote_handles_disconnect() -> Result<()> {
 
     // Kill server abruptly
     server.kill().unwrap();
-    report.add(TestAssertion::passed("Server killed to simulate disconnect"));
+    report.add(TestAssertion::passed(
+        "Server killed to simulate disconnect",
+    ));
 
     // Give CLI time to detect disconnect
     tokio::time::sleep(Duration::from_secs(3)).await;
 
     // Try sending a message (should fail or show error)
     send_input(&mut cli_process.child, "Test after disconnect").await?;
-    let post_disconnect_output = read_output(&mut cli_process.child, Duration::from_secs(5)).await?;
+    let post_disconnect_output =
+        read_output(&mut cli_process.child, Duration::from_secs(5)).await?;
 
     // Verify CLI didn't crash (still running or exited gracefully)
-    let cli_still_exists = !cli_process.is_running() ||
-        post_disconnect_output.contains("error") ||
-        post_disconnect_output.contains("disconnect") ||
-        post_disconnect_output.contains("connection");
+    let cli_still_exists = !cli_process.is_running()
+        || post_disconnect_output.contains("error")
+        || post_disconnect_output.contains("disconnect")
+        || post_disconnect_output.contains("connection");
 
     report.add(if cli_still_exists {
         TestAssertion::passed("CLI handled disconnect gracefully")
     } else {
         TestAssertion::warning(
             "Disconnect handling unclear",
-            "Manual inspection may be needed"
+            "Manual inspection may be needed",
         )
     });
 
@@ -296,7 +302,7 @@ async fn cli_remote_handles_disconnect() -> Result<()> {
     );
 
     // Final cleanup
-    stop_server(&mut cli_process).await.ok();  // May already be dead
+    stop_server(&mut cli_process).await.ok(); // May already be dead
     std::fs::remove_file(server_config)?;
     std::fs::remove_file(cli_config)?;
 
@@ -343,7 +349,7 @@ async fn cli_remote_large_message_handling() -> Result<()> {
     } else {
         TestAssertion::failed(
             "No response for large message",
-            "Possible timeout or buffer overflow"
+            "Possible timeout or buffer overflow",
         )
     });
 

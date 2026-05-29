@@ -20,7 +20,10 @@ pub enum FixAction {
     /// 将 Tab 替换为空格
     TabToSpaces { spaces_per_tab: usize },
     /// 替换内容 (模式 -> 替换)
-    ReplaceContent { pattern: String, replacement: String },
+    ReplaceContent {
+        pattern: String,
+        replacement: String,
+    },
 }
 
 /// 自动修复器
@@ -54,7 +57,10 @@ impl AutoFixer {
 
             if fix_applied {
                 fix_count += 1;
-                issue.fix_suggestion = Some(format!("{} (已自动修复)", issue.fix_suggestion.as_deref().unwrap_or("")));
+                issue.fix_suggestion = Some(format!(
+                    "{} (已自动修复)",
+                    issue.fix_suggestion.as_deref().unwrap_or("")
+                ));
             }
         }
 
@@ -87,9 +93,7 @@ impl AutoFixer {
         };
 
         match new_content {
-            Some(c) if c != content => {
-                std::fs::write(&full_path, &c).is_ok()
-            }
+            Some(c) if c != content => std::fs::write(&full_path, &c).is_ok(),
             _ => false,
         }
     }

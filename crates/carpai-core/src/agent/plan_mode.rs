@@ -66,13 +66,17 @@ pub enum StepStatus {
 
 impl std::fmt::Display for StepStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", match self {
-            Self::Pending => "⏳ Pending",
-            Self::Approved => "✅ Approved",
-            Self::Rejected => "❌ Rejected",
-            Self::Completed => "✅ Completed",
-            Self::Skipped => "⏭️ Skipped",
-        })
+        write!(
+            f,
+            "{}",
+            match self {
+                Self::Pending => "⏳ Pending",
+                Self::Approved => "✅ Approved",
+                Self::Rejected => "❌ Rejected",
+                Self::Completed => "✅ Completed",
+                Self::Skipped => "⏭️ Skipped",
+            }
+        )
     }
 }
 
@@ -94,12 +98,20 @@ impl Plan {
     }
 
     pub fn to_markdown(&self) -> String {
-        let mut md = format!("# Plan: {}\n\n**Created:** {}\n\n## Steps\n\n", self.goal, self.created_at);
+        let mut md = format!(
+            "# Plan: {}\n\n**Created:** {}\n\n## Steps\n\n",
+            self.goal, self.created_at
+        );
         for step in &self.steps {
-            md.push_str(&format!("- [{}] **{}:** {}\n", match step.status {
-                StepStatus::Completed => "x",
-                _ => " ",
-            }, step.id, step.description));
+            md.push_str(&format!(
+                "- [{}] **{}:** {}\n",
+                match step.status {
+                    StepStatus::Completed => "x",
+                    _ => " ",
+                },
+                step.id,
+                step.description
+            ));
             if !step.file_paths.is_empty() {
                 md.push_str(&format!("  - Files: {}\n", step.file_paths.join(", ")));
             }

@@ -1,0 +1,740 @@
+    Checking jcode-message-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-message-types)
+    Checking quantette v0.5.1
+    Checking jcode-plan v0.12.0 (D:\studying\Codecargo\CarpAI\crates\jcode-plan)
+    Checking tungstenite v0.29.0
+    Checking jcode-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-core)
+    Checking jcode-tui-workspace v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-tui-workspace)
+    Checking jcode-provider-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-provider-core)
+    Checking jcode-session-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-session-types)
+    Checking tokio-tungstenite v0.29.0
+    Checking jcode-swarm-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-swarm-core)
+    Checking icy_sixel v0.5.0
+    Checking jcode-ci-generator v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-ci-generator)
+    Checking jcode-runtime-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-runtime-types)
+    Checking jcode-memory-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-memory-types)
+    Checking axum v0.8.9
+    Checking jcode-multi-file-edit v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-multi-file-edit)
+    Checking ratatui-image v10.0.8
+    Checking jcode-project-builder v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-project-builder)
+    Checking jcode-storage v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-storage)
+    Checking jcode-batch-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-batch-types)
+    Checking jcode-agent-runtime v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-agent-runtime)
+    Checking jcode-cross-file-repair v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-cross-file-repair)
+    Checking jcode-tool-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-tool-types)
+    Checking jcode-tui-mermaid v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-tui-mermaid)
+    Checking governor v0.10.4
+    Checking carpai-internal v0.12.0 (D:\studying\Codecargo\CarpAI\crates\carpai-internal)
+    Checking jcode-tool-core v0.12.0 (D:\studying\Codecargo\CarpAI\crates\jcode-tool-core)
+    Checking jcode-protocol v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-protocol)
+    Checking jcode-micro-ci v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-micro-ci)
+    Checking jcode-tui-markdown v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-tui-markdown)
+    Checking jcode-unified-scheduler v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-unified-scheduler)
+    Checking jcode-notify-email v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-notify-email)
+    Checking jcode-build-support v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-build-support)
+warning: unused attribute `allow`
+    --> crates\jcode-tui-markdown\src\lib.rs:1347:5
+     |
+1347 |     #[allow(unreachable_patterns)]
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+note: the built-in attribute `allow` will be ignored, since it's applied to the macro invocation `matches`
+    --> crates\jcode-tui-markdown\src\lib.rs:1348:5
+     |
+1348 |     matches!(trimmed.chars().next(), Some('✓' | '✗' | '+' | '-' | '|'))
+     |     ^^^^^^^
+     = note: `#[warn(unused_attributes)]` (part of `#[warn(unused)]`) on by default
+
+    Checking jcode-completion v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-completion)
+    Checking jcode-skills v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-skills)
+warning: `jcode-tui-markdown` (lib) generated 1 warning (run `cargo fix --lib -p jcode-tui-markdown` to apply 1 suggestion)
+    Checking jcode-tui-messages v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-tui-messages)
+warning: hiding a lifetime that's elided elsewhere is confusing
+  --> crates\jcode-completion\src\ast_parser.rs:67:33
+   |
+67 |     pub fn get_node_at_position(&self, byte_offset: usize) -> Option<tree_sitter::Node> {
+   |                                 ^^^^^ the lifetime is elided here    ^^^^^^^^^^^^^^^^^ the same lifetime is hidden here
+   |
+   = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+   = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+   |
+67 |     pub fn get_node_at_position(&self, byte_offset: usize) -> Option<tree_sitter::Node<'_>> {
+   |                                                                                       ++++
+
+warning: `jcode-completion` (lib) generated 1 warning (run `cargo fix --lib -p jcode-completion` to apply 1 suggestion)
+    Checking jcode-tui-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-tui-core)
+    Checking jcode-llm v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-llm)
+    Checking jcode-azure-auth v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-azure-auth)
+    Checking jcode-provider-openai v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-provider-openai)
+    Checking jcode-pdf v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-pdf)
+    Checking jcode-tui-session-picker v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-tui-session-picker)
+    Checking jcode-mcp-advanced v0.12.0 (D:\studying\Codecargo\CarpAI\crates\jcode-mcp-advanced)
+    Checking jcode-lsp v0.12.0 (D:\studying\Codecargo\CarpAI\crates\jcode-lsp)
+    Checking jcode-compaction-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-compaction-core)
+    Checking jcode-terminal-launch v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-terminal-launch)
+warning: field `config` is never read
+   --> crates\jcode-unified-scheduler\src\batch_node_operations.rs:191:9
+    |
+188 | struct BatchOperation {
+    |        -------------- field in this struct
+...
+191 |     pub config: BatchOperationConfig,
+    |         ^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `max_parallel_probes` is never used
+   --> crates\jcode-unified-scheduler\src\batch_node_operations.rs:197:12
+    |
+195 | impl BatchOperation {
+    | ------------------- method in this implementation
+196 |     /// Maximum number of nodes to probe in parallel for this batch
+197 |     pub fn max_parallel_probes(&self) -> usize {
+    |            ^^^^^^^^^^^^^^^^^^^
+
+    Checking jcode-provider-openrouter v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-provider-openrouter)
+    Checking jcode-tui-style v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-tui-style)
+warning: `jcode-unified-scheduler` (lib) generated 2 warnings
+    Checking jcode-tui-usage-overlay v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-tui-usage-overlay)
+    Checking jcode-tui-render v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-tui-render)
+    Checking jcode-cpu-inference v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-cpu-inference)
+    Checking jcode-import-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-import-core)
+    Checking jcode-code-value v0.12.0 (D:\studying\Codecargo\CarpAI\crates\jcode-code-value)
+    Checking jcode-update-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-update-core)
+    Checking jcode-provider-metadata v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-provider-metadata)
+    Checking jcode-lock-manager v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-lock-manager)
+warning: unused import: `error`
+  --> crates\jcode-cpu-inference\src\graceful_manager.rs:19:22
+   |
+19 | use tracing::{debug, error, info, warn};
+   |                      ^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `error`
+  --> crates\jcode-cpu-inference\src\model_lifecycle_manager.rs:17:22
+   |
+17 | use tracing::{debug, error, info, warn};
+   |                      ^^^^^
+
+    Checking agentgrep v0.1.0 (D:\studying\Codecargo\CarpAI\crates\vendor-agentgrep)
+    Checking jcode-provider-gemini v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-provider-gemini)
+    Checking jcode-overnight-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-overnight-core)
+warning: unused variable: `stem`
+   --> crates\jcode-cpu-inference\src\graceful_manager.rs:197:21
+    |
+197 |                 let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    |                     ^^^^ help: if this is intentional, prefix it with an underscore: `_stem`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `json_path`
+   --> crates\jcode-cpu-inference\src\graceful_manager.rs:256:13
+    |
+256 |         let json_path = format!("{}/{}.json", self.snapshot_dir, snapshot_name);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_json_path`
+
+warning: unused variable: `metadata`
+   --> crates\jcode-cpu-inference\src\graceful_manager.rs:346:13
+    |
+346 |         let metadata = if std::path::Path::new(&json_path).exists() {
+    |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_metadata`
+
+warning: unused variable: `child`
+  --> crates\jcode-cpu-inference\src\lib.rs:89:13
+   |
+89 |         let child = cmd.spawn().map_err(|e| {
+   |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_child`
+
+warning: unused variable: `new_instance`
+   --> crates\jcode-cpu-inference\src\model_lifecycle_manager.rs:216:13
+    |
+216 |         let new_instance = self
+    |             ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_new_instance`
+
+warning: unused variable: `timeout_secs`
+   --> crates\jcode-cpu-inference\src\model_lifecycle_manager.rs:303:41
+    |
+303 |             Some(ModelState::Draining { timeout_secs, .. }) => {
+    |                                         ^^^^^^^^^^^^ help: try ignoring the field: `timeout_secs: _`
+
+warning: field `next_instance_id` is never read
+   --> crates\jcode-cpu-inference\src\graceful_manager.rs:562:5
+    |
+557 | pub struct GracefulManager {
+    |            --------------- field in this struct
+...
+562 |     next_instance_id: Arc<Mutex<u64>>,
+    |     ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `jcode-cpu-inference` (lib) generated 9 warnings (run `cargo fix --lib -p jcode-cpu-inference` to apply 8 suggestions)
+    Checking jcode-usage-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-usage-types)
+    Checking carpai v1.0.0 (D:\studying\Codecargo\CarpAI)
+error[E0583]: file not found for module `video_export`
+  --> src\lib.rs:21:1
+   |
+21 | pub mod video_export;
+   | ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `video_export`, create file "src\video_export.rs" or "src\video_export\mod.rs"
+   = note: if there is a `mod video_export` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `api`
+  --> src\lib.rs:40:1
+   |
+40 | pub mod api;
+   | ^^^^^^^^^^^^
+   |
+   = help: to create the module `api`, create file "src\api.rs" or "src\api\mod.rs"
+   = note: if there is a `mod api` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `grpc`
+  --> src\lib.rs:42:1
+   |
+42 | pub mod grpc;
+   | ^^^^^^^^^^^^^
+   |
+   = help: to create the module `grpc`, create file "src\grpc.rs" or "src\grpc\mod.rs"
+   = note: if there is a `mod grpc` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `rest`
+  --> src\lib.rs:44:1
+   |
+44 | pub mod rest;
+   | ^^^^^^^^^^^^^
+   |
+   = help: to create the module `rest`, create file "src\rest.rs" or "src\rest\mod.rs"
+   = note: if there is a `mod rest` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `account_store`
+ --> src\auth\mod.rs:1:1
+  |
+1 | pub mod account_store;
+  | ^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: to create the module `account_store`, create file "src\auth\account_store.rs" or "src\auth\account_store\mod.rs"
+  = note: if there is a `mod account_store` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `status_types`
+  --> src\auth\mod.rs:17:1
+   |
+17 | mod status_types;
+   | ^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `status_types`, create file "src\auth\status_types.rs" or "src\auth\status_types\mod.rs"
+   = note: if there is a `mod status_types` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `validation`
+  --> src\auth\mod.rs:18:1
+   |
+18 | pub mod validation;
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `validation`, create file "src\auth\validation.rs" or "src\auth\validation\mod.rs"
+   = note: if there is a `mod validation` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `args`
+ --> src\cli\mod.rs:1:1
+  |
+1 | pub mod args;
+  | ^^^^^^^^^^^^^
+  |
+  = help: to create the module `args`, create file "src\cli\args.rs" or "src\cli\args\mod.rs"
+  = note: if there is a `mod args` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `commands`
+ --> src\cli\mod.rs:3:1
+  |
+3 | pub mod commands;
+  | ^^^^^^^^^^^^^^^^^
+  |
+  = help: to create the module `commands`, create file "src\cli\commands.rs" or "src\cli\commands\mod.rs"
+  = note: if there is a `mod commands` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `dispatch`
+ --> src\cli\mod.rs:5:1
+  |
+5 | pub mod dispatch;
+  | ^^^^^^^^^^^^^^^^^
+  |
+  = help: to create the module `dispatch`, create file "src\cli\dispatch.rs" or "src\cli\dispatch\mod.rs"
+  = note: if there is a `mod dispatch` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `scriptable`
+  --> src\cli\login.rs:14:1
+   |
+14 | mod scriptable;
+   | ^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `scriptable`, create file "src\cli\login\scriptable.rs" or "src\cli\login\scriptable\mod.rs"
+   = note: if there is a `mod scriptable` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `output`
+ --> src\cli\mod.rs:9:1
+  |
+9 | pub mod output;
+  | ^^^^^^^^^^^^^^^
+  |
+  = help: to create the module `output`, create file "src\cli\output.rs" or "src\cli\output\mod.rs"
+  = note: if there is a `mod output` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `external_auth`
+  --> src\cli\provider_init.rs:18:1
+   |
+18 | mod external_auth;
+   | ^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `external_auth`, create file "src\cli\provider_init\external_auth.rs" or "src\cli\provider_init\external_auth\mod.rs"
+   = note: if there is a `mod external_auth` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `startup`
+  --> src\cli\mod.rs:12:1
+   |
+12 | pub mod startup;
+   | ^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `startup`, create file "src\cli\startup.rs" or "src\cli\startup\mod.rs"
+   = note: if there is a `mod startup` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `terminal`
+  --> src\cli\mod.rs:13:1
+   |
+13 | pub mod terminal;
+   | ^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `terminal`, create file "src\cli\terminal.rs" or "src\cli\terminal\mod.rs"
+   = note: if there is a `mod terminal` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `tui_launch`
+  --> src\cli\mod.rs:14:1
+   |
+14 | pub mod tui_launch;
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `tui_launch`, create file "src\cli\tui_launch.rs" or "src\cli\tui_launch\mod.rs"
+   = note: if there is a `mod tui_launch` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `cli_flags`
+  --> src\cli\mod.rs:33:1
+   |
+33 | pub mod cli_flags;
+   | ^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `cli_flags`, create file "src\cli\cli_flags.rs" or "src\cli\cli_flags\mod.rs"
+   = note: if there is a `mod cli_flags` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `auth`
+  --> src\tui\app.rs:52:1
+   |
+52 | mod auth;
+   | ^^^^^^^^^
+   |
+   = help: to create the module `auth`, create file "src\tui\app\auth.rs" or "src\tui\app\auth\mod.rs"
+   = note: if there is a `mod auth` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `auth_account_picker_saved_accounts`
+  --> src\tui\app.rs:53:1
+   |
+53 | mod auth_account_picker_saved_accounts;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `auth_account_picker_saved_accounts`, create file "src\tui\app\auth_account_picker_saved_accounts.rs" or "src\tui\app\auth_account_picker_saved_accounts\mod.rs"
+   = note: if there is a `mod auth_account_picker_saved_accounts` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `catchup`
+  --> src\tui\app.rs:54:1
+   |
+54 | mod catchup;
+   | ^^^^^^^^^^^^
+   |
+   = help: to create the module `catchup`, create file "src\tui\app\catchup.rs" or "src\tui\app\catchup\mod.rs"
+   = note: if there is a `mod catchup` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `commands`
+  --> src\tui\app.rs:55:1
+   |
+55 | mod commands;
+   | ^^^^^^^^^^^^^
+   |
+   = help: to create the module `commands`, create file "src\tui\app\commands.rs" or "src\tui\app\commands\mod.rs"
+   = note: if there is a `mod commands` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `commands_improve`
+  --> src\tui\app.rs:56:1
+   |
+56 | mod commands_improve;
+   | ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `commands_improve`, create file "src\tui\app\commands_improve.rs" or "src\tui\app\commands_improve\mod.rs"
+   = note: if there is a `mod commands_improve` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `commands_overnight`
+  --> src\tui\app.rs:57:1
+   |
+57 | mod commands_overnight;
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `commands_overnight`, create file "src\tui\app\commands_overnight.rs" or "src\tui\app\commands_overnight\mod.rs"
+   = note: if there is a `mod commands_overnight` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `commands_review`
+  --> src\tui\app.rs:58:1
+   |
+58 | mod commands_review;
+   | ^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `commands_review`, create file "src\tui\app\commands_review.rs" or "src\tui\app\commands_review\mod.rs"
+   = note: if there is a `mod commands_review` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `conversation_state`
+  --> src\tui\app.rs:59:1
+   |
+59 | mod conversation_state;
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `conversation_state`, create file "src\tui\app\conversation_state.rs" or "src\tui\app\conversation_state\mod.rs"
+   = note: if there is a `mod conversation_state` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `copy_selection`
+  --> src\tui\app.rs:60:1
+   |
+60 | mod copy_selection;
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `copy_selection`, create file "src\tui\app\copy_selection.rs" or "src\tui\app\copy_selection\mod.rs"
+   = note: if there is a `mod copy_selection` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `debug`
+  --> src\tui\app.rs:61:1
+   |
+61 | mod debug;
+   | ^^^^^^^^^^
+   |
+   = help: to create the module `debug`, create file "src\tui\app\debug.rs" or "src\tui\app\debug\mod.rs"
+   = note: if there is a `mod debug` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `dictation`
+  --> src\tui\app.rs:62:1
+   |
+62 | mod dictation;
+   | ^^^^^^^^^^^^^^
+   |
+   = help: to create the module `dictation`, create file "src\tui\app\dictation.rs" or "src\tui\app\dictation\mod.rs"
+   = note: if there is a `mod dictation` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `event_wrappers`
+  --> src\tui\app.rs:63:1
+   |
+63 | mod event_wrappers;
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `event_wrappers`, create file "src\tui\app\event_wrappers.rs" or "src\tui\app\event_wrappers\mod.rs"
+   = note: if there is a `mod event_wrappers` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `handterm_native_scroll`
+  --> src\tui\app.rs:64:1
+   |
+64 | mod handterm_native_scroll;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `handterm_native_scroll`, create file "src\tui\app\handterm_native_scroll.rs" or "src\tui\app\handterm_native_scroll\mod.rs"
+   = note: if there is a `mod handterm_native_scroll` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `helpers`
+  --> src\tui\app.rs:65:1
+   |
+65 | mod helpers;
+   | ^^^^^^^^^^^^
+   |
+   = help: to create the module `helpers`, create file "src\tui\app\helpers.rs" or "src\tui\app\helpers\mod.rs"
+   = note: if there is a `mod helpers` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `inline_interactive`
+  --> src\tui\app.rs:66:1
+   |
+66 | mod inline_interactive;
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `inline_interactive`, create file "src\tui\app\inline_interactive.rs" or "src\tui\app\inline_interactive\mod.rs"
+   = note: if there is a `mod inline_interactive` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `input`
+  --> src\tui\app.rs:67:1
+   |
+67 | mod input;
+   | ^^^^^^^^^^
+   |
+   = help: to create the module `input`, create file "src\tui\app\input.rs" or "src\tui\app\input\mod.rs"
+   = note: if there is a `mod input` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `input_help`
+  --> src\tui\app.rs:68:1
+   |
+68 | mod input_help;
+   | ^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `input_help`, create file "src\tui\app\input_help.rs" or "src\tui\app\input_help\mod.rs"
+   = note: if there is a `mod input_help` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `local`
+  --> src\tui\app.rs:69:1
+   |
+69 | mod local;
+   | ^^^^^^^^^^
+   |
+   = help: to create the module `local`, create file "src\tui\app\local.rs" or "src\tui\app\local\mod.rs"
+   = note: if there is a `mod local` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `misc_ui`
+  --> src\tui\app.rs:70:1
+   |
+70 | mod misc_ui;
+   | ^^^^^^^^^^^^
+   |
+   = help: to create the module `misc_ui`, create file "src\tui\app\misc_ui.rs" or "src\tui\app\misc_ui\mod.rs"
+   = note: if there is a `mod misc_ui` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `model_context`
+  --> src\tui\app.rs:71:1
+   |
+71 | mod model_context;
+   | ^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `model_context`, create file "src\tui\app\model_context.rs" or "src\tui\app\model_context\mod.rs"
+   = note: if there is a `mod model_context` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `navigation`
+  --> src\tui\app.rs:72:1
+   |
+72 | mod navigation;
+   | ^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `navigation`, create file "src\tui\app\navigation.rs" or "src\tui\app\navigation\mod.rs"
+   = note: if there is a `mod navigation` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `observe`
+  --> src\tui\app.rs:73:1
+   |
+73 | mod observe;
+   | ^^^^^^^^^^^^
+   |
+   = help: to create the module `observe`, create file "src\tui\app\observe.rs" or "src\tui\app\observe\mod.rs"
+   = note: if there is a `mod observe` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `remote`
+  --> src\tui\app.rs:74:1
+   |
+74 | mod remote;
+   | ^^^^^^^^^^^
+   |
+   = help: to create the module `remote`, create file "src\tui\app\remote.rs" or "src\tui\app\remote\mod.rs"
+   = note: if there is a `mod remote` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `remote_notifications`
+  --> src\tui\app.rs:75:1
+   |
+75 | mod remote_notifications;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `remote_notifications`, create file "src\tui\app\remote_notifications.rs" or "src\tui\app\remote_notifications\mod.rs"
+   = note: if there is a `mod remote_notifications` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `replay`
+  --> src\tui\app.rs:76:1
+   |
+76 | mod replay;
+   | ^^^^^^^^^^^
+   |
+   = help: to create the module `replay`, create file "src\tui\app\replay.rs" or "src\tui\app\replay\mod.rs"
+   = note: if there is a `mod replay` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `run_shell`
+  --> src\tui\app.rs:77:1
+   |
+77 | mod run_shell;
+   | ^^^^^^^^^^^^^^
+   |
+   = help: to create the module `run_shell`, create file "src\tui\app\run_shell.rs" or "src\tui\app\run_shell\mod.rs"
+   = note: if there is a `mod run_shell` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `runtime_memory`
+  --> src\tui\app.rs:78:1
+   |
+78 | mod runtime_memory;
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `runtime_memory`, create file "src\tui\app\runtime_memory.rs" or "src\tui\app\runtime_memory\mod.rs"
+   = note: if there is a `mod runtime_memory` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `split_view`
+  --> src\tui\app.rs:79:1
+   |
+79 | mod split_view;
+   | ^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `split_view`, create file "src\tui\app\split_view.rs" or "src\tui\app\split_view\mod.rs"
+   = note: if there is a `mod split_view` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `state_ui`
+  --> src\tui\app.rs:80:1
+   |
+80 | mod state_ui;
+   | ^^^^^^^^^^^^^
+   |
+   = help: to create the module `state_ui`, create file "src\tui\app\state_ui.rs" or "src\tui\app\state_ui\mod.rs"
+   = note: if there is a `mod state_ui` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `state_ui_input_helpers`
+  --> src\tui\app.rs:81:1
+   |
+81 | mod state_ui_input_helpers;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `state_ui_input_helpers`, create file "src\tui\app\state_ui_input_helpers.rs" or "src\tui\app\state_ui_input_helpers\mod.rs"
+   = note: if there is a `mod state_ui_input_helpers` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `state_ui_maintenance`
+  --> src\tui\app.rs:82:1
+   |
+82 | mod state_ui_maintenance;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `state_ui_maintenance`, create file "src\tui\app\state_ui_maintenance.rs" or "src\tui\app\state_ui_maintenance\mod.rs"
+   = note: if there is a `mod state_ui_maintenance` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `state_ui_messages`
+  --> src\tui\app.rs:83:1
+   |
+83 | mod state_ui_messages;
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `state_ui_messages`, create file "src\tui\app\state_ui_messages.rs" or "src\tui\app\state_ui_messages\mod.rs"
+   = note: if there is a `mod state_ui_messages` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `state_ui_runtime`
+  --> src\tui\app.rs:84:1
+   |
+84 | mod state_ui_runtime;
+   | ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `state_ui_runtime`, create file "src\tui\app\state_ui_runtime.rs" or "src\tui\app\state_ui_runtime\mod.rs"
+   = note: if there is a `mod state_ui_runtime` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `state_ui_storage`
+  --> src\tui\app.rs:85:1
+   |
+85 | mod state_ui_storage;
+   | ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `state_ui_storage`, create file "src\tui\app\state_ui_storage.rs" or "src\tui\app\state_ui_storage\mod.rs"
+   = note: if there is a `mod state_ui_storage` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `todos_view`
+  --> src\tui\app.rs:86:1
+   |
+86 | mod todos_view;
+   | ^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `todos_view`, create file "src\tui\app\todos_view.rs" or "src\tui\app\todos_view\mod.rs"
+   = note: if there is a `mod todos_view` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `tui_lifecycle`
+  --> src\tui\app.rs:87:1
+   |
+87 | mod tui_lifecycle;
+   | ^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `tui_lifecycle`, create file "src\tui\app\tui_lifecycle.rs" or "src\tui\app\tui_lifecycle\mod.rs"
+   = note: if there is a `mod tui_lifecycle` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `tui_lifecycle_runtime`
+  --> src\tui\app.rs:88:1
+   |
+88 | mod tui_lifecycle_runtime;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `tui_lifecycle_runtime`, create file "src\tui\app\tui_lifecycle_runtime.rs" or "src\tui\app\tui_lifecycle_runtime\mod.rs"
+   = note: if there is a `mod tui_lifecycle_runtime` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `tui_state`
+  --> src\tui\app.rs:89:1
+   |
+89 | mod tui_state;
+   | ^^^^^^^^^^^^^^
+   |
+   = help: to create the module `tui_state`, create file "src\tui\app\tui_state.rs" or "src\tui\app\tui_state\mod.rs"
+   = note: if there is a `mod tui_state` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `turn`
+  --> src\tui\app.rs:90:1
+   |
+90 | mod turn;
+   | ^^^^^^^^^
+   |
+   = help: to create the module `turn`, create file "src\tui\app\turn.rs" or "src\tui\app\turn\mod.rs"
+   = note: if there is a `mod turn` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `turn_memory`
+  --> src\tui\app.rs:91:1
+   |
+91 | mod turn_memory;
+   | ^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `turn_memory`, create file "src\tui\app\turn_memory.rs" or "src\tui\app\turn_memory\mod.rs"
+   = note: if there is a `mod turn_memory` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `backend`
+  --> src\tui\mod.rs:17:1
+   |
+17 | pub mod backend;
+   | ^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `backend`, create file "src\tui\backend.rs" or "src\tui\backend\mod.rs"
+   = note: if there is a `mod backend` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `color_support`
+  --> src\tui\mod.rs:18:1
+   |
+18 | pub(crate) mod color_support;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `color_support`, create file "src\tui\color_support.rs" or "src\tui\color_support\mod.rs"
+   = note: if there is a `mod color_support` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `core`
+  --> src\tui\mod.rs:19:1
+   |
+19 | mod core;
+   | ^^^^^^^^^
+   |
+   = help: to create the module `core`, create file "src\tui\core.rs" or "src\tui\core\mod.rs"
+   = note: if there is a `mod core` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `keybind`
+  --> src\tui\mod.rs:25:1
+   |
+25 | mod keybind;
+   | ^^^^^^^^^^^^
+   |
+   = help: to create the module `keybind`, create file "src\tui\keybind.rs" or "src\tui\keybind\mod.rs"
+   = note: if there is a `mod keybind` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `layout_utils`
+  --> src\tui\mod.rs:26:1
+   |
+26 | mod layout_utils;
+   | ^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `layout_utils`, create file "src\tui\layout_utils.rs" or "src\tui\layout_utils\mod.rs"
+   = note: if there is a `mod layout_utils` elsewhere in the crate already, import it with `use crate::...` instead
+
+error: couldn't read `src\tui\ui\copy_selection.rs`: 系统找不到指定的路径。 (os error 3)
+    --> src\tui\ui.rs:1131:1
+     |
+1131 | mod copy_selection;
+     | ^^^^^^^^^^^^^^^^^^^
+
+For more information about this error, try `rustc --explain E0583`.
+error: could not compile `carpai` (lib) due to 63 previous errors

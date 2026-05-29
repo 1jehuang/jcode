@@ -52,7 +52,11 @@ impl CachedCompletions {
         let recency = 1.0 / (self.cached_at.elapsed().as_secs_f64() + 1.0);
         let popularity = (self.hit_count as f64).ln_1p() / 10.0;
         // Include context hash in score for diversity (hash-based salt)
-        let hash_factor = if self.context_hash.is_empty() { 0.0 } else { 0.1 };
+        let hash_factor = if self.context_hash.is_empty() {
+            0.0
+        } else {
+            0.1
+        };
         recency * 0.6 + popularity * 0.3 + hash_factor
     }
 
@@ -99,11 +103,8 @@ impl EditPatternDetector {
         }
 
         // Add to history
-        self.recent_symbols.push_back((
-            file_prefix.to_string(),
-            symbol_key,
-            Instant::now(),
-        ));
+        self.recent_symbols
+            .push_back((file_prefix.to_string(), symbol_key, Instant::now()));
 
         // Trim old entries
         while self.recent_symbols.len() > self.max_history {
@@ -134,7 +135,9 @@ impl EditPatternDetector {
 
     /// Get hot symbols based on recent frequency
     pub fn get_hot_symbols(&self, limit: usize) -> Vec<(String, u32)> {
-        let mut freq_list: Vec<_> = self.symbol_frequency.iter()
+        let mut freq_list: Vec<_> = self
+            .symbol_frequency
+            .iter()
             .map(|(k, v)| (k.clone(), *v))
             .collect();
 
@@ -187,21 +190,24 @@ impl StreamingPrefetcher {
         let stats = prefetcher.stats.clone();
         tokio::spawn(async move {
             while let Some(request) = prefetch_rx.recv().await {
-                debug!("Prefetching completions for: {}:{} (line {})",
-                       request.context.file_path,
-                       request.context.line,
-                       request.context.column);
+                debug!(
+                    "Prefetching completions for: {}:{} (line {})",
+                    request.context.file_path, request.context.line, request.context.column
+                );
                 // Simulate cache write to validate context integrity
                 let start = Instant::now();
                 {
                     let mut cache_guard = cache.write();
                     if !cache_guard.contains(&request.context_key) {
-                        cache_guard.put(request.context_key.clone(), CachedCompletions {
-                            candidates: Vec::new(),
-                            cached_at: Instant::now(),
-                            hit_count: 0,
-                            context_hash: request.context_key.clone(),
-                        });
+                        cache_guard.put(
+                            request.context_key.clone(),
+                            CachedCompletions {
+                                candidates: Vec::new(),
+                                cached_at: Instant::now(),
+                                hit_count: 0,
+                                context_hash: request.context_key.clone(),
+                            },
+                        );
                         debug!("Preloaded cache entry for: {}", request.context_key);
                     }
                 }
@@ -228,11 +234,16 @@ impl StreamingPrefetcher {
             .and_then(|s| s.to_str())
             .unwrap_or("unknown");
 
-        self.pattern_detector.write().record_symbol_access(prefix, text);
+        self.pattern_detector
+            .write()
+            .record_symbol_access(prefix, text);
     }
 
     /// Try to get cached completions for current context
-    pub async fn get_cached(&self, context: &CompletionContext) -> Option<Vec<CompletionCandidate>> {
+    pub async fn get_cached(
+        &self,
+        context: &CompletionContext,
+    ) -> Option<Vec<CompletionCandidate>> {
         let context_key = self.compute_context_key(context);
 
         let mut cache = self.preload_cache.write();
@@ -269,10 +280,15 @@ impl StreamingPrefetcher {
             .and_then(|s| s.to_str())
             .unwrap_or("unknown");
 
-        debug!("Requesting prefetch for file prefix: {}, line {}", prefix, context.line);
+        debug!(
+            "Requesting prefetch for file prefix: {}, line {}",
+            prefix, context.line
+        );
 
         // Get predictions based on current symbol
-        let predictions = self.pattern_detector.read()
+        let predictions = self
+            .pattern_detector
+            .read()
             .predict_next_symbols(&context.prefix);
 
         for (predicted_symbol, confidence) in predictions {
@@ -291,10 +307,13 @@ impl StreamingPrefetcher {
 
                 // Only prefetch if not already cached
                 if !self.preload_cache.read().contains(&context_key) {
-                    let _ = self.prefetch_tx.send(PrefetchRequest {
-                        context_key,
-                        context: predicted_context,
-                    }).await;
+                    let _ = self
+                        .prefetch_tx
+                        .send(PrefetchRequest {
+                            context_key,
+                            context: predicted_context,
+                        })
+                        .await;
                 }
             }
         }
@@ -324,7 +343,8 @@ impl StreamingPrefetcher {
         let before = cache.len();
 
         // Collect keys of entries with low relevance scores
-        let low_relevance_keys: Vec<String> = cache.iter()
+        let low_relevance_keys: Vec<String> = cache
+            .iter()
             .filter(|(_, entry)| entry.relevance_score() < 0.1)
             .map(|(k, _)| k.clone())
             .collect();
@@ -428,18 +448,18 @@ mod tests {
             parent_symbol: None,
         };
 
-        let candidates = vec![
-            CompletionCandidate {
-                label: "hello_world".to_string(),
-                text: "hello_world()".to_string(),
-                detail: Some("fn".to_string()),
-                kind: crate::llm_candidate::CandidateKind::Function,
-                score: 0.9,
-            }
-        ];
+        let candidates = vec![CompletionCandidate {
+            label: "hello_world".to_string(),
+            text: "hello_world()".to_string(),
+            detail: Some("fn".to_string()),
+            kind: crate::llm_candidate::CandidateKind::Function,
+            score: 0.9,
+        }];
 
         // Store in cache
-        prefetcher.store_completions(&context, candidates.clone()).await;
+        prefetcher
+            .store_completions(&context, candidates.clone())
+            .await;
 
         // Should retrieve from cache
         let retrieved = prefetcher.get_cached(&context).await;

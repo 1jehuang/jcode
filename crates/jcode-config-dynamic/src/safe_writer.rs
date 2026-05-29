@@ -32,9 +32,19 @@ pub enum WriteProtectionError {
 impl std::fmt::Display for WriteProtectionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::LockAcquisitionTimeout(p) => write!(f, "Failed to acquire lock for {:?} (timeout)", p),
-            Self::StaleWriteDetected(p) => write!(f, "Stale write detected for {:?} (file was modified by another process)", p),
-            Self::AuthStateLossGuard(p) => write!(f, "Auth state loss guard blocked write to {:?} (would overwrite valid credentials)", p),
+            Self::LockAcquisitionTimeout(p) => {
+                write!(f, "Failed to acquire lock for {:?} (timeout)", p)
+            }
+            Self::StaleWriteDetected(p) => write!(
+                f,
+                "Stale write detected for {:?} (file was modified by another process)",
+                p
+            ),
+            Self::AuthStateLossGuard(p) => write!(
+                f,
+                "Auth state loss guard blocked write to {:?} (would overwrite valid credentials)",
+                p
+            ),
             Self::IoError(p, e) => write!(f, "IO error writing {:?}: {}", p, e),
         }
     }
@@ -47,13 +57,13 @@ impl std::error::Error for WriteProtectionError {}
 pub struct SafeWriteOptions {
     /// 锁超时时间 (毫秒), 默认 5000ms
     pub lock_timeout_ms: u64,
-    
+
     /// 最大备份数量, 默认 5
     pub max_backups: usize,
-    
+
     /// 备份冷却时间 (秒), 默认 60s
     pub backup_cooldown_secs: u64,
-    
+
     /// 是否只写非默认值 (过滤默认值以节省空间), 默认 true
     pub filter_defaults: bool,
 }
@@ -75,13 +85,13 @@ impl Default for SafeWriteOptions {
 pub struct SafeConfigWriter {
     /// 配置目录
     config_dir: PathBuf,
-    
+
     /// 备份目录
     backups_dir: PathBuf,
-    
+
     /// 默认选项
     default_options: SafeWriteOptions,
-    
+
     /// 上次备份时间 (防止频繁备份)
     last_backup_time: tokio::sync::Mutex<DateTime<Local>>,
 }
@@ -90,7 +100,7 @@ impl SafeConfigWriter {
     /// 创建新的安全写入器
     pub fn new(config_dir: impl Into<PathBuf>) -> Self {
         let dir = config_dir.into();
-        
+
         Self {
             backups_dir: dir.join("backups"),
             config_dir: dir,
@@ -117,7 +127,8 @@ impl SafeConfigWriter {
     where
         F: Fn() -> JsonValue + Send,
     {
-        self.save_with_lock_and_options(file, default_fn, merge_fn, self.default_options.clone()).await
+        self.save_with_lock_and_options(file, default_fn, merge_fn, self.default_options.clone())
+            .await
     }
 
     /// 带选项的安全写入
@@ -133,7 +144,7 @@ impl SafeConfigWriter {
     {
         // === Step 1: 获取文件锁 (简化版, 生产环境应使用真正的文件锁) ===
         let lock_file = file.with_extension("lock");
-        
+
         // 模拟锁获取 (实际应使用 tokio::fs 或 flock)
         debug!("Acquiring lock for {:?}...", file);
         // TODO: 实现真实的文件锁 (跨平台: Windows 用 CreateFileA, Unix 用 flock)
@@ -171,7 +182,10 @@ impl SafeConfigWriter {
 
         // === Step 4: Auth State Guard ===
         if self.would_lose_auth_state(&current)? {
-            warn!("Auth State Guard: refusing write to {:?}, would lose auth credentials", file);
+            warn!(
+                "Auth State Guard: refusing write to {:?}, would lose auth credentials",
+                file
+            );
             return Err(WriteProtectionError::AuthStateLossGuard(file.to_path_buf()).into());
         }
 
@@ -183,7 +197,7 @@ impl SafeConfigWriter {
         // === Step 6: 过滤并写入 ===
         let default_value = default_fn();
         let merged = merge_fn(current, default_value);
-        
+
         let final_content = if options.filter_defaults {
             self.filter_default_values(&merged, &default_value)?
         } else {
@@ -213,9 +227,9 @@ impl SafeConfigWriter {
     }
 
     /// 认证状态守卫
-    /// 
+    ///
     /// 检查待写入的内容是否会丢失有效的认证信息
-    /// 
+    ///
     /// 移植自 Claude Code `wouldLoseAuthState()`:
     /// > If the current config has valid OAuth tokens / API keys
     /// > while the new content would clear them, refuse the write.
@@ -259,7 +273,10 @@ impl SafeConfigWriter {
         // 冷却期检查
         let elapsed = now.since(*last_backup).num_seconds();
         if elapsed < options.backup_cooldown_secs as i64 {
-            debug!("Backup skipped (cooldown: {}s < {}s)", elapsed, options.backup_cooldown_secs);
+            debug!(
+                "Backup skipped (cooldown: {}s < {}s)",
+                elapsed, options.backup_cooldown_secs
+            );
             return Ok(());
         }
 
@@ -272,7 +289,8 @@ impl SafeConfigWriter {
         let timestamp = now.format("%Y%m%d-%H%M%S");
         let backup_name = format!(
             "{}-{}.bak",
-            original_file.file_stem()
+            original_file
+                .file_stem()
                 .and_then(|n| n.to_str())
                 .unwrap_or("config"),
             timestamp
@@ -304,11 +322,7 @@ impl SafeConfigWriter {
             .await;
 
         // 按修改时间排序 (最旧的在前)
-        entries.sort_by_key(|e| {
-            e.metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-        });
+        entries.sort_by_key(|e| e.metadata().ok().and_then(|m| m.modified().ok()));
 
         // 删除超出数量限制的旧备份
         if entries.len() > keep_count {
@@ -325,13 +339,9 @@ impl SafeConfigWriter {
     }
 
     /// 过滤掉与默认值相同的字段
-    /// 
+    ///
     /// 这样可以节省存储空间, 且让配置文件更简洁
-    fn filter_default_values(
-        &self,
-        merged: &JsonValue,
-        defaults: &JsonValue,
-    ) -> Result<String> {
+    fn filter_default_values(&self, merged: &JsonValue, defaults: &JsonValue) -> Result<String> {
         let filtered = Self::recursive_filter(merged, defaults);
         serde_json::to_string_pretty(&filtered)
     }
@@ -346,11 +356,14 @@ impl SafeConfigWriter {
                         let def_v = def_obj.get(k);
                         match def_v {
                             Some(dv) if v == dv => None, // 值等于默认值, 过滤掉
-                            _ => Some((k.clone(), Self::recursive_filter(v, def_v.unwrap_or(&JsonValue::Null)))),
+                            _ => Some((
+                                k.clone(),
+                                Self::recursive_filter(v, def_v.unwrap_or(&JsonValue::Null)),
+                            )),
                         }
                     })
                     .collect();
-                
+
                 JsonValue::Object(filtered)
             }
             _ => value.clone(), // 非对象或无默认值, 直接返回

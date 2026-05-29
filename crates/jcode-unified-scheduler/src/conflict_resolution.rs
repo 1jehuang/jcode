@@ -7,9 +7,9 @@
 //! - Map CRDTs (LWW-Map for key-value stores)
 //! - Custom merge strategies for application-specific types
 
-use std::collections::{HashMap, HashSet};
-use serde::{Serialize, Deserialize};
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 
 /// ============================================================================
 /// Causal Context for tracking causality across replicas
@@ -24,7 +24,10 @@ pub struct Dot {
 
 impl Dot {
     pub fn new(replica_id: u64, counter: u64) -> Self {
-        Self { replica_id, counter }
+        Self {
+            replica_id,
+            counter,
+        }
     }
 }
 
@@ -60,7 +63,8 @@ impl CausalContext {
 
     /// Get the maximum counter for a replica
     pub fn max_counter_for(&self, replica_id: u64) -> u64 {
-        self.dots.iter()
+        self.dots
+            .iter()
             .filter(|d| d.replica_id == replica_id)
             .map(|d| d.counter)
             .max()
@@ -127,7 +131,10 @@ impl PNCounter {
 /// ============================================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LwwMap<K: Ord + Clone + Serialize + for<'a> Deserialize<'a>, V: Clone + Serialize + for<'a> Deserialize<'a>> {
+pub struct LwwMap<
+    K: Ord + Clone + Serialize + for<'a> Deserialize<'a>,
+    V: Clone + Serialize + for<'a> Deserialize<'a>,
+> {
     entries: HashMap<K, LwwEntry<V>>,
 }
 
@@ -136,10 +143,14 @@ struct LwwEntry<V> {
     value: V,
     timestamp: i64,
     replica_id: u64,
-    tombstone: bool,  // For deletions
+    tombstone: bool, // For deletions
 }
 
-impl<K: Ord + Clone + Serialize + for<'a> Deserialize<'a>, V: Clone + Serialize + for<'a> Deserialize<'a>> LwwMap<K, V> {
+impl<
+        K: Ord + Clone + Serialize + for<'a> Deserialize<'a>,
+        V: Clone + Serialize + for<'a> Deserialize<'a>,
+    > LwwMap<K, V>
+{
     pub fn new() -> Self {
         Self {
             entries: HashMap::new(),
@@ -149,28 +160,35 @@ impl<K: Ord + Clone + Serialize + for<'a> Deserialize<'a>, V: Clone + Serialize 
     /// Put a key-value pair
     pub fn put(&mut self, key: K, value: V, replica_id: u64) {
         let now = chrono::Utc::now().timestamp_millis();
-        self.entries.insert(key, LwwEntry {
-            value,
-            timestamp: now,
-            replica_id,
-            tombstone: false,
-        });
+        self.entries.insert(
+            key,
+            LwwEntry {
+                value,
+                timestamp: now,
+                replica_id,
+                tombstone: false,
+            },
+        );
     }
 
     /// Remove a key (tombstone marker)
     pub fn remove(&mut self, key: &K, replica_id: u64) {
         let now = chrono::Utc::now().timestamp_millis();
-        self.entries.insert(key.clone(), LwwEntry {
-            value: unsafe { std::mem::zeroed() }, // Placeholder, won't be used
-            timestamp: now,
-            replica_id,
-            tombstone: true,
-        });
+        self.entries.insert(
+            key.clone(),
+            LwwEntry {
+                value: unsafe { std::mem::zeroed() }, // Placeholder, won't be used
+                timestamp: now,
+                replica_id,
+                tombstone: true,
+            },
+        );
     }
 
     /// Get value for a key (returns None if deleted or not present)
     pub fn get(&self, key: &K) -> Option<&V> {
-        self.entries.get(key)
+        self.entries
+            .get(key)
             .filter(|e| !e.tombstone)
             .map(|e| &e.value)
     }
@@ -204,7 +222,8 @@ impl<K: Ord + Clone + Serialize + for<'a> Deserialize<'a>, V: Clone + Serialize 
 
     /// Get all non-tombstoned entries
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
-        self.entries.iter()
+        self.entries
+            .iter()
             .filter(|(_, e)| !e.tombstone)
             .map(|(k, e)| (k, &e.value))
     }
@@ -408,7 +427,7 @@ pub struct ConflictAwareSession {
     pub session_id: String,
     pub messages: LwwMap<String, SessionMessage>,
     pub metadata: LwwMap<String, String>,
-    pub message_order: Vec<String>,  // Ordered list of message IDs
+    pub message_order: Vec<String>, // Ordered list of message IDs
     pub pending_conflicts: Vec<MergeResult>,
 }
 
@@ -438,7 +457,11 @@ impl ConflictAwareSession {
     }
 
     /// Merge with a remote session state
-    pub fn merge_with_remote(&mut self, remote: &ConflictAwareSession, strategy: ResolutionStrategy) -> MergeResult {
+    pub fn merge_with_remote(
+        &mut self,
+        remote: &ConflictAwareSession,
+        strategy: ResolutionStrategy,
+    ) -> MergeResult {
         let mut result = MergeResult::clean();
 
         // Merge messages
@@ -448,7 +471,8 @@ impl ConflictAwareSession {
                 // In practice, LWW handles this automatically
             } else {
                 // New message from remote
-                self.messages.put(msg_id.clone(), remote_msg.clone(), remote_msg.replica_id);
+                self.messages
+                    .put(msg_id.clone(), remote_msg.clone(), remote_msg.replica_id);
                 if !self.message_order.contains(msg_id) {
                     self.message_order.push(msg_id.clone());
                 }
@@ -460,13 +484,15 @@ impl ConflictAwareSession {
             if let Some(local_value) = self.metadata.get(key) {
                 if local_value != remote_value {
                     // Conflict detected
-                    result.conflicts_detected.push(ConflictType::WriteWriteConflict {
-                        field: key.clone(),
-                        local_value: local_value.clone(),
-                        remote_value: remote_value.clone(),
-                        local_timestamp: 0, // Would need to track per-field timestamps
-                        remote_timestamp: 0,
-                    });
+                    result
+                        .conflicts_detected
+                        .push(ConflictType::WriteWriteConflict {
+                            field: key.clone(),
+                            local_value: local_value.clone(),
+                            remote_value: remote_value.clone(),
+                            local_timestamp: 0, // Would need to track per-field timestamps
+                            remote_timestamp: 0,
+                        });
                 }
             }
             // LWW merge handles the actual resolution
@@ -478,7 +504,8 @@ impl ConflictAwareSession {
 
     /// Get ordered messages
     pub fn get_ordered_messages(&self) -> Vec<&SessionMessage> {
-        self.message_order.iter()
+        self.message_order
+            .iter()
             .filter_map(|id| self.messages.get(id))
             .collect()
     }
@@ -569,24 +596,30 @@ mod tests {
     #[test]
     fn test_session_merge() {
         let mut session1 = ConflictAwareSession::new("session-1".to_string());
-        session1.add_message(SessionMessage {
-            message_id: "msg1".to_string(),
-            content: "Hello".to_string(),
-            role: "user".to_string(),
-            timestamp: 1000,
-            replica_id: 1,
-            version: 1,
-        }, 1);
+        session1.add_message(
+            SessionMessage {
+                message_id: "msg1".to_string(),
+                content: "Hello".to_string(),
+                role: "user".to_string(),
+                timestamp: 1000,
+                replica_id: 1,
+                version: 1,
+            },
+            1,
+        );
 
         let mut session2 = ConflictAwareSession::new("session-1".to_string());
-        session2.add_message(SessionMessage {
-            message_id: "msg2".to_string(),
-            content: "World".to_string(),
-            role: "assistant".to_string(),
-            timestamp: 2000,
-            replica_id: 2,
-            version: 1,
-        }, 2);
+        session2.add_message(
+            SessionMessage {
+                message_id: "msg2".to_string(),
+                content: "World".to_string(),
+                role: "assistant".to_string(),
+                timestamp: 2000,
+                replica_id: 2,
+                version: 1,
+            },
+            2,
+        );
 
         let result = session1.merge_with_remote(&session2, ResolutionStrategy::LastWriterWins);
         assert!(result.success);

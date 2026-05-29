@@ -146,10 +146,7 @@ impl DenialTracker {
     // --- 查询状态 -------------------------------------
 
     /// 获取推荐的权限模式 (基于追踪状态)
-    pub fn recommended_mode(
-        &self,
-        current_mode: PermissionMode,
-    ) -> PermissionMode {
+    pub fn recommended_mode(&self, current_mode: PermissionMode) -> PermissionMode {
         if self.permanent_degradation {
             return PermissionMode::Default; // 最安全模式
         }
@@ -211,7 +208,12 @@ mod tests {
         let mut t = DenialTracker::new();
 
         for i in 0..crate::DEFAULT_DENIAL_THRESHOLD {
-            assert_eq!(t.record_denial(), DegradationAction::None, "denial #{} should not trigger", i + 1);
+            assert_eq!(
+                t.record_denial(),
+                DegradationAction::None,
+                "denial #{} should not trigger",
+                i + 1
+            );
         }
 
         // 第 DEFAULT_DENIAL_THRESHOLD + 1 次应触发

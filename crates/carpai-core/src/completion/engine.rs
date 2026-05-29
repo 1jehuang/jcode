@@ -225,7 +225,10 @@ impl CompletionProvider for LocalCompletionProvider {
 
         let start = Instant::now();
 
-        match self.send_fim_request(&fim_prompt, req.max_tokens, req.temperature).await {
+        match self
+            .send_fim_request(&fim_prompt, req.max_tokens, req.temperature)
+            .await
+        {
             Ok(Some(text)) => {
                 let latency = start.elapsed().as_millis() as u64;
                 Ok(CompletionResponseInternal {
@@ -249,7 +252,13 @@ impl CompletionProvider for LocalCompletionProvider {
 
     async fn is_available(&self) -> bool {
         let url = format!("{}/api/tags", self.endpoint);
-        match self.client.get(&url).timeout(Duration::from_secs(2)).send().await {
+        match self
+            .client
+            .get(&url)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+        {
             Ok(resp) => resp.status().is_success(),
             Err(_) => false,
         }
@@ -359,7 +368,10 @@ impl CompletionEngine {
                 providers.push(Arc::new(JcodeCompletionProvider::new(endpoint, model)));
             }
             other => {
-                warn!(provider_type = other, "Unknown provider type, falling back to local");
+                warn!(
+                    provider_type = other,
+                    "Unknown provider type, falling back to local"
+                );
                 providers.push(Arc::new(LocalCompletionProvider::new(
                     &config.completion_provider,
                 )));
@@ -477,7 +489,9 @@ impl CompletionEngine {
             }
         }
 
-        Err(CompletionEngineError::AllProvidersFailed(self.providers.len()))
+        Err(CompletionEngineError::AllProvidersFailed(
+            self.providers.len(),
+        ))
     }
 
     /// Check if any provider is ready

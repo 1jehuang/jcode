@@ -1,0 +1,533 @@
+﻿cargo :     Blocking waiting for file lock on build directory
+所在位置 行:1 字符: 35
++ cd d:\studying\Codecargo\CarpAI ; cargo check 2>&1 | Out-File -FilePa ...
++                                   ~~~~~~~~~~~~~~~~
+    + CategoryI    nfo              : NotSpec    ified: (        Blocking w    
+a...build d    irectory:St    ring) [], R    emoteExcept    ion
+    + FullyQual    ifiedErrorI    d : NativeC    ommandError
+ 
+warning: unused attribute `allow`
+    --> crates\jcode-tui-markdown\src\lib.rs:1347:5
+     |
+1347 |     #[allow(unreachable_patterns)]
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+note: the built-in attribute `allow` will be ignored, since it's applied to the
+ macro invocation `matches`
+    --> crates\jcode-tui-markdown\src\lib.rs:1348:5
+     |
+1348 |     matches!(trimmed.chars().next(), Some('鉁? | '鉁? | '+' | '-' | '|'))
+     |     ^^^^^^^
+     = note: `#[warn(unused_attributes)]` (part of `#[warn(unused)]`) on by def
+ault
+
+warning: `jcode-tui-markdown` (lib) generated 1 warning (run `cargo fix --lib -
+p jcode-tui-markdown` to apply 1 suggestion)
+warning: unused import: `error`
+  --> crates\jcode-cpu-inference\src\graceful_manager.rs:17:27
+   |
+17 | use tracing::{info, warn, error, debug};
+   |                           ^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `error`
+  --> crates\jcode-cpu-inference\src\model_lifecycle_manager.rs:17:27
+   |
+17 | use tracing::{info, warn, error, debug};
+   |                           ^^^^^
+
+warning: unused variable: `stem`
+   --> crates\jcode-cpu-inference\src\graceful_manager.rs:197:21
+    |
+197 |                 let stem = path.file_stem()
+    |                     ^^^^ help: if this is intentional, prefix it with an 
+underscore: `_stem`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by defau
+lt
+
+warning: unused variable: `json_path`
+   --> crates\jcode-cpu-inference\src\graceful_manager.rs:257:13
+    |
+257 |         let json_path = format!("{}/{}.json", self.snapshot_dir, snapshot
+_name);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an und
+erscore: `_json_path`
+
+warning: unused variable: `metadata`
+   --> crates\jcode-cpu-inference\src\graceful_manager.rs:342:13
+    |
+342 |         let metadata = if std::path::Path::new(&json_path).exists() {
+    |             ^^^^^^^^ help: if this is intentional, prefix it with an unde
+rscore: `_metadata`
+
+warning: unused variable: `child`
+  --> crates\jcode-cpu-inference\src\lib.rs:81:13
+   |
+81 |         let child = cmd.spawn()
+   |             ^^^^^ help: if this is intentional, prefix it with an undersco
+re: `_child`
+
+warning: unused variable: `new_instance`
+   --> crates\jcode-cpu-inference\src\model_lifecycle_manager.rs:206:13
+    |
+206 |         let new_instance = self.start_model(new_model, new_model_path, ct
+x_size, threads).await?;
+    |             ^^^^^^^^^^^^ help: if this is intentional, prefix it with an 
+underscore: `_new_instance`
+
+warning: unused variable: `timeout_secs`
+   --> crates\jcode-cpu-inference\src\model_lifecycle_manager.rs:291:41
+    |
+291 |             Some(ModelState::Draining { timeout_secs, .. }) => {
+    |                                         ^^^^^^^^^^^^ help: try ignoring t
+he field: `timeout_secs: _`
+
+warning: field `next_instance_id` is never read
+   --> crates\jcode-cpu-inference\src\graceful_manager.rs:557:5
+    |
+552 | pub struct GracefulManager {
+    |            --------------- field in this struct
+...
+557 |     next_instance_id: Arc<Mutex<u64>>,
+    |     ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `jcode-cpu-inference` (lib) generated 9 warnings (run `cargo fix --lib
+ -p jcode-cpu-inference` to apply 8 suggestions)
+warning: field `config` is never read
+   --> crates\jcode-unified-scheduler\src\batch_node_operations.rs:185:9
+    |
+182 | struct BatchOperation {
+    |        -------------- field in this struct
+...
+185 |     pub config: BatchOperationConfig,
+    |         ^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `max_parallel_probes` is never used
+   --> crates\jcode-unified-scheduler\src\batch_node_operations.rs:191:12
+    |
+189 | impl BatchOperation {
+    | ------------------- method in this implementation
+190 |     /// Maximum number of nodes to probe in parallel for this batch
+191 |     pub fn max_parallel_probes(&self) -> usize {
+    |            ^^^^^^^^^^^^^^^^^^^
+
+warning: `jcode-unified-scheduler` (lib) generated 2 warnings
+warning: hiding a lifetime that's elided elsewhere is confusing
+  --> crates\jcode-completion\src\ast_parser.rs:67:33
+   |
+67 |     pub fn get_node_at_position(&self, byte_offset: usize) -> Option<tree_
+sitter::Node> {
+   |                                 ^^^^^ the lifetime is elided here    ^^^^^
+^^^^^^^^^^^^ the same lifetime is hidden here
+   |
+   = help: the same lifetime is referred to in inconsistent ways, making the si
+gnature confusing
+   = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+   |
+67 |     pub fn get_node_at_position(&self, byte_offset: usize) -> Option<tree_
+sitter::Node<'_>> {
+   |                                                                           
+            ++++
+
+warning: `jcode-completion` (lib) generated 1 warning (run `cargo fix --lib -p 
+jcode-completion` to apply 1 suggestion)
+    Checking carpai v1.0.0 (D:\studying\Codecargo\CarpAI)
+error: unknown start of token: \u{255a}
+    --> src\cli\login.rs:1056:16
+     |
+1056 |     eprintln!("鈺氣晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲
+鈺愨晲鈺愨晲鈺愨暆\n");
+     |                ^
+
+error: unknown start of token: \u{2550}
+    --> src\cli\login.rs:1056:17
+     |
+1056 |     eprintln!("鈺氣晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲
+鈺愨晲鈺愨晲鈺愨暆\n");
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: character appears 41 more times
+
+error: unknown start of token: \u{255d}
+    --> src\cli\login.rs:1056:59
+     |
+1056 |     eprintln!("鈺氣晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲
+鈺愨晲鈺愨晲鈺愨暆\n");
+     |                                                           ^
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1056:60
+     |
+1056 |     eprintln!("鈺氣晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲
+鈺愨晲鈺愨晲鈺愨暆\n");
+     |                                                            ^
+
+error: prefix `n` is unknown
+    --> src\cli\login.rs:1056:61
+     |
+1056 |     eprintln!("鈺氣晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲
+鈺愨晲鈺愨晲鈺愨暆\n");
+     |                                                             ^ unknown pr
+efix
+     |
+     = note: prefixed identifiers and literals are reserved since Rust 2021
+help: consider inserting whitespace here
+     |
+1056 |     eprintln!("鈺氣晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲
+鈺愨晲鈺愨晲鈺愨暆\n ");
+     |                                                              +
+
+error: unknown start of token: \u{fffd}
+    --> src\cli\login.rs:1061:18
+     |
+1061 |                 "锟?Google credentials found (client_id: {}...)\n",
+     |                  ^
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1061:63
+     |
+1061 |                 "锟?Google credentials found (client_id: {}...)\n",
+     |                                                               ^
+
+error: prefix `n` is unknown
+    --> src\cli\login.rs:1061:64
+     |
+1061 |                 "锟?Google credentials found (client_id: {}...)\n",
+     |                                                                ^ unknown
+ prefix
+     |
+     = note: prefixed identifiers and literals are reserved since Rust 2021
+help: consider inserting whitespace here
+     |
+1061 |                 "锟?Google credentials found (client_id: {}...)\n ",
+     |                                                                 +
+
+error: prefix `Let` is unknown
+    --> src\cli\login.rs:1067:53
+     |
+1067 |             eprintln!("No Google credentials found. Let's set them up.\n
+");
+     |                                                     ^^^ unknown prefix
+     |
+     = note: prefixed identifiers and literals are reserved since Rust 2021
+help: consider inserting whitespace here
+     |
+1067 |             eprintln!("No Google credentials found. Let 's set them up.\
+n");
+     |                                                        +
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1067:71
+     |
+1067 |             eprintln!("No Google credentials found. Let's set them up.\n
+");
+     |                                                                       ^
+
+error: prefix `n` is unknown
+    --> src\cli\login.rs:1067:72
+     |
+1067 |             eprintln!("No Google credentials found. Let's set them up.\n
+");
+     |                                                                        ^
+ unknown prefix
+     |
+     = note: prefixed identifiers and literals are reserved since Rust 2021
+help: consider inserting whitespace here
+     |
+1067 |             eprintln!("No Google credentials found. Let's set them up.\n
+ ");
+     |                                                                         
++
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1069:59
+     |
+1069 |             eprintln!("How would you like to provide them?\n");
+     |                                                           ^
+
+error: prefix `n` is unknown
+    --> src\cli\login.rs:1069:60
+     |
+1069 |             eprintln!("How would you like to provide them?\n");
+     |                                                            ^ unknown pre
+fix
+     |
+     = note: prefixed identifiers and literals are reserved since Rust 2021
+help: consider inserting whitespace here
+     |
+1069 |             eprintln!("How would you like to provide them?\n ");
+     |                                                             +
+
+error: prefix `file` is unknown
+    --> src\cli\login.rs:1071:74
+     |
+1071 |             eprintln!("  [2] Provide path to downloaded JSON credentials
+ file");
+     |                                                                         
+ ^^^^ unknown prefix
+     |
+     = note: prefixed identifiers and literals are reserved since Rust 2021
+help: consider inserting whitespace here
+     |
+1071 |             eprintln!("  [2] Provide path to downloaded JSON credentials
+ file ");
+     |                                                                         
+     +
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1072:82
+     |
+1072 |             eprintln!("  [3] I need help creating credentials (opens set
+up guide)\n");
+     |                                                                         
+         ^
+
+error: prefix `n` is unknown
+    --> src\cli\login.rs:1072:83
+     |
+1072 |             eprintln!("  [3] I need help creating credentials (opens set
+up guide)\n");
+     |                                                                         
+          ^ unknown prefix
+     |
+     = note: prefixed identifiers and literals are reserved since Rust 2021
+help: consider inserting whitespace here
+     |
+1072 |             eprintln!("  [3] I need help creating credentials (opens set
+up guide)\n ");
+     |                                                                         
+           +
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1081:32
+     |
+1081 |                     eprintln!("\nPaste your Google OAuth Client ID:");
+     |                                ^
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1082:88
+     |
+1082 |                     eprintln!("  (looks like: 123456789-abc.apps.googleu
+sercontent.com)\n");
+     |                                                                         
+               ^
+
+error: prefix `n` is unknown
+    --> src\cli\login.rs:1082:89
+     |
+1082 |                     eprintln!("  (looks like: 123456789-abc.apps.googleu
+sercontent.com)\n");
+     |                                                                         
+                ^ unknown prefix
+     |
+     = note: prefixed identifiers and literals are reserved since Rust 2021
+help: consider inserting whitespace here
+     |
+1082 |                     eprintln!("  (looks like: 123456789-abc.apps.googleu
+sercontent.com)\n ");
+     |                                                                         
+                 +
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1093:32
+     |
+1093 |                     eprintln!("\nPaste your Google OAuth Client Secret:"
+);
+     |                                ^
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1094:58
+     |
+1094 |                     eprintln!("  (looks like: GOCSPX-...)\n");
+     |                                                          ^
+
+error: prefix `n` is unknown
+    --> src\cli\login.rs:1094:59
+     |
+1094 |                     eprintln!("  (looks like: GOCSPX-...)\n");
+     |                                                           ^ unknown pref
+ix
+     |
+     = note: prefixed identifiers and literals are reserved since Rust 2021
+help: consider inserting whitespace here
+     |
+1094 |                     eprintln!("  (looks like: GOCSPX-...)\n ");
+     |                                                            +
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1111:26
+     |
+1111 |                         "\n锟?Credentials saved to {}\n",
+     |                          ^
+
+error: unknown start of token: \u{fffd}
+    --> src\cli\login.rs:1111:28
+     |
+1111 |                         "\n锟?Credentials saved to {}\n",
+     |                            ^
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1111:53
+     |
+1111 |                         "\n锟?Credentials saved to {}\n",
+     |                                                     ^
+
+error: prefix `n` is unknown
+    --> src\cli\login.rs:1111:54
+     |
+1111 |                         "\n锟?Credentials saved to {}\n",
+     |                                                      ^ unknown prefix
+     |
+     = note: prefixed identifiers and literals are reserved since Rust 2021
+help: consider inserting whitespace here
+     |
+1111 |                         "\n锟?Credentials saved to {}\n ",
+     |                                                       +
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1117:32
+     |
+1117 |                     eprintln!("\nPaste the path to your downloaded JSON 
+file:\n");
+     |                                ^
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1117:78
+     |
+1117 |                     eprintln!("\nPaste the path to your downloaded JSON 
+file:\n");
+     |                                                                         
+     ^
+
+error: prefix `n` is unknown
+    --> src\cli\login.rs:1117:79
+     |
+1117 |                     eprintln!("\nPaste the path to your downloaded JSON 
+file:\n");
+     |                                                                         
+      ^ unknown prefix
+     |
+     = note: prefixed identifiers and literals are reserved since Rust 2021
+help: consider inserting whitespace here
+     |
+1117 |                     eprintln!("\nPaste the path to your downloaded JSON 
+file:\n ");
+     |                                                                         
+       +
+
+error: prefix `it` is unknown
+    --> src\cli\login.rs:1146:83
+     |
+1146 | ...   .context("Could not parse the credentials file. Make sure it's the
+ OAuth client JSON from Google Cloud Console.")?;
+     |                                                                 ^^ unkno
+wn prefix
+     |
+     = note: prefixed identifiers and literals are reserved since Rust 2021
+help: consider inserting whitespace here
+     |
+1146 |                         .context("Could not parse the credentials file. 
+Make sure it 's the OAuth client JSON from Google Cloud Console.")?;
+     |                                                                         
+            +
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1148:32
+     |
+1148 |                     eprintln!("\n锟?Credentials imported to {}\n", dest.d
+isplay());
+     |                                ^
+
+error: unknown start of token: \u{fffd}
+    --> src\cli\login.rs:1148:34
+     |
+1148 |                     eprintln!("\n锟?Credentials imported to {}\n", dest.d
+isplay());
+     |                                  ^
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1148:62
+     |
+1148 |                     eprintln!("\n锟?Credentials imported to {}\n", dest.d
+isplay());
+     |                                                              ^
+
+error: prefix `n` is unknown
+    --> src\cli\login.rs:1148:63
+     |
+1148 |                     eprintln!("\n锟?Credentials imported to {}\n", dest.d
+isplay());
+     |                                                               ^ unknown 
+prefix
+     |
+     = note: prefixed identifiers and literals are reserved since Rust 2021
+help: consider inserting whitespace here
+     |
+1148 |                     eprintln!("\n锟?Credentials imported to {}\n ", dest.
+display());
+     |                                                                +
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1152:32
+     |
+1152 |                     eprintln!("\n-- Step-by-step Google Cloud setup --\n
+");
+     |                                ^
+
+error: unknown start of token: \
+    --> src\cli\login.rs:1152:71
+     |
+1152 |                     eprintln!("\n-- Step-by-step Google Cloud setup --\n
+");
+     |                                                                       ^
+
+error: prefix `n` is unknown
+    --> src\cli\login.rs:1152:72
+     |
+1152 |                     eprintln!("\n-- Step-by-step Google Cloud setup --\n
+");
+     |                                                                        ^
+ unknown prefix
+     |
+     = note: prefixed identifiers and literals are reserved since Rust 2021
+help: consider inserting whitespace here
+     |
+1152 |                     eprintln!("\n-- Step-by-step Google Cloud setup --\n
+ ");
+     |                                                                         
++
+
+error: mismatched closing delimiter: `}`
+    --> src\cli\login.rs:1055:14
+     |
+1055 |     eprintln!("锟?      Gmail Integration Setup            锟?);
+     |              ^ unclosed delimiter
+...
+1232 |                 }
+     |                 ^ mismatched closing delimiter
+
+error: unexpected closing delimiter: `}`
+    --> src\cli\login.rs:1237:13
+     |
+1051 | async fn login_google_flow(no_browser: bool) -> Result<()> {
+     |                                                            - this delimi
+ter might not be properly closed...
+...
+1061 |                 "锟?Google credentials found (client_id: {}...)\n",
+     |                                                         -- block is empt
+y, you might have not meant to close it
+...
+1232 |                 }
+     |                 - ...as it matches this but it has different indentation
+...
+1237 |             }
+     |             ^ unexpected closing delimiter
+
+error: could not compile `carpai` (lib) due to 39 previous errors

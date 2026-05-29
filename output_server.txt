@@ -1,0 +1,338 @@
+   Compiling syn v2.0.117
+   Compiling anyhow v1.0.102
+   Compiling synstructure v0.13.2
+   Compiling prettyplease v0.2.37
+   Compiling serde_derive v1.0.228
+   Compiling tracing-attributes v0.1.31
+   Compiling zerofrom-derive v0.1.7
+   Compiling tokio-macros v2.7.0
+   Compiling yoke-derive v0.8.2
+   Compiling zerovec-derive v0.11.3
+   Compiling futures-macro v0.3.32
+   Compiling displaydoc v0.2.5
+   Compiling thiserror-impl v2.0.18
+    Checking tracing v0.1.44
+    Checking zerofrom v0.1.8
+    Checking futures-util v0.3.32
+    Checking yoke v0.8.2
+    Checking zerovec v0.11.6
+   Compiling async-trait v0.1.89
+    Checking tinystr v0.8.3
+    Checking potential_utf v0.1.5
+    Checking zerotrie v0.2.4
+    Checking icu_locale_core v2.2.0
+    Checking icu_collections v2.2.0
+   Compiling thiserror-impl v1.0.69
+    Checking icu_provider v2.2.0
+    Checking serde v1.0.228
+    Checking icu_properties v2.2.0
+    Checking thiserror v2.0.18
+    Checking smallvec v1.15.1
+    Checking chrono v0.4.44
+   Compiling either v1.15.0
+    Checking parking_lot_core v0.9.12
+    Checking parking_lot v0.12.5
+   Compiling itertools v0.12.1
+    Checking thiserror v1.0.69
+    Checking icu_normalizer v2.2.0
+    Checking tokio v1.52.3
+    Checking futures-executor v0.3.32
+    Checking idna_adapter v1.2.2
+   Compiling pin-project-internal v1.1.13
+    Checking idna v1.1.0
+    Checking url v2.5.8
+   Compiling prost-derive v0.12.6
+    Checking pin-project v1.1.13
+   Compiling async-stream-impl v0.3.6
+   Compiling futures-intrusive v0.5.0
+   Compiling itertools v0.14.0
+    Checking async-stream v0.3.6
+    Checking futures v0.3.32
+    Checking jcode-message-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-message-types)
+    Checking serde_urlencoded v0.7.1
+    Checking axum-core v0.4.5
+   Compiling sqlx-core v0.8.6
+   Compiling prost v0.12.6
+   Compiling prost-types v0.12.6
+   Compiling prost-derive v0.13.5
+    Checking jcode-core-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-core-types)
+    Checking tokio-util v0.7.18
+    Checking tokio-stream v0.1.18
+    Checking h2 v0.4.14
+    Checking tower v0.5.3
+    Checking tower v0.4.13
+    Checking h2 v0.3.27
+    Checking jcode-plan v0.12.0 (D:\studying\Codecargo\CarpAI\crates\jcode-plan)
+    Checking tokio-rustls v0.26.4
+    Checking tokio-native-tls v0.3.1
+    Checking prost v0.13.5
+   Compiling sqlx-postgres v0.8.6
+    Checking jcode-swarm-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-swarm-core)
+    Checking tower-http v0.6.11
+    Checking axum v0.7.9
+   Compiling prost-build v0.12.6
+    Checking tokio-io-timeout v1.2.1
+    Checking opentelemetry v0.27.1
+    Checking hyper v1.9.0
+    Checking serde_spanned v0.6.9
+    Checking hyper v0.14.32
+    Checking toml_datetime v0.6.11
+    Checking axum-core v0.3.4
+    Checking toml_edit v0.22.27
+    Checking hyper-util v0.1.20
+    Checking opentelemetry_sdk v0.27.1
+   Compiling sqlx-macros-core v0.8.6
+    Checking hyper-rustls v0.27.9
+    Checking hyper-timeout v0.5.2
+    Checking hyper-tls v0.6.0
+    Checking tonic v0.12.3
+    Checking reqwest v0.12.28
+    Checking axum v0.6.20
+    Checking hyper-timeout v0.4.1
+   Compiling tonic-build v0.11.0
+    Checking jcode-multi-file-edit v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-multi-file-edit)
+    Checking jcode-runtime-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-runtime-types)
+    Checking rayon v1.12.0
+    Checking tungstenite v0.29.0
+    Checking carpai-internal v0.12.0 (D:\studying\Codecargo\CarpAI\crates\carpai-internal)
+    Checking tokio-tungstenite v0.29.0
+   Compiling carpai-server v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-server)
+    Checking opentelemetry-proto v0.27.0
+    Checking jcode-cross-file-repair v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-cross-file-repair)
+    Checking jcode-provider-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-provider-core)
+   Compiling sqlx-macros v0.8.6
+    Checking sysinfo v0.30.13
+    Checking toml v0.8.23
+    Checking simple_asn1 v0.6.4
+    Checking tracing-serde v0.2.0
+    Checking axum-core v0.5.6
+    Checking tonic v0.11.0
+   Compiling prometheus-client-derive-encode v0.4.2
+    Checking tracing-subscriber v0.3.23
+    Checking prometheus-client v0.22.3
+    Checking carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)
+    Checking jsonwebtoken v9.3.1
+    Checking opentelemetry-otlp v0.27.0
+    Checking sqlx v0.8.6
+    Checking tonic-health v0.11.0
+    Checking axum v0.8.9
+warning: carpai-server@0.1.0: carpai-server: protoc not found — skipping proto compilation
+warning: unused import: `std::sync::Arc`
+ --> crates\carpai-core\src\agent_loop.rs:9:5
+  |
+9 | use std::sync::Arc;
+  |     ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `std::collections::HashMap`
+  --> crates\carpai-core\src\memory\protocol.rs:12:5
+   |
+12 | use std::collections::HashMap;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `ToolContext`, `ToolDefinition`, `ToolExecError`, and `ToolRequest`
+  --> crates\carpai-core\src\tools\mcp.rs:53:19
+   |
+53 |     ToolCategory, ToolContext, ToolDefinition, ToolExecError, ToolRequest, ToolResponse, ToolSchema,
+   |                   ^^^^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^^^^^^  ^^^^^^^^^^^
+
+warning: unused imports: `tool_executor::ToolRequest`, `tools::ToolDefinition as InternalToolDef`, and `tools::ToolResult`
+  --> crates\carpai-core\src\tools\registry.rs:39:35
+   |
+39 |     tool_executor::ToolExecError, tool_executor::ToolRequest, tool_executor::ToolResponse,
+   |                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^
+40 |     tool_executor::ToolSchema, tool_executor::ValidationResult,
+41 |     tools::ToolDefinition as InternalToolDef, tools::ToolError, tools::ToolResult,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^                    ^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `ExecutionMode` and `ToolSchema`
+  --> crates\carpai-core\src\tools\slash_command.rs:40:37
+   |
+40 | use carpai_internal::{AgentContext, ExecutionMode, ToolCategory, ToolSchema};
+   |                                     ^^^^^^^^^^^^^                ^^^^^^^^^^
+
+warning: unused import: `std::collections::HashMap`
+ --> crates\carpai-core\src\refactoring\diff_integration.rs:9:5
+  |
+9 | use std::collections::HashMap;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `Deserialize` and `Serialize`
+ --> crates\carpai-core\src\rest_llm.rs:1:13
+  |
+1 | use serde::{Deserialize, Serialize};
+  |             ^^^^^^^^^^^  ^^^^^^^^^
+
+warning: variable does not need to be mutable
+  --> crates\carpai-core\src\memory\compaction.rs:26:13
+   |
+26 |         let mut archived = 0usize;
+   |             ----^^^^^^^^
+   |             |
+   |             help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `archived`
+  --> crates\carpai-core\src\memory\compaction.rs:26:13
+   |
+26 |         let mut archived = 0usize;
+   |             ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_archived`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `initial_len`
+  --> crates\carpai-core\src\memory\compaction.rs:30:13
+   |
+30 |         let initial_len = memories.len();
+   |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_initial_len`
+
+warning: irrefutable `if let` pattern
+  --> crates\carpai-core\src\performance\cache_tracker.rs:48:12
+   |
+48 |         if let ContentBlock::Text { text, .. } = block {
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this pattern will always match, so the `if let` is useless
+   = help: consider replacing the `if let` with a `let`
+   = note: `#[warn(irrefutable_let_patterns)]` on by default
+
+warning: field `workspace` is never read
+  --> crates\carpai-core\src\agent\runtime.rs:39:5
+   |
+37 | pub struct AutonomousAgent {
+   |            --------------- field in this struct
+38 |     /// Workspace root directory
+39 |     workspace: PathBuf,
+   |     ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `workspace` is never read
+   --> crates\carpai-core\src\agent\runtime.rs:209:5
+    |
+207 | pub struct CrossFileAgent {
+    |            -------------- field in this struct
+208 |     agent: AutonomousAgent,
+209 |     workspace: PathBuf,
+    |     ^^^^^^^^^
+
+warning: field `progress_rx` is never read
+   --> crates\carpai-core\src\agent\sub_agents.rs:164:5
+    |
+159 | pub struct ParallelTaskScheduler {
+    |            --------------------- field in this struct
+...
+164 |     progress_rx: tokio::sync::Mutex<mpsc::Receiver<(String, SubAgentProgress)>>,
+    |     ^^^^^^^^^^^
+
+warning: field `config` is never read
+  --> crates\carpai-core\src\memory\protocol.rs:32:5
+   |
+31 | pub struct ProtocolAdapter {
+   |            --------------- field in this struct
+32 |     config: ProtocolAdapterConfig,
+   |     ^^^^^^
+   |
+   = note: `ProtocolAdapter` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `timeout` is never read
+   --> crates\carpai-core\src\completion\engine.rs:132:5
+    |
+128 | pub struct LocalCompletionProvider {
+    |            ----------------------- field in this struct
+...
+132 |     timeout: Duration,
+    |     ^^^^^^^
+
+warning: field `health_check_interval` is never read
+  --> crates\carpai-core\src\completion\fallback.rs:43:5
+   |
+39 | pub struct AutoFallbackRouter {
+   |            ------------------ field in this struct
+...
+43 |     health_check_interval: Duration,
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `session_id` is never read
+    --> crates\carpai-core\src\tools\mcp.rs:1161:5
+     |
+1157 | pub struct McpManager {
+     |            ---------- field in this struct
+...
+1161 |     session_id: String,
+     |     ^^^^^^^^^^
+
+warning: field `workspace` is never read
+  --> crates\carpai-core\src\refactoring\verify_pipeline.rs:60:5
+   |
+59 | struct AstRenamer {
+   |        ---------- field in this struct
+60 |     workspace: PathBuf,
+   |     ^^^^^^^^^
+
+warning: field `cache_ttl_seconds` is never read
+  --> crates\carpai-core\src\analysis\classifier.rs:65:5
+   |
+60 | pub struct LlmClassifier {
+   |            ------------- field in this struct
+...
+65 |     cache_ttl_seconds: u64,
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: `LlmClassifier` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: method `complete` is never used
+   --> crates\carpai-core\src\performance\concurrency.rs:105:14
+    |
+ 85 | impl RequestMerger {
+    | ------------------ method in this implementation
+...
+105 |     async fn complete(&mut self, key: u64, result: String) {
+    |              ^^^^^^^^
+
+warning: fields `models` and `fallback` are never read
+ --> crates\carpai-core\src\rest_llm.rs:4:5
+  |
+3 | pub struct InferenceRouter {
+  |            --------------- fields in this struct
+4 |     models: Vec<String>,
+  |     ^^^^^^
+5 |     fallback: String,
+  |     ^^^^^^^^
+
+warning: unused return value of `Box::<T>::into_raw` that must be used
+  --> crates\carpai-core\src\platform\platform_info.rs:23:25
+   |
+23 |                         Box::into_raw(Box::new(()));
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: losing the pointer will leak memory
+   = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+   |
+23 |                         let _ = Box::into_raw(Box::new(()));
+   |                         +++++++
+
+warning: `carpai-core` (lib) generated 23 warnings (run `cargo fix --lib -p carpai-core` to apply 10 suggestions)
+error: encountered diff marker
+  --> crates\carpai-server\src\app.rs:43:1
+   |
+43 | <<<<<<< Updated upstream
+   | ^^^^^^^ between this marker and `=======` is the code that you are merging into
+44 |         let grpc_router = crate::grpc::grpc_server_with_ctx(Arc::clone(&ctx));
+45 | =======
+   | ------- between this marker and `>>>>>>>` is the incoming code
+46 |         let grpc_router = crate::grpc::server_with_ctx(Arc::clone(&ctx));
+47 | >>>>>>> Stashed changes
+   | ^^^^^^^ this marker concludes the conflict region
+   |
+   = note: conflict markers indicate that a merge was started but could not be completed due to merge conflicts
+           to resolve a conflict, keep only the code you want and then delete the lines containing conflict markers
+   = help: if you are in a merge, the top section is the code you already had checked out and the bottom section is the new code
+           if you are in a rebase, the top section is the code being rebased onto and the bottom section is the code you had checked out which is being rebased
+   = note: for an explanation on these markers from the `git` documentation, visit <https://git-scm.com/book/en/v2/Git-Tools-Advanced-Merging#_checking_out_conflicts>
+
+warning: carpai-server@0.1.0: carpai-server: protoc not found — skipping proto compilation
+error: could not compile `carpai-server` (lib) due to 1 previous error

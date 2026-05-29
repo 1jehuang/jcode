@@ -1,16 +1,34 @@
-
 /// 编程语言
 #[derive(Debug, Clone, PartialEq)]
 pub enum Language {
-    Rust, TypeScript, JavaScript, Python, Java, Kotlin, Go, Ruby, CSharp, Swift, Generic(String),
+    Rust,
+    TypeScript,
+    JavaScript,
+    Python,
+    Java,
+    Kotlin,
+    Go,
+    Ruby,
+    CSharp,
+    Swift,
+    Generic(String),
 }
 
 impl Language {
     pub fn as_str(&self) -> &str {
-        match self { Self::Rust => "rust", Self::TypeScript => "typescript", Self::JavaScript => "javascript",
-            Self::Python => "python", Self::Java => "java", Self::Kotlin => "kotlin",
-            Self::Go => "go", Self::Ruby => "ruby", Self::CSharp => "csharp",
-            Self::Swift => "swift", Self::Generic(s) => s, }
+        match self {
+            Self::Rust => "rust",
+            Self::TypeScript => "typescript",
+            Self::JavaScript => "javascript",
+            Self::Python => "python",
+            Self::Java => "java",
+            Self::Kotlin => "kotlin",
+            Self::Go => "go",
+            Self::Ruby => "ruby",
+            Self::CSharp => "csharp",
+            Self::Swift => "swift",
+            Self::Generic(s) => s,
+        }
     }
 }
 
@@ -18,17 +36,31 @@ impl Language {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Framework {
     // Rust
-    Axum, Actix, Rocket, Leptos, Yew,
+    Axum,
+    Actix,
+    Rocket,
+    Leptos,
+    Yew,
     // JVM
-    SpringBoot, Quarkus, Micronaut,
+    SpringBoot,
+    Quarkus,
+    Micronaut,
     // Node
-    Express, NestJs, NextJs, Nuxt,
+    Express,
+    NestJs,
+    NextJs,
+    Nuxt,
     // Python
-    Django, FastApi, Flask,
+    Django,
+    FastApi,
+    Flask,
     // Go
-    Gin, Echo, Fiber,
+    Gin,
+    Echo,
+    Fiber,
     // Mobile
-    Flutter, ReactNative,
+    Flutter,
+    ReactNative,
     // Generic
     None,
 }
@@ -36,15 +68,36 @@ pub enum Framework {
 /// 构建工具
 #[derive(Debug, Clone, PartialEq)]
 pub enum BuildTool {
-    Cargo, Maven, Gradle, Npm, Yarn, Pnpm, Pipenv, Poetry, GoMod, Bundler, DotNet, Generic(String),
+    Cargo,
+    Maven,
+    Gradle,
+    Npm,
+    Yarn,
+    Pnpm,
+    Pipenv,
+    Poetry,
+    GoMod,
+    Bundler,
+    DotNet,
+    Generic(String),
 }
 
 impl BuildTool {
     pub fn as_str(&self) -> &str {
-        match self { Self::Cargo => "cargo", Self::Maven => "maven", Self::Gradle => "gradle",
-            Self::Npm => "npm", Self::Yarn => "yarn", Self::Pnpm => "pnpm",
-            Self::Pipenv => "pipenv", Self::Poetry => "poetry", Self::GoMod => "go",
-            Self::Bundler => "bundler", Self::DotNet => "dotnet", Self::Generic(s) => s, }
+        match self {
+            Self::Cargo => "cargo",
+            Self::Maven => "maven",
+            Self::Gradle => "gradle",
+            Self::Npm => "npm",
+            Self::Yarn => "yarn",
+            Self::Pnpm => "pnpm",
+            Self::Pipenv => "pipenv",
+            Self::Poetry => "poetry",
+            Self::GoMod => "go",
+            Self::Bundler => "bundler",
+            Self::DotNet => "dotnet",
+            Self::Generic(s) => s,
+        }
     }
 }
 
@@ -71,7 +124,9 @@ impl Default for StackDetector {
 }
 
 impl StackDetector {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 
     /// 扫描项目目录，检测技术栈
     pub fn detect(&self, root: &str) -> anyhow::Result<TechStack> {
@@ -89,7 +144,9 @@ impl StackDetector {
             test_framework: self.detect_test_framework(&files, &language),
             linter: self.detect_linter(&files, &language),
             has_dockerfile: files.contains(&"Dockerfile".to_string()),
-            has_swagger: files.iter().any(|f| f.contains("swagger") || f.contains("openapi")),
+            has_swagger: files
+                .iter()
+                .any(|f| f.contains("swagger") || f.contains("openapi")),
             docker_registry: None,
         })
     }
@@ -99,7 +156,9 @@ impl StackDetector {
         if let Ok(entries) = std::fs::read_dir(root) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if entry.path().is_file() { files.push(name); }
+                if entry.path().is_file() {
+                    files.push(name);
+                }
             }
         }
         files
@@ -110,8 +169,14 @@ impl StackDetector {
             return match f.as_str() {
                 "Cargo.toml" => Language::Rust,
                 "package.json" if f.contains("package.json") => {
-                    if std::fs::read_to_string("package.json").ok().is_some_and(|c| c.contains("\"typescript\"")) 
-                    { Language::TypeScript } else { Language::JavaScript }
+                    if std::fs::read_to_string("package.json")
+                        .ok()
+                        .is_some_and(|c| c.contains("\"typescript\""))
+                    {
+                        Language::TypeScript
+                    } else {
+                        Language::JavaScript
+                    }
                 }
                 "pom.xml" => Language::Java,
                 "build.gradle" | "build.gradle.kts" => Language::Kotlin,
@@ -120,8 +185,14 @@ impl StackDetector {
                 "requirements.txt" | "Pipfile" | "pyproject.toml" => Language::Python,
                 "Podfile" | "Cartfile" => Language::Swift,
                 _ if f.starts_with("package.json") => {
-                    if std::fs::read_to_string("package.json").ok().is_some_and(|c| c.contains("\"typescript\"")) 
-                    { Language::TypeScript } else { Language::JavaScript }
+                    if std::fs::read_to_string("package.json")
+                        .ok()
+                        .is_some_and(|c| c.contains("\"typescript\""))
+                    {
+                        Language::TypeScript
+                    } else {
+                        Language::JavaScript
+                    }
                 }
                 _ => continue,
             };
@@ -134,34 +205,61 @@ impl StackDetector {
         match lang {
             Language::Rust => {
                 if let Some(c) = content("Cargo.toml") {
-                    if c.contains("axum") { return Framework::Axum; }
-                    if c.contains("actix") { return Framework::Actix; }
-                    if c.contains("rocket") { return Framework::Rocket; }
-                    if c.contains("leptos") { return Framework::Leptos; }
-                    if c.contains("yew") { return Framework::Yew; }
+                    if c.contains("axum") {
+                        return Framework::Axum;
+                    }
+                    if c.contains("actix") {
+                        return Framework::Actix;
+                    }
+                    if c.contains("rocket") {
+                        return Framework::Rocket;
+                    }
+                    if c.contains("leptos") {
+                        return Framework::Leptos;
+                    }
+                    if c.contains("yew") {
+                        return Framework::Yew;
+                    }
                 }
                 Framework::None
             }
             Language::Java | Language::Kotlin => {
-                if files.iter().any(|f| f.contains("Application.java") || f.contains("Application.kt")) {
+                if files
+                    .iter()
+                    .any(|f| f.contains("Application.java") || f.contains("Application.kt"))
+                {
                     return Framework::SpringBoot;
                 }
                 Framework::None
             }
             Language::TypeScript | Language::JavaScript => {
                 if let Some(c) = content("package.json") {
-                    if c.contains("\"@nestjs") { return Framework::NestJs; }
-                    if c.contains("\"express") { return Framework::Express; }
-                    if c.contains("next") { return Framework::NextJs; }
-                    if c.contains("nuxt") { return Framework::Nuxt; }
+                    if c.contains("\"@nestjs") {
+                        return Framework::NestJs;
+                    }
+                    if c.contains("\"express") {
+                        return Framework::Express;
+                    }
+                    if c.contains("next") {
+                        return Framework::NextJs;
+                    }
+                    if c.contains("nuxt") {
+                        return Framework::Nuxt;
+                    }
                 }
                 Framework::None
             }
             Language::Python => {
                 if let Some(c) = content("requirements.txt") {
-                    if c.contains("django") { return Framework::Django; }
-                    if c.contains("fastapi") { return Framework::FastApi; }
-                    if c.contains("flask") { return Framework::Flask; }
+                    if c.contains("django") {
+                        return Framework::Django;
+                    }
+                    if c.contains("fastapi") {
+                        return Framework::FastApi;
+                    }
+                    if c.contains("flask") {
+                        return Framework::Flask;
+                    }
                 }
                 Framework::None
             }

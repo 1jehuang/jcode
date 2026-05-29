@@ -1,17 +1,17 @@
 //! Layer 1: Indexing Layer - Global Symbol Index
 
+use anyhow::Result;
+use chrono::{DateTime, Utc};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use parking_lot::RwLock;
-use serde::{Deserialize, Serialize};
-use anyhow::Result;
-use chrono::{DateTime, Utc};
 use tracing::{debug, error, info, warn};
 
 use crate::{
-    PhaseResult, PhaseName, PhaseOutput, SurgicalRequest, Language,
-    ProjectIndexStats, IndexingLayer,
+    IndexingLayer, Language, PhaseName, PhaseOutput, PhaseResult, ProjectIndexStats,
+    SurgicalRequest,
 };
 
 /// Symbol information
@@ -146,7 +146,8 @@ impl GlobalSymbolIndexer {
     /// Find symbols by name
     pub async fn find_symbol_by_name(&self, name: &str) -> Vec<SymbolInfo> {
         let symbols = self.lsp_symbols.read();
-        symbols.values()
+        symbols
+            .values()
             .filter(|s| s.name.contains(name))
             .cloned()
             .collect()
@@ -156,8 +157,9 @@ impl GlobalSymbolIndexer {
     pub async fn fuzzy_search_symbols(&self, query: &str, limit: usize) -> Vec<SymbolInfo> {
         let query_lower = query.to_lowercase();
         let symbols = self.lsp_symbols.read();
-        
-        symbols.values()
+
+        symbols
+            .values()
             .filter(|s| s.name.to_lowercase().contains(&query_lower))
             .take(limit)
             .cloned()

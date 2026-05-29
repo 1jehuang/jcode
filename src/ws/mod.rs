@@ -1,11 +1,24 @@
-pub mod server;
-pub mod web_ide;
-pub mod protocol;
-pub mod session;
-pub mod handlers;
+//! WebSocket handler for real-time communication
 
-// 注意: lsp_bridge, terminal, file_system, collaboration 这些模块
-// 目前未实现（作为占位符），如果需要可以后续添加
+use axum::{
+    Router,
+    routing::get,
+    extract::ws::{WebSocketUpgrade, WebSocket},
+    response::IntoResponse,
+};
+use tracing::info;
 
-pub use server::{WebSocketServer, WsRequest, WsResponse};
-pub use web_ide::{WebIdeWebSocketServer, WebSocketConfig};
+pub fn router() -> Router {
+    Router::new()
+        .route("/ws/session/:id", get(ws_handler))
+}
+
+async fn ws_handler(ws: WebSocketUpgrade) -> impl IntoResponse {
+    info!("WebSocket upgrade request");
+    ws.on_upgrade(handle_socket)
+}
+
+async fn handle_socket(socket: WebSocket) {
+    // TODO: Implement WebSocket handling in Week 3-4
+    info!("WebSocket connection established (stub)");
+}

@@ -4,7 +4,7 @@
 //! 作为企业版服务器的底层推理引擎。
 
 pub mod graceful_manager;
-pub mod model_lifecycle_manager;  // P1-5: Hot-swapping and graceful shutdown
+pub mod model_lifecycle_manager; // P1-5: Hot-swapping and graceful shutdown
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -60,26 +60,40 @@ impl CpuEngine {
             anyhow::bail!("模型文件不存在: {:?}", model_path);
         }
 
-        let port = self.next_port.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let port = self
+            .next_port
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let llamacpp = Self::find_llamacpp();
 
         let mut cmd = Command::new(&llamacpp);
-        cmd
-            .arg("--model").arg(model_path)
-            .arg("--host").arg("127.0.0.1")
-            .arg("--port").arg(port.to_string())
-            .arg("--threads").arg(threads.to_string())
-            .arg("--ctx-size").arg(ctx_size.to_string())
-            .arg("--batch-size").arg("512")
-            .arg("--n-gpu-layers").arg("0")  // CPU only
+        cmd.arg("--model")
+            .arg(model_path)
+            .arg("--host")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg(port.to_string())
+            .arg("--threads")
+            .arg(threads.to_string())
+            .arg("--ctx-size")
+            .arg(ctx_size.to_string())
+            .arg("--batch-size")
+            .arg("512")
+            .arg("--n-gpu-layers")
+            .arg("0") // CPU only
             .arg("--mlock")
             .arg("--cont-batching")
+            .arg("--cache-type-k")
+            .arg("f16") // Enable prefix KV caching (f16 = half precision)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
         info!("启动推理引擎: {} (端口 {})", model_name, port);
-        let child = cmd.spawn()
-            .map_err(|e| anyhow::anyhow!("无法启动 llama.cpp: {}。请先安装: https://github.com/ggerganov/llama.cpp", e))?;
+        let _child = cmd.spawn().map_err(|e| {
+            anyhow::anyhow!(
+                "无法启动 llama.cpp: {}。请先安装: https://github.com/ggerganov/llama.cpp",
+                e
+            )
+        })?;
 
         // 后台跟踪进程
         let instance = LlamaInstance {
@@ -131,7 +145,8 @@ impl CpuEngine {
     /// 获取就绪的模型实例
     pub async fn get_ready_instance(&self, model_name: &str) -> Option<LlamaInstance> {
         let instances = self.instances.read().await;
-        instances.get(model_name)
+        instances
+            .get(model_name)
             .filter(|i| i.status == InstanceStatus::Ready)
             .cloned()
     }
@@ -139,15 +154,15 @@ impl CpuEngine {
     /// 所有就绪实例列表
     pub async fn list_ready(&self) -> Vec<LlamaInstance> {
         let instances = self.instances.read().await;
-        instances.values()
+        instances
+            .values()
             .filter(|i| i.status == InstanceStatus::Ready)
             .cloned()
             .collect()
     }
 
     fn find_llamacpp() -> String {
-        std::env::var("CARPAI_LLAMACPP_PATH")
-            .unwrap_or_else(|_| "llama-server".into())
+        std::env::var("CARPAI_LLAMACPP_PATH").unwrap_or_else(|_| "llama-server".into())
     }
 }
 

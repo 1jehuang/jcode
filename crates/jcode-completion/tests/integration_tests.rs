@@ -180,15 +180,13 @@ async fn test_streaming_prefetcher() {
     };
 
     // Store some completions
-    let candidates = vec![
-        CompletionCandidate {
-            label: "x_coord".to_string(),
-            text: "x_coord".to_string(),
-            detail: None,
-            kind: CandidateKind::Variable,
-            score: 0.9,
-        }
-    ];
+    let candidates = vec![CompletionCandidate {
+        label: "x_coord".to_string(),
+        text: "x_coord".to_string(),
+        detail: None,
+        kind: CandidateKind::Variable,
+        score: 0.9,
+    }];
 
     prefetcher.store_completions(&context, candidates).await;
 
@@ -231,7 +229,7 @@ async fn test_collab_aware_completer() {
 
 #[tokio::test]
 async fn test_semantic_search() {
-    use jcode_completion::{SemanticCompleter, CodeSnippet, SemanticConfig};
+    use jcode_completion::{CodeSnippet, SemanticCompleter, SemanticConfig};
 
     let config = SemanticConfig::default();
     let completer = SemanticCompleter::new(config);
@@ -268,8 +266,18 @@ async fn test_metrics_collection() {
     metrics.record_acceptance();
 
     // Check values
-    assert_eq!(metrics.total_requests.load(std::sync::atomic::Ordering::Relaxed), 1);
-    assert_eq!(metrics.cache_hits.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(
+        metrics
+            .total_requests
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    assert_eq!(
+        metrics
+            .cache_hits
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
     assert!((metrics.get_avg_latency_ms() - 50.0).abs() < 0.01);
     assert!((metrics.get_cache_hit_rate() - 1.0).abs() < 0.01);
 
@@ -330,7 +338,11 @@ async fn benchmark_cache_hit_rate() {
     }
 
     let total = hits + misses;
-    let hit_rate = if total > 0 { hits as f64 / total as f64 } else { 0.0 };
+    let hit_rate = if total > 0 {
+        hits as f64 / total as f64
+    } else {
+        0.0
+    };
 
     println!("Cache hit rate: {:.1}%", hit_rate * 100.0);
 }
@@ -357,7 +369,7 @@ async fn benchmark_ast_parsing() {
 
 #[tokio::test]
 async fn benchmark_embedding_generation() {
-    use jcode_completion::{FallbackEmbeddingModel, EmbeddingModelConfig};
+    use jcode_completion::{EmbeddingModelConfig, FallbackEmbeddingModel};
 
     let config = EmbeddingModelConfig::default();
     let model = FallbackEmbeddingModel::new(config);
@@ -400,7 +412,9 @@ async fn benchmark_concurrent_completions() {
         let handle = tokio::spawn(async move {
             for i in 0..requests_per_task {
                 let code = format!("fn test_{}_{}() {{", task_id, i);
-                let _ = engine_clone.complete(&format!("file{}.rs", task_id), &code, 0, 10).await;
+                let _ = engine_clone
+                    .complete(&format!("file{}.rs", task_id), &code, 0, 10)
+                    .await;
             }
         });
         handles.push(handle);

@@ -45,6 +45,7 @@
 pub mod mcp;
 pub mod registry;
 pub mod slash_command;
+pub mod tool_call_repair;
 
 // ========================================================================
 // Re-exports — Public API surface
@@ -52,22 +53,11 @@ pub mod slash_command;
 
 // --- From carpai-internal (shared types) ---
 pub use carpai_internal::{
-    tools::ToolDefinition,
-    tools::ToolResult,
-    tools::ToolError,
-    tool_executor::ToolCategory,
+    tool_executor::ToolCategory, tools::ToolDefinition, tools::ToolError, tools::ToolResult,
 };
 
 // --- From this crate's modules ---
+pub use mcp::{McpBridge, McpClient, McpManager, McpServer, SharedMcpPool};
 pub use registry::ToolRegistry;
-pub use mcp::{
-    McpServer,
-    McpClient,
-    McpManager,
-    McpBridge,
-    SharedMcpPool,
-};
-pub use slash_command::{
-    SlashCommandRegistry,
-    SlashCommand,
-};
+pub use slash_command::{SlashCommand, SlashCommandRegistry};
+pub use tool_call_repair::ToolCallRepair;

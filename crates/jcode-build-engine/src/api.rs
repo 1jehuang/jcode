@@ -9,11 +9,11 @@ use std::sync::Arc;
 #[cfg(feature = "api")]
 use {
     axum::{
+        Router,
         extract::{Path, Query, State, WebSocketUpgrade},
         http::StatusCode,
         response::{IntoResponse, Json, Response},
         routing::{get, post},
-        Router,
     },
     futures_util::{SinkExt, StreamExt},
     serde_json::json,
@@ -75,9 +75,7 @@ impl BuildApiRouter {
     }
 
     #[cfg(feature = "api")]
-    async fn get_build_status(
-        Path(build_id_str): Path<String>,
-    ) -> Json<serde_json::Value> {
+    async fn get_build_status(Path(build_id_str): Path<String>) -> Json<serde_json::Value> {
         Json(json!({
             "build_id": build_id_str,
             "status": "running",
@@ -128,10 +126,7 @@ impl BuildApiRouter {
     }
 
     #[cfg(feature = "api")]
-    async fn ws_handler(
-        ws: WebSocketUpgrade,
-        State(state): State<ApiState>,
-    ) -> Response {
+    async fn ws_handler(ws: WebSocketUpgrade, State(state): State<ApiState>) -> Response {
         ws.on_upgrade(move |socket| Self::handle_ws(socket, state))
     }
 
@@ -163,8 +158,11 @@ impl BuildApiRouter {
                 }
                 crate::task_scheduler::SchedulerEvent::AllCompleted { build_id, .. } => {
                     axum::extract::ws::Message::Text(
-                        serde_json::to_string(&WsEvent::status_changed(build_id, BuildStatus::Success))
-                            .unwrap_or_default(),
+                        serde_json::to_string(&WsEvent::status_changed(
+                            build_id,
+                            BuildStatus::Success,
+                        ))
+                        .unwrap_or_default(),
                     )
                 }
                 _ => continue,
@@ -195,7 +193,10 @@ impl BuildWebSocketHandler {
 #[cfg(feature = "api")]
 impl BuildWebSocketHandler {
     pub async fn push_build_events_api(
-        mut sender: futures_util::stream::SplitSink<axum::extract::ws::WebSocket, axum::extract::ws::Message>,
+        mut sender: futures_util::stream::SplitSink<
+            axum::extract::ws::WebSocket,
+            axum::extract::ws::Message,
+        >,
         mut rx: tokio::sync::broadcast::Receiver<crate::task_scheduler::SchedulerEvent>,
     ) {
         use futures_util::SinkExt;

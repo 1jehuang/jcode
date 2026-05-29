@@ -3,7 +3,14 @@ use std::path::Path;
 /// Supported language kinds for AST analysis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LanguageKind {
-    Rust, TypeScript, JavaScript, Python, Go, Java, Cpp, Generic,
+    Rust,
+    TypeScript,
+    JavaScript,
+    Python,
+    Go,
+    Java,
+    Cpp,
+    Generic,
 }
 
 impl LanguageKind {
@@ -49,15 +56,31 @@ pub enum AstEditOp {
     /// Remove an import statement
     RemoveImport { import: String },
     /// Change a type annotation
-    ChangeType { symbol: String, old_type: String, new_type: String },
+    ChangeType {
+        symbol: String,
+        old_type: String,
+        new_type: String,
+    },
     /// Rename a symbol across scope
-    RenameSymbol { old_name: String, new_name: String, scope: String },
+    RenameSymbol {
+        old_name: String,
+        new_name: String,
+        scope: String,
+    },
     /// Insert raw text at a position
-    Insert { content: String, line: usize, column: usize },
+    Insert {
+        content: String,
+        line: usize,
+        column: usize,
+    },
     /// Delete a range of lines
     Delete { start_line: usize, end_line: usize },
     /// Replace a range of lines with new content
-    Replace { start_line: usize, end_line: usize, content: String },
+    Replace {
+        start_line: usize,
+        end_line: usize,
+        content: String,
+    },
 }
 
 /// AST adapter trait — one implementation per language.
@@ -92,10 +115,12 @@ impl TreeSitterAstAdapter {
     /// Parse Rust source using tree-sitter
     fn parse_rust(&self, code: &str) -> anyhow::Result<Vec<AstNode>> {
         let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_rust::LANGUAGE.into())
+        parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
             .map_err(|e| anyhow::anyhow!("Failed to set Rust language: {}", e))?;
 
-        let tree = parser.parse(code, None)
+        let tree = parser
+            .parse(code, None)
             .ok_or_else(|| anyhow::anyhow!("tree-sitter parse returned None"))?;
 
         let root = tree.root_node();
@@ -113,10 +138,12 @@ impl TreeSitterAstAdapter {
         } else {
             tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
         };
-        parser.set_language(&lang)
+        parser
+            .set_language(&lang)
             .map_err(|e| anyhow::anyhow!("Failed to set TypeScript language: {}", e))?;
 
-        let tree = parser.parse(code, None)
+        let tree = parser
+            .parse(code, None)
             .ok_or_else(|| anyhow::anyhow!("tree-sitter parse returned None"))?;
 
         let root = tree.root_node();
@@ -129,10 +156,12 @@ impl TreeSitterAstAdapter {
     #[cfg(feature = "multi-lang")]
     fn parse_python(&self, code: &str) -> anyhow::Result<Vec<AstNode>> {
         let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_python::LANGUAGE.into())
+        parser
+            .set_language(&tree_sitter_python::LANGUAGE.into())
             .map_err(|e| anyhow::anyhow!("Failed to set Python language: {}", e))?;
 
-        let tree = parser.parse(code, None)
+        let tree = parser
+            .parse(code, None)
             .ok_or_else(|| anyhow::anyhow!("tree-sitter parse returned None"))?;
 
         let root = tree.root_node();
@@ -145,10 +174,12 @@ impl TreeSitterAstAdapter {
     #[cfg(feature = "multi-lang")]
     fn parse_go(&self, code: &str) -> anyhow::Result<Vec<AstNode>> {
         let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_go::LANGUAGE.into())
+        parser
+            .set_language(&tree_sitter_go::LANGUAGE.into())
             .map_err(|e| anyhow::anyhow!("Failed to set Go language: {}", e))?;
 
-        let tree = parser.parse(code, None)
+        let tree = parser
+            .parse(code, None)
             .ok_or_else(|| anyhow::anyhow!("tree-sitter parse returned None"))?;
 
         let root = tree.root_node();
@@ -162,7 +193,9 @@ impl TreeSitterAstAdapter {
         // Only collect top-level declarations
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
-            if !child.is_named() { continue; }
+            if !child.is_named() {
+                continue;
+            }
 
             let kind = child.kind();
             let name = self.extract_name(&child, source);
@@ -186,9 +219,13 @@ impl TreeSitterAstAdapter {
     fn walk_children(&self, node: &tree_sitter::Node, source: &str, output: &mut Vec<AstNode>) {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
-            if !child.is_named() { continue; }
+            if !child.is_named() {
+                continue;
+            }
             // Skip trivia
-            if child.is_extra() { continue; }
+            if child.is_extra() {
+                continue;
+            }
 
             let name = self.extract_name(&child, source);
             let start_line = child.start_position().row + 1;
@@ -211,60 +248,59 @@ impl TreeSitterAstAdapter {
         #[allow(unreachable_patterns)]
         match node.kind() {
             // Rust
-            "function_item" | "function_signature_item" => {
-                node.child_by_field_name("name")
-                    .and_then(|n| n.utf8_text(source.as_bytes()).ok())
-                    .map(|s| s.to_string())
-            }
-            "struct_item" | "enum_item" | "trait_item" | "type_item" | "union_item" => {
-                node.child_by_field_name("name")
-                    .and_then(|n| n.utf8_text(source.as_bytes()).ok())
-                    .map(|s| s.to_string())
-            }
-            "impl_item" => {
-                node.child_by_field_name("trait")
-                    .or_else(|| node.child_by_field_name("type"))
-                    .and_then(|n| n.utf8_text(source.as_bytes()).ok())
-                    .map(|s| s.to_string())
-            }
-            "let_declaration" => {
-                node.child_by_field_name("pattern")
-                    .and_then(|n| n.utf8_text(source.as_bytes()).ok())
-                    .map(|s| s.to_string())
-            }
+            "function_item" | "function_signature_item" => node
+                .child_by_field_name("name")
+                .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                .map(|s| s.to_string()),
+            "struct_item" | "enum_item" | "trait_item" | "type_item" | "union_item" => node
+                .child_by_field_name("name")
+                .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                .map(|s| s.to_string()),
+            "impl_item" => node
+                .child_by_field_name("trait")
+                .or_else(|| node.child_by_field_name("type"))
+                .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                .map(|s| s.to_string()),
+            "let_declaration" => node
+                .child_by_field_name("pattern")
+                .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                .map(|s| s.to_string()),
             "field_declaration" => {
                 let mut cursor = node.walk();
                 for child in node.children(&mut cursor) {
                     if child.kind() == "field_identifier" {
-                        return child.utf8_text(source.as_bytes()).ok().map(|s| s.to_string());
+                        return child
+                            .utf8_text(source.as_bytes())
+                            .ok()
+                            .map(|s| s.to_string());
                     }
                 }
                 None
             }
             // TypeScript/JavaScript
-            "function_declaration" | "method_definition" | "class_declaration" |
-            "interface_declaration" | "type_alias_declaration" | "enum_declaration" => {
-                node.child_by_field_name("name")
-                    .and_then(|n| n.utf8_text(source.as_bytes()).ok())
-                    .map(|s| s.to_string())
-            }
-            "variable_declarator" => {
-                node.child_by_field_name("name")
-                    .and_then(|n| n.utf8_text(source.as_bytes()).ok())
-                    .map(|s| s.to_string())
-            }
+            "function_declaration"
+            | "method_definition"
+            | "class_declaration"
+            | "interface_declaration"
+            | "type_alias_declaration"
+            | "enum_declaration" => node
+                .child_by_field_name("name")
+                .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                .map(|s| s.to_string()),
+            "variable_declarator" => node
+                .child_by_field_name("name")
+                .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                .map(|s| s.to_string()),
             // Python
-            "function_definition" | "class_definition" => {
-                node.child_by_field_name("name")
-                    .and_then(|n| n.utf8_text(source.as_bytes()).ok())
-                    .map(|s| s.to_string())
-            }
+            "function_definition" | "class_definition" => node
+                .child_by_field_name("name")
+                .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                .map(|s| s.to_string()),
             // Go
-            "method_declaration" | "type_declaration" => {
-                node.child_by_field_name("name")
-                    .and_then(|n| n.utf8_text(source.as_bytes()).ok())
-                    .map(|s| s.to_string())
-            }
+            "method_declaration" | "type_declaration" => node
+                .child_by_field_name("name")
+                .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                .map(|s| s.to_string()),
             _ => None,
         }
     }
@@ -272,7 +308,10 @@ impl TreeSitterAstAdapter {
     /// Apply a rename edit using AST-aware replacement
     fn apply_rename(&self, code: &str, old_name: &str, new_name: &str) -> String {
         let mut parser = tree_sitter::Parser::new();
-        if parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
+        if parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .is_err()
+        {
             // Fallback to regex
             let re = regex::Regex::new(&format!(r"\b{}\b", regex::escape(old_name))).unwrap();
             return re.replace_all(code, new_name).to_string();
@@ -305,9 +344,14 @@ impl TreeSitterAstAdapter {
         edits: &mut Vec<(usize, usize)>,
     ) {
         // Skip comments and strings
-        if matches!(node.kind(),
-            "line_comment" | "block_comment" | "string_literal" |
-            "raw_string_literal" | "char_literal" | "string_content"
+        if matches!(
+            node.kind(),
+            "line_comment"
+                | "block_comment"
+                | "string_literal"
+                | "raw_string_literal"
+                | "char_literal"
+                | "string_content"
         ) {
             return;
         }
@@ -358,7 +402,8 @@ impl TreeSitterAstAdapter {
         let use_stmt_prefix = format!("use {};", import);
         let use_stmt_alt = format!("use {}", import);
 
-        lines.iter()
+        lines
+            .iter()
             .filter(|line| {
                 let trimmed = line.trim();
                 !trimmed.starts_with(&use_stmt_prefix) && !trimmed.starts_with(&use_stmt_alt)
@@ -375,28 +420,40 @@ impl TreeSitterAstAdapter {
         let mut parser = tree_sitter::Parser::new();
         let lang_set = match self.language {
             LanguageKind::Rust => {
-                if parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
+                if parser
+                    .set_language(&tree_sitter_rust::LANGUAGE.into())
+                    .is_err()
+                {
                     return dependents;
                 }
                 true
             }
             #[cfg(feature = "multi-lang")]
             LanguageKind::TypeScript | LanguageKind::JavaScript => {
-                if parser.set_language(&tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()).is_err() {
+                if parser
+                    .set_language(&tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+                    .is_err()
+                {
                     return dependents;
                 }
                 true
             }
             #[cfg(feature = "multi-lang")]
             LanguageKind::Python => {
-                if parser.set_language(&tree_sitter_python::LANGUAGE.into()).is_err() {
+                if parser
+                    .set_language(&tree_sitter_python::LANGUAGE.into())
+                    .is_err()
+                {
                     return dependents;
                 }
                 true
             }
             #[cfg(feature = "multi-lang")]
             LanguageKind::Go => {
-                if parser.set_language(&tree_sitter_go::LANGUAGE.into()).is_err() {
+                if parser
+                    .set_language(&tree_sitter_go::LANGUAGE.into())
+                    .is_err()
+                {
                     return dependents;
                 }
                 true
@@ -404,7 +461,9 @@ impl TreeSitterAstAdapter {
             _ => false,
         };
 
-        if !lang_set { return dependents; }
+        if !lang_set {
+            return dependents;
+        }
 
         let tree = match parser.parse(code, None) {
             Some(t) => t,
@@ -423,9 +482,13 @@ impl TreeSitterAstAdapter {
         symbol: &str,
         results: &mut Vec<(usize, String)>,
     ) {
-        if matches!(node.kind(),
-            "line_comment" | "block_comment" | "string_literal" |
-            "raw_string_literal" | "char_literal"
+        if matches!(
+            node.kind(),
+            "line_comment"
+                | "block_comment"
+                | "string_literal"
+                | "raw_string_literal"
+                | "char_literal"
         ) {
             return;
         }
@@ -435,7 +498,10 @@ impl TreeSitterAstAdapter {
                 if text == symbol {
                     let line = node.start_position().row + 1;
                     let context = self.get_line_context(source, line);
-                    results.push((line, format!("use of '{}' at line {}: {}", symbol, line, context)));
+                    results.push((
+                        line,
+                        format!("use of '{}' at line {}: {}", symbol, line, context),
+                    ));
                 }
             }
         }
@@ -447,7 +513,10 @@ impl TreeSitterAstAdapter {
                     if text.contains(symbol) {
                         let line = node.start_position().row + 1;
                         let context = self.get_line_context(source, line);
-                        results.push((line, format!("call to '{}' at line {}: {}", symbol, line, context)));
+                        results.push((
+                            line,
+                            format!("call to '{}' at line {}: {}", symbol, line, context),
+                        ));
                     }
                 }
             }
@@ -467,7 +536,10 @@ impl TreeSitterAstAdapter {
                 if let Ok(text) = type_name.utf8_text(source.as_bytes()) {
                     if text == symbol {
                         let line = node.start_position().row + 1;
-                        results.push((line, format!("impl block for '{}' at line {}", symbol, line)));
+                        results.push((
+                            line,
+                            format!("impl block for '{}' at line {}", symbol, line),
+                        ));
                     }
                 }
             }
@@ -482,7 +554,8 @@ impl TreeSitterAstAdapter {
     }
 
     fn get_line_context(&self, source: &str, line: usize) -> String {
-        source.lines()
+        source
+            .lines()
             .nth(line - 1)
             .unwrap_or("")
             .trim()
@@ -525,10 +598,22 @@ impl AstAdapter for TreeSitterAstAdapter {
                 let mut nodes = Vec::new();
                 for (i, line) in code.lines().enumerate() {
                     let trimmed = line.trim();
-                    if trimmed.starts_with("function ") || trimmed.starts_with("def ") || trimmed.starts_with("fn ") {
+                    if trimmed.starts_with("function ")
+                        || trimmed.starts_with("def ")
+                        || trimmed.starts_with("fn ")
+                    {
                         nodes.push(AstNode {
                             kind: "function".to_string(),
-                            name: Some(trimmed.split('(').next().unwrap_or("").split_whitespace().last().unwrap_or("").to_string()),
+                            name: Some(
+                                trimmed
+                                    .split('(')
+                                    .next()
+                                    .unwrap_or("")
+                                    .split_whitespace()
+                                    .last()
+                                    .unwrap_or("")
+                                    .to_string(),
+                            ),
                             start_line: i + 1,
                             end_line: i + 1,
                             children: Vec::new(),
@@ -542,19 +627,18 @@ impl AstAdapter for TreeSitterAstAdapter {
 
     async fn apply_edit(&self, code: &str, edit: &AstEditOp) -> anyhow::Result<String> {
         match edit {
-            AstEditOp::RenameSymbol { old_name, new_name, .. } => {
-                Ok(self.apply_rename(code, old_name, new_name))
-            }
-            AstEditOp::AddImport { import } => {
-                Ok(self.apply_add_import(code, import))
-            }
-            AstEditOp::RemoveImport { import } => {
-                Ok(self.apply_remove_import(code, import))
-            }
+            AstEditOp::RenameSymbol {
+                old_name, new_name, ..
+            } => Ok(self.apply_rename(code, old_name, new_name)),
+            AstEditOp::AddImport { import } => Ok(self.apply_add_import(code, import)),
+            AstEditOp::RemoveImport { import } => Ok(self.apply_remove_import(code, import)),
             AstEditOp::ReplaceFunction { name, new_body } => {
                 // Use tree-sitter to find and replace function body
                 let mut parser = tree_sitter::Parser::new();
-                if parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
+                if parser
+                    .set_language(&tree_sitter_rust::LANGUAGE.into())
+                    .is_err()
+                {
                     // Fallback: regex replace
                     let re = regex::Regex::new(&format!(
                         r"(?s)(?:pub\s+)?(?:async\s+)?fn\s+{}\s*\([^)]*\)\s*(?:->\s*[^{{]+)?\s*\{{",
@@ -569,7 +653,13 @@ impl AstAdapter for TreeSitterAstAdapter {
                         for (i, c) in code[start..].chars().enumerate() {
                             match c {
                                 '{' => depth += 1,
-                                '}' => { depth -= 1; if depth == 0 { end = start + i; break; } }
+                                '}' => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        end = start + i;
+                                        break;
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -579,7 +669,8 @@ impl AstAdapter for TreeSitterAstAdapter {
                     return Ok(code.to_string());
                 }
 
-                let tree = parser.parse(code, None)
+                let tree = parser
+                    .parse(code, None)
                     .ok_or_else(|| anyhow::anyhow!("Parse failed"))?;
                 let root = tree.root_node();
 
@@ -595,7 +686,10 @@ impl AstAdapter for TreeSitterAstAdapter {
                                         let start = body.start_byte() + 1; // skip {
                                         let end = body.end_byte() - 1; // skip }
                                         let mut result = code.to_string();
-                                        result.replace_range(start..end, &format!("\n{}\n    ", new_body));
+                                        result.replace_range(
+                                            start..end,
+                                            &format!("\n{}\n    ", new_body),
+                                        );
                                         return Ok(result);
                                     }
                                 }
@@ -606,7 +700,12 @@ impl AstAdapter for TreeSitterAstAdapter {
 
                 Ok(code.to_string())
             }
-            AstEditOp::ChangeType { symbol, old_type, new_type, .. } => {
+            AstEditOp::ChangeType {
+                symbol,
+                old_type,
+                new_type,
+                ..
+            } => {
                 let pattern = format!("{}: {}", symbol, old_type);
                 let replacement = format!("{}: {}", symbol, new_type);
                 Ok(code.replace(&pattern, &replacement))
@@ -623,7 +722,10 @@ impl AstAdapter for TreeSitterAstAdapter {
                 Ok(result)
             }
 
-            AstEditOp::Delete { start_line, end_line } => {
+            AstEditOp::Delete {
+                start_line,
+                end_line,
+            } => {
                 let lines: Vec<&str> = code.lines().collect();
                 let mut result = String::new();
                 for (i, line) in lines.iter().enumerate() {
@@ -636,7 +738,11 @@ impl AstAdapter for TreeSitterAstAdapter {
                 Ok(result)
             }
 
-            AstEditOp::Replace { start_line, end_line, content } => {
+            AstEditOp::Replace {
+                start_line,
+                end_line,
+                content,
+            } => {
                 let lines: Vec<&str> = code.lines().collect();
                 let mut result = String::new();
                 for (i, line) in lines.iter().enumerate() {
@@ -666,7 +772,10 @@ impl AstAdapter for TreeSitterAstAdapter {
                 let mut results = Vec::new();
                 for (i, line) in code.lines().enumerate() {
                     if line.contains(symbol) {
-                        results.push((i + 1, format!("Reference to '{}' at line {}", symbol, i + 1)));
+                        results.push((
+                            i + 1,
+                            format!("Reference to '{}' at line {}", symbol, i + 1),
+                        ));
                     }
                 }
                 results

@@ -35,7 +35,7 @@ pub struct PsResult {
 pub struct PsConfig {
     /// 使用 PowerShell Core (跨平台) 还是 Windows PowerShell
     pub use_pwsh: bool,
-    
+
     /// 额外模块路径
     pub module_paths: Vec<String>,
 
@@ -53,7 +53,7 @@ impl Default for PsConfig {
     fn default() -> Self {
         // 自动检测: 优先使用 pwsh (PowerShell Core)
         let use_pwsh = which::which("pwsh").is_ok();
-        
+
         Self {
             use_pwsh,
             module_paths: vec![],
@@ -79,15 +79,21 @@ pub struct PowerShellBridge {
 }
 
 impl Default for PowerShellBridge {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PowerShellBridge {
     pub fn new() -> Self {
-        Self { config: PsConfig::default() }
+        Self {
+            config: PsConfig::default(),
+        }
     }
 
-    pub fn with_config(config: PsConfig) -> Self { Self { config } }
+    pub fn with_config(config: PsConfig) -> Self {
+        Self { config }
+    }
 
     /// 执行 PowerShell 命令
     ///
@@ -101,7 +107,11 @@ impl PowerShellBridge {
         let start = std::time::Instant::now();
 
         // 确定可执行文件
-        let exe = if self.config.use_pwsh { "pwsh" } else { "powershell" };
+        let exe = if self.config.use_pwsh {
+            "pwsh"
+        } else {
+            "powershell"
+        };
 
         // 构建完整命令 (包装在 JSON 序列化中以便解析输出)
         let full_script = format!(
@@ -122,16 +132,20 @@ impl PowerShellBridge {
 
         let mut cmd = tokio::process::Command::new(exe);
         cmd.arg("-NoProfile")
-           .arg("-NonInteractive")
-           .arg("-Command")
-           .arg(&wrapped)
-           .stdout(std::process::Stdio::piped())
-           .stderr(std::process::Stdio::piped())
-           .kill_on_drop(true);
+            .arg("-NonInteractive")
+            .arg("-Command")
+            .arg(&wrapped)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
 
         // 设置超时
         let result = if self.config.timeout_secs > 0 {
-            tokio::time::timeout(std::time::Duration::from_secs(self.config.timeout_secs), cmd.output()).await
+            tokio::time::timeout(
+                std::time::Duration::from_secs(self.config.timeout_secs),
+                cmd.output(),
+            )
+            .await
         } else {
             Ok(cmd.output().await)
         };
@@ -150,12 +164,22 @@ impl PowerShellBridge {
                         Ok(serde_json::Value::Object(obj)) => vec![serde_json::json!(obj)],
                         Ok(_) | Err(_) => vec![], // 其他JSON类型或解析错误, 作为纯文本处理
                     }
-                } else { vec![] };
+                } else {
+                    vec![]
+                };
 
                 Ok(PsResult {
                     success: exit_code_raw == Some(0),
-                    output: if objects.is_empty() { stdout.clone() } else { String::new() },
-                    error: if !stderr.trim().is_empty() { Some(stderr) } else { None },
+                    output: if objects.is_empty() {
+                        stdout.clone()
+                    } else {
+                        String::new()
+                    },
+                    error: if !stderr.trim().is_empty() {
+                        Some(stderr)
+                    } else {
+                        None
+                    },
                     objects,
                     exit_code: exit_code_raw.unwrap_or(-1),
                     duration_ms: start.elapsed().as_millis() as u64,
@@ -167,7 +191,10 @@ impl PowerShellBridge {
                     Ok(PsResult {
                         success: false,
                         output: String::new(),
-                        error: Some(format!("PowerShell execution timed out after {}s", self.config.timeout_secs)),
+                        error: Some(format!(
+                            "PowerShell execution timed out after {}s",
+                            self.config.timeout_secs
+                        )),
                         objects: vec![],
                         exit_code: -1,
                         duration_ms: start.elapsed().as_millis() as u64,
@@ -180,7 +207,10 @@ impl PowerShellBridge {
     }
 
     /// 执行并获取单个标量值
-    pub async fn execute_scalar<T: serde::de::DeserializeOwned>(&self, script: &str) -> Result<T, String> {
+    pub async fn execute_scalar<T: serde::de::DeserializeOwned>(
+        &self,
+        script: &str,
+    ) -> Result<T, String> {
         let result = self.execute(script).await?;
 
         if result.objects.len() >= 1 {
@@ -208,7 +238,10 @@ impl PowerShellBridge {
     }
 
     /// 快捷方法: 列出进程
-    pub async fn list_processes(&self, name_filter: Option<&str>) -> Result<Vec<ProcessInfo>, String> {
+    pub async fn list_processes(
+        &self,
+        name_filter: Option<&str>,
+    ) -> Result<Vec<ProcessInfo>, String> {
         let filter = name_filter.unwrap_or("*");
         let script = format!(
             "Get-Process '{}' -ErrorAction SilentlyContinue \

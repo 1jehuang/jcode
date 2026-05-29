@@ -13,8 +13,8 @@
 //! - `carpai` binary must be built and in PATH
 //! - No external services required (uses mock provider)
 
-use crate::helpers::*;
 use crate::fixtures::*;
+use crate::helpers::*;
 
 /// Test: CLI starts successfully in local mode
 ///
@@ -23,7 +23,7 @@ use crate::fixtures::*;
 /// - Initial output contains expected prompts
 /// - Process is responsive within timeout
 #[tokio::test]
-#[ignore]  // Requires built binary; run with --include-ignored
+#[ignore] // Requires built binary; run with --include-ignored
 async fn cli_local_starts_successfully() -> Result<()> {
     let mut report = AssertionReport::new("cli_local_starts_successfully");
 
@@ -42,7 +42,7 @@ async fn cli_local_starts_successfully() -> Result<()> {
     } else {
         TestAssertion::failed(
             "No initial output received",
-            "CLI may not have started properly or timed out"
+            "CLI may not have started properly or timed out",
         )
     });
 
@@ -51,7 +51,10 @@ async fn cli_local_starts_successfully() -> Result<()> {
     report.add(if is_alive {
         TestAssertion::passed("CLI process is running")
     } else {
-        TestAssertion::failed("CLI process exited unexpectedly", "Process died during startup")
+        TestAssertion::failed(
+            "CLI process exited unexpectedly",
+            "Process died during startup",
+        )
     });
 
     // Cleanup
@@ -89,7 +92,10 @@ async fn cli_local_send_message_and_receive_reply() -> Result<()> {
 
     // Send test message
     send_input(&mut cli_process.child, SIMPLE_GREETING).await?;
-    report.add(TestAssertion::passed(format!("Sent message: '{}'", SIMPLE_GREETING)));
+    report.add(TestAssertion::passed(format!(
+        "Sent message: '{}'",
+        SIMPLE_GREETING
+    )));
 
     // Wait for response with generous timeout
     let response = read_output(&mut cli_process.child, Duration::from_secs(30)).await?;
@@ -97,19 +103,19 @@ async fn cli_local_send_message_and_receive_reply() -> Result<()> {
     // Validate response
     let has_content = ResponsePatterns::has_content(&response);
     report.add(if has_content {
-        TestAssertion::passed(format!(
-            "Received response ({} bytes)",
-            response.len()
-        ))
+        TestAssertion::passed(format!("Received response ({} bytes)", response.len()))
     } else {
         TestAssertion::failed(
             "Response appears empty or too short",
-            format!("Actual length: {} bytes", response.len())
+            format!("Actual length: {} bytes", response.len()),
         )
     });
 
     // Log response for debugging (truncated)
-    tracing::info!("CLI Local Mode Response:\n{}", truncate_for_log(&response, 300));
+    tracing::info!(
+        "CLI Local Mode Response:\n{}",
+        truncate_for_log(&response, 300)
+    );
 
     // Cleanup
     stop_server(&mut cli_process).await?;
@@ -137,7 +143,11 @@ async fn cli_local_session_persists_to_disk() -> Result<()> {
     let dir_existed_before = session_dir.exists();
     report.add(TestAssertion::passed(format!(
         "Session directory ready: {}",
-        if dir_existed_before { "exists" } else { "will be created" }
+        if dir_existed_before {
+            "exists"
+        } else {
+            "will be created"
+        }
     )));
 
     // Start CLI and have brief interaction
@@ -169,7 +179,7 @@ async fn cli_local_session_persists_to_disk() -> Result<()> {
     } else {
         TestAssertion::failed(
             "No session files found",
-            format!("Expected files in: {}", session_dir.display())
+            format!("Expected files in: {}", session_dir.display()),
         )
     });
 
@@ -226,7 +236,7 @@ async fn cli_local_multi_turn_conversation() -> Result<()> {
     } else {
         TestAssertion::warning(
             "Context may not have been maintained",
-            "Second response didn't explicitly mention 'Alice' (may depend on provider)"
+            "Second response didn't explicitly mention 'Alice' (may depend on provider)",
         )
     });
 
@@ -271,7 +281,10 @@ async fn cli_local_graceful_shutdown() -> Result<()> {
     report.add(if !still_running_after_kill {
         TestAssertion::passed("Process fully stopped")
     } else {
-        TestAssertion::failed("Process still running after kill", "Potential resource leak")
+        TestAssertion::failed(
+            "Process still running after kill",
+            "Potential resource leak",
+        )
     });
 
     env.cleanup()?;

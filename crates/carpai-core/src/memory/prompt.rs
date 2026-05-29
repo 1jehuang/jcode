@@ -2,7 +2,6 @@
 //! Memory Prompt - Memory-aware prompt construction
 
 #[allow(dead_code)]
-
 use crate::memory::core_types::{EnhancedMemoryEntry, MemoryScope};
 
 /// Inject memory context into prompts
@@ -30,17 +29,22 @@ impl MemoryPromptBuilder {
     }
 
     /// Build prompt with memory context
-    pub fn build_with_memories(&self, base_prompt: &str, memories: &[EnhancedMemoryEntry]) -> String {
+    pub fn build_with_memories(
+        &self,
+        base_prompt: &str,
+        memories: &[EnhancedMemoryEntry],
+    ) -> String {
         let mut prompt = base_prompt.to_string();
-        
+
         if !memories.is_empty() {
             prompt.push_str("\n\n## Relevant Context from Memory\n\n");
-            
-            let relevant: Vec<&EnhancedMemoryEntry> = memories.iter()
+
+            let relevant: Vec<&EnhancedMemoryEntry> = memories
+                .iter()
                 .filter(|m| self.include_scope.contains(&m.scope))
                 .take(self.max_memories)
                 .collect();
-            
+
             for (i, memory) in relevant.iter().enumerate() {
                 prompt.push_str(&format!(
                     "{}. [{}] {}\n",
@@ -50,7 +54,7 @@ impl MemoryPromptBuilder {
                 ));
             }
         }
-        
+
         prompt
     }
 }
@@ -70,22 +74,20 @@ mod tests {
     #[test]
     fn test_build_prompt_with_memories() {
         let builder = MemoryPromptBuilder::new();
-        
-        let memories = vec![
-            EnhancedMemoryEntry {
-                id: "mem1".to_string(),
-                content: "Important fact 1".to_string(),
-                embedding: None,
-                metadata: HashMap::new(),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
-                scope: MemoryScope::Global,
-                trust_level: crate::memory::core_types::TrustLevel::High,
-                access_count: 0,
-                last_accessed: None,
-            },
-        ];
-        
+
+        let memories = vec![EnhancedMemoryEntry {
+            id: "mem1".to_string(),
+            content: "Important fact 1".to_string(),
+            embedding: None,
+            metadata: HashMap::new(),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            scope: MemoryScope::Global,
+            trust_level: crate::memory::core_types::TrustLevel::High,
+            access_count: 0,
+            last_accessed: None,
+        }];
+
         let prompt = builder.build_with_memories("Base question", &memories);
         assert!(prompt.contains("Base question"));
         assert!(prompt.contains("Important fact 1"));

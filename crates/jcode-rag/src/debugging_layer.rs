@@ -1,21 +1,19 @@
 //! Layer 5: Debugging Layer - Log Injection + Breakpoint Management
 
+use anyhow::Result;
+use chrono::{DateTime, Utc};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use parking_lot::RwLock;
-use serde::{Deserialize, Serialize};
-use anyhow::Result;
-use chrono::{DateTime, Utc};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use crate::{
-    PhaseResult, PhaseName, PhaseOutput, SurgicalRequest,
-    LogInjection, LogLevel, InjectionLocation,
-    BreakpointInfo, BreakpointLocation,
-    ExecutionTrace, ExecutionStep, StepType, PathLocation, TraceConfig,
-    DebuggingLayer,
+    BreakpointInfo, BreakpointLocation, DebuggingLayer, ExecutionStep, ExecutionTrace,
+    InjectionLocation, LogInjection, LogLevel, PathLocation, PhaseName, PhaseOutput, PhaseResult,
+    StepType, SurgicalRequest, TraceConfig,
 };
 
 /// Debugging configuration
@@ -68,7 +66,7 @@ impl ObservabilityManager {
 
     pub fn create_session(&self, request: &SurgicalRequest) -> Result<String> {
         let session_id = format!("debug_{}", Uuid::new_v4());
-        
+
         let session = DebugSession {
             session_id: session_id.clone(),
             request_id: request.request_id.clone(),
@@ -79,8 +77,10 @@ impl ObservabilityManager {
             execution_traces: Vec::new(),
         };
 
-        self.active_sessions.write().insert(session_id.clone(), session);
-        
+        self.active_sessions
+            .write()
+            .insert(session_id.clone(), session);
+
         Ok(session_id)
     }
 
@@ -94,7 +94,7 @@ impl ObservabilityManager {
         }
 
         let mut injections = Vec::new();
-        
+
         for file in files {
             // Simple implementation: add debug logging at function entries
             let injection = LogInjection {
@@ -109,7 +109,7 @@ impl ObservabilityManager {
                 condition: None,
                 is_active: true,
             };
-            
+
             injections.push(injection);
         }
 
@@ -131,7 +131,7 @@ impl ObservabilityManager {
         }
 
         let mut breakpoints = Vec::new();
-        
+
         for (i, location) in locations.iter().enumerate() {
             let bp = BreakpointInfo {
                 id: format!("bp_{}", i),
@@ -140,7 +140,7 @@ impl ObservabilityManager {
                 hit_count: 0,
                 enabled: true,
             };
-            
+
             breakpoints.push(bp);
         }
 
@@ -158,7 +158,7 @@ impl ObservabilityManager {
         _trace_config: TraceConfig,
     ) -> Result<String> {
         let trace_id = format!("trace_{}", Uuid::new_v4());
-        
+
         // Create empty trace
         let trace = ExecutionTrace {
             trace_id: trace_id.clone(),
@@ -175,9 +175,12 @@ impl ObservabilityManager {
     }
 
     pub async fn complete_session(&self, session_id: &str) -> Result<DebugSession> {
-        let session = self.active_sessions.write().remove(session_id)
+        let session = self
+            .active_sessions
+            .write()
+            .remove(session_id)
             .ok_or_else(|| anyhow::anyhow!("Session not found"))?;
-        
+
         Ok(session)
     }
 
@@ -198,7 +201,7 @@ impl DebuggingLayer for ObservabilityManager {
         info!(request_id = %request.request_id, "Injecting debug information");
 
         let session_id = self.create_session(request)?;
-        
+
         // Collect affected files from phases (simplified)
         let files: Vec<PathBuf> = match &request.target {
             crate::TargetScope::SingleFile { path } => vec![path.clone()],
@@ -248,8 +251,8 @@ impl DebuggingLayer for ObservabilityManager {
         let temp_request = SurgicalRequest {
             request_id: format!("trace_{}", Utc::now().timestamp()),
             intent: "Execution trace capture".to_string(),
-            target: crate::TargetScope::EntireProject { 
-                root: PathBuf::from(".") 
+            target: crate::TargetScope::EntireProject {
+                root: PathBuf::from("."),
             },
             priority: crate::Priority::Normal,
             safety_mode: crate::SafetyMode::ReadOnly,
@@ -258,8 +261,10 @@ impl DebuggingLayer for ObservabilityManager {
         };
 
         let session_id = self.create_session(&temp_request)?;
-        let trace_id = self.start_execution_trace(&session_id, trace_config).await?;
-        
+        let trace_id = self
+            .start_execution_trace(&session_id, trace_config)
+            .await?;
+
         // Simulate some delay for trace collection
         tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
 

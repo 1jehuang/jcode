@@ -18,31 +18,28 @@
 //   - src/services/mcp/channelNotification.ts (200+行) — 权限中继
 // ════════════════════════════════════════════════════════════════
 
-mod types;
-mod transport;
+pub mod auth;
 mod client;
 mod connection_manager;
-mod tool_registry;
-mod sampling;
 mod permissions;
-pub mod auth;
+mod sampling;
+mod tool_registry;
+mod transport;
+mod types;
 
-pub use types::*;
-pub use transport::*;
 pub use client::MCPClient;
-pub use connection_manager::{
-    ConnectionManager,
-    ReconnectPolicy,
-};
-pub use types::ConnectionState;
-pub use tool_registry::{MCPToolRegistry, ToolCacheEntry};
-pub use sampling::SamplingHandler;
+pub use connection_manager::{ConnectionManager, ReconnectPolicy};
 pub use permissions::{
-    McpConnectionPermissionConfig, PermissionLevel, PermissionCheckResult, ToolPermissionRule,
+    McpConnectionPermissionConfig, PermissionCheckResult, PermissionLevel, ToolPermissionRule,
 };
+pub use sampling::SamplingHandler;
+pub use tool_registry::{MCPToolRegistry, ToolCacheEntry};
+pub use transport::*;
+pub use types::ConnectionState;
+pub use types::*;
 
 /// 默认连接超时 (ms)
-pub const DEFAULT_CONNECTION_TIMEOUT_MS: u64 = 30_000;  // 30s
+pub const DEFAULT_CONNECTION_TIMEOUT_MS: u64 = 30_000; // 30s
 
 /// 默认重连策略: 最大5次, 初始1s, 最大30s
 pub const DEFAULT_MAX_RECONNECT_ATTEMPTS: u32 = 5;
@@ -50,15 +47,15 @@ pub const DEFAULT_INITIAL_BACKOFF_MS: u64 = 1_000;
 pub const DEFAULT_MAX_BACKOFF_MS: u64 = 30_000;
 
 /// 进程优雅退出序列时间 (ms)
-pub const PROCESS_GRACEFUL_SHUTDOWN_MS: u64 = 100;   // SIGINT 后等待
-pub const PROCESS_FORCE_SHUTDOWN_MS: u64 = 400;      // SIGTERM 后等待
-pub const PROCESS_KILL_TIMEOUT_MS: u64 = 1000;       // 最终 SIGKILL
+pub const PROCESS_GRACEFUL_SHUTDOWN_MS: u64 = 100; // SIGINT 后等待
+pub const PROCESS_FORCE_SHUTDOWN_MS: u64 = 400; // SIGTERM 后等待
+pub const PROCESS_KILL_TIMEOUT_MS: u64 = 1000; // 最终 SIGKILL
 
 /// 最大错误次数后强制重连
 pub const MAX_ERRORS_BEFORE_RECONNECT: usize = 3;
 
 /// 工具缓存 TTL (秒) — 超时后重新 fetchTools
-pub const TOOL_CACHE_TTL_SECS: u64 = 300;  // 5 min
+pub const TOOL_CACHE_TTL_SECS: u64 = 300; // 5 min
 
 #[cfg(test)]
 mod tests {
@@ -68,10 +65,10 @@ mod tests {
     fn test_transport_type_parsing() {
         let t = TransportType::from_str("stdio");
         assert_eq!(t, TransportType::Stdio);
-        
+
         let t = TransportType::from_str("sse");
         assert_eq!(t, TransportType::Sse);
-        
+
         let t = TransportType::from_str("http");
         assert_eq!(t, TransportType::Http);
     }
@@ -79,16 +76,16 @@ mod tests {
     #[test]
     fn test_reconnect_policy_backoff() {
         let policy = ReconnectPolicy::default();
-        
+
         // 第1次: ~1000ms
         let d1 = policy.backoff_delay(1);
         assert!(d1 >= Duration::from_millis(800));
         assert!(d1 <= Duration::from_millis(1200));
-        
+
         // 第4次: 应该更长
         let d4 = policy.backoff_delay(4);
         assert!(d4 > d1);
-        
+
         // 超过最大尝试次数返回 None
         assert!(policy.backoff_delay(6).is_none());
     }
@@ -99,16 +96,16 @@ mod tests {
         let s1 = ConnectionState::Pending;
         assert!(!s1.is_connected());
         assert!(!s1.is_terminal());
-        
+
         let s2 = ConnectionState::Connected {
             capabilities: Default::default(),
             server_info: None,
         };
         assert!(s2.is_connected());
-        
-        let s3 = ConnectionState::Failed { 
-            error: "test".to_string(), 
-            retryable: true 
+
+        let s3 = ConnectionState::Failed {
+            error: "test".to_string(),
+            retryable: true,
         };
         assert!(s3.can_reconnect());
     }

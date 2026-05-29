@@ -44,7 +44,11 @@ impl Fix {
         }
         // Direct write; consider using bridge + multi-file-edit for full atomicity
         tokio::fs::write(path, &new).await?;
-        tracing::info!("Applied fix: {} — replaced in {}", self.description, self.file);
+        tracing::info!(
+            "Applied fix: {} — replaced in {}",
+            self.description,
+            self.file
+        );
         Ok(())
     }
 
@@ -62,7 +66,13 @@ impl Fix {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FixType {
-    TypeAnnotation, AddField, RenameField, AddImport, ChangeParam, AddReturn, RemoveUnused,
+    TypeAnnotation,
+    AddField,
+    RenameField,
+    AddImport,
+    ChangeParam,
+    AddReturn,
+    RemoveUnused,
 }
 
 /// Self-correction loop — detect -> generate contextual fixes -> verify
@@ -74,11 +84,17 @@ pub struct SelfCorrectionLoop {
 
 impl SelfCorrectionLoop {
     pub fn new(max_rounds: u32) -> Self {
-        Self { max_rounds, ai_fix_provider: None }
+        Self {
+            max_rounds,
+            ai_fix_provider: None,
+        }
     }
 
     pub fn with_ai_provider(max_rounds: u32, provider: Arc<dyn AiFixProvider>) -> Self {
-        Self { max_rounds, ai_fix_provider: Some(provider) }
+        Self {
+            max_rounds,
+            ai_fix_provider: Some(provider),
+        }
     }
 
     pub async fn run(
@@ -97,12 +113,15 @@ impl SelfCorrectionLoop {
                 return Ok(current_edits);
             }
 
-            let error_sig: Vec<String> = errors.iter()
+            let error_sig: Vec<String> = errors
+                .iter()
                 .map(|e| format!("{}:{}:{}", e.file, e.line, e.error_code))
                 .collect();
 
             if previous_error_signatures == error_sig {
-                tracing::warn!("Self-correction loop: same errors, stopping to avoid infinite loop");
+                tracing::warn!(
+                    "Self-correction loop: same errors, stopping to avoid infinite loop"
+                );
                 break;
             }
             previous_error_signatures = error_sig;
@@ -114,12 +133,19 @@ impl SelfCorrectionLoop {
                 for request in &ai_requests {
                     match ai_provider.suggest_fix(request).await {
                         Some(fix) => {
-                            if !fixes.iter().any(|f| f.file == fix.file && f.line == fix.line) {
+                            if !fixes
+                                .iter()
+                                .any(|f| f.file == fix.file && f.line == fix.line)
+                            {
                                 fixes.push(fix);
                             }
                         }
                         None => {
-                            tracing::debug!("AI could not suggest a fix for {}:{}", request.file, request.line);
+                            tracing::debug!(
+                                "AI could not suggest a fix for {}:{}",
+                                request.file,
+                                request.line
+                            );
                         }
                     }
                 }
@@ -151,17 +177,22 @@ impl SelfCorrectionLoop {
             let line_content = self.read_error_line(&err.file, err.line as usize);
             if err.error_code.contains("E0308") {
                 fixes.push(Fix {
-                    file: err.file.clone(), line: err.line,
+                    file: err.file.clone(),
+                    line: err.line,
                     description: format!("Type mismatch: {}", err.message),
                     old_code: line_content.clone(),
-                    new_code: format!("/* TODO: fix type mismatch — {} */
-{}", err.message, line_content),
+                    new_code: format!(
+                        "/* TODO: fix type mismatch — {} */
+{}",
+                        err.message, line_content
+                    ),
                     fix_type: FixType::TypeAnnotation,
                 });
             }
             if err.error_code.contains("E0063") {
                 fixes.push(Fix {
-                    file: err.file.clone(), line: err.line,
+                    file: err.file.clone(),
+                    line: err.line,
                     description: "Missing struct field".into(),
                     old_code: line_content.clone(),
                     new_code: format!("{} /* TODO: add missing field */", line_content),
@@ -169,20 +200,29 @@ impl SelfCorrectionLoop {
                 });
             }
             if err.error_code.contains("E0425") {
-                let symbol = err.message.split_whitespace().last()
-                    .unwrap_or("unknown").to_string();
+                let symbol = err
+                    .message
+                    .split_whitespace()
+                    .last()
+                    .unwrap_or("unknown")
+                    .to_string();
                 fixes.push(Fix {
-                    file: err.file.clone(), line: err.line,
+                    file: err.file.clone(),
+                    line: err.line,
                     description: format!("Cannot find value: {}", err.message),
                     old_code: line_content.clone(),
-                    new_code: format!("use {};
-{}", symbol, line_content),
+                    new_code: format!(
+                        "use {};
+{}",
+                        symbol, line_content
+                    ),
                     fix_type: FixType::AddImport,
                 });
             }
             if !err.error_code.is_empty() && fixes.iter().all(|f| f.line != err.line) {
                 fixes.push(Fix {
-                    file: err.file.clone(), line: err.line,
+                    file: err.file.clone(),
+                    line: err.line,
                     description: format!("Compiler error {}: {}", err.error_code, err.message),
                     old_code: line_content,
                     new_code: String::new(),
@@ -196,13 +236,20 @@ impl SelfCorrectionLoop {
     fn read_error_line(&self, file: &str, line: usize) -> String {
         std::fs::read_to_string(file)
             .ok()
-            .and_then(|content| content.lines().nth(line.saturating_sub(1)).map(|l| l.to_string()))
+            .and_then(|content| {
+                content
+                    .lines()
+                    .nth(line.saturating_sub(1))
+                    .map(|l| l.to_string())
+            })
             .unwrap_or_default()
     }
 
     fn apply_fixes(&self, edits: Vec<AstEdit>, fixes: &[Fix]) -> Vec<AstEdit> {
         for fix in fixes {
-            if fix.old_code.is_empty() { continue; }
+            if fix.old_code.is_empty() {
+                continue;
+            }
             let path = std::path::Path::new(&fix.file);
             if path.exists() {
                 if let Ok(content) = std::fs::read_to_string(path) {
@@ -225,15 +272,23 @@ impl SelfCorrectionLoop {
         for err in errors {
             let context_line = self.read_error_line(&err.file, err.line as usize);
             let surrounding = self.read_surrounding_lines(&err.file, err.line as usize, 2);
-            let fix_type = if err.error_code.contains("E0308") { FixType::TypeAnnotation }
-                else if err.error_code.contains("E0063") { FixType::AddField }
-                else if err.error_code.contains("E0425") { FixType::AddImport }
-                else { FixType::ChangeParam };
+            let fix_type = if err.error_code.contains("E0308") {
+                FixType::TypeAnnotation
+            } else if err.error_code.contains("E0063") {
+                FixType::AddField
+            } else if err.error_code.contains("E0425") {
+                FixType::AddImport
+            } else {
+                FixType::ChangeParam
+            };
             requests.push(AiFixRequest {
-                file: err.file.clone(), line: err.line,
+                file: err.file.clone(),
+                line: err.line,
                 error_code: err.error_code.clone(),
                 error_message: err.message.clone(),
-                context_line, context_surrounding: surrounding, suggested_fix_type: fix_type,
+                context_line,
+                context_surrounding: surrounding,
+                suggested_fix_type: fix_type,
             });
         }
         requests

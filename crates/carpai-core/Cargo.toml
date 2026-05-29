@@ -62,9 +62,16 @@ lru = "0.12"
 # Text diffing
 similar = "2"
 
+# System info
+sysinfo = "0.30"
+
 # Workspace crates
+jcode-memory-types = { path = "../jcode-memory-types" }
 jcode-message-types = { path = "../jcode-message-types" }
+jcode-storage = { path = "../jcode-storage" }
 jcode-provider-core = { path = "../jcode-provider-core" }
+jcode-cross-file-repair = { path = "../jcode-cross-file-repair" }
+jcode-tool-core = { path = "../jcode-tool-core" }
 
 [dev-dependencies]
 tokio-test = "0.4"

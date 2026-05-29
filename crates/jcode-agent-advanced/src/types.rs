@@ -3,15 +3,14 @@
 // 对应 Claude Code: src/query.ts State 类型 (L201-217)
 // ════════════════════════════════════════════════════════════════
 
-use std::collections::HashMap;
-use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::time::Duration;
 
-use jcode_types::*;
-use jcode_provider_core::models::*;
-
-use crate::abort_controller::{AbortController, AbortSignal, AbortReason};
+use crate::abort_controller::{AbortController, AbortReason, AbortSignal};
 use crate::model_fallback::FallbackTrigger;
+use crate::{ABORT_GRACE_PERIOD_MS, MAX_PARALLEL_TOOLS};
+use jcode_types::*;
 
 /// 工具执行结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,7 +30,7 @@ impl ToolResult {
             duration_ms: 0,
         }
     }
-    
+
     pub fn error(tool_call_id: String, error: String) -> Self {
         Self {
             tool_call_id,
@@ -66,31 +65,31 @@ pub type ModelId = String;
 pub struct AgentLoopState {
     /// 完整消息历史 (system + user + assistant + tool)
     pub messages: Vec<Message>,
-    
+
     /// 工具使用上下文 (含 abort controller)
     pub tool_use_context: ToolUseContext,
-    
+
     /// 自动压缩追踪状态
     pub auto_compact_tracking: Option<AutoCompactTrackingState>,
-    
+
     /// maxOutputTokens 恢复计数器
     pub max_output_tokens_recovery_count: u32,
-    
+
     /// 是否已尝试 reactive compact
     pub has_attempted_reactive_compact: bool,
-    
+
     /// 动态覆盖的输出 token 限制
     pub max_output_tokens_override: Option<u32>,
-    
+
     /// 待处理的工具摘要 Promise
     pub pending_tool_use_summary: Option<String>,
-    
+
     /// Stop hook 是否激活
     pub stop_hook_active: bool,
-    
+
     /// 当前轮次计数
     pub turn_count: u32,
-    
+
     /// 上次 continue 的原因
     pub last_transition: Option<ContinueReason>,
 }
@@ -100,13 +99,13 @@ pub struct AgentLoopState {
 pub struct ToolUseContext {
     /// Abort 控制器 — 流式响应中断的核心
     pub abort_controller: AbortController,
-    
+
     /// 当前活跃的工具调用 ID 列表
     pub active_tool_ids: Vec<String>,
-    
+
     /// 已完成的工具结果
     pub completed_results: HashMap<String, ToolResult>,
-    
+
     /// 工具执行超时设置
     pub default_tool_timeout: Duration,
 }
@@ -120,11 +119,11 @@ impl ToolUseContext {
             default_tool_timeout: Duration::from_secs(120),
         }
     }
-    
+
     pub fn signal(&self) -> &AbortSignal {
         self.abort_controller.signal()
     }
-    
+
     pub fn abort(&self, reason: AbortReason) {
         self.abort_controller.abort(reason);
     }
@@ -135,13 +134,13 @@ impl ToolUseContext {
 pub struct AutoCompactTrackingState {
     /// 上次 compact 的消息数量
     pub last_compact_message_count: usize,
-    
+
     /// 累计 compact 次数
     pub total_compacts: u32,
-    
+
     /// 是否已触发过 snip compact
     pub snip_triggered: bool,
-    
+
     /// 是否已触发过 collapse
     pub collapse_triggered: bool,
 }
@@ -184,57 +183,87 @@ pub enum LoopEvent {
     // === 阶段 1: API 调用相关 ===
     /// 开始发起 LLM 请求
     StreamRequestStart { model: String, input_tokens: u32 },
-    
+
     /// 收到第一个 token (TTFT - Time To First Token)
     FirstTokenReceived { latency_ms: u64 },
-    
+
     /// 流式 content block delta
-    ContentBlockDelta { 
-        index: usize, 
+    ContentBlockDelta {
+        index: usize,
         text: String,
         is_thinking: bool,
     },
-    
+
     /// 流式 tool_use 开始
-    ToolUseStarted { id: String, name: String, input: serde_json::Value },
-    
+    ToolUseStarted {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+    },
+
     /// 流式结束 (完整消息)
     MessageComplete { message: AssistantMessage },
-    
+
     // === 阶段 2: 工具执行相关 ===
     /// 工具执行开始
     ToolExecutionStart { id: String, name: String },
-    
+
     /// 工具执行进度更新
-    ToolProgress { id: String, progress: f64, detail: Option<String> },
-    
+    ToolProgress {
+        id: String,
+        progress: f64,
+        detail: Option<String>,
+    },
+
     /// 工具执行完成
     ToolResultReady { result: ToolResult },
-    
+
     /// 工具执行失败
-    ToolExecutionFailed { id: String, error: String, retryable: bool },
-    
+    ToolExecutionFailed {
+        id: String,
+        error: String,
+        retryable: bool,
+    },
+
     // === 阶段 3: 系统事件 ===
     /// 正在执行 compact
     CompactStarted { strategy: CompactStrategy },
-    
+
     /// Compact 完成
-    CompactCompleted { messages_removed: usize, new_count: usize },
-    
+    CompactCompleted {
+        messages_removed: usize,
+        new_count: usize,
+    },
+
     /// 模型降级触发
-    ModelFallbackTriggered { from: String, to: String, reason: FallbackTrigger },
-    
+    ModelFallbackTriggered {
+        from: String,
+        to: String,
+        reason: FallbackTrigger,
+    },
+
     /// 重试开始
-    RetryAttempt { attempt: u32, max: u32, delay_ms: u64 },
-    
+    RetryAttempt {
+        attempt: u32,
+        max: u32,
+        delay_ms: u64,
+    },
+
     /// Token 使用统计
-    TokenUsageUpdate { input_tokens: u32, output_tokens: u32, cache_hit_tokens: u32 },
-    
+    TokenUsageUpdate {
+        input_tokens: u32,
+        output_tokens: u32,
+        cache_hit_tokens: u32,
+    },
+
     /// 成本追踪更新
     CostUpdate { total_cost: f64, session_cost: f64 },
-    
+
     /// 警告信息
-    Warning { level: WarningLevel, message: String },
+    Warning {
+        level: WarningLevel,
+        message: String,
+    },
 }
 
 /// 警告级别
@@ -267,43 +296,43 @@ pub enum CompactStrategy {
 pub struct AgentLoopConfig {
     /// 单次会话最大轮次 (默认 100)
     pub max_turns: u32,
-    
+
     /// 并行工具调用最大并发数 (默认 5)
     pub max_parallel_tools: usize,
-    
+
     /// 工具执行默认超时 (秒) (默认 120s)
     pub tool_timeout_secs: u64,
-    
+
     /// API 调用超时 (秒) (默认 300s)
     pub api_timeout_secs: u64,
-    
+
     /// 启用自动 compact
     pub enable_auto_compact: bool,
-    
+
     /// 触发 auto-compact 的消息阈值
     pub auto_compact_threshold: usize,
-    
+
     /// 最大输出 token 限制
     pub max_output_tokens: u32,
-    
+
     /// 最大恢复尝试次数
     pub max_output_tokens_recoveries: u32,
-    
+
     /// 启用模型降级
     pub enable_model_fallback: bool,
-    
+
     /// 降级链配置 (按优先级排序的模型列表)
     pub fallback_models: Vec<ModelId>,
-    
+
     /// 成本预算上限 (美元), None = 无限制
     pub cost_budget_usd: Option<f64>,
-    
+
     /// 启用流式中断
     pub enable_streaming_abort: bool,
-    
+
     /// Abort grace period (ms)
     pub abort_grace_period_ms: u64,
-    
+
     /// 启用 split prompt 缓存优化
     pub enable_split_prompt_caching: bool,
 }
@@ -316,11 +345,11 @@ impl Default for AgentLoopConfig {
             tool_timeout_secs: 120,
             api_timeout_secs: 300,
             enable_auto_compact: true,
-            auto_compact_threshold: 50,  // 50 条消息触发 compact
+            auto_compact_threshold: 50, // 50 条消息触发 compact
             max_output_tokens: 16384,
             max_output_tokens_recoveries: 3,
             enable_model_fallback: true,
-            fallback_models: Vec::new(),  // 从外部注入
+            fallback_models: Vec::new(), // 从外部注入
             cost_budget_usd: None,
             enable_streaming_abort: true,
             abort_grace_period_ms: ABORT_GRACE_PERIOD_MS,

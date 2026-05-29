@@ -22,7 +22,7 @@ pub mod discovery;
 pub mod presets;
 pub mod validation;
 
-pub use config::{JcodeConfig, ConfigProfile};
+pub use config::{ConfigProfile, JcodeConfig};
 pub use discovery::{EnvironmentDetector, SystemCapabilities};
-pub use presets::{QuickStartPreset, OptimizationPreset};
+pub use presets::{OptimizationPreset, QuickStartPreset};
 pub use validation::{ConfigValidator, ValidationWarning};

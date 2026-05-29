@@ -51,16 +51,16 @@ pub struct ReplResult {
 pub struct ReplConfig {
     /// 默认超时 (秒), 0 = 不限制
     pub timeout_secs: u64,
-    
+
     /// 最大输出大小 (字节), 0 = 不限制
     pub max_output_bytes: usize,
-    
+
     /// 是否允许网络访问
     pub allow_network: bool,
-    
+
     /// 是否允许文件系统写操作
     pub allow_writes: bool,
-    
+
     /// 最大内存使用 (MB), 0 = 不限制
     pub max_memory_mb: usize,
 }
@@ -104,13 +104,9 @@ impl ReplExecutor {
     /// 4. 写入代码 + 执行
     /// 5. 收集输出 + 清理
     /// ```
-    pub async fn execute(
-        &self,
-        code: &str,
-        language: ReplLanguage,
-    ) -> ReplResult {
+    pub async fn execute(&self, code: &str, language: ReplLanguage) -> ReplResult {
         let start = std::time::Instant::now();
-        
+
         // 1. 安全预检
         if let Some(block_reason) = self.safety_precheck(code, language) {
             return ReplResult {
@@ -154,10 +150,10 @@ impl ReplExecutor {
         language: ReplLanguage,
     ) -> Vec<ReplResult> {
         let mut results = Vec::with_capacity(lines.len());
-        
+
         for line in lines {
             let result = self.execute(&line, language).await;
-            
+
             // 如果一行出错，后续行可能依赖它，但仍继续执行
             results.push(result);
         }
@@ -199,19 +195,17 @@ impl ReplExecutor {
         match language {
             ReplLanguage::Python => (
                 "python".into(),
-                vec!["-c".into(), "-u".into(), // -u: unbuffered output
-                     "-S".into(), // 安全模式 (禁用 site-packages import)
-                     // 可选: 隔离参数
+                vec![
+                    "-c".into(),
+                    "-u".into(), // -u: unbuffered output
+                    "-S".into(), // 安全模式 (禁用 site-packages import)
+                                 // 可选: 隔离参数
                 ],
             ),
-            ReplLanguage::JavaScript | ReplLanguage::TypeScript => (
-                "node".into(),
-                vec!["-e".into()],
-            ),
-            ReplLanguage::Ruby => (
-                "ruby".into(),
-                vec!["-e".into()],
-            ),
+            ReplLanguage::JavaScript | ReplLanguage::TypeScript => {
+                ("node".into(), vec!["-e".into()])
+            }
+            ReplLanguage::Ruby => ("ruby".into(), vec!["-e".into()]),
         }
     }
 
@@ -226,12 +220,12 @@ impl ReplExecutor {
         let mut cmd = Command::new(command);
 
         cmd.args(args);
-        
+
         // 安全参数
         if !self.config.allow_network {
             // TODO: 设置网络隔离 (Linux: unshare --net; Windows: firewall rule)
         }
-        
+
         // 超时控制
         if self.config.timeout_secs > 0 {
             cmd.kill_on_drop(true); // drop 时自动 kill
@@ -244,16 +238,14 @@ impl ReplExecutor {
         cmd.stderr(std::process::Stdio::piped());
 
         // 执行并收集输出
-        let output = tokio::time::timeout(
-            Duration::from_secs(self.config.timeout_secs),
-            cmd.output(),
-        ).await;
+        let output =
+            tokio::time::timeout(Duration::from_secs(self.config.timeout_secs), cmd.output()).await;
 
         match output {
             Ok(Ok(result)) => {
                 let stdout = String::from_utf8_lossy(&result.stdout).to_string();
                 let stderr = String::from_utf8_lossy(&result.stderr).to_string();
-                
+
                 let combined = if !stderr.is_empty() && stdout != stderr {
                     format!("{}\n[stderr]\n{}", stdout, stderr)
                 } else {
@@ -264,7 +256,8 @@ impl ReplExecutor {
             }
             Ok(Err(e)) => Err(anyhow::anyhow!("Failed to spawn process: {}", e)),
             Err(_) => Err(anyhow::anyhow!(
-                "Execution timed out after {}s", self.config.timeout_secs
+                "Execution timed out after {}s",
+                self.config.timeout_secs
             )),
         }
     }

@@ -99,6 +99,17 @@ mcp_servers:
     enabled: ${DATADOG_API_KEY:+true}
     description: "Datadog metrics, monitors, logs, and dashboards"
 
+  # Open-AutoGLM - Browser automation, App control, Regression testing
+  open_autoglm:
+    command: python
+    args: ["mcp-servers/open_autoglm/src/server.py"]
+    env:
+      AUTOGLM_API_KEY: ${AUTOGLM_API_KEY}
+      AUTOGLM_SCREENSHOT_DIR: ${CARPAI_DATA_DIR:-~/.carpai}/screenshots
+      AUTOGLM_BASELINE_DIR: ${CARPAI_DATA_DIR:-~/.carpai}/regression_baseline
+    enabled: true
+    description: "Web browser automation + mobile app control + visual regression testing"
+
 # Global MCP configuration options
 config:
   # Timeout in seconds for MCP tool calls

@@ -9,7 +9,7 @@ pub fn extract_session_name(id: &str) -> Option<String> {
 }
 
 pub fn new_memorable_session_id() -> String {
-    format!("session-{}", Uuid::new_v4().simple()[..8].to_lowercase())
+    format!("session-{}", &Uuid::new_v4().to_string()[..8])
 }
 
 pub fn new_memorable_server_id() -> (String, String) {

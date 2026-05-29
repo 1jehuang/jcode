@@ -95,7 +95,9 @@ pub trait BusSubscriber: Send + Debug {
     fn len(&self) -> usize;
 
     /// Whether the channel is empty
-    fn is_empty(&self) -> bool { self.len() == 0 }
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 /// Envelope wrapping each delivered event
@@ -119,12 +121,16 @@ pub struct BusEventEnvelope {
 ///
 /// Note: This trait does NOT need to be object-safe because it's only
 /// used as a generic bound on `EventBus::publish<E: BusEvent>()`.
-pub trait BusEvent: Debug + Send + Sync + Serialize + for<'a> Deserialize<'a> + Clone + 'static {
+pub trait BusEvent:
+    Debug + Send + Sync + Serialize + for<'a> Deserialize<'a> + Clone + 'static
+{
     /// Unique event type identifier (e.g., "session.message_added")
     fn event_type(&self) -> &'static str;
 
     /// Whether this event should be persisted (for durable backends)
-    fn durable(&self) -> bool { false }
+    fn durable(&self) -> bool {
+        false
+    }
 }
 
 // ========================================================================
@@ -142,7 +148,9 @@ pub struct SessionCreated {
     pub timestamp: i64,
 }
 impl BusEvent for SessionCreated {
-    fn event_type(&self) -> &'static str { "session.created" }
+    fn event_type(&self) -> &'static str {
+        "session.created"
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -154,7 +162,9 @@ pub struct SessionMessagesAppended {
     pub timestamp: i64,
 }
 impl BusEvent for SessionMessagesAppended {
-    fn event_type(&self) -> &'static str { "session.messages_appended" }
+    fn event_type(&self) -> &'static str {
+        "session.messages_appended"
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -166,7 +176,9 @@ pub struct SessionStateChanged {
     pub timestamp: i64,
 }
 impl BusEvent for SessionStateChanged {
-    fn event_type(&self) -> &'static str { "session.state_changed" }
+    fn event_type(&self) -> &'static str {
+        "session.state_changed"
+    }
 }
 
 // --- Agent/Turn Events ---
@@ -181,7 +193,9 @@ pub struct AgentTurnStarted {
     pub timestamp: i64,
 }
 impl BusEvent for AgentTurnStarted {
-    fn event_type(&self) -> &'static str { "agent.turn_started" }
+    fn event_type(&self) -> &'static str {
+        "agent.turn_started"
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -196,7 +210,9 @@ pub struct AgentTurnCompleted {
     pub timestamp: i64,
 }
 impl BusEvent for AgentTurnCompleted {
-    fn event_type(&self) -> &'static str { "agent.turn_completed" }
+    fn event_type(&self) -> &'static str {
+        "agent.turn_completed"
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,13 +227,20 @@ pub struct ToolExecuted {
     pub timestamp: i64,
 }
 impl BusEvent for ToolExecuted {
-    fn event_type(&self) -> &'static str { "agent.tool_executed" }
+    fn event_type(&self) -> &'static str {
+        "agent.tool_executed"
+    }
 }
 
 // --- File System Events ---
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FileOperationType { Created, Written, Deleted, Renamed, }
+pub enum FileOperationType {
+    Created,
+    Written,
+    Deleted,
+    Renamed,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileModified {
@@ -229,8 +252,12 @@ pub struct FileModified {
     pub timestamp: i64,
 }
 impl BusEvent for FileModified {
-    fn event_type(&self) -> &'static str { "fs.file_modified" }
-    fn durable(&self) -> bool { true }
+    fn event_type(&self) -> &'static str {
+        "fs.file_modified"
+    }
+    fn durable(&self) -> bool {
+        true
+    }
 }
 
 // --- Inference Events ---
@@ -248,14 +275,23 @@ pub struct InferenceCompleted {
     pub timestamp: i64,
 }
 impl BusEvent for InferenceCompleted {
-    fn event_type(&self) -> &'static str { "inference.completed" }
-    fn durable(&self) -> bool { true }
+    fn event_type(&self) -> &'static str {
+        "inference.completed"
+    }
+    fn durable(&self) -> bool {
+        true
+    }
 }
 
 // --- System Events ---
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SystemStatus { Healthy, Degraded, Down, Unknown, }
+pub enum SystemStatus {
+    Healthy,
+    Degraded,
+    Down,
+    Unknown,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemHealthChanged {
@@ -266,7 +302,9 @@ pub struct SystemHealthChanged {
     pub timestamp: i64,
 }
 impl BusEvent for SystemHealthChanged {
-    fn event_type(&self) -> &'static str { "system.health_changed" }
+    fn event_type(&self) -> &'static str {
+        "system.health_changed"
+    }
 }
 
 // ========================================================================
@@ -353,9 +391,25 @@ mod tests {
     #[test]
     fn test_all_events_serialize_roundtrip() {
         let events: Vec<Box<dyn BusEvent>> = vec![
-            Box::new(SessionCreated { session_id: "x".into(), owner_id: None, title: None, timestamp: 0 }),
-            Box::new(FileModified { session_id: None, file_path: "/tmp/x".into(), operation: FileOperationType::Written, size_bytes: 100, timestamp: 0 }),
-            Box::new(SystemHealthChanged { component: "db".into(), status: SystemStatus::Healthy, message: None, timestamp: 0 }),
+            Box::new(SessionCreated {
+                session_id: "x".into(),
+                owner_id: None,
+                title: None,
+                timestamp: 0,
+            }),
+            Box::new(FileModified {
+                session_id: None,
+                file_path: "/tmp/x".into(),
+                operation: FileOperationType::Written,
+                size_bytes: 100,
+                timestamp: 0,
+            }),
+            Box::new(SystemHealthChanged {
+                component: "db".into(),
+                status: SystemStatus::Healthy,
+                message: None,
+                timestamp: 0,
+            }),
         ];
         for event in events {
             let json = serde_json::to_string(event.as_ref()).unwrap();

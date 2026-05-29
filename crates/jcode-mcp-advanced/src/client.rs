@@ -10,10 +10,10 @@
 // ════════════════════════════════════════════════════════════════
 
 use crate::connection_manager::{ConnectionManager, ReconnectPolicy};
-use crate::types::ConnectionState;
 use crate::sampling::SamplingHandler;
 use crate::tool_registry::MCPToolRegistry;
-use crate::transport::{TransportError, TransportEnum};
+use crate::transport::{TransportEnum, TransportError};
+use crate::types::ConnectionState;
 use crate::types::*;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -96,7 +96,9 @@ impl MCPClient {
     /// 4. if auto_fetch_tools: send("tools/list")
     /// ```
     pub async fn connect(&self) -> Result<(), String> {
-        self.conn_manager.set_state(ConnectionState::Connecting).await;
+        self.conn_manager
+            .set_state(ConnectionState::Connecting)
+            .await;
 
         let transport = {
             let t = self.transport.read().await;
@@ -109,10 +111,12 @@ impl MCPClient {
         match transport.connect().await {
             Ok(_) => {}
             Err(e) => {
-                self.conn_manager.set_state(ConnectionState::Failed {
-                    error: e.to_string(),
-                    retryable: matches!(e, TransportError::Io(_)),
-                }).await;
+                self.conn_manager
+                    .set_state(ConnectionState::Failed {
+                        error: e.to_string(),
+                        retryable: matches!(e, TransportError::Io(_)),
+                    })
+                    .await;
                 return Err(format!("Transport connect failed: {}", e));
             }
         }
@@ -174,23 +178,24 @@ impl MCPClient {
                     .map_err(|e| format!("Invalid initialize response: {}", e))?;
                 Ok(result)
             }
-            Ok(JsonRpcResponse::Error(err)) => {
-                Err(format!("Initialize failed: {} - {}", err.error.code, err.error.message))
-            }
+            Ok(JsonRpcResponse::Error(err)) => Err(format!(
+                "Initialize failed: {} - {}",
+                err.error.code, err.error.message
+            )),
             Err(e) => Err(format!("Transport error during initialize: {}", e)),
         }
     }
 
     async fn send_initialized_notification(&self) -> Result<(), String> {
         let transport = self.get_transport().await?;
-        
+
         let notify = JsonRpcRequest {
             jsonrpc: "2.0".into(),
             id: None,
             method: "notifications/initialized".into(),
             params: serde_json::json!({}),
         };
-        
+
         transport.notify(notify).await.map_err(|e| e.to_string())
     }
 
@@ -201,10 +206,12 @@ impl MCPClient {
             let _ = transport.close().await;
         }
         drop(transport_opt);
-        
-        self.conn_manager.set_state(ConnectionState::Disconnected {
-            reason: "Client initiated disconnect".into(),
-        }).await;
+
+        self.conn_manager
+            .set_state(ConnectionState::Disconnected {
+                reason: "Client initiated disconnect".into(),
+            })
+            .await;
         self.tool_registry.write().await.clear();
         *self.server_info.write().await = None;
         *self.server_caps.write().await = None;
@@ -215,13 +222,20 @@ impl MCPClient {
         let policy = self.conn_manager.reconnect_policy();
 
         let attempt = self.conn_manager.current_attempt().await;
-        let delay = policy.backoff_delay(attempt)
+        let delay = policy
+            .backoff_delay(attempt)
             .ok_or_else(|| "Max reconnect attempts exceeded".to_string())?;
 
         self.conn_manager.increment_attempt().await;
-        self.conn_manager.set_state(ConnectionState::Reconnecting { attempt }).await;
+        self.conn_manager
+            .set_state(ConnectionState::Reconnecting { attempt })
+            .await;
 
-        info!(attempt = attempt, delay_ms = delay.as_millis(), "Attempting reconnect");
+        info!(
+            attempt = attempt,
+            delay_ms = delay.as_millis(),
+            "Attempting reconnect"
+        );
 
         tokio::time::sleep(delay).await;
 
@@ -258,7 +272,8 @@ impl MCPClient {
                 Ok(registry.get_all())
             }
             Ok(JsonRpcResponse::Error(err)) => Err(format!(
-                "tools/list failed: {} - {}", err.error.code, err.error.message
+                "tools/list failed: {} - {}",
+                err.error.code, err.error.message
             )),
             Err(e) => Err(format!("Transport error: {}", e)),
         }
@@ -324,12 +339,13 @@ impl MCPClient {
         match transport.send(request).await {
             Ok(JsonRpcResponse::Success(resp)) => {
                 let value = resp.result;
-                let resources: Vec<McpResource> = serde_json::from_value(value["resources"].clone())
-                    .unwrap_or_default();
+                let resources: Vec<McpResource> =
+                    serde_json::from_value(value["resources"].clone()).unwrap_or_default();
                 Ok(resources)
             }
             Ok(JsonRpcResponse::Error(err)) => Err(format!(
-                "resources/list failed: {} - {}", err.error.code, err.error.message
+                "resources/list failed: {} - {}",
+                err.error.code, err.error.message
             )),
             Err(e) => Err(format!("Transport error: {}", e)),
         }

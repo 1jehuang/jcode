@@ -102,7 +102,12 @@ impl SettingsPriorityResolver {
     }
 
     /// 加载设置并记住来源
-    pub fn load_with_path(&mut self, source: SettingSource, settings: HashMap<String, String>, path: PathBuf) {
+    pub fn load_with_path(
+        &mut self,
+        source: SettingSource,
+        settings: HashMap<String, String>,
+        path: PathBuf,
+    ) {
         self.config_paths.insert(source, Some(path));
         self.settings.insert(source, settings);
     }
@@ -160,7 +165,9 @@ impl SettingsPriorityResolver {
     /// 获取布尔类型设置
     pub fn get_bool(&self, key: &str, default: bool) -> bool {
         match self.get_value_ref(key) {
-            Some((value, _)) => matches!(value.to_lowercase().as_str(), "true" | "1" | "yes" | "on"),
+            Some((value, _)) => {
+                matches!(value.to_lowercase().as_str(), "true" | "1" | "yes" | "on")
+            }
             None => default,
         }
     }
@@ -186,10 +193,13 @@ impl SettingsPriorityResolver {
         ] {
             if let Some(settings) = self.settings.get(&source) {
                 for (key, value) in settings {
-                    result.insert(key.clone(), SettingValue {
-                        value: value.clone(),
-                        source,
-                    });
+                    result.insert(
+                        key.clone(),
+                        SettingValue {
+                            value: value.clone(),
+                            source,
+                        },
+                    );
                 }
             }
         }
@@ -214,7 +224,8 @@ impl SettingsPriorityResolver {
 
     /// 设置值（到本地设置层）
     pub fn set_local(&mut self, key: String, value: String) {
-        let settings = self.settings
+        let settings = self
+            .settings
             .entry(SettingSource::LocalSettings)
             .or_default();
         settings.insert(key, value);
@@ -342,8 +353,14 @@ mod tests {
 
     #[test]
     fn test_source_display_name() {
-        assert_eq!(source_display_name(SettingSource::UserSettings), "user settings");
-        assert_eq!(source_display_name(SettingSource::PolicySettings), "policy settings");
+        assert_eq!(
+            source_display_name(SettingSource::UserSettings),
+            "user settings"
+        );
+        assert_eq!(
+            source_display_name(SettingSource::PolicySettings),
+            "policy settings"
+        );
     }
 
     #[test]
@@ -372,7 +389,10 @@ mod tests {
         user.insert("key".into(), "val".into());
         resolver.load_from_source(SettingSource::UserSettings, user);
 
-        assert_eq!(resolver.get_source_for_key("key"), Some(SettingSource::UserSettings));
+        assert_eq!(
+            resolver.get_source_for_key("key"),
+            Some(SettingSource::UserSettings)
+        );
         assert_eq!(resolver.get_source_for_key("absent"), None);
     }
 }

@@ -50,8 +50,7 @@ pub struct PruneResult {
     pub preserved_anchors: Vec<usize>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum PruneStrategy {
     PriorityBased,
     RecencyOnly,
@@ -59,7 +58,6 @@ pub enum PruneStrategy {
     #[default]
     Hybrid,
 }
-
 
 pub struct ContextPruner {
     target_ratio: f64,
@@ -76,8 +74,14 @@ impl ContextPruner {
         }
     }
 
-    pub fn with_strategy(mut self, s: PruneStrategy) -> Self { self.strategy = s; self }
-    pub fn with_target_ratio(mut self, r: f64) -> Self { self.target_ratio = r; self }
+    pub fn with_strategy(mut self, s: PruneStrategy) -> Self {
+        self.strategy = s;
+        self
+    }
+    pub fn with_target_ratio(mut self, r: f64) -> Self {
+        self.target_ratio = r;
+        self
+    }
 
     pub fn estimate_tokens(text: &str) -> usize {
         (text.len() as f64 / ESTIMATED_CHARS_PER_TOKEN).ceil() as usize
@@ -94,9 +98,13 @@ impl ContextPruner {
 
         if original_tokens <= target {
             return PruneResult {
-                original_count, pruned_count: 0,
-                original_tokens, remaining_tokens: original_tokens,
-                target_tokens: target, messages, summary: "No pruning needed".into(),
+                original_count,
+                pruned_count: 0,
+                original_tokens,
+                remaining_tokens: original_tokens,
+                target_tokens: target,
+                messages,
+                summary: "No pruning needed".into(),
                 preserved_anchors: Vec::new(),
             };
         }
@@ -108,11 +116,15 @@ impl ContextPruner {
         indexed.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
         let mut keep = std::collections::HashSet::new();
-        for &idx in &anchors { keep.insert(idx); }
+        for &idx in &anchors {
+            keep.insert(idx);
+        }
 
         let mut remaining = target;
         for &(idx, _score) in &indexed {
-            if keep.contains(&idx) { continue; }
+            if keep.contains(&idx) {
+                continue;
+            }
             if messages[idx].token_estimate <= remaining || keep.len() < original_count / 2 {
                 keep.insert(idx);
                 remaining = remaining.saturating_sub(messages[idx].token_estimate);
@@ -128,14 +140,18 @@ impl ContextPruner {
         let _pruned_len = pruned_messages.len();
 
         PruneResult {
-            original_count, pruned_count,
-            original_tokens, remaining_tokens,
+            original_count,
+            pruned_count,
+            original_tokens,
+            remaining_tokens,
             target_tokens: target,
             messages: pruned_messages,
             summary: format!(
                 "Pruned {} messages ({} tokens), retained {} messages ({} tokens)",
-                pruned_count, original_tokens - remaining_tokens,
-                _pruned_len, remaining_tokens
+                pruned_count,
+                original_tokens - remaining_tokens,
+                _pruned_len,
+                remaining_tokens
             ),
             preserved_anchors: anchors,
         }
@@ -143,9 +159,11 @@ impl ContextPruner {
 
     fn find_anchor_positions(&self, messages: &[ContextMessage]) -> Vec<usize> {
         let mut anchors = Vec::new();
-        
+
         // Preserve recent user messages
-        let mut user_indices: Vec<(usize, u64)> = messages.iter().enumerate()
+        let mut user_indices: Vec<(usize, u64)> = messages
+            .iter()
+            .enumerate()
             .filter(|(_, m)| m.role == MessageRole::User)
             .map(|(i, m)| (i, m.created_at_ms))
             .collect();
@@ -156,10 +174,13 @@ impl ContextPruner {
         }
 
         // Preserve last assistant message
-        if let Some(last_assistant) = messages.iter().rposition(|m| m.role == MessageRole::Assistant)
-            && !anchors.contains(&last_assistant) {
-                anchors.push(last_assistant);
-            }
+        if let Some(last_assistant) = messages
+            .iter()
+            .rposition(|m| m.role == MessageRole::Assistant)
+            && !anchors.contains(&last_assistant)
+        {
+            anchors.push(last_assistant);
+        }
 
         // Preserve active edit messages
         for (i, m) in messages.iter().enumerate().rev() {
@@ -170,12 +191,14 @@ impl ContextPruner {
         }
 
         // Preserve recent tool results (at least MIN_TOOL_RESULTS_TO_KEEP)
-        let mut tool_indices: Vec<usize> = messages.iter().enumerate()
+        let mut tool_indices: Vec<usize> = messages
+            .iter()
+            .enumerate()
             .filter(|(_, m)| m.role == MessageRole::Tool)
             .map(|(i, _)| i)
             .collect();
         tool_indices.reverse(); // Most recent first
-        
+
         let tools_to_keep = tool_indices.len().min(MIN_TOOL_RESULTS_TO_KEEP);
         for idx in tool_indices.into_iter().take(tools_to_keep) {
             if !anchors.contains(&idx) {
@@ -183,27 +206,31 @@ impl ContextPruner {
             }
         }
 
-        anchors.sort(); 
+        anchors.sort();
         anchors.dedup();
         anchors
     }
 
     fn score_messages(&self, messages: &[ContextMessage]) -> Vec<f64> {
         match self.strategy {
-            PruneStrategy::RecencyOnly => messages.iter().enumerate()
+            PruneStrategy::RecencyOnly => messages
+                .iter()
+                .enumerate()
                 .map(|(i, m)| i as f64 * 0.001 + self.recency_score(m))
                 .collect(),
-            PruneStrategy::PriorityBased => messages.iter()
-                .map(|m| self.priority_score(m))
-                .collect(),
+            PruneStrategy::PriorityBased => {
+                messages.iter().map(|m| self.priority_score(m)).collect()
+            }
             PruneStrategy::SemanticDedup => self.semantic_scores(messages),
             PruneStrategy::Hybrid => {
                 let prios: Vec<f64> = messages.iter().map(|m| self.priority_score(m)).collect();
                 let recencies: Vec<f64> = messages.iter().map(|m| self.recency_score(m)).collect();
-                prios.into_iter().zip(recencies.into_iter())
+                prios
+                    .into_iter()
+                    .zip(recencies.into_iter())
                     .map(|(p, r)| p * 0.6 + r * 0.4)
                     .collect()
-            },
+            }
         }
     }
 
@@ -214,7 +241,13 @@ impl ContextPruner {
             MessageRole::Assistant => 4.0,
             MessageRole::Tool => 6.0,
         };
-        let bonus = if msg.is_active_edit { 3.0 } else if msg.is_code_block { 1.0 } else { 0.0 };
+        let bonus = if msg.is_active_edit {
+            3.0
+        } else if msg.is_code_block {
+            1.0
+        } else {
+            0.0
+        };
         let recency = self.recency_score(msg);
         base + bonus + recency * 2.0
     }
@@ -226,7 +259,9 @@ impl ContextPruner {
 
     fn semantic_scores(&self, messages: &[ContextMessage]) -> Vec<f64> {
         let n = messages.len();
-        if n <= 1 { return vec![1.0; n]; }
+        if n <= 1 {
+            return vec![1.0; n];
+        }
         let mut scores = Vec::with_capacity(n);
         for (i, msg) in messages.iter().enumerate() {
             let mut uniqueness = 1.0f64;
@@ -241,12 +276,18 @@ impl ContextPruner {
     }
 
     fn content_similarity(&self, a: &str, b: &str) -> f64 {
-        if a.is_empty() || b.is_empty() { return 0.0; }
+        if a.is_empty() || b.is_empty() {
+            return 0.0;
+        }
         let words_a: std::collections::HashSet<&str> = a.split_whitespace().collect();
         let words_b: std::collections::HashSet<&str> = b.split_whitespace().collect();
         let intersection = words_a.intersection(&words_b).count();
         let union = words_a.union(&words_b).count();
-        if union == 0 { 0.0 } else { intersection as f64 / union as f64 }
+        if union == 0 {
+            0.0
+        } else {
+            intersection as f64 / union as f64
+        }
     }
 }
 
@@ -254,20 +295,28 @@ impl ContextMessage {
     pub fn new(role: MessageRole, content: impl Into<String>) -> Self {
         let c = content.into();
         let token_estimate = ContextPruner::estimate_tokens(&c);
-        let is_code_block = c.contains("```") || (c.lines().count() > 3 &&
-            c.lines().filter(|l| l.trim_start().starts_with("fn ") ||
-                              l.trim_start().starts_with("class ") ||
-                              l.trim_start().starts_with("def ") ||
-                              l.trim_start().starts_with("pub ")).count() > 0);
+        let is_code_block = c.contains("```")
+            || (c.lines().count() > 3
+                && c.lines()
+                    .filter(|l| {
+                        l.trim_start().starts_with("fn ")
+                            || l.trim_start().starts_with("class ")
+                            || l.trim_start().starts_with("def ")
+                            || l.trim_start().starts_with("pub ")
+                    })
+                    .count()
+                    > 0);
         Self {
-            role, content: c,
+            role,
+            content: c,
             token_estimate,
             is_code_block,
             is_active_edit: false,
             tool_name: None,
             created_at_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default().as_millis() as u64,
+                .unwrap_or_default()
+                .as_millis() as u64,
         }
     }
 }
@@ -277,15 +326,17 @@ mod tests {
     use super::*;
 
     fn make_msgs(count: usize) -> Vec<ContextMessage> {
-        (0..count).map(|i| {
-            let role = match i % 4 {
-                0 => MessageRole::System,
-                1 => MessageRole::User,
-                2 => MessageRole::Assistant,
-                _ => MessageRole::Tool,
-            };
-            ContextMessage::new(role, format!("message {} with some content here", i))
-        }).collect()
+        (0..count)
+            .map(|i| {
+                let role = match i % 4 {
+                    0 => MessageRole::System,
+                    1 => MessageRole::User,
+                    2 => MessageRole::Assistant,
+                    _ => MessageRole::Tool,
+                };
+                ContextMessage::new(role, format!("message {} with some content here", i))
+            })
+            .collect()
     }
 
     #[test]
@@ -320,19 +371,30 @@ mod tests {
         let mut msgs = Vec::new();
         for i in 0..20 {
             if i % 3 == 0 {
-                msgs.push(ContextMessage::new(MessageRole::Tool, format!("tool result {}", i)));
+                msgs.push(ContextMessage::new(
+                    MessageRole::Tool,
+                    format!("tool result {}", i),
+                ));
             } else if i % 3 == 1 {
-                msgs.push(ContextMessage::new(MessageRole::User, format!("user msg {}", i)));
+                msgs.push(ContextMessage::new(
+                    MessageRole::User,
+                    format!("user msg {}", i),
+                ));
             } else {
-                msgs.push(ContextMessage::new(MessageRole::Assistant, format!("assistant msg {}", i)));
+                msgs.push(ContextMessage::new(
+                    MessageRole::Assistant,
+                    format!("assistant msg {}", i),
+                ));
             }
         }
-        
+
         let pruner = ContextPruner::new(300);
         let result = pruner.prune(msgs);
-        
+
         // Verify that tool results are preserved as anchors
-        let tool_count_in_result = result.messages.iter()
+        let tool_count_in_result = result
+            .messages
+            .iter()
             .filter(|m| m.role == MessageRole::Tool)
             .count();
         assert!(tool_count_in_result >= MIN_TOOL_RESULTS_TO_KEEP.min(result.original_count / 3));

@@ -8,7 +8,7 @@
 // 统一接口: McpTransport trait
 // ════════════════════════════════════════════════════════════════
 
-use crate::types::{JsonRpcRequest, JsonRpcResponse, JsonRpcSuccessResponse, JsonRpcErrorResponse};
+use crate::types::{JsonRpcErrorResponse, JsonRpcRequest, JsonRpcResponse, JsonRpcSuccessResponse};
 use async_trait::async_trait;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -98,9 +98,8 @@ impl StdioTransport {
     /// 启动子进程并建立 stdio 连接
     pub async fn connect(&self) -> TransportResult<()> {
         let mut cmd = Command::new(&self.config.command);
-        
-        cmd.args(&self.config.args)
-           .kill_on_drop(true);
+
+        cmd.args(&self.config.args).kill_on_drop(true);
 
         if let Some(cwd) = &self.config.cwd {
             cmd.current_dir(cwd);
@@ -115,12 +114,20 @@ impl StdioTransport {
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
 
-        let mut child = cmd.spawn()
-            .map_err(|e| TransportError::Protocol(format!("Failed to spawn process '{}': {}", self.config.command, e)))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            TransportError::Protocol(format!(
+                "Failed to spawn process '{}': {}",
+                self.config.command, e
+            ))
+        })?;
 
-        let stdin = child.stdin.take()
+        let stdin = child
+            .stdin
+            .take()
             .ok_or_else(|| TransportError::Protocol("Failed to capture stdin".into()))?;
-        let stdout = child.stdout.take()
+        let stdout = child
+            .stdout
+            .take()
             .ok_or_else(|| TransportError::Protocol("Failed to capture stdout".into()))?;
 
         // Store the I/O handles
@@ -137,7 +144,8 @@ impl StdioTransport {
             *child_guard = Some(child);
         }
 
-        self.connected.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.connected
+            .store(true, std::sync::atomic::Ordering::SeqCst);
 
         tracing::info!(
             command = %self.config.command,
@@ -238,7 +246,8 @@ impl McpTransport for StdioTransport {
     }
 
     async fn close(&self) -> TransportResult<()> {
-        self.connected.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.connected
+            .store(false, std::sync::atomic::Ordering::SeqCst);
 
         let mut child_guard = self.child.lock().await;
         if let Some(mut child) = child_guard.take() {
@@ -252,7 +261,7 @@ impl McpTransport for StdioTransport {
                     // Send SIGINT equivalent on Windows / Unix
                     #[cfg(unix)]
                     {
-                        use nix::sys::signal::{kill, Signal};
+                        use nix::sys::signal::{Signal, kill};
                         use nix::unistd::Pid;
                         let _ = kill(Pid::from_raw(child.id() as i32), Signal::SIGINT);
                     }
@@ -261,12 +270,14 @@ impl McpTransport for StdioTransport {
                         // Windows doesn't have SIGINT; just kill
                     }
 
-                    tokio::time::sleep(Duration::from_millis(crate::PROCESS_GRACEFUL_SHUTDOWN_MS)).await;
+                    tokio::time::sleep(Duration::from_millis(crate::PROCESS_GRACEFUL_SHUTDOWN_MS))
+                        .await;
 
                     // Step 2: Force kill if still running
                     if child.try_wait()?.is_none() {
                         child.kill().await?;
-                        tokio::time::sleep(Duration::from_millis(crate::PROCESS_FORCE_SHUTDOWN_MS)).await;
+                        tokio::time::sleep(Duration::from_millis(crate::PROCESS_FORCE_SHUTDOWN_MS))
+                            .await;
 
                         // Step 3: Final SIGKILL
                         if child.try_wait()?.is_none() {
@@ -297,7 +308,10 @@ impl TransportEnum {
     pub async fn connect(&self) -> TransportResult<()> {
         match self {
             Self::Stdio(t) => t.connect().await,
-            Self::Sse(t) => { t.connect().await?; Ok(()) }
+            Self::Sse(t) => {
+                t.connect().await?;
+                Ok(())
+            }
             Self::Http(_) => Ok(()),
         }
     }
@@ -365,7 +379,8 @@ impl SseTransport {
 
         if !response.status().is_success() {
             return Err(TransportError::Protocol(format!(
-                "SSE connection failed: HTTP {}", response.status()
+                "SSE connection failed: HTTP {}",
+                response.status()
             )));
         }
 
@@ -379,20 +394,29 @@ impl SseTransport {
         let session_id = Uuid::new_v4().to_string(); // fallback
 
         *self.session_id.write().await = Some(session_id.clone());
-        self.connected.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.connected
+            .store(true, std::sync::atomic::Ordering::SeqCst);
 
         tracing::info!(url = %url, "SSE transport connected");
 
         Ok(session_id)
     }
 
-    async fn post_message(&self, method: &str, params: serde_json::Value) -> TransportResult<serde_json::Value> {
+    async fn post_message(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> TransportResult<serde_json::Value> {
         let session_id = self.session_id.read().await;
-        let sid = session_id.as_ref()
+        let sid = session_id
+            .as_ref()
             .ok_or_else(|| TransportError::Protocol("Not connected (no session ID)".into()))?;
 
-        let url = format!("{}/message?sessionId={}", 
-            self.base_url.trim_end_matches('/'), sid);
+        let url = format!(
+            "{}/message?sessionId={}",
+            self.base_url.trim_end_matches('/'),
+            sid
+        );
 
         let request_body = serde_json::json!({
             "jsonrpc": "2.0",
@@ -404,7 +428,8 @@ impl SseTransport {
 
         if !response.status().is_success() {
             return Err(TransportError::Protocol(format!(
-                "POST /message failed: HTTP {}", response.status()
+                "POST /message failed: HTTP {}",
+                response.status()
             )));
         }
 
@@ -422,7 +447,9 @@ impl McpTransport for SseTransport {
         } else if value.get("error").is_some() {
             Ok(JsonRpcResponse::Error(serde_json::from_value(value)?))
         } else {
-            Err(TransportError::Protocol("Invalid response from SSE/HTTP".into()))
+            Err(TransportError::Protocol(
+                "Invalid response from SSE/HTTP".into(),
+            ))
         }
     }
 
@@ -432,7 +459,8 @@ impl McpTransport for SseTransport {
     }
 
     async fn close(&self) -> TransportResult<()> {
-        self.connected.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.connected
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         *self.session_id.write().await = None;
         Ok(())
     }
@@ -485,12 +513,14 @@ impl HttpTransport {
 
         if !response.status().is_success() {
             return Err(TransportError::Protocol(format!(
-                "Initialize failed: HTTP {}", response.status()
+                "Initialize failed: HTTP {}",
+                response.status()
             )));
         }
 
         let result: crate::types::InitializeResult = response.json().await?;
-        self.connected.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.connected
+            .store(true, std::sync::atomic::Ordering::SeqCst);
 
         tracing::info!(
             server_name = %result.server_info.name,
@@ -509,7 +539,9 @@ impl McpTransport for HttpTransport {
 
         let body = serde_json::to_string(&request)?;
 
-        let response = self.client.post(&url)
+        let response = self
+            .client
+            .post(&url)
             .header("content-type", "application/json")
             .body(body)
             .send()
@@ -530,7 +562,8 @@ impl McpTransport for HttpTransport {
         let url = format!("{}/{}", self.base_url.trim_end_matches('/'), request.method);
         let body = serde_json::to_string(&request)?;
 
-        self.client.post(&url)
+        self.client
+            .post(&url)
             .header("content-type", "application/json")
             .body(body)
             .send()
@@ -540,7 +573,8 @@ impl McpTransport for HttpTransport {
     }
 
     async fn close(&self) -> TransportResult<()> {
-        self.connected.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.connected
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 

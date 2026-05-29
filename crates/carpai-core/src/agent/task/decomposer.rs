@@ -136,8 +136,8 @@ pub struct ExecutionPlan {
 /// Task decomposer with dependency graph management
 pub struct TaskDecomposer {
     tasks: HashMap<String, DecomposedTask>,
-    adj_in: HashMap<String, Vec<String>>,   // incoming edges (dependencies)
-    adj_out: HashMap<String, Vec<String>>,  // outgoing edges (dependents)
+    adj_in: HashMap<String, Vec<String>>, // incoming edges (dependencies)
+    adj_out: HashMap<String, Vec<String>>, // outgoing edges (dependents)
 }
 
 impl TaskDecomposer {
@@ -152,13 +152,16 @@ impl TaskDecomposer {
     /// Add a task to the decomposition graph
     pub fn add_task(&mut self, task: DecomposedTask) {
         let id = task.id.clone();
-        
+
         // Build adjacency lists
         for dep in &task.depends_on {
             self.adj_in.entry(id.clone()).or_default().push(dep.clone());
-            self.adj_out.entry(dep.clone()).or_default().push(id.clone());
+            self.adj_out
+                .entry(dep.clone())
+                .or_default()
+                .push(id.clone());
         }
-        
+
         self.tasks.insert(id, task);
     }
 
@@ -187,7 +190,7 @@ impl TaskDecomposer {
         }
 
         let mut wave_count: HashMap<usize, usize> = HashMap::new();
-        
+
         while let Some(id) = queue.pop_front() {
             let d = *depth.get(&id).unwrap_or(&0);
             *wave_count.entry(d).or_insert(0) += 1;
@@ -210,7 +213,9 @@ impl TaskDecomposer {
                 }
             }
 
-            graph.total_complexity += self.tasks.get(&id)
+            graph.total_complexity += self
+                .tasks
+                .get(&id)
                 .map(|t| t.estimated_complexity)
                 .unwrap_or(1.0);
         }
@@ -228,11 +233,11 @@ impl TaskDecomposer {
     /// Perform topological sort, returning waves of parallelizable tasks
     pub fn topological_sort(&self) -> Result<Vec<Vec<String>>> {
         let mut in_degree: HashMap<String, usize> = HashMap::new();
-        
+
         for id in self.tasks.keys() {
             in_degree.insert(
                 id.clone(),
-                self.adj_in.get(id).map(|v| v.len()).unwrap_or(0)
+                self.adj_in.get(id).map(|v| v.len()).unwrap_or(0),
             );
         }
 
@@ -253,7 +258,8 @@ impl TaskDecomposer {
             }
 
             // Remove completed tasks and update degrees
-            let wave_ids: Vec<String> = current_wave.into_iter()
+            let wave_ids: Vec<String> = current_wave
+                .into_iter()
                 .inspect(|id| {
                     if let Some(nexts) = self.adj_out.get(id) {
                         for next in nexts {
@@ -277,16 +283,14 @@ impl TaskDecomposer {
     pub fn build_execution_plan(&self) -> Result<ExecutionPlan> {
         let topo_waves = self.topological_sort()?;
         let waves = Self::to_waves(topo_waves);
-        
+
         let total_tasks = waves.iter().map(|w| w.tasks.len()).sum::<usize>();
         let max_parallelism = waves.iter().map(|w| w.tasks.len()).max().unwrap_or(1);
         let bottlenecks = self.identify_bottlenecks();
 
         Ok(ExecutionPlan {
             waves,
-            total_complexity: self.tasks.values()
-                .map(|t| t.estimated_complexity)
-                .sum(),
+            total_complexity: self.tasks.values().map(|t| t.estimated_complexity).sum(),
             estimated_waves: total_tasks / max_parallelism.max(1) + 1,
             max_parallelism,
             bottlenecks,
@@ -296,17 +300,17 @@ impl TaskDecomposer {
     /// Identify bottleneck tasks (high dependency count both ways)
     fn identify_bottlenecks(&self) -> Vec<String> {
         let mut bottlenecks = Vec::new();
-        
+
         for (id, task) in &self.tasks {
             let dep_count = task.depends_on.len();
             let children = self.adj_out.get(id).map(|v| v.len()).unwrap_or(0);
-            
+
             // Bottleneck: many dependencies AND many dependents
             if dep_count >= 3 && children >= 2 {
                 bottlenecks.push(id.clone());
             }
         }
-        
+
         bottlenecks
     }
 
@@ -354,7 +358,11 @@ pub fn decompose_by_module(
             .module(module.to_string())
             .with_files((*files).clone())
             .complexity(files.len() as f64 * 1.5)
-            .priority(if idx == 0 { TaskPriority::High } else { TaskPriority::Medium });
+            .priority(if idx == 0 {
+                TaskPriority::High
+            } else {
+                TaskPriority::Medium
+            });
 
         decomposer.add_task(task);
     }

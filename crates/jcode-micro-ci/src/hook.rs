@@ -16,7 +16,9 @@ pub enum HookType {
 pub struct GitHook;
 
 impl GitHook {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 
     /// 安装指定类型的钩子
     pub fn install(config: &HookConfig) -> anyhow::Result<()> {
@@ -39,7 +41,11 @@ impl GitHook {
         }
 
         let hook_path = git_dir.join("hooks").join(hook_name);
-        let parallel_flag = if config.ci_config.parallel { "--parallel" } else { "" };
+        let parallel_flag = if config.ci_config.parallel {
+            "--parallel"
+        } else {
+            ""
+        };
         let format_flag = format!("--format={}", config.ci_config.output_format);
 
         let hook_script = format!(
@@ -63,12 +69,12 @@ fi
         std::fs::write(&hook_path, hook_script)?;
         // Make executable on Unix
         #[cfg(unix)]
-        std::os::unix::fs::PermissionsExt::set_mode(
-            &hook_path.metadata()?.permissions(),
-            0o755,
-        );
+        std::os::unix::fs::PermissionsExt::set_mode(&hook_path.metadata()?.permissions(), 0o755);
 
-        println!("✅ jcode Micro CI {} hook installed at {:?}", hook_name, hook_path);
+        println!(
+            "✅ jcode Micro CI {} hook installed at {:?}",
+            hook_name, hook_path
+        );
         Ok(())
     }
 

@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use futures::StreamExt;
 use jcode_message_types::Message;
 use jcode_provider_core::{EventStream, Provider};
@@ -221,17 +221,22 @@ impl LlmClassifier {
         request: &ClassificationRequest,
     ) -> Result<ClassificationResponse> {
         use jcode_message_types::StreamEvent;
-        
+
         let system_prompt = self.build_classifier_system_prompt().await;
         let user_prompt = self.build_classifier_user_prompt(request);
 
         let messages = vec![Message::user(&user_prompt)];
-        let mut stream: EventStream = provider.complete(&messages, &[], &system_prompt, None).await?;
-        
+        let mut stream: EventStream = provider
+            .complete(&messages, &[], &system_prompt, None)
+            .await?;
+
         let mut response = String::new();
         while let Some(event) = stream.next().await {
             if let Ok(event) = event
-                && let StreamEvent::TextDelta(text) = event { response.push_str(&text) }
+                && let StreamEvent::TextDelta(text) = event
+            {
+                response.push_str(&text)
+            }
         }
 
         self.parse_llm_response(&response)
@@ -361,9 +366,7 @@ Provide your classification:"#,
     fn generate_cache_key(&self, request: &ClassificationRequest) -> String {
         format!(
             "{}-{}-{}",
-            request.tool_name,
-            request.tool_args,
-            request.context
+            request.tool_name, request.tool_args, request.context
         )
     }
 

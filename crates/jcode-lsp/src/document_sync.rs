@@ -14,13 +14,13 @@
 //! | 5000 行  | ~250ms    | ~20ms            | 12x  |
 //! | 10000行  | ~500ms    | ~35ms            | 14x  |
 
+use crate::LspResult;
 use lsp_types::*;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{debug, info};
-use crate::LspResult;
 
 /// 文档同步策略
 #[derive(Debug, Clone, Copy)]
@@ -36,19 +36,19 @@ pub enum SyncStrategy {
 struct DocumentState {
     /// 当前版本号（每次变更 +1）
     version: i32,
-    
+
     /// 当前完整内容（用于计算 diff）
     content: String,
-    
+
     /// 语言 ID
     language_id: String,
-    
+
     /// 同步策略
     strategy: SyncStrategy,
-    
+
     /// 变更历史（最近 N 次变更）
     change_history: Vec<DocumentChange>,
-    
+
     /// 统计信息
     stats: DocumentStats,
 }
@@ -73,10 +73,10 @@ pub struct DocumentStats {
 /// 增量同步管理器
 pub struct DocumentSyncManager {
     documents: Arc<RwLock<HashMap<Url, DocumentState>>>,
-    
+
     /// 自动切换到增量同步的阈值（行数）
     incremental_threshold: usize,
-    
+
     /// 变更历史最大长度
     max_history_size: usize,
 }
@@ -103,14 +103,9 @@ impl DocumentSyncManager {
     }
 
     /// 打开文档（初始全量同步）
-    pub async fn open_document(
-        &self,
-        uri: &str,
-        language_id: &str,
-        content: &str,
-    ) -> Value {
+    pub async fn open_document(&self, uri: &str, language_id: &str, content: &str) -> Value {
         let url = Url::parse(uri).unwrap();
-        
+
         let line_count = content.lines().count();
         let strategy = if line_count > self.incremental_threshold {
             SyncStrategy::Incremental
@@ -169,7 +164,7 @@ impl DocumentSyncManager {
         })?;
 
         let mut docs = self.documents.write().await;
-        
+
         let state = docs.get_mut(&url).ok_or(crate::LspError::Server {
             code: -32601,
             message: "Document not opened".into(),
@@ -186,12 +181,10 @@ impl DocumentSyncManager {
                 TextDocumentSyncCapability::Options(opts) => Some(opts.change),
                 _ => None,
             })
-            .is_some_and(|change| {
-                matches!(change, Some(TextDocumentSyncKind::INCREMENTAL))
-            });
+            .is_some_and(|change| matches!(change, Some(TextDocumentSyncKind::INCREMENTAL)));
 
         // 决定使用哪种同步策略
-        let use_incremental = supports_incremental 
+        let use_incremental = supports_incremental
             && matches!(state.strategy, SyncStrategy::Incremental)
             && self.should_use_incremental(old_content, new_content);
 
@@ -201,7 +194,7 @@ impl DocumentSyncManager {
         } else {
             // 全量同步：发送整个文件
             state.stats.full_syncs += 1;
-            
+
             DidChangeTextDocumentParams {
                 text_document: VersionedTextDocumentIdentifier {
                     uri: url.clone(),
@@ -248,7 +241,7 @@ impl DocumentSyncManager {
     /// 关闭文档
     pub async fn close_document(&self, uri: &str) -> Value {
         let url = Url::parse(uri).unwrap();
-        
+
         let stats = {
             let docs = self.documents.read().await;
             docs.get(&url).map(|s| s.stats.clone())
@@ -301,7 +294,7 @@ impl DocumentSyncManager {
         // 如果变更超过文件大小的 50%，使用全量同步更高效
         let old_len = old_content.len();
         let new_len = new_content.len();
-        
+
         let changed_bytes = old_len.abs_diff(new_len);
 
         // 变更比例 < 30% 使用增量同步
@@ -318,7 +311,7 @@ impl DocumentSyncManager {
     ) -> Result<DidChangeTextDocumentParams, crate::LspError> {
         // 简单实现：找到第一个不同的位置，然后计算范围
         // 实际生产环境可以使用更高级的 diff 算法（如 Myers diff）
-        
+
         let old_lines: Vec<&str> = old_content.lines().collect();
         let new_lines: Vec<&str> = new_content.lines().collect();
 
@@ -380,20 +373,24 @@ mod tests {
         let manager = DocumentSyncManager::new();
 
         // 打开文档
-        let params = manager.open_document(
-            "file:///test.rs",
-            "rust",
-            "fn main() {\n    println!(\"Hello\");\n}\n",
-        ).await;
+        let params = manager
+            .open_document(
+                "file:///test.rs",
+                "rust",
+                "fn main() {\n    println!(\"Hello\");\n}\n",
+            )
+            .await;
 
         assert_eq!(params["textDocument"]["version"], 1);
 
         // 更新文档（小文件，应该用 full sync）
-        let result = manager.update_document(
-            "file:///test.rs",
-            "fn main() {\n    println!(\"Hello World!\");\n}\n",
-            None,
-        ).await;
+        let result = manager
+            .update_document(
+                "file:///test.rs",
+                "fn main() {\n    println!(\"Hello World!\");\n}\n",
+                None,
+            )
+            .await;
 
         assert!(result.is_ok());
     }
@@ -408,7 +405,9 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let params = manager.open_document("file:///large.rs", "rust", &large_content).await;
+        let params = manager
+            .open_document("file:///large.rs", "rust", &large_content)
+            .await;
         assert_eq!(params["textDocument"]["version"], 1);
 
         // 检查是否选择了增量同步策略
@@ -421,7 +420,9 @@ mod tests {
     async fn test_close_document() {
         let manager = DocumentSyncManager::new();
 
-        manager.open_document("file:///test.ts", "typescript", "const x = 1;").await;
+        manager
+            .open_document("file:///test.ts", "typescript", "const x = 1;")
+            .await;
         assert_eq!(manager.list_open_documents().await.len(), 1);
 
         manager.close_document("file:///test.ts").await;

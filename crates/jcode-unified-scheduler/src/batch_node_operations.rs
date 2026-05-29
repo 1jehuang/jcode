@@ -14,12 +14,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use tokio::task::JoinSet;
-use tracing::{info, warn, debug, error};
+use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use crate::{
-    NodeId, NodeHardwareInfo, NodeJoinManager, ProbeResult,
-    SchedulerError, HierarchicalScheduler, ClusterGroupId,
+    ClusterGroupId, HierarchicalScheduler, NodeHardwareInfo, NodeId, NodeJoinManager, ProbeResult,
+    SchedulerError,
 };
 
 /// Default function for serde(skip) on Instant fields
@@ -50,7 +50,11 @@ pub struct NodeBatchStatus {
 
 impl std::fmt::Display for NodeBatchStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "NodeBatchStatus(node={}, status={:?})", self.node_id, self.status)
+        write!(
+            f,
+            "NodeBatchStatus(node={}, status={:?})",
+            self.node_id, self.status
+        )
     }
 }
 
@@ -154,8 +158,10 @@ impl BatchOperationStatus {
     }
 
     pub fn is_complete(&self) -> bool {
-        self.pending == 0 && self.probing == 0 && 
-        self.waiting_for_warmup == 0 && self.warming_up == 0
+        self.pending == 0
+            && self.probing == 0
+            && self.waiting_for_warmup == 0
+            && self.warming_up == 0
     }
 }
 
@@ -179,6 +185,7 @@ pub struct BatchNodeManager {
 }
 
 /// Represents a single batch operation
+#[allow(dead_code)]
 struct BatchOperation {
     pub batch_id: BatchOperationId,
     pub nodes: Vec<Arc<RwLock<NodeBatchStatus>>>,
@@ -186,6 +193,7 @@ struct BatchOperation {
     pub started_at: Instant,
 }
 
+#[allow(dead_code)]
 impl BatchOperation {
     /// Maximum number of nodes to probe in parallel for this batch
     pub fn max_parallel_probes(&self) -> usize {
@@ -215,7 +223,8 @@ impl BatchNodeManager {
         let batch_id = Uuid::new_v4();
         info!(
             "[BatchNodeManager] Starting batch join for {} nodes (batch_id={})",
-            nodes.len(), batch_id
+            nodes.len(),
+            batch_id
         );
 
         // Create batch operation
@@ -242,7 +251,10 @@ impl BatchNodeManager {
         };
 
         let operation_arc = Arc::new(RwLock::new(operation));
-        self.active_batches.write().await.insert(batch_id, operation_arc.clone());
+        self.active_batches
+            .write()
+            .await
+            .insert(batch_id, operation_arc.clone());
 
         // Spawn background task to process batch
         tokio::spawn({
@@ -253,7 +265,10 @@ impl BatchNodeManager {
 
             async move {
                 if let Err(e) = process_batch_operation(op, h_sched, j_mgr, cfg).await {
-                    error!("[BatchNodeManager] Batch operation {} failed: {:?}", batch_id, e);
+                    error!(
+                        "[BatchNodeManager] Batch operation {} failed: {:?}",
+                        batch_id, e
+                    );
                 }
             }
         });
@@ -262,7 +277,10 @@ impl BatchNodeManager {
     }
 
     /// Get status of a batch operation
-    pub async fn get_batch_status(&self, batch_id: &BatchOperationId) -> Option<BatchOperationStatus> {
+    pub async fn get_batch_status(
+        &self,
+        batch_id: &BatchOperationId,
+    ) -> Option<BatchOperationStatus> {
         let batches = self.active_batches.read().await;
         let operation = batches.get(batch_id)?;
         let op = operation.read().await;
@@ -312,7 +330,10 @@ impl BatchNodeManager {
         let mut statuses = Vec::new();
 
         for (_, operation) in batches.iter() {
-            if let Some(status) = self.get_batch_status(&operation.read().await.batch_id).await {
+            if let Some(status) = self
+                .get_batch_status(&operation.read().await.batch_id)
+                .await
+            {
                 if !status.is_complete() {
                     statuses.push(status);
                 }
@@ -333,9 +354,10 @@ impl BatchNodeManager {
 
         loop {
             if start.elapsed() > timeout {
-                return Err(SchedulerError::AllocationFailed(
-                    format!("Batch operation {} timed out", batch_id)
-                ));
+                return Err(SchedulerError::AllocationFailed(format!(
+                    "Batch operation {} timed out",
+                    batch_id
+                )));
             }
 
             if let Some(status) = self.get_batch_status(batch_id).await {
@@ -343,9 +365,10 @@ impl BatchNodeManager {
                     return Ok(());
                 }
             } else {
-                return Err(SchedulerError::AllocationFailed(
-                    format!("Batch operation {} not found", batch_id)
-                ));
+                return Err(SchedulerError::AllocationFailed(format!(
+                    "Batch operation {} not found",
+                    batch_id
+                )));
             }
 
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -448,13 +471,9 @@ async fn process_batch_operation(
                     // Spawn warmup task
                     warmup_set.spawn(async move {
                         let result = perform_node_warmup(
-                            node_id,
-                            hardware,
-                            probe,
-                            &hs_clone,
-                            &jm_clone,
-                            &cfg_clone,
-                        ).await;
+                            node_id, hardware, probe, &hs_clone, &jm_clone, &cfg_clone,
+                        )
+                        .await;
 
                         (arc, result)
                     });
@@ -474,14 +493,20 @@ async fn process_batch_operation(
                     let mut ns = arc.write().await;
                     ns.status = BatchNodeStatus::Integrated;
                     ns.completed_at = Some(Instant::now());
-                    info!("[BatchNodeManager] Node {} integrated successfully", ns.node_id);
+                    info!(
+                        "[BatchNodeManager] Node {} integrated successfully",
+                        ns.node_id
+                    );
                 }
                 Ok((arc, Err(e))) => {
                     let mut ns = arc.write().await;
                     ns.status = BatchNodeStatus::Failed;
                     ns.error = Some(format!("Warmup failed: {:?}", e));
                     ns.completed_at = Some(Instant::now());
-                    warn!("[BatchNodeManager] Node {} warmup failed: {:?}", ns.node_id, e);
+                    warn!(
+                        "[BatchNodeManager] Node {} warmup failed: {:?}",
+                        ns.node_id, e
+                    );
                 }
                 Err(e) => {
                     error!("[BatchNodeManager] Warmup task panicked: {:?}", e);
@@ -565,10 +590,9 @@ async fn perform_node_warmup(
     debug!("[BatchNodeManager] Starting warmup for node {}", node_id);
 
     // Register node to hierarchical scheduler
-    hierarchical_scheduler.register_node(
-        hardware,
-        config.preferred_group.as_deref(),
-    ).await?;
+    hierarchical_scheduler
+        .register_node(hardware, config.preferred_group.as_deref())
+        .await?;
 
     // Simulate warmup stages (in production, send gradual traffic)
     let stages = [10, 25, 50, 75, 100];
@@ -576,7 +600,10 @@ async fn perform_node_warmup(
         // In production, update status through join_manager
         debug!(
             "[BatchNodeManager] Node {} warmup stage {}/{}: {}%",
-            node_id, i + 1, stages.len(), progress
+            node_id,
+            i + 1,
+            stages.len(),
+            progress
         );
 
         // Simulate warmup duration
@@ -593,10 +620,10 @@ async fn simulate_probe(hardware: &NodeHardwareInfo) -> Option<ProbeResult> {
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     // Generate synthetic probe result based on hardware specs
-    let quality_score = (hardware.tflops_fp16 / 100.0 * 30.0) +
-                       (hardware.memory_gb / 80.0 * 30.0) +
-                       (hardware.memory_bandwidth_gbps / 1000.0 * 20.0) +
-                       20.0; // Base network score
+    let quality_score = (hardware.tflops_fp16 / 100.0 * 30.0)
+        + (hardware.memory_gb / 80.0 * 30.0)
+        + (hardware.memory_bandwidth_gbps / 1000.0 * 20.0)
+        + 20.0; // Base network score
 
     Some(ProbeResult {
         node_id: hardware.node_id,
@@ -657,11 +684,11 @@ mod tests {
     async fn test_batch_node_manager_creation() {
         let config = BatchOperationConfig::default();
         let h_sched = Arc::new(HierarchicalScheduler::new(
-            crate::HierarchicalSchedulerConfig::default()
+            crate::HierarchicalSchedulerConfig::default(),
         ));
         let j_mgr = Arc::new(RwLock::new(NodeJoinManager::new(
             WarmupConfig::default(),
-            None
+            None,
         )));
 
         let manager = BatchNodeManager::new(config, h_sched, j_mgr);

@@ -7,32 +7,32 @@
 //! 4. Environment variables (JCODE_*)
 //! 5. Command-line arguments (highest priority)
 
-use std::path::{Path, PathBuf};
-use std::collections::HashMap;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use anyhow::{Result, Context};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 /// Main jcode configuration structure
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JcodeConfig {
     /// LLM provider settings
     pub llm: LlmConfig,
-    
+
     /// gRPC server settings
     pub grpc: GrpcConfig,
-    
+
     /// REST API server settings
     pub rest: RestConfig,
-    
+
     /// RAG system settings
     pub rag: RagConfig,
-    
+
     /// VS Code integration settings
     pub vscode: VscodeConfig,
-    
+
     /// Performance tuning
     pub performance: PerformanceConfig,
-    
+
     /// Logging and debugging
     pub logging: LoggingConfig,
 }
@@ -56,34 +56,33 @@ impl JcodeConfig {
     pub fn zero_config() -> Self {
         Self::default()
     }
-    
+
     /// Load with auto-discovery (checks env vars, config files, etc.)
     pub async fn load_with_discovery() -> Result<Self> {
         let mut config = Self::zero_config();
-        
+
         // Priority order:
         // 1. Built-in defaults (already set)
         // 2. Global user config (~/.jcode/config.toml)
         if let Some(user_config) = Self::load_user_config()? {
             config = config.merge(user_config);
         }
-        
+
         // 3. Project config (.jcode/config.toml)
         if let Some(project_config) = Self::load_project_config()? {
             config = config.merge(project_config);
         }
-        
+
         // 4. Environment variables (JCODE_LLM_MODEL, etc.)
         config = config.apply_env_overrides();
-        
+
         Ok(config)
     }
-    
+
     /// Load user-level configuration
     fn load_user_config() -> Result<Option<Self>> {
-        let config_path = dirs::home_dir()
-            .map(|p| p.join(".jcode").join("config.toml"));
-        
+        let config_path = dirs::home_dir().map(|p| p.join(".jcode").join("config.toml"));
+
         match config_path {
             Some(path) if path.exists() => {
                 let content = std::fs::read_to_string(&path)
@@ -95,16 +94,16 @@ impl JcodeConfig {
             _ => Ok(None),
         }
     }
-    
+
     /// Load project-level configuration
     fn load_project_config() -> Result<Option<Self>> {
         // Search for .jcode/config.toml in current directory and parents
         let current_dir = std::env::current_dir()?;
         let mut search_path = Some(current_dir.as_path());
-        
+
         while let Some(path) = search_path {
             let config_path = path.join(".jcode").join("config.toml");
-            
+
             if config_path.exists() {
                 let content = std::fs::read_to_string(&config_path)
                     .with_context(|| format!("Failed to read {}", config_path.display()))?;
@@ -112,13 +111,13 @@ impl JcodeConfig {
                     .with_context(|| format!("Failed to parse {}", config_path.display()))?;
                 return Ok(Some(config));
             }
-            
+
             search_path = path.parent();
         }
-        
+
         Ok(None)
     }
-    
+
     /// Apply environment variable overrides
     fn apply_env_overrides(mut self) -> Self {
         // LLM settings
@@ -128,13 +127,14 @@ impl JcodeConfig {
         if let Ok(provider) = std::env::var("JCODE_LLM_PROVIDER") {
             self.llm.default_provider = provider;
         }
-        if let Ok(api_key) = std::env::var("DEEPSEEK_API_KEY") || 
-           std::env::var("OPENAI_API_KEY").is_ok() ||
-           std::env::var("JCODE_LLM_API_KEY").is_ok() {
+        if std::env::var("DEEPSEEK_API_KEY").is_ok()
+            || std::env::var("OPENAI_API_KEY").is_ok()
+            || std::env::var("JCODE_LLM_API_KEY").is_ok()
+        {
             // Auto-detect which API key is available
             self.llm.auto_detect_api_key = true;
         }
-        
+
         // Server settings
         if let Ok(port) = std::env::var("JCODE_GRPC_PORT") {
             if let Ok(port_num) = port.parse::<u16>() {
@@ -146,10 +146,10 @@ impl JcodeConfig {
                 self.rest.port = port_num;
             }
         }
-        
+
         self
     }
-    
+
     /// Merge another config into this one (lower priority)
     fn merge(mut self, other: Self) -> Self {
         // Simple merge strategy: use other's values where set
@@ -165,29 +165,28 @@ impl JcodeConfig {
         if other.rest.port != RestConfig::default().port {
             self.rest.port = other.rest.port;
         }
-        
+
         self
     }
-    
+
     /// Generate default config file for user
     pub fn generate_default_config_toml() -> String {
-        toml::to_string_pretty(&Self::default()).unwrap_or_else(|e| {
-            format!("# Error generating config: {}\n# Using fallback", e)
-        })
+        toml::to_string_pretty(&Self::default())
+            .unwrap_or_else(|e| format!("# Error generating config: {}\n# Using fallback", e))
     }
-    
+
     /// Save configuration to user home directory
     pub fn save_user_config(&self) -> Result<PathBuf> {
         let config_dir = dirs::home_dir()
             .ok_or_else(|| anyhow::anyhow!("Cannot determine home directory"))?
             .join(".jcode");
-        
+
         std::fs::create_dir_all(&config_dir)?;
-        
+
         let config_path = config_dir.join("config.toml");
         let content = toml::to_string_pretty(self)?;
         std::fs::write(&config_path, content)?;
-        
+
         Ok(config_path)
     }
 }
@@ -198,33 +197,43 @@ pub struct LlmConfig {
     /// Default model to use (auto-detected based on provider)
     #[serde(default = "default_model")]
     pub default_model: String,
-    
+
     /// Default provider type
     #[serde(default = "default_provider")]
     pub default_provider: String,
-    
+
     /// Auto-detect API keys from environment
     #[serde(default = "default_true")]
     pub auto_detect_api_key: bool,
-    
+
     /// Provider-specific configurations
     #[serde(default)]
     pub providers: HashMap<String, ProviderSpecificConfig>,
-    
+
     /// Connection timeout in seconds
     #[serde(default = "default_timeout")]
     pub timeout_secs: u64,
-    
+
     /// Maximum retries for failed requests
     #[serde(default = "default_max_retries")]
     pub max_retries: u32,
 }
 
-fn default_model() -> String { "deepseek-chat".to_string() }
-fn default_provider() -> String { "deepseek".to_string() }
-fn default_true() -> bool { true }
-fn default_timeout() -> u64 { 30 }
-fn default_max_retries() -> u32 { 3 }
+fn default_model() -> String {
+    "deepseek-chat".to_string()
+}
+fn default_provider() -> String {
+    "deepseek".to_string()
+}
+fn default_true() -> bool {
+    true
+}
+fn default_timeout() -> u64 {
+    30
+}
+fn default_max_retries() -> u32 {
+    3
+}
 
 impl Default for LlmConfig {
     fn default() -> Self {
@@ -245,15 +254,15 @@ pub struct ProviderSpecificConfig {
     /// API endpoint URL
     #[serde(default)]
     pub api_base_url: Option<String>,
-    
+
     /// API key (or empty to auto-detect)
     #[serde(default)]
     pub api_key: Option<String>,
-    
+
     /// Model name override
     #[serde(default)]
     pub model_name: Option<String>,
-    
+
     /// Additional parameters
     #[serde(default)]
     pub extra_params: HashMap<String, serde_json::Value>,
@@ -265,36 +274,44 @@ pub struct GrpcConfig {
     /// Server listen address
     #[serde(default = "default_grpc_address")]
     pub address: String,
-    
+
     /// Server port
     #[serde(default = "default_grpc_port")]
     pub port: u16,
-    
+
     /// Enable TLS
     #[serde(default)]
     pub tls_enabled: bool,
-    
+
     /// TLS certificate path
     #[serde(default)]
     pub tls_cert_path: Option<String>,
-    
+
     /// TLS key path
     #[serde(default)]
     pub tls_key_path: Option<String>,
-    
+
     /// Max message size in bytes
     #[serde(default = "default_max_message_size")]
     pub max_message_size: usize,
-    
+
     /// Connection pool size
     #[serde(default = "default_pool_size")]
     pub pool_size: usize,
 }
 
-fn default_grpc_address() -> String { "[::]".to_string() }
-fn default_grpc_port() -> u16 { 50051 }
-fn default_max_message_size() -> usize { 4 * 1024 * 1024 } // 4MB
-fn default_pool_size() -> usize { 100 }
+fn default_grpc_address() -> String {
+    "[::]".to_string()
+}
+fn default_grpc_port() -> u16 {
+    50051
+}
+fn default_max_message_size() -> usize {
+    4 * 1024 * 1024
+} // 4MB
+fn default_pool_size() -> usize {
+    100
+}
 
 impl Default for GrpcConfig {
     fn default() -> Self {
@@ -316,33 +333,43 @@ pub struct RestConfig {
     /// Server listen address
     #[serde(default = "default_rest_address")]
     pub address: String,
-    
+
     /// Server port
     #[serde(default = "default_rest_port")]
     pub port: u16,
-    
+
     /// CORS allowed origins
     #[serde(default = "default_cors_origins")]
     pub cors_origins: Vec<String>,
-    
+
     /// Request timeout in seconds
     #[serde(default = "default_rest_timeout")]
     pub timeout_secs: u64,
-    
+
     /// Enable OpenAPI/Swagger UI
     #[serde(default = "default_true")]
     pub enable_docs: bool,
-    
+
     /// Rate limiting requests per minute
     #[serde(default = "default_rate_limit")]
     pub rate_limit_rpm: u32,
 }
 
-fn default_rest_address() -> String { "127.0.0.1".to_string() }
-fn default_rest_port() -> u16 { 3000 }
-fn default_cors_origins() -> Vec<String> { vec!["*".to_string()] }
-fn default_rest_timeout() -> u64 { 60 }
-fn default_rate_limit() -> u32 { 60 }
+fn default_rest_address() -> String {
+    "127.0.0.1".to_string()
+}
+fn default_rest_port() -> u16 {
+    3000
+}
+fn default_cors_origins() -> Vec<String> {
+    vec!["*".to_string()]
+}
+fn default_rest_timeout() -> u64 {
+    60
+}
+fn default_rate_limit() -> u32 {
+    60
+}
 
 impl Default for RestConfig {
     fn default() -> Self {
@@ -363,27 +390,33 @@ pub struct RagConfig {
     /// Enable RAG by default
     #[serde(default = "default_true")]
     pub enabled: bool,
-    
+
     /// Indexing strategy
     #[serde(default = "default_index_strategy")]
     pub indexing_strategy: String,
-    
+
     /// Maximum context snippets to retrieve
     #[serde(default = "default_max_snippets")]
     pub max_retrieved_snippets: usize,
-    
+
     /// Embedding model
     #[serde(default = "default_embedding_model")]
     pub embedding_model: String,
-    
+
     /// Cache directory
     #[serde(default)]
     pub cache_dir: Option<String>,
 }
 
-fn default_index_strategy() -> String { "hybrid".to_string() } // hybrid, semantic, keyword
-fn default_max_snippets() -> usize { 5 }
-fn default_embedding_model() -> String { "text-embedding-ada-002".to_string() }
+fn default_index_strategy() -> String {
+    "hybrid".to_string()
+} // hybrid, semantic, keyword
+fn default_max_snippets() -> usize {
+    5
+}
+fn default_embedding_model() -> String {
+    "text-embedding-ada-002".to_string()
+}
 
 impl Default for RagConfig {
     fn default() -> Self {
@@ -403,27 +436,27 @@ pub struct VscodeConfig {
     /// Auto-detect VS Code installation
     #[serde(default = "default_true")]
     pub auto_detect: bool,
-    
+
     /// VS Code extensions directory
     #[serde(default)]
     pub extensions_dir: Option<String>,
-    
+
     /// Enable VS Code extension host communication
     #[serde(default = "default_true")]
     pub enable_extension_host: bool,
-    
+
     /// Custom VS Code executable path
     #[serde(default)]
     pub vscode_executable_path: Option<String>,
-    
+
     /// Enable inline completions (Tab completion like Copilot)
     #[serde(default = "default_true")]
     pub inline_completion_enabled: bool,
-    
+
     /// Enable chat panel integration
     #[serde(default = "default_true")]
     pub chat_panel_enabled: bool,
-    
+
     /// Enable terminal integration
     #[serde(default = "default_true")]
     pub terminal_integration: bool,
@@ -449,33 +482,43 @@ pub struct PerformanceConfig {
     /// Number of worker threads for async runtime
     #[serde(default = "default_worker_threads")]
     pub worker_threads: usize,
-    
+
     /// Max concurrent requests per client
     #[serde(default = "default_max_concurrent")]
     pub max_concurrent_requests: usize,
-    
+
     /// Connection keep-alive timeout
     #[serde(default = "default_keepalive")]
     pub keep_alive_secs: u64,
-    
+
     /// Enable response caching
     #[serde(default = "default_true")]
     pub enable_cache: bool,
-    
+
     /// Cache TTL in seconds
     #[serde(default = "default_cache_ttl")]
     pub cache_ttl_secs: u64,
-    
+
     /// Stream buffer size
     #[serde(default = "default_buffer_size")]
     pub stream_buffer_size: usize,
 }
 
-fn default_worker_threads() -> usize { num_cpus::get() }
-fn default_max_concurrent() -> usize { 100 }
-fn default_keepalive() -> u64 { 75 }
-fn default_cache_ttl() -> u64 { 300 } // 5 minutes
-fn default_buffer_size() -> usize { 8192 } // 8KB
+fn default_worker_threads() -> usize {
+    num_cpus::get()
+}
+fn default_max_concurrent() -> usize {
+    100
+}
+fn default_keepalive() -> u64 {
+    75
+}
+fn default_cache_ttl() -> u64 {
+    300
+} // 5 minutes
+fn default_buffer_size() -> usize {
+    8192
+} // 8KB
 
 impl Default for PerformanceConfig {
     fn default() -> Self {
@@ -496,25 +539,27 @@ pub struct LoggingConfig {
     /// Log level (trace, debug, info, warn, error)
     #[serde(default = "default_log_level")]
     pub level: String,
-    
+
     /// Log file path (None for stdout only)
     #[serde(default)]
     pub log_file: Option<String>,
-    
+
     /// Enable JSON formatting for logs
     #[serde(default)]
     pub json_format: bool,
-    
+
     /// Include source code location in logs
     #[serde(default = "default_true")]
     pub include_source_location: bool,
-    
+
     /// Request/response logging
     #[serde(default = "default_true")]
     pub log_requests: bool,
 }
 
-fn default_log_level() -> String { "info".to_string() }
+fn default_log_level() -> String {
+    "info".to_string()
+}
 
 impl Default for LoggingConfig {
     fn default() -> Self {
@@ -533,16 +578,16 @@ impl Default for LoggingConfig {
 pub enum ConfigProfile {
     /// Development mode - verbose logging, hot reload
     Development,
-    
+
     /// Production mode - optimized performance, minimal logging
     Production,
-    
+
     /// Debug mode - maximum verbosity, all features enabled
     Debug,
-    
+
     /// Minimal mode - lowest resource usage
     Minimal,
-    
+
     /// Cursor-compatible mode - match Cursor's behavior exactly
     CursorCompatible,
 }
@@ -558,7 +603,7 @@ impl ConfigProfile {
             Self::CursorCompatible => "cursor-compatible",
         }
     }
-    
+
     /// Apply profile to base configuration
     pub fn apply_to(&self, mut config: JcodeConfig) -> JcodeConfig {
         match self {
@@ -599,7 +644,7 @@ impl ConfigProfile {
                 config.performance.stream_buffer_size = 4096; // Match Cursor's streaming
             }
         }
-        
+
         config
     }
 }

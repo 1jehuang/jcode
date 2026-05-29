@@ -1,10 +1,10 @@
+use async_trait::async_trait;
+use carpai_internal::*;
+use sha2::Digest;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Mutex;
-use async_trait::async_trait;
-use carpai_internal::*;
-use sha2::Digest;
 
 pub struct MockFileSystem {
     files: Mutex<HashMap<PathBuf, String>>,
@@ -20,7 +20,10 @@ impl MockFileSystem {
     }
 
     pub fn add_file(&self, path: &str, content: &str) {
-        self.files.lock().unwrap().insert(PathBuf::from(path), content.into());
+        self.files
+            .lock()
+            .unwrap()
+            .insert(PathBuf::from(path), content.into());
     }
 }
 
@@ -34,7 +37,10 @@ impl Default for MockFileSystem {
 impl VirtualFileSystem for MockFileSystem {
     async fn read_file(&self, path: &Path) -> Result<String, FsError> {
         let files = self.files.lock().unwrap();
-        files.get(path).cloned().ok_or_else(|| FsError::NotFound(path.display().to_string()))
+        files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| FsError::NotFound(path.display().to_string()))
     }
 
     async fn read_file_bytes(&self, path: &Path) -> Result<Vec<u8>, FsError> {
@@ -62,7 +68,9 @@ impl VirtualFileSystem for MockFileSystem {
 
     async fn delete_file(&self, path: &Path) -> Result<(), FsError> {
         let mut files = self.files.lock().unwrap();
-        files.remove(path).ok_or_else(|| FsError::NotFound(path.display().to_string()))?;
+        files
+            .remove(path)
+            .ok_or_else(|| FsError::NotFound(path.display().to_string()))?;
         Ok(())
     }
 
@@ -89,11 +97,7 @@ impl VirtualFileSystem for MockFileSystem {
         }
     }
 
-    async fn list_dir(
-        &self,
-        _path: &Path,
-        _recursive: bool,
-    ) -> Result<Vec<FileEntry>, FsError> {
+    async fn list_dir(&self, _path: &Path, _recursive: bool) -> Result<Vec<FileEntry>, FsError> {
         Ok(vec![])
     }
 
@@ -144,7 +148,10 @@ impl VirtualFileSystem for MockFileSystem {
 
     fn resolve(&self, path: &Path) -> Result<PathBuf, FsError> {
         if path.starts_with("..") {
-            Err(FsError::PathEscape { path: path.display().to_string(), root: self.root_path.display().to_string() })
+            Err(FsError::PathEscape {
+                path: path.display().to_string(),
+                root: self.root_path.display().to_string(),
+            })
         } else {
             Ok(self.root_path.join(path))
         }

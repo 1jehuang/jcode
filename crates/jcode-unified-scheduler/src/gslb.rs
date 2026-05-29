@@ -7,8 +7,8 @@
 //! - Failover and disaster recovery
 //! - GeoIP-based affinity
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use serde::{Serialize, Deserialize};
 
 /// Geographic region identifier
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,9 +100,7 @@ impl GslbRouter {
     /// Uses estimated geo-coordinates based on region names.
     /// Call after registering all clusters.
     pub fn init_distance_matrix(&mut self) {
-        let region_ids: Vec<String> = self.clusters.values()
-            .map(|c| c.region.0.clone())
-            .collect();
+        let region_ids: Vec<String> = self.clusters.values().map(|c| c.region.0.clone()).collect();
         for a in &region_ids {
             for b in &region_ids {
                 if a != b {
@@ -115,7 +113,9 @@ impl GslbRouter {
 
     /// Get pre-computed distance between two regions
     pub fn get_distance(&self, from: &str, to: &str) -> Option<f64> {
-        self.distance_matrix.get(&(from.to_string(), to.to_string())).copied()
+        self.distance_matrix
+            .get(&(from.to_string(), to.to_string()))
+            .copied()
     }
 
     /// Register a regional cluster
@@ -135,8 +135,13 @@ impl GslbRouter {
         client_region: Option<&str>,
     ) -> Option<RegionalCluster> {
         // Filter to healthy clusters only
-        let healthy_refs: Vec<&RegionalCluster> = self.clusters.values()
-            .filter(|c| c.health_status == HealthStatus::Healthy || c.health_status == HealthStatus::Degraded)
+        let healthy_refs: Vec<&RegionalCluster> = self
+            .clusters
+            .values()
+            .filter(|c| {
+                c.health_status == HealthStatus::Healthy
+                    || c.health_status == HealthStatus::Degraded
+            })
             .collect();
 
         if healthy_refs.is_empty() {
@@ -144,21 +149,13 @@ impl GslbRouter {
         }
 
         match self.strategy {
-            GslbStrategy::LatencyBased => {
-                self.select_by_latency(&healthy_refs, client_region).cloned()
-            }
-            GslbStrategy::GeoBased => {
-                self.select_by_geo(&healthy_refs, client_location).cloned()
-            }
-            GslbStrategy::WeightedRoundRobin => {
-                self.select_weighted(&healthy_refs).cloned()
-            }
-            GslbStrategy::LeastLoaded => {
-                self.select_least_loaded(&healthy_refs).cloned()
-            }
-            GslbStrategy::Failover => {
-                self.select_failover(&healthy_refs).cloned()
-            }
+            GslbStrategy::LatencyBased => self
+                .select_by_latency(&healthy_refs, client_region)
+                .cloned(),
+            GslbStrategy::GeoBased => self.select_by_geo(&healthy_refs, client_location).cloned(),
+            GslbStrategy::WeightedRoundRobin => self.select_weighted(&healthy_refs).cloned(),
+            GslbStrategy::LeastLoaded => self.select_least_loaded(&healthy_refs).cloned(),
+            GslbStrategy::Failover => self.select_failover(&healthy_refs).cloned(),
         }
     }
 
@@ -169,18 +166,23 @@ impl GslbRouter {
         client_region: Option<&str>,
     ) -> Option<&'a RegionalCluster> {
         if let Some(cr) = client_region {
-            clusters.iter()
+            clusters
+                .iter()
                 .min_by(|a, b| {
                     let lat_a = self.get_latency(cr, &a.region.0);
                     let lat_b = self.get_latency(cr, &b.region.0);
-                    lat_a.partial_cmp(&lat_b).unwrap_or(std::cmp::Ordering::Equal)
+                    lat_a
+                        .partial_cmp(&lat_b)
+                        .unwrap_or(std::cmp::Ordering::Equal)
                 })
                 .copied()
         } else {
             // No client region info, use cluster's own avg latency
-            clusters.iter()
+            clusters
+                .iter()
                 .min_by(|a, b| {
-                    a.avg_latency_ms.partial_cmp(&b.avg_latency_ms)
+                    a.avg_latency_ms
+                        .partial_cmp(&b.avg_latency_ms)
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
                 .copied()
@@ -194,11 +196,14 @@ impl GslbRouter {
         client_location: Option<&ClientLocation>,
     ) -> Option<&'a RegionalCluster> {
         if let Some(loc) = client_location {
-            clusters.iter()
+            clusters
+                .iter()
                 .min_by(|a, b| {
                     let dist_a = self.geo_distance(loc.lat, loc.lon, &a.region.0);
                     let dist_b = self.geo_distance(loc.lat, loc.lon, &b.region.0);
-                    dist_a.partial_cmp(&dist_b).unwrap_or(std::cmp::Ordering::Equal)
+                    dist_a
+                        .partial_cmp(&dist_b)
+                        .unwrap_or(std::cmp::Ordering::Equal)
                 })
                 .copied()
         } else {
@@ -208,7 +213,10 @@ impl GslbRouter {
     }
 
     /// Weighted round-robin selection
-    fn select_weighted<'a>(&self, clusters: &'a [&'a RegionalCluster]) -> Option<&'a RegionalCluster> {
+    fn select_weighted<'a>(
+        &self,
+        clusters: &'a [&'a RegionalCluster],
+    ) -> Option<&'a RegionalCluster> {
         let total_weight: u32 = clusters.iter().map(|c| c.weight).sum();
         if total_weight == 0 {
             return clusters.first().copied();
@@ -230,21 +238,34 @@ impl GslbRouter {
     }
 
     /// Select least loaded region
-    fn select_least_loaded<'a>(&self, clusters: &'a [&'a RegionalCluster]) -> Option<&'a RegionalCluster> {
-        clusters.iter()
+    fn select_least_loaded<'a>(
+        &self,
+        clusters: &'a [&'a RegionalCluster],
+    ) -> Option<&'a RegionalCluster> {
+        clusters
+            .iter()
             .min_by(|a, b| {
-                a.load_percent.partial_cmp(&b.load_percent)
+                a.load_percent
+                    .partial_cmp(&b.load_percent)
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
             .copied()
     }
 
     /// Failover selection (primary first, then backups)
-    fn select_failover<'a>(&self, clusters: &'a [&'a RegionalCluster]) -> Option<&'a RegionalCluster> {
+    fn select_failover<'a>(
+        &self,
+        clusters: &'a [&'a RegionalCluster],
+    ) -> Option<&'a RegionalCluster> {
         // Prefer healthy clusters, then degraded
-        clusters.iter()
+        clusters
+            .iter()
             .find(|c| c.health_status == HealthStatus::Healthy)
-            .or_else(|| clusters.iter().find(|c| c.health_status == HealthStatus::Degraded))
+            .or_else(|| {
+                clusters
+                    .iter()
+                    .find(|c| c.health_status == HealthStatus::Degraded)
+            })
             .copied()
     }
 
@@ -254,7 +275,8 @@ impl GslbRouter {
             return 1.0; // Same region, minimal latency
         }
 
-        self.latency_cache.get(&(from_region.to_string(), to_region.to_string()))
+        self.latency_cache
+            .get(&(from_region.to_string(), to_region.to_string()))
             .copied()
             .unwrap_or(100.0) // Default 100ms inter-region latency
     }
@@ -277,8 +299,7 @@ impl GslbRouter {
         let dlon = (lon2 - lon1).to_radians();
 
         let a = (dlat / 2.0).sin().powi(2)
-            + lat1.to_radians().cos() * lat2.to_radians().cos()
-            * (dlon / 2.0).sin().powi(2);
+            + lat1.to_radians().cos() * lat2.to_radians().cos() * (dlon / 2.0).sin().powi(2);
 
         let c = 2.0 * a.sqrt().asin();
         r * c
@@ -292,7 +313,13 @@ impl GslbRouter {
     }
 
     /// Update cluster metrics
-    pub fn update_metrics(&mut self, cluster_id: &str, load_percent: f64, active_connections: u64, avg_latency_ms: f64) {
+    pub fn update_metrics(
+        &mut self,
+        cluster_id: &str,
+        load_percent: f64,
+        active_connections: u64,
+        avg_latency_ms: f64,
+    ) {
         if let Some(cluster) = self.clusters.get_mut(cluster_id) {
             cluster.load_percent = load_percent;
             cluster.active_connections = active_connections;

@@ -1,0 +1,268 @@
+    Blocking waiting for file lock on build directory
+    Checking jcode-agent-advanced v0.12.0 (D:\studying\Codecargo\CarpAI\crates\jcode-agent-advanced)
+error[E0425]: cannot find value `MAX_FALLBACK_DEPTH` in this scope
+   --> crates\jcode-agent-advanced\src\model_fallback.rs:100:24
+    |
+100 |             max_depth: MAX_FALLBACK_DEPTH,
+    |                        ^^^^^^^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this constant
+    |
+ 12 + use crate::MAX_FALLBACK_DEPTH;
+    |
+
+warning: unused import: `Instant`
+ --> crates\jcode-agent-advanced\src\types.rs:7:27
+  |
+7 | use std::time::{Duration, Instant};
+  |                           ^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `jcode_provider_core::models::*`
+  --> crates\jcode-agent-advanced\src\types.rs:11:5
+   |
+11 | use jcode_provider_core::models::*;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `BACKOFF_INITIAL_MS`, `BACKOFF_JITTER_FACTOR`, and `BACKOFF_MAX_MS`
+  --> crates\jcode-agent-advanced\src\types.rs:17:5
+   |
+17 |     BACKOFF_INITIAL_MS, BACKOFF_MAX_MS, BACKOFF_JITTER_FACTOR,
+   |     ^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `LoopEvent` and `TerminalState`
+ --> crates\jcode-agent-advanced\src\agent_loop.rs:9:37
+  |
+9 | use crate::types::{AgentLoopConfig, LoopEvent, TerminalState};
+  |                                     ^^^^^^^^^  ^^^^^^^^^^^^^
+
+warning: unused import: `tokio_stream::StreamExt`
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:197:13
+    |
+197 |         use tokio_stream::StreamExt;
+    |             ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `thiserror::Error`
+  --> crates\jcode-agent-advanced\src\error_recovery.rs:17:5
+   |
+17 | use thiserror::Error;
+   |     ^^^^^^^^^^^^^^^^
+
+error[E0382]: use of moved value: `req.id`
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:249:45
+    |
+237 | ...                   exec(req, signal),
+    |                            --- value moved here
+...
+249 | ...                               id: req.id,
+    |                                       ^^^^^^ value used here after move
+    |
+    = note: move occurs because `req` has type `ToolCallRequest`, which does not implement the `Copy` trait
+
+error[E0310]: the parameter type `F` may not live long enough
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:213:21
+    |
+213 | /                     join_set.spawn(async move {
+214 | |                         let _permit = sem.acquire().await.unwrap();
+...   |
+256 | |                     });
+    | |                      ^
+    | |                      |
+    | |______________________the parameter type `F` must be valid for the static lifetime...
+    |                        ...so that the type `F` will meet its required lifetime bounds
+    |
+help: consider adding an explicit lifetime bound
+    |
+194 |         F: Fn(ToolCallRequest, Arc<AbortSignal>) -> Fut + Clone + 'static,
+    |                                                                 +++++++++
+
+error[E0311]: the parameter type `F` may not live long enough
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:213:21
+    |
+188 |           &self,
+    |           ----- the parameter type `F` must be valid for the anonymous lifetime defined here...
+...
+213 | /                     join_set.spawn(async move {
+214 | |                         let _permit = sem.acquire().await.unwrap();
+...   |
+256 | |                     });
+    | |______________________^ ...so that the type `F` will meet its required lifetime bounds
+    |
+help: consider adding an explicit lifetime bound
+    |
+187 ~     pub async fn execute_plan<'a, F, Fut>(
+188 ~         &'a self,
+189 |         plan: &ExecutionPlan,
+190 |         requests: HashMap<String, ToolCallRequest>,
+191 |         tool_executor: F,
+192 ~     ) -> impl Stream<Item = LoopEvent> + 'a 
+193 |     where
+194 ~         F: Fn(ToolCallRequest, Arc<AbortSignal>) -> Fut + Clone + 'a,
+    |
+
+error[E0311]: the parameter type `F` may not live long enough
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:213:21
+    |
+189 |           plan: &ExecutionPlan,
+    |                 -------------- the parameter type `F` must be valid for the anonymous lifetime defined here...
+...
+213 | /                     join_set.spawn(async move {
+214 | |                         let _permit = sem.acquire().await.unwrap();
+...   |
+256 | |                     });
+    | |______________________^ ...so that the type `F` will meet its required lifetime bounds
+    |
+help: consider adding an explicit lifetime bound
+    |
+187 ~     pub async fn execute_plan<'a, F, Fut>(
+188 |         &self,
+189 ~         plan: &'a ExecutionPlan,
+190 |         requests: HashMap<String, ToolCallRequest>,
+...
+193 |     where
+194 ~         F: Fn(ToolCallRequest, Arc<AbortSignal>) -> Fut + Clone + 'a,
+    |
+
+error[E0597]: `plan` does not live long enough
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:304:27
+    |
+290 |     ) -> impl Stream<Item = LoopEvent> + '_ 
+    |          ---------------------------------- return type of async function `impl Stream<Item = LoopEvent> + '_` contains a lifetime `'1`
+...
+298 |         let plan = graph.default_plan_all_parallel();
+    |             ---- binding `plan` declared here
+...
+304 |         self.execute_plan(&plan, request_map, tool_executor).await
+    |         ------------------^^^^^-----------------------------
+    |         |                 |
+    |         |                 borrowed value does not live long enough
+    |         argument requires that `plan` is borrowed for `'1`
+305 |     }
+    |     - `plan` dropped here while still borrowed
+    |
+note: this call may capture more lifetimes than intended, because Rust 2024 has adjusted the `impl Trait` lifetime capture rules
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:304:9
+    |
+304 |         self.execute_plan(&plan, request_map, tool_executor).await
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: use the precise capturing `use<...>` syntax to make the captures explicit
+    |
+192 |     ) -> impl Stream<Item = LoopEvent> + '_ + use<'_, F, Fut> 
+    |                                             +++++++++++++++++
+
+error[E0382]: borrow of moved value: `previous_model`
+   --> crates\jcode-agent-advanced\src\model_fallback.rs:263:9
+    |
+239 |           let previous_model = self.current_model.clone();
+    |               -------------- move occurs because `previous_model` has type `std::string::String`, which does not implement the `Copy` trait
+...
+258 |               from: previous_model,
+    |                     -------------- value moved here
+...
+263 | /         tracing::warn!(
+264 | |             from = %previous_model,
+265 | |             to = %fallback_model,
+266 | |             depth = next_depth,
+267 | |             trigger = %trigger,
+268 | |             "Model fallback triggered"
+269 | |         );
+    | |_________^ value borrowed here after move
+    |
+    = note: this error originates in the macro `$crate::valueset_all` which comes from the expansion of the macro `tracing::warn` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: consider cloning the value if the performance cost is acceptable
+    |
+258 |             from: previous_model.clone(),
+    |                                 ++++++++
+
+error[E0277]: the trait bound `AbortController: Clone` is not satisfied
+   --> crates\jcode-agent-advanced\src\types.rs:106:5
+    |
+103 | #[derive(Debug, Clone)]
+    |                 ----- in this derive macro expansion
+...
+106 |     pub abort_controller: AbortController,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Clone` is not implemented for `AbortController`
+    |
+help: consider annotating `AbortController` with `#[derive(Clone)]`
+   --> crates\jcode-agent-advanced\src\abort_controller.rs:194:1
+    |
+194 + #[derive(Clone)]
+195 | pub struct AbortController {
+    |
+
+error[E0599]: no variant or associated item named `ModelErrorOverloaded` found for enum `ErrorCategory` in the current scope
+  --> crates\jcode-agent-advanced\src\model_fallback.rs:53:28
+   |
+53 |             ErrorCategory::ModelErrorOverloaded => Some(FallbackTrigger::ModelOverloaded),
+   |                            ^^^^^^^^^^^^^^^^^^^^ variant or associated item not found in `ErrorCategory`
+   |
+  ::: crates\jcode-agent-advanced\src\error_recovery.rs:28:1
+   |
+28 | pub enum ErrorCategory {
+   | ---------------------- variant or associated item `ModelErrorOverloaded` not found for this enum
+   |
+help: there is a variant with a similar name
+   |
+53 -             ErrorCategory::ModelErrorOverloaded => Some(FallbackTrigger::ModelOverloaded),
+53 +             ErrorCategory::ModelOverloaded => Some(FallbackTrigger::ModelOverloaded),
+   |
+
+warning: unused import: `tokio_stream::StreamExt`
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:295:13
+    |
+295 |         use tokio_stream::StreamExt;
+    |             ^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0382]: borrow of moved value: `node`
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:118:54
+    |
+114 |             while let Some(node) = queue.pop_front() {
+    |                            ---- move occurs because `node` has type `std::string::String`, which does not implement the `Copy` trait
+115 |                 current_layer.push(node);
+    |                                    ---- value moved here
+...
+118 |                 for dependent in self.dependents.get(&node).unwrap_or(&vec![]) {
+    |                                                      ^^^^^ value borrowed here after move
+    |
+help: consider cloning the value if the performance cost is acceptable
+    |
+115 |                 current_layer.push(node.clone());
+    |                                        ++++++++
+
+error: future cannot be sent between threads safely
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:213:30
+    |
+213 |                     join_set.spawn(async move {
+    |                              ^^^^^ future created by async block is not `Send`
+    |
+note: captured value is not `Send`
+   --> crates\jcode-agent-advanced\src\parallel_executor.rs:237:29
+    |
+237 | ...                   exec(req, signal),
+    |                       ^^^^ has type `F` which is not `Send`
+note: required by a bound in `JoinSet::<T>::spawn`
+   --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tokio-1.52.3\src\task\join_set.rs:145:12
+    |
+142 |     pub fn spawn<F>(&mut self, task: F) -> AbortHandle
+    |            ----- required by a bound in this associated function
+...
+145 |         F: Send + 'static,
+    |            ^^^^ required by this bound in `JoinSet::<T>::spawn`
+help: consider further restricting type parameter `F` with trait `Send`
+    |
+194 |         F: Fn(ToolCallRequest, Arc<AbortSignal>) -> Fut + Clone + std::marker::Send,
+    |                                                                 +++++++++++++++++++
+
+warning: unused variable: `error_category`
+   --> crates\jcode-agent-advanced\src\model_fallback.rs:194:9
+    |
+194 |         error_category: &ErrorCategory
+    |         ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_error_category`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+Some errors have detailed explanations: E0277, E0310, E0311, E0382, E0425, E0597, E0599.
+For more information about an error, try `rustc --explain E0277`.
+warning: `jcode-agent-advanced` (lib) generated 8 warnings
+error: could not compile `jcode-agent-advanced` (lib) due to 11 previous errors; 8 warnings emitted

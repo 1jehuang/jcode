@@ -20,7 +20,9 @@ pub fn discover_gpus_nvml() -> Result<GpuTopology, String> {
     let nvml = Nvml::init().map_err(|e| format!("Failed to initialize NVML: {:?}", e))?;
 
     // Get device count
-    let device_count = nvml.device_count().map_err(|e| format!("Failed to get device count: {:?}", e))?;
+    let device_count = nvml
+        .device_count()
+        .map_err(|e| format!("Failed to get device count: {:?}", e))?;
 
     if device_count == 0 {
         return Err("No NVIDIA GPUs found".to_string());
@@ -32,35 +34,58 @@ pub fn discover_gpus_nvml() -> Result<GpuTopology, String> {
     let mut interconnect_matrix: HashMap<u32, HashMap<u32, f64>> = HashMap::new();
 
     for i in 0..device_count {
-        let device = nvml.device_by_index(i).map_err(|e| format!("Failed to get device {}: {:?}", i, e))?;
+        let device = nvml
+            .device_by_index(i)
+            .map_err(|e| format!("Failed to get device {}: {:?}", i, e))?;
 
         // Get basic info
-        let name = device.name().map_err(|e| format!("Failed to get GPU name: {:?}", e))?;
-        let uuid = device.uuid().map_err(|e| format!("Failed to get GPU UUID: {:?}", e))?;
+        let name = device
+            .name()
+            .map_err(|e| format!("Failed to get GPU name: {:?}", e))?;
+        let uuid = device
+            .uuid()
+            .map_err(|e| format!("Failed to get GPU UUID: {:?}", e))?;
 
         // Memory info
-        let mem_info = device.memory_info().map_err(|e| format!("Failed to get memory info: {:?}", e))?;
+        let mem_info = device
+            .memory_info()
+            .map_err(|e| format!("Failed to get memory info: {:?}", e))?;
         let total_vram = mem_info.total;
         let used_vram = mem_info.used;
         let available_vram = total_vram - used_vram;
 
         // Compute capability
-        let compute_cap = device.cuda_compute_capability().map_err(|e| format!("Failed to get compute cap: {:?}", e))?;
+        let compute_cap = device
+            .cuda_compute_capability()
+            .map_err(|e| format!("Failed to get compute cap: {:?}", e))?;
 
         // Utilization
-        let utilization = device.utilization_rates().map_err(|e| format!("Failed to get utilization: {:?}", e))?;
+        let utilization = device
+            .utilization_rates()
+            .map_err(|e| format!("Failed to get utilization: {:?}", e))?;
         let gpu_util = utilization.gpu; // 0-100 scale
 
         // Temperature
-        let temp = device.temperature(nvml_wrapper::enum_wrappers::TemperatureSensor::Gpu)
+        let temp = device
+            .temperature(nvml_wrapper::enum_wrappers::TemperatureSensor::Gpu)
             .unwrap_or(0);
 
         // Power usage
-        let power = device.power_usage().map_err(|e| format!("Failed to get power: {:?}", e)).unwrap_or(0) / 1000; // mW -> W
-        let power_limit = device.enforced_power_limit().map_err(|e| format!("Failed to get power limit: {:?}", e)).unwrap_or(0) / 1000;
+        let power = device
+            .power_usage()
+            .map_err(|e| format!("Failed to get power: {:?}", e))
+            .unwrap_or(0)
+            / 1000; // mW -> W
+        let power_limit = device
+            .enforced_power_limit()
+            .map_err(|e| format!("Failed to get power limit: {:?}", e))
+            .unwrap_or(0)
+            / 1000;
 
         // PCIe and NUMA info
-        let pci_info = device.pci_info().map_err(|e| format!("Failed to get PCI info: {:?}", e))?;
+        let pci_info = device
+            .pci_info()
+            .map_err(|e| format!("Failed to get PCI info: {:?}", e))?;
         let numa_node = 0; // TODO: Get actual NUMA node from system
 
         // Build NVLink topology
@@ -70,7 +95,10 @@ pub fn discover_gpus_nvml() -> Result<GpuTopology, String> {
             if let Ok(peer_device) = nvml.device_by_index(peer_idx) {
                 if let Ok(link_count) = device.get_nv_link_state(peer_idx as u32) {
                     if link_count == nvml_wrapper::enum_wrappers::NvLinkState::Active {
-                        if let Ok(bandwidth) = device.get_nv_link_capacity(peer_idx as u32, nvml_wrapper::enum_wrappers::NvLinkCapability::Bandwidth) {
+                        if let Ok(bandwidth) = device.get_nv_link_capacity(
+                            peer_idx as u32,
+                            nvml_wrapper::enum_wrappers::NvLinkCapability::Bandwidth,
+                        ) {
                             nvlink_bandwidth.insert(peer_idx as u32, bandwidth as f64);
                         }
                     }
@@ -100,10 +128,15 @@ pub fn discover_gpus_nvml() -> Result<GpuTopology, String> {
         };
 
         gpus.insert(gpu_id, gpu_info);
-        numa_nodes.entry(numa_node as u32).or_insert_with(Vec::new).push(gpu_id);
+        numa_nodes
+            .entry(numa_node as u32)
+            .or_insert_with(Vec::new)
+            .push(gpu_id);
 
         // Initialize interconnect matrix
-        interconnect_matrix.entry(gpu_id).or_insert_with(HashMap::new);
+        interconnect_matrix
+            .entry(gpu_id)
+            .or_insert_with(HashMap::new);
     }
 
     // Detect NVLink groups (GPUs connected via NVLink form a group)
@@ -233,7 +266,11 @@ mod tests {
                 assert!(!topology.gpus.is_empty());
                 println!("Found {} GPUs", topology.gpus.len());
                 for (_, gpu) in &topology.gpus {
-                    println!("  - {} ({}GB VRAM)", gpu.model, gpu.total_vram_bytes / (1024^3));
+                    println!(
+                        "  - {} ({}GB VRAM)",
+                        gpu.model,
+                        gpu.total_vram_bytes / (1024 ^ 3)
+                    );
                 }
             }
             Err(e) => {

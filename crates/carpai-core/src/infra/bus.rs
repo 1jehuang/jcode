@@ -1,11 +1,11 @@
-use std::sync::Arc;
-use std::collections::VecDeque;
 use async_trait::async_trait;
-use tokio::sync::{broadcast, RwLock};
 use carpai_internal::*;
-use tracing::{debug};
+use std::collections::VecDeque;
+use std::sync::Arc;
+use tokio::sync::{RwLock, broadcast};
+use tracing::debug;
 
-pub struct InProcessEventBus {
+pub struct InProcEventBus {
     sender: broadcast::Sender<BusEventEnvelope>,
     capacity: usize,
     history: Arc<RwLock<VecDeque<BusEventEnvelope>>>,
@@ -14,7 +14,7 @@ pub struct InProcessEventBus {
     start_instant: std::time::Instant,
 }
 
-impl Clone for InProcessEventBus {
+impl Clone for InProcEventBus {
     fn clone(&self) -> Self {
         Self {
             sender: self.sender.clone(),
@@ -27,7 +27,7 @@ impl Clone for InProcessEventBus {
     }
 }
 
-impl InProcessEventBus {
+impl InProcEventBus {
     pub fn new(capacity: usize) -> Self {
         let (sender, _) = broadcast::channel(capacity);
         Self {
@@ -43,11 +43,7 @@ impl InProcessEventBus {
 
 #[async_trait]
 impl EventBus for InProcessEventBus {
-    async fn publish_json(
-        &self,
-        event_type: &str,
-        payload: &str,
-    ) -> Result<(), EventBusError> {
+    async fn publish_json(&self, event_type: &str, payload: &str) -> Result<(), EventBusError> {
         let envelope = BusEventEnvelope {
             event_type: event_type.to_string(),
             payload: payload.to_string(),
@@ -62,12 +58,14 @@ impl EventBus for InProcessEventBus {
             history.push_back(envelope.clone());
         }
 
-        self.events_published.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.events_published
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         match self.sender.send(envelope) {
             Ok(_) => {}
             Err(broadcast::error::SendError(_)) => {
-                self.events_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.events_dropped
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 debug!("No subscribers for published event, event dropped");
             }
         }
@@ -99,8 +97,12 @@ impl EventBus for InProcessEventBus {
             healthy: true,
             backend: "in-process".to_string(),
             total_subscribers: self.sender.receiver_count(),
-            events_published_total: self.events_published.load(std::sync::atomic::Ordering::Relaxed),
-            events_dropped_total: self.events_dropped.load(std::sync::atomic::Ordering::Relaxed),
+            events_published_total: self
+                .events_published
+                .load(std::sync::atomic::Ordering::Relaxed),
+            events_dropped_total: self
+                .events_dropped
+                .load(std::sync::atomic::Ordering::Relaxed),
             uptime_secs: self.start_instant.elapsed().as_secs(),
         }
     }
@@ -148,12 +150,8 @@ impl BusSubscriber for BroadcastSubscriber {
                 }
             }
             Err(broadcast::error::TryRecvError::Empty) => Ok(None),
-            Err(broadcast::error::TryRecvError::Lagged(_)) => {
-                Ok(None)
-            }
-            Err(broadcast::error::TryRecvError::Closed) => {
-                Err(EventBusError::ChannelClosed)
-            }
+            Err(broadcast::error::TryRecvError::Lagged(_)) => Ok(None),
+            Err(broadcast::error::TryRecvError::Closed) => Err(EventBusError::ChannelClosed),
         }
     }
 

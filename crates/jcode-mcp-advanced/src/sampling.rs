@@ -8,10 +8,17 @@
 // Client 的 LLM 能力来增强其功能 (如智能搜索、内容生成等)。
 // ════════════════════════════════════════════════════════════════
 
-use crate::types::{CreateMessageRequest, CreateMessageResult, ContentBlock};
+use crate::types::{ContentBlock, CreateMessageRequest, CreateMessageResult};
 
 /// Sampling 回调函数签名
-pub type SamplingCallback = Box<dyn Fn(CreateMessageRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = CreateMessageResult> + Send>> + Send + Sync>;
+pub type SamplingCallback = Box<
+    dyn Fn(
+            CreateMessageRequest,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = CreateMessageResult> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// Sampling 处理器 — 管理 MCP Server 的 LLM 采样请求
 pub struct SamplingHandler {
@@ -23,7 +30,10 @@ pub struct SamplingHandler {
 
 impl Default for SamplingHandler {
     fn default() -> Self {
-        Self { callback: None, enabled: false }
+        Self {
+            callback: None,
+            enabled: false,
+        }
     }
 }
 
@@ -34,7 +44,15 @@ impl SamplingHandler {
 
     /// 设置采样回调
     pub fn set_callback<F>(&mut self, callback: F)
-    where F: Fn(CreateMessageRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = CreateMessageResult> + Send>> + Send + Sync + 'static {
+    where
+        F: Fn(
+                CreateMessageRequest,
+            )
+                -> std::pin::Pin<Box<dyn std::future::Future<Output = CreateMessageResult> + Send>>
+            + Send
+            + Sync
+            + 'static,
+    {
         self.callback = Some(Box::new(callback));
         self.enabled = true;
     }
@@ -57,10 +75,10 @@ impl SamplingHandler {
         }
 
         let _cb = self.callback.as_ref().unwrap();
-        
+
         // TODO: Fix the async trait issue with the callback signature.
         // For now return a placeholder result.
-        
+
         Ok(CreateResult {
             role: "assistant".to_string(),
             content: ContentBlock {

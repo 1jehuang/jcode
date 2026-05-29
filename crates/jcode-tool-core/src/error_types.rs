@@ -174,11 +174,15 @@ pub enum JcodeError {
 }
 
 impl From<String> for JcodeError {
-    fn from(s: String) -> Self { JcodeError::Other(s) }
+    fn from(s: String) -> Self {
+        JcodeError::Other(s)
+    }
 }
 
 impl From<&str> for JcodeError {
-    fn from(s: &str) -> Self { JcodeError::Other(s.to_string()) }
+    fn from(s: &str) -> Self {
+        JcodeError::Other(s.to_string())
+    }
 }
 
 // -- 工具函数 --

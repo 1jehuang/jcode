@@ -4,12 +4,12 @@
 //! sending input, and reading output with timeout protection.
 
 use anyhow::{Context, Result};
-use std::process::{Child, Command, Stdio};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
-use tokio::time::timeout;
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tokio::time::timeout;
 
 const TEST_TIMEOUT_SECS: u64 = 60;
 const PROCESS_START_TIMEOUT_SECS: u64 = 30;
@@ -46,9 +46,12 @@ impl ManagedProcess {
 
     /// Force kill the process
     pub fn kill(&mut self) -> Result<()> {
-        self.child.kill()
+        self.child
+            .kill()
             .with_context(|| format!("Failed to kill {} process", self.name))?;
-        let status = self.child.wait()
+        let status = self
+            .child
+            .wait()
             .with_context(|| format!("Failed to wait for {} process", self.name))?;
         tracing::info!("{} process exited with status: {}", self.name, status);
         Ok(())
@@ -74,15 +77,14 @@ impl Drop for ManagedProcess {
 pub async fn start_server(config_path: &PathBuf, port: u16) -> Result<ManagedProcess> {
     let mut cmd = Command::new("carpai-server");
     cmd.arg("--config")
-       .arg(config_path)
-       .arg("--port")
-       .arg(port.to_string())
-       .stdout(Stdio::piped())
-       .stderr(Stdio::piped())
-       .stdin(Stdio::null());
+        .arg(config_path)
+        .arg("--port")
+        .arg(port.to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::null());
 
-    let child = cmd.spawn()
-        .context("Failed to spawn server process")?;
+    let child = cmd.spawn().context("Failed to spawn server process")?;
 
     let managed = ManagedProcess::new(child, "carpai-server".to_string());
 
@@ -108,21 +110,25 @@ pub async fn stop_server(process: &mut ManagedProcess) -> Result<()> {
 ///
 /// # Returns
 /// * `ManagedProcess` with piped stdin/stdout for interaction
-pub async fn start_cli_local(config_path: &PathBuf, working_dir: &PathBuf) -> Result<ManagedProcess> {
+pub async fn start_cli_local(
+    config_path: &PathBuf,
+    working_dir: &PathBuf,
+) -> Result<ManagedProcess> {
     let mut cmd = Command::new("carpai");
     cmd.arg("chat")
-       .arg("--local")
-       .arg("--config")
-       .arg(config_path)
-       .arg("--working-dir")
-       .arg(working_dir)
-       .env("TERM", "dumb")  // Disable TUI rendering for testing
-       .env("CARPAI_TEST_MODE", "1")
-       .stdout(Stdio::piped())
-       .stderr(Stdio::piped())
-       .stdin(Stdio::piped());
+        .arg("--local")
+        .arg("--config")
+        .arg(config_path)
+        .arg("--working-dir")
+        .arg(working_dir)
+        .env("TERM", "dumb") // Disable TUI rendering for testing
+        .env("CARPAI_TEST_MODE", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::piped());
 
-    let child = cmd.spawn()
+    let child = cmd
+        .spawn()
         .context("Failed to spawn CLI process in local mode")?;
 
     Ok(ManagedProcess::new(child, "carpai-cli-local".to_string()))
@@ -139,18 +145,19 @@ pub async fn start_cli_local(config_path: &PathBuf, working_dir: &PathBuf) -> Re
 pub async fn start_cli_remote(server_addr: &str, config_path: &PathBuf) -> Result<ManagedProcess> {
     let mut cmd = Command::new("carpai");
     cmd.arg("chat")
-       .arg("--remote")
-       .arg("--server")
-       .arg(server_addr)
-       .arg("--config")
-       .arg(config_path)
-       .env("TERM", "dumb")
-       .env("CARPAI_TEST_MODE", "1")
-       .stdout(Stdio::piped())
-       .stderr(Stdio::piped())
-       .stdin(Stdio::piped());
+        .arg("--remote")
+        .arg("--server")
+        .arg(server_addr)
+        .arg("--config")
+        .arg(config_path)
+        .env("TERM", "dumb")
+        .env("CARPAI_TEST_MODE", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::piped());
 
-    let child = cmd.spawn()
+    let child = cmd
+        .spawn()
         .context("Failed to spawn CLI process in remote mode")?;
 
     Ok(ManagedProcess::new(child, "carpai-cli-remote".to_string()))
@@ -164,13 +171,15 @@ pub async fn start_cli_remote(server_addr: &str, config_path: &PathBuf) -> Resul
 pub async fn send_input(process: &mut Child, input: &str) -> Result<()> {
     use std::io::Write;
 
-    let stdin = process.stdin.as_mut()
+    let stdin = process
+        .stdin
+        .as_mut()
         .context("Process stdin not available")?;
 
-    stdin.write_all(format!("{}\n", input).as_bytes())
+    stdin
+        .write_all(format!("{}\n", input).as_bytes())
         .context("Failed to write to process stdin")?;
-    stdin.flush()
-        .context("Failed to flush process stdin")?;
+    stdin.flush().context("Failed to flush process stdin")?;
 
     Ok(())
 }
@@ -193,7 +202,7 @@ pub async fn read_output(process: &mut Child, timeout_duration: Duration) -> Res
         if let Some(ref mut stdout) = process.stdout {
             let mut buffer = [0u8; 4096];
             match stdout.read(&mut buffer) {
-                Ok(0) => break,  // EOF
+                Ok(0) => break, // EOF
                 Ok(n) => {
                     let text = String::from_utf8_lossy(&buffer[..n]);
                     output.push_str(&text);
@@ -247,12 +256,12 @@ pub async fn wait_for_output(
 pub fn reserve_port() -> Result<u16> {
     use std::net::TcpListener;
 
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .context("Failed to bind to random port")?;
-    let port = listener.local_addr()
+    let listener = TcpListener::bind(("127.0.0.1", 0)).context("Failed to bind to random port")?;
+    let port = listener
+        .local_addr()
         .context("Failed to get local address")?
         .port();
-    drop(listener);  // Release the port immediately
+    drop(listener); // Release the port immediately
 
     Ok(port)
 }
@@ -272,17 +281,17 @@ pub async fn wait_for_port(port: u16, timeout: Duration) -> Result<()> {
         }
     }
 
-    anyhow::bail!("Port {} did not become available within {:?}", port, timeout)
+    anyhow::bail!(
+        "Port {} did not become available within {:?}",
+        port,
+        timeout
+    )
 }
 
 /// Create a temporary directory for test data
 pub fn create_temp_dir(prefix: &str) -> Result<PathBuf> {
     let temp_dir = std::env::temp_dir();
-    let test_dir = temp_dir.join(format!(
-        "{}-{}",
-        prefix,
-        SystemTimeTimestamp::new()
-    ));
+    let test_dir = temp_dir.join(format!("{}-{}", prefix, SystemTimeTimestamp::new()));
 
     std::fs::create_dir_all(&test_dir)
         .with_context(|| format!("Failed to create temp dir: {}", test_dir.display()))?;

@@ -9,33 +9,43 @@
 //! - Task planning, decomposition, scheduling, and verification
 
 // --- Core Agent Types ---
-pub mod runtime;
-pub mod sub_agents;
-pub mod skill_system;
+pub mod concurrency_integration;
+pub mod cross_file_repair;
+pub mod parallel_coordinator;
 pub mod plan_mode;
+pub mod runtime;
+pub mod skill_system;
+pub mod streaming;
+pub mod sub_agents;
 
 // --- Task Planning System ---
 pub mod task {
-    pub mod planner;
-    pub mod manager;
     pub mod decomposer;
+    pub mod manager;
+    pub mod planner;
     pub mod scheduler;
-    pub mod verifier;
     pub mod ultraplan;
+    pub mod verifier;
 }
 
 // Re-export key public types for convenience
-pub use runtime::{AutonomousAgent, CrossFileAgent, AgentStatus};
-pub use sub_agents::{
-    SubAgentTask, SubAgentConfig, SubAgentResult, SubAgentStatus,
-    ParallelTaskScheduler, OrchestrationResult,
-};
-pub use plan_mode::{PlanModeState, Plan, PlanStep, StepStatus, PLAN_MODE_SYSTEM_PROMPT};
+pub use plan_mode::{PLAN_MODE_SYSTEM_PROMPT, Plan, PlanModeState, PlanStep, StepStatus};
+pub use runtime::{AgentStatus, AutonomousAgent, CrossFileAgent};
 pub use skill_system::SkillRegistry;
+pub use sub_agents::{
+    OrchestrationResult, ParallelTaskScheduler, SubAgentConfig, SubAgentResult, SubAgentStatus,
+    SubAgentTask,
+};
+
+// Parallel agent coordinator
+pub use parallel_coordinator::{
+    CoordinatorProgress, CoordinatorStatus, ParallelAgentCoordinator, ParallelTask,
+    ParallelTaskResult,
+};
 
 // Task system re-exports
-pub use task::planner::TaskPlanner;
-pub use task::manager::TaskManager;
 pub use task::decomposer::TaskDecomposer;
+pub use task::manager::TaskManager;
+pub use task::planner::TaskPlanner;
 pub use task::scheduler::TaskScheduler;
 pub use task::verifier::PlanVerifier;

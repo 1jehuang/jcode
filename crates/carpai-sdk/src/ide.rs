@@ -104,7 +104,9 @@ pub struct IdeCapabilities {
     pub custom_ui: bool,
 }
 
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 /// Trait for IDE adapters
 #[async_trait]
@@ -122,13 +124,14 @@ pub trait IdeAdapter: Send + Sync {
     async fn show_notification(&self, message: &str, level: NotificationLevel) -> Result<()>;
 
     /// Show a quick pick / selection dialog
-    async fn show_quick_pick(
-        &self,
-        items: Vec<QuickPickItem>,
-    ) -> Result<Option<QuickPickItem>>;
+    async fn show_quick_pick(&self, items: Vec<QuickPickItem>) -> Result<Option<QuickPickItem>>;
 
     /// Show an input box
-    async fn show_input_box(&self, prompt: &str, placeholder: Option<&str>) -> Result<Option<String>>;
+    async fn show_input_box(
+        &self,
+        prompt: &str,
+        placeholder: Option<&str>,
+    ) -> Result<Option<String>>;
 
     /// Get the currently open file
     async fn get_active_file(&self) -> Option<ActiveFileInfo>;
@@ -143,7 +146,11 @@ pub trait IdeAdapter: Send + Sync {
     async fn execute_command(&self, command: &str) -> Result<String>;
 
     /// Show progress indicator
-    async fn show_progress(&self, title: &str, message: Option<&str>) -> Result<Box<dyn ProgressHandle>>;
+    async fn show_progress(
+        &self,
+        title: &str,
+        message: Option<&str>,
+    ) -> Result<Box<dyn ProgressHandle>>;
 }
 
 /// Notification level
@@ -253,7 +260,11 @@ impl IdeAdapter for GenericIdeAdapter {
         Ok(items.into_iter().next())
     }
 
-    async fn show_input_box(&self, _prompt: &str, _placeholder: Option<&str>) -> Result<Option<String>> {
+    async fn show_input_box(
+        &self,
+        _prompt: &str,
+        _placeholder: Option<&str>,
+    ) -> Result<Option<String>> {
         Ok(None)
     }
 
@@ -276,7 +287,11 @@ impl IdeAdapter for GenericIdeAdapter {
         })
     }
 
-    async fn show_progress(&self, title: &str, message: Option<&str>) -> Result<Box<dyn ProgressHandle>> {
+    async fn show_progress(
+        &self,
+        title: &str,
+        message: Option<&str>,
+    ) -> Result<Box<dyn ProgressHandle>> {
         tracing::info!(title = %title, ?message, "Showing progress");
         Ok(Box::new(NoOpProgressHandle))
     }

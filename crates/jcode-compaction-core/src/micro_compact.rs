@@ -167,11 +167,7 @@ impl MicroCompactor {
     ///
     /// # Returns
     /// A `MicroCompactResult` describing what happened.
-    pub fn run(
-        &self,
-        messages: &mut Vec<Message>,
-        now: Option<SystemTime>,
-    ) -> MicroCompactResult {
+    pub fn run(&self, messages: &mut Vec<Message>, now: Option<SystemTime>) -> MicroCompactResult {
         // Try time-based trigger first
         if let Some(result) = self.maybe_time_based(messages, now) {
             return result;
@@ -210,8 +206,12 @@ impl MicroCompactor {
 
         // Keep the most recent N, clear the rest
         let keep_recent = self.time_config.keep_recent.max(1); // floor at 1
-        let keep_set: HashSet<String> =
-            compactable_ids.iter().rev().take(keep_recent).cloned().collect();
+        let keep_set: HashSet<String> = compactable_ids
+            .iter()
+            .rev()
+            .take(keep_recent)
+            .cloned()
+            .collect();
         let clear_set: HashSet<String> = compactable_ids
             .iter()
             .filter(|id| !keep_set.contains(*id))
@@ -379,12 +379,18 @@ mod tests {
         ];
         let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(101); // 1 min gap
 
-        assert!(matches!(mc.run(&mut messages, Some(now)), MicroCompactResult::NoOp));
-        assert_eq!(messages[1].content[0], ContentBlock::ToolResult {
-            tool_use_id: "tu1".into(),
-            content: "file contents here".into(),
-            is_error: None,
-        });
+        assert!(matches!(
+            mc.run(&mut messages, Some(now)),
+            MicroCompactResult::NoOp
+        ));
+        assert_eq!(
+            messages[1].content[0],
+            ContentBlock::ToolResult {
+                tool_use_id: "tu1".into(),
+                content: "file contents here".into(),
+                is_error: None,
+            }
+        );
     }
 
     #[test]
@@ -408,7 +414,11 @@ mod tests {
         let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1200);
 
         match mc.run(&mut messages, Some(now)) {
-            MicroCompactResult::Cleared { tools_cleared, tokens_saved, .. } => {
+            MicroCompactResult::Cleared {
+                tools_cleared,
+                tokens_saved,
+                ..
+            } => {
                 assert_eq!(tools_cleared, 1);
                 assert!(tokens_saved > 0);
             }
@@ -446,7 +456,10 @@ mod tests {
         let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(120);
 
         // Memory tool is not in compactable set -> NoOp
-        assert!(matches!(mc.run(&mut messages, Some(now)), MicroCompactResult::NoOp));
+        assert!(matches!(
+            mc.run(&mut messages, Some(now)),
+            MicroCompactResult::NoOp
+        ));
     }
 
     #[test]

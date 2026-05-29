@@ -8,15 +8,15 @@
 //! - **ma-guoyang**: Use `MockInferenceBackend` to test gRPC handlers without a real LLM
 //! - **Paw-brave**: Use `MockSessionStore` to test TUI rendering without real session persistence
 
+pub mod event_bus;
+pub mod filesystem;
+pub mod inference;
+pub mod memory;
 pub mod session_store;
 pub mod tool_executor;
-pub mod inference;
-pub mod filesystem;
-pub mod event_bus;
-pub mod memory;
 
-use std::sync::Arc;
 use carpai_internal::*;
+use std::sync::Arc;
 
 /// Build a complete mock AgentContext for testing
 pub fn build_mock_agent_context() -> AgentContext {

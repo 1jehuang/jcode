@@ -1,0 +1,34 @@
+# rustfmt.toml — CarpAI Code Formatting Configuration
+# See CONVENTIONS.md (§3.1) for full rules
+# 运行: cargo fmt --check 验证
+
+# ═══════════════════════════════════════════════
+#  §3.1 Basic Formatting
+# ═══════════════════════════════════════════════
+edition = "2024"
+max_width = 100
+hard_tabs = false
+tab_spaces = 4
+newline_style = "Unix"
+
+# ═══════════════════════════════════════════════
+#  §3.3 Import Organization
+# ═══════════════════════════════════════════════
+imports_granularity = "Crate"
+group_imports = "StdExternalCrate"
+reorder_imports = true
+reorder_modules = true
+
+# ═══════════════════════════════════════════════
+#  Formatting Heuristics
+# ═══════════════════════════════════════════════
+use_small_heuristics = "Default"
+fn_params_layout = "Tall"
+where_single_line = false
+
+# ═══════════════════════════════════════════════
+#  Miscellaneous (§3.6-3.7)
+# ═══════════════════════════════════════════════
+use_field_init_shorthand = true
+force_explicit_abi = true
+empty_item_single_line = false   # 结构体/枚举每个字段独占一行

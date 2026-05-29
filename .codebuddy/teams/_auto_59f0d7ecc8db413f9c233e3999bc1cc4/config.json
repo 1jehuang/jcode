@@ -1,0 +1,28 @@
+{
+  "name": "_auto_59f0d7ecc8db413f9c233e3999bc1cc4",
+  "leadAgentId": "59f0d7ecc8db413f9c233e3999bc1cc4",
+  "workspacePath": "d:\\studying\\Codecargo\\CarpAI",
+  "createdAt": "2026-05-25T05:47:33.521Z",
+  "options": {
+    "workspacePath": "d:\\studying\\Codecargo\\CarpAI",
+    "isAutoTeam": true
+  },
+  "members": [
+    {
+      "memberId": "team-lead@_auto_59f0d7ecc8db413f9c233e3999bc1cc4",
+      "name": "team-lead",
+      "role": "Team Lead - coordinates the team and interacts with the user"
+    },
+    {
+      "memberId": "server-fixer@_auto_59f0d7ecc8db413f9c233e3999bc1cc4",
+      "name": "server-fixer",
+      "role": "Fix carpai-server errors"
+    },
+    {
+      "memberId": "batch1-worker@_auto_59f0d7ecc8db413f9c233e3999bc1cc4",
+      "name": "batch1-worker",
+      "role": "Batch 1 infrastructure migration"
+    }
+  ],
+  "isAutoTeam": true
+}

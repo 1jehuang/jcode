@@ -32,7 +32,7 @@ impl Default for PermissionLevel {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolPermissionRule {
     pub tool_name: String,
-    pub pattern: Option<String>,  // 参数匹配模式
+    pub pattern: Option<String>, // 参数匹配模式
     pub level: PermissionLevel,
 }
 
@@ -78,7 +78,11 @@ pub struct PermissionCheckResult {
 
 impl McpConnectionPermissionConfig {
     /// 检查工具调用是否需要用户确认
-    pub fn check_tool_call(&self, tool_name: &str, _arguments: &serde_json::Value) -> PermissionCheckResult {
+    pub fn check_tool_call(
+        &self,
+        tool_name: &str,
+        _arguments: &serde_json::Value,
+    ) -> PermissionCheckResult {
         // 1. Check blocklist first (highest priority)
         for rule in &self.blocklist {
             if rule.tool_name == tool_name || rule.tool_name == "*" {
@@ -107,13 +111,23 @@ impl McpConnectionPermissionConfig {
         for rule in &self.tool_rules {
             if rule.tool_name == tool_name {
                 return match rule.level {
-                    PermissionLevel::None => PermissionCheckResult { allowed: true, reason: "Explicitly allowed".into(), level: rule.level.clone(), rule_source: Some("tool_rule".into()) },
-                    PermissionLevel::BlockAll => PermissionCheckResult { allowed: false, reason: "Explicitly blocked by rule".into(), level: rule.level.clone(), rule_source: Some("tool_rule".into()) },
-                    _ => PermissionCheckResult { 
-                        allowed: false,  // needs confirmation
+                    PermissionLevel::None => PermissionCheckResult {
+                        allowed: true,
+                        reason: "Explicitly allowed".into(),
+                        level: rule.level.clone(),
+                        rule_source: Some("tool_rule".into()),
+                    },
+                    PermissionLevel::BlockAll => PermissionCheckResult {
+                        allowed: false,
+                        reason: "Explicitly blocked by rule".into(),
+                        level: rule.level.clone(),
+                        rule_source: Some("tool_rule".into()),
+                    },
+                    _ => PermissionCheckResult {
+                        allowed: false, // needs confirmation
                         reason: "Requires confirmation per rule".into(),
-                        level: rule.level.clone(), 
-                        rule_source: Some("tool_rule".into()) 
+                        level: rule.level.clone(),
+                        rule_source: Some("tool_rule".into()),
                     },
                 };
             }
@@ -121,24 +135,50 @@ impl McpConnectionPermissionConfig {
 
         // 4. Fall back to global level
         match &self.global_level {
-            PermissionLevel::None => PermissionCheckResult { allowed: true, reason: "Default: no restriction".into(), level: self.global_level.clone(), rule_source: None },
+            PermissionLevel::None => PermissionCheckResult {
+                allowed: true,
+                reason: "Default: no restriction".into(),
+                level: self.global_level.clone(),
+                rule_source: None,
+            },
             PermissionLevel::ConfirmWrites => {
                 let is_write = Self::is_write_operation(tool_name);
                 PermissionCheckResult {
                     allowed: !is_write,
-                    reason: if is_write { "Write operation requires confirmation" } else { "Read operation auto-allowed" }.into(),
+                    reason: if is_write {
+                        "Write operation requires confirmation"
+                    } else {
+                        "Read operation auto-allowed"
+                    }
+                    .into(),
                     level: self.global_level.clone(),
                     rule_source: Some("global_default".into()),
                 }
+            }
+            _ => PermissionCheckResult {
+                allowed: false,
+                reason: format!(
+                    "Global policy requires confirmation ({:?})",
+                    self.global_level
+                ),
+                level: self.global_level.clone(),
+                rule_source: Some("global_default".into()),
             },
-            _ => PermissionCheckResult { allowed: false, reason: format!("Global policy requires confirmation ({:?})", self.global_level), level: self.global_level.clone(), rule_source: Some("global_default".into()) },
         }
     }
 
     fn is_write_operation(tool_name: &str) -> bool {
-        matches!(tool_name.to_lowercase().as_str(),
-            "write" | "edit" | "create" | "delete" | "update" | "modify" | "file_write"
-                | "file_edit" | "directory_create"
+        matches!(
+            tool_name.to_lowercase().as_str(),
+            "write"
+                | "edit"
+                | "create"
+                | "delete"
+                | "update"
+                | "modify"
+                | "file_write"
+                | "file_edit"
+                | "directory_create"
         )
     }
 }

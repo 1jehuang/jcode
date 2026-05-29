@@ -1350,6 +1350,79 @@ pub(crate) enum MemoryCommand {
 
     /// Clear test memory storage (used by debug sessions)
     ClearTest,
+    
+    /// Creative code generation (Qwencode-inspired)
+    #[command(subcommand)]
+    Creative(CreativeCommand),
+}
+
+/// Creative code generation commands (Qwencode-inspired).
+#[derive(Subcommand, Debug)]
+pub enum CreativeCommand {
+    /// Generate creative code based on a prompt
+    Code {
+        /// The prompt for code generation
+        prompt: String,
+
+        /// Output file path
+        #[arg(short, long)]
+        output: Option<String>,
+
+        /// Preview the output in browser (for HTML files)
+        #[arg(long)]
+        preview: bool,
+    },
+
+    /// Generate 3D graphics code (Three.js)
+    Graphics {
+        /// The prompt for 3D graphics generation
+        prompt: String,
+
+        /// Preset (earth, solar, cube, particles)
+        #[arg(short, long)]
+        preset: Option<String>,
+
+        /// Output file path
+        #[arg(short, long)]
+        output: Option<String>,
+
+        /// Preview the output in browser (for HTML files)
+        #[arg(long)]
+        preview: bool,
+    },
+
+    /// Generate physics simulation code
+    Physics {
+        /// The prompt for physics simulation
+        prompt: String,
+
+        /// Preset (ball, chimney, domino, fluid)
+        #[arg(short, long)]
+        preset: Option<String>,
+
+        /// Output file path
+        #[arg(short, long)]
+        output: Option<String>,
+
+        /// Preview the output in browser (for HTML files)
+        #[arg(long)]
+        preview: bool,
+    },
+
+    /// Validate generated code using TinyLlama (helper model)
+    Validate {
+        /// File path to validate
+        file: String,
+    },
+
+    /// Summarize code using TinyLlama (helper model)
+    Summarize {
+        /// File path to summarize
+        file: String,
+    },
+
+    /// List available presets
+    ListPresets,
 }
 
 /// Skills management commands.

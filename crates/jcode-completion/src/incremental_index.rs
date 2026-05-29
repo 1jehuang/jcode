@@ -164,7 +164,9 @@ impl IncrementalIndex {
         // If not enough results, try substring match
         if results.len() < limit {
             for (name, entries) in symbols.iter() {
-                if name.to_lowercase().contains(&prefix_lower) && !results.iter().any(|r: &SymbolEntry| r.name == *name) {
+                if name.to_lowercase().contains(&prefix_lower)
+                    && !results.iter().any(|r: &SymbolEntry| r.name == *name)
+                {
                     results.extend(entries.iter().cloned());
                 }
             }
@@ -245,7 +247,10 @@ impl IncrementalIndex {
                 // In a real implementation, this would parse the file and extract symbols
                 // For now, we just mark it as needing re-indexing
                 // TODO: Implement actual symbol extraction using tree-sitter or LSP
-                debug!("File modified/created, would extract symbols: {:?}", event.file_path);
+                debug!(
+                    "File modified/created, would extract symbols: {:?}",
+                    event.file_path
+                );
             }
         }
 
@@ -305,7 +310,10 @@ mod tests {
                 signature: Some("fn println(s: &str)".to_string()),
                 documentation: None,
             };
-            symbols.entry("println".to_string()).or_insert_with(Vec::new).push(entry);
+            symbols
+                .entry("println".to_string())
+                .or_insert_with(Vec::new)
+                .push(entry);
 
             let mut file_sym = index.file_symbols.write();
             file_sym

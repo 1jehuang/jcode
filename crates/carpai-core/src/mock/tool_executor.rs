@@ -1,7 +1,7 @@
-use std::sync::Arc;
 use async_trait::async_trait;
-use tokio::sync::RwLock;
 use carpai_internal::*;
+use std::sync::Arc;
+use tokio::sync::RwLock;
 
 pub struct MockToolExecutor {
     calls: Arc<RwLock<Vec<String>>>,
@@ -27,10 +27,7 @@ impl MockToolExecutor {
 
 #[async_trait]
 impl ToolExecutor for MockToolExecutor {
-    async fn execute(
-        &self,
-        request: ToolRequest,
-    ) -> Result<ToolResponse, ToolExecError> {
+    async fn execute(&self, request: ToolRequest) -> Result<ToolResponse, ToolExecError> {
         self.calls.write().await.push(request.tool_name.clone());
         Ok(ToolResponse {
             success: true,

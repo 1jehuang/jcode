@@ -125,7 +125,10 @@ impl LoopSkill {
             let improvement = score - prev_score;
 
             if improvement < self.improvement_threshold && iteration > 2 {
-                debug!("Loop: Improvement below threshold ({:.3} < {:.3})", improvement, self.improvement_threshold);
+                debug!(
+                    "Loop: Improvement below threshold ({:.3} < {:.3})",
+                    improvement, self.improvement_threshold
+                );
                 return (score, false);
             }
         }
@@ -174,23 +177,30 @@ impl Skill for LoopSkill {
         let mut best_score = 0.0f64;
         let mut should_continue = true;
 
-        while iterations < self.max_retries && should_continue && iterations < ctx.constraints.max_iterations {
+        while iterations < self.max_retries
+            && should_continue
+            && iterations < ctx.constraints.max_iterations
+        {
             iterations += 1;
             info!("Loop: Iteration {}/{}", iterations, self.max_retries);
 
             // Simulate task execution (in real implementation, this would call tools)
             let current_result = format!(
                 "{}\n\n[Iteration {}] Processed task: {}",
-                best_result,
-                iterations,
-                ctx.task_description
+                best_result, iterations, ctx.task_description
             );
 
-            let (score, continue_flag) = self.evaluate_iteration(
-                iterations,
-                &current_result,
-                if best_result.is_empty() { None } else { Some(&best_result) },
-            ).await;
+            let (score, continue_flag) = self
+                .evaluate_iteration(
+                    iterations,
+                    &current_result,
+                    if best_result.is_empty() {
+                        None
+                    } else {
+                        Some(&best_result)
+                    },
+                )
+                .await;
 
             if score > best_score {
                 best_score = score;
@@ -213,7 +223,9 @@ impl Skill for LoopSkill {
                 ("skill".to_string(), "loop".to_string()),
                 ("iterations".to_string(), iterations.to_string()),
                 ("best_score".to_string(), format!("{:.3}", best_score)),
-            ].into_iter().collect(),
+            ]
+            .into_iter()
+            .collect(),
         })
     }
 
@@ -298,7 +310,8 @@ impl VerifySkill {
                 description: "Detect common error patterns".to_string(),
                 validator: Arc::new(|input| {
                     let error_patterns = ["error", "Error", "ERROR", "exception", "failed"];
-                    let found_errors: Vec<&str> = error_patterns.iter()
+                    let found_errors: Vec<&str> = error_patterns
+                        .iter()
                         .filter(|p| input.contains(*p))
                         .cloned()
                         .collect();
@@ -356,7 +369,10 @@ impl Skill for VerifySkill {
         let passed_count = all_results.iter().filter(|r| r.passed).count();
         let total_count = all_results.len();
 
-        let mut output = format!("🔍 **Verification Results** ({}/{})\n\n", passed_count, total_count);
+        let mut output = format!(
+            "🔍 **Verification Results** ({}/{})\n\n",
+            passed_count, total_count
+        );
 
         for result in &all_results {
             let icon = if result.passed { "✅" } else { "❌" };
@@ -380,7 +396,9 @@ impl Skill for VerifySkill {
                 ("skill".to_string(), "verify".to_string()),
                 ("checks_run".to_string(), total_count.to_string()),
                 ("checks_passed".to_string(), passed_count.to_string()),
-            ].into_iter().collect(),
+            ]
+            .into_iter()
+            .collect(),
         })
     }
 
@@ -447,14 +465,19 @@ impl SimplifySkill {
         }
 
         // Simple simplification heuristics
-        result = result.lines()
+        result = result
+            .lines()
             .filter(|line| !line.trim().is_empty())
             .map(|line| line.trim().to_string())
             .collect::<Vec<_>>()
             .join("\n");
 
         if result.len() < input.len() {
-            info!("Simplify: Reduced size from {} to {}", input.len(), result.len());
+            info!(
+                "Simplify: Reduced size from {} to {}",
+                input.len(),
+                result.len()
+            );
         }
 
         result
@@ -490,8 +513,14 @@ impl Skill for SimplifySkill {
         };
 
         let mut output = "✨ **Simplification Results**\n\n".to_string();
-        output.push_str(&format!("**Original size:** {} characters\n", original.len()));
-        output.push_str(&format!("**Simplified size:** {} characters\n", simplified.len()));
+        output.push_str(&format!(
+            "**Original size:** {} characters\n",
+            original.len()
+        ));
+        output.push_str(&format!(
+            "**Simplified size:** {} characters\n",
+            simplified.len()
+        ));
         output.push_str(&format!("**Reduction:** {:.1}%\n\n", reduction_percent));
         output.push_str("**Simplified output:**\n```\n");
         output.push_str(&simplified);
@@ -506,9 +535,17 @@ impl Skill for SimplifySkill {
             metadata: [
                 ("skill".to_string(), "simplify".to_string()),
                 ("original_length".to_string(), original.len().to_string()),
-                ("simplified_length".to_string(), simplified.len().to_string()),
-                ("reduction_percent".to_string(), format!("{:.1}", reduction_percent)),
-            ].into_iter().collect(),
+                (
+                    "simplified_length".to_string(),
+                    simplified.len().to_string(),
+                ),
+                (
+                    "reduction_percent".to_string(),
+                    format!("{:.1}", reduction_percent),
+                ),
+            ]
+            .into_iter()
+            .collect(),
         })
     }
 
@@ -554,18 +591,17 @@ impl SkillRegistry {
         self.skills.read().await.keys().cloned().collect()
     }
 
-    pub async fn execute_skill(
-        &self,
-        name: &str,
-        ctx: &SkillContext,
-    ) -> Result<SkillResult> {
+    pub async fn execute_skill(&self, name: &str, ctx: &SkillContext) -> Result<SkillResult> {
         let skill = self
             .get(name)
             .await
             .ok_or_else(|| anyhow::anyhow!("Unknown skill: {}", name))?;
 
         if !skill.can_execute(ctx).await {
-            return Err(anyhow::anyhow!("Skill '{}' cannot execute in current context", name));
+            return Err(anyhow::anyhow!(
+                "Skill '{}' cannot execute in current context",
+                name
+            ));
         }
 
         let cost = skill.estimate_cost(ctx).await;
@@ -592,10 +628,7 @@ impl SkillRegistry {
         self.execution_history.read().await.clone()
     }
 
-    pub async fn get_best_skill_for_task(
-        &self,
-        task: &str,
-    ) -> Option<(String, SkillCostEstimate)> {
+    pub async fn get_best_skill_for_task(&self, task: &str) -> Option<(String, SkillCostEstimate)> {
         let skills = self.skills.read().await;
         let mut best_option: Option<(String, SkillCostEstimate)> = None;
 
@@ -697,10 +730,10 @@ mod tests {
     #[tokio::test]
     async fn test_skills_registry() {
         let registry = SkillRegistry::new();
-        
+
         registry.register(Arc::new(LoopSkill::new())).await;
         registry.register(Arc::new(VerifySkill::new())).await;
-        
+
         let skills = registry.list_skills().await;
         assert_eq!(skills.len(), 2);
         assert!(skills.contains(&"loop".to_string()));
@@ -710,7 +743,7 @@ mod tests {
     #[tokio::test]
     async fn test_execute_skill_via_registry() {
         let registry = init_skills_system().await;
-        
+
         let ctx = SkillContext {
             task_description: "Test task".to_string(),
             current_state: serde_json::json!({}),
@@ -720,7 +753,7 @@ mod tests {
 
         let result = registry.execute_skill("loop", &ctx).await.unwrap();
         assert!(result.iterations_used > 0);
-        
+
         let history = registry.get_history().await;
         assert_eq!(history.len(), 1);
     }

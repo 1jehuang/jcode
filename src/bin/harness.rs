@@ -228,15 +228,18 @@ async fn run_extended_harness(test: &str) -> Result<()> {
     println!("To run extended harness tests, use:");
     println!("");
     println!("  # Run specific test:");
-    println!("  cargo test --test extended_harness -- test_{} --nocapture", match test {
-        "lsp" | "LSP" => "lsp_server",
-        "autofallback" | "AutoFallback" => "auto_fallback",
-        "knowledge" | "Knowledge" => "knowledge_agents",
-        "codeactions" | "CodeActions" => "lsp_code_actions",
-        "agentport" | "AgentPort" => "claude_agent_port",
-        "rest" | "REST" => "rest_llm",
-        _ => "lsp_server",
-    });
+    println!(
+        "  cargo test --test extended_harness -- test_{} --nocapture",
+        match test {
+            "lsp" | "LSP" => "lsp_server",
+            "autofallback" | "AutoFallback" => "auto_fallback",
+            "knowledge" | "Knowledge" => "knowledge_agents",
+            "codeactions" | "CodeActions" => "lsp_code_actions",
+            "agentport" | "AgentPort" => "claude_agent_port",
+            "rest" | "REST" => "rest_llm",
+            _ => "lsp_server",
+        }
+    );
     println!("");
     println!("  # Run all extended tests:");
     println!("  cargo test --test extended_harness -- --nocapture");

@@ -11,7 +11,11 @@ pub struct UnifiedDiff {
 
 impl UnifiedDiff {
     pub fn empty() -> Self {
-        Self { files: Vec::new(), total_additions: 0, total_deletions: 0 }
+        Self {
+            files: Vec::new(),
+            total_additions: 0,
+            total_deletions: 0,
+        }
     }
 }
 
@@ -50,7 +54,11 @@ pub fn merge_diffs(processed: &[ProcessedFile]) -> UnifiedDiff {
     let total_additions: usize = files.iter().map(|f| f.additions).sum();
     let total_deletions: usize = files.iter().map(|f| f.deletions).sum();
 
-    UnifiedDiff { files, total_additions, total_deletions }
+    UnifiedDiff {
+        files,
+        total_additions,
+        total_deletions,
+    }
 }
 
 fn format_diff_text(pf: &ProcessedFile) -> String {
@@ -58,8 +66,10 @@ fn format_diff_text(pf: &ProcessedFile) -> String {
     for hunk in &pf.hunks {
         out.push_str(&format!(
             "@@ -{},{} +{},{} @@\n",
-            hunk.old_start, hunk.old_end - hunk.old_start,
-            hunk.new_start, hunk.new_end - hunk.new_start
+            hunk.old_start,
+            hunk.old_end - hunk.old_start,
+            hunk.new_start,
+            hunk.new_end - hunk.new_start
         ));
         for (tag, text) in &hunk.changes {
             match tag {
@@ -67,7 +77,9 @@ fn format_diff_text(pf: &ProcessedFile) -> String {
                 ChangeTag::Delete => out.push_str(&format!("-{}", text)),
                 ChangeTag::Equal => out.push_str(&format!(" {}", text)),
             }
-            if !text.ends_with('\n') { out.push('\n'); }
+            if !text.ends_with('\n') {
+                out.push('\n');
+            }
         }
     }
     out

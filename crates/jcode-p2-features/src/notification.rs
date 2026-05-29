@@ -15,10 +15,10 @@
 //   - 模板变量替换 {{var}}
 // ════════════════════════════════════════════════════════════════
 
+use reqwest::header::{HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
-use reqwest::header::{HeaderMap, HeaderValue};
 use tokio::sync::RwLock;
 
 /// 通知级别
@@ -50,19 +50,19 @@ pub struct NotificationMessage {
     pub level: NotificationLevel,
     pub title: String,
     pub body: String,
-    
+
     /// 来源标识 (如 "tool:Bash", "session:end", "system:error")
     pub source: String,
-    
+
     /// 时间戳
     pub timestamp: chrono::DateTime<chrono::Utc>,
-    
+
     /// 附加数据 (JSON)
     pub metadata: HashMap<String, String>,
 
     /// 是否已读
     pub read: bool,
-    
+
     /// 关联的操作 (如 "view_log", "retry")
     pub actions: Vec<NotificationAction>,
 }
@@ -97,7 +97,7 @@ pub enum ChannelType {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChannelConfig {
     pub enabled: bool,
-    
+
     // Terminal 特有
     pub terminal_show_banner: bool,
     pub max_terminal_messages: usize,
@@ -117,7 +117,7 @@ pub struct ChannelConfig {
     // OS Notification 特有
     pub os_notification_sound: bool,
     pub os_notification_timeout_secs: u64,
-    
+
     // 级别过滤: 只发送 >= 此级别的通知
     pub min_level: NotificationLevel,
 }
@@ -158,14 +158,16 @@ struct DedupCache {
 }
 
 impl Default for NotificationDispatcher {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl NotificationDispatcher {
     pub fn new() -> Self {
         let mut channels = HashMap::new();
         channels.insert(ChannelType::Terminal, ChannelConfig::default());
-        
+
         Self {
             channels: Arc::new(RwLock::new(channels)),
             message_history: Arc::new(RwLock::new(Vec::new())),
@@ -201,10 +203,14 @@ impl NotificationDispatcher {
         let channels = self.channels.read().await;
 
         for (&channel, config) in channels.iter() {
-            if !config.enabled { continue; }
-            
+            if !config.enabled {
+                continue;
+            }
+
             // 级别过滤
-            if msg.level < config.min_level { continue; }
+            if msg.level < config.min_level {
+                continue;
+            }
 
             let result = match channel {
                 ChannelType::Terminal => self.send_to_terminal(&msg, config).await,
@@ -216,7 +222,9 @@ impl NotificationDispatcher {
 
             match result {
                 Ok(()) => delivered.push(channel),
-                Err(e) => tracing::warn!(channel = ?channel, error = %e, "Failed to send notification"),
+                Err(e) => {
+                    tracing::warn!(channel = ?channel, error = %e, "Failed to send notification")
+                }
             }
         }
 
@@ -235,7 +243,8 @@ impl NotificationDispatcher {
             metadata: HashMap::new(),
             read: false,
             actions: vec![],
-        }).await
+        })
+        .await
     }
 
     /// 快捷方法: 发送 Warning
@@ -250,7 +259,8 @@ impl NotificationDispatcher {
             metadata: HashMap::new(),
             read: false,
             actions: vec![],
-        }).await
+        })
+        .await
     }
 
     /// 快捷方法: 发送 Error
@@ -265,7 +275,8 @@ impl NotificationDispatcher {
             metadata: HashMap::new(),
             read: false,
             actions: vec![],
-        }).await
+        })
+        .await
     }
 
     /// 设置静音模式
@@ -275,7 +286,10 @@ impl NotificationDispatcher {
 
     /// 获取未读通知数
     pub async fn unread_count(&self) -> usize {
-        self.message_history.read().await.iter()
+        self.message_history
+            .read()
+            .await
+            .iter()
             .filter(|m| !m.read)
             .count()
     }
@@ -289,7 +303,11 @@ impl NotificationDispatcher {
 
     // --- 渠道实现 -------------------------
 
-    async fn send_to_terminal(&self, msg: &NotificationMessage, config: &ChannelConfig) -> Result<(), String> {
+    async fn send_to_terminal(
+        &self,
+        msg: &NotificationMessage,
+        config: &ChannelConfig,
+    ) -> Result<(), String> {
         if !config.terminal_show_banner {
             println!("{}", msg.body);
             return Ok(());
@@ -308,7 +326,11 @@ impl NotificationDispatcher {
             icon,
             msg.level,
             msg.title,
-            if !msg.source.is_empty() { format!(" ({})", msg.source) } else { String::new() }
+            if !msg.source.is_empty() {
+                format!(" ({})", msg.source)
+            } else {
+                String::new()
+            }
         );
         for line in msg.body.lines().take(5) {
             eprintln!("  {}", line);
@@ -320,11 +342,15 @@ impl NotificationDispatcher {
         Ok(())
     }
 
-    async fn send_os_notification(&self, msg: &NotificationMessage, config: &ChannelConfig) -> Result<(), String> {
+    async fn send_os_notification(
+        &self,
+        msg: &NotificationMessage,
+        config: &ChannelConfig,
+    ) -> Result<(), String> {
         #[cfg(target_os = "windows")]
         {
             use std::process::Command;
-            
+
             let title = format!("[{}] {}", msg.level, msg.title);
             let body = if msg.body.len() > 200 {
                 format!("{}...", &msg.body[..200])
@@ -353,17 +379,24 @@ impl NotificationDispatcher {
         #[cfg(not(target_os = "windows"))]
         {
             use std::process::Command;
-            
+
             Command::new("notify-send")
                 .arg("--app-name=jcode")
-                .arg(format!("--icon={}", match msg.level {
-                    NotificationLevel::Error => "dialog-error",
-                    NotificationLevel::Warning => "dialog-warning",
-                    NotificationLevel::Success => "dialog-information",
-                    _ => "dialog-information",
-                }))
+                .arg(format!(
+                    "--icon={}",
+                    match msg.level {
+                        NotificationLevel::Error => "dialog-error",
+                        NotificationLevel::Warning => "dialog-warning",
+                        NotificationLevel::Success => "dialog-information",
+                        _ => "dialog-information",
+                    }
+                ))
                 .arg(&msg.title)
-                .arg(&if msg.body.len() > 100 { format!("{}...", &msg.body[..100]) } else { msg.body.clone() })
+                .arg(&if msg.body.len() > 100 {
+                    format!("{}...", &msg.body[..100])
+                } else {
+                    msg.body.clone()
+                })
                 .output()
                 .map_err(|e| format!("notify-send failed: {}", e))?;
         }
@@ -371,8 +404,14 @@ impl NotificationDispatcher {
         Ok(())
     }
 
-    async fn send_webhook(&self, msg: &NotificationMessage, config: &ChannelConfig) -> Result<(), String> {
-        let url = config.webhook_url.as_ref()
+    async fn send_webhook(
+        &self,
+        msg: &NotificationMessage,
+        config: &ChannelConfig,
+    ) -> Result<(), String> {
+        let url = config
+            .webhook_url
+            .as_ref()
             .ok_or("No webhook URL configured")?;
 
         let payload = serde_json::json!({
@@ -388,16 +427,29 @@ impl NotificationDispatcher {
         reqwest::Client::new()
             .post(url)
             .json(&payload)
-            .headers(config.webhook_headers.iter().filter_map(|(k, v)| {
-                Some((k.parse::<reqwest::header::HeaderName>().ok()?, reqwest::header::HeaderValue::from_str(v).ok()?))
-            }).collect::<HeaderMap>())
+            .headers(
+                config
+                    .webhook_headers
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        Some((
+                            k.parse::<reqwest::header::HeaderName>().ok()?,
+                            reqwest::header::HeaderValue::from_str(v).ok()?,
+                        ))
+                    })
+                    .collect::<HeaderMap>(),
+            )
             .send()
             .await
             .map_err(|e| format!("Webhook delivery failed: {}", e))
             .map(|_| ())
     }
 
-    async fn send_email(&self, msg: &NotificationMessage, config: &ChannelConfig) -> Result<(), String> {
+    async fn send_email(
+        &self,
+        msg: &NotificationMessage,
+        config: &ChannelConfig,
+    ) -> Result<(), String> {
         // TODO: 实现 SMTP 邮件发送
         // 需要 lettre 或 native-tls crate
         tracing::info!(
@@ -423,7 +475,11 @@ impl NotificationDispatcher {
 
         // 更新缓存
         drop(cache);
-        self.dedup_cache.write().await.entries.insert(key, chrono::Utc::now());
+        self.dedup_cache
+            .write()
+            .await
+            .entries
+            .insert(key, chrono::Utc::now());
 
         false
     }

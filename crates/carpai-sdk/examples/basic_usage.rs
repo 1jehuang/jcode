@@ -24,7 +24,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Err(e) => {
-            println!("⚠ Health check failed (this is OK for local development): {}", e);
+            println!(
+                "⚠ Health check failed (this is OK for local development): {}",
+                e
+            );
         }
     }
     println!();

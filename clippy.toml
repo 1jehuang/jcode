@@ -1,0 +1,42 @@
+# clippy.toml — CarpAI Clippy Configuration
+# See CONVENTIONS.md (§三) for full naming and style rules
+# 违反以下规则 → CI 拦截
+
+# ═══════════════════════════════════════════════
+#  §3.2 Complexity Thresholds
+# ═══════════════════════════════════════════════
+cognitive-complexity-threshold = 25
+too-many-arguments-threshold = 7
+too-many-lines-threshold = 500
+type-complexity-threshold = 250
+
+# ═══════════════════════════════════════════════
+#  §3.2 Disallowed — 违反即拦截
+# ═══════════════════════════════════════════════
+
+# 禁止的业务代码方法
+disallowed-methods = [
+    { path = "std::panic::panic_any", reason = "§3.4: use anyhow::bail or panic! with message" },
+    { path = "std::env::var",         reason = "§2.7: use carpai_core::config helpers (prefix: CARPAI_)" },
+]
+
+# 禁止的类型
+disallowed-types = [
+    { path = "std::sync::Mutex",  reason = "§3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync" },
+    { path = "std::sync::RwLock", reason = "§3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync" },
+]
+
+# ═══════════════════════════════════════════════
+#  §3.2 Clippy Lint 规则
+# ═══════════════════════════════════════════════
+
+# 生产代码禁止 unwrap/expect (§3.4)
+# 测试代码允许
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+
+# 函数内允许的 unsafe 操作数
+allowed-unsafe-count = 0
+
+# 标准数组大小阈值（超过此值建议用 vec）
+standard-macro-braces = "always"

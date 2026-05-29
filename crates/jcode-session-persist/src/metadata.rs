@@ -41,15 +41,22 @@ impl MetadataManager {
             attributes: HashMap::new(),
         };
 
-        self.metadata.write().unwrap_or_else(|e| e.into_inner()).insert(session_id.clone(), meta.clone());
-        
+        self.metadata
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session_id.clone(), meta.clone());
+
         info!("Created metadata for session {}", session_id);
         meta
     }
 
     /// 获取会话元数据
     pub fn get_metadata(&self, session_id: &SessionId) -> Option<SessionMetadata> {
-        self.metadata.read().unwrap_or_else(|e| e.into_inner()).get(session_id).cloned()
+        self.metadata
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .cloned()
     }
 
     /// 设置属性
@@ -60,11 +67,11 @@ impl MetadataManager {
         value: serde_json::Value,
     ) -> anyhow::Result<()> {
         let mut meta = self.metadata.read().unwrap_or_else(|e| e.into_inner());
-        
+
         if let Some(m) = meta.get_mut(session_id) {
             m.attributes.insert(key.to_string(), value);
             m.updated_at = chrono::Utc::now().to_rfc3339();
-            
+
             debug!(
                 session = %session_id,
                 attribute = %key,
@@ -77,11 +84,7 @@ impl MetadataManager {
     }
 
     /// 获取属性
-    pub fn get_attribute(
-        &self,
-        session_id: &SessionId,
-        key: &str,
-    ) -> Option<serde_json::Value> {
+    pub fn get_attribute(&self, session_id: &SessionId, key: &str) -> Option<serde_json::Value> {
         self.metadata
             .read()
             .unwrap()
@@ -90,17 +93,13 @@ impl MetadataManager {
     }
 
     /// 删除属性
-    pub fn remove_attribute(
-        &self,
-        session_id: &SessionId,
-        key: &str,
-    ) -> anyhow::Result<()> {
+    pub fn remove_attribute(&self, session_id: &SessionId, key: &str) -> anyhow::Result<()> {
         let mut meta = self.metadata.read().unwrap_or_else(|e| e.into_inner());
-        
+
         if let Some(m) = meta.get_mut(session_id) {
             m.attributes.remove(key);
             m.updated_at = chrono::Utc::now().to_rfc3339();
-            
+
             debug!(
                 session = %session_id,
                 attribute = %key,
@@ -124,7 +123,10 @@ impl MetadataManager {
 
     /// 删除会话元数据
     pub fn delete_metadata(&self, session_id: &SessionId) {
-        self.metadata.write().unwrap_or_else(|e| e.into_inner()).remove(session_id);
+        self.metadata
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
         info!("Deleted metadata for session {}", session_id);
     }
 }

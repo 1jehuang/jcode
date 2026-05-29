@@ -206,7 +206,8 @@ impl UltraPlan {
         output.push_str(&format!("**Description:** {}\n\n", self.goal.description));
 
         for milestone in &self.milestones {
-            output.push_str(&format!("## {} - {}\n\n", 
+            output.push_str(&format!(
+                "## {} - {}\n\n",
                 if milestone.completed { "✅" } else { "⬜" },
                 milestone.title
             ));
@@ -236,10 +237,7 @@ impl UltraPlan {
 
         output.push_str(&format!(
             "{}{} [P{}] {}\n",
-            indent,
-            status_icon,
-            task.priority,
-            task.title
+            indent, status_icon, task.priority, task.title
         ));
 
         for child_id in &task.children {
@@ -255,10 +253,12 @@ impl UltraPlan {
             return 0.0;
         }
 
-        let completed = self.tasks.values()
+        let completed = self
+            .tasks
+            .values()
             .filter(|t| t.status == UltraTaskStatus::Completed)
             .count();
-        
+
         (completed as f64 / self.tasks.len() as f64) * 100.0
     }
 
@@ -266,15 +266,13 @@ impl UltraPlan {
     pub fn get_stats(&self) -> PlanStats {
         let total_tasks = self.tasks.len();
         let mut by_status: HashMap<String, usize> = HashMap::new();
-        
+
         for task in self.tasks.values() {
             let status_str = format!("{:?}", task.status);
             *by_status.entry(status_str).or_insert(0) += 1;
         }
 
-        let total_estimated_hours: f64 = self.tasks.values()
-            .map(|t| t.estimated_hours)
-            .sum();
+        let total_estimated_hours: f64 = self.tasks.values().map(|t| t.estimated_hours).sum();
 
         PlanStats {
             total_tasks,
@@ -310,11 +308,12 @@ mod tests {
     #[test]
     fn test_add_milestone_and_task() {
         let mut plan = UltraPlan::new("Build Feature", "Implement new feature");
-        
+
         let milestone_id = plan.add_milestone("Phase 1", "Initial implementation");
-        let task_id = plan.add_task(&milestone_id, "Setup project", "Initialize repo", 8)
+        let task_id = plan
+            .add_task(&milestone_id, "Setup project", "Initialize repo", 8)
             .unwrap();
-        
+
         assert_eq!(plan.milestones.len(), 1);
         assert_eq!(plan.tasks.len(), 1);
         assert!(plan.tasks.contains_key(&task_id));
@@ -324,11 +323,13 @@ mod tests {
     fn test_add_subtask() {
         let mut plan = UltraPlan::new("Goal", "Description");
         let milestone_id = plan.add_milestone("M1", "First milestone");
-        let parent_id = plan.add_task(&milestone_id, "Parent task", "Do something", 5)
+        let parent_id = plan
+            .add_task(&milestone_id, "Parent task", "Do something", 5)
             .unwrap();
-        let subtask_id = plan.add_subtask(&parent_id, "Subtask", "Do part of it")
+        let subtask_id = plan
+            .add_subtask(&parent_id, "Subtask", "Do part of it")
             .unwrap();
-        
+
         assert_eq!(plan.tasks.len(), 2);
         assert!(plan.tasks[&parent_id].children.contains(&subtask_id));
         assert_eq!(plan.tasks[&subtask_id].parent_task, Some(parent_id));
@@ -340,7 +341,7 @@ mod tests {
         let mid = plan.add_milestone("Milestone 1", "First step");
         plan.add_task(&mid, "Task A", "Do A", 7).unwrap();
         plan.add_task(&mid, "Task B", "Do B", 5).unwrap();
-        
+
         let text = plan.get_hierarchy_text();
         assert!(text.contains("My Goal"));
         assert!(text.contains("Milestone 1"));
@@ -353,14 +354,14 @@ mod tests {
         let mid = plan.add_milestone("M1", "Milestone");
         let tid1 = plan.add_task(&mid, "Task 1", "First", 5).unwrap();
         let tid2 = plan.add_task(&mid, "Task 2", "Second", 5).unwrap();
-        
+
         // Initially 0%
         assert_eq!(plan.completion_percentage(), 0.0);
-        
+
         // Complete one task
         plan.tasks.get_mut(&tid1).unwrap().status = UltraTaskStatus::Completed;
         assert!((plan.completion_percentage() - 50.0).abs() < f64::EPSILON);
-        
+
         // Complete both
         plan.tasks.get_mut(&tid2).unwrap().status = UltraTaskStatus::Completed;
         assert!((plan.completion_percentage() - 100.0).abs() < f64::EPSILON);
@@ -372,7 +373,7 @@ mod tests {
         let mid = plan.add_milestone("M1", "Milestone");
         plan.add_task(&mid, "Task 1", "First", 5).unwrap();
         plan.add_task(&mid, "Task 2", "Second", 7).unwrap();
-        
+
         let stats = plan.get_stats();
         assert_eq!(stats.total_tasks, 2);
         assert_eq!(stats.total_milestones, 1);

@@ -68,11 +68,7 @@ pub trait VirtualFileSystem: Send + Sync {
     // --- Directory Operations ---
 
     /// List directory contents (non-recursive by default)
-    async fn list_dir(
-        &self,
-        path: &Path,
-        recursive: bool,
-    ) -> Result<Vec<FileEntry>, FsError>;
+    async fn list_dir(&self, path: &Path, recursive: bool) -> Result<Vec<FileEntry>, FsError>;
 
     /// Create a directory (and parents if needed)
     async fn create_dir(&self, path: &Path) -> Result<(), FsError>;
@@ -278,7 +274,10 @@ pub enum FsEvent {
     /// File was deleted
     Deleted { path: PathBuf },
     /// File was renamed
-    Renamed { old_path: PathBuf, new_path: PathBuf },
+    Renamed {
+        old_path: PathBuf,
+        new_path: PathBuf,
+    },
     /// Error occurred while watching
     Error { path: PathBuf, error: String },
 }
@@ -354,7 +353,9 @@ mod tests {
 
     #[test]
     fn test_fs_event_serialization() {
-        let event = FsEvent::Created { path: PathBuf::from("/new.txt") };
+        let event = FsEvent::Created {
+            path: PathBuf::from("/new.txt"),
+        };
         let json = serde_json::to_string(&event).unwrap();
         assert!(json.contains("Created"));
     }

@@ -3,7 +3,7 @@
 //! 提供错误分类、分级重试和降级策略，增强 LLM 调用的健壮性。
 
 use std::time::Duration;
-use tracing::{warn, info};
+use tracing::{info, warn};
 
 /// 错误严重级别
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,10 +45,7 @@ pub enum RetryStrategy {
         max_retries: u32,
     },
     /// 固定间隔重试
-    FixedInterval {
-        delay: Duration,
-        max_retries: u32,
-    },
+    FixedInterval { delay: Duration, max_retries: u32 },
 }
 
 /// 错误分类器 — 将原始错误映射到分类和恢复策略
@@ -183,9 +180,11 @@ impl ErrorClassifier {
         };
 
         let (initial_delay, max_retries) = match &strategy {
-            RetryStrategy::ExponentialBackoff { initial_delay, max_retries, .. } => {
-                (*initial_delay, *max_retries)
-            }
+            RetryStrategy::ExponentialBackoff {
+                initial_delay,
+                max_retries,
+                ..
+            } => (*initial_delay, *max_retries),
             _ => (Duration::from_secs(1), 2),
         };
 
@@ -239,7 +238,10 @@ where
     for attempt in 0..=max_retries {
         if attempt > 0 {
             let delay = Duration::from_secs(2u64.pow(attempt - 1));
-            warn!("{} — 重试 {}/{} (等待 {:?})", error_context, attempt, max_retries, delay);
+            warn!(
+                "{} — 重试 {}/{} (等待 {:?})",
+                error_context, attempt, max_retries, delay
+            );
             tokio::time::sleep(delay).await;
         }
 

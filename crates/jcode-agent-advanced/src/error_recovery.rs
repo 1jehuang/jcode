@@ -13,11 +13,11 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
 use rand::Rng;
+use serde::{Deserialize, Serialize};
 
 use super::types::TerminalState;
+use crate::{BACKOFF_INITIAL_MS, BACKOFF_JITTER_FACTOR, BACKOFF_MAX_MS, MAX_RETRY_ATTEMPTS};
 
 /// 错误分类 — 冶定恢复策略
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -89,7 +89,7 @@ pub enum RecoveryAction {
 pub struct ErrorClassifier {
     /// 自定义规则覆盖
     custom_rules: HashMap<String, ErrorCategory>,
-    
+
     /// 工具特定的降级映射
     tool_fallbacks: HashMap<String, String>,
 }
@@ -101,46 +101,56 @@ impl ErrorClassifier {
             tool_fallbacks: HashMap::new(),
         }
     }
-    
+
     /// 注册自定义分类规则
     pub fn add_rule(&mut self, pattern: &str, category: ErrorCategory) {
         self.custom_rules.insert(pattern.to_lowercase(), category);
     }
-    
+
     /// 注册工具降级映射
     pub fn add_tool_fallback(&mut self, primary: &str, fallback: &str) {
-        self.tool_fallbacks.insert(primary.to_lowercase(), fallback.to_string());
+        self.tool_fallbacks
+            .insert(primary.to_lowercase(), fallback.to_string());
     }
-    
+
     /// 分类错误
     pub fn classify(&self, error: &dyn std::error::Error) -> (ErrorCategory, Vec<RecoveryAction>) {
         let error_msg = error.to_string().to_lowercase();
-        
+
         // 检查自定义规则
         for (pattern, category) in &self.custom_rules {
             if error_msg.contains(pattern.as_str()) {
                 return (category.clone(), self.suggest_actions(&category));
             }
         }
-        
+
         // 默认分类规则 (对应 Claude Code 的错误处理逻辑)
         let category = if error_msg.contains("timeout") || error_msg.contains("timed out") {
             ErrorCategory::NetworkTimeout
         } else if error_msg.contains("rate limit") || error_msg.contains("429") {
             let retry_after = extract_retry_after(&error_msg);
-            ErrorCategory::RateLimited { retry_after_secs: retry_after.unwrap_or(60) }
+            ErrorCategory::RateLimited {
+                retry_after_secs: retry_after.unwrap_or(60),
+            }
         } else if error_msg.contains("overloaded") || error_msg.contains("529") {
             ErrorCategory::ModelOverloaded
-        } else if error_msg.contains("context length") || error_msg.contains("too long") 
-            || error_msg.contains("maximum context") {
+        } else if error_msg.contains("context length")
+            || error_msg.contains("too long")
+            || error_msg.contains("maximum context")
+        {
             ErrorCategory::ContextLengthExceeded
-        } else if error_msg.contains("401") || error_msg.contains("403") 
-            || error_msg.contains("auth") || error_msg.contains("unauthorized") {
+        } else if error_msg.contains("401")
+            || error_msg.contains("403")
+            || error_msg.contains("auth")
+            || error_msg.contains("unauthorized")
+        {
             ErrorCategory::AuthenticationFailed
         } else if error_msg.contains("400") || error_msg.contains("invalid") {
             ErrorCategory::InvalidRequest
-        } else if error_msg.contains("500") || error_msg.contains("502") 
-            || error_msg.contains("503") {
+        } else if error_msg.contains("500")
+            || error_msg.contains("502")
+            || error_msg.contains("503")
+        {
             ErrorCategory::ServerError(extract_status_code(&error_msg).unwrap_or(500))
         } else if error_msg.contains("permission") || error_msg.contains("denied") {
             ErrorCategory::PermissionDenied
@@ -149,28 +159,30 @@ impl ErrorClassifier {
         } else {
             ErrorCategory::Unknown
         };
-        
+
         (category.clone(), self.suggest_actions(&category))
     }
-    
+
     fn suggest_actions(&self, category: &ErrorCategory) -> Vec<RecoveryAction> {
         match category {
-            ErrorCategory::NetworkTimeout | ErrorCategory::RateLimited { .. } 
-                | ErrorCategory::ModelOverloaded | ErrorCategory::ServerError(_) => {
-                vec![RecoveryAction::RetryWithBackoff(
-                    Duration::from_millis(BACKOFF_INITIAL_MS)
-                )]
+            ErrorCategory::NetworkTimeout
+            | ErrorCategory::RateLimited { .. }
+            | ErrorCategory::ModelOverloaded
+            | ErrorCategory::ServerError(_) => {
+                vec![RecoveryAction::RetryWithBackoff(Duration::from_millis(
+                    BACKOFF_INITIAL_MS,
+                ))]
             }
             ErrorCategory::ContextLengthExceeded => {
                 vec![RecoveryAction::CompactAndRetry]
             }
             ErrorCategory::ToolExecutionFailed => {
                 // 如果有工具降级可用，建议切换
-                vec![RecoveryAction::RetryNow]  // 先尝试简单重试
+                vec![RecoveryAction::RetryNow] // 先尝试简单重试
             }
             ErrorCategory::PermissionDenied => {
                 vec![RecoveryAction::AskUser(
-                    "权限被拒绝，是否允许此操作？".to_string()
+                    "权限被拒绝，是否允许此操作？".to_string(),
                 )]
             }
             ErrorCategory::BudgetExceeded => {
@@ -216,29 +228,30 @@ impl BackoffStrategy {
             jitter_factor: BACKOFF_JITTER_FACTOR,
         }
     }
-    
+
     /// 计算第 N 次重试的延迟时间 (毫秒，含抖动)
     pub fn calculate_delay(&self, attempt: u32) -> Option<u64> {
         match self {
             Self::Fixed { interval_ms } => Some(*interval_ms),
-            
-            Self::Linear { base_ms } => {
-                Some(base_ms.saturating_mul(attempt.into()))
-            }
-            
+
+            Self::Linear { base_ms } => Some(base_ms.saturating_mul(attempt.into())),
+
             Self::Exponential { base_ms } => {
                 let delay = (*base_ms as f64) * 2i32.pow(attempt) as f64;
                 Some(delay.min(BACKOFF_MAX_MS as f64) as u64)
             }
-            
-            Self::ExponentialWithJitter { base_ms, jitter_factor } => {
+
+            Self::ExponentialWithJitter {
+                base_ms,
+                jitter_factor,
+            } => {
                 let raw_delay = (*base_ms as f64) * 2i32.pow(attempt.min(10)) as f64;
                 let capped_delay = raw_delay.min(BACKOFF_MAX_MS as f64);
-                
+
                 // 添加随机抖动: ±jitter_factor%
                 let range = capped_delay * jitter_factor;
                 let jitter = rand::thread_rng().gen_range(-range..=range);
-                
+
                 Some((capped_delay + jitter).max(1.0) as u64)
             }
         }
@@ -250,13 +263,13 @@ impl BackoffStrategy {
 pub struct RetryPolicy {
     /// 最大重试次数
     pub max_attempts: u32,
-    
+
     /// 退避策略
     pub backoff: BackoffStrategy,
-    
+
     /// 是否仅对特定错误类别重试
     pub retryable_categories: Vec<ErrorCategory>,
-    
+
     /// 超时后是否放弃剩余重试
     pub abort_on_timeout: bool,
 }
@@ -269,14 +282,16 @@ impl RetryPolicy {
             backoff: BackoffStrategy::exponential_default(),
             retryable_categories: vec![
                 ErrorCategory::NetworkTimeout,
-                ErrorCategory::RateLimited { retry_after_secs: 60 },
+                ErrorCategory::RateLimited {
+                    retry_after_secs: 60,
+                },
                 ErrorCategory::ModelOverloaded,
                 ErrorCategory::ServerError(503),
             ],
             abort_on_timeout: true,
         }
     }
-    
+
     /// 创建无重试策略
     pub fn no_retry() -> Self {
         Self {
@@ -286,25 +301,26 @@ impl RetryPolicy {
             abort_on_timeout: true,
         }
     }
-    
+
     /// 判断某次尝试是否应该重试
     pub fn should_retry(&self, attempt: u32, category: &ErrorCategory) -> bool {
         if attempt >= self.max_attempts {
             return false;
         }
-        
+
         if self.retryable_categories.is_empty() {
-            return true;  // 空 = 所有都可重试
+            return true; // 空 = 所有都可重试
         }
-        
-        self.retryable_categories.iter().any(|c| {
-            std::mem::discriminant(c) == std::mem::discriminant(category)
-        })
+
+        self.retryable_categories
+            .iter()
+            .any(|c| std::mem::discriminant(c) == std::mem::discriminant(category))
     }
-    
+
     /// 获取下次重试延迟
     pub fn next_delay(&self, attempt: u32) -> Option<Duration> {
-        self.backoff.calculate_delay(attempt)
+        self.backoff
+            .calculate_delay(attempt)
             .map(|ms| Duration::from_millis(ms))
     }
 }
@@ -328,20 +344,20 @@ impl ToolFallbackRegistry {
     pub fn new() -> Self {
         Self::default()
     }
-    
+
     /// 注册工具降级链
     pub fn register(&mut self, primary: &str, fallbacks: Vec<&str>) {
         self.fallbacks.insert(
-            primary.to_lowercase(), 
-            fallbacks.into_iter().map(|s| s.to_lowercase()).collect()
+            primary.to_lowercase(),
+            fallbacks.into_iter().map(|s| s.to_lowercase()).collect(),
         );
     }
-    
+
     /// 获取工具的备选项
     pub fn get_fallbacks(&self, tool_name: &str) -> Option<Vec<String>> {
         self.fallbacks.get(&tool_name.to_lowercase()).cloned()
     }
-    
+
     /// 检查是否有备选方案
     pub fn has_fallback(&self, tool_name: &str) -> bool {
         self.fallbacks.contains_key(&tool_name.to_lowercase())
@@ -355,18 +371,10 @@ impl ToolFallbackRegistry {
 fn extract_retry_after(error_msg: &str) -> Option<u64> {
     // 匹配 "retry-after" 或 "retry_after" 数字
     let re = regex::Regex::new(r"(?:retry[-_]?after)[:\s]+(\d+)").ok()?;
-    re.captures(error_msg)?
-        .get(1)?
-        .as_str()
-        .parse::<u64>()
-        .ok()
+    re.captures(error_msg)?.get(1)?.as_str().parse::<u64>().ok()
 }
 
 fn extract_status_code(error_msg: &str) -> Option<u16> {
     let re = regex::Regex::new(r"\b(5\d{2})\b").ok()?;
-    re.captures(error_msg)?
-        .get(1)?
-        .as_str()
-        .parse::<u16>()
-        .ok()
+    re.captures(error_msg)?.get(1)?.as_str().parse::<u16>().ok()
 }

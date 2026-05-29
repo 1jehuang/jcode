@@ -17,17 +17,34 @@ pub struct FileOperation {
 /// A discrete edit operation on a file.
 #[derive(Debug, Clone)]
 pub enum FileEditOp {
-    Insert { line: usize, content: String },
-    Delete { start_line: usize, end_line: usize },
-    Replace { start_line: usize, end_line: usize, new_content: String },
-    Create { content: String },
+    Insert {
+        line: usize,
+        content: String,
+    },
+    Delete {
+        start_line: usize,
+        end_line: usize,
+    },
+    Replace {
+        start_line: usize,
+        end_line: usize,
+        new_content: String,
+    },
+    Create {
+        content: String,
+    },
     DeleteFile,
 }
 
 impl FileSet {
     pub fn new(files: Vec<FileOperation>, description: &str) -> Self {
-        Self { files, description: description.to_string() }
+        Self {
+            files,
+            description: description.to_string(),
+        }
     }
 
-    pub fn file_count(&self) -> usize { self.files.len() }
+    pub fn file_count(&self) -> usize {
+        self.files.len()
+    }
 }

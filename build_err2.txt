@@ -1,0 +1,11 @@
+error: failed to load manifest for workspace member `d:\studying\Codecargo\CarpAI\.`
+referenced by workspace at `d:\studying\Codecargo\CarpAI\Cargo.toml`
+
+Caused by:
+  failed to load manifest for dependency `jcode-auth`
+
+Caused by:
+  failed to read `D:\studying\Codecargo\CarpAI\crates\jcode-auth\Cargo.toml`
+
+Caused by:
+  系统找不到指定的路径。 (os error 3)

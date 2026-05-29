@@ -1,54 +1,36 @@
 //! Memory System - Business Logic Layer (Layer 1)
 //!
-//! This module contains all memory-related business logic implementations:
-//! - Core memory types and storage
-//! - Enhanced memory with vector search
-//! - Knowledge graph integration
-//! - Semantic memory with embeddings
-//! - Protocol adapters for external memory systems
+//! This module contains all memory-related business logic implementations.
 
-// --- Core Memory Types ---
-pub mod core_types;
-
-// --- Memory Components ---
+pub mod advanced;
 pub mod agent;
+pub mod compaction;
+pub mod core_types;
 pub mod graph;
+pub mod hierarchical;
+pub mod knowledge;
+pub mod knowledge_agents;
+pub mod knowledge_graph;
 pub mod log;
 pub mod prompt;
-pub mod advanced;
-pub mod semantic;
-pub mod compaction;
 pub mod protocol;
+pub mod semantic;
+pub mod types;
 
-// NOTE: The following modules exist as scaffolding but are NOT yet integrated:
-// - hierarchical:  Multi-level memory organization (orphaned) [2025-05-25]
-//   Status: Has #[allow(dead_code)], waiting for Phase 1C alignment with carpai-internal
-// - knowledge_graph: Extended knowledge graph (orphaned) [2025-05-25]
-//   Status: Has #[allow(dead_code)], extends base KnowledgeGraph with find_related()
-// - knowledge:      Centralized knowledge base (orphaned)
-// - knowledge_agents: Knowledge agent automation (orphaned) [2025-05-25]
-//   Status: Has #[allow(dead_code)], provides automated knowledge management
-// - types:          Additional memory type definitions (orphaned)
-//
-// DEAD CODE ANALYSIS RESULT (2025-05-25):
-// ✅ Confirmed: These 4 modules have ZERO references in carpai-core or parent crates
-// ⚠️ Decision: Keep as scaffolding with dead_code allowance until Phase 1C
-// 📅 Next action: Integrate in Phase 1C after type alignment with carpai-internal
-//
-// These will be declared here and unified in Phase 1C.
-
-// Re-export key types
+// Re-export key types (aligned with actual file contents)
 pub use core_types::{
-    MemoryEntry, MemoryQuery, MemoryType, MemoryScope, TrustLevel,
-    EnhancedMemoryEntry, EnhancedMemoryQuery, VectorSearchResult,
+    CleanupOptions, CleanupResult, EnhancedMemoryEntry, EnhancedMemoryQuery, MemoryEntry,
+    MemoryQuery, MemoryScope, MemoryStats, MemoryType, MemoryUpdate, TrustLevel,
+    VectorSearchResult,
 };
-
-// Re-export components
+pub use advanced::AdvancedMemoryOps;
 pub use agent::MemoryAgent;
+pub use compaction::MemoryCompactor;
 pub use graph::KnowledgeGraph;
+pub use hierarchical::HierarchicalMemory;
+pub use knowledge::KnowledgeBase;
+pub use knowledge_agents::KnowledgeAgent;
+pub use knowledge_graph::{CodeKnowledgeGraph as KGraph, EdgeType, NodeType};
 pub use log::MemoryLog;
 pub use prompt::MemoryPromptBuilder;
-pub use advanced::AdvancedMemoryOps;
-pub use semantic::SemanticMemory;
-pub use compaction::MemoryCompactor;
-pub use protocol::{ProtocolAdapter, ProtocolAdapterConfig, AdapterType};
+pub use semantic::{EdgeRelation, MemoryEdge, MemoryGraph, MemoryGraphStats, MemoryNode, MemoryNodeType, MemorySearchResult};

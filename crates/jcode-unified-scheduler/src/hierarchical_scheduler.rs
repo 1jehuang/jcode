@@ -28,12 +28,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use tracing::{info, warn, debug};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::{
-    UnifiedScheduler, SchedulerConfig, NodeId, NodeHardwareInfo,
-    SchedulerError, ScheduledTask,
+    NodeHardwareInfo, NodeId, ScheduledTask, SchedulerConfig, SchedulerError, UnifiedScheduler,
 };
 
 // ============================================================================
@@ -84,12 +83,7 @@ pub enum ClusterGroupType {
 }
 
 impl ClusterGroup {
-    pub fn new(
-        group_id: &str,
-        name: &str,
-        group_type: ClusterGroupType,
-        max_nodes: usize,
-    ) -> Self {
+    pub fn new(group_id: &str, name: &str, group_type: ClusterGroupType, max_nodes: usize) -> Self {
         let _config = SchedulerConfig {
             min_bootstrap_nodes: 1,
             max_concurrent_tasks: 50,
@@ -231,7 +225,10 @@ impl HierarchicalStats {
 
 impl HierarchicalScheduler {
     pub fn new(config: HierarchicalSchedulerConfig) -> Self {
-        info!("[HierarchicalScheduler] Initializing with config: {:?}", config);
+        info!(
+            "[HierarchicalScheduler] Initializing with config: {:?}",
+            config
+        );
         Self {
             groups: RwLock::new(HashMap::new()),
             default_group: None,
@@ -266,7 +263,10 @@ impl HierarchicalScheduler {
             group_id, group_type, max
         );
 
-        self.groups.write().await.insert(group_id.to_string(), Arc::new(group));
+        self.groups
+            .write()
+            .await
+            .insert(group_id.to_string(), Arc::new(group));
 
         // Update stats
         self.update_stats().await;
@@ -300,7 +300,7 @@ impl HierarchicalScheduler {
                 );
                 self.select_target_group().await?
             }
-            } else {
+        } else {
             // Auto-select best group, fallback to default group
             match self.select_target_group().await {
                 Ok(gid) => gid,
@@ -310,7 +310,7 @@ impl HierarchicalScheduler {
                         default.clone()
                     } else {
                         return Err(SchedulerError::AllocationFailed(
-                            "No available group and no default group configured".to_string()
+                            "No available group and no default group configured".to_string(),
                         ));
                     }
                 }
@@ -319,10 +319,14 @@ impl HierarchicalScheduler {
 
         // Register node to selected group
         let groups = self.groups.read().await;
-        let group = groups.get(&target_group)
-            .ok_or_else(|| SchedulerError::AllocationFailed(format!("Group {} not found", target_group)))?;
+        let group = groups.get(&target_group).ok_or_else(|| {
+            SchedulerError::AllocationFailed(format!("Group {} not found", target_group))
+        })?;
 
-        let node_id = group.local_scheduler.register_node(hardware.clone()).await?;
+        let node_id = group
+            .local_scheduler
+            .register_node(hardware.clone())
+            .await?;
 
         // Update group node count
         let mut groups_mut = self.groups.write().await;
@@ -348,8 +352,9 @@ impl HierarchicalScheduler {
         let target_group = self.select_group_for_task(&task).await?;
 
         let groups = self.groups.read().await;
-        let group = groups.get(&target_group)
-            .ok_or_else(|| SchedulerError::AllocationFailed(format!("Group {} not found", target_group)))?;
+        let group = groups.get(&target_group).ok_or_else(|| {
+            SchedulerError::AllocationFailed(format!("Group {} not found", target_group))
+        })?;
 
         // Submit to local scheduler
         let task_id = group.local_scheduler.submit_task(task).await?;
@@ -378,7 +383,13 @@ impl HierarchicalScheduler {
             // Check if node exists in this group's local scheduler
             // In production, we'd query the local scheduler's node list
             // For now, we'll try all groups
-            if group.local_scheduler.get_active_nodes().await.iter().any(|n| n.node_id == *node_id) {
+            if group
+                .local_scheduler
+                .get_active_nodes()
+                .await
+                .iter()
+                .any(|n| n.node_id == *node_id)
+            {
                 target_group = Some(group_id.clone());
                 break;
             }
@@ -434,23 +445,27 @@ impl HierarchicalScheduler {
         let groups = self.groups.read().await;
 
         if groups.is_empty() {
-            return Err(SchedulerError::AllocationFailed("No groups available".to_string()));
+            return Err(SchedulerError::AllocationFailed(
+                "No groups available".to_string(),
+            ));
         }
 
         match self.global_config.group_selection_strategy {
             GroupSelectionStrategy::LeastUtilized => {
                 // Select group with lowest utilization
-                groups.iter()
+                groups
+                    .iter()
                     .filter(|(_, g)| g.can_accept_nodes())
-                    .min_by(|(_, a), (_, b)| {
-                        a.utilization().partial_cmp(&b.utilization()).unwrap()
-                    })
+                    .min_by(|(_, a), (_, b)| a.utilization().partial_cmp(&b.utilization()).unwrap())
                     .map(|(id, _)| id.clone())
-                    .ok_or_else(|| SchedulerError::AllocationFailed("No groups can accept nodes".to_string()))
+                    .ok_or_else(|| {
+                        SchedulerError::AllocationFailed("No groups can accept nodes".to_string())
+                    })
             }
             GroupSelectionStrategy::MostAvailable => {
                 // Select group with most available capacity
-                groups.iter()
+                groups
+                    .iter()
                     .filter(|(_, g)| g.can_accept_nodes())
                     .max_by(|(_, a), (_, b)| {
                         let avail_a = a.max_nodes - a.current_nodes;
@@ -458,32 +473,41 @@ impl HierarchicalScheduler {
                         avail_a.cmp(&avail_b)
                     })
                     .map(|(id, _)| id.clone())
-                    .ok_or_else(|| SchedulerError::AllocationFailed("No groups can accept nodes".to_string()))
+                    .ok_or_else(|| {
+                        SchedulerError::AllocationFailed("No groups can accept nodes".to_string())
+                    })
             }
             GroupSelectionStrategy::RoundRobin => {
                 // Simple round-robin (in production, track last selected index)
-                groups.iter()
+                groups
+                    .iter()
                     .filter(|(_, g)| g.can_accept_nodes())
                     .next()
                     .map(|(id, _)| id.clone())
-                    .ok_or_else(|| SchedulerError::AllocationFailed("No groups can accept nodes".to_string()))
+                    .ok_or_else(|| {
+                        SchedulerError::AllocationFailed("No groups can accept nodes".to_string())
+                    })
             }
             GroupSelectionStrategy::MetadataMatch => {
                 // For metadata matching, we'd need task/group metadata
                 // Fallback to least utilized for now
-                groups.iter()
+                groups
+                    .iter()
                     .filter(|(_, g)| g.can_accept_nodes())
-                    .min_by(|(_, a), (_, b)| {
-                        a.utilization().partial_cmp(&b.utilization()).unwrap()
-                    })
+                    .min_by(|(_, a), (_, b)| a.utilization().partial_cmp(&b.utilization()).unwrap())
                     .map(|(id, _)| id.clone())
-                    .ok_or_else(|| SchedulerError::AllocationFailed("No groups can accept nodes".to_string()))
+                    .ok_or_else(|| {
+                        SchedulerError::AllocationFailed("No groups can accept nodes".to_string())
+                    })
             }
         }
     }
 
     /// Select the best group for a task
-    async fn select_group_for_task(&self, _task: &ScheduledTask) -> Result<ClusterGroupId, SchedulerError> {
+    async fn select_group_for_task(
+        &self,
+        _task: &ScheduledTask,
+    ) -> Result<ClusterGroupId, SchedulerError> {
         // For now, select group with lowest load
         // In production, consider task requirements, data locality, etc.
         self.select_target_group().await
@@ -539,7 +563,8 @@ mod tests {
         let config = HierarchicalSchedulerConfig::default();
         let scheduler = HierarchicalScheduler::new(config);
 
-        scheduler.create_group("group-a", "Group A", ClusterGroupType::Region, None)
+        scheduler
+            .create_group("group-a", "Group A", ClusterGroupType::Region, None)
             .await
             .unwrap();
 

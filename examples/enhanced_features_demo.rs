@@ -3,11 +3,11 @@
 //! This file demonstrates how to use the newly ported features from claude_code_src.
 //! All examples are ready to run and showcase the key capabilities.
 
-use carpai::mcp::enhanced_client::*;
-use carpai::lsp_enhanced::*;
-use carpai::cli::extended_commands::*;
-use carpai::skill_system::*;
 use carpai::app_state::*;
+use carpai::cli::extended_commands::*;
+use carpai::lsp_enhanced::*;
+use carpai::mcp::enhanced_client::*;
+use carpai::skill_system::*;
 
 // ══════════════════════════════════════════════════════════════════
 // 1. MCP Enhanced Client Examples
@@ -21,7 +21,10 @@ async fn example_mcp_connect_with_retry() {
         name: "filesystem".to_string(),
         transport_type: TransportType::StdIO,
         command: Some("npx".to_string()),
-        args: vec!["@modelcontextprotocol/server-filesystem".to_string(), "/tmp".to_string()],
+        args: vec![
+            "@modelcontextprotocol/server-filesystem".to_string(),
+            "/tmp".to_string(),
+        ],
         request_timeout_secs: 30,
         max_retries: 3,
         retry_delay_ms: 1000,
@@ -36,7 +39,11 @@ async fn example_mcp_connect_with_retry() {
             let tools = handle.tools();
             println!("✅ Connected! Available tools:");
             for tool in &tools {
-                println!("  - {} ({})", tool.name, tool.description.unwrap_or_default());
+                println!(
+                    "  - {} ({})",
+                    tool.name,
+                    tool.description.unwrap_or_default()
+                );
             }
 
             // Call a tool with progress
@@ -44,10 +51,10 @@ async fn example_mcp_connect_with_retry() {
                 let tool_name = &tools[0].name;
                 println!("\n🔧 Calling tool '{}'...", tool_name);
 
-                match handle.call_tool_with_progress(
-                    tool_name,
-                    serde_json::json!({}),
-                ).await {
+                match handle
+                    .call_tool_with_progress(tool_name, serde_json::json!({}))
+                    .await
+                {
                     Ok(result) => {
                         println!("✅ Tool result: {:?}", result.content);
                     }
@@ -59,8 +66,10 @@ async fn example_mcp_connect_with_retry() {
 
             // Check health
             let health = client.health_check().await;
-            println!("\n🏥 Health check: healthy={}, latency={}ms",
-                     health.healthy, health.latency_ms);
+            println!(
+                "\n🏥 Health check: healthy={}, latency={}ms",
+                health.healthy, health.latency_ms
+            );
 
             // Disconnect
             client.disconnect().await.expect("Failed to disconnect");
@@ -123,22 +132,34 @@ async fn example_lsp_lifecycle() {
             let file_uri = url::Url::parse("file:///src/main.rs").unwrap();
 
             // Go to definition
-            if let Ok(result) = handle.goto_definition(
-                &file_uri,
-                lsp_types::Position { line: 10, character: 5 },
-            ).await {
+            if let Ok(result) = handle
+                .goto_definition(
+                    &file_uri,
+                    lsp_types::Position {
+                        line: 10,
+                        character: 5,
+                    },
+                )
+                .await
+            {
                 println!("Definition found at: {:?}", result.result);
                 println!("Latency: {}ms", result.latency_ms);
             }
 
             // Find references
-            if let Ok(result) = handle.find_references(
-                &file_uri,
-                lsp_types::Position { line: 10, character: 5 },
-                lsp_types::ReferenceContext {
-                    include_declaration: true,
-                },
-            ).await {
+            if let Ok(result) = handle
+                .find_references(
+                    &file_uri,
+                    lsp_types::Position {
+                        line: 10,
+                        character: 5,
+                    },
+                    lsp_types::ReferenceContext {
+                        include_declaration: true,
+                    },
+                )
+                .await
+            {
                 println!("Found {} references", result.result.len());
             }
 
@@ -173,21 +194,25 @@ async fn example_diagnostics_monitoring() {
 
     // Simulate receiving diagnostics
     let uri = url::Url::parse("file:///src/lib.rs").unwrap();
-    let diagnostics = vec![
-        lsp_types::Diagnostic {
-            range: lsp_types::Range {
-                start: lsp_types::Position { line: 42, character: 0 },
-                end: lsp_types::Position { line: 42, character: 20 },
+    let diagnostics = vec![lsp_types::Diagnostic {
+        range: lsp_types::Range {
+            start: lsp_types::Position {
+                line: 42,
+                character: 0,
             },
-            severity: Some(lsp_types::DiagnosticSeverity::ERROR),
-            code: None,
-            source: Some("rust-analyzer".to_string()),
-            message: "Unused variable `x`".to_string(),
-            related_information: None,
-            tags: None,
-            data: None,
+            end: lsp_types::Position {
+                line: 42,
+                character: 20,
+            },
         },
-    ];
+        severity: Some(lsp_types::DiagnosticSeverity::ERROR),
+        code: None,
+        source: Some("rust-analyzer".to_string()),
+        message: "Unused variable `x`".to_string(),
+        related_information: None,
+        tags: None,
+        data: None,
+    }];
 
     // Update diagnostics
     registry.update(&uri, Some(1), diagnostics.clone());
@@ -200,14 +225,16 @@ async fn example_diagnostics_monitoring() {
     // Get specific file diagnostics
     let file_diags = registry.get_diagnostics_for_file(&uri.to_string());
     for diag in &file_diags {
-        println!("{}: {} (line {})",
-                 if diag.severity == lsp_types::DiagnosticSeverity::ERROR {
-                     "❌ Error"
-                 } else {
-                     "⚠️ Warning"
-                 },
-                 diag.message,
-                 diag.range.start.line);
+        println!(
+            "{}: {} (line {})",
+            if diag.severity == lsp_types::DiagnosticSeverity::ERROR {
+                "❌ Error"
+            } else {
+                "⚠️ Warning"
+            },
+            diag.message,
+            diag.range.start.line
+        );
     }
 }
 
@@ -228,7 +255,9 @@ async fn example_btw_command() {
         metadata: [
             ("task_type".to_string(), "refactoring".to_string()),
             ("complexity".to_string(), "high".to_string()),
-        ].into_iter().collect(),
+        ]
+        .into_iter()
+        .collect(),
     };
 
     match registry.execute_command("btw", &ctx, None).await {
@@ -370,7 +399,8 @@ fn process_data(data: Vec<Data>) -> Result<Vec<ProcessedData>> {
     }
     Ok(result)
 }
-"#.to_string();
+"#
+    .to_string();
 
     let ctx = SkillContext {
         task_description: complex_code,
@@ -400,10 +430,13 @@ async fn example_appstate_basic() {
     let manager = create_state_manager_with_defaults().await;
 
     // Update state
-    manager.update(|state| {
-        state.config.model_name = "gpt-4".to_string();
-        state.session.current_task = Some("Refactor module X".to_string());
-    }).await.expect("Update failed");
+    manager
+        .update(|state| {
+            state.config.model_name = "gpt-4".to_string();
+            state.session.current_task = Some("Refactor module X".to_string());
+        })
+        .await
+        .expect("Update failed");
 
     // Use selectors
     let model_name = manager.select::<String, _>(&ModelNameSelector).await;
@@ -413,8 +446,14 @@ async fn example_appstate_basic() {
     println!("Theme: {}", theme);
 
     // Increment counters
-    manager.increment_message_count().await.expect("Counter failed");
-    manager.increment_tool_call_count().await.expect("Counter failed");
+    manager
+        .increment_message_count()
+        .await
+        .expect("Counter failed");
+    manager
+        .increment_tool_call_count()
+        .await
+        .expect("Counter failed");
 
     // Get summary
     let summary = manager.summary().await;
@@ -429,11 +468,16 @@ async fn example_appstate_persistence() {
     let path = std::path::Path::new("test_state.json");
 
     // Modify state
-    manager.update(|state| {
-        state.ui.theme = "dark".to_string();
-        state.ui.font_size = 16;
-        state.custom.insert("user_preference".to_string(), serde_json::json!("value"));
-    }).await.expect("Update failed");
+    manager
+        .update(|state| {
+            state.ui.theme = "dark".to_string();
+            state.ui.font_size = 16;
+            state
+                .custom
+                .insert("user_preference".to_string(), serde_json::json!("value"));
+        })
+        .await
+        .expect("Update failed");
 
     // Persist to disk
     manager.persist(path).await.expect("Persist failed");
@@ -456,7 +500,7 @@ async fn example_appstate_persistence() {
 }
 
 /// Example 5.3: Undo/Redo functionality
-async fn_example_appstate_undo_redo() {
+async fn example_appstate_undo_redo() {
     println!("↩️ Example 5.3: Undo/Redo\n");
 
     let manager = AppStateManager::new(10);
@@ -464,9 +508,12 @@ async fn_example_appstate_undo_redo() {
     // Make several changes
     for i in 1..=5 {
         let value = format!("State version {}", i);
-        manager.update(move |state| {
-            state.session.id = value;
-        }).await.expect("Update failed");
+        manager
+            .update(move |state| {
+                state.session.id = value;
+            })
+            .await
+            .expect("Update failed");
     }
 
     println!("History length: {}", manager.history_length().await);
@@ -487,9 +534,14 @@ async fn example_appstate_observer() {
     let manager = AppStateManager::new(50);
 
     // Subscribe to changes
-    manager.subscribe(|old_state, new_state| {
-        println!("State changed: v{} -> v{}", old_state.version, new_state.version);
-    }).await;
+    manager
+        .subscribe(|old_state, new_state| {
+            println!(
+                "State changed: v{} -> v{}",
+                old_state.version, new_state.version
+            );
+        })
+        .await;
 
     // Subscribe via broadcast channel
     let mut rx = manager.subscribe_channel();
@@ -497,16 +549,21 @@ async fn example_appstate_observer() {
     // Spawn a listener
     tokio::spawn(async move {
         while let Ok(change) = rx.recv().await {
-            println!("Broadcast received: v{} at {:?}",
-                     change.version, change.timestamp);
+            println!(
+                "Broadcast received: v{} at {:?}",
+                change.version, change.timestamp
+            );
         }
     });
 
     // Trigger updates
     for i in 1..=3 {
-        manager.update(|state| {
-            state.version += 1;  // This will be overwritten by update()
-        }).await.expect("Update failed");
+        manager
+            .update(|state| {
+                state.version += 1; // This will be overwritten by update()
+            })
+            .await
+            .expect("Update failed");
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
     }
 }
@@ -522,38 +579,38 @@ async fn main() {
     println!("╚══════════════════════════════════════════════════╝\n");
 
     // Run examples (comment/uncomment as needed)
-    
+
     // 1. MCP Examples
     example_mcp_connect_with_retry().await;
     println!("\n" + &"-".repeat(60) + "\n");
-    
+
     // 2. LSP Examples
     example_lsp_lifecycle().await;
     println!("\n" + &"-".repeat(60) + "\n");
-    
+
     // 3. Extended Commands
     example_btw_command().await;
     println!("\n" + &"-".repeat(60) + "\n");
-    
+
     example_fast_mode().await;
     println!("\n" + &"-".repeat(60) + "\n");
-    
+
     // 4. Skills System
     example_loop_skill().await;
     println!("\n" + &"-".repeat(60) + "\n");
-    
+
     example_verify_skill().await;
     println!("\n" + &"-".repeat(60) + "\n");
-    
+
     example_simplify_skill().await;
     println!("\n" + &"-".repeat(60) + "\n");
-    
+
     // 5. AppState Management
     example_appstate_basic().await;
     println!("\n" + &"-".repeat(60) + "\n");
-    
+
     example_appstate_persistence().await;
     println!("\n" + &"-".repeat(60) + "\n");
-    
+
     println!("✅ All examples completed successfully!");
 }

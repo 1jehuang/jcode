@@ -1,19 +1,17 @@
 //! Layer 4: Validation Layer - Multi-Language Compilation & Testing
 
+use anyhow::Result;
+use chrono::{DateTime, Utc};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use parking_lot::RwLock;
-use serde::{Deserialize, Serialize};
-use anyhow::Result;
-use chrono::{DateTime, Utc};
 use tracing::{debug, error, info, warn};
 
 use crate::{
-    PhaseResult, PhaseName, PhaseOutput, SurgicalRequest,
-    TextDiff, Language, TestFramework, TestSuggestion,
-    CompilationResult, TestResult, ParsedError, ErrorSeverity,
-    ValidationLayer,
+    CompilationResult, ErrorSeverity, Language, ParsedError, PhaseName, PhaseOutput, PhaseResult,
+    SurgicalRequest, TestFramework, TestResult, TestSuggestion, TextDiff, ValidationLayer,
 };
 
 /// Validation configuration
@@ -126,19 +124,23 @@ impl ValidationLayer for MultiLanguageValidator {
 
         // Extract diffs from editing output
         let diffs = match edit_output {
-            PhaseOutput::EditingOutput { diffs_generated, .. } => diffs_generated,
-            _ => return Ok(PhaseResult {
-                phase: PhaseName::Validation,
-                passed: false,
-                duration_ms: 0,
-                output: PhaseOutput::ValidationOutput {
-                    compilation_results: Vec::new(),
-                    test_results: Vec::new(),
-                    validation_duration_ms: 0,
-                },
-                warnings: vec!["No editing output provided".to_string()],
-                errors: vec!["Cannot validate without editing output".to_string()],
-            }),
+            PhaseOutput::EditingOutput {
+                diffs_generated, ..
+            } => diffs_generated,
+            _ => {
+                return Ok(PhaseResult {
+                    phase: PhaseName::Validation,
+                    passed: false,
+                    duration_ms: 0,
+                    output: PhaseOutput::ValidationOutput {
+                        compilation_results: Vec::new(),
+                        test_results: Vec::new(),
+                        validation_duration_ms: 0,
+                    },
+                    warnings: vec!["No editing output provided".to_string()],
+                    errors: vec!["Cannot validate without editing output".to_string()],
+                });
+            }
         };
 
         // Execute validation
@@ -168,7 +170,11 @@ impl ValidationLayer for MultiLanguageValidator {
         })
     }
 
-    async fn run_compilation(&self, language: Language, _files: &[PathBuf]) -> Result<Vec<CompilationResult>> {
+    async fn run_compilation(
+        &self,
+        language: Language,
+        _files: &[PathBuf],
+    ) -> Result<Vec<CompilationResult>> {
         // Simplified implementation
         let lang_str = format!("{:?}", language);
         Ok(vec![CompilationResult {
@@ -183,7 +189,11 @@ impl ValidationLayer for MultiLanguageValidator {
         }])
     }
 
-    async fn run_tests(&self, framework: TestFramework, _tests: &[PathBuf]) -> Result<Vec<TestResult>> {
+    async fn run_tests(
+        &self,
+        framework: TestFramework,
+        _tests: &[PathBuf],
+    ) -> Result<Vec<TestResult>> {
         // Simplified implementation
         Ok(vec![TestResult {
             framework,
@@ -195,7 +205,10 @@ impl ValidationLayer for MultiLanguageValidator {
         }])
     }
 
-    async fn generate_regression_test_suite(&self, _changes: &[TextDiff]) -> Result<Vec<TestSuggestion>> {
+    async fn generate_regression_test_suite(
+        &self,
+        _changes: &[TextDiff],
+    ) -> Result<Vec<TestSuggestion>> {
         // Simplified implementation
         Ok(vec![TestSuggestion {
             test_name: "regression_test".to_string(),

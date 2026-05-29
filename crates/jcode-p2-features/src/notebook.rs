@@ -38,10 +38,10 @@ pub struct CellOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OutputType {
-    Stream,      // stdout 流
-    DisplayData, // 富文本显示 (image/html)
+    Stream,        // stdout 流
+    DisplayData,   // 富文本显示 (image/html)
     ExecuteResult, // 执行结果
-    Error,       // 错误输出
+    Error,         // 错误输出
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,9 +53,16 @@ pub struct NotebookMetadata {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct KernelSpec { pub name: String, pub display_name: String, pub language: String }
+pub struct KernelSpec {
+    pub name: String,
+    pub display_name: String,
+    pub language: String,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LanguageInfo { pub name: String, pub version: Option<String> }
+pub struct LanguageInfo {
+    pub name: String,
+    pub version: Option<String>,
+}
 
 /// Jupyter Notebook 完整结构
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,12 +148,15 @@ impl Notebook {
         if index < self.cells.len() {
             self.cells.remove(index);
             true
-        } else { false }
+        } else {
+            false
+        }
     }
 
     /// 获取所有 code cells 的源码
     pub fn code_cells(&self) -> Vec<&NotebookCell> {
-        self.cells.iter()
+        self.cells
+            .iter()
             .filter(|c| c.cell_type == CellType::Code)
             .collect()
     }
@@ -170,7 +180,7 @@ impl NotebookEditor {
     pub fn merge_adjacent_cells(&mut self) -> usize {
         let mut merged = 0;
         let mut i = 0;
-        
+
         while i < self.notebook.cells.len().saturating_sub(1) {
             if self.notebook.cells[i].cell_type == self.notebook.cells[i + 1].cell_type {
                 let next_source = self.notebook.cells.remove(i + 1);
@@ -199,8 +209,12 @@ impl NotebookEditor {
         let total = self.notebook.cells.len();
         let code = self.notebook.code_cells().len();
         let md = total - code;
-        
-        NotebookStats { total_cells: total, code_cells: code, markdown_cells: md }
+
+        NotebookStats {
+            total_cells: total,
+            code_cells: code,
+            markdown_cells: md,
+        }
     }
 }
 

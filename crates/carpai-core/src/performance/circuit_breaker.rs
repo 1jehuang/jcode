@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -146,7 +146,7 @@ impl CircuitBreaker {
         match *state {
             CircuitState::Closed => {
                 *failure_count += 1;
-                
+
                 let failure_rate = self.calculate_failure_rate().await;
                 if *failure_count >= self.config.failure_threshold || failure_rate > 0.5 {
                     *state = CircuitState::Open;
@@ -182,8 +182,7 @@ impl CircuitBreaker {
         let mut state = self.state.write().await;
         let mut last_state_change = self.last_state_change.write().await;
 
-        if *state == CircuitState::Open
-            && self.should_allow_test().await {
+        if *state == CircuitState::Open && self.should_allow_test().await {
             *state = CircuitState::HalfOpen;
             *last_state_change = Instant::now();
         }

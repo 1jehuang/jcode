@@ -108,7 +108,8 @@ impl CompletionMetrics {
 
         // Track high latencies for P95 approximation
         if latency_ms > 100 {
-            self.p95_latency_sum_ms.fetch_add(latency_ms, Ordering::Relaxed);
+            self.p95_latency_sum_ms
+                .fetch_add(latency_ms, Ordering::Relaxed);
             self.p95_latency_count.fetch_add(1, Ordering::Relaxed);
         }
     }

@@ -22,7 +22,9 @@ pub enum PermissionMode {
 }
 
 impl Default for PermissionMode {
-    fn default() -> Self { Self::Default }
+    fn default() -> Self {
+        Self::Default
+    }
 }
 
 /// 权限规则条目 — 译自规则匹配部分
@@ -170,7 +172,9 @@ pub struct ToolSafetyContext {
 }
 
 impl ToolSafetyContext {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// 标记工具为远程安全
     pub fn with_remote_safe(mut self, names: &[&str]) -> Self {

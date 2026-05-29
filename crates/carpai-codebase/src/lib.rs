@@ -5,10 +5,10 @@
 //! 2. **Semantic Indexing**: 基于 tantivy 的代码片段检索引擎
 //! 3. **Symbol Extraction**: 自动提取类、函数、接口等关键符号
 
-pub mod parser;
-pub mod indexer;
-pub mod symbols;
 pub mod graph;
+pub mod indexer;
+pub mod parser;
+pub mod symbols;
 
 use anyhow::Result;
 use std::path::PathBuf;
@@ -32,7 +32,7 @@ impl CodebaseEngine {
     /// 索引整个工作区
     pub async fn index_workspace(&mut self, workspace_path: &str) -> Result<()> {
         tracing::info!("🔍 开始索引工作区: {}", workspace_path);
-        
+
         let mut count = 0;
         let entries: Vec<_> = walkdir::WalkDir::new(workspace_path)
             .into_iter()
@@ -59,7 +59,7 @@ impl CodebaseEngine {
                 }
             }
         }
-        
+
         tracing::info!("✅ 工作区索引完成，共处理 {} 个文件", count);
         Ok(())
     }
@@ -68,12 +68,18 @@ impl CodebaseEngine {
     pub async fn index_file(&mut self, file_path: &str) -> Result<()> {
         let content = std::fs::read_to_string(file_path)?;
         let symbols = self.parser.extract_symbols(file_path, &content)?;
-        self.indexer.add_document(file_path, &symbols, &content).await?;
+        self.indexer
+            .add_document(file_path, &symbols, &content)
+            .await?;
         Ok(())
     }
 
     /// 语义搜索代码
-    pub async fn search_code(&self, query: &str, limit: usize) -> Result<Vec<indexer::SearchResult>> {
+    pub async fn search_code(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<indexer::SearchResult>> {
         self.indexer.search(query, limit).await
     }
 }

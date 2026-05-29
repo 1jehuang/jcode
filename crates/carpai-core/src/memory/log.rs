@@ -2,7 +2,6 @@
 //! Memory Log - Logging and audit trail for memory operations
 
 #[allow(dead_code)]
-
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -45,7 +44,7 @@ impl MemoryLog {
     /// Log a memory operation
     pub fn log(&mut self, entry: MemoryLogEntry) {
         self.entries.push(entry);
-        
+
         // Trim if exceeds max
         if self.entries.len() > self.max_entries {
             let remove_count = self.entries.len() - self.max_entries;
@@ -65,13 +64,14 @@ impl MemoryLog {
 
     /// Get statistics
     pub fn get_stats(&self) -> LogStats {
-        let mut by_operation: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        
+        let mut by_operation: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+
         for entry in &self.entries {
             let op_name = format!("{:?}", entry.operation);
             *by_operation.entry(op_name).or_insert(0) += 1;
         }
-        
+
         LogStats {
             total_entries: self.entries.len(),
             by_operation,

@@ -16,11 +16,11 @@
 // |   Regex-based (Fallback)    | <- 正则匹配 + 启发式规则
 // +-----------------------------+
 
+use crate::tree_sitter::TreeSitterRustParser;
 use lsp_types::*;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tracing::{debug, info, warn};
-use crate::tree_sitter::TreeSitterRustParser;
 
 /// 代码编辑操作结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,7 +119,10 @@ pub trait AstOperations: Send + Sync {
 ///
 /// ⚠️ **已废弃** — 请使用 `TreeSitterAstOperations`（基于真实 AST，精度更高）。
 /// 仅在 LSP 不可用或 tree-sitter 不支持目标语言时作为后备。
-#[deprecated(since = "0.2.0", note = "Use TreeSitterAstOperations instead — regex-based operations lack scope awareness and may incorrectly match comments/strings")]
+#[deprecated(
+    since = "0.2.0",
+    note = "Use TreeSitterAstOperations instead — regex-based operations lack scope awareness and may incorrectly match comments/strings"
+)]
 #[allow(deprecated)]
 pub struct RegexAstOperations;
 
@@ -135,11 +138,11 @@ fn extract_lines(content: &str, start_line: u32, end_line: u32) -> String {
     let lines: Vec<&str> = content.lines().collect();
     let start = start_line.saturating_sub(1) as usize;
     let end = (end_line as usize).min(lines.len());
-    
+
     if start >= end {
         return String::new();
     }
-    
+
     lines[start..end].join("\n")
 }
 
@@ -156,7 +159,8 @@ fn extract_function_body(content: &str, start_line: u32, end_line: u32) -> Strin
     let body_lines: Vec<&str> = lines[start..end]
         .iter()
         .skip(1)
-        .take(end.saturating_sub(start).saturating_sub(2)).copied()
+        .take(end.saturating_sub(start).saturating_sub(2))
+        .copied()
         .collect();
 
     body_lines
@@ -181,7 +185,7 @@ impl RegexAstOperations {
     /// 分析选中代码的变量依赖
     fn analyze_dependencies(&self, code: &str) -> Vec<String> {
         let mut deps = Vec::new();
-        
+
         // 匹配变量赋值和使用
         let var_re = regex::Regex::new(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*=").unwrap();
         for cap in var_re.captures_iter(code) {
@@ -189,7 +193,7 @@ impl RegexAstOperations {
                 deps.push(var.as_str().to_string());
             }
         }
-        
+
         deps
     }
 
@@ -203,11 +207,7 @@ impl RegexAstOperations {
         let params = if dependencies.is_empty() {
             String::new()
         } else {
-            format!(
-                "{}: {}",
-                dependencies.join(", "),
-                "/* infer type */"
-            )
+            format!("{}: {}", dependencies.join(", "), "/* infer type */")
         };
 
         if is_static {
@@ -236,13 +236,12 @@ impl RegexAstOperations {
                 if func_re.is_match(line) {
                     start_line = Some(idx as u32 + 1);
                     in_function = true;
-                    brace_count = line.matches('{').count() as i32 
-                        - line.matches('}').count() as i32;
+                    brace_count =
+                        line.matches('{').count() as i32 - line.matches('}').count() as i32;
                 }
             } else {
-                brace_count += line.matches('{').count() as i32 
-                    - line.matches('}').count() as i32;
-                
+                brace_count += line.matches('{').count() as i32 - line.matches('}').count() as i32;
+
                 if brace_count <= 0 {
                     end_line = Some(idx as u32 + 1);
                     break;
@@ -281,7 +280,7 @@ impl AstOperations for RegexAstOperations {
 
         // 提取选中的代码
         let selected_code = extract_lines(&content, params.start_line, params.end_line);
-        
+
         if selected_code.trim().is_empty() {
             return CodeEditResult {
                 success: false,
@@ -295,11 +294,8 @@ impl AstOperations for RegexAstOperations {
         let dependencies = self.analyze_dependencies(&selected_code);
 
         // 生成新方法
-        let method_signature = self.generate_method_signature(
-            &params.method_name,
-            &dependencies,
-            params.is_static,
-        );
+        let method_signature =
+            self.generate_method_signature(&params.method_name, &dependencies, params.is_static);
 
         let new_method = format!(
             "\n{}\
@@ -311,7 +307,7 @@ impl AstOperations for RegexAstOperations {
         // 构建新的文件内容
         let lines: Vec<&str> = content.lines().collect();
         let insert_pos = params.end_line as usize; // 在选中代码后插入新方法
-        
+
         let mut new_content = Vec::new();
         for (idx, line) in lines.iter().enumerate() {
             if idx < insert_pos {
@@ -320,9 +316,19 @@ impl AstOperations for RegexAstOperations {
                 // 替换原代码为方法调用
                 let indent = "    "; // 4 空格缩进
                 let call_expr = if params.is_static {
-                    format!("{}Self::{}({})", indent, params.method_name, dependencies.join(", "))
+                    format!(
+                        "{}Self::{}({})",
+                        indent,
+                        params.method_name,
+                        dependencies.join(", ")
+                    )
                 } else {
-                    format!("{}self.{}({})", indent, params.method_name, dependencies.join(", "))
+                    format!(
+                        "{}self.{}({})",
+                        indent,
+                        params.method_name,
+                        dependencies.join(", ")
+                    )
                 };
                 new_content.push(call_expr);
                 new_content.push(new_method.clone());
@@ -354,11 +360,7 @@ impl AstOperations for RegexAstOperations {
                             character: 0,
                         },
                     },
-                    new_text: format!(
-                        "Self::{}({})",
-                        params.method_name,
-                        dependencies.join(", ")
-                    ),
+                    new_text: format!("Self::{}({})", params.method_name, dependencies.join(", ")),
                 },
                 TextEdit {
                     range: Range {
@@ -398,17 +400,18 @@ impl AstOperations for RegexAstOperations {
         };
 
         // 查找函数定义
-        let (func_start, func_end) = match self.find_function_definition(&content, &params.function_name) {
-            Some(loc) => loc,
-            None => {
-                return CodeEditResult {
-                    success: false,
-                    new_content: String::new(),
-                    edits: vec![],
-                    error: Some(format!("Function '{}' not found", params.function_name)),
-                };
-            }
-        };
+        let (func_start, func_end) =
+            match self.find_function_definition(&content, &params.function_name) {
+                Some(loc) => loc,
+                None => {
+                    return CodeEditResult {
+                        success: false,
+                        new_content: String::new(),
+                        edits: vec![],
+                        error: Some(format!("Function '{}' not found", params.function_name)),
+                    };
+                }
+            };
 
         // 提取函数体
         let function_body = extract_function_body(&content, func_start, func_end);
@@ -416,7 +419,7 @@ impl AstOperations for RegexAstOperations {
         // 找到调用点并替换
         let lines: Vec<&str> = content.lines().collect();
         let call_line_idx = params.call_site_line.saturating_sub(1) as usize;
-        
+
         let mut new_content = Vec::new();
         for (idx, line) in lines.iter().enumerate() {
             if idx == call_line_idx {
@@ -488,19 +491,24 @@ impl AstOperations for RegexAstOperations {
             if line_idx < lines.len() {
                 let line = lines[line_idx];
                 let char_idx = params.character.saturating_sub(1) as usize;
-                
+
                 // 简单提取光标处的标识符
                 if char_idx < line.len() {
                     let mut start = char_idx;
-                    while start > 0 && line.as_bytes()[start - 1].is_ascii_alphanumeric() || (start > 0 && line.as_bytes()[start - 1] == b'_') {
+                    while start > 0 && line.as_bytes()[start - 1].is_ascii_alphanumeric()
+                        || (start > 0 && line.as_bytes()[start - 1] == b'_')
+                    {
                         start -= 1;
                     }
-                    
+
                     let mut end = char_idx;
-                    while end < line.len() && (line.as_bytes()[end].is_ascii_alphanumeric() || line.as_bytes()[end] == b'_') {
+                    while end < line.len()
+                        && (line.as_bytes()[end].is_ascii_alphanumeric()
+                            || line.as_bytes()[end] == b'_')
+                    {
                         end += 1;
                     }
-                    
+
                     if start < end {
                         line[start..end].to_string()
                     } else {
@@ -540,7 +548,10 @@ impl AstOperations for RegexAstOperations {
             new_content: new_content.clone(),
             edits: vec![TextEdit {
                 range: Range {
-                    start: Position { line: 0, character: 0 },
+                    start: Position {
+                        line: 0,
+                        character: 0,
+                    },
                     end: Position {
                         line: content.lines().count() as u32,
                         character: 0,
@@ -579,13 +590,12 @@ impl AstOperations for RegexAstOperations {
         .ok();
 
         let field_type = match (&field_pattern, &params.field_type) {
-            (Some(re), None) => {
-                re.captures_iter(&content)
-                    .next()
-                    .and_then(|cap| cap.get(3))
-                    .map(|m| m.as_str().to_string())
-                    .unwrap_or_else(|| "/* unknown */".to_string())
-            }
+            (Some(re), None) => re
+                .captures_iter(&content)
+                .next()
+                .and_then(|cap| cap.get(3))
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_else(|| "/* unknown */".to_string()),
             (_, Some(t)) => t.clone(),
             _ => "/* unknown */".to_string(),
         };
@@ -598,10 +608,9 @@ impl AstOperations for RegexAstOperations {
         ))
         .unwrap();
 
-        let new_content = pub_pattern.replace_all(
-            &content,
-            &format!("{}: {}", params.field_name, field_type),
-        ).to_string();
+        let new_content = pub_pattern
+            .replace_all(&content, &format!("{}: {}", params.field_name, field_type))
+            .to_string();
 
         // 生成 getter 和 setter 方法
         let mut accessors = String::new();
@@ -632,18 +641,19 @@ impl AstOperations for RegexAstOperations {
         CodeEditResult {
             success: true,
             new_content: final_content.clone(),
-            edits: vec![
-                TextEdit {
-                    range: Range {
-                        start: Position { line: 0, character: 0 },
-                        end: Position {
-                            line: content.lines().count() as u32,
-                            character: 0,
-                        },
+            edits: vec![TextEdit {
+                range: Range {
+                    start: Position {
+                        line: 0,
+                        character: 0,
                     },
-                    new_text: final_content,
+                    end: Position {
+                        line: content.lines().count() as u32,
+                        character: 0,
+                    },
                 },
-            ],
+                new_text: final_content,
+            }],
             error: None,
         }
     }
@@ -686,11 +696,12 @@ impl AstOperations for RegexAstOperations {
         };
 
         // 查找符号定义
-        let (symbol_start, symbol_end) =
-            match self.find_function_definition(&source_content, symbol_name) {
-                Some(loc) => loc,
-                None => {
-                    // 尝试查找其他类型的符号（struct, enum, etc.)
+        let (symbol_start, symbol_end) = match self
+            .find_function_definition(&source_content, symbol_name)
+        {
+            Some(loc) => loc,
+            None => {
+                // 尝试查找其他类型的符号（struct, enum, etc.)
                 let sym_re = match regex::Regex::new(&format!(
                     r"(?:pub\s+)?(?:struct|enum|trait|type|const|static)\s+{}",
                     regex::escape(symbol_name)
@@ -705,32 +716,32 @@ impl AstOperations for RegexAstOperations {
                         };
                     }
                 };
-                    
-                    let mut start = None;
-                    let mut end = None;
-                    
-                    for (idx, line) in source_content.lines().enumerate() {
-                        if start.is_none() && sym_re.is_match(line) {
-                            start = Some(idx as u32 + 1);
-                        } else if start.is_some() && (line.contains('}') || line.trim().is_empty()) {
-                            end = Some(idx as u32 + 1);
-                            break;
-                        }
-                    }
-                    
-                    match (start, end) {
-                        (Some(s), Some(e)) => (s, e),
-                        _ => {
-                            return CodeEditResult {
-                                success: false,
-                                new_content: String::new(),
-                                edits: vec![],
-                                error: Some(format!("Symbol '{}' not found", symbol_name)),
-                            };
-                        }
+
+                let mut start = None;
+                let mut end = None;
+
+                for (idx, line) in source_content.lines().enumerate() {
+                    if start.is_none() && sym_re.is_match(line) {
+                        start = Some(idx as u32 + 1);
+                    } else if start.is_some() && (line.contains('}') || line.trim().is_empty()) {
+                        end = Some(idx as u32 + 1);
+                        break;
                     }
                 }
-            };
+
+                match (start, end) {
+                    (Some(s), Some(e)) => (s, e),
+                    _ => {
+                        return CodeEditResult {
+                            success: false,
+                            new_content: String::new(),
+                            edits: vec![],
+                            error: Some(format!("Symbol '{}' not found", symbol_name)),
+                        };
+                    }
+                }
+            }
+        };
 
         // 提取符号定义
         let symbol_def = extract_lines(&source_content, symbol_start, symbol_end);
@@ -741,7 +752,11 @@ impl AstOperations for RegexAstOperations {
             .iter()
             .map(|l| l.to_string())
             .collect();
-        new_source.extend(source_lines[symbol_end as usize..].iter().map(|l| l.to_string()));
+        new_source.extend(
+            source_lines[symbol_end as usize..]
+                .iter()
+                .map(|l| l.to_string()),
+        );
         let _final_source = new_source.join("\n");
 
         // 将符号添加到目标文件
@@ -796,13 +811,23 @@ impl Default for TreeSitterAstOperations {
 
 impl TreeSitterAstOperations {
     pub fn new() -> Self {
-        Self { parser: TreeSitterRustParser::new() }
+        Self {
+            parser: TreeSitterRustParser::new(),
+        }
     }
 
     /// 提取选中代码的变量依赖 — 基于 AST 而非正则
-    fn analyze_dependencies_ast(&self, source: &str, start_line: u32, end_line: u32) -> Vec<String> {
+    fn analyze_dependencies_ast(
+        &self,
+        source: &str,
+        start_line: u32,
+        end_line: u32,
+    ) -> Vec<String> {
         let mut parser = tree_sitter::Parser::new();
-        if parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
+        if parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .is_err()
+        {
             return Vec::new();
         }
         let tree = match parser.parse(source, None) {
@@ -815,7 +840,14 @@ impl TreeSitterAstOperations {
         let mut defined_vars = std::collections::HashSet::new();
 
         // Walk all nodes in the selected range
-        self.collect_variable_usage(&root, source, start_line, end_line, &mut used_vars, &mut defined_vars);
+        self.collect_variable_usage(
+            &root,
+            source,
+            start_line,
+            end_line,
+            &mut used_vars,
+            &mut defined_vars,
+        );
 
         // Variables that are used but not defined in the selection are dependencies
         used_vars.difference(&defined_vars).cloned().collect()
@@ -876,7 +908,10 @@ impl TreeSitterAstOperations {
         _target_line: u32,
     ) -> String {
         let mut parser = tree_sitter::Parser::new();
-        if parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
+        if parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .is_err()
+        {
             // Fallback: word-boundary replace (same as RegexAstOperations)
             let re = regex::Regex::new(&format!(r"\b{}\b", regex::escape(old_name))).unwrap();
             return re.replace_all(source, new_name).to_string();
@@ -909,9 +944,14 @@ impl TreeSitterAstOperations {
         edits: &mut Vec<(usize, usize)>,
     ) {
         // Skip comments and string literals
-        if matches!(node.kind(),
-            "line_comment" | "block_comment" | "string_literal" |
-            "raw_string_literal" | "char_literal" | "string_content"
+        if matches!(
+            node.kind(),
+            "line_comment"
+                | "block_comment"
+                | "string_literal"
+                | "raw_string_literal"
+                | "char_literal"
+                | "string_content"
         ) {
             return;
         }
@@ -942,9 +982,15 @@ impl TreeSitterAstOperations {
     }
 
     /// 提取函数签名 (含参数类型) — 基于 AST
-    fn extract_function_signature_ast(&self, source: &str, func_name: &str) -> Option<(u32, u32, String)> {
+    fn extract_function_signature_ast(
+        &self,
+        source: &str,
+        func_name: &str,
+    ) -> Option<(u32, u32, String)> {
         let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_rust::LANGUAGE.into()).ok()?;
+        parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .ok()?;
         let tree = parser.parse(source, None)?;
         let root = tree.root_node();
 
@@ -969,7 +1015,10 @@ impl TreeSitterAstOperations {
     /// 检测选中代码块的返回值 — 基于 AST
     fn detect_return_type(&self, source: &str, start_line: u32, end_line: u32) -> String {
         let mut parser = tree_sitter::Parser::new();
-        if parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
+        if parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .is_err()
+        {
             return "()".to_string();
         }
         let tree = match parser.parse(source, None) {
@@ -982,7 +1031,14 @@ impl TreeSitterAstOperations {
         let mut has_return = false;
         let mut return_types = Vec::new();
 
-        self.find_returns_in_range(&root, source, start_line, end_line, &mut has_return, &mut return_types);
+        self.find_returns_in_range(
+            &root,
+            source,
+            start_line,
+            end_line,
+            &mut has_return,
+            &mut return_types,
+        );
 
         if !has_return {
             "()".to_string()
@@ -1016,7 +1072,9 @@ impl TreeSitterAstOperations {
                 match child.kind() {
                     "integer_literal" => return_types.push("i32".to_string()),
                     "float_literal" => return_types.push("f64".to_string()),
-                    "string_literal" | "raw_string_literal" => return_types.push("String".to_string()),
+                    "string_literal" | "raw_string_literal" => {
+                        return_types.push("String".to_string())
+                    }
                     "boolean_literal" => return_types.push("bool".to_string()),
                     "identifier" => {
                         if let Ok(name) = child.utf8_text(source.as_bytes()) {
@@ -1031,7 +1089,14 @@ impl TreeSitterAstOperations {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             if child.is_named() {
-                self.find_returns_in_range(&child, source, start_line, end_line, has_return, return_types);
+                self.find_returns_in_range(
+                    &child,
+                    source,
+                    start_line,
+                    end_line,
+                    has_return,
+                    return_types,
+                );
             }
         }
     }
@@ -1049,7 +1114,9 @@ impl AstOperations for TreeSitterAstOperations {
             Ok(c) => c,
             Err(e) => {
                 return CodeEditResult {
-                    success: false, new_content: String::new(), edits: vec![],
+                    success: false,
+                    new_content: String::new(),
+                    edits: vec![],
                     error: Some(format!("Failed to read file: {}", e)),
                 };
             }
@@ -1058,16 +1125,20 @@ impl AstOperations for TreeSitterAstOperations {
         let selected_code = extract_lines(&content, params.start_line, params.end_line);
         if selected_code.trim().is_empty() {
             return CodeEditResult {
-                success: false, new_content: String::new(), edits: vec![],
+                success: false,
+                new_content: String::new(),
+                edits: vec![],
                 error: Some("Selected code is empty".to_string()),
             };
         }
 
         // Use AST-based dependency analysis instead of regex
-        let dependencies = self.analyze_dependencies_ast(&content, params.start_line - 1, params.end_line - 1);
+        let dependencies =
+            self.analyze_dependencies_ast(&content, params.start_line - 1, params.end_line - 1);
 
         // Detect return type using AST
-        let return_type = self.detect_return_type(&content, params.start_line - 1, params.end_line - 1);
+        let return_type =
+            self.detect_return_type(&content, params.start_line - 1, params.end_line - 1);
 
         // Generate method signature with inferred types
         let params_str = if dependencies.is_empty() {
@@ -1078,12 +1149,12 @@ impl AstOperations for TreeSitterAstOperations {
             format!("&self, {}", dependencies.join(", "))
         };
 
-        let method_signature = format!("fn {}({}) {} {{", params.method_name, params_str, return_type);
-
-        let new_method = format!(
-            "\n{}\n{}\n}}",
-            method_signature, selected_code
+        let method_signature = format!(
+            "fn {}({}) {} {{",
+            params.method_name, params_str, return_type
         );
+
+        let new_method = format!("\n{}\n{}\n}}", method_signature, selected_code);
 
         // Build new content: replace selection with method call, append new method
         let lines: Vec<&str> = content.lines().collect();
@@ -1115,15 +1186,19 @@ impl AstOperations for TreeSitterAstOperations {
         CodeEditResult {
             success: true,
             new_content: final_content.clone(),
-            edits: vec![
-                TextEdit {
-                    range: Range {
-                        start: Position { line: params.start_line - 1, character: 0 },
-                        end: Position { line: params.end_line, character: 0 },
+            edits: vec![TextEdit {
+                range: Range {
+                    start: Position {
+                        line: params.start_line - 1,
+                        character: 0,
                     },
-                    new_text: format!("{};\n{}", call_expr, new_method),
+                    end: Position {
+                        line: params.end_line,
+                        character: 0,
+                    },
                 },
-            ],
+                new_text: format!("{};\n{}", call_expr, new_method),
+            }],
             error: None,
         }
     }
@@ -1138,14 +1213,18 @@ impl AstOperations for TreeSitterAstOperations {
             Ok(c) => c,
             Err(e) => {
                 return CodeEditResult {
-                    success: false, new_content: String::new(), edits: vec![],
+                    success: false,
+                    new_content: String::new(),
+                    edits: vec![],
                     error: Some(format!("Failed to read file: {}", e)),
                 };
             }
         };
 
         // Use AST to find the function definition precisely
-        if let Some((func_start, func_end, _sig)) = self.extract_function_signature_ast(&content, &params.function_name) {
+        if let Some((func_start, func_end, _sig)) =
+            self.extract_function_signature_ast(&content, &params.function_name)
+        {
             let function_body = extract_function_body(&content, func_start, func_end);
 
             let lines: Vec<&str> = content.lines().collect();
@@ -1173,21 +1252,30 @@ impl AstOperations for TreeSitterAstOperations {
             CodeEditResult {
                 success: true,
                 new_content: final_content,
-                edits: vec![
-                    TextEdit {
-                        range: Range {
-                            start: Position { line: params.call_site_line - 1, character: 0 },
-                            end: Position { line: params.call_site_line, character: 0 },
+                edits: vec![TextEdit {
+                    range: Range {
+                        start: Position {
+                            line: params.call_site_line - 1,
+                            character: 0,
                         },
-                        new_text: function_body,
+                        end: Position {
+                            line: params.call_site_line,
+                            character: 0,
+                        },
                     },
-                ],
+                    new_text: function_body,
+                }],
                 error: None,
             }
         } else {
             CodeEditResult {
-                success: false, new_content: String::new(), edits: vec![],
-                error: Some(format!("Function '{}' not found via AST", params.function_name)),
+                success: false,
+                new_content: String::new(),
+                edits: vec![],
+                error: Some(format!(
+                    "Function '{}' not found via AST",
+                    params.function_name
+                )),
             }
         }
     }
@@ -1202,7 +1290,9 @@ impl AstOperations for TreeSitterAstOperations {
             Ok(c) => c,
             Err(e) => {
                 return CodeEditResult {
-                    success: false, new_content: String::new(), edits: vec![],
+                    success: false,
+                    new_content: String::new(),
+                    edits: vec![],
                     error: Some(format!("Failed to read file: {}", e)),
                 };
             }
@@ -1211,7 +1301,9 @@ impl AstOperations for TreeSitterAstOperations {
         // Extract the old name from the position using AST
         let line_0based = params.line.saturating_sub(1);
         let char_0based = params.character.saturating_sub(1);
-        let old_name = self.parser.find_symbol_at_position(&content, line_0based, char_0based)
+        let old_name = self
+            .parser
+            .find_symbol_at_position(&content, line_0based, char_0based)
             .unwrap_or_else(|| {
                 // Fallback: extract identifier at position manually
                 let lines: Vec<&str> = content.lines().collect();
@@ -1219,27 +1311,44 @@ impl AstOperations for TreeSitterAstOperations {
                     let char_idx = char_0based as usize;
                     if char_idx < line.len() {
                         let mut start = char_idx;
-                        while start > 0 && (line.as_bytes()[start - 1].is_ascii_alphanumeric() || line.as_bytes()[start - 1] == b'_') {
+                        while start > 0
+                            && (line.as_bytes()[start - 1].is_ascii_alphanumeric()
+                                || line.as_bytes()[start - 1] == b'_')
+                        {
                             start -= 1;
                         }
                         let mut end = char_idx;
-                        while end < line.len() && (line.as_bytes()[end].is_ascii_alphanumeric() || line.as_bytes()[end] == b'_') {
+                        while end < line.len()
+                            && (line.as_bytes()[end].is_ascii_alphanumeric()
+                                || line.as_bytes()[end] == b'_')
+                        {
                             end += 1;
                         }
-                        if start < end { line[start..end].to_string() } else { String::new() }
-                    } else { String::new() }
-                } else { String::new() }
+                        if start < end {
+                            line[start..end].to_string()
+                        } else {
+                            String::new()
+                        }
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                }
             });
 
         if old_name.is_empty() || old_name == params.new_name {
             return CodeEditResult {
-                success: false, new_content: String::new(), edits: vec![],
+                success: false,
+                new_content: String::new(),
+                edits: vec![],
                 error: Some("Cannot rename: symbol not found or same name".to_string()),
             };
         }
 
         // Use semantic rename: only replaces identifiers (not in comments/strings)
-        let new_content = self.rename_symbol_semantic(&content, &old_name, &params.new_name, line_0based);
+        let new_content =
+            self.rename_symbol_semantic(&content, &old_name, &params.new_name, line_0based);
 
         // Count changes
         let old_count = content.matches(&old_name).count();
@@ -1255,8 +1364,14 @@ impl AstOperations for TreeSitterAstOperations {
             new_content: new_content.clone(),
             edits: vec![TextEdit {
                 range: Range {
-                    start: Position { line: 0, character: 0 },
-                    end: Position { line: content.lines().count() as u32, character: 0 },
+                    start: Position {
+                        line: 0,
+                        character: 0,
+                    },
+                    end: Position {
+                        line: content.lines().count() as u32,
+                        character: 0,
+                    },
                 },
                 new_text: new_content,
             }],
@@ -1274,14 +1389,19 @@ impl AstOperations for TreeSitterAstOperations {
             Ok(c) => c,
             Err(e) => {
                 return CodeEditResult {
-                    success: false, new_content: String::new(), edits: vec![],
+                    success: false,
+                    new_content: String::new(),
+                    edits: vec![],
                     error: Some(format!("Failed to read file: {}", e)),
                 };
             }
         };
 
         let mut parser = tree_sitter::Parser::new();
-        if parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
+        if parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .is_err()
+        {
             // Fallback to regex implementation
             #[allow(deprecated)]
             return RegexAstOperations::new().encapsulate_field(params).await;
@@ -1338,8 +1458,13 @@ impl AstOperations for TreeSitterAstOperations {
 
         if !field_found {
             return CodeEditResult {
-                success: false, new_content: String::new(), edits: vec![],
-                error: Some(format!("Field '{}' not found in any struct", params.field_name)),
+                success: false,
+                new_content: String::new(),
+                edits: vec![],
+                error: Some(format!(
+                    "Field '{}' not found in any struct",
+                    params.field_name
+                )),
             };
         }
 
@@ -1348,8 +1473,11 @@ impl AstOperations for TreeSitterAstOperations {
             r"pub\s+{}:\s*{}",
             regex::escape(&params.field_name),
             regex::escape(&field_type)
-        )).unwrap();
-        let new_content = pub_pattern.replace_all(&content, &format!("{}: {}", params.field_name, field_type)).to_string();
+        ))
+        .unwrap();
+        let new_content = pub_pattern
+            .replace_all(&content, &format!("{}: {}", params.field_name, field_type))
+            .to_string();
 
         // Generate accessors
         let mut accessors = String::new();
@@ -1374,7 +1502,10 @@ impl AstOperations for TreeSitterAstOperations {
             }
             lines.join("\n")
         } else {
-            format!("{}\n\nimpl {} {{\n{}\n}}\n", new_content, struct_name, accessors)
+            format!(
+                "{}\n\nimpl {} {{\n{}\n}}\n",
+                new_content, struct_name, accessors
+            )
         };
 
         CodeEditResult {
@@ -1382,8 +1513,14 @@ impl AstOperations for TreeSitterAstOperations {
             new_content: final_content.clone(),
             edits: vec![TextEdit {
                 range: Range {
-                    start: Position { line: 0, character: 0 },
-                    end: Position { line: content.lines().count() as u32, character: 0 },
+                    start: Position {
+                        line: 0,
+                        character: 0,
+                    },
+                    end: Position {
+                        line: content.lines().count() as u32,
+                        character: 0,
+                    },
                 },
                 new_text: final_content,
             }],
@@ -1406,7 +1543,9 @@ impl AstOperations for TreeSitterAstOperations {
             Ok(c) => c,
             Err(e) => {
                 return CodeEditResult {
-                    success: false, new_content: String::new(), edits: vec![],
+                    success: false,
+                    new_content: String::new(),
+                    edits: vec![],
                     error: Some(format!("Failed to read source file: {}", e)),
                 };
             }
@@ -1416,20 +1555,26 @@ impl AstOperations for TreeSitterAstOperations {
             Ok(c) => c,
             Err(e) => {
                 return CodeEditResult {
-                    success: false, new_content: String::new(), edits: vec![],
+                    success: false,
+                    new_content: String::new(),
+                    edits: vec![],
                     error: Some(format!("Failed to read target file: {}", e)),
                 };
             }
         };
 
         // Use AST to find symbol definition precisely
-        if let Some((start, end, _sig)) = self.extract_function_signature_ast(&source_content, symbol_name) {
+        if let Some((start, end, _sig)) =
+            self.extract_function_signature_ast(&source_content, symbol_name)
+        {
             let symbol_def = extract_lines(&source_content, start, end);
 
             // Remove from source file
             let source_lines: Vec<&str> = source_content.lines().collect();
             let mut new_source: Vec<String> = source_lines[..(start - 1) as usize]
-                .iter().map(|l| l.to_string()).collect();
+                .iter()
+                .map(|l| l.to_string())
+                .collect();
             new_source.extend(source_lines[end as usize..].iter().map(|l| l.to_string()));
             let _final_source = new_source.join("\n");
 
@@ -1442,27 +1587,27 @@ impl AstOperations for TreeSitterAstOperations {
             CodeEditResult {
                 success: true,
                 new_content: final_target,
-                edits: vec![
-                    TextEdit {
-                        range: Range {
-                            start: Position {
-                                line: target_content.lines().count() as u32,
-                                character: 0,
-                            },
-                            end: Position {
-                                line: target_content.lines().count() as u32,
-                                character: 0,
-                            },
+                edits: vec![TextEdit {
+                    range: Range {
+                        start: Position {
+                            line: target_content.lines().count() as u32,
+                            character: 0,
                         },
-                        new_text: format!("{}\n{}", needed_imports.join("\n"), symbol_def),
+                        end: Position {
+                            line: target_content.lines().count() as u32,
+                            character: 0,
+                        },
                     },
-                ],
+                    new_text: format!("{}\n{}", needed_imports.join("\n"), symbol_def),
+                }],
                 error: None,
             }
         } else {
             // Fallback to regex for non-function symbols
             #[allow(deprecated)]
-            RegexAstOperations::new().move_symbol(file_path, symbol_name, target_path).await
+            RegexAstOperations::new()
+                .move_symbol(file_path, symbol_name, target_path)
+                .await
         }
     }
 }
@@ -1500,16 +1645,16 @@ impl TreeSitterAstOperations {
 pub struct FormatResult {
     /// 是否成功
     pub success: bool,
-    
+
     /// 格式化后的代码
     pub formatted_code: String,
-    
+
     /// 使用的格式化工具
     pub tool_used: Option<String>,
-    
+
     /// 统计信息
     pub stats: FormatStats,
-    
+
     /// 错误信息（如果失败）
     pub error: Option<String>,
 }
@@ -1519,10 +1664,10 @@ pub struct FormatResult {
 pub struct FormatStats {
     /// 格式化的文件数
     pub files_formatted: usize,
-    
+
     /// 总行数变化 (正=增加, 负=减少)
     pub total_lines_changed: isize,
-    
+
     /// 格式化耗时 (ms)
     pub duration_ms: u64,
 }
@@ -1532,13 +1677,13 @@ pub struct FormatStats {
 pub struct FormatterConfig {
     /// 命令名称
     pub command: String,
-    
+
     /// 参数模板
     pub args: Vec<String>,
-    
+
     /// 是否支持 stdin 输入
     pub supports_stdin: bool,
-    
+
     /// 文件扩展名过滤
     pub extensions: Vec<String>,
 }
@@ -1565,7 +1710,7 @@ impl FormatCodeEngine {
         let mut engine = Self {
             formatters: std::collections::HashMap::new(),
         };
-        
+
         engine.register_builtin_formatters();
         engine
     }
@@ -1573,70 +1718,100 @@ impl FormatCodeEngine {
     /// 注册内置的格式化器
     fn register_builtin_formatters(&mut self) {
         // Rust - rustfmt
-        self.formatters.insert("rust".to_string(), FormatterConfig {
-            command: "rustfmt".to_string(),
-            args: vec!["--edition".to_string(), "2021".to_string()],
-            supports_stdin: true,
-            extensions: vec![".rs".to_string()],
-        });
-        
+        self.formatters.insert(
+            "rust".to_string(),
+            FormatterConfig {
+                command: "rustfmt".to_string(),
+                args: vec!["--edition".to_string(), "2021".to_string()],
+                supports_stdin: true,
+                extensions: vec![".rs".to_string()],
+            },
+        );
+
         // Python - black
-        self.formatters.insert("python".to_string(), FormatterConfig {
-            command: "black".to_string(),
-            args: vec!["-".to_string()], // 从 stdin 读取
-            supports_stdin: true,
-            extensions: vec![".py".to_string()],
-        });
-        
+        self.formatters.insert(
+            "python".to_string(),
+            FormatterConfig {
+                command: "black".to_string(),
+                args: vec!["-".to_string()], // 从 stdin 读取
+                supports_stdin: true,
+                extensions: vec![".py".to_string()],
+            },
+        );
+
         // JavaScript/TypeScript - prettier
-        self.formatters.insert("javascript".to_string(), FormatterConfig {
-            command: "prettier".to_string(),
-            args: vec![
-                "--parser".to_string(), "babel".to_string(),
-                "--single-quote".to_string(),
-                "--trailing-comma".to_string(), "all".to_string(),
-            ],
-            supports_stdin: true,
-            extensions: vec![".js".to_string(), ".jsx".to_string()],
-        });
-        
-        self.formatters.insert("typescript".to_string(), FormatterConfig {
-            command: "prettier".to_string(),
-            args: vec![
-                "--parser".to_string(), "typescript".to_string(),
-                "--single-quote".to_string(),
-                "--trailing-comma".to_string(), "all".to_string(),
-            ],
-            supports_stdin: true,
-            extensions: vec![".ts".to_string(), ".tsx".to_string()],
-        });
-        
+        self.formatters.insert(
+            "javascript".to_string(),
+            FormatterConfig {
+                command: "prettier".to_string(),
+                args: vec![
+                    "--parser".to_string(),
+                    "babel".to_string(),
+                    "--single-quote".to_string(),
+                    "--trailing-comma".to_string(),
+                    "all".to_string(),
+                ],
+                supports_stdin: true,
+                extensions: vec![".js".to_string(), ".jsx".to_string()],
+            },
+        );
+
+        self.formatters.insert(
+            "typescript".to_string(),
+            FormatterConfig {
+                command: "prettier".to_string(),
+                args: vec![
+                    "--parser".to_string(),
+                    "typescript".to_string(),
+                    "--single-quote".to_string(),
+                    "--trailing-comma".to_string(),
+                    "all".to_string(),
+                ],
+                supports_stdin: true,
+                extensions: vec![".ts".to_string(), ".tsx".to_string()],
+            },
+        );
+
         // Go - gofmt
-        self.formatters.insert("go".to_string(), FormatterConfig {
-            command: "gofmt".to_string(),
-            args: vec![],
-            supports_stdin: true,
-            extensions: vec![".go".to_string()],
-        });
-        
+        self.formatters.insert(
+            "go".to_string(),
+            FormatterConfig {
+                command: "gofmt".to_string(),
+                args: vec![],
+                supports_stdin: true,
+                extensions: vec![".go".to_string()],
+            },
+        );
+
         // Java - google-java-format
-        self.formatters.insert("java".to_string(), FormatterConfig {
-            command: "google-java-format".to_string(),
-            args: vec!["-".to_string()],
-            supports_stdin: true,
-            extensions: vec![".java".to_string()],
-        });
+        self.formatters.insert(
+            "java".to_string(),
+            FormatterConfig {
+                command: "google-java-format".to_string(),
+                args: vec!["-".to_string()],
+                supports_stdin: true,
+                extensions: vec![".java".to_string()],
+            },
+        );
     }
 
     /// 推断语言类型
     fn infer_language(&self, file_path: &str) -> &str {
-        if file_path.ends_with(".rs") { "rust" }
-        else if file_path.ends_with(".py") { "python" }
-        else if file_path.ends_with(".ts") || file_path.ends_with(".tsx") { "typescript" }
-        else if file_path.ends_with(".js") || file_path.ends_with(".jsx") { "javascript" }
-        else if file_path.ends_with(".go") { "go" }
-        else if file_path.ends_with(".java") { "java" }
-        else { "unknown" }
+        if file_path.ends_with(".rs") {
+            "rust"
+        } else if file_path.ends_with(".py") {
+            "python"
+        } else if file_path.ends_with(".ts") || file_path.ends_with(".tsx") {
+            "typescript"
+        } else if file_path.ends_with(".js") || file_path.ends_with(".jsx") {
+            "javascript"
+        } else if file_path.ends_with(".go") {
+            "go"
+        } else if file_path.ends_with(".java") {
+            "java"
+        } else {
+            "unknown"
+        }
     }
 
     /// 格式化代码
@@ -1648,21 +1823,21 @@ impl FormatCodeEngine {
     ) -> FormatResult {
         let lang = language.unwrap_or_else(|| self.infer_language(file_path));
         let start_time = std::time::Instant::now();
-        
+
         info!("Formatting {} ({})", file_path, lang);
-        
+
         let formatter = self.formatters.get(lang);
-        
+
         match formatter {
             Some(formatter_config) => {
                 match self.run_external_formatter(code, formatter_config).await {
                     Ok(formatted_code) => {
                         let duration = start_time.elapsed().as_millis() as u64;
-                        
+
                         let lines_before = code.lines().count();
                         let lines_after = formatted_code.lines().count();
                         let lines_diff = lines_after as isize - lines_before as isize;
-                        
+
                         FormatResult {
                             success: true,
                             formatted_code,
@@ -1676,13 +1851,19 @@ impl FormatCodeEngine {
                         }
                     }
                     Err(e) => {
-                        warn!("External formatter failed: {}, falling back to basic formatting", e);
+                        warn!(
+                            "External formatter failed: {}, falling back to basic formatting",
+                            e
+                        );
                         self.basic_format(code, lang)
                     }
                 }
             }
             None => {
-                warn!("No formatter configured for language: {}, using basic formatting", lang);
+                warn!(
+                    "No formatter configured for language: {}, using basic formatting",
+                    lang
+                );
                 self.basic_format(code, lang)
             }
         }
@@ -1695,26 +1876,27 @@ impl FormatCodeEngine {
         config: &FormatterConfig,
     ) -> Result<String, String> {
         use tokio::process::Command;
-        
+
         debug!(
             tool = %config.command,
             args = ?config.args,
             "Running external formatter"
         );
-        
+
         let code_owned = code.to_string();
         let mut cmd = Command::new(&config.command);
-        
+
         cmd.args(&config.args);
-        
+
         if config.supports_stdin {
             cmd.stdin(std::process::Stdio::piped());
             cmd.stdout(std::process::Stdio::piped());
             cmd.stderr(std::process::Stdio::piped());
-            
-            let mut child = cmd.spawn()
+
+            let mut child = cmd
+                .spawn()
                 .map_err(|e| format!("Failed to spawn {}: {}", config.command, e))?;
-            
+
             if let Some(mut stdin) = child.stdin.take() {
                 tokio::spawn(async move {
                     let _ = stdin.write_all(code_owned.as_bytes()).await;
@@ -1722,10 +1904,12 @@ impl FormatCodeEngine {
                     drop(stdin);
                 });
             }
-            
-            let output = child.wait_with_output().await
+
+            let output = child
+                .wait_with_output()
+                .await
                 .map_err(|e| format!("Failed to wait for {}: {}", config.command, e))?;
-            
+
             if output.status.success() {
                 Ok(String::from_utf8_lossy(&output.stdout).to_string())
             } else {
@@ -1747,20 +1931,20 @@ impl FormatCodeEngine {
     /// 基础格式化（当外部工具不可用时）
     fn basic_format(&self, code: &str, _language: &str) -> FormatResult {
         let mut formatted = code.to_string();
-        
+
         // 统一换行符为 \n
         formatted = formatted.replace("\r\n", "\n").replace('\r', "\n");
-        
+
         // 移除文件末尾多余的空行
         while formatted.ends_with("\n\n") {
             formatted.pop();
         }
-        
+
         // 确保文件以换行符结尾
         if !formatted.is_empty() && !formatted.ends_with('\n') {
             formatted.push('\n');
         }
-        
+
         FormatResult {
             success: true,
             formatted_code: formatted,
@@ -1781,21 +1965,22 @@ impl FormatCodeEngine {
         project_root: &str,
     ) -> Result<Vec<FormatResult>, String> {
         let mut results = Vec::new();
-        
+
         for file_path in files {
             let full_path = if std::path::Path::new(file_path).is_absolute() {
                 file_path.to_string()
             } else {
                 format!("{}/{}", project_root, file_path)
             };
-            
-            let content = tokio::fs::read_to_string(&full_path).await
+
+            let content = tokio::fs::read_to_string(&full_path)
+                .await
                 .map_err(|e| format!("Failed to read {}: {}", full_path, e))?;
-            
+
             let result = self.format_code(&content, &full_path, None).await;
             results.push(result);
         }
-        
+
         Ok(results)
     }
 

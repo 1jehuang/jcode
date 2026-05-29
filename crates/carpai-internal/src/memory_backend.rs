@@ -21,14 +21,13 @@
 //! ```
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use chrono::{DateTime, Utc};
 
 // Re-export base types
 pub use super::memory::{
-    MemoryStore, MemoryEntry, MemoryQuery, MemoryError,
-    MemoryUpdate, MemoryStats, MemoryType,
+    MemoryEntry, MemoryError, MemoryQuery, MemoryStats, MemoryStore, MemoryType, MemoryUpdate,
 };
 
 // ========================================================================
@@ -75,8 +74,12 @@ pub struct EnhancedMemoryEntry {
     pub source_session: Option<String>,
 }
 
-fn default_confidence() -> f32 { 1.0 }
-fn default_active() -> bool { true }
+fn default_confidence() -> f32 {
+    1.0
+}
+fn default_active() -> bool {
+    true
+}
 
 /// Scope of a memory — who can see it
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -87,13 +90,22 @@ pub enum MemoryScope {
     All,
 }
 impl MemoryScope {
-    pub fn includes_project(self) -> bool { matches!(self, Self::Project | Self::All) }
-    pub fn includes_global(self) -> bool { matches!(self, Self::Global | Self::All) }
+    pub fn includes_project(self) -> bool {
+        matches!(self, Self::Project | Self::All)
+    }
+    pub fn includes_global(self) -> bool {
+        matches!(self, Self::Global | Self::All)
+    }
 }
 
 /// Trust level for memories
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum TrustLevel { High, #[default] Medium, Low, }
+pub enum TrustLevel {
+    High,
+    #[default]
+    Medium,
+    Low,
+}
 
 /// A reinforcement breadcrumb
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,13 +137,20 @@ pub trait MemoryBackend: Send + Sync {
     async fn retrieve(&self, id: &str) -> Result<Option<EnhancedMemoryEntry>, MemoryError>;
 
     /// Search by text query and/or filters
-    async fn search(&self, query: &EnhancedMemoryQuery) -> Result<Vec<EnhancedMemoryEntry>, MemoryError>;
+    async fn search(
+        &self,
+        query: &EnhancedMemoryQuery,
+    ) -> Result<Vec<EnhancedMemoryEntry>, MemoryError>;
 
     /// Delete by ID
     async fn delete(&self, id: &str) -> Result<(), MemoryError>;
 
     /// Update an existing entry
-    async fn update(&self, id: &str, updates: &EnhancedMemoryUpdate) -> Result<EnhancedMemoryEntry, MemoryError>;
+    async fn update(
+        &self,
+        id: &str,
+        updates: &EnhancedMemoryUpdate,
+    ) -> Result<EnhancedMemoryEntry, MemoryError>;
 
     // --- Vector Operations ---
 
@@ -144,24 +163,45 @@ pub trait MemoryBackend: Send + Sync {
     ) -> Result<Vec<VectorSearchResult>, MemoryError>;
 
     /// Store or update an embedding for a memory entry
-    async fn upsert_embedding(&self, memory_id: &str, embedding: Vec<f32>) -> Result<(), MemoryError>;
+    async fn upsert_embedding(
+        &self,
+        memory_id: &str,
+        embedding: Vec<f32>,
+    ) -> Result<(), MemoryError>;
 
     // --- Dedup & Consolidation ---
 
     /// Check if a similar memory already exists (before storing)
-    async fn find_duplicate(&self, content: &str, threshold: f32) -> Result<Option<String>, MemoryError>;
+    async fn find_duplicate(
+        &self,
+        content: &str,
+        threshold: f32,
+    ) -> Result<Option<String>, MemoryError>;
 
     /// Reinforce a memory (confirm it was useful in context)
-    async fn reinforce(&self, id: &str, session_id: &str, message_index: usize) -> Result<(), MemoryError>;
+    async fn reinforce(
+        &self,
+        id: &str,
+        session_id: &str,
+        message_index: usize,
+    ) -> Result<(), MemoryError>;
 
     /// Consolidate multiple memories into one
-    async fn consolidate(&self, primary_id: &str, merge_ids: &[String]) -> Result<EnhancedMemoryEntry, MemoryError>;
+    async fn consolidate(
+        &self,
+        primary_id: &str,
+        merge_ids: &[String],
+    ) -> Result<EnhancedMemoryEntry, MemoryError>;
 
     // --- Scoped Access ---
 
     /// Get memories within a specific scope
-    async fn get_by_scope(&self, scope: MemoryScope, project_id: Option<&str>, limit: usize)
-        -> Result<Vec<EnhancedMemoryEntry>, MemoryError>;
+    async fn get_by_scope(
+        &self,
+        scope: MemoryScope,
+        project_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<EnhancedMemoryEntry>, MemoryError>;
 
     // --- Statistics ---
 
@@ -196,10 +236,20 @@ pub struct EnhancedMemoryQuery {
     #[serde(default)]
     pub sort_desc: bool,
 }
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum MemorySortField { #[default] Relevance, CreatedAt, UpdatedAt, Confidence, Strength, AccessCount, }
+pub enum MemorySortField {
+    #[default]
+    Relevance,
+    CreatedAt,
+    UpdatedAt,
+    Confidence,
+    Strength,
+    AccessCount,
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VectorSearchOptions {

@@ -1,15 +1,15 @@
-use std::sync::Arc;
-use std::time::Duration;
 #[allow(dead_code)]
 use async_trait::async_trait;
-use reqwest::Client;
-use tokio_stream::StreamExt;
 #[allow(dead_code)]
 use carpai_internal::inference::*;
 use carpai_internal::inference_backend::*;
-use tracing::{info, debug, warn};
+use reqwest::Client;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio_stream::StreamExt;
+use tracing::{debug, info, warn};
 
-pub struct SidecarInferenceBackend {
+pub struct SidecarInfer {
     client: Client,
     endpoint: String,
     model: String,
@@ -18,7 +18,7 @@ pub struct SidecarInferenceBackend {
     timeout: Duration,
 }
 
-impl SidecarInferenceBackend {
+impl SidecarInfer {
     pub fn new(provider_config: &crate::config::ProviderConfig) -> Self {
         let endpoint = provider_config
             .endpoint
@@ -81,12 +81,13 @@ impl SidecarInferenceBackend {
             req_builder = req_builder.header("Authorization", format!("Bearer {}", key));
         }
 
-        req_builder.send().await.map_err(|e| {
-            InferenceError::ApiError {
+        req_builder
+            .send()
+            .await
+            .map_err(|e| InferenceError::ApiError {
                 status: 0,
                 message: format!("Failed to send request to {}: {}", url, e),
-            }
-        })
+            })
     }
 
     fn parse_chat_response(
@@ -97,25 +98,32 @@ impl SidecarInferenceBackend {
         let choice = response["choices"][0].clone();
         let message = choice["message"].clone();
 
-        let text = message["content"]
-            .as_str()
-            .unwrap_or("")
-            .to_string();
+        let text = message["content"].as_str().unwrap_or("").to_string();
 
         let usage = response["usage"].clone();
         let token_usage = CompletionTokenUsage {
-            prompt_tokens: usage["prompt_tokens"].as_u64().unwrap_or(0).try_into().unwrap_or(0),
-            completion_tokens: usage["completion_tokens"].as_u64().unwrap_or(0).try_into().unwrap_or(0),
-            total_tokens: usage["total_tokens"].as_u64().unwrap_or(0).try_into().unwrap_or(0),
+            prompt_tokens: usage["prompt_tokens"]
+                .as_u64()
+                .unwrap_or(0)
+                .try_into()
+                .unwrap_or(0),
+            completion_tokens: usage["completion_tokens"]
+                .as_u64()
+                .unwrap_or(0)
+                .try_into()
+                .unwrap_or(0),
+            total_tokens: usage["total_tokens"]
+                .as_u64()
+                .unwrap_or(0)
+                .try_into()
+                .unwrap_or(0),
             cache_creation_input_tokens: None,
             cache_read_input_tokens: None,
         };
 
         debug!(tokens = %token_usage.total_tokens, "Generation complete");
 
-        let finish_reason_str = choice["finish_reason"]
-            .as_str()
-            .unwrap_or("stop");
+        let finish_reason_str = choice["finish_reason"].as_str().unwrap_or("stop");
         let finish_reason = match finish_reason_str {
             "length" => FinishReason::Length,
             "content_filter" => FinishReason::ContentFilter,
@@ -182,7 +190,10 @@ impl InferenceBackend for SidecarInferenceBackend {
     async fn stream_chat(
         &self,
         request: ChatCompletionRequest,
-    ) -> Result<Box<dyn tokio_stream::Stream<Item = Result<StreamChunk, InferenceError>> + Send>, InferenceError> {
+    ) -> Result<
+        Box<dyn tokio_stream::Stream<Item = Result<StreamChunk, InferenceError>> + Send>,
+        InferenceError,
+    > {
         info!(
             model = %request.model,
             messages = request.messages.len(),
@@ -199,12 +210,13 @@ impl InferenceBackend for SidecarInferenceBackend {
             req_builder = req_builder.header("Authorization", format!("Bearer {}", key));
         }
 
-        let resp = req_builder.send().await.map_err(|e| {
-            InferenceError::ApiError {
+        let resp = req_builder
+            .send()
+            .await
+            .map_err(|e| InferenceError::ApiError {
                 status: 0,
                 message: format!("Failed to send stream request: {}", e),
-            }
-        })?;
+            })?;
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -218,11 +230,9 @@ impl InferenceBackend for SidecarInferenceBackend {
         let byte_stream = resp.bytes_stream();
 
         let stream = byte_stream.map(move |chunk_result| -> Result<StreamChunk, InferenceError> {
-            let chunk: bytes::Bytes = chunk_result.map_err(|e| {
-                InferenceError::ApiError {
-                    status: 0,
-                    message: format!("Stream chunk error: {}", e),
-                }
+            let chunk: bytes::Bytes = chunk_result.map_err(|e| InferenceError::ApiError {
+                status: 0,
+                message: format!("Stream chunk error: {}", e),
             })?;
             let text = String::from_utf8_lossy(&chunk);
 
@@ -235,14 +245,15 @@ impl InferenceBackend for SidecarInferenceBackend {
                         return Err(InferenceError::InvalidRequest("Empty content delta".into()));
                     }
 
-                    let finish_reason = data["choices"][0]["finish_reason"]
-                        .as_str()
-                        .map(|s| match s {
-                            "length" => FinishReason::Length,
-                            "content_filter" => FinishReason::ContentFilter,
-                            "error" => FinishReason::Error,
-                            _ => FinishReason::Stop,
-                        });
+                    let finish_reason =
+                        data["choices"][0]["finish_reason"]
+                            .as_str()
+                            .map(|s| match s {
+                                "length" => FinishReason::Length,
+                                "content_filter" => FinishReason::ContentFilter,
+                                "error" => FinishReason::Error,
+                                _ => FinishReason::Stop,
+                            });
 
                     return Ok(StreamChunk {
                         chunk_type: if finish_reason.is_some() {
@@ -267,15 +278,20 @@ impl InferenceBackend for SidecarInferenceBackend {
     async fn list_models_with_routing(&self) -> Result<Vec<RoutedModelInfo>, InferenceError> {
         let url = self.build_url("/api/tags");
 
-        match self.client.get(&url).timeout(Duration::from_secs(5)).send().await {
+        match self
+            .client
+            .get(&url)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+        {
             Ok(resp) => {
                 if resp.status().is_success() {
-                    let models: serde_json::Value = resp.json().await.map_err(|e| {
-                        InferenceError::ApiError {
+                    let models: serde_json::Value =
+                        resp.json().await.map_err(|e| InferenceError::ApiError {
                             status: 0,
                             message: format!("Failed to parse models response: {}", e),
-                        }
-                    })?;
+                        })?;
 
                     let ollama_models = models["models"]
                         .as_array()

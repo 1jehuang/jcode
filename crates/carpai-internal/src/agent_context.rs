@@ -48,20 +48,20 @@
 //! axum::serve(app.into_make_service(), ctx);
 //! ```
 
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
-use serde::{Deserialize, Serialize};
 
 // Import all trait modules (used in AgentContext struct fields)
+use crate::event_bus::EventBus;
+use crate::filesystem::VirtualFileSystem;
+use crate::inference_backend::InferenceBackend;
+use crate::memory_backend::MemoryBackend;
 use crate::session::SessionStore; // SessionId: unused here, available via re-export from lib.rs
-use crate::tool_executor::{ToolExecutor, ExecutionMode};
-use crate::inference_backend::{InferenceBackend};
-use crate::filesystem::{VirtualFileSystem};
-use crate::event_bus::{EventBus};
-use crate::memory_backend::{MemoryBackend};
+use crate::tool_executor::{ExecutionMode, ToolExecutor};
 // Import existing base traits
-use crate::completion::CodeCompletion;
 use crate::auth::AuthProvider;
+use crate::completion::CodeCompletion;
 
 // ========================================================================
 // Configuration
@@ -158,33 +158,31 @@ impl Default for AppConfig {
 #[derive(Clone)]
 pub struct AgentContext {
     // --- Core Services ---
-    
     /// Session persistence backend
     pub sessions: Arc<dyn SessionStore>,
-    
+
     /// Tool execution engine (with sandboxing/permissions)
     pub tools: Arc<dyn ToolExecutor>,
-    
+
     /// Inference backend (with routing, quota, fallback)
     pub inference: Arc<dyn InferenceBackend>,
-    
+
     /// Virtual file system (with security sandboxing)
     pub fs: Arc<dyn VirtualFileSystem>,
-    
+
     /// Event bus (pub/sub for real-time updates)
     pub events: Arc<dyn EventBus>,
-    
+
     /// Memory backend (vector search + dedup + tiers)
     pub memory: Arc<dyn MemoryBackend>,
-    
+
     /// Code completion engine (inline completions for IDE)
     pub completion: Option<Arc<dyn CodeCompletion>>,
-    
+
     /// Authentication & authorization provider
     pub auth: Arc<dyn AuthProvider>,
 
     // --- Identity & Scope ---
-
     /// Application configuration
     pub config: AppConfig,
 
@@ -285,14 +283,19 @@ impl AgentContext {
     }
 
     /// Quick check: is this running in server mode?
-    pub fn is_server(&self) -> bool { self.config.mode == AppMode::Server }
+    pub fn is_server(&self) -> bool {
+        self.config.mode == AppMode::Server
+    }
 
     /// Quick check: is this running in CLI mode?
-    pub fn is_cli(&self) -> bool { self.config.mode == AppMode::Cli }
+    pub fn is_cli(&self) -> bool {
+        self.config.mode == AppMode::Cli
+    }
 
     /// Get current session ID or panic if not set
     pub fn require_session_id(&self) -> &str {
-        self.session_id.as_deref()
+        self.session_id
+            .as_deref()
             .expect("AgentContext::require_session_id called but session_id is not set")
     }
 
@@ -345,15 +348,42 @@ impl AgentContextBuilder {
         }
     }
 
-    pub fn with_sessions(mut self, s: Arc<dyn SessionStore>) -> Self { self.sessions = Some(s); self }
-    pub fn with_tools(mut self, t: Arc<dyn ToolExecutor>) -> Self { self.tools = Some(t); self }
-    pub fn with_inference(mut self, i: Arc<dyn InferenceBackend>) -> Self { self.inference = Some(i); self }
-    pub fn with_fs(mut self, f: Arc<dyn VirtualFileSystem>) -> Self { self.fs = Some(f); self }
-    pub fn with_events(mut self, e: Arc<dyn EventBus>) -> Self { self.events = Some(e); self }
-    pub fn with_memory(mut self, m: Arc<dyn MemoryBackend>) -> Self { self.memory = Some(m); self }
-    pub fn with_completion(mut self, c: Arc<dyn CodeCompletion>) -> Self { self.completion = Some(c); self }
-    pub fn with_auth(mut self, a: Arc<dyn AuthProvider>) -> Self { self.auth = Some(a); self }
-    pub fn with_user_id(mut self, uid: &str) -> Self { self.user_id = uid.to_string(); self }
+    pub fn with_sessions(mut self, s: Arc<dyn SessionStore>) -> Self {
+        self.sessions = Some(s);
+        self
+    }
+    pub fn with_tools(mut self, t: Arc<dyn ToolExecutor>) -> Self {
+        self.tools = Some(t);
+        self
+    }
+    pub fn with_inference(mut self, i: Arc<dyn InferenceBackend>) -> Self {
+        self.inference = Some(i);
+        self
+    }
+    pub fn with_fs(mut self, f: Arc<dyn VirtualFileSystem>) -> Self {
+        self.fs = Some(f);
+        self
+    }
+    pub fn with_events(mut self, e: Arc<dyn EventBus>) -> Self {
+        self.events = Some(e);
+        self
+    }
+    pub fn with_memory(mut self, m: Arc<dyn MemoryBackend>) -> Self {
+        self.memory = Some(m);
+        self
+    }
+    pub fn with_completion(mut self, c: Arc<dyn CodeCompletion>) -> Self {
+        self.completion = Some(c);
+        self
+    }
+    pub fn with_auth(mut self, a: Arc<dyn AuthProvider>) -> Self {
+        self.auth = Some(a);
+        self
+    }
+    pub fn with_user_id(mut self, uid: &str) -> Self {
+        self.user_id = uid.to_string();
+        self
+    }
 
     /// Build the context, validating that all required services are present
     pub fn build(self) -> Result<AgentContext, &'static str> {
@@ -366,8 +396,16 @@ impl AgentContextBuilder {
         let auth = self.auth.ok_or("AuthProvider is required")?;
 
         Ok(AgentContext::new(
-            self.config, sessions, tools, inference, fs, events, memory,
-            self.completion, auth, self.user_id,
+            self.config,
+            sessions,
+            tools,
+            inference,
+            fs,
+            events,
+            memory,
+            self.completion,
+            auth,
+            self.user_id,
         ))
     }
 }

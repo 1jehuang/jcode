@@ -1,5 +1,5 @@
-use crate::types::{ClassificationReport, ClassifiedDiagnostic, CodeValueCategory};
 use crate::parser::ParsedDiagnostic;
+use crate::types::{ClassificationReport, ClassifiedDiagnostic, CodeValueCategory};
 use regex::Regex;
 use std::collections::HashMap;
 
@@ -21,8 +21,7 @@ impl Classifier {
             ],
             legacy_keywords: vec![
                 Regex::new(r"(?i)\b(legacy|deprecated|obsolete|old_|previous_)\b").unwrap(),
-                Regex::new(r"(?i)\b(create_desktop_shortcut|setup_hints|windows_setup)\b")
-                    .unwrap(),
+                Regex::new(r"(?i)\b(create_desktop_shortcut|setup_hints|windows_setup)\b").unwrap(),
             ],
             reserved_paths: vec![
                 "agent/".to_string(),
@@ -31,10 +30,7 @@ impl Classifier {
                 "swarm/".to_string(),
                 "overnight/".to_string(),
             ],
-            legacy_paths: vec![
-                "setup_hints".to_string(),
-                "windows_setup".to_string(),
-            ],
+            legacy_paths: vec!["setup_hints".to_string(), "windows_setup".to_string()],
         }
     }
 
@@ -156,7 +152,9 @@ impl Classifier {
                 *scores.entry(CodeValueCategory::Reserved).or_insert(0.0) += 0.3;
             }
             if is_uppercase(name) {
-                *scores.entry(CodeValueCategory::MissingFeature).or_insert(0.0) += 0.4;
+                *scores
+                    .entry(CodeValueCategory::MissingFeature)
+                    .or_insert(0.0) += 0.4;
             }
         }
 
@@ -174,10 +172,7 @@ impl Classifier {
         self.pick_best_category(scores, CodeValueCategory::Reserved, 0.55)
     }
 
-    fn classify_unused_imports(
-        &self,
-        diag: &ParsedDiagnostic,
-    ) -> (CodeValueCategory, f64, String) {
+    fn classify_unused_imports(&self, diag: &ParsedDiagnostic) -> (CodeValueCategory, f64, String) {
         if self.is_in_reserved_path(&diag.file_path) {
             return (
                 CodeValueCategory::MissingFeature,
@@ -229,9 +224,7 @@ impl Classifier {
         diag: &ParsedDiagnostic,
     ) -> (CodeValueCategory, f64, String) {
         if let Some(ref snippet) = diag.source_snippet
-            && (snippet.contains("TODO")
-                || snippet.contains("FIXME")
-                || snippet.contains("WIP"))
+            && (snippet.contains("TODO") || snippet.contains("FIXME") || snippet.contains("WIP"))
         {
             return (
                 CodeValueCategory::MissingFeature,
@@ -285,21 +278,15 @@ impl Classifier {
     }
 
     fn is_in_reserved_path(&self, file_path: &str) -> bool {
-        self.reserved_paths
-            .iter()
-            .any(|p| file_path.contains(p))
+        self.reserved_paths.iter().any(|p| file_path.contains(p))
     }
 
     fn is_in_legacy_path(&self, file_path: &str) -> bool {
-        self.legacy_paths
-            .iter()
-            .any(|p| file_path.contains(p))
+        self.legacy_paths.iter().any(|p| file_path.contains(p))
     }
 
     fn matches_reserved_keywords(&self, text: &str) -> bool {
-        self.reserved_keywords
-            .iter()
-            .any(|re| re.is_match(text))
+        self.reserved_keywords.iter().any(|re| re.is_match(text))
     }
 
     fn matches_legacy_keywords(&self, text: &str) -> bool {
@@ -338,16 +325,17 @@ impl Classifier {
             return (
                 default,
                 min_confidence,
-                format!("默认分类为「{}」: {}", default.display_name(), default.action()),
+                format!(
+                    "默认分类为「{}」: {}",
+                    default.display_name(),
+                    default.action()
+                ),
             );
         }
 
         let best = scores
             .iter()
-            .max_by(|a, b| {
-                a.1.partial_cmp(b.1)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
             .unwrap();
 
         let score = *best.1;

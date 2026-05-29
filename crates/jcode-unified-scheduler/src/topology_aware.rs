@@ -9,10 +9,10 @@
 //! 3. **PCIe Bandwidth**: Consider bus bandwidth for data transfer planning
 //! 4. **Cache Affinity**: Keep related tasks on same NUMA node for cache locality
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use tracing::info;
-use serde::{Serialize, Deserialize};
 
 // ============================================================================
 // NUMA Node Representation
@@ -121,10 +121,10 @@ impl InterconnectType {
     pub fn bandwidth_gbs(&self) -> f64 {
         match self {
             Self::None => 0.0,
-            Self::Pcie => 32.0,  // PCIe 4.0 x16 ~32 GB/s
-            Self::NvLink => 300.0,  // NVLink v3 ~300 GB/s per link
+            Self::Pcie => 32.0,    // PCIe 4.0 x16 ~32 GB/s
+            Self::NvLink => 300.0, // NVLink v3 ~300 GB/s per link
             Self::InfinityFabric => 150.0,
-            Self::SameGpu => 1000.0,  // Internal bandwidth
+            Self::SameGpu => 1000.0, // Internal bandwidth
         }
     }
 
@@ -165,7 +165,12 @@ pub struct GpuLink {
 }
 
 impl GpuLink {
-    pub fn new(gpu_a: String, gpu_b: String, interconnect: InterconnectType, link_count: u32) -> Self {
+    pub fn new(
+        gpu_a: String,
+        gpu_b: String,
+        interconnect: InterconnectType,
+        link_count: u32,
+    ) -> Self {
         let effective_bandwidth_gbs = interconnect.bandwidth_gbs() * link_count as f64;
         Self {
             gpu_a,
@@ -264,7 +269,9 @@ impl HardwareTopology {
         communicate_with_gpus: &[String],
     ) -> Option<String> {
         // Filter GPUs with enough VRAM
-        let candidates: Vec<&GpuInfo> = self.gpus.values()
+        let candidates: Vec<&GpuInfo> = self
+            .gpus
+            .values()
             .filter(|g| g.available_vram_gb >= required_vram_gb)
             .collect();
 
@@ -361,7 +368,8 @@ impl HardwareTopology {
 
     /// Get all GPUs on a specific NUMA node
     pub fn get_gpus_on_numa_node(&self, numa_node_id: u32) -> Vec<&GpuInfo> {
-        self.gpus.values()
+        self.gpus
+            .values()
             .filter(|g| g.numa_node_id == numa_node_id)
             .collect()
     }
@@ -378,7 +386,9 @@ impl HardwareTopology {
 
     /// Detect if system has NVLink connectivity
     pub fn has_nvlink(&self) -> bool {
-        self.gpu_links.iter().any(|l| l.interconnect == InterconnectType::NvLink)
+        self.gpu_links
+            .iter()
+            .any(|l| l.interconnect == InterconnectType::NvLink)
     }
 
     /// Get topology summary for logging
@@ -386,13 +396,19 @@ impl HardwareTopology {
         TopologySummary {
             total_numa_nodes: self.numa_nodes.len(),
             total_gpus: self.gpus.len(),
-            total_nvlink_connections: self.gpu_links.iter()
+            total_nvlink_connections: self
+                .gpu_links
+                .iter()
                 .filter(|l| l.interconnect == InterconnectType::NvLink)
                 .count(),
-            total_pcie_connections: self.gpu_links.iter()
+            total_pcie_connections: self
+                .gpu_links
+                .iter()
                 .filter(|l| l.interconnect == InterconnectType::Pcie)
                 .count(),
-            avg_gpu_vram_gb: if self.gpus.is_empty() { 0.0 } else {
+            avg_gpu_vram_gb: if self.gpus.is_empty() {
+                0.0
+            } else {
                 self.gpus.values().map(|g| g.vram_gb).sum::<f64>() / self.gpus.len() as f64
             },
         }
@@ -439,9 +455,7 @@ impl TopologyAwareScheduler {
         let summary = topology.get_summary();
         info!(
             "TopologyAwareScheduler initialized: {} NUMA nodes, {} GPUs, {} NVLink connections",
-            summary.total_numa_nodes,
-            summary.total_gpus,
-            summary.total_nvlink_connections
+            summary.total_numa_nodes, summary.total_gpus, summary.total_nvlink_connections
         );
 
         Self { topology }
@@ -464,7 +478,9 @@ impl TopologyAwareScheduler {
         let numa_node = gpu_info.numa_node_id;
 
         // Find secondary GPUs on same NUMA node for pipeline parallelism
-        let secondary_gpus: Vec<String> = self.topology.get_gpus_on_numa_node(numa_node)
+        let secondary_gpus: Vec<String> = self
+            .topology
+            .get_gpus_on_numa_node(numa_node)
             .into_iter()
             .filter(|g| g.gpu_id != primary_gpu)
             .map(|g| g.gpu_id.clone())
@@ -473,7 +489,9 @@ impl TopologyAwareScheduler {
         // Estimate communication cost
         let mut total_cost = 0.0;
         for partner in communicate_with_gpus {
-            let bandwidth = self.topology.calculate_total_bandwidth(&primary_gpu, partner);
+            let bandwidth = self
+                .topology
+                .calculate_total_bandwidth(&primary_gpu, partner);
             if bandwidth > 0.0 {
                 total_cost += 1.0 / bandwidth; // Lower bandwidth = higher cost
             } else {
@@ -543,7 +561,9 @@ pub fn detect_system_topology() -> anyhow::Result<HardwareTopology> {
                                 // Parse CPU list (e.g., "0-7,16-23")
                                 for range in content.trim().split(',') {
                                     if let Some((start, end)) = range.split_once('-') {
-                                        if let (Ok(s), Ok(e)) = (start.parse::<u32>(), end.parse::<u32>()) {
+                                        if let (Ok(s), Ok(e)) =
+                                            (start.parse::<u32>(), end.parse::<u32>())
+                                        {
                                             cpu_cores.extend(s..=e);
                                         }
                                     } else if let Ok(core) = range.trim().parse::<u32>() {
@@ -640,15 +660,30 @@ mod tests {
         topology.add_gpu(gpu3);
 
         // Add NVLink between GPU 0 and 1 (same NUMA)
-        let nvlink_01 = GpuLink::new("gpu-0".to_string(), "gpu-1".to_string(), InterconnectType::NvLink, 1);
+        let nvlink_01 = GpuLink::new(
+            "gpu-0".to_string(),
+            "gpu-1".to_string(),
+            InterconnectType::NvLink,
+            1,
+        );
         topology.add_gpu_link(nvlink_01);
 
         // Add NVLink between GPU 2 and 3 (same NUMA)
-        let nvlink_23 = GpuLink::new("gpu-2".to_string(), "gpu-3".to_string(), InterconnectType::NvLink, 1);
+        let nvlink_23 = GpuLink::new(
+            "gpu-2".to_string(),
+            "gpu-3".to_string(),
+            InterconnectType::NvLink,
+            1,
+        );
         topology.add_gpu_link(nvlink_23);
 
         // Add PCIe between NUMA nodes
-        let pcie_02 = GpuLink::new("gpu-0".to_string(), "gpu-2".to_string(), InterconnectType::Pcie, 1);
+        let pcie_02 = GpuLink::new(
+            "gpu-0".to_string(),
+            "gpu-2".to_string(),
+            InterconnectType::Pcie,
+            1,
+        );
         topology.add_gpu_link(pcie_02);
 
         topology
@@ -669,8 +704,8 @@ mod tests {
 
         // Request GPU with preference for NUMA node 0
         let recommendation = scheduler.recommend_placement(
-            10.0,  // Need 10GB VRAM
-            &[],   // No communication requirements
+            10.0,    // Need 10GB VRAM
+            &[],     // No communication requirements
             Some(0), // Prefer NUMA node 0
         );
 
@@ -687,11 +722,7 @@ mod tests {
 
         // Request GPU that needs to communicate with gpu-0
         // Should prefer gpu-1 (NVLink) over gpu-2 (PCIe)
-        let recommendation = scheduler.recommend_placement(
-            10.0,
-            &["gpu-0".to_string()],
-            None,
-        );
+        let recommendation = scheduler.recommend_placement(10.0, &["gpu-0".to_string()], None);
 
         assert!(recommendation.is_some());
         let rec = recommendation.unwrap();

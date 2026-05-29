@@ -3,7 +3,6 @@
 //! Memory Compaction - Efficient memory storage optimization
 
 #[allow(dead_code)]
-
 use crate::memory::core_types::{CleanupOptions, CleanupResult, EnhancedMemoryEntry};
 use chrono::{Duration, Utc};
 use std::collections::HashMap;
@@ -24,12 +23,12 @@ impl MemoryCompactor {
     ) -> CleanupResult {
         let now = Utc::now();
         let mut removed = 0usize;
-        let mut archived = 0usize;
+        let _archived = 0usize;
         let mut space_freed = 0u64;
 
         // Filter memories to remove
-        let initial_len = memories.len();
-        
+        let _initial_len = memories.len();
+
         memories.retain(|memory| {
             let should_remove = if let Some(older_than) = options.older_than_days {
                 let age = now.signed_duration_since(memory.updated_at);
@@ -38,20 +37,22 @@ impl MemoryCompactor {
                 false
             };
 
-            let should_remove = should_remove || if let Some(min_access) = options.min_access_count {
-                memory.access_count < min_access
-            } else {
-                false
-            };
+            let should_remove = should_remove
+                || if let Some(min_access) = options.min_access_count {
+                    memory.access_count < min_access
+                } else {
+                    false
+                };
 
-            let should_remove = should_remove || if let Some(min_trust) = options.min_trust_level {
-                memory.trust_level < min_trust
-            } else {
-                false
-            };
+            let should_remove = should_remove
+                || if let Some(min_trust) = options.min_trust_level {
+                    memory.trust_level < min_trust
+                } else {
+                    false
+                };
 
-            let in_scope = options.scopes_to_clean.is_empty() || 
-                          options.scopes_to_clean.contains(&memory.scope);
+            let in_scope = options.scopes_to_clean.is_empty()
+                || options.scopes_to_clean.contains(&memory.scope);
 
             if should_remove && in_scope {
                 space_freed += memory.content.len() as u64;

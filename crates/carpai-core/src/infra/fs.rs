@@ -1,18 +1,18 @@
+use async_trait::async_trait;
+use carpai_internal::*;
+use sha2::{Digest, Sha256};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::future::Future;
-use async_trait::async_trait;
 use tokio::fs;
-use carpai_internal::*;
-use tracing::{debug};
-use sha2::{Sha256, Digest};
+use tracing::debug;
 
-pub struct LocalFileSystem {
+pub struct LocalFs {
     working_dir: PathBuf,
     vfs_root: Option<PathBuf>,
 }
 
-impl LocalFileSystem {
+impl LocalFs {
     pub fn new(working_dir: &Path, vfs_root: Option<&Path>) -> Self {
         Self {
             working_dir: working_dir.to_path_buf(),
@@ -30,17 +30,17 @@ impl LocalFileSystem {
 
     fn to_file_meta(&self, full_path: &Path, rel_path: &Path) -> FileMeta {
         let meta = std::fs::metadata(full_path).ok();
-        
+
         match meta {
             Some(m) => FileMeta {
                 path: rel_path.to_path_buf(),
                 size: m.len(),
                 is_dir: m.is_dir(),
                 is_symlink: m.is_symlink(),
-                modified_at: m.modified()
-                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+                modified_at: m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
                 created_at: m.created().ok(),
-                extension: rel_path.extension()
+                extension: rel_path
+                    .extension()
                     .map(|e| e.to_string_lossy().to_string()),
                 content_hash: None,
             },
@@ -51,7 +51,8 @@ impl LocalFileSystem {
                 is_symlink: false,
                 modified_at: std::time::SystemTime::UNIX_EPOCH,
                 created_at: None,
-                extension: rel_path.extension()
+                extension: rel_path
+                    .extension()
                     .map(|e| e.to_string_lossy().to_string()),
                 content_hash: None,
             },
@@ -88,9 +89,7 @@ impl VirtualFileSystem for LocalFileSystem {
             return Err(FsError::NotAFile(full_path.display().to_string()));
         }
 
-        fs::read(&full_path)
-            .await
-            .map_err(|e| FsError::Io(e))
+        fs::read(&full_path).await.map_err(|e| FsError::Io(e))
     }
 
     async fn write_file(&self, path: &Path, content: &str) -> Result<FileWriteResult, FsError> {
@@ -197,29 +196,21 @@ impl VirtualFileSystem for LocalFileSystem {
             return Err(FsError::NotFound(full_path.display().to_string()));
         }
 
-        let meta = fs::metadata(&full_path)
-            .await
-            .map_err(|e| FsError::Io(e))?;
+        let meta = fs::metadata(&full_path).await.map_err(|e| FsError::Io(e))?;
 
         Ok(FileMeta {
             path: path.to_path_buf(),
             size: meta.len(),
             is_dir: meta.is_dir(),
             is_symlink: meta.is_symlink(),
-            modified_at: meta.modified()
-                .unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+            modified_at: meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
             created_at: meta.created().ok(),
-            extension: path.extension()
-                .map(|e| e.to_string_lossy().to_string()),
+            extension: path.extension().map(|e| e.to_string_lossy().to_string()),
             content_hash: None,
         })
     }
 
-    async fn list_dir(
-        &self,
-        path: &Path,
-        recursive: bool,
-    ) -> Result<Vec<FileEntry>, FsError> {
+    async fn list_dir(&self, path: &Path, recursive: bool) -> Result<Vec<FileEntry>, FsError> {
         let full_path = self.resolve_path(path);
 
         if !full_path.exists() {
@@ -262,16 +253,15 @@ impl VirtualFileSystem for LocalFileSystem {
                 .await
                 .map_err(|e| FsError::Io(e))?;
         } else {
-            fs::remove_dir(&full_path)
-                .await
-                .map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::DirectoryNotEmpty ||
-                       e.raw_os_error() == Some(145) {
-                        FsError::NotEmpty(full_path.display().to_string())
-                    } else {
-                        FsError::Io(e)
-                    }
-                })?;
+            fs::remove_dir(&full_path).await.map_err(|e| {
+                if e.kind() == std::io::ErrorKind::DirectoryNotEmpty
+                    || e.raw_os_error() == Some(145)
+                {
+                    FsError::NotEmpty(full_path.display().to_string())
+                } else {
+                    FsError::Io(e)
+                }
+            })?;
         }
 
         debug!(path = %full_path.display(), recursive, "Directory deleted");
@@ -295,10 +285,8 @@ impl VirtualFileSystem for LocalFileSystem {
 
         for entry in walk_dir_recursive(&base_path).await {
             let entry_path = entry.path();
-            let rel_path = entry_path
-                .strip_prefix(&base_path)
-                .unwrap_or(&entry_path);
-            
+            let rel_path = entry_path.strip_prefix(&base_path).unwrap_or(&entry_path);
+
             let file_name = entry_path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
@@ -339,7 +327,7 @@ impl VirtualFileSystem for LocalFileSystem {
 
         for entry in all_entries {
             let entry_path = entry.path();
-            
+
             if !options.extensions.is_empty() {
                 let ext = entry_path
                     .extension()
@@ -366,16 +354,9 @@ impl VirtualFileSystem for LocalFileSystem {
                 Err(_) => continue,
             };
 
-            let rel_path = entry_path
-                .strip_prefix(&base_path)
-                .unwrap_or(&entry_path);
+            let rel_path = entry_path.strip_prefix(&base_path).unwrap_or(&entry_path);
 
-            let file_matches = find_content_matches(
-                rel_path,
-                &content,
-                query,
-                &options,
-            );
+            let file_matches = find_content_matches(rel_path, &content, query, &options);
 
             all_matches.extend(file_matches);
 
@@ -447,9 +428,7 @@ impl LocalFileSystem {
 
             while let Ok(Some(entry)) = dir.next_entry().await {
                 let entry_path = entry.path();
-                let rel_path = entry_path
-                    .strip_prefix(rel_base)
-                    .unwrap_or(&entry_path);
+                let rel_path = entry_path.strip_prefix(rel_base).unwrap_or(&entry_path);
 
                 let name = entry_path
                     .file_name()
@@ -467,12 +446,10 @@ impl LocalFileSystem {
                 }
             }
 
-            entries.sort_by(|a, b| {
-                match (a.meta.is_dir, b.meta.is_dir) {
-                    (true, false) => std::cmp::Ordering::Less,
-                    (false, true) => std::cmp::Ordering::Greater,
-                    _ => a.name.cmp(&b.name),
-                }
+            entries.sort_by(|a, b| match (a.meta.is_dir, b.meta.is_dir) {
+                (true, false) => std::cmp::Ordering::Less,
+                (false, true) => std::cmp::Ordering::Greater,
+                _ => a.name.cmp(&b.name),
             });
 
             entries
@@ -480,7 +457,9 @@ impl LocalFileSystem {
     }
 }
 
-fn walk_dir_recursive(root: &Path) -> Pin<Box<dyn Future<Output = Vec<tokio::fs::DirEntry>> + Send + '_>> {
+fn walk_dir_recursive(
+    root: &Path,
+) -> Pin<Box<dyn Future<Output = Vec<tokio::fs::DirEntry>> + Send + '_>> {
     Box::pin(async move {
         let mut entries = Vec::new();
         if let Ok(mut dir) = fs::read_dir(root).await {
@@ -500,7 +479,7 @@ fn walk_dir_recursive(root: &Path) -> Pin<Box<dyn Future<Output = Vec<tokio::fs:
 fn simple_glob_match(pattern: &str, text: &str) -> bool {
     let pattern_lower = pattern.to_lowercase();
     let text_lower = text.to_lowercase();
-    
+
     if pattern_lower == "*" {
         return true;
     }
@@ -513,7 +492,11 @@ fn simple_glob_match(pattern: &str, text: &str) -> bool {
     if !text_lower.starts_with(parts[0]) {
         return false;
     }
-    if !parts.last().map(|p| p.is_empty() || text_lower.ends_with(p)).unwrap_or(true) {
+    if !parts
+        .last()
+        .map(|p| p.is_empty() || text_lower.ends_with(p))
+        .unwrap_or(true)
+    {
         return false;
     }
 
@@ -557,7 +540,11 @@ fn find_content_matches(
     for (idx, line) in lines.iter().enumerate() {
         if search_fn(line) {
             let line_num = idx + 1;
-            let byte_offset = content.lines().take(idx).map(|l| l.len() + 1).sum::<usize>();
+            let byte_offset = content
+                .lines()
+                .take(idx)
+                .map(|l| l.len() + 1)
+                .sum::<usize>();
             let match_start = if options.case_insensitive {
                 line.to_lowercase().find(&query.to_lowercase()).unwrap_or(0)
             } else {

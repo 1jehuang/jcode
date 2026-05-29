@@ -30,7 +30,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{broadcast, mpsc, oneshot, RwLock};
+use tokio::sync::{RwLock, broadcast, mpsc, oneshot};
 use tracing::error;
 use uuid::Uuid;
 
@@ -101,7 +101,7 @@ pub struct SubAgentResult {
 
     /// 消耗的总轮次
     #[allow(dead_code)]
-pub turns_used: u32,
+    pub turns_used: u32,
 
     /// 耗时 (毫秒)
     pub elapsed_ms: u64,
@@ -198,13 +198,35 @@ pub trait AgentRunner: Send + Sync {
 /// 子 Agent 进度消息
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum SubAgentProgress {
-    Started { agent_id: SubAgentId, task_id: String },
-    TurnComplete { agent_id: SubAgentId, turn: u32, action: String },
-    ToolCalled { agent_id: SubAgentId, tool_name: String },
-    Thinking { agent_id: SubAgentId, content_preview: String },
-    Completed { agent_id: SubAgentId, result: SubAgentResult },
-    Error { agent_id: SubAgentId, turn: u32, error: String },
-    Cancelled { agent_id: SubAgentId },
+    Started {
+        agent_id: SubAgentId,
+        task_id: String,
+    },
+    TurnComplete {
+        agent_id: SubAgentId,
+        turn: u32,
+        action: String,
+    },
+    ToolCalled {
+        agent_id: SubAgentId,
+        tool_name: String,
+    },
+    Thinking {
+        agent_id: SubAgentId,
+        content_preview: String,
+    },
+    Completed {
+        agent_id: SubAgentId,
+        result: SubAgentResult,
+    },
+    Error {
+        agent_id: SubAgentId,
+        turn: u32,
+        error: String,
+    },
+    Cancelled {
+        agent_id: SubAgentId,
+    },
 }
 
 // --- 子 Agent 池管理器 ---------------------------------
@@ -230,8 +252,7 @@ pub struct SubAgentPool {
     progress_broadcast: broadcast::Sender<SubAgentProgress>,
 
     /// 等待中的结果接收器 (task_id -> oneshot receiver)
-    pending_results:
-        Arc<RwLock<HashMap<String, oneshot::Sender<SubAgentResult>>>>,
+    pending_results: Arc<RwLock<HashMap<String, oneshot::Sender<SubAgentResult>>>>,
 }
 
 impl SubAgentPool {
@@ -323,7 +344,10 @@ impl SubAgentPool {
             // Note: We can't easily send to broadcast from here without cloning properly.
             // For simplicity, we'll just execute.
 
-            match runner.run_agent_loop(&task, agent_id, mpsc::unbounded_channel().0).await {
+            match runner
+                .run_agent_loop(&task, agent_id, mpsc::unbounded_channel().0)
+                .await
+            {
                 Ok(result) => {
                     // 更新状态
                     {
@@ -386,7 +410,9 @@ impl SubAgentPool {
                 agent.status = SubAgentStatus::Cancelled;
                 *self.running_count.write().await -= 1;
 
-                let _ = self.progress_broadcast.send(SubAgentProgress::Cancelled { agent_id });
+                let _ = self
+                    .progress_broadcast
+                    .send(SubAgentProgress::Cancelled { agent_id });
                 return Ok(true);
             }
         }
@@ -402,7 +428,10 @@ impl SubAgentPool {
                 .iter()
                 .filter(|(_, agent)| matches!(agent.status, SubAgentStatus::Running))
                 .filter(|(_, agent)| {
-                    agent.current_task.as_ref().map_or(false, |t| t.task_id == task_id)
+                    agent
+                        .current_task
+                        .as_ref()
+                        .map_or(false, |t| t.task_id == task_id)
                 })
                 .map(|(id, _)| *id)
                 .collect()
@@ -445,11 +474,7 @@ impl SubAgentPool {
 
     // --- 内部方法 -------------------------------------
 
-    async fn check_resource_limits(
-        &self,
-        _task: &SubAgentTask,
-        parent_depth: u32,
-    ) -> Result<()> {
+    async fn check_resource_limits(&self, _task: &SubAgentTask, parent_depth: u32) -> Result<()> {
         // 并发数检查
         let running = *self.running_count.read().await;
         if running >= self.config.max_concurrent {
@@ -538,31 +563,44 @@ mod tests {
 
         // Submit 2 tasks (should succeed)
         for i in 0..2 {
-            let rx = pool.submit(SubAgentTask {
-                task_id: format!("task-{}", i),
-                prompt: "test".to_string(),
-                context_snippet: None,
-                allowed_tools: vec![],
-                max_turns: 5,
-                timeout_secs: 30,
-                allow_nested_agents: false,
-                output_format: Default::default(),
-            }, 0).await;
+            let rx = pool
+                .submit(
+                    SubAgentTask {
+                        task_id: format!("task-{}", i),
+                        prompt: "test".to_string(),
+                        context_snippet: None,
+                        allowed_tools: vec![],
+                        max_turns: 5,
+                        timeout_secs: 30,
+                        allow_nested_agents: false,
+                        output_format: Default::default(),
+                    },
+                    0,
+                )
+                .await;
             assert!(rx.is_ok(), "Task {} should be accepted", i);
         }
 
         // 3rd should fail due to concurrency limit
-        let err = pool.submit(SubAgentTask {
-            task_id: "task-2".to_string(),
-            prompt: "test".to_string(),
-            context_snippet: None,
-            allowed_tools: vec![],
-            max_turns: 5,
-            timeout_secs: 30,
-            allow_nested_agents: false,
-            output_format: Default::default(),
-        }, 0).await;
-        assert!(err.is_err(), "3rd task should fail due to concurrency limit");
+        let err = pool
+            .submit(
+                SubAgentTask {
+                    task_id: "task-2".to_string(),
+                    prompt: "test".to_string(),
+                    context_snippet: None,
+                    allowed_tools: vec![],
+                    max_turns: 5,
+                    timeout_secs: 30,
+                    allow_nested_agents: false,
+                    output_format: Default::default(),
+                },
+                0,
+            )
+            .await;
+        assert!(
+            err.is_err(),
+            "3rd task should fail due to concurrency limit"
+        );
     }
 
     #[tokio::test]
@@ -576,29 +614,39 @@ mod tests {
         );
 
         // Depth 0 should work
-        let r = pool.submit(SubAgentTask {
-            task_id: "t1".into(),
-            prompt: "t1".into(),
-            context_snippet: None,
-            allowed_tools: vec![],
-            max_turns: 5,
-            timeout_secs: 30,
-            allow_nested_agents: true, // wants nested
-            output_format: Default::default(),
-        }, 0).await;
+        let r = pool
+            .submit(
+                SubAgentTask {
+                    task_id: "t1".into(),
+                    prompt: "t1".into(),
+                    context_snippet: None,
+                    allowed_tools: vec![],
+                    max_turns: 5,
+                    timeout_secs: 30,
+                    allow_nested_agents: true, // wants nested
+                    output_format: Default::default(),
+                },
+                0,
+            )
+            .await;
         assert!(r.is_ok(), "Depth 0 should work");
 
         // Depth 1 (already at max) -> nested disabled automatically
-        let r = pool.submit(SubAgentTask {
-            task_id: "t2".into(),
-            prompt: "t2".into(),
-            context_snippet: None,
-            allowed_tools: vec![],
-            max_turns: 5,
-            timeout_secs: 30,
-            allow_nested_agents: true,
-            output_format: Default::default(),
-        }, 1).await;
+        let r = pool
+            .submit(
+                SubAgentTask {
+                    task_id: "t2".into(),
+                    prompt: "t2".into(),
+                    context_snippet: None,
+                    allowed_tools: vec![],
+                    max_turns: 5,
+                    timeout_secs: 30,
+                    allow_nested_agents: true,
+                    output_format: Default::default(),
+                },
+                1,
+            )
+            .await;
         assert!(r.is_ok()); // Should succeed but with nested disabled
     }
 }

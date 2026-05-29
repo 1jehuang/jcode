@@ -129,8 +129,11 @@ impl TaskManager {
 
     /// Update task fields
     pub fn update(&mut self, id: &str, updates: TaskUpdates) -> Result<Task, String> {
-        let task = self.tasks.get_mut(id).ok_or_else(|| format!("Task '{}' not found", id))?;
-        
+        let task = self
+            .tasks
+            .get_mut(id)
+            .ok_or_else(|| format!("Task '{}' not found", id))?;
+
         if let Some(title) = updates.title {
             task.title = title;
         }
@@ -146,14 +149,17 @@ impl TaskManager {
         if let Some(tags) = updates.tags {
             task.tags = tags;
         }
-        
+
         task.updated_at = Utc::now();
         Ok(task.clone())
     }
 
     /// Delete a task
     pub fn delete(&mut self, id: &str) -> Result<(), String> {
-        self.tasks.remove(id).map(|_| ()).ok_or_else(|| format!("Task '{}' not found", id))
+        self.tasks
+            .remove(id)
+            .map(|_| ())
+            .ok_or_else(|| format!("Task '{}' not found", id))
     }
 
     /// List all tasks sorted by update time (most recent first)
@@ -174,7 +180,8 @@ impl TaskManager {
 
     /// Filter tasks by tag
     pub fn filter_by_tag(&self, tag: &str) -> Vec<Task> {
-        self.tasks.values()
+        self.tasks
+            .values()
             .filter(|task| task.tags.contains(&tag.to_string()))
             .cloned()
             .collect()
@@ -184,7 +191,7 @@ impl TaskManager {
     pub fn get_summary(&self) -> TaskSummary {
         let total = self.tasks.len();
         let by_status = self.count_by_status();
-        
+
         let todo = by_status.get("Todo").copied().unwrap_or(0);
         let in_progress = by_status.get("In Progress").copied().unwrap_or(0);
         let done = by_status.get("Done").copied().unwrap_or(0);
@@ -223,7 +230,7 @@ mod tests {
     fn test_create_and_get_task() {
         let mut manager = TaskManager::new();
         let task = manager.create("Test task").unwrap();
-        
+
         let retrieved = manager.get(&task.id).unwrap();
         assert_eq!(retrieved.title, "Test task");
         assert_eq!(retrieved.status, TaskStatus::Todo);
@@ -233,14 +240,19 @@ mod tests {
     fn test_update_task() {
         let mut manager = TaskManager::new();
         let task = manager.create("Original title").unwrap();
-        
-        manager.update(&task.id, TaskUpdates {
-            title: Some("Updated title".to_string()),
-            status: Some(TaskStatus::InProgress),
-            priority: Some(TaskPriority::High),
-            ..Default::default()
-        }).unwrap();
-        
+
+        manager
+            .update(
+                &task.id,
+                TaskUpdates {
+                    title: Some("Updated title".to_string()),
+                    status: Some(TaskStatus::InProgress),
+                    priority: Some(TaskPriority::High),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
         let updated = manager.get(&task.id).unwrap();
         assert_eq!(updated.title, "Updated title");
         assert_eq!(updated.status, TaskStatus::InProgress);
@@ -251,7 +263,7 @@ mod tests {
     fn test_delete_task() {
         let mut manager = TaskManager::new();
         let task = manager.create("To delete").unwrap();
-        
+
         manager.delete(&task.id).unwrap();
         assert!(manager.get(&task.id).is_none());
     }
@@ -261,7 +273,7 @@ mod tests {
         let mut manager = TaskManager::new();
         manager.create("Task 1").unwrap();
         manager.create("Task 2").unwrap();
-        
+
         let counts = manager.count_by_status();
         assert_eq!(*counts.get("Todo").unwrap(), 2);
     }
@@ -270,17 +282,27 @@ mod tests {
     fn test_filter_by_tag() {
         let mut manager = TaskManager::new();
         let task1 = manager.create("Backend task").unwrap();
-        manager.update(&task1.id, TaskUpdates {
-            tags: Some(vec!["backend".to_string()]),
-            ..Default::default()
-        }).unwrap();
-        
+        manager
+            .update(
+                &task1.id,
+                TaskUpdates {
+                    tags: Some(vec!["backend".to_string()]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
         let task2 = manager.create("Frontend task").unwrap();
-        manager.update(&task2.id, TaskUpdates {
-            tags: Some(vec!["frontend".to_string()]),
-            ..Default::default()
-        }).unwrap();
-        
+        manager
+            .update(
+                &task2.id,
+                TaskUpdates {
+                    tags: Some(vec!["frontend".to_string()]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
         let backend_tasks = manager.filter_by_tag("backend");
         assert_eq!(backend_tasks.len(), 1);
     }
@@ -290,7 +312,7 @@ mod tests {
         let mut manager = TaskManager::new();
         manager.create("Task 1").unwrap();
         manager.create("Task 2").unwrap();
-        
+
         let summary = manager.get_summary();
         assert_eq!(summary.total, 2);
         assert_eq!(summary.todo, 2);

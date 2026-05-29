@@ -52,9 +52,18 @@ fn test_gmail_notifier_manual_creation() {
         std::time::Duration::from_secs(120),
     );
 
-    assert!(summary.contains("Test Session"), "Summary should contain session title");
-    assert!(summary.contains("42"), "Summary should contain message count");
-    assert!(summary.contains("15000"), "Summary should contain token count");
+    assert!(
+        summary.contains("Test Session"),
+        "Summary should contain session title"
+    );
+    assert!(
+        summary.contains("42"),
+        "Summary should contain message count"
+    );
+    assert!(
+        summary.contains("15000"),
+        "Summary should contain token count"
+    );
     assert!(summary.contains("120"), "Summary should contain duration");
 }
 

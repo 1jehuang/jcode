@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
-use tracing::{debug};
+use tracing::debug;
 
 /// 默认缓存 TTL (5 seconds)
 const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(5);
@@ -83,7 +83,7 @@ impl<T: Clone + Send + Sync + 'static> LspResultCache<T> {
     /// 获取缓存值（如果存在且未过期）
     pub async fn get(&self, key: &str) -> Option<T> {
         let mut cache = self.cache.write().await;
-        
+
         if let Some(entry) = cache.get_mut(key) {
             if !entry.is_expired(self.ttl) {
                 entry.touch();
@@ -127,10 +127,10 @@ impl<T: Clone + Send + Sync + 'static> LspResultCache<T> {
 
         // 缓存未命中，计算新值
         let value = compute_fn().await;
-        
+
         // 存入缓存
         self.set(key, value.clone()).await;
-        
+
         value
     }
 
@@ -153,14 +153,18 @@ impl<T: Clone + Send + Sync + 'static> LspResultCache<T> {
     pub async fn cleanup_expired(&self) -> usize {
         let mut cache = self.cache.write().await;
         let before = cache.len();
-        
+
         cache.retain(|_key, entry| !entry.is_expired(self.ttl));
-        
+
         let removed = before - cache.len();
         if removed > 0 {
-            debug!(removed, remaining = cache.len(), "Cleaned up expired entries");
+            debug!(
+                removed,
+                remaining = cache.len(),
+                "Cleaned up expired entries"
+            );
         }
-        
+
         removed
     }
 
@@ -183,7 +187,10 @@ impl<T: Clone + Send + Sync + 'static> LspResultCache<T> {
     }
 
     /// 异步清理过期条目（后台任务）
-    pub async fn start_cleanup_task(self: Arc<Self>, interval: Duration) -> tokio::task::JoinHandle<()> {
+    pub async fn start_cleanup_task(
+        self: Arc<Self>,
+        interval: Duration,
+    ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(interval).await;
@@ -196,7 +203,8 @@ impl<T: Clone + Send + Sync + 'static> LspResultCache<T> {
 
     async fn evict_oldest(&self, cache: &mut HashMap<String, CacheEntry<T>>) {
         // 找到最旧的条目并移除
-        if let Some(oldest_key) = cache.iter()
+        if let Some(oldest_key) = cache
+            .iter()
             .min_by_key(|(_, entry)| entry.created_at)
             .map(|(k, _)| k.clone())
         {
@@ -324,7 +332,7 @@ mod tests {
 
         // Miss
         cache.get("nonexistent").await;
-        
+
         // Set and Hit
         cache.set("key1", "val".to_string()).await;
         cache.get("key1").await;

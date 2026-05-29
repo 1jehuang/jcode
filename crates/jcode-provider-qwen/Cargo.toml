@@ -2,7 +2,7 @@
 name = "jcode-provider-qwen"
 version = "0.1.0"
 edition = "2024"
-description = "Qwen3.5-35B-A3B local model provider via Ollama for JCode"
+description = "Qwen DashScope API provider via OpenAI-compatible protocol"
 
 [dependencies]
 jcode-provider-core = { path = "../jcode-provider-core" }

@@ -55,10 +55,7 @@ pub trait ToolExecutor: Send + Sync {
     /// 3. Executes in the configured mode (local/sandbox/remote)
     /// 4. Records audit trail
     /// 5. Returns result with timing metadata
-    async fn execute(
-        &self,
-        request: ToolRequest,
-    ) -> Result<ToolResponse, ToolExecError>;
+    async fn execute(&self, request: ToolRequest) -> Result<ToolResponse, ToolExecError>;
 
     /// List all available tools (with schemas for LLM function calling)
     async fn list_tools(&self) -> Result<Vec<ToolSchema>, ToolExecError>;
@@ -74,11 +71,8 @@ pub trait ToolExecutor: Send + Sync {
     ) -> Result<ValidationResult, ToolExecError>;
 
     /// Check if a user has permission to use a tool
-    async fn check_permission(
-        &self,
-        user_id: &str,
-        tool_name: &str,
-    ) -> Result<bool, ToolExecError>;
+    async fn check_permission(&self, user_id: &str, tool_name: &str)
+    -> Result<bool, ToolExecError>;
 
     /// Cancel a running tool execution (by request_id)
     async fn cancel(&self, request_id: &str) -> Result<(), ToolExecError>;

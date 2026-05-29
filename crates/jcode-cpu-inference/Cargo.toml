@@ -17,7 +17,7 @@ chrono = { version = "0.4", features = ["serde"] }
 sys-info = "0.9"
 num_cpus = "1"
 reqwest = { version = "0.12", features = ["json", "stream"] }
-jcode-llm = { path = "../jcode-llm" }
+# jcode-llm = { path = "../jcode-llm" }  # dir missing, unused
 
 [lib]
 name = "jcode_cpu_inference"

@@ -1,20 +1,18 @@
 //! Layer 3: Editing Layer - Safe Editor with Diff/SearchReplace
 
+use anyhow::Result;
+use chrono::{DateTime, Utc};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use parking_lot::RwLock;
-use serde::{Deserialize, Serialize};
-use anyhow::Result;
-use chrono::{DateTime, Utc};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use crate::{
-    PhaseResult, PhaseName, PhaseOutput, SurgicalRequest,
-    TextDiff as TextDiffStruct, DiffType, DiffStats,
-    ApplyResult, PreviewResult, RiskLevel,
-    EditingLayer,
+    ApplyResult, DiffStats, DiffType, EditingLayer, PhaseName, PhaseOutput, PhaseResult,
+    PreviewResult, RiskLevel, SurgicalRequest, TextDiff as TextDiffStruct,
 };
 
 /// Editing configuration
@@ -71,25 +69,31 @@ impl SafeEditor {
             diffs: Vec::new(),
         };
 
-        self.active_transactions.write().insert(transaction_id.clone(), transaction);
+        self.active_transactions
+            .write()
+            .insert(transaction_id.clone(), transaction);
 
         Ok(transaction_id)
     }
 
     /// Add diff to transaction
-    pub async fn add_diff_to_transaction(&self, _transaction_id: &str, diff: TextDiffStruct) -> Result<()> {
+    pub async fn add_diff_to_transaction(
+        &self,
+        _transaction_id: &str,
+        diff: TextDiffStruct,
+    ) -> Result<()> {
         // Simplified implementation - just log the diff
         debug!(file = %diff.file_path.display(), diff_type = ?diff.diff_type, "Adding diff to transaction");
-        
+
         // TODO: Implement actual file locking and backup logic
-        
+
         Ok(())
     }
 
     /// Preview transaction
     pub async fn preview_transaction(&self, transaction_id: &str) -> Result<PreviewResult> {
         let transactions = self.active_transactions.read();
-        
+
         if let Some(txn) = transactions.get(transaction_id) {
             let unified_diff = format!(
                 "=== Transaction {} ===\nDiffs: {}\n",
@@ -180,14 +184,17 @@ impl SafeEditor {
                 }
             }
             DiffType::Modify => {
-                if let (Some(old_content), Some(new_content)) = (&diff.old_content, &diff.new_content) {
+                if let (Some(old_content), Some(new_content)) =
+                    (&diff.old_content, &diff.new_content)
+                {
                     let current_content = tokio::fs::read_to_string(&diff.file_path).await?;
-                    
+
                     if !current_content.contains(old_content.as_str()) {
                         return Err(anyhow::anyhow!("Content not found in file"));
                     }
 
-                    let updated_content = current_content.replacen(old_content.as_str(), new_content.as_str(), 1);
+                    let updated_content =
+                        current_content.replacen(old_content.as_str(), new_content.as_str(), 1);
                     tokio::fs::write(&diff.file_path, &updated_content).await?;
                 } else {
                     return Err(anyhow::anyhow!("Modify diff missing content"));
@@ -196,7 +203,7 @@ impl SafeEditor {
             DiffType::Delete => {
                 if let Some(old_content) = &diff.old_content {
                     let current_content = tokio::fs::read_to_string(&diff.file_path).await?;
-                    
+
                     if !current_content.contains(old_content.as_str()) {
                         return Err(anyhow::anyhow!("Content to delete not found"));
                     }
@@ -263,7 +270,9 @@ impl EditingLayer for SafeEditor {
         let temp_request = SurgicalRequest {
             request_id: format!("batch_{}", Utc::now().timestamp()),
             intent: "Batch edit application".to_string(),
-            target: crate::TargetScope::EntireProject { root: PathBuf::from(".") },
+            target: crate::TargetScope::EntireProject {
+                root: PathBuf::from("."),
+            },
             priority: crate::Priority::Normal,
             safety_mode: crate::SafetyMode::AutoWithLogging,
             created_at: Utc::now(),
@@ -273,7 +282,8 @@ impl EditingLayer for SafeEditor {
         let transaction_id = self.create_transaction(&temp_request)?;
 
         for edit in edits {
-            self.add_diff_to_transaction(&transaction_id, edit.clone()).await?;
+            self.add_diff_to_transaction(&transaction_id, edit.clone())
+                .await?;
         }
 
         self.apply_transaction(&transaction_id).await
@@ -291,9 +301,14 @@ impl EditingLayer for SafeEditor {
         // Find the most recent applicable transaction
         let recent_txn = {
             let transactions = self.active_transactions.read();
-            transactions.values()
-                .filter(|t| t.request_id == request.request_id && 
-                    (t.status == "applied" || t.status == "partially_applied" || t.status == "failed"))
+            transactions
+                .values()
+                .filter(|t| {
+                    t.request_id == request.request_id
+                        && (t.status == "applied"
+                            || t.status == "partially_applied"
+                            || t.status == "failed")
+                })
                 .last()
                 .cloned()
         };

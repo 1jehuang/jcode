@@ -48,9 +48,7 @@ pub struct AbortSignal {
 
 impl AbortSignal {
     pub fn aborted(&self) -> bool {
-        self.inner
-            .aborted
-            .load(std::sync::atomic::Ordering::SeqCst)
+        self.inner.aborted.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub async fn notified(&self) {

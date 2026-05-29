@@ -76,17 +76,29 @@ impl MermaidDiagram {
             DiagramType::Flowchart // 默认
         };
 
-        Ok(Self { diagram_type: dt, title: None, source: source.to_string() })
+        Ok(Self {
+            diagram_type: dt,
+            title: None,
+            source: source.to_string(),
+        })
     }
 
     /// 创建流程图
     pub fn flowchart(title: impl Into<String>, source: &str) -> Self {
-        Self { diagram_type: DiagramType::Flowchart, title: Some(title.into()), source: format!("flowchart\n{}", source) }
+        Self {
+            diagram_type: DiagramType::Flowchart,
+            title: Some(title.into()),
+            source: format!("flowchart\n{}", source),
+        }
     }
 
     /// 创建时序图
     pub fn sequence(source: &str) -> Self {
-        Self { diagram_type: DiagramType::SequenceDiagram, title: None, source: source.to_string() }
+        Self {
+            diagram_type: DiagramType::SequenceDiagram,
+            title: None,
+            source: source.to_string(),
+        }
     }
 }
 
@@ -107,7 +119,9 @@ pub struct MermaidRenderer {
 }
 
 impl Default for MermaidRenderer {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MermaidRenderer {
@@ -123,7 +137,12 @@ impl MermaidRenderer {
     pub fn render(&self, diagram: &MermaidDiagram) -> RenderedDiagram {
         let art = self.render_to_ascii(diagram);
         let height = art.lines().count();
-        let width = art.lines().map(|l| l.len()).max().map(|m| m.min(self.max_width)).unwrap_or(self.max_width);
+        let width = art
+            .lines()
+            .map(|l| l.len())
+            .max()
+            .map(|m| m.min(self.max_width))
+            .unwrap_or(self.max_width);
 
         RenderedDiagram {
             ascii_art: art,
@@ -139,7 +158,11 @@ impl MermaidRenderer {
         // 标题
         if let Some(ref title) = diag.title {
             lines.push(format!("╔{}╗", "═".repeat(title.len().max(20))));
-            lines.push(format!("║ {:width$} ║", title, width = self.max_width.saturating_sub(4)));
+            lines.push(format!(
+                "║ {:width$} ║",
+                title,
+                width = self.max_width.saturating_sub(4)
+            ));
             lines.push(format!("╚{}╝", "═".repeat(title.len().max(20))));
             lines.push(String::new());
         }

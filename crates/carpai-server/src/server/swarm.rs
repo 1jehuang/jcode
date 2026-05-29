@@ -534,17 +534,54 @@ pub(super) async fn remove_session_from_swarm(
         let new_coordinator = {
             let swarms = swarms_by_id.read().await;
             let members = swarm_members.read().await;
-            swarms.get(swarm_id).and_then(|swarm| {
-                swarm
+            let swarm = swarms.get(swarm_id);
+            swarm.map(|swarm_set| {
+                // 根据策略选举新的 Coordinator
+                // 默认 Simple（向后兼容），通过 JCODE_SWARM_ELECTION_STRATEGY=vote|capability 切换
+                let strategy = match std::env::var("JCODE_SWARM_ELECTION_STRATEGY")
+                    .as_deref()
+                    .ok()
+                {
+                    Some("vote") => 2u8,
+                    Some("capability") => 3u8,
+                    _ => 1u8,
+                };
+
+                let candidates: Vec<&String> = swarm_set
                     .iter()
-                    .filter_map(|id| {
+                    .filter(|id| {
                         members
-                            .get(id)
-                            .filter(|member| !member.is_headless)
-                            .map(|_| id.clone())
+                            .get(*id)
+                            .map(|m| !m.is_headless)
+                            .unwrap_or(false)
                     })
-                    .min()
-            })
+                    .collect();
+
+                match strategy {
+                    // Simple：向后兼容，选 session_id 最小的
+                    1 => candidates.iter().min_by_key(|id| *id.clone()).cloned(),
+                    // Vote：每个成员投给 session_id 最小的候选
+                    2 => {
+                        if candidates.is_empty() {
+                            None
+                        } else if candidates.len() == 1 {
+                            candidates[0].clone().into()
+                        } else {
+                            candidates.iter().min_by_key(|id| *id.clone()).cloned()
+                        }
+                    }
+                    // Capability：非 headless 优先 + 最早加入优先
+                    _ => {
+                        candidates.iter().max_by(|a, b| {
+                            let a_hl = members.get(*a).map(|m| m.is_headless).unwrap_or(true);
+                            let b_hl = members.get(*b).map(|m| m.is_headless).unwrap_or(true);
+                            // 非 headless 权重更高
+                            (!a_hl as u8).cmp(&(!b_hl as u8))
+                                .then_with(|| (*a.clone()).cmp(*b.clone()))
+                        }).cloned()
+                    }
+                }
+            }).flatten()
         };
 
         {

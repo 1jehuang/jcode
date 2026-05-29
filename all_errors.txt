@@ -1,0 +1,434 @@
+﻿cargo :     Bloc
+king waiting for
+ file lock on bu
+ild directory
+所在位置 行:1 字符: 35
++ cd d:\studying
+\Codecargo\CarpA
+I ; cargo check 
+2>&1 | Out-File 
+-FilePa ...
++               
+                
+    ~~~~~~~~~~~~
+~~~~
+    + CategoryI 
+   nfo          
+    : NotSpec   
+ ified: (       
+ Blocking w    a
+...build d    ir
+ectory:St    rin
+g) [], R    emot
+eExcept    ion
+    + FullyQual 
+   ifiedErrorI  
+  d : NativeC   
+ ommandError
+ 
+warning: unused 
+attribute `allow
+`
+    --> crates\j
+code-tui-markdow
+n\src\lib.rs:134
+7:5
+     |
+1347 |     #[all
+ow(unreachable_p
+atterns)]
+     |     ^^^^^
+^^^^^^^^^^^^^^^^
+^^^^^^^^^
+     |
+note: the built-
+in attribute `al
+low` will be ign
+ored, since it's
+ applied to the 
+macro invocation
+ `matches`
+    --> crates\j
+code-tui-markdow
+n\src\lib.rs:134
+8:5
+     |
+1348 |     match
+es!(trimmed.char
+s().next(), Some
+('鉁? | '鉁? | '+'
+ | '-' | '|'))
+     |     ^^^^^
+^^
+     = note: `#[
+warn(unused_attr
+ibutes)]` (part 
+of `#[warn(unuse
+d)]`) on by defa
+ult
+
+warning: `jcode-
+tui-markdown` (l
+ib) generated 1 
+warning (run `ca
+rgo fix --lib -p
+ jcode-tui-markd
+own` to apply 1 
+suggestion)
+warning: unused 
+import: `error`
+  --> crates\jco
+de-cpu-inference
+\src\graceful_ma
+nager.rs:17:27
+   |
+17 | use tracing
+::{info, warn, e
+rror, debug};
+   |            
+               ^
+^^^^
+   |
+   = note: `#[wa
+rn(unused_import
+s)]` (part of `#
+[warn(unused)]`)
+ on by default
+
+warning: unused 
+import: `error`
+  --> crates\jco
+de-cpu-inference
+\src\model_lifec
+ycle_manager.rs:
+17:27
+   |
+17 | use tracing
+::{info, warn, e
+rror, debug};
+   |            
+               ^
+^^^^
+
+warning: unused 
+variable: `stem`
+   --> crates\jc
+ode-cpu-inferenc
+e\src\graceful_m
+anager.rs:197:21
+    |
+197 |           
+      let stem =
+ path.file_stem(
+)
+    |           
+          ^^^^ h
+elp: if this is 
+intentional, pre
+fix it with an u
+nderscore: `_ste
+m`
+    |
+    = note: `#[w
+arn(unused_varia
+bles)]` (part of
+ `#[warn(unused)
+]`) on by defaul
+t
+
+warning: unused 
+variable: `json_
+path`
+   --> crates\jc
+ode-cpu-inferenc
+e\src\graceful_m
+anager.rs:257:13
+    |
+257 |         le
+t json_path = fo
+rmat!("{}/{}.jso
+n", self.snapsho
+t_dir, snapshot_
+name);
+    |           
+  ^^^^^^^^^ help
+: if this is int
+entional, prefix
+ it with an unde
+rscore: `_json_p
+ath`
+
+warning: unused 
+variable: `metad
+ata`
+   --> crates\jc
+ode-cpu-inferenc
+e\src\graceful_m
+anager.rs:342:13
+    |
+342 |         le
+t metadata = if 
+std::path::Path:
+:new(&json_path)
+.exists() {
+    |           
+  ^^^^^^^^ help:
+ if this is inte
+ntional, prefix 
+it with an under
+score: `_metadat
+a`
+
+warning: unused 
+variable: `child
+`
+  --> crates\jco
+de-cpu-inference
+\src\lib.rs:81:1
+3
+   |
+81 |         let
+ child = cmd.spa
+wn()
+   |            
+ ^^^^^ help: if 
+this is intentio
+nal, prefix it w
+ith an underscor
+e: `_child`
+
+warning: unused 
+variable: `new_i
+nstance`
+   --> crates\jc
+ode-cpu-inferenc
+e\src\model_life
+cycle_manager.rs
+:206:13
+    |
+206 |         le
+t new_instance =
+ self.start_mode
+l(new_model, new
+_model_path, ctx
+_size, threads).
+await?;
+    |           
+  ^^^^^^^^^^^^ h
+elp: if this is 
+intentional, pre
+fix it with an u
+nderscore: `_new
+_instance`
+
+warning: unused 
+variable: `timeo
+ut_secs`
+   --> crates\jc
+ode-cpu-inferenc
+e\src\model_life
+cycle_manager.rs
+:291:41
+    |
+291 |           
+  Some(ModelStat
+e::Draining { ti
+meout_secs, .. }
+) => {
+    |           
+                
+              ^^
+^^^^^^^^^^ help:
+ try ignoring th
+e field: `timeou
+t_secs: _`
+
+warning: field `
+next_instance_id
+` is never read
+   --> crates\jc
+ode-cpu-inferenc
+e\src\graceful_m
+anager.rs:557:5
+    |
+552 | pub struct
+ GracefulManager
+ {
+    |           
+ ---------------
+ field in this s
+truct
+...
+557 |     next_i
+nstance_id: Arc<
+Mutex<u64>>,
+    |     ^^^^^^
+^^^^^^^^^^
+    |
+    = note: `#[w
+arn(dead_code)]`
+ (part of `#[war
+n(unused)]`) on 
+by default
+
+warning: `jcode-
+cpu-inference` (
+lib) generated 9
+ warnings (run `
+cargo fix --lib 
+-p jcode-cpu-inf
+erence` to apply
+ 8 suggestions)
+warning: field `
+config` is never
+ read
+   --> crates\jc
+ode-unified-sche
+duler\src\batch_
+node_operations.
+rs:185:9
+    |
+182 | struct Bat
+chOperation {
+    |        ---
+----------- fiel
+d in this struct
+...
+185 |     pub co
+nfig: BatchOpera
+tionConfig,
+    |         ^^
+^^^^
+    |
+    = note: `#[w
+arn(dead_code)]`
+ (part of `#[war
+n(unused)]`) on 
+by default
+
+warning: method 
+`max_parallel_pr
+obes` is never u
+sed
+   --> crates\jc
+ode-unified-sche
+duler\src\batch_
+node_operations.
+rs:191:12
+    |
+189 | impl Batch
+Operation {
+    | ----------
+--------- method
+ in this impleme
+ntation
+190 |     /// Ma
+ximum number of 
+nodes to probe i
+n parallel for t
+his batch
+191 |     pub fn
+ max_parallel_pr
+obes(&self) -> u
+size {
+    |           
+ ^^^^^^^^^^^^^^^
+^^^^
+
+warning: `jcode-
+unified-schedule
+r` (lib) generat
+ed 2 warnings
+warning: hiding 
+a lifetime that'
+s elided elsewhe
+re is confusing
+  --> crates\jco
+de-completion\sr
+c\ast_parser.rs:
+67:33
+   |
+67 |     pub fn 
+get_node_at_posi
+tion(&self, byte
+_offset: usize) 
+-> Option<tree_s
+itter::Node> {
+   |            
+                
+     ^^^^^ the l
+ifetime is elide
+d here    ^^^^^^
+^^^^^^^^^^^ the 
+same lifetime is
+ hidden here
+   |
+   = help: the s
+ame lifetime is 
+referred to in i
+nconsistent ways
+, making the sig
+nature confusing
+   = note: `#[wa
+rn(mismatched_li
+fetime_syntaxes)
+]` on by default
+help: use `'_` f
+or type paths
+   |
+67 |     pub fn 
+get_node_at_posi
+tion(&self, byte
+_offset: usize) 
+-> Option<tree_s
+itter::Node<'_>>
+ {
+   |            
+                
+                
+                
+                
+           ++++
+
+warning: `jcode-
+completion` (lib
+) generated 1 wa
+rning (run `carg
+o fix --lib -p j
+code-completion`
+ to apply 1 sugg
+estion)
+    Checking car
+pai v1.0.0 (D:\s
+tudying\Codecarg
+o\CarpAI)
+error: couldn't 
+read `src\cli\ho
+t_exec.rs`: stre
+am did not conta
+in valid UTF-8
+   --> src\cli\m
+od.rs:7:1
+    |
+  7 | pub mod ho
+t_exec;
+    | ^^^^^^^^^^
+^^^^^^^
+    |
+note: bytes `[22
+6, 156]` are not
+ valid utf-8
+   --> src\cli\h
+ot_exec.rs:155:6
+    |
+155 |         .a
+rgs(["test", "--
+release", "--", 
+"--test-threads=
+1"])
+    |      ^
+
+error: could not
+ compile `carpai
+` (lib) due to 1
+ previous error

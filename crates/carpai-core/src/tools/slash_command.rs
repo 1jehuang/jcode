@@ -31,18 +31,14 @@
 //! println!("{}", result);
 //! ```
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
 use anyhow::Result;
 use async_trait::async_trait;
-use tracing::{info, debug};
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use tracing::{debug, info};
 
-use carpai_internal::{
-    AgentContext,
-    ToolCategory,
-    ToolSchema,
-    ExecutionMode,
-};
+#[allow(unused_imports)]
+use carpai_internal::{AgentContext, ExecutionMode, ToolCategory, ToolSchema};
 
 // ========================================================================
 // Command Trait
@@ -103,13 +99,21 @@ pub struct HelpCommand;
 
 #[async_trait]
 impl SlashCommand for HelpCommand {
-    fn name(&self) -> &str { "help" }
-    fn description(&self) -> &str { "Show available commands and usage information" }
-    fn usage(&self) -> &str { "/help [command]" }
+    fn name(&self) -> &str {
+        "help"
+    }
+    fn description(&self) -> &str {
+        "Show available commands and usage information"
+    }
+    fn usage(&self) -> &str {
+        "/help [command]"
+    }
 
     async fn execute(&self, args: &str, _ctx: &AgentContext) -> Result<String> {
         if !args.is_empty() {
-            return Ok(format!("Usage: /help [command]\nUse '/help' without arguments to see all available commands."));
+            return Ok(format!(
+                "Usage: /help [command]\nUse '/help' without arguments to see all available commands."
+            ));
         }
 
         Ok(r#"# CarpAI Slash Commands
@@ -145,10 +149,13 @@ impl SlashCommand for HelpCommand {
 - `/version`            Show version information
 
 Type `/help <command>` for detailed usage information.
-"#.to_string())
+"#
+        .to_string())
     }
 
-    fn requires_session(&self) -> bool { false }
+    fn requires_session(&self) -> bool {
+        false
+    }
 }
 
 /// /clear — Clear conversation context
@@ -156,9 +163,15 @@ pub struct ClearCommand;
 
 #[async_trait]
 impl SlashCommand for ClearCommand {
-    fn name(&self) -> &str { "clear" }
-    fn description(&self) -> &str { "Clear conversation context and start fresh" }
-    fn usage(&self) -> &str { "/clear [--hard]" }
+    fn name(&self) -> &str {
+        "clear"
+    }
+    fn description(&self) -> &str {
+        "Clear conversation context and start fresh"
+    }
+    fn usage(&self) -> &str {
+        "/clear [--hard]"
+    }
 
     async fn execute(&self, args: &str, _ctx: &AgentContext) -> Result<String> {
         let hard = args.contains("--hard") || args.contains("-h");
@@ -176,9 +189,15 @@ pub struct ModelCommand;
 
 #[async_trait]
 impl SlashCommand for ModelCommand {
-    fn name(&self) -> &str { "model" }
-    fn description(&self) -> &str { "View or switch the active LLM model" }
-    fn usage(&self) -> &str { "/model [model_name]" }
+    fn name(&self) -> &str {
+        "model"
+    }
+    fn description(&self) -> &str {
+        "View or switch the active LLM model"
+    }
+    fn usage(&self) -> &str {
+        "/model [model_name]"
+    }
 
     async fn execute(&self, args: &str, ctx: &AgentContext) -> Result<String> {
         if args.trim().is_empty() {
@@ -218,9 +237,15 @@ pub struct ModeCommand;
 
 #[async_trait]
 impl SlashCommand for ModeCommand {
-    fn name(&self) -> &str { "mode" }
-    fn description(&self) -> &str { "Toggle or set agent execution mode" }
-    fn usage(&self) -> &str { "/mode [auto|plan|manual]" }
+    fn name(&self) -> &str {
+        "mode"
+    }
+    fn description(&self) -> &str {
+        "Toggle or set agent execution mode"
+    }
+    fn usage(&self) -> &str {
+        "/mode [auto|plan|manual]"
+    }
 
     async fn execute(&self, args: &str, _ctx: &AgentContext) -> Result<String> {
         match args.trim().to_lowercase().as_str() {
@@ -255,9 +280,15 @@ pub struct StatusCommand;
 
 #[async_trait]
 impl SlashCommand for StatusCommand {
-    fn name(&self) -> &str { "status" }
-    fn description(&self) -> &str { "Show session status and statistics" }
-    fn usage(&self) -> &str { "/status [--verbose]" }
+    fn name(&self) -> &str {
+        "status"
+    }
+    fn description(&self) -> &str {
+        "Show session status and statistics"
+    }
+    fn usage(&self) -> &str {
+        "/status [--verbose]"
+    }
 
     async fn execute(&self, args: &str, ctx: &AgentContext) -> Result<String> {
         let verbose = args.contains("--verbose") || args.contains("-v");
@@ -265,8 +296,10 @@ impl SlashCommand for StatusCommand {
         let mut output = String::from("# Session Status\n\n");
         output.push_str(&format!("| Property | Value |\n"));
         output.push_str(&format!("|----------|-------|\n"));
-        output.push_str(&format!("| Session ID | `{}` |\n",
-            ctx.session_id.as_deref().unwrap_or("none")));
+        output.push_str(&format!(
+            "| Session ID | `{}` |\n",
+            ctx.session_id.as_deref().unwrap_or("none")
+        ));
         output.push_str(&format!("| User ID | `{}` |\n", ctx.user_id));
         output.push_str(&format!("| Model | {} |\n", ctx.config.default_model));
         output.push_str(&format!("| Mode | {:?} |\n", ctx.config.mode));
@@ -275,7 +308,10 @@ impl SlashCommand for StatusCommand {
             output.push_str("\n## Context\n\n");
             output.push_str(&format!("- Working dir: {:?}\n", ctx.config.working_dir));
             output.push_str(&format!("- Data dir: {:?}\n", ctx.config.data_dir));
-            output.push_str(&format!("- Max context tokens: {}\n", ctx.config.max_context_tokens));
+            output.push_str(&format!(
+                "- Max context tokens: {}\n",
+                ctx.config.max_context_tokens
+            ));
         }
 
         Ok(output)
@@ -287,9 +323,15 @@ pub struct CostCommand;
 
 #[async_trait]
 impl SlashCommand for CostCommand {
-    fn name(&self) -> &str { "cost" }
-    fn description(&self) -> &str { "Display token usage and cost tracking" }
-    fn usage(&self) -> &str { "/cost [--reset]" }
+    fn name(&self) -> &str {
+        "cost"
+    }
+    fn description(&self) -> &str {
+        "Display token usage and cost tracking"
+    }
+    fn usage(&self) -> &str {
+        "/cost [--reset]"
+    }
 
     async fn execute(&self, args: &str, _ctx: &AgentContext) -> Result<String> {
         if args.contains("--reset") || args.contains("-r") {
@@ -314,7 +356,8 @@ impl SlashCommand for CostCommand {
 | 10:22:10 | claude-sonnet | 4.3k | 2.1k | $0.014 |
 
 *Note: Cost estimates are approximate and depend on provider pricing.*
-"#.to_string())
+"#
+        .to_string())
     }
 }
 
@@ -323,9 +366,15 @@ pub struct CompactCommand;
 
 #[async_trait]
 impl SlashCommand for CompactCommand {
-    fn name(&self) -> &str { "compact" }
-    fn description(&self) -> &str { "Trigger context compaction to free space" }
-    fn usage(&self) -> &str { "/compact [--force]" }
+    fn name(&self) -> &str {
+        "compact"
+    }
+    fn description(&self) -> &str {
+        "Trigger context compaction to free space"
+    }
+    fn usage(&self) -> &str {
+        "/compact [--force]"
+    }
 
     async fn execute(&self, args: &str, _ctx: &AgentContext) -> Result<String> {
         let force = args.contains("--force") || args.contains("-f");
@@ -333,9 +382,12 @@ impl SlashCommand for CompactCommand {
         if force {
             Ok("🗜️ Forced compaction triggered. Summarizing older messages...".to_string())
         } else {
-            Ok("📝 Compaction queued. The system will summarize older conversations \
+            Ok(
+                "📝 Compaction queued. The system will summarize older conversations \
                  when the context window approaches its limit.\n\n\
-                 Tip: Use `--force` to compact immediately.".to_string())
+                 Tip: Use `--force` to compact immediately."
+                    .to_string(),
+            )
         }
     }
 }
@@ -345,16 +397,25 @@ pub struct QuitCommand;
 
 #[async_trait]
 impl SlashCommand for QuitCommand {
-    fn name(&self) -> &str { "quit" }
-    fn description(&self) -> &str { "Exit the current session" }
-    fn usage(&self) -> &str { "/quit" }
+    fn name(&self) -> &str {
+        "quit"
+    }
+    fn description(&self) -> &str {
+        "Exit the current session"
+    }
+    fn usage(&self) -> &str {
+        "/quit"
+    }
 
     async fn execute(&self, _args: &str, _ctx: &AgentContext) -> Result<String> {
         Ok("👋 Goodbye! Session ended.\n\n\
-             Type anything to start a new session.".to_string())
+             Type anything to start a new session."
+            .to_string())
     }
 
-    fn requires_session(&self) -> bool { false }
+    fn requires_session(&self) -> bool {
+        false
+    }
 }
 
 /// /version — Show version info
@@ -362,9 +423,15 @@ pub struct VersionCommand;
 
 #[async_trait]
 impl SlashCommand for VersionCommand {
-    fn name(&self) -> &str { "version" }
-    fn description(&self) -> &str { "Show CarpAI version information" }
-    fn usage(&self) -> &str { "/version" }
+    fn name(&self) -> &str {
+        "version"
+    }
+    fn description(&self) -> &str {
+        "Show CarpAI version information"
+    }
+    fn usage(&self) -> &str {
+        "/version"
+    }
 
     async fn execute(&self, _args: &str, _ctx: &AgentContext) -> Result<String> {
         Ok(format!(
@@ -378,7 +445,9 @@ impl SlashCommand for VersionCommand {
         ))
     }
 
-    fn requires_session(&self) -> bool { false }
+    fn requires_session(&self) -> bool {
+        false
+    }
 }
 
 /// /tools — List available tools
@@ -386,9 +455,15 @@ pub struct ToolsListCommand;
 
 #[async_trait]
 impl SlashCommand for ToolsListCommand {
-    fn name(&self) -> &str { "tools" }
-    fn description(&self) -> &str { "List available tools with descriptions" }
-    fn usage(&self) -> &str { "/tools [category|filter]" }
+    fn name(&self) -> &str {
+        "tools"
+    }
+    fn description(&self) -> &str {
+        "List available tools with descriptions"
+    }
+    fn usage(&self) -> &str {
+        "/tools [category|filter]"
+    }
 
     async fn execute(&self, args: &str, _ctx: &AgentContext) -> Result<String> {
         let filter = args.trim().to_lowercase();
@@ -410,7 +485,8 @@ impl SlashCommand for ToolsListCommand {
             output.push_str("| Tool | Category | Description |\n");
             output.push_str("|------|----------|-------------|\n");
             for (name, desc, cat) in &all_tools {
-                output.push_str(&format!("| `/{}{}` | {} | {} |\n",
+                output.push_str(&format!(
+                    "| `/{}{}` | {} | {} |\n",
                     name,
                     "",
                     format_category(cat),
@@ -420,10 +496,16 @@ impl SlashCommand for ToolsListCommand {
         } else {
             output.push_str(&format!("## Matching '{}'\n\n", filter));
             for (name, desc, cat) in &all_tools {
-                if name.contains(&filter) || desc.to_lowercase().contains(&filter)
+                if name.contains(&filter)
+                    || desc.to_lowercase().contains(&filter)
                     || format_category(cat).to_lowercase().contains(&filter)
                 {
-                    output.push_str(&format!("- **{}** ({}) — {}\n", name, format_category(cat), desc));
+                    output.push_str(&format!(
+                        "- **{}** ({}) — {}\n",
+                        name,
+                        format_category(cat),
+                        desc
+                    ));
                 }
             }
             if !output.contains("**") {
@@ -436,13 +518,16 @@ impl SlashCommand for ToolsListCommand {
 
     fn completions(&self, partial: &str) -> Vec<String> {
         let categories = ["filesystem", "codeedit", "shell", "search", "web"];
-        categories.iter()
+        categories
+            .iter()
             .filter(|c| c.starts_with(partial))
             .map(|s| s.to_string())
             .collect()
     }
 
-    fn requires_session(&self) -> bool { false }
+    fn requires_session(&self) -> bool {
+        false
+    }
 }
 
 fn format_category(cat: &ToolCategory) -> &'static str {
@@ -569,17 +654,18 @@ impl SlashCommandRegistry {
     ///
     /// Returns the command output string.
     /// Records execution in history.
-    pub async fn execute(
-        &self,
-        input: &str,
-        ctx: &AgentContext,
-    ) -> Result<String> {
-        let (name, args) = Self::parse(input)
-            .ok_or_else(|| anyhow::anyhow!("Not a slash command: {}", input))?;
+    pub async fn execute(&self, input: &str, ctx: &AgentContext) -> Result<String> {
+        let (name, args) =
+            Self::parse(input).ok_or_else(|| anyhow::anyhow!("Not a slash command: {}", input))?;
 
         let start = std::time::Instant::now();
 
-        let command = self.commands.lock().unwrap().get(&name).cloned()
+        let command = self
+            .commands
+            .lock()
+            .unwrap()
+            .get(&name)
+            .cloned()
             .ok_or_else(|| anyhow::anyhow!("Unknown command: /{}", name))?;
 
         let result = command.execute(&args, ctx).await;
@@ -632,7 +718,8 @@ impl SlashCommandRegistry {
             return Vec::new();
         }
 
-        commands.keys()
+        commands
+            .keys()
             .filter(|name| name.starts_with(rest))
             .map(|name| format!("/{}", name))
             .collect()
@@ -669,12 +756,7 @@ impl SlashCommandRegistry {
 
         for name in &names {
             if let Some(cmd) = commands.get(name) {
-                output.push_str(&format!(
-                    "| `/{}{}` | {} |\n",
-                    name,
-                    "",
-                    cmd.description(),
-                ));
+                output.push_str(&format!("| `/{}{}` | {} |\n", name, "", cmd.description(),));
             }
         }
 
@@ -786,8 +868,12 @@ mod tests {
         struct CustomCmd;
         #[async_trait]
         impl SlashCommand for CustomCmd {
-            fn name(&self) -> &str { "custom" }
-            fn description(&self) -> &str { "A custom command" }
+            fn name(&self) -> &str {
+                "custom"
+            }
+            fn description(&self) -> &str {
+                "A custom command"
+            }
             async fn execute(&self, _args: &str, _ctx: &AgentContext) -> Result<String> {
                 Ok("Custom output".to_string())
             }

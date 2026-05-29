@@ -17,16 +17,16 @@
 //! ✅ Performance metrics tracking
 //! ✅ Full document sync lifecycle: didOpen -> didChange -> didClose
 
-use crate::transport::{build_request, build_notification, parse_response, JsonRpcError};
 use crate::document_sync::DocumentSyncManager;
+use crate::transport::{JsonRpcError, build_notification, build_request, parse_response};
 use lsp_types::*;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{Mutex, oneshot, RwLock};
+use tokio::sync::{Mutex, RwLock, oneshot};
 use tracing::{debug, error, info, warn};
 
 /// Generic LSP result type
@@ -36,25 +36,25 @@ pub type LspResult<T> = Result<T, LspError>;
 pub enum LspError {
     #[error("Transport error: {0}")]
     Transport(#[from] JsonRpcError),
-    
+
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
-    
+
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
-    
+
     #[error("Server error: code={code}, message='{message}'")]
     Server { code: i32, message: String },
-    
+
     #[error("Request timeout after {timeout_ms}ms")]
     Timeout { timeout_ms: u64 },
-    
+
     #[error("Not initialized")]
     NotInitialized,
-    
+
     #[error("No server running / process died")]
     NoServer,
-    
+
     #[error("Start failed: {0}")]
     StartFailed(String),
 }
@@ -102,62 +102,62 @@ impl Default for LspMetrics {
 pub struct LspClient {
     /// Server process (stdio pipe)
     process: Arc<RwLock<Option<tokio::process::Child>>>,
-    
+
     /// stdin write handle
     stdin: Arc<RwLock<Option<tokio::process::ChildStdin>>>,
-    
+
     /// stdout read handle  
     stdout: Arc<RwLock<Option<tokio::process::ChildStdout>>>,
-    
+
     /// Server name (for logging)
     server_name: String,
-    
+
     /// Workspace root URI
     #[allow(dead_code)]
     root_uri: Option<Url>,
-    
+
     /// Whether initialization is complete
     initialized: Arc<RwLock<bool>>,
-    
+
     /// Server capabilities (filled after initialize)
     capabilities: Arc<RwLock<Option<ServerCapabilities>>>,
-    
+
     /// Open document version tracking
     open_documents: Arc<RwLock<HashMap<Url, i32>>>,
-    
+
     /// Pending requests mapping (id -> response channel)
     pending_requests: Arc<Mutex<HashMap<u64, PendingRequest>>>,
-    
+
     /// Next request ID
     next_id: Arc<AtomicU64>,
-    
+
     /// Whether startup failed
     start_failed: Arc<RwLock<bool>>,
-    
+
     /// Startup error info
     start_error: Arc<RwLock<Option<String>>>,
-    
+
     /// Whether performing intentional shutdown
     is_stopping: Arc<RwLock<bool>>,
-    
+
     /// Crash callback
     on_crash: Arc<RwLock<Option<Box<dyn Fn(LspError) + Send + Sync>>>>,
-    
+
     /// Reader task handle (for cleanup)
     _reader_task: Arc<RwLock<Option<tokio::task::JoinHandle<()>>>>,
-    
+
     /// Notification handler registry (merged from lsp_enhanced)
     notification_handlers: Arc<RwLock<HashMap<String, Vec<NotificationHandler>>>>,
-    
+
     /// Active handler queue for lazy registration (reader task dispatches here)
     active_handlers: Arc<RwLock<HashMap<String, Vec<Box<dyn Fn(Value) + Send + Sync>>>>>,
-    
+
     /// Performance metrics (merged from lsp_enhanced)
     metrics: Arc<Mutex<LspMetrics>>,
-    
+
     /// Server start time (for uptime calculation)
     start_time: Arc<RwLock<Option<Instant>>>,
-    
+
     /// Document sync manager (full lifecycle: didOpen->didChange->didClose)
     doc_sync: Arc<DocumentSyncManager>,
 }
@@ -191,7 +191,9 @@ impl LspClient {
     async fn check_start_failed(&self) -> LspResult<()> {
         if *self.start_failed.read().await {
             Err(LspError::StartFailed(
-                self.start_error.read().await
+                self.start_error
+                    .read()
+                    .await
                     .clone()
                     .unwrap_or_else(|| "Unknown error".to_string()),
             ))
@@ -201,14 +203,9 @@ impl LspClient {
     }
 
     /// Start LSP server process and establish connection
-    pub async fn start(
-        &self,
-        command: &str,
-        args: &[String],
-        cwd: Option<&str>,
-    ) -> LspResult<()> {
+    pub async fn start(&self, command: &str, args: &[String], cwd: Option<&str>) -> LspResult<()> {
         self.check_start_failed().await?;
-        
+
         info!("Starting LSP server: {} with args {:?}", command, args);
 
         let mut child = tokio::process::Command::new(command)
@@ -225,18 +222,24 @@ impl LspClient {
                 LspError::StartFailed(msg)
             })?;
 
-        let stdin = child.stdin.take()
+        let stdin = child
+            .stdin
+            .take()
             .ok_or_else(|| LspError::StartFailed("Failed to capture stdin".into()))?;
-        let stdout = child.stdout.take()
+        let stdout = child
+            .stdout
+            .take()
             .ok_or_else(|| LspError::StartFailed("Failed to capture stdout".into()))?;
         let stderr = child.stderr.take();
 
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-        
+
         match child.try_wait() {
             Ok(Some(status)) => {
-                let err = format!("LSP server {} exited immediately with status {}", 
-                                  self.server_name, status);
+                let err = format!(
+                    "LSP server {} exited immediately with status {}",
+                    self.server_name, status
+                );
                 error!("{}", err);
                 *self.start_failed.write().await = true;
                 *self.start_error.write().await = Some(err.clone());
@@ -249,10 +252,14 @@ impl LspClient {
         if let Some(stderr) = stderr {
             let server_name = self.server_name.clone();
             tokio::spawn(async move {
-                
                 let mut reader = tokio::io::BufReader::new(stderr);
                 let mut line = String::new();
-                while reader.read_line(&mut line).await.map(|n| n > 0).unwrap_or(false) {
+                while reader
+                    .read_line(&mut line)
+                    .await
+                    .map(|n| n > 0)
+                    .unwrap_or(false)
+                {
                     let output = line.trim();
                     if !output.is_empty() {
                         tracing::debug!("[LSP SERVER {}] {}", server_name, output);
@@ -268,50 +275,52 @@ impl LspClient {
         let metrics = self.metrics.clone();
         let server_name = self.server_name.clone();
         let is_stopping = self.is_stopping.clone();
-        
+
         let reader_task = tokio::spawn(async move {
             use tokio::io::BufReader;
             let mut reader = BufReader::new(stdout);
-            
+
             loop {
-                if *is_stopping.read().await { break; }
-                
+                if *is_stopping.read().await {
+                    break;
+                }
+
                 match read_lsp_response(&mut reader).await {
                     Ok(response) => {
                         // Handle response (has "id") vs notification (has "method" but no "id")
                         if let Some(id) = response.get("id").and_then(|v| v.as_u64()) {
                             let mut pending = pending_requests.lock().await;
                             if let Some(sender) = pending.remove(&id) {
-                                let result = parse_response(response)
-                                    .map_err(LspError::Transport);
+                                let result = parse_response(response).map_err(LspError::Transport);
                                 let _ = sender.send(result);
                             }
                         } else if let Some(method) = response.get("method").and_then(|v| v.as_str())
-                            && let Some(params) = response.get("params").cloned() {
-                                // Dispatch to lazily registered handlers
-                                let handlers_guard = active_handlers.read().await;
-                                if let Some(lazy_handlers) = handlers_guard.get(method) {
-                                    for handler in lazy_handlers {
-                                        handler(params.clone());
-                                    }
-                                }
-                                drop(handlers_guard);
-                                
-                                // Dispatch to notification handlers (merged from lsp_enhanced)
-                                let handlers_guard = notification_handlers.read().await;
-                                if let Some(handlers) = handlers_guard.get(method) {
-                                    for handler in handlers {
-                                        handler(params.clone());
-                                    }
-                                }
-                                drop(handlers_guard);
-                                
-                                // Track notification metrics
-                                {
-                                    let mut m = metrics.lock().await;
-                                    m.total_notifications += 1;
+                            && let Some(params) = response.get("params").cloned()
+                        {
+                            // Dispatch to lazily registered handlers
+                            let handlers_guard = active_handlers.read().await;
+                            if let Some(lazy_handlers) = handlers_guard.get(method) {
+                                for handler in lazy_handlers {
+                                    handler(params.clone());
                                 }
                             }
+                            drop(handlers_guard);
+
+                            // Dispatch to notification handlers (merged from lsp_enhanced)
+                            let handlers_guard = notification_handlers.read().await;
+                            if let Some(handlers) = handlers_guard.get(method) {
+                                for handler in handlers {
+                                    handler(params.clone());
+                                }
+                            }
+                            drop(handlers_guard);
+
+                            // Track notification metrics
+                            {
+                                let mut m = metrics.lock().await;
+                                m.total_notifications += 1;
+                            }
+                        }
                     }
                     Err(e) => {
                         if !*is_stopping.read().await {
@@ -321,7 +330,7 @@ impl LspClient {
                     }
                 }
             }
-            
+
             debug!("LSP reader task exited for {}", server_name);
         });
 
@@ -329,7 +338,7 @@ impl LspClient {
         *self.stdin.write().await = Some(stdin);
         *self._reader_task.write().await = Some(reader_task);
         *self.start_time.write().await = Some(Instant::now());
-        
+
         info!("LSP server {} started successfully", self.server_name);
         Ok(())
     }
@@ -337,9 +346,9 @@ impl LspClient {
     /// Send initialize request
     pub async fn initialize(&self) -> LspResult<InitializeResult> {
         self.check_start_failed().await?;
-        
+
         info!("Initializing LSP server: {}", self.server_name);
-        
+
         let params = InitializeParams {
             process_id: Some(std::process::id()),
             initialization_options: None,
@@ -383,12 +392,12 @@ impl LspClient {
         };
 
         let result: InitializeResult = self.send_request("initialize", json!(params)).await?;
-        
+
         self.send_notification("initialized", json!({})).await?;
-        
+
         *self.capabilities.write().await = Some(result.capabilities.clone());
         *self.initialized.write().await = true;
-        
+
         info!("LSP server {} initialized successfully", self.server_name);
         Ok(result)
     }
@@ -400,7 +409,7 @@ impl LspClient {
         params: impl Into<Value>,
     ) -> LspResult<T> {
         self.check_start_failed().await?;
-        
+
         if !*self.initialized.read().await && method != "initialize" {
             return Err(LspError::NotInitialized);
         }
@@ -408,7 +417,7 @@ impl LspClient {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let request = build_request(method, params.into());
         let start = Instant::now();
-        
+
         debug!("LSP request -> [{}] {}: {}", id, self.server_name, method);
 
         let (tx, rx) = oneshot::channel();
@@ -419,35 +428,31 @@ impl LspClient {
 
         {
             let mut stdin_guard = self.stdin.write().await;
-            let stdin = stdin_guard.as_mut()
-                .ok_or(LspError::NoServer)?;
-            
+            let stdin = stdin_guard.as_mut().ok_or(LspError::NoServer)?;
+
             let body = serde_json::to_string(&request)?;
             let header = format!("Content-Length: {}\r\n\r\n", body.len());
-            
+
             stdin.write_all(header.as_bytes()).await?;
             stdin.write_all(body.as_bytes()).await?;
             stdin.flush().await?;
         }
 
-        let result = match tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            rx,
-        ).await {
+        let result = match tokio::time::timeout(std::time::Duration::from_secs(30), rx).await {
             Ok(Ok(result)) => {
                 let latency = start.elapsed();
                 let parsed: T = serde_json::from_value(result?)?;
-                
+
                 // Update metrics
                 let mut metrics = self.metrics.lock().await;
                 metrics.total_requests += 1;
                 metrics.successful_requests += 1;
                 let total = metrics.total_requests;
-                metrics.average_latency_ms = 
-                    ((metrics.average_latency_ms * (total - 1) as f64) + latency.as_millis() as f64)
+                metrics.average_latency_ms = ((metrics.average_latency_ms * (total - 1) as f64)
+                    + latency.as_millis() as f64)
                     / total as f64;
                 metrics.last_request_latency_ms = Some(latency.as_millis() as f64);
-                
+
                 Ok(parsed)
             }
             Ok(Err(_)) => {
@@ -461,33 +466,28 @@ impl LspClient {
                 Err(LspError::Timeout { timeout_ms: 30000 })
             }
         };
-        
+
         result
     }
 
     /// Send notification (no response expected)
-    pub async fn send_notification(
-        &self,
-        method: &str,
-        params: impl Into<Value>,
-    ) -> LspResult<()> {
+    pub async fn send_notification(&self, method: &str, params: impl Into<Value>) -> LspResult<()> {
         self.check_start_failed().await?;
 
         let notification = build_notification(method, params.into());
-        
+
         debug!("LSP notification -> {}: {}", self.server_name, method);
 
         let mut stdin_guard = self.stdin.write().await;
-        let stdin = stdin_guard.as_mut()
-            .ok_or(LspError::NoServer)?;
-        
+        let stdin = stdin_guard.as_mut().ok_or(LspError::NoServer)?;
+
         let body = serde_json::to_string(&notification)?;
         let header = format!("Content-Length: {}\r\n\r\n", body.len());
-        
+
         stdin.write_all(header.as_bytes()).await?;
         stdin.write_all(body.as_bytes()).await?;
         stdin.flush().await?;
-        
+
         Ok(())
     }
 
@@ -509,14 +509,17 @@ impl LspClient {
         }
 
         if let Some(mut child) = self.process.write().await.take() {
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                child.wait(),
-            ).await {
-                Ok(Ok(status)) => info!("LSP server {} exited with status: {}", self.server_name, status),
+            match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await {
+                Ok(Ok(status)) => info!(
+                    "LSP server {} exited with status: {}",
+                    self.server_name, status
+                ),
                 Ok(Err(e)) => warn!("Error waiting for LSP server exit: {}", e),
                 Err(_) => {
-                    warn!("LSP server {} did not exit gracefully, killing...", self.server_name);
+                    warn!(
+                        "LSP server {} did not exit gracefully, killing...",
+                        self.server_name
+                    );
                     child.kill().await.ok();
                 }
             }
@@ -532,7 +535,12 @@ impl LspClient {
 
     // --- Document sync methods ----------------------
 
-    pub async fn open_document(&self, uri: &str, language_id: &str, content: &str) -> LspResult<()> {
+    pub async fn open_document(
+        &self,
+        uri: &str,
+        language_id: &str,
+        content: &str,
+    ) -> LspResult<()> {
         // Generate params via DocumentSyncManager (handles full/incremental strategy selection)
         let params = self.doc_sync.open_document(uri, language_id, content).await;
         let url = Url::parse(uri).map_err(|e| LspError::Server {
@@ -541,26 +549,30 @@ impl LspClient {
         })?;
 
         self.open_documents.write().await.insert(url, 1);
-        self.send_notification("textDocument/didOpen", json!(params)).await
+        self.send_notification("textDocument/didOpen", json!(params))
+            .await
     }
 
     pub async fn update_document(&self, uri: &str, content: &str) -> LspResult<()> {
         let url = Url::parse(uri).ok();
-        
+
         if let Some(url) = url {
             // Delegate to DocumentSyncManager for smart full/incremental sync
             let caps = self.capabilities.read().await.as_ref().cloned();
-            let params_value = self.doc_sync.update_document(uri, content, caps.as_ref()).await?;
-            
-            let new_version = self.doc_sync.get_document_version(uri).await
-                .unwrap_or(0);
-            
+            let params_value = self
+                .doc_sync
+                .update_document(uri, content, caps.as_ref())
+                .await?;
+
+            let new_version = self.doc_sync.get_document_version(uri).await.unwrap_or(0);
+
             self.open_documents.write().await.insert(url, new_version);
-            self.send_notification("textDocument/didChange", params_value).await
+            self.send_notification("textDocument/didChange", params_value)
+                .await
         } else {
-            Err(LspError::Server { 
-                code: -32600, 
-                message: "Invalid URI".into() 
+            Err(LspError::Server {
+                code: -32600,
+                message: "Invalid URI".into(),
             })
         }
     }
@@ -575,18 +587,23 @@ impl LspClient {
     ) -> LspResult<Vec<Location>> {
         let params = GotoDefinitionParams {
             text_document_position_params: TextDocumentPositionParams {
-                text_document: TextDocumentIdentifier { uri: Url::parse(file).unwrap() },
+                text_document: TextDocumentIdentifier {
+                    uri: Url::parse(file).unwrap(),
+                },
                 position: Position::new(line, character),
             },
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
         };
 
-        let response: Value = self.send_request("textDocument/definition", json!(params)).await?;
-        
+        let response: Value = self
+            .send_request("textDocument/definition", json!(params))
+            .await?;
+
         match response {
             Value::Array(locations) => {
-                let locs: Vec<Location> = locations.into_iter()
+                let locs: Vec<Location> = locations
+                    .into_iter()
                     .filter_map(|v| serde_json::from_value(v).ok())
                     .collect();
                 Ok(locs)
@@ -595,7 +612,7 @@ impl LspClient {
             other => match serde_json::from_value(other) {
                 Ok(loc) => Ok(vec![loc]),
                 Err(_) => Ok(vec![]),
-            }
+            },
         }
     }
 
@@ -607,43 +624,49 @@ impl LspClient {
     ) -> LspResult<Vec<Location>> {
         let params = ReferenceParams {
             text_document_position: TextDocumentPositionParams {
-                text_document: TextDocumentIdentifier { uri: Url::parse(file).unwrap() },
+                text_document: TextDocumentIdentifier {
+                    uri: Url::parse(file).unwrap(),
+                },
                 position: Position::new(line, character),
             },
-            context: ReferenceContext { include_declaration: true },
+            context: ReferenceContext {
+                include_declaration: true,
+            },
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
         };
 
-        let response: Value = self.send_request("textDocument/references", json!(params)).await?;
-        
+        let response: Value = self
+            .send_request("textDocument/references", json!(params))
+            .await?;
+
         match response {
             Value::Array(locations) => {
-                let locs: Vec<Location> = locations.into_iter()
+                let locs: Vec<Location> = locations
+                    .into_iter()
                     .filter_map(|v| serde_json::from_value(v).ok())
                     .collect();
                 Ok(locs)
             }
-            _ => Ok(vec![])
+            _ => Ok(vec![]),
         }
     }
 
-    pub async fn hover(
-        &self,
-        file: &str,
-        line: u32,
-        character: u32,
-    ) -> LspResult<Option<Hover>> {
+    pub async fn hover(&self, file: &str, line: u32, character: u32) -> LspResult<Option<Hover>> {
         let params: HoverParams = HoverParams {
             text_document_position_params: TextDocumentPositionParams {
-                text_document: TextDocumentIdentifier { uri: Url::parse(file).unwrap() },
+                text_document: TextDocumentIdentifier {
+                    uri: Url::parse(file).unwrap(),
+                },
                 position: Position::new(line, character),
             },
             work_done_progress_params: Default::default(),
         };
 
-        let response: Value = self.send_request("textDocument/hover", json!(params)).await?;
-        
+        let response: Value = self
+            .send_request("textDocument/hover", json!(params))
+            .await?;
+
         match response {
             Value::Null => Ok(None),
             other => {
@@ -661,7 +684,9 @@ impl LspClient {
     ) -> LspResult<Vec<CompletionItem>> {
         let params = CompletionParams {
             text_document_position: TextDocumentPositionParams {
-                text_document: TextDocumentIdentifier { uri: Url::parse(file).unwrap() },
+                text_document: TextDocumentIdentifier {
+                    uri: Url::parse(file).unwrap(),
+                },
                 position: Position::new(line, character),
             },
             work_done_progress_params: Default::default(),
@@ -669,8 +694,10 @@ impl LspClient {
             context: None,
         };
 
-        let response: Value = self.send_request("textDocument/completion", json!(params)).await?;
-        
+        let response: Value = self
+            .send_request("textDocument/completion", json!(params))
+            .await?;
+
         match response {
             Value::Object(obj) => {
                 if let Some(items) = obj.get("items") {
@@ -680,7 +707,7 @@ impl LspClient {
                     Ok(vec![])
                 }
             }
-            _ => Ok(vec![])
+            _ => Ok(vec![]),
         }
     }
 
@@ -693,21 +720,25 @@ impl LspClient {
     ) -> LspResult<WorkspaceEdit> {
         let params = RenameParams {
             text_document_position: TextDocumentPositionParams {
-                text_document: TextDocumentIdentifier { uri: Url::parse(file).unwrap() },
+                text_document: TextDocumentIdentifier {
+                    uri: Url::parse(file).unwrap(),
+                },
                 position: Position::new(line, character),
             },
             new_name: new_name.to_string(),
             work_done_progress_params: Default::default(),
         };
 
-        let response: WorkspaceEdit = self.send_request("textDocument/rename", json!(params)).await?;
+        let response: WorkspaceEdit = self
+            .send_request("textDocument/rename", json!(params))
+            .await?;
         Ok(response)
     }
 
     pub async fn get_diagnostics(&self, file: &str) -> LspResult<Vec<Diagnostic>> {
         let params = DocumentDiagnosticParams {
-            text_document: TextDocumentIdentifier { 
-                uri: Url::parse(file).unwrap() 
+            text_document: TextDocumentIdentifier {
+                uri: Url::parse(file).unwrap(),
             },
             identifier: None,
             previous_result_id: None,
@@ -715,38 +746,40 @@ impl LspClient {
             partial_result_params: Default::default(),
         };
 
-        let response: Value = self.send_request("textDocument/diagnostic", json!(params)).await?;
-        
+        let response: Value = self
+            .send_request("textDocument/diagnostic", json!(params))
+            .await?;
+
         match response.get("items") {
             Some(items) => {
                 let diagnostics: Vec<Diagnostic> = serde_json::from_value(items.clone())?;
                 Ok(diagnostics)
             }
-            _ => Ok(vec![])
+            _ => Ok(vec![]),
         }
     }
 
     // --- Advanced LSP operations ----------------------
 
     /// Get document symbols (functions, classes, variables, etc.)
-    pub async fn document_symbol(
-        &self,
-        file: &str,
-    ) -> LspResult<Vec<DocumentSymbol>> {
+    pub async fn document_symbol(&self, file: &str) -> LspResult<Vec<DocumentSymbol>> {
         let params = DocumentSymbolParams {
-            text_document: TextDocumentIdentifier { 
-                uri: Url::parse(file).unwrap() 
+            text_document: TextDocumentIdentifier {
+                uri: Url::parse(file).unwrap(),
             },
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
         };
 
-        let response: Value = self.send_request("textDocument/documentSymbol", json!(params)).await?;
-        
+        let response: Value = self
+            .send_request("textDocument/documentSymbol", json!(params))
+            .await?;
+
         // Handle both flat and hierarchical responses
         match response {
             Value::Array(symbols) => {
-                let syms: Vec<DocumentSymbol> = symbols.into_iter()
+                let syms: Vec<DocumentSymbol> = symbols
+                    .into_iter()
                     .filter_map(|v| serde_json::from_value(v).ok())
                     .collect();
                 Ok(syms)
@@ -755,15 +788,12 @@ impl LspClient {
             other => Err(LspError::Server {
                 code: -32600,
                 message: format!("Unexpected documentSymbol response: {:?}", other),
-            })
+            }),
         }
     }
 
     /// Search for symbols across the entire workspace
-    pub async fn workspace_symbol(
-        &self,
-        query: &str,
-    ) -> LspResult<Vec<SymbolInformation>> {
+    pub async fn workspace_symbol(&self, query: &str) -> LspResult<Vec<SymbolInformation>> {
         let params = WorkspaceSymbolParams {
             query: query.to_string(),
             work_done_progress_params: Default::default(),
@@ -771,15 +801,16 @@ impl LspClient {
         };
 
         let response: Value = self.send_request("workspace/symbol", json!(params)).await?;
-        
+
         match response {
             Value::Array(symbols) => {
-                let syms: Vec<SymbolInformation> = symbols.into_iter()
+                let syms: Vec<SymbolInformation> = symbols
+                    .into_iter()
                     .filter_map(|v| serde_json::from_value(v).ok())
                     .collect();
                 Ok(syms)
             }
-            _ => Ok(vec![])
+            _ => Ok(vec![]),
         }
     }
 
@@ -800,11 +831,14 @@ impl LspClient {
             }
         });
 
-        let response: Value = self.send_request("textDocument/implementation", params).await?;
-        
+        let response: Value = self
+            .send_request("textDocument/implementation", params)
+            .await?;
+
         match response {
             Value::Array(locations) => {
-                let locs: Vec<Location> = locations.into_iter()
+                let locs: Vec<Location> = locations
+                    .into_iter()
                     .filter_map(|v| serde_json::from_value(v).ok())
                     .collect();
                 Ok(locs)
@@ -812,8 +846,8 @@ impl LspClient {
             Value::Null => Ok(vec![]),
             other => match serde_json::from_value(other) {
                 Ok(loc) => Ok(vec![loc]),
-                Err(_) => Ok(vec![])
-            }
+                Err(_) => Ok(vec![]),
+            },
         }
     }
 
@@ -826,20 +860,22 @@ impl LspClient {
     ) -> LspResult<Vec<CallHierarchyItem>> {
         let params = CallHierarchyPrepareParams {
             text_document_position_params: TextDocumentPositionParams {
-                text_document: TextDocumentIdentifier { uri: Url::parse(file).unwrap() },
+                text_document: TextDocumentIdentifier {
+                    uri: Url::parse(file).unwrap(),
+                },
                 position: Position::new(line, character),
             },
             work_done_progress_params: Default::default(),
         };
 
-        let response: Value = self.send_request(
-            "textDocument/prepareCallHierarchy", 
-            json!(params)
-        ).await?;
-        
+        let response: Value = self
+            .send_request("textDocument/prepareCallHierarchy", json!(params))
+            .await?;
+
         match response {
             Value::Array(items) => {
-                let items: Vec<CallHierarchyItem> = items.into_iter()
+                let items: Vec<CallHierarchyItem> = items
+                    .into_iter()
                     .filter_map(|v| serde_json::from_value(v).ok())
                     .collect();
                 Ok(items)
@@ -847,8 +883,8 @@ impl LspClient {
             Value::Null => Ok(vec![]),
             other => match serde_json::from_value(other) {
                 Ok(item) => Ok(vec![item]),
-                Err(_) => Ok(vec![])
-            }
+                Err(_) => Ok(vec![]),
+            },
         }
     }
 
@@ -858,20 +894,20 @@ impl LspClient {
         item: CallHierarchyItem,
     ) -> LspResult<Vec<CallHierarchyIncomingCall>> {
         let params = json!({ "item": item });
-        
-        let response: Value = self.send_request(
-            "callHierarchy/incomingCalls", 
-            params
-        ).await?;
-        
+
+        let response: Value = self
+            .send_request("callHierarchy/incomingCalls", params)
+            .await?;
+
         match response {
             Value::Array(calls) => {
-                let calls: Vec<CallHierarchyIncomingCall> = calls.into_iter()
+                let calls: Vec<CallHierarchyIncomingCall> = calls
+                    .into_iter()
                     .filter_map(|v| serde_json::from_value(v).ok())
                     .collect();
                 Ok(calls)
             }
-            _ => Ok(vec![])
+            _ => Ok(vec![]),
         }
     }
 
@@ -881,20 +917,20 @@ impl LspClient {
         item: CallHierarchyItem,
     ) -> LspResult<Vec<CallHierarchyOutgoingCall>> {
         let params = json!({ "item": item });
-        
-        let response: Value = self.send_request(
-            "callHierarchy/outgoingCalls", 
-            params
-        ).await?;
-        
+
+        let response: Value = self
+            .send_request("callHierarchy/outgoingCalls", params)
+            .await?;
+
         match response {
             Value::Array(calls) => {
-                let calls: Vec<CallHierarchyOutgoingCall> = calls.into_iter()
+                let calls: Vec<CallHierarchyOutgoingCall> = calls
+                    .into_iter()
                     .filter_map(|v| serde_json::from_value(v).ok())
                     .collect();
                 Ok(calls)
             }
-            _ => Ok(vec![])
+            _ => Ok(vec![]),
         }
     }
 
@@ -915,11 +951,14 @@ impl LspClient {
             }
         });
 
-        let response: Value = self.send_request("textDocument/typeDefinition", params).await?;
-        
+        let response: Value = self
+            .send_request("textDocument/typeDefinition", params)
+            .await?;
+
         match response {
             Value::Array(locations) => {
-                let locs: Vec<Location> = locations.into_iter()
+                let locs: Vec<Location> = locations
+                    .into_iter()
                     .filter_map(|v| serde_json::from_value(v).ok())
                     .collect();
                 Ok(locs)
@@ -927,8 +966,8 @@ impl LspClient {
             Value::Null => Ok(vec![]),
             other => match serde_json::from_value(other) {
                 Ok(loc) => Ok(vec![loc]),
-                Err(_) => Ok(vec![])
-            }
+                Err(_) => Ok(vec![]),
+            },
         }
     }
 
@@ -967,16 +1006,19 @@ impl LspClient {
             partial_result_params: Default::default(),
         };
 
-        let response: Value = self.send_request("textDocument/codeAction", json!(params)).await?;
+        let response: Value = self
+            .send_request("textDocument/codeAction", json!(params))
+            .await?;
 
         match response {
             Value::Array(actions) => {
-                let actions: Vec<CodeActionOrCommand> = actions.into_iter()
+                let actions: Vec<CodeActionOrCommand> = actions
+                    .into_iter()
                     .filter_map(|v| serde_json::from_value(v).ok())
                     .collect();
                 Ok(actions)
             }
-            _ => Ok(vec![])
+            _ => Ok(vec![]),
         }
     }
 
@@ -984,9 +1026,10 @@ impl LspClient {
     pub async fn close_document(&self, uri: &str) -> LspResult<()> {
         // Generate close params via DocumentSyncManager
         let params = self.doc_sync.close_document(uri).await;
-        
+
         // Send didClose notification
-        self.send_notification("textDocument/didClose", params).await
+        self.send_notification("textDocument/didClose", params)
+            .await
     }
 
     /// Get performance metrics snapshot
@@ -1001,19 +1044,19 @@ async fn read_lsp_response<R: tokio::io::AsyncRead + Unpin>(
 ) -> Result<Value, JsonRpcError> {
     let mut header_line = String::new();
     reader.read_line(&mut header_line).await?;
-    
+
     let content_length = header_line
         .strip_prefix("Content-Length: ")
         .or_else(|| header_line.strip_prefix("Content-length: "))
         .and_then(|s| s.trim().trim_end_matches('\r').parse::<usize>().ok())
         .ok_or(JsonRpcError::InvalidContentLength(header_line))?;
-    
+
     let mut blank = [0u8; 2];
     reader.read_exact(&mut blank).await?;
-    
+
     let mut body = vec![0u8; content_length];
     reader.read_exact(&mut body).await?;
-    
+
     let response: Value = serde_json::from_slice(&body)?;
     Ok(response)
 }

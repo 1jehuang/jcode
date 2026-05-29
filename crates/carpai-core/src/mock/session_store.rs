@@ -1,8 +1,8 @@
+use async_trait::async_trait;
+use carpai_internal::*;
 use std::collections::HashMap;
 use std::sync::Arc;
-use async_trait::async_trait;
 use tokio::sync::RwLock;
-use carpai_internal::*;
 
 pub struct MockSessionStore {
     sessions: Arc<RwLock<HashMap<SessionId, Vec<StoredMessage>>>>,
@@ -144,10 +144,7 @@ impl SessionStore for MockSessionStore {
         Ok(metas.values().cloned().collect())
     }
 
-    async fn count_sessions(
-        &self,
-        _filter: &SessionFilter,
-    ) -> Result<usize, SessionError> {
+    async fn count_sessions(&self, _filter: &SessionFilter) -> Result<usize, SessionError> {
         let metas = self.metas.read().await;
         Ok(metas.len())
     }

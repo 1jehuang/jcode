@@ -14,7 +14,14 @@ pub struct CompletionCandidate {
 /// 候选类型 (供编辑器显示图标)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CandidateKind {
-    Function, Method, Variable, Field, Keyword, Snippet, Module, Type,
+    Function,
+    Method,
+    Variable,
+    Field,
+    Keyword,
+    Snippet,
+    Module,
+    Type,
 }
 
 /// LLM 候选生成器 trait — 供 jcode-completion 内部使用
@@ -62,7 +69,14 @@ impl CandidateGenerator for ProviderCandidateGenerator {
             prefix = context.prefix,
         );
 
-        match self.provider.complete_simple(&prompt, "You are a code completion engine. Output ONLY the completion text.").await {
+        match self
+            .provider
+            .complete_simple(
+                &prompt,
+                "You are a code completion engine. Output ONLY the completion text.",
+            )
+            .await
+        {
             Ok(text) => {
                 let cleaned = text.trim().to_string();
                 vec![CompletionCandidate {
@@ -84,7 +98,9 @@ pub struct DefaultCandidateGenerator;
 
 #[allow(dead_code)]
 impl DefaultCandidateGenerator {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 
     fn candidates_for_context(&self, ctx: &CompletionContext) -> Vec<CompletionCandidate> {
         let mut candidates = Vec::new();
@@ -95,7 +111,8 @@ impl DefaultCandidateGenerator {
                         text: method.to_string(),
                         label: method.trim_end_matches("()").to_string(),
                         detail: Some(method.to_string()),
-                        kind: CandidateKind::Method, score: 0.8,
+                        kind: CandidateKind::Method,
+                        score: 0.8,
                     });
                 }
             }
@@ -104,25 +121,38 @@ impl DefaultCandidateGenerator {
                     text: format!("{}::new()", ctx.prefix),
                     label: format!("{}::new()", ctx.prefix),
                     detail: Some("Construct a new instance".into()),
-                    kind: CandidateKind::Function, score: 0.9,
+                    kind: CandidateKind::Function,
+                    score: 0.9,
                 });
             }
             crate::ast_context::ScopeKind::Import => {
                 candidates.push(CompletionCandidate {
-                    text: "crate::".into(), label: "crate::".into(),
-                    detail: Some("current crate".into()), kind: CandidateKind::Module, score: 0.9,
+                    text: "crate::".into(),
+                    label: "crate::".into(),
+                    detail: Some("current crate".into()),
+                    kind: CandidateKind::Module,
+                    score: 0.9,
                 });
                 candidates.push(CompletionCandidate {
-                    text: "std::".into(), label: "std::".into(),
-                    detail: Some("standard library".into()), kind: CandidateKind::Module, score: 0.8,
+                    text: "std::".into(),
+                    label: "std::".into(),
+                    detail: Some("standard library".into()),
+                    kind: CandidateKind::Module,
+                    score: 0.8,
                 });
             }
             _ => {
-                for kw in &["let ", "fn ", "pub ", "struct ", "enum ", "impl ", "match ", "if ", "for ", "while "] {
+                for kw in &[
+                    "let ", "fn ", "pub ", "struct ", "enum ", "impl ", "match ", "if ", "for ",
+                    "while ",
+                ] {
                     if kw.starts_with(&ctx.prefix) || ctx.prefix.is_empty() {
                         candidates.push(CompletionCandidate {
-                            text: kw.to_string(), label: kw.trim().to_string(),
-                            detail: None, kind: CandidateKind::Keyword, score: 0.6,
+                            text: kw.to_string(),
+                            label: kw.trim().to_string(),
+                            detail: None,
+                            kind: CandidateKind::Keyword,
+                            score: 0.6,
                         });
                     }
                 }

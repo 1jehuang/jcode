@@ -51,6 +51,7 @@ impl DistributedInferenceScheduler {
             routing_strategy: match config.scheduling.routing_strategy.as_str() {
                 "random" => RoutingStrategy::Randomized,
                 "round_robin" => RoutingStrategy::RoundRobin,
+                "session_affinity" => RoutingStrategy::SessionAffinity,
                 _ => RoutingStrategy::DynamicProgramming,
             },
             heartbeat_timeout_secs: config.scheduling.heartbeat_timeout_secs,

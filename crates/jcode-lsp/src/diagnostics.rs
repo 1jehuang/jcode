@@ -29,7 +29,7 @@ use lsp_types::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{RwLock, broadcast};
 use tracing::{debug, warn};
 
 /// 诊断严重级别（用于排序）
@@ -59,16 +59,16 @@ impl From<lsp_types::DiagnosticSeverity> for DiagnosticSeverity {
 pub struct EnhancedDiagnostic {
     /// 原始诊断
     diagnostic: Diagnostic,
-    
+
     /// 来源文件 URI
     uri: Url,
-    
+
     /// 接收时间戳
     received_at: std::time::Instant,
-    
+
     /// 是否已读
     is_read: bool,
-    
+
     /// 关联的代码操作建议
     quick_fixes: Vec<CodeAction>,
 }
@@ -77,19 +77,19 @@ pub struct EnhancedDiagnostic {
 struct FileDiagnosticsState {
     /// 当前活跃的诊断列表
     diagnostics: Vec<EnhancedDiagnostic>,
-    
+
     /// 诊断哈希集合（用于快速去重）
     diagnostics_hash: HashSet<u64>,
-    
+
     /// 错误计数
     error_count: usize,
-    
+
     /// 警告计数
     warning_count: usize,
-    
+
     /// 最后更新时间
     last_updated: std::time::Instant,
-    
+
     /// 版本号（每次变更 +1）
     version: u64,
 }
@@ -115,12 +115,10 @@ pub enum DiagnosticEvent {
         uri: String,
         diagnostics: Vec<EnhancedDiagnostic>,
     },
-    
+
     /// 诊断被清除
-    DiagnosticsCleared {
-        uri: String,
-    },
-    
+    DiagnosticsCleared { uri: String },
+
     /// 诊断统计更新
     StatsUpdated {
         total_errors: usize,
@@ -132,20 +130,19 @@ pub enum DiagnosticEvent {
 pub struct DiagnosticsManager {
     /// 每个文件的诊断状态
     file_states: Arc<RwLock<HashMap<Url, FileDiagnosticsState>>>,
-    
+
     /// 事件广播通道 (用于实时推送)
     event_sender: broadcast::Sender<DiagnosticEvent>,
-    
+
     /// 全局统计
     global_stats: Arc<RwLock<GlobalStats>>,
-    
+
     /// 配置选项
     config: DiagnosticsConfig,
 }
 
 #[allow(dead_code)]
-#[derive(Debug, Clone)]
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub struct GlobalStats {
     pub total_files: usize,
     pub total_errors: usize,
@@ -154,20 +151,19 @@ pub struct GlobalStats {
     pub total_info: usize,
 }
 
-
 /// 配置选项
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct DiagnosticsConfig {
     /// 最大缓存文件数
     max_cached_files: usize,
-    
+
     /// 诊断过期时间 (None = 不过期)
     ttl: Option<std::time::Duration>,
-    
+
     /// 是否启用广播
     enable_broadcast: bool,
-    
+
     /// 广播通道容量
     broadcast_capacity: usize,
 }
@@ -225,11 +221,12 @@ impl DiagnosticsManager {
         );
 
         let mut states = self.file_states.write().await;
-        
+
         // 获取或创建文件状态
-        let state = states.entry(uri.clone())
+        let state = states
+            .entry(uri.clone())
             .or_insert_with(FileDiagnosticsState::default);
-        
+
         // 清除旧诊断
         state.diagnostics.clear();
         state.diagnostics_hash.clear();
@@ -238,14 +235,15 @@ impl DiagnosticsManager {
 
         // 处理新诊断（带去重和增强）
         let mut enhanced_diagnostics = vec![];
-        
+
         for diag in diagnostics {
             let hash = self.compute_diagnostic_hash(uri, diag);
-            
+
             if !state.diagnostics_hash.contains(&hash) {
                 state.diagnostics_hash.insert(hash);
-                
-                let severity = diag.severity
+
+                let severity = diag
+                    .severity
                     .map(DiagnosticSeverity::from)
                     .unwrap_or(DiagnosticSeverity::Error);
 
@@ -279,10 +277,12 @@ impl DiagnosticsManager {
 
         // 发送事件通知
         if self.config.enable_broadcast && !enhanced_diagnostics.is_empty() {
-            let _ = self.event_sender.send(DiagnosticEvent::DiagnosticsReceived {
-                uri: uri.to_string(),
-                diagnostics: enhanced_diagnostics.clone(),
-            });
+            let _ = self
+                .event_sender
+                .send(DiagnosticEvent::DiagnosticsReceived {
+                    uri: uri.to_string(),
+                    diagnostics: enhanced_diagnostics.clone(),
+                });
         } else if diagnostics.is_empty() {
             let _ = self.event_sender.send(DiagnosticEvent::DiagnosticsCleared {
                 uri: uri.to_string(),
@@ -296,7 +296,8 @@ impl DiagnosticsManager {
     pub async fn get_file_diagnostics(&self, uri: &str) -> Vec<EnhancedDiagnostic> {
         if let Ok(url) = Url::parse(uri) {
             let states = self.file_states.read().await;
-            states.get(&url)
+            states
+                .get(&url)
                 .map(|s| s.diagnostics.clone())
                 .unwrap_or_default()
         } else {
@@ -347,9 +348,7 @@ impl DiagnosticsManager {
             let mut states = self.file_states.write().await;
             let before = states.len();
 
-            states.retain(|_uri, state| {
-                state.last_updated.elapsed() < ttl
-            });
+            states.retain(|_uri, state| state.last_updated.elapsed() < ttl);
 
             let removed = before - states.len();
             if removed > 0 {
@@ -365,7 +364,8 @@ impl DiagnosticsManager {
     /// 获取所有有错误的文件列表
     pub async fn get_files_with_errors(&self) -> Vec<(String, usize)> {
         let states = self.file_states.read().await;
-        states.iter()
+        states
+            .iter()
             .filter(|(_uri_ref, state_ref)| state_ref.error_count > 0)
             .map(|(uri_ref, state_ref)| (uri_ref.to_string(), state_ref.error_count))
             .collect()
@@ -374,15 +374,15 @@ impl DiagnosticsManager {
     // --- 内部方法 -------------------------
 
     fn compute_diagnostic_hash(&self, uri: &Url, diag: &Diagnostic) -> u64 {
-        use std::hash::{Hash, Hasher};
         use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
 
         let mut hasher = DefaultHasher::new();
         uri.hash(&mut hasher);
         diag.range.hash(&mut hasher);
         diag.code.as_ref().hash(&mut hasher);
         diag.message.hash(&mut hasher);
-        
+
         // 手动计算 severity 的 hash（因为 DiagnosticSeverity 没有实现 Hash）
         if let Some(severity) = &diag.severity {
             // 使用 match 来获取内部值（避免访问私有字段）
@@ -397,7 +397,7 @@ impl DiagnosticsManager {
         } else {
             (-1i64).hash(&mut hasher); // None 的情况
         }
-        
+
         hasher.finish()
     }
 
@@ -414,9 +414,11 @@ impl DiagnosticsManager {
         for (_uri, state) in states.iter() {
             stats.total_errors += state.error_count;
             stats.total_warnings += state.warning_count;
-            
+
             for diag in &state.diagnostics {
-                match diag.diagnostic.severity
+                match diag
+                    .diagnostic
+                    .severity
                     .map(DiagnosticSeverity::from)
                     .unwrap_or(DiagnosticSeverity::Error)
                 {
@@ -569,7 +571,7 @@ impl QuickFixEngine {
             config,
             fix_patterns: Arc::new(RwLock::new(Vec::new())),
         };
-        
+
         let _ = engine.register_builtin_patterns();
         engine
     }
@@ -604,7 +606,8 @@ impl QuickFixEngine {
             // Python IndentationError
             FixPattern {
                 category: FixCategory::StyleViolation,
-                pattern: regex::Regex::new(r"IndentationError.*expected an indented block").unwrap(),
+                pattern: regex::Regex::new(r"IndentationError.*expected an indented block")
+                    .unwrap(),
                 fix_template: "    ".to_string(),
                 confidence: 0.85,
                 description: "Add indentation to block".to_string(),
@@ -618,7 +621,7 @@ impl QuickFixEngine {
                 description: "Define the undefined variable".to_string(),
             },
         ];
-        
+
         *self.fix_patterns.write().await = patterns;
     }
 
@@ -630,21 +633,21 @@ impl QuickFixEngine {
         _language: &str,
     ) -> QuickFixResult {
         debug!("Analyzing errors for quick fix suggestions...");
-        
+
         let mut fixes = Vec::new();
         let patterns = self.fix_patterns.read().await;
-        
+
         for pattern in patterns.iter() {
             if let Some(caps) = pattern.pattern.captures(error_output) {
-                let var_name = caps.get(1)
+                let var_name = caps
+                    .get(1)
                     .map(|m| m.as_str().to_string())
                     .unwrap_or_default();
-                
-                let fixed_code = pattern.fix_template
-                    .replace("${var}", &var_name);
-                
+
+                let fixed_code = pattern.fix_template.replace("${var}", &var_name);
+
                 let line = self.extract_line_number(error_output);
-                
+
                 fixes.push(FixSuggestion {
                     fix_type: pattern.category,
                     title: format!("{}: {}", pattern.description, var_name),
@@ -662,7 +665,7 @@ impl QuickFixEngine {
                 });
             }
         }
-        
+
         // 按置信度和类别排序
         fixes.sort_by(|a, b| {
             b.confidence
@@ -670,12 +673,12 @@ impl QuickFixEngine {
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| a.fix_type.cmp(&b.fix_type))
         });
-        
+
         // 限制数量
         if fixes.len() > self.config.max_fixes_per_file {
             fixes.truncate(self.config.max_fixes_per_file);
         }
-        
+
         QuickFixResult {
             has_fixes: !fixes.is_empty(),
             fixes,
@@ -685,22 +688,18 @@ impl QuickFixEngine {
     }
 
     /// 应用单个修复
-    pub fn apply_fix(
-        &self,
-        content: &str,
-        fix: &FixSuggestion,
-    ) -> Result<String, String> {
+    pub fn apply_fix(&self, content: &str, fix: &FixSuggestion) -> Result<String, String> {
         if !fix.auto_applicable {
             return Err("Fix not auto-applicable (confidence too low)".to_string());
         }
-        
+
         if let Some(line_num) = fix.line {
             let lines: Vec<&str> = content.lines().collect();
-            
+
             if line_num > 0 && (line_num as usize) <= lines.len() {
                 let target_line_idx = (line_num - 1) as usize;
                 let original_line = lines[target_line_idx];
-                
+
                 let new_line = match fix.fix_type {
                     FixCategory::CompilationError => {
                         if !fix.fixed_code.is_empty() {
@@ -712,17 +711,17 @@ impl QuickFixEngine {
                     FixCategory::LintWarning => original_line.to_string(),
                     _ => original_line.to_string(),
                 };
-                
+
                 let mut result = lines[..target_line_idx].join("\n");
                 result.push('\n');
                 result.push_str(&new_line);
                 result.push('\n');
                 result.push_str(&lines[(target_line_idx + 1)..].join("\n"));
-                
+
                 return Ok(result);
             }
         }
-        
+
         Err("Cannot apply fix: invalid line number or content".to_string())
     }
 
@@ -734,7 +733,7 @@ impl QuickFixEngine {
     ) -> Result<(String, Vec<usize>), String> {
         let mut current_content = content.to_string();
         let mut applied_indices = Vec::new();
-        
+
         for (idx, fix) in fixes.iter().enumerate() {
             match self.apply_fix(&current_content, fix) {
                 Ok(new_content) => {
@@ -746,7 +745,7 @@ impl QuickFixEngine {
                 }
             }
         }
-        
+
         if applied_indices.is_empty() {
             Err("No fixes could be applied".to_string())
         } else {
@@ -757,8 +756,9 @@ impl QuickFixEngine {
     /// 从错误输出中提取行号
     fn extract_line_number(&self, output: &str) -> Option<u32> {
         let line_re = regex::Regex::new(r"-->\s*.+?:(\d+):\d+").unwrap();
-        
-        line_re.captures(output)
+
+        line_re
+            .captures(output)
             .and_then(|caps| caps.get(1))
             .and_then(|m| m.as_str().parse::<u32>().ok())
     }
@@ -776,19 +776,13 @@ mod tests {
             uri: Url::parse("file:///test.rs").unwrap(),
             diagnostics: vec![
                 lsp_types::Diagnostic {
-                    range: Range::new(
-                        Position::new(10, 5),
-                        Position::new(10, 20),
-                    ),
+                    range: Range::new(Position::new(10, 5), Position::new(10, 20)),
                     severity: Some(lsp_types::DiagnosticSeverity::ERROR),
                     message: "Missing semicolon".to_string(),
                     ..Default::default()
                 },
                 lsp_types::Diagnostic {
-                    range: Range::new(
-                        Position::new(15, 0),
-                        Position::new(15, 8),
-                    ),
+                    range: Range::new(Position::new(15, 0), Position::new(15, 8)),
                     severity: Some(lsp_types::DiagnosticSeverity::WARNING),
                     message: "Unused variable".to_string(),
                     ..Default::default()
@@ -813,17 +807,12 @@ mod tests {
 
         let params = PublishDiagnosticsParams {
             uri: Url::parse("file:///test.rs").unwrap(),
-            diagnostics: vec![
-                lsp_types::Diagnostic {
-                    range: Range::new(
-                        Position::new(0, 0),
-                        Position::new(0, 5),
-                    ),
-                    severity: Some(lsp_types::DiagnosticSeverity::ERROR),
-                    message: "Error".to_string(),
-                    ..Default::default()
-                },
-            ],
+            diagnostics: vec![lsp_types::Diagnostic {
+                range: Range::new(Position::new(0, 0), Position::new(0, 5)),
+                severity: Some(lsp_types::DiagnosticSeverity::ERROR),
+                message: "Error".to_string(),
+                ..Default::default()
+            }],
             version: None,
         };
 
@@ -847,17 +836,12 @@ mod tests {
 
         let params = PublishDiagnosticsParams {
             uri: Url::parse("file:///test.rs").unwrap(),
-            diagnostics: vec![
-                lsp_types::Diagnostic {
-                    range: Range::new(
-                        Position::new(0, 0),
-                        Position::new(0, 4),
-                    ),
-                    severity: Some(lsp_types::DiagnosticSeverity::ERROR),
-                    message: "Test".to_string(),
-                    ..Default::default()
-                },
-            ],
+            diagnostics: vec![lsp_types::Diagnostic {
+                range: Range::new(Position::new(0, 0), Position::new(0, 4)),
+                severity: Some(lsp_types::DiagnosticSeverity::ERROR),
+                message: "Test".to_string(),
+                ..Default::default()
+            }],
             version: None,
         };
 

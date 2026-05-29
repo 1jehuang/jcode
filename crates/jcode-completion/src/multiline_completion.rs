@@ -58,7 +58,11 @@ impl MultilineCompleter {
     }
 
     /// Convert a single-line completion to multi-line snippet
-    pub fn expand_to_multiline(&self, candidate: &CompletionCandidate, context: &str) -> MultilineSnippet {
+    pub fn expand_to_multiline(
+        &self,
+        candidate: &CompletionCandidate,
+        context: &str,
+    ) -> MultilineSnippet {
         let text = &candidate.text;
 
         // Check if already multi-line
@@ -133,7 +137,10 @@ impl MultilineCompleter {
         snippet: &'a MultilineSnippet,
         current_tab_stop: usize,
     ) -> Option<&'a Placeholder> {
-        snippet.placeholders.iter().find(|p| p.tab_stop > current_tab_stop)
+        snippet
+            .placeholders
+            .iter()
+            .find(|p| p.tab_stop > current_tab_stop)
     }
 
     /// Apply user input to a placeholder
@@ -156,10 +163,9 @@ impl MultilineCompleter {
             let new_len = value.len();
             let offset_diff = new_len as i32 - old_len as i32;
 
-            snippet.resolved.replace_range(
-                start_pos..start_pos + old_len,
-                value,
-            );
+            snippet
+                .resolved
+                .replace_range(start_pos..start_pos + old_len, value);
 
             // Update subsequent placeholder positions
             for (i, other) in snippet.placeholders.iter_mut().enumerate() {
@@ -179,40 +185,33 @@ impl MultilineCompleter {
         // Rust function template
         self.templates.insert(
             "fn".to_string(),
-            vec![
-                "fn ${1:name}(${2:params}) -> ${3:ReturnType} {\n    ${4:// body}\n}".to_string(),
-            ],
+            vec!["fn ${1:name}(${2:params}) -> ${3:ReturnType} {\n    ${4:// body}\n}".to_string()],
         );
 
         // Rust struct template
         self.templates.insert(
             "struct".to_string(),
-            vec![
-                "struct ${1:Name} {\n    ${2:field}: ${3:Type},\n}".to_string(),
-            ],
+            vec!["struct ${1:Name} {\n    ${2:field}: ${3:Type},\n}".to_string()],
         );
 
         // Rust impl block
         self.templates.insert(
             "impl".to_string(),
-            vec![
-                "impl ${1:Type} {\n    ${2:// methods}\n}".to_string(),
-            ],
+            vec!["impl ${1:Type} {\n    ${2:// methods}\n}".to_string()],
         );
 
         // For loop
         self.templates.insert(
             "for".to_string(),
-            vec![
-                "for ${1:item} in ${2:collection} {\n    ${3:// body}\n}".to_string(),
-            ],
+            vec!["for ${1:item} in ${2:collection} {\n    ${3:// body}\n}".to_string()],
         );
 
         // Match expression
         self.templates.insert(
             "match".to_string(),
             vec![
-                "match ${1:expr} {\n    ${2:pattern} => ${3:result},\n    _ => ${4:default},\n}".to_string(),
+                "match ${1:expr} {\n    ${2:pattern} => ${3:result},\n    _ => ${4:default},\n}"
+                    .to_string(),
             ],
         );
 
@@ -249,11 +248,15 @@ impl MultilineCompleter {
         // Use context to select the best template variant
         // For example, if context contains "async", prefer async variants
         let selected_template = if context.contains("async") {
-            templates.iter().find(|t| t.contains("async"))
+            templates
+                .iter()
+                .find(|t| t.contains("async"))
                 .cloned()
                 .unwrap_or_else(|| templates.first().cloned().unwrap_or_default())
         } else if context.contains("Result") {
-            templates.iter().find(|t| t.contains("Result"))
+            templates
+                .iter()
+                .find(|t| t.contains("Result"))
                 .cloned()
                 .unwrap_or_else(|| templates.first().cloned().unwrap_or_default())
         } else {
@@ -284,7 +287,10 @@ impl MultilineCompleter {
     pub fn detect_indentation(&self, line_content: &str, cursor_column: usize) -> String {
         // Count leading spaces/tabs up to cursor
         let prefix = &line_content[..cursor_column.min(line_content.len())];
-        let indent_chars = prefix.chars().take_while(|c| c.is_whitespace()).collect::<String>();
+        let indent_chars = prefix
+            .chars()
+            .take_while(|c| c.is_whitespace())
+            .collect::<String>();
 
         if indent_chars.is_empty() {
             "    ".to_string() // Default to 4 spaces
@@ -308,7 +314,8 @@ mod tests {
     #[test]
     fn test_parse_simple_snippet() {
         let completer = MultilineCompleter::new();
-        let snippet = completer.parse_snippet("fn ${1:name}() -> ${2:void} {\n    ${3:// body}\n}".to_string());
+        let snippet = completer
+            .parse_snippet("fn ${1:name}() -> ${2:void} {\n    ${3:// body}\n}".to_string());
 
         assert_eq!(snippet.placeholders.len(), 3);
         assert_eq!(snippet.placeholders[0].tab_stop, 1);

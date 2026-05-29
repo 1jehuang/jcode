@@ -23,14 +23,22 @@ pub struct CommitStats {
 
 impl CommitResult {
     pub fn new(diff: UnifiedDiff, processed: Vec<ProcessedFile>) -> Self {
-        let success = processed.iter().all(|p| !p.new_content.is_empty() || std::path::Path::new(&p.path).exists());
+        let success = processed
+            .iter()
+            .all(|p| !p.new_content.is_empty() || std::path::Path::new(&p.path).exists());
         let stats = CommitStats {
             files_modified: processed.len(),
             total_additions: diff.total_additions,
             total_deletions: diff.total_deletions,
             ..Default::default()
         };
-        Self { diff, processed_files: processed, success, stats, error: None }
+        Self {
+            diff,
+            processed_files: processed,
+            success,
+            stats,
+            error: None,
+        }
     }
 
     pub fn failed(error: String) -> Self {
@@ -111,7 +119,8 @@ impl AtomicCommit {
                     self.cleanup_temp_files(&temp_paths).await;
                     return Err(anyhow::anyhow!(
                         "Phase 1 failed: cannot write temp file for {:?}: {}",
-                        target, e
+                        target,
+                        e
                     ));
                 }
             }
@@ -126,7 +135,9 @@ impl AtomicCommit {
                     // Try to clean up remaining temp files
                     tracing::error!(
                         "Phase 2 failed: cannot rename {:?} to {:?}: {}",
-                        temp, target, e
+                        temp,
+                        target,
+                        e
                     );
                     // Continue trying other renames — partial application is better than nothing
                 }

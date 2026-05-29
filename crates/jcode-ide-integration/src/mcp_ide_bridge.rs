@@ -17,7 +17,7 @@
 //! }
 //! ```
 
-use crate::types::{DetectedIdeInfo, McpIdeConfig, IdeType};
+use crate::types::{DetectedIdeInfo, IdeType, McpIdeConfig};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,7 +29,7 @@ use tokio::sync::RwLock;
 // ============================================================================
 
 /// 动态 MCP 配置 (包含 IDE 桥接)
-/// 
+///
 /// 对应 Claude Code 的 `dynamicMCP` 配置结构
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -37,7 +37,7 @@ pub struct DynamicMcpConfig {
     /// IDE 桥接配置 (运行时动态注册)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ide: Option<McpIdeConfig>,
-    
+
     /// 其他 MCP servers (静态配置)
     #[serde(default)]
     pub servers: std::collections::HashMap<String, McpServerConfig>,
@@ -49,12 +49,12 @@ pub struct McpServerConfig {
     /// server 类型: stdio / sse / ws-ide
     #[serde(rename = "type")]
     pub mcp_type: String,
-    
+
     /// 连接 URL 或命令
     pub url: Option<String>,
     pub command: Option<String>,
     pub args: Option<Vec<String>>,
-    
+
     /// 环境变量
     #[serde(default)]
     pub env: std::collections::HashMap<String, String>,
@@ -79,46 +79,46 @@ impl Default for DynamicMcpConfig {
 pub enum IdeRpcMethod {
     /// 获取编辑器中打开的文件列表
     GetOpenFiles,
-    
+
     /// 获取当前活动文件的 URI
     GetActiveFile,
-    
+
     /// 获取选中的文本范围
     GetSelection,
-    
+
     /// 获取光标位置
     GetCursorLocation,
-    
+
     /// 获取扩展列表
     GetExtensions,
-    
+
     /// 安装扩展
     InstallExtension,
-    
+
     /// 显示信息消息
     ShowInformationMessage,
-    
+
     /// 显示警告消息
     ShowWarningMessage,
-    
+
     /// 显示错误消息
     ShowErrorMessage,
-    
+
     /// 显示输入框
     ShowInputBox,
-    
+
     /// 打开文件并定位到指定位置
     OpenFileAtLocation,
-    
+
     /// 应用文本编辑 (diff 格式)
     ApplyEdit,
-    
+
     /// 执行命令 (如 format document)
     ExecuteCommand,
-    
+
     /// 获取文档诊断
     GetDiagnostics,
-    
+
     /// 获取符号引用
     FindReferences,
 }
@@ -225,13 +225,13 @@ pub struct TextEditOperation {
 pub struct McpIdeBridge {
     /// 当前已桥接的 IDE 信息
     ide_info: Arc<RwLock<Option<DetectedIdeInfo>>>,
-    
+
     /// MCP 动态配置
     mcp_config: Arc<RwLock<DynamicMcpConfig>>,
-    
+
     /// 可用的 RPC 方法集合
     available_methods: Arc<RwLock<std::collections::HashSet<IdeRpcMethod>>>,
-    
+
     /// HTTP 客户端 (用于向 IDE 发送 JSON-RPC 请求)
     http_client: Arc<reqwest::Client>,
 }
@@ -242,14 +242,12 @@ impl McpIdeBridge {
         Self {
             ide_info: Arc::new(RwLock::new(None)),
             mcp_config: Arc::new(RwLock::new(DynamicMcpConfig::default())),
-            available_methods: Arc::new(RwLock::new(
-                IdeRpcMethod::all().iter().copied().collect()
-            )),
+            available_methods: Arc::new(RwLock::new(IdeRpcMethod::all().iter().copied().collect())),
             http_client: Arc::new(
                 reqwest::Client::builder()
                     .timeout(std::time::Duration::from_secs(30))
                     .build()
-                    .expect("Failed to create HTTP client")
+                    .expect("Failed to create HTTP client"),
             ),
         }
     }
@@ -331,26 +329,22 @@ impl McpIdeBridge {
     ) -> Result<IdeRpcResponse<T>> {
         // 检查是否有已注册的 IDE
         let config = self.mcp_config.read().await;
-        let ide_config = config.ide.as_ref().ok_or_else(|| {
-            anyhow::anyhow!("No IDE registered. Call register_ide() first.")
-        })?;
+        let ide_config = config
+            .ide
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No IDE registered. Call register_ide() first."))?;
 
         let method_str = method.as_str();
         let url = ide_config.url.trim_end_matches('/').to_string();
 
-        tracing::debug!(
-            "IDE RPC call -> {}: {:?} via {}",
-            method_str,
-            params,
-            url
-        );
+        tracing::debug!("IDE RPC call -> {}: {:?} via {}", method_str, params, url);
 
         // 根据 IDE 类型选择传输方式
         let response = match ide_config.mcp_type.as_str() {
             t if t.contains("sse") || t.contains("http") => {
                 // SSE/HTTP 传输: POST /message?sessionId=<id>
                 let message_url = format!("{}/message", url);
-                
+
                 let request_body = serde_json::json!({
                     "jsonrpc": "2.0",
                     "id": 1,
@@ -358,8 +352,7 @@ impl McpIdeBridge {
                     "params": params,
                 });
 
-                let mut req = self.http_client.post(&message_url)
-                    .json(&request_body);
+                let mut req = self.http_client.post(&message_url).json(&request_body);
 
                 // Add auth token if available
                 if let Some(token) = &ide_config.auth_token {
@@ -401,15 +394,16 @@ impl McpIdeBridge {
                     "params": params,
                 });
 
-                let resp = self.http_client.post(&message_url)
+                let resp = self
+                    .http_client
+                    .post(&message_url)
                     .json(&request_body)
                     .send()
                     .await
-                    .map_err(|e| {
-                        anyhow::anyhow!("IDE RPC (WS fallback) failed: {}", e)
-                    })?;
+                    .map_err(|e| anyhow::anyhow!("IDE RPC (WS fallback) failed: {}", e))?;
 
-                resp.json::<serde_json::Value>().await
+                resp.json::<serde_json::Value>()
+                    .await
                     .map_err(|e| anyhow::anyhow!("IDE RPC response parse error: {}", e))?
             }
             _ => {
@@ -422,7 +416,9 @@ impl McpIdeBridge {
                     "params": params,
                 });
 
-                let resp = self.http_client.post(&full_url)
+                let resp = self
+                    .http_client
+                    .post(&full_url)
                     .json(&request_body)
                     .send()
                     .await
@@ -430,7 +426,8 @@ impl McpIdeBridge {
                         anyhow::anyhow!("IDE RPC HTTP call to '{}' failed: {}", full_url, e)
                     })?;
 
-                resp.json::<serde_json::Value>().await
+                resp.json::<serde_json::Value>()
+                    .await
                     .map_err(|e| anyhow::anyhow!("IDE RPC response parse error: {}", e))?
             }
         };
@@ -438,7 +435,10 @@ impl McpIdeBridge {
         // 解析 JSON-RPC 响应
         if let Some(error) = response.get("error") {
             let code = error.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
-            let message = error.get("message").and_then(|m| m.as_str()).unwrap_or("Unknown error");
+            let message = error
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("Unknown error");
             return Ok(IdeRpcResponse {
                 success: false,
                 data: None,
@@ -447,8 +447,13 @@ impl McpIdeBridge {
         }
 
         if let Some(result) = response.get("result") {
-            let data: T = serde_json::from_value(result.clone())
-                .map_err(|e| anyhow::anyhow!("Failed to deserialize RPC result for '{}': {}", method_str, e))?;
+            let data: T = serde_json::from_value(result.clone()).map_err(|e| {
+                anyhow::anyhow!(
+                    "Failed to deserialize RPC result for '{}': {}",
+                    method_str,
+                    e
+                )
+            })?;
             return Ok(IdeRpcResponse {
                 success: true,
                 data: Some(data),
@@ -493,16 +498,24 @@ impl McpIdeBridge {
             IdeRpcMethod::GetOpenFiles => "Get the list of currently open files in the IDE",
             IdeRpcMethod::GetActiveFile => "Get the URI of the currently active/visible file",
             IdeRpcMethod::GetSelection => "Get the currently selected text range in the editor",
-            IdeRpcMethod::GetCursorLocation => "Get the cursor position (line, column) in the active file",
+            IdeRpcMethod::GetCursorLocation => {
+                "Get the cursor position (line, column) in the active file"
+            }
             IdeRpcMethod::GetExtensions => "List installed IDE extensions and their status",
             IdeRpcMethod::InstallExtension => "Install an extension by ID into the connected IDE",
-            IdeRpcMethod::ShowInformationMessage => "Display an informational message/notification in the IDE",
+            IdeRpcMethod::ShowInformationMessage => {
+                "Display an informational message/notification in the IDE"
+            }
             IdeRpcMethod::ShowWarningMessage => "Display a warning message in the IDE",
             IdeRpcMethod::ShowErrorMessage => "Display an error message in the IDE",
             IdeRpcMethod::ShowInputBox => "Show an input box/prompt to the user in the IDE",
-            IdeRpcMethod::OpenFileAtLocation => "Open a specific file and navigate to a line/column position",
+            IdeRpcMethod::OpenFileAtLocation => {
+                "Open a specific file and navigate to a line/column position"
+            }
             IdeRpcMethod::ApplyEdit => "Apply a text edit (old_string -> new_string) to a file",
-            IdeRpcMethod::ExecuteCommand => "Execute an IDE command (e.g., 'editor.action.formatDocument')",
+            IdeRpcMethod::ExecuteCommand => {
+                "Execute an IDE command (e.g., 'editor.action.formatDocument')"
+            }
             IdeRpcMethod::GetDiagnostics => "Get diagnostics (errors/warnings) for a specific file",
             IdeRpcMethod::FindReferences => "Find all references to a symbol at a given location",
         }
@@ -533,10 +546,10 @@ impl Default for McpIdeBridge {
 pub struct McpToolDefinition {
     /// 工具名称 (如 "ide_get_open_files")
     pub name: String,
-    
+
     /// 工具描述
     pub description: &'static str,
-    
+
     /// 输入参数 JSON Schema
     pub input_schema: serde_json::Value,
 }

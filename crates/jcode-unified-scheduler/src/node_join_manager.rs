@@ -12,10 +12,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
-use tracing::{info, warn, debug, error};
+use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
-use crate::{NodeId, NodeHardwareInfo, SchedulerError};
+use crate::{NodeHardwareInfo, NodeId, SchedulerError};
 
 // ============================================================================
 // Node Join States
@@ -40,7 +40,10 @@ pub enum NodeJoinState {
 
 impl NodeJoinState {
     pub fn is_terminal(&self) -> bool {
-        matches!(self, NodeJoinState::Integrated | NodeJoinState::Failed { .. })
+        matches!(
+            self,
+            NodeJoinState::Integrated | NodeJoinState::Failed { .. }
+        )
     }
 }
 
@@ -261,8 +264,15 @@ impl NodeJoinManager {
     }
 
     /// Start the node join process
-    pub async fn start_join(&mut self, node_id: NodeId, hardware: NodeHardwareInfo) -> Result<Uuid, SchedulerError> {
-        info!("[NodeJoinManager] Starting join process for node {}", node_id);
+    pub async fn start_join(
+        &mut self,
+        node_id: NodeId,
+        hardware: NodeHardwareInfo,
+    ) -> Result<Uuid, SchedulerError> {
+        info!(
+            "[NodeJoinManager] Starting join process for node {}",
+            node_id
+        );
 
         let status = NodeJoinStatus::new(node_id);
         let join_id = status.join_id;
@@ -292,7 +302,7 @@ impl NodeJoinManager {
                     );
                     self.fail_join(join_id, "Quality score below threshold".to_string());
                     return Err(SchedulerError::AllocationFailed(
-                        "Node quality too low".to_string()
+                        "Node quality too low".to_string(),
                     ));
                 }
 
@@ -302,7 +312,10 @@ impl NodeJoinManager {
                 Ok(join_id)
             }
             Err(e) => {
-                error!("[NodeJoinManager] Probe failed for node {}: {:?}", node_id, e);
+                error!(
+                    "[NodeJoinManager] Probe failed for node {}: {:?}",
+                    node_id, e
+                );
                 self.fail_join(join_id, format!("Probe failed: {:?}", e));
                 Err(e)
             }
@@ -310,7 +323,11 @@ impl NodeJoinManager {
     }
 
     /// Run capability probes on the new node
-    async fn run_probes(&self, node_id: NodeId, hardware: &NodeHardwareInfo) -> Result<ProbeResult, SchedulerError> {
+    async fn run_probes(
+        &self,
+        node_id: NodeId,
+        hardware: &NodeHardwareInfo,
+    ) -> Result<ProbeResult, SchedulerError> {
         debug!("[NodeJoinManager] Running probes for node {}", node_id);
 
         // Simulate VRAM probe (in production, this would run actual benchmarks)
@@ -357,19 +374,22 @@ impl NodeJoinManager {
         info!("[NodeJoinManager] Starting warmup for node {}", node_id);
 
         let total_stages = self.warmup_config.warmup_stages;
-        let stage_duration = Duration::from_secs(
-            self.warmup_config.warmup_duration_secs / total_stages as u64
-        );
+        let stage_duration =
+            Duration::from_secs(self.warmup_config.warmup_duration_secs / total_stages as u64);
 
         for stage in 0..total_stages {
             // Update status to warming up
             if let Some(status) = self.active_joins.get_mut(&join_id) {
-                let traffic_pct = self.warmup_config.stage_traffic_pcts
+                let traffic_pct = self
+                    .warmup_config
+                    .stage_traffic_pcts
                     .get(stage as usize)
                     .copied()
                     .unwrap_or(((stage + 1) * 100 / total_stages) as u8);
 
-                status.state = NodeJoinState::WarmingUp { progress_pct: traffic_pct };
+                status.state = NodeJoinState::WarmingUp {
+                    progress_pct: traffic_pct,
+                };
                 status.warmup_progress = Some(WarmupProgress {
                     current_stage: stage + 1,
                     total_stages,
@@ -383,7 +403,10 @@ impl NodeJoinManager {
 
                 info!(
                     "[NodeJoinManager] Node {} warmup stage {}/{}: {}% traffic",
-                    node_id, stage + 1, total_stages, traffic_pct
+                    node_id,
+                    stage + 1,
+                    total_stages,
+                    traffic_pct
                 );
             }
 
@@ -423,12 +446,18 @@ impl NodeJoinManager {
     /// Fail a join operation
     fn fail_join(&mut self, join_id: Uuid, reason: String) {
         if let Some(status) = self.active_joins.get_mut(&join_id) {
-            status.state = NodeJoinState::Failed { reason: reason.clone() };
+            status.state = NodeJoinState::Failed {
+                reason: reason.clone(),
+            };
             status.error = Some(reason);
             status.updated_at = Instant::now();
 
             let node_id = status.node_id;
-            warn!("[NodeJoinManager] Join failed for node {}: {}", node_id, status.error.as_ref().unwrap());
+            warn!(
+                "[NodeJoinManager] Join failed for node {}: {}",
+                node_id,
+                status.error.as_ref().unwrap()
+            );
 
             // Move to completed joins (with failure status)
             let status = self.active_joins.remove(&join_id).unwrap();
@@ -492,7 +521,11 @@ mod tests {
         };
 
         let score = probe.calculate_quality_score();
-        assert!(score > 50.0, "Expected reasonable quality score, got {}", score);
+        assert!(
+            score > 50.0,
+            "Expected reasonable quality score, got {}",
+            score
+        );
         assert!(score <= 100.0, "Score should be <= 100");
     }
 
@@ -501,9 +534,18 @@ mod tests {
         assert_eq!(NodeJoinState::Discovered.is_terminal(), false);
         assert_eq!(NodeJoinState::Probing.is_terminal(), false);
         assert_eq!(NodeJoinState::ProbeComplete.is_terminal(), false);
-        assert_eq!(NodeJoinState::WarmingUp { progress_pct: 50 }.is_terminal(), false);
+        assert_eq!(
+            NodeJoinState::WarmingUp { progress_pct: 50 }.is_terminal(),
+            false
+        );
         assert_eq!(NodeJoinState::Integrated.is_terminal(), true);
-        assert_eq!(NodeJoinState::Failed { reason: "test".to_string() }.is_terminal(), true);
+        assert_eq!(
+            NodeJoinState::Failed {
+                reason: "test".to_string()
+            }
+            .is_terminal(),
+            true
+        );
     }
 
     #[tokio::test]

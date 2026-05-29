@@ -10,28 +10,36 @@
 //! 3. 确保修改不会破坏现有功能
 //! 4. 添加调试断点以便后续观察
 
+use jcode_rag::{
+    DebuggingConfig,
+    EditingConfig,
+
+    // Layer 1: 感知层
+    GlobalSymbolIndexer,
+    IndexingConfig,
+
+    // Layer 2: 检索层
+    MultiEngineRetriever,
+    // Layer 4: 验证层
+    MultiLanguageValidator,
+    // Layer 5: 调试层
+    ObservabilityManager,
+    OrchestratorConfig,
+    Priority,
+    // 核心编排器
+    RagToolchainOrchestrator,
+    RetrievalConfig,
+
+    // Layer 3: 编辑层
+    SafeEditor,
+    SafetyMode,
+
+    SurgicalRequest,
+    TargetScope,
+    ValidationConfig,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
-use jcode_rag::{
-    // 核心编排器
-    RagToolchainOrchestrator, OrchestratorConfig, SurgicalRequest, TargetScope,
-    Priority, SafetyMode,
-    
-    // Layer 1: 感知层
-    GlobalSymbolIndexer, IndexingConfig,
-    
-    // Layer 2: 检索层
-    MultiEngineRetriever, RetrievalConfig,
-    
-    // Layer 3: 编辑层
-    SafeEditor, EditingConfig,
-    
-    // Layer 4: 验证层
-    MultiLanguageValidator, ValidationConfig,
-    
-    // Layer 5: 调试层
-    ObservabilityManager, DebuggingConfig,
-};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -44,7 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("=".repeat(60));
 
     // ============== 第1步: 初始化各层 ==============
-    
+
     println!("\n📋 Step 1: Initializing all layers...");
 
     // Layer 1: 感知层 - 全局符号索引
@@ -104,15 +112,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("  ✅ Debugging layer initialized");
 
     // ============== 第2步: 构建索引 ==============
-    
+
     println!("\n🔍 Step 2: Building global index...");
-    
+
     let index_stats = indexer.build_full_index().await?;
-    
+
     println!(
         "  📊 Index built: {} symbols in {} files",
-        index_stats.total_symbols,
-        index_stats.total_files
+        index_stats.total_symbols, index_stats.total_files
     );
     println!(
         "  🌐 Languages detected: {:?}",
@@ -120,14 +127,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // ============== 第3步: 创建手术请求 ==============
-    
+
     println!("\n🎯 Step 3: Creating surgical request...");
-    
+
     let request = SurgicalRequest {
         request_id: "demo_001".to_string(),
-        intent: "Add logging to all authentication functions to track user login attempts".to_string(),
-        target: TargetScope::EntireProject { 
-            root: PathBuf::from(".") 
+        intent: "Add logging to all authentication functions to track user login attempts"
+            .to_string(),
+        target: TargetScope::EntireProject {
+            root: PathBuf::from("."),
         },
         priority: Priority::High,
         safety_mode: SafetyMode::Safe, // 安全模式，需要确认
@@ -141,9 +149,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("     Safety Mode: {:?}", request.safety_mode);
 
     // ============== 第4步: 创建编排器并执行手术 ==============
-    
+
     println!("\n⚙️  Step 4: Creating orchestrator and executing surgery...");
-    
+
     let orchestrator = RagToolchainOrchestrator::new(
         OrchestratorConfig {
             max_context_window_tokens: 8000,
@@ -151,11 +159,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             auto_commit: false, // 不自动提交，需人工审核
             ..Default::default()
         },
-        indexer.clone(),       // Layer 1
-        retriever.clone(),     // Layer 2
-        editor.clone(),        // Layer 3
-        validator.clone(),     // Layer 4
-        debugger.clone(),      // Layer 5
+        indexer.clone(),   // Layer 1
+        retriever.clone(), // Layer 2
+        editor.clone(),    // Layer 3
+        validator.clone(), // Layer 4
+        debugger.clone(),  // Layer 5
     );
 
     println!("  ✅ Orchestrator created");
@@ -182,57 +190,89 @@ fn print_surgical_result(result: &jcode_rag::SurgicalResult) {
     println!("╔══════════════════════════════════════════════════════╗");
     println!("║           SURGICAL RESULT REPORT                    ║");
     println!("╠══════════════════════════════════════════════════════╣");
-    
+
     println!("║ Request ID: {:^44} ║", result.request_id);
-    println!("║ Status: {:<6} {:^38} ║", 
-        if result.success { "✅ PASS" } else { "❌ FAIL" },
+    println!(
+        "║ Status: {:<6} {:^38} ║",
+        if result.success {
+            "✅ PASS"
+        } else {
+            "❌ FAIL"
+        },
         ""
     );
-    
+
     println!("╠══════════════════════════════════════════════════════╣");
     println!("║ EXECUTION PHASES:                                   ║");
     println!("+------------------------------------------------------+");
-    
+
     for (i, phase) in result.phases.iter().enumerate() {
         let phase_name = format!("{:?}", phase.phase);
         let status = if phase.passed { "✅" } else { "❌" };
-        
-        println!("| Phase {}: {:12} | {} | {:>6}ms | {:>3} warnings |",
+
+        println!(
+            "| Phase {}: {:12} | {} | {:>6}ms | {:>3} warnings |",
             i + 1,
             phase_name,
             status,
             phase.duration_ms,
             phase.warnings.len()
         );
-        
+
         // 显示关键信息
         match &phase.output {
-            jcode_rag::PhaseOutput::IndexingOutput { symbols_found, files_indexed, .. } => {
-                println!("|         +- Symbols: {}, Files: {}", symbols_found, files_indexed);
+            jcode_rag::PhaseOutput::IndexingOutput {
+                symbols_found,
+                files_indexed,
+                ..
+            } => {
+                println!(
+                    "|         +- Symbols: {}, Files: {}",
+                    symbols_found, files_indexed
+                );
             }
-            jcode_rag::PhaseOutput::RetrievalOutput { context_windows, .. } => {
+            jcode_rag::PhaseOutput::RetrievalOutput {
+                context_windows, ..
+            } => {
                 for ctx in context_windows {
-                    println!("|         +- Context: {} segments, {} tokens", 
+                    println!(
+                        "|         +- Context: {} segments, {} tokens",
                         ctx.segments.len(),
                         ctx.total_tokens
                     );
                 }
             }
-            jcode_rag::PhaseOutput::EditingOutput { diffs_generated, files_modified, .. } => {
-                println!("|         +- Diffs: {}, Files: {}", 
+            jcode_rag::PhaseOutput::EditingOutput {
+                diffs_generated,
+                files_modified,
+                ..
+            } => {
+                println!(
+                    "|         +- Diffs: {}, Files: {}",
                     diffs_generated.len(),
                     files_modified.len()
                 );
             }
-            jcode_rag::PhaseOutput::ValidationOutput { compilation_results, test_results, .. } => {
+            jcode_rag::PhaseOutput::ValidationOutput {
+                compilation_results,
+                test_results,
+                ..
+            } => {
                 let errors = compilation_results.iter().filter(|r| !r.success).count();
-                println!("|         +- Compilation errors: {}, Tests: {}", 
+                println!(
+                    "|         +- Compilation errors: {}, Tests: {}",
                     errors,
                     test_results.len()
                 );
             }
-            jcode_rag::PhaseOutput::DebuggingOutput { logs_injected, breakpoints_set, traces_captured, .. } => {
-                println!("|         +- Logs: {}, Breakpoints: {}, Traces: {}", 
+            jcode_rag::PhaseOutput::DebuggingOutput {
+                logs_injected,
+                breakpoints_set,
+                traces_captured,
+                ..
+            } => {
+                println!(
+                    "|         +- Logs: {}, Breakpoints: {}, Traces: {}",
                     logs_injected.len(),
                     breakpoints_set.len(),
                     traces_captured.len()
@@ -240,27 +280,39 @@ fn print_surgical_result(result: &jcode_rag::SurgicalResult) {
             }
         }
     }
-    
+
     println!("+------------------------------------------------------+");
-    
+
     println!("╠══════════════════════════════════════════════════════╣");
     println!("║ STATISTICS:                                          ║");
-    println!("║   Total Duration: {:>8}ms                          ║", result.stats.total_duration_ms);
-    println!("║   File I/O Ops:   {:>8}                            ║", result.stats.file_io_operations);
-    println!("║   Process Launch: {:>8}                            ║", result.stats.process_launches);
-    
+    println!(
+        "║   Total Duration: {:>8}ms                          ║",
+        result.stats.total_duration_ms
+    );
+    println!(
+        "║   File I/O Ops:   {:>8}                            ║",
+        result.stats.file_io_operations
+    );
+    println!(
+        "║   Process Launch: {:>8}                            ║",
+        result.stats.process_launches
+    );
+
     println!("╠══════════════════════════════════════════════════════╣");
     println!("║ IMPACT ANALYSIS:                                     ║");
-    println!("║   Risk Level: {:<42} ║", 
+    println!(
+        "║   Risk Level: {:<42} ║",
         format!("{:?}", result.impact_analysis.risk_level)
     );
-    println!("║   Directly Affected: {:>3} files                     ║", 
+    println!(
+        "║   Directly Affected: {:>3} files                     ║",
         result.impact_analysis.directly_affected_files.len()
     );
-    println!("║   Suggested Tests: {:>3}                             ║", 
+    println!(
+        "║   Suggested Tests: {:>3}                             ║",
         result.impact_analysis.suggested_regression_tests.len()
     );
-    
+
     println!("╚══════════════════════════════════════════════════════╝");
 }
 
@@ -272,9 +324,9 @@ struct DummyStringSearcher;
 #[async_trait::async_trait]
 impl jcode_rag::retrieval_layer::StringSearchProvider for DummyStringSearcher {
     async fn search(
-        &self, 
-        _pattern: &str, 
-        _options: &jcode_rag::retrieval_layer::GrepConfig
+        &self,
+        _pattern: &str,
+        _options: &jcode_rag::retrieval_layer::GrepConfig,
     ) -> Result<Vec<jcode_rag::retrieval_layer::RawSearchResult>, anyhow::Error> {
         // 返回空结果用于演示
         Ok(Vec::new())

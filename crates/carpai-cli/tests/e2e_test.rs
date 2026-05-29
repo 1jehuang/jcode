@@ -66,7 +66,10 @@ async fn e2e_local_mode_basic_turn() {
     let output = result.unwrap();
     assert!(!output.text.is_empty(), "Response text should not be empty");
     assert!(!output.session_id.is_empty(), "Should have a session ID");
-    assert!(output.duration_ms > 0 || output.duration_ms == 0, "Duration should be valid");
+    assert!(
+        output.duration_ms > 0 || output.duration_ms == 0,
+        "Duration should be valid"
+    );
 }
 
 /// E2E 2: 本地模式空输入处理
@@ -114,7 +117,10 @@ fn e2e_config_watch_chain() {
     std::thread::sleep(std::time::Duration::from_millis(100));
 
     // Check reload
-    assert!(watcher.check_reload().is_some(), "Config change should be detected");
+    assert!(
+        watcher.check_reload().is_some(),
+        "Config change should be detected"
+    );
 }
 
 // ============================================================================

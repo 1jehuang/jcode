@@ -6,11 +6,11 @@
 //! - Anti-entropy gossip protocol for state convergence
 //! - Merkle trees for efficient state comparison
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use serde::{Serialize, Deserialize};
 use tokio::sync::RwLock;
-use tracing::{info, debug, warn};
+use tracing::{debug, info, warn};
 
 /// Vector clock for causal ordering
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -78,7 +78,7 @@ impl VectorClock {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LwwRegister<T: Serialize + for<'a> Deserialize<'a>> {
     pub value: T,
-    pub timestamp: i64,  // Unix timestamp in milliseconds
+    pub timestamp: i64, // Unix timestamp in milliseconds
     pub vector_clock: VectorClock,
     pub node_id: String,
 }
@@ -179,7 +179,10 @@ impl<T: Ord + Clone + Eq + std::hash::Hash + Serialize + for<'a> Deserialize<'a>
     pub fn add(&mut self, element: T, node_id: &str) {
         let tag = format!("{}:{}", node_id, self.next_tag);
         self.next_tag += 1;
-        self.elements.entry(element).or_insert_with(HashSet::new).insert(tag);
+        self.elements
+            .entry(element)
+            .or_insert_with(HashSet::new)
+            .insert(tag);
     }
 
     /// Remove all instances of an element
@@ -189,13 +192,18 @@ impl<T: Ord + Clone + Eq + std::hash::Hash + Serialize + for<'a> Deserialize<'a>
 
     /// Check if element is present
     pub fn contains(&self, element: &T) -> bool {
-        self.elements.get(element).map_or(false, |tags| !tags.is_empty())
+        self.elements
+            .get(element)
+            .map_or(false, |tags| !tags.is_empty())
     }
 
     /// Merge two OR-Sets
     pub fn merge(&mut self, other: &OrSet<T>) {
         for (element, tags) in &other.elements {
-            let entry = self.elements.entry(element.clone()).or_insert_with(HashSet::new);
+            let entry = self
+                .elements
+                .entry(element.clone())
+                .or_insert_with(HashSet::new);
             for tag in tags {
                 entry.insert(tag.clone());
             }
@@ -211,7 +219,7 @@ impl<T: Ord + Clone + Eq + std::hash::Hash + Serialize + for<'a> Deserialize<'a>
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReplicatedSessionState {
     pub session_id: String,
-    pub messages: OrSet<String>,  // Message IDs
+    pub messages: OrSet<String>, // Message IDs
     pub metadata: LwwRegister<SessionMetadata>,
     pub last_updated: i64,
     pub region_id: String,
@@ -261,21 +269,28 @@ impl GossipProtocol {
 
     /// Register a peer node for synchronization
     pub fn add_peer(&mut self, node_id: String, region: String, endpoint: String) {
-        self.peer_nodes.insert(node_id.clone(), PeerInfo {
-            node_id,
-            region,
-            endpoint,
-            last_sync_timestamp: 0,
-            health_status: HealthStatus::Unknown,
-        });
+        self.peer_nodes.insert(
+            node_id.clone(),
+            PeerInfo {
+                node_id,
+                region,
+                endpoint,
+                last_sync_timestamp: 0,
+                health_status: HealthStatus::Unknown,
+            },
+        );
     }
 
     /// Perform anti-entropy synchronization with a random peer
     pub async fn gossip_round<S: StateStore>(&self, store: &S) -> Result<usize, String> {
         use rand::seq::SliceRandom;
 
-        let healthy_peers: Vec<_> = self.peer_nodes.values()
-            .filter(|p| p.health_status == HealthStatus::Healthy || p.health_status == HealthStatus::Unknown)
+        let healthy_peers: Vec<_> = self
+            .peer_nodes
+            .values()
+            .filter(|p| {
+                p.health_status == HealthStatus::Healthy || p.health_status == HealthStatus::Unknown
+            })
             .collect();
 
         if healthy_peers.is_empty() {
@@ -284,10 +299,15 @@ impl GossipProtocol {
 
         let peer = healthy_peers.choose(&mut rand::thread_rng()).unwrap();
 
-        debug!("Starting gossip sync with peer {} in region {}", peer.node_id, peer.region);
+        debug!(
+            "Starting gossip sync with peer {} in region {}",
+            peer.node_id, peer.region
+        );
 
         // Get local state summary (Merkle root hash)
-        let local_summary = store.get_state_summary().await
+        let local_summary = store
+            .get_state_summary()
+            .await
             .map_err(|e| format!("Failed to get local state summary: {}", e))?;
 
         // Exchange summaries with peer
@@ -299,7 +319,10 @@ impl GossipProtocol {
         // Sync missing/updated items
         let synced_count = self.sync_items(peer, &keys_to_sync, store).await?;
 
-        debug!("Gossip sync complete: {} items synced with {}", synced_count, peer.node_id);
+        debug!(
+            "Gossip sync complete: {} items synced with {}",
+            synced_count, peer.node_id
+        );
 
         Ok(synced_count)
     }
@@ -331,10 +354,7 @@ impl GossipProtocol {
     }
 
     /// Start background gossip loop
-    pub async fn start_gossip_loop<S: StateStore + 'static>(
-        &self,
-        store: Arc<S>,
-    ) {
+    pub async fn start_gossip_loop<S: StateStore + 'static>(&self, store: Arc<S>) {
         let gossip = self.clone_inner();
 
         tokio::spawn(async move {
@@ -345,7 +365,8 @@ impl GossipProtocol {
             );
 
             loop {
-                tokio::time::sleep(tokio::time::Duration::from_millis(gossip.sync_interval_ms)).await;
+                tokio::time::sleep(tokio::time::Duration::from_millis(gossip.sync_interval_ms))
+                    .await;
 
                 match gossip.gossip_round(&*store).await {
                     Ok(synced) => {
@@ -383,16 +404,24 @@ pub struct StateSummary {
 #[async_trait::async_trait]
 pub trait StateStore: Send + Sync {
     /// Get a summary of local state for comparison
-    async fn get_state_summary(&self) -> Result<StateSummary, Box<dyn std::error::Error + Send + Sync>>;
+    async fn get_state_summary(
+        &self,
+    ) -> Result<StateSummary, Box<dyn std::error::Error + Send + Sync>>;
 
     /// Compare two summaries and return keys that need syncing
     fn compare_summaries(&self, local: &StateSummary, remote: &StateSummary) -> Vec<String>;
 
     /// Get specific items by keys
-    async fn get_items(&self, keys: &[String]) -> Result<Vec<(String, Vec<u8>)>, Box<dyn std::error::Error + Send + Sync>>;
+    async fn get_items(
+        &self,
+        keys: &[String],
+    ) -> Result<Vec<(String, Vec<u8>)>, Box<dyn std::error::Error + Send + Sync>>;
 
     /// Merge remote items into local state
-    async fn merge_items(&self, items: Vec<(String, Vec<u8>)>) -> Result<usize, Box<dyn std::error::Error + Send + Sync>>;
+    async fn merge_items(
+        &self,
+        items: Vec<(String, Vec<u8>)>,
+    ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>>;
 }
 
 /// Cross-region replication manager
@@ -405,7 +434,11 @@ pub struct CrossRegionReplicator {
 
 impl CrossRegionReplicator {
     pub fn new(local_region: String, local_node_id: String, sync_interval_ms: u64) -> Self {
-        let gossip = GossipProtocol::new(local_node_id.clone(), local_region.clone(), sync_interval_ms);
+        let gossip = GossipProtocol::new(
+            local_node_id.clone(),
+            local_region.clone(),
+            sync_interval_ms,
+        );
 
         Self {
             local_region,
@@ -429,21 +462,24 @@ impl CrossRegionReplicator {
     ) -> Result<(), String> {
         let mut sessions = self.replicated_sessions.write().await;
 
-        let state = sessions.entry(session_id.clone()).or_insert_with(|| {
-            ReplicatedSessionState {
+        let state = sessions
+            .entry(session_id.clone())
+            .or_insert_with(|| ReplicatedSessionState {
                 session_id: session_id.clone(),
                 messages: OrSet::new(),
                 metadata: LwwRegister::new(metadata.clone(), &self.local_node_id),
                 last_updated: chrono::Utc::now().timestamp_millis(),
                 region_id: self.local_region.clone(),
-            }
-        });
+            });
 
         // Update metadata using LWW register
         state.metadata.update(metadata, &self.local_node_id);
         state.last_updated = chrono::Utc::now().timestamp_millis();
 
-        debug!("Replicated session update: {} in region {}", session_id, self.local_region);
+        debug!(
+            "Replicated session update: {} in region {}",
+            session_id, self.local_region
+        );
 
         Ok(())
     }

@@ -67,7 +67,12 @@ pub struct GitDiff {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DiffStatus { Added, Modified, Deleted, Renamed }
+pub enum DiffStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
 
 impl DiffStatus {
     pub fn from_git_status(ch: char) -> Self {
@@ -109,7 +114,11 @@ pub struct DiffLine {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DiffLineKind { Context, Addition, Deletion }
+pub enum DiffLineKind {
+    Context,
+    Addition,
+    Deletion,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrDescription {
@@ -149,7 +158,10 @@ pub struct GitWorkflow {
 
 impl GitWorkflow {
     pub fn new(config: GitConfig, working_dir: PathBuf) -> Self {
-        Self { config, working_dir }
+        Self {
+            config,
+            working_dir,
+        }
     }
 
     pub fn is_git_repo(&self) -> bool {
@@ -187,7 +199,8 @@ impl GitWorkflow {
         };
 
         let diff = self.get_status_diff()?;
-        let summary = diff.iter()
+        let summary = diff
+            .iter()
             .map(|d| format!("{} {}", d.status.icon(), d.path.display()))
             .collect::<Vec<_>>()
             .join("\n");
@@ -199,7 +212,11 @@ impl GitWorkflow {
             files_changed: diff.len(),
             insertions: 0,
             deletions: 0,
-            diff_summary: if summary.is_empty() { "no changes".into() } else { summary },
+            diff_summary: if summary.is_empty() {
+                "no changes".into()
+            } else {
+                summary
+            },
             changed_files: diff.iter().map(|d| d.path.clone()).collect(),
         })
     }
@@ -222,7 +239,9 @@ impl GitWorkflow {
 
         let mut diffs = Vec::new();
         for line in String::from_utf8_lossy(&output.stdout).lines() {
-            if line.len() < 3 { continue; }
+            if line.len() < 3 {
+                continue;
+            }
             let status_ch = line.chars().next().unwrap_or(' ');
             let path_str = line[3..].trim();
 
@@ -247,7 +266,9 @@ impl GitWorkflow {
 
         let diff_text = String::from_utf8_lossy(&output.stdout);
         let diffs = self.parse_unified_diff(&diff_text)?;
-        diffs.into_iter().next()
+        diffs
+            .into_iter()
+            .next()
             .ok_or_else(|| anyhow::anyhow!("No diff for {:?}", file_path))
     }
 
@@ -295,7 +316,9 @@ impl GitWorkflow {
                 .args(["rev-parse", "--short", "HEAD"])
                 .current_dir(&self.working_dir)
                 .output()?;
-            String::from_utf8_lossy(&hash_output.stdout).trim().to_string()
+            String::from_utf8_lossy(&hash_output.stdout)
+                .trim()
+                .to_string()
         } else {
             let stderr = String::from_utf8_lossy(&output.stderr);
             warn!("Commit failed: {}", stderr);
@@ -322,7 +345,8 @@ impl GitWorkflow {
     }
 
     pub fn generate_commit_message(&self, description: &str, files: &[PathBuf]) -> String {
-        let file_list = files.iter()
+        let file_list = files
+            .iter()
             .take(3)
             .map(|f| f.display().to_string())
             .collect::<Vec<_>>()
@@ -337,7 +361,11 @@ impl GitWorkflow {
                 };
                 let rest = description
                     .chars()
-                    .take(self.config.max_commit_msg_length.saturating_sub(prefix.len() + 1))
+                    .take(
+                        self.config
+                            .max_commit_msg_length
+                            .saturating_sub(prefix.len() + 1),
+                    )
                     .collect::<String>();
                 format!("{} {} in [{}]", prefix, rest, file_list)
             }
@@ -345,17 +373,21 @@ impl GitWorkflow {
                 format!(
                     "changes in {}: {}",
                     file_list,
-                    description.chars().take(self.config.max_commit_msg_length).collect::<String>()
+                    description
+                        .chars()
+                        .take(self.config.max_commit_msg_length)
+                        .collect::<String>()
                 )
             }
-            CommitStyle::Descriptive => {
-                format!(
-                    "jcode auto-commit: {} ({} files: {})",
-                    description,
-                    files.len(),
-                    file_list
-                ).chars().take(self.config.max_commit_msg_length).collect()
-            }
+            CommitStyle::Descriptive => format!(
+                "jcode auto-commit: {} ({} files: {})",
+                description,
+                files.len(),
+                file_list
+            )
+            .chars()
+            .take(self.config.max_commit_msg_length)
+            .collect(),
         }
     }
 
@@ -402,9 +434,15 @@ impl GitWorkflow {
                     commit_hash = l[..40].to_string();
                     continue;
                 }
-                if let Some(s) = l.strip_prefix("author ") { author = s.to_string(); }
-                if let Some(s) = l.strip_prefix("committer-time ") { timestamp = s.to_string(); }
-                if let Some(s) = l.strip_prefix('\t') { content = s.to_string(); }
+                if let Some(s) = l.strip_prefix("author ") {
+                    author = s.to_string();
+                }
+                if let Some(s) = l.strip_prefix("committer-time ") {
+                    timestamp = s.to_string();
+                }
+                if let Some(s) = l.strip_prefix('\t') {
+                    content = s.to_string();
+                }
             }
 
             results.push(BlameInfo {
@@ -476,9 +514,19 @@ impl GitWorkflow {
             }
 
             let kind = match line.chars().next() {
-                Some('+') => { new_count += 1; DiffLineKind::Addition }
-                Some('-') => { old_count += 1; DiffLineKind::Deletion }
-                _ => { old_count += 1; new_count += 1; DiffLineKind::Context }
+                Some('+') => {
+                    new_count += 1;
+                    DiffLineKind::Addition
+                }
+                Some('-') => {
+                    old_count += 1;
+                    DiffLineKind::Deletion
+                }
+                _ => {
+                    old_count += 1;
+                    new_count += 1;
+                    DiffLineKind::Context
+                }
             };
 
             current_lines.push(DiffLine {
@@ -535,10 +583,7 @@ mod tests {
     #[test]
     fn test_generate_commit_conventional_fix() {
         let wf = GitWorkflow::new(GitConfig::default(), PathBuf::from("."));
-        let msg = wf.generate_commit_message(
-            "fix a bug",
-            &[PathBuf::from("src/main.rs")],
-        );
+        let msg = wf.generate_commit_message("fix a bug", &[PathBuf::from("src/main.rs")]);
         assert!(msg.starts_with("fix:"));
         assert!(msg.contains("src/main.rs"));
     }
@@ -546,10 +591,7 @@ mod tests {
     #[test]
     fn test_generate_commit_conventional_feat() {
         let wf = GitWorkflow::new(GitConfig::default(), PathBuf::from("."));
-        let msg = wf.generate_commit_message(
-            "add new feature",
-            &[PathBuf::from("src/lib.rs")],
-        );
+        let msg = wf.generate_commit_message("add new feature", &[PathBuf::from("src/lib.rs")]);
         assert!(msg.starts_with("feat:"));
     }
 

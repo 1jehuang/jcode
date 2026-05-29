@@ -18,22 +18,18 @@
 //   - src/utils/transcript.ts — JSONL 读写
 // ════════════════════════════════════════════════════════════════
 
-mod types;
 mod jsonl_store;
+mod metadata;
 mod session_manager;
 mod snapshot;
 mod summary;
-mod metadata;
+mod types;
 
-pub use types::*;
-pub use jsonl_store::JSONLStore;
-pub use session_manager::{
-    SessionManager,
-    SessionHandle,
-    SessionLifecycle,
-};
+pub use jsonl_store::JsonlStore as JSONLStore;
+pub use session_manager::{SessionHandle, SessionLifecycle, SessionManager};
 pub use snapshot::{SessionSnapshot, Snapshotter};
 pub use summary::{ConversationSummarizer, ConversationSummary};
+pub use types::*;
 
 /// JSONL 文件扩展名
 pub const TRANSCRIPT_EXT: &str = ".jsonl";
@@ -62,16 +58,19 @@ mod tests {
     async fn test_jsonl_store_write_and_read() {
         let dir = TempDir::new().unwrap();
         let store = JSONLStore::new(dir.path().join("test.jsonl"));
-        
+
         // 写入事件
         let event = SessionEvent {
             id: "evt-001".to_string(),
             timestamp: chrono::Utc::now(),
-            event_type: EventType::Message { role: "user".to_string(), content: "hello".into() },
+            event_type: EventType::Message {
+                role: "user".to_string(),
+                content: "hello".into(),
+            },
             session_id: "sess-001".to_string(),
         };
         store.append(&event).await.unwrap();
-        
+
         // 读取回放
         let events: Vec<SessionEvent> = store.read_all().await.unwrap();
         assert_eq!(events.len(), 1);
@@ -82,18 +81,20 @@ mod tests {
     async fn test_jsonl_store_append_atomicity() {
         let dir = TempDir::new().unwrap();
         let store = JSONLStore::new(dir.path().join("atomic_test.jsonl"));
-        
+
         // 并发追加
         for i in 0..100 {
             let event = SessionEvent {
                 id: format!("evt-{:03}", i),
                 timestamp: chrono::Utc::now(),
-                event_type: EventType::System { message: format!("event {}", i) },
+                event_type: EventType::System {
+                    message: format!("event {}", i),
+                },
                 session_id: "sess-concurrent".to_string(),
             };
             store.append(&event).await.unwrap();
         }
-        
+
         // 验证行数
         let count = store.count_lines().await.unwrap();
         assert_eq!(count, 100);
@@ -104,15 +105,15 @@ mod tests {
         // Idle -> Running
         let state = SessionState::Idle;
         assert!(state.can_transition_to(&SessionState::Running));
-        
+
         // Running -> RequiresAction
         let state2 = SessionState::Running;
         assert!(state2.can_transition_to(&SessionState::RequiresAction));
-        
+
         // RequiresAction -> Running (用户批准后)
         let state3 = SessionState::RequiresAction;
         assert!(state3.can_transition_to(&SessionState::Running));
-        
+
         // Running -> Idle
         let state4 = SessionState::Running;
         assert!(state4.can_transition_to(&SessionState::Idle));
@@ -122,26 +123,24 @@ mod tests {
     async fn test_snapshot_creation_and_restore() {
         let dir = TempDir::new().unwrap();
         let snapshotter = Snapshotter::new(dir.path().to_path_buf());
-        
+
         let snapshot = SessionSnapshot {
             session_id: "snap-test".to_string(),
             created_at: chrono::Utc::now(),
-            messages: vec![
-                MessageSnapshot { 
-                    role: "user".to_string(), 
-                    content: "test message".to_string(),
-                    token_count: Some(3),
-                }
-            ],
+            messages: vec![MessageSnapshot {
+                role: "user".to_string(),
+                content: "test message".to_string(),
+                token_count: Some(3),
+            }],
             turn_count: 1,
             total_tokens_used: 10,
             cost_usd: 0.0001,
             metadata: HashMap::new(),
         };
-        
+
         snapshotter.save(&snapshot).await.unwrap();
         let restored = snapshotter.load("snap-test").await.unwrap();
-        
+
         assert_eq!(restored.session_id, "snap-test");
         assert_eq!(restored.messages.len(), 1);
     }

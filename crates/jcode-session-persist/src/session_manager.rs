@@ -50,7 +50,7 @@ impl SessionManager {
     /// 创建新的会话管理器
     pub fn new() -> Self {
         let (event_tx, _) = broadcast::channel(100);
-        
+
         Self {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             event_tx,
@@ -60,7 +60,7 @@ impl SessionManager {
     /// 创建新会话
     pub fn create_session(&self) -> SessionId {
         let id = SessionId(format!("session_{}", uuid::Uuid::new_v4()));
-        
+
         let session = SessionInfo {
             id: id.clone(),
             state: SessionState::Active,
@@ -69,29 +69,36 @@ impl SessionManager {
             message_count: 0,
         };
 
-        self.sessions.write().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), session);
+        self.sessions
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), session);
         let _ = self.event_tx.send(SessionEvent::Created(id.clone()));
-        
+
         info!("Session created: {}", id);
         id
     }
 
     /// 获取会话信息
     pub fn get_session(&self, id: &SessionId) -> Option<SessionInfo> {
-        self.sessions.read().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
+        self.sessions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
     }
 
     /// 暂停会话
     pub fn suspend_session(&self, id: &SessionId) -> anyhow::Result<()> {
         let mut sessions = self.sessions.write().unwrap_or_else(|e| e.into_inner());
-        
+
         if let Some(session) = sessions.get_mut(id) {
             session.state = SessionState::Suspended;
             session.updated_at = std::time::Instant::now();
-            
+
             drop(sessions);
             let _ = self.event_tx.send(SessionEvent::Suspended(id.clone()));
-            
+
             info!("Session suspended: {}", id);
             Ok(())
         } else {
@@ -102,14 +109,14 @@ impl SessionManager {
     /// 恢复会话
     pub fn resume_session(&self, id: &SessionId) -> anyhow::Result<()> {
         let mut sessions = self.sessions.write().unwrap_or_else(|e| e.into_inner());
-        
+
         if let Some(session) = sessions.get_mut(id) {
             session.state = SessionState::Active;
             session.updated_at = std::time::Instant::now();
-            
+
             drop(sessions);
             let _ = self.event_tx.send(SessionEvent::Resumed(id.clone()));
-            
+
             info!("Session resumed: {}", id);
             Ok(())
         } else {
@@ -120,14 +127,14 @@ impl SessionManager {
     /// 完成会话
     pub fn complete_session(&self, id: &SessionId) -> anyhow::Result<()> {
         let mut sessions = self.sessions.write().unwrap_or_else(|e| e.into_inner());
-        
+
         if let Some(session) = sessions.get_mut(id) {
             session.state = SessionState::Completed;
             session.updated_at = std::time::Instant::now();
-            
+
             drop(sessions);
             let _ = self.event_tx.send(SessionEvent::Completed(id.clone()));
-            
+
             info!("Session completed: {}", id);
             Ok(())
         } else {
@@ -137,7 +144,9 @@ impl SessionManager {
 
     /// 获取所有活跃会话
     pub fn active_sessions(&self) -> Vec<SessionInfo> {
-        self.sessions.read().unwrap_or_else(|e| e.into_inner())
+        self.sessions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter(|s| s.state == SessionState::Active)
             .cloned()

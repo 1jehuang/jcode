@@ -28,7 +28,9 @@ pub struct ToolDefinition {
 }
 
 #[inline]
-fn is_false(b: &bool) -> bool { !b }
+fn is_false(b: &bool) -> bool {
+    !b
+}
 
 impl ToolDefinition {
     /// Serialized size of the full tool definition payload sent to providers.

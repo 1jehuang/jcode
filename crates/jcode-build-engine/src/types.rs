@@ -9,45 +9,71 @@
 //! - 环境与工具链规范
 //! - WebSocket 事件
 
-use serde::{Deserialize,Serialize};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
-use chrono::{DateTime,Utc};
 
 // ══════════════════════════════════════════════════════════════════
 // 基础类型别名 (Newtype wrapper)
 // ══════════════════════════════════════════════════════════════════
 
-#[derive(Debug,Clone,Copy,PartialEq,Eq,Hash,serde::Serialize,serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct BuildId(pub Uuid);
 
-#[derive(Debug,Clone,Copy,PartialEq,Eq,Hash,serde::Serialize,serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ProjectId(pub Uuid);
 
-#[derive(Debug,Clone,Copy,PartialEq,Eq,Hash,serde::Serialize,serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct NodeId(pub Uuid);
 
-#[derive(Debug,Clone,Copy,PartialEq,Eq,Hash,serde::Serialize,serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TaskId(pub Uuid);
 
 impl BuildId {
-    pub fn new() -> Self { Self(Uuid::new_v4()) }
-    pub fn as_uuid(&self) -> &Uuid { &self.0 }
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+    pub fn as_uuid(&self) -> &Uuid {
+        &self.0
+    }
 }
 impl ProjectId {
-    pub fn new() -> Self { Self(Uuid::new_v4()) }
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
 }
 impl NodeId {
-    pub fn new() -> Self { Self(Uuid::new_v4()) }
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
 }
 impl TaskId {
-    pub fn new() -> Self { Self(Uuid::new_v4()) }
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
 }
 
-impl Default for BuildId { fn default() -> Self { Self::new() } }
-impl Default for ProjectId { fn default() -> Self { Self::new() } }
-impl Default for NodeId { fn default() -> Self { Self::new() } }
-impl Default for TaskId { fn default() -> Self { Self::new() } }
+impl Default for BuildId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Default for ProjectId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Default for NodeId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Default for TaskId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 // -- Display impls --
 
@@ -93,17 +119,19 @@ pub enum BuildType {
 }
 
 impl Default for BuildType {
-    fn default() -> Self { Self::Full }
+    fn default() -> Self {
+        Self::Full
+    }
 }
 
 impl std::fmt::Display for BuildType {
-    fn fmt(&self,f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Full => write!(f,"full"),
-            Self::Incremental => write!(f,"incremental"),
-            Self::Test => write!(f,"test"),
-            Self::Clean => write!(f,"clean"),
-            Self::Custom(cmd) => write!(f,"custom:{}",cmd),
+            Self::Full => write!(f, "full"),
+            Self::Incremental => write!(f, "incremental"),
+            Self::Test => write!(f, "test"),
+            Self::Clean => write!(f, "clean"),
+            Self::Custom(cmd) => write!(f, "custom:{}", cmd),
         }
     }
 }
@@ -133,7 +161,10 @@ pub enum BuildStatus {
 impl BuildStatus {
     /// 是否为终态（不可再变更的状态）
     pub fn is_terminal(&self) -> bool {
-        matches!(self, Self::Success | Self::Failed | Self::Cancelled | Self::Timeout | Self::PartialSuccess)
+        matches!(
+            self,
+            Self::Success | Self::Failed | Self::Cancelled | Self::Timeout | Self::PartialSuccess
+        )
     }
 
     /// 是否为活跃态（正在处理中的状态）
@@ -143,20 +174,22 @@ impl BuildStatus {
 }
 
 impl Default for BuildStatus {
-    fn default() -> Self { Self::Queued }
+    fn default() -> Self {
+        Self::Queued
+    }
 }
 
 impl std::fmt::Display for BuildStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Queued => write!(f,"queued"),
-            Self::Scheduling => write!(f,"scheduling"),
-            Self::Running => write!(f,"running"),
-            Self::Success => write!(f,"success"),
-            Self::Failed => write!(f,"failed"),
-            Self::Cancelled => write!(f,"cancelled"),
-            Self::Timeout => write!(f,"timeout"),
-            Self::PartialSuccess => write!(f,"partial_success"),
+            Self::Queued => write!(f, "queued"),
+            Self::Scheduling => write!(f, "scheduling"),
+            Self::Running => write!(f, "running"),
+            Self::Success => write!(f, "success"),
+            Self::Failed => write!(f, "failed"),
+            Self::Cancelled => write!(f, "cancelled"),
+            Self::Timeout => write!(f, "timeout"),
+            Self::PartialSuccess => write!(f, "partial_success"),
         }
     }
 }
@@ -238,7 +271,7 @@ pub struct BuildRequest {
     pub custom_command: Option<String>,
     /// 环境变量
     #[serde(default)]
-    pub env_vars: HashMap<String,String>,
+    pub env_vars: HashMap<String, String>,
     /// 构建选项
     #[serde(default)]
     pub options: BuildOptions,
@@ -255,7 +288,9 @@ pub struct BuildRequest {
     pub tags: Vec<String>,
 }
 
-fn default_priority() -> u8 { 50 }
+fn default_priority() -> u8 {
+    50
+}
 
 /// 编译响应 (提交后立即返回)
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -301,8 +336,12 @@ pub struct BuildOptions {
     pub resource_limits: ResourceLimits,
 }
 
-fn default_parallel_jobs() -> Option<u32> { None }
-fn default_true() -> bool { true }
+fn default_parallel_jobs() -> Option<u32> {
+    None
+}
+fn default_true() -> bool {
+    true
+}
 
 impl Default for BuildOptions {
     fn default() -> Self {
@@ -471,7 +510,7 @@ pub struct ErrorSummary {
     pub primary_error: Option<String>,
     /// 按文件分组的错误
     #[serde(default)]
-    pub errors_by_file: HashMap<String,Vec<FileError>>,
+    pub errors_by_file: HashMap<String, Vec<FileError>>,
 }
 
 /// 单个文件的错误详情
@@ -578,9 +617,15 @@ pub struct CacheConfig {
     pub compress: bool,
 }
 
-fn default_cache_size() -> u64 { 10_240 }  // 10 GB
-fn default_cache_ttl() -> u64 { 168 }       // 7 天
-fn default_evict_threshold() -> f64 { 0.9 } // 90% 时开始淘汰
+fn default_cache_size() -> u64 {
+    10_240
+} // 10 GB
+fn default_cache_ttl() -> u64 {
+    168
+} // 7 天
+fn default_evict_threshold() -> f64 {
+    0.9
+} // 90% 时开始淘汰
 
 impl Default for CacheConfig {
     fn default() -> Self {
@@ -703,8 +748,8 @@ pub enum NodeStatus {
     Online,
     Offline,
     Busy,
-    Draining,      // 正在排空中 (不再接受新任务)
-    Maintenance,   // 维护模式
+    Draining,    // 正在排空中 (不再接受新任务)
+    Maintenance, // 维护模式
     Unknown,
 }
 
@@ -715,7 +760,9 @@ impl NodeStatus {
 }
 
 impl Default for NodeStatus {
-    fn default() -> Self { Self::Unknown }
+    fn default() -> Self {
+        Self::Unknown
+    }
 }
 
 /// 节点完整信息
@@ -735,7 +782,7 @@ pub struct NodeInfo {
     pub last_heartbeat: DateTime<Utc>,
     /// 节点标签 (用于选择策略)
     #[serde(default)]
-    pub labels: HashMap<String,String>,
+    pub labels: HashMap<String, String>,
     /// 节点地理位置
     pub region: Option<String>,
     /// 区域可用区
@@ -768,7 +815,11 @@ pub struct SupplyDemandEntry {
 
 impl SupplyDemandEntry {
     pub fn new(region: impl Into<String>, supply: f64, demand: f64) -> Self {
-        let ratio = if demand > 0.0 { supply / demand } else { f64::INFINITY };
+        let ratio = if demand > 0.0 {
+            supply / demand
+        } else {
+            f64::INFINITY
+        };
         Self {
             region: region.into(),
             supply,
@@ -794,13 +845,15 @@ pub struct PricingRule {
     pub urgency_multiplier: f64,
     /// 区域调节因子
     #[serde(default)]
-    pub regional_adjustments: HashMap<String,f64>,
+    pub regional_adjustments: HashMap<String, f64>,
     /// 是否激活
     #[serde(default = "default_true")]
     pub active: bool,
 }
 
-fn default_one() -> f64 { 1.0 }
+fn default_one() -> f64 {
+    1.0
+}
 
 /// 动态定价结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -889,7 +942,9 @@ pub struct CompiledTask {
     pub created_at: DateTime<Utc>,
 }
 
-fn default_max_retries() -> u32 { 3 }
+fn default_max_retries() -> u32 {
+    3
+}
 
 // ══════════════════════════════════════════════════════════════════
 // 调度决策类型
@@ -960,7 +1015,11 @@ impl HealthCheckResult {
         }
     }
 
-    pub fn unhealthy(component: impl Into<String>, reason: impl Into<String>, latency_ms: u64) -> Self {
+    pub fn unhealthy(
+        component: impl Into<String>,
+        reason: impl Into<String>,
+        latency_ms: u64,
+    ) -> Self {
         Self {
             component: component.into(),
             healthy: false,
@@ -987,7 +1046,7 @@ pub struct EnvironmentSpec {
     pub toolchains: Vec<ToolchainSpec>,
     /// 预装的环境变量
     #[serde(default)]
-    pub environment_variables: HashMap<String,String>,
+    pub environment_variables: HashMap<String, String>,
     /// 资源默认配置
     #[serde(default)]
     pub default_resources: ResourceLimits,
@@ -1015,11 +1074,15 @@ pub struct ContainerConfig {
     pub timeout_secs: u64,
     /// 环境变量
     #[serde(default)]
-    pub extra_env: HashMap<String,String>,
+    pub extra_env: HashMap<String, String>,
 }
 
-fn default_network_mode() -> String { "bridge".to_string() }
-fn default_container_timeout() -> u64 { 600 }
+fn default_network_mode() -> String {
+    "bridge".to_string()
+}
+fn default_container_timeout() -> u64 {
+    600
+}
 
 impl Default for ContainerConfig {
     fn default() -> Self {

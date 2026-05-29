@@ -143,17 +143,27 @@ impl AgentService for AgentServiceImpl {
         use carpai_internal::{SessionStore, SessionId, StoredMessage, MessageRole, ContentBlock};
 
         let session_id = SessionId(req.session_id);
+<<<<<<< Updated upstream
         let role_str = req.message.as_ref().map(|m| m.role.as_str()).unwrap_or("user");
         let content_str = req.message.as_ref().map(|m| m.content.as_str()).unwrap_or_default();
         let message = StoredMessage {
             id: uuid::Uuid::new_v4().to_string(),
             role: match role_str {
+=======
+        let message = StoredMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            role: match req.role.as_str() {
+>>>>>>> Stashed changes
                 "user" => MessageRole::User,
                 "assistant" => MessageRole::Assistant,
                 "system" => MessageRole::System,
                 _ => MessageRole::User,
             },
+<<<<<<< Updated upstream
             content: vec![ContentBlock::Text { text: content_str.to_string() }],
+=======
+            content: vec![ContentBlock::Text { text: req.content }],
+>>>>>>> Stashed changes
             timestamp: chrono::Utc::now(),
             token_usage: None,
             model: None,
@@ -179,7 +189,11 @@ impl AgentService for AgentServiceImpl {
         use carpai_internal::{SessionStore, SessionId};
 
         let session_id = SessionId(req.session_id);
+<<<<<<< Updated upstream
         let session: Box<dyn carpai_internal::Session> = self.ctx.agent_ctx.sessions.load_session(&session_id)
+=======
+        let session = self.ctx.agent_ctx.sessions.load_session(&session_id)
+>>>>>>> Stashed changes
             .await
             .map_err(|e| Status::internal(format!("Failed to load session: {}", e)))?
             .ok_or_else(|| Status::not_found("Session not found"))?;
@@ -198,7 +212,11 @@ impl AgentService for AgentServiceImpl {
                 }
             };
 
+<<<<<<< Updated upstream
             ChatMessage {
+=======
+            carpai::agent::ChatMessage {
+>>>>>>> Stashed changes
                 role: match msg.role {
                     carpai_internal::MessageRole::User => "user".to_string(),
                     carpai_internal::MessageRole::Assistant => "assistant".to_string(),
@@ -207,14 +225,21 @@ impl AgentService for AgentServiceImpl {
                 },
                 content,
                 name: None,
+<<<<<<< Updated upstream
                 tool_call: None,
                 tool_call_id: None,
+=======
+>>>>>>> Stashed changes
             }
         }).collect();
 
         Ok(Response::new(GetSessionMessagesResponse {
             messages,
+<<<<<<< Updated upstream
             total: messages.len() as i32,
+=======
+            session_id: req.session_id,
+>>>>>>> Stashed changes
         }))
     }
 }

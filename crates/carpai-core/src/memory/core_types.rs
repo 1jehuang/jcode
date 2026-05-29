@@ -76,10 +76,10 @@ pub enum MemoryType {
 /// Memory scope (visibility/lifetime)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MemoryScope {
-    Global,     // Available to all sessions/users
-    User,       // Specific to a user
-    Session,    // Specific to a session
-    Temporary,  // Short-lived, cleared after use
+    Global,    // Available to all sessions/users
+    User,      // Specific to a user
+    Session,   // Specific to a session
+    Temporary, // Short-lived, cleared after use
 }
 
 /// Trust level for memory validation

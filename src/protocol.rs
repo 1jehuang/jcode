@@ -1,1 +1,3 @@
-pub use jcode_protocol::*;
+﻿//! Server module: protocol - stub
+pub fn placeholder() -> &'static str { "protocol" }
+

@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{Semaphore, mpsc};
 use tracing::{debug, info, warn};
 
 const DEFAULT_CONCURRENCY: usize = 4;
@@ -34,7 +34,10 @@ pub enum SubAgentStatus {
 
 impl SubAgentStatus {
     pub fn is_terminal(&self) -> bool {
-        matches!(self, Self::Success | Self::Failed | Self::Timeout | Self::Cancelled)
+        matches!(
+            self,
+            Self::Success | Self::Failed | Self::Timeout | Self::Cancelled
+        )
     }
 
     pub fn icon(&self) -> &'static str {
@@ -185,13 +188,17 @@ impl ParallelTaskScheduler {
     ) -> OrchestrationResult {
         let start = Instant::now();
         let total = tasks.len();
-        info!("Starting {} sub-agent tasks with concurrency={}", total, self.config.max_concurrent);
+        info!(
+            "Starting {} sub-agent tasks with concurrency={}",
+            total, self.config.max_concurrent
+        );
 
         let succeeded = Arc::new(AtomicUsize::new(0));
         let failed = Arc::new(AtomicUsize::new(0));
         let timed_out = Arc::new(AtomicUsize::new(0));
 
-        let on_progress = on_progress.map(|cb| Arc::new(cb) as Arc<dyn Fn(usize, &SubAgentProgress) + Send + Sync>);
+        let on_progress = on_progress
+            .map(|cb| Arc::new(cb) as Arc<dyn Fn(usize, &SubAgentProgress) + Send + Sync>);
 
         let futures = tasks.into_iter().enumerate().map(|(idx, mut task)| {
             let sem = self.semaphore.clone();
@@ -249,11 +256,9 @@ impl ParallelTaskScheduler {
 
                     let task_start = Instant::now();
 
-                    let outcome = tokio::time::timeout(
-                        config.timeout_per_task,
-                        execute_task_stub(&task),
-                    )
-                    .await;
+                    let outcome =
+                        tokio::time::timeout(config.timeout_per_task, execute_task_stub(&task))
+                            .await;
 
                     let elapsed = task_start.elapsed().as_millis() as u64;
 
@@ -304,7 +309,10 @@ impl ParallelTaskScheduler {
                             }
                         },
                         Err(_) => {
-                            last_error = Some(format!("Timeout after {:.1}s", config.timeout_per_task.as_secs_f64()));
+                            last_error = Some(format!(
+                                "Timeout after {:.1}s",
+                                config.timeout_per_task.as_secs_f64()
+                            ));
                             warn!(
                                 "Task {} attempt {}/{} timed out after {}s",
                                 task.id,
@@ -317,7 +325,10 @@ impl ParallelTaskScheduler {
                 }
 
                 if !result.success {
-                    if last_error.as_ref().is_some_and(|e| e.starts_with("Timeout")) {
+                    if last_error
+                        .as_ref()
+                        .is_some_and(|e| e.starts_with("Timeout"))
+                    {
                         task.status = SubAgentStatus::Timeout;
                         timed_out.fetch_add(1, Ordering::SeqCst);
                     } else {
@@ -398,9 +409,7 @@ async fn execute_task_stub(task: &SubAgentTask) -> Result<String> {
     // TODO: Replace with actual LLM call via InferenceBackend trait
     let output = format!(
         "[{}] {}\nResult: Task executed successfully.\nContext: {:?}",
-        task.id,
-        task.instruction,
-        task.context
+        task.id, task.instruction, task.context
     );
 
     Ok(output)
@@ -444,8 +453,7 @@ mod tests {
 
     #[test]
     fn test_task_lifecycle() {
-        let task = SubAgentTask::new("t1", "test instruction")
-            .with_context("file", "src/main.rs");
+        let task = SubAgentTask::new("t1", "test instruction").with_context("file", "src/main.rs");
         assert_eq!(task.id, "t1");
         assert_eq!(task.status, SubAgentStatus::Pending);
         assert_eq!(task.context.get("file").unwrap(), "src/main.rs");

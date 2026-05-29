@@ -20,18 +20,17 @@
 //! 4. Merge results into a single unified diff
 //! 5. Optionally apply as an atomic commit
 
+mod atomic_commit;
+mod diff_merge;
+mod edit_planner;
 mod file_set;
 mod parallel_processor;
-mod diff_merge;
-mod atomic_commit;
-mod edit_planner;
 
-pub use file_set::{FileSet, FileOperation, FileEditOp};
-pub use parallel_processor::{ParallelASTProcessor, ProcessedFile};
-pub use diff_merge::{UnifiedDiff, merge_diffs};
 pub use atomic_commit::{AtomicCommit, CommitResult};
+pub use diff_merge::{merge_diffs, UnifiedDiff};
 pub use edit_planner::{FileEditPlanner, PlannedEdit};
-
+pub use file_set::{FileEditOp, FileOperation, FileSet};
+pub use parallel_processor::{ParallelASTProcessor, ProcessedFile};
 
 /// Composer-style multi-file atomic refactor engine.
 pub struct MultiFileEngine {
@@ -59,4 +58,8 @@ impl MultiFileEngine {
     }
 }
 
-impl Default for MultiFileEngine { fn default() -> Self { Self::new() } }
+impl Default for MultiFileEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}

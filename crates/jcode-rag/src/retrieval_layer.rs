@@ -1,20 +1,18 @@
 //! Layer 2: Retrieval Layer - Multi-Engine Fusion Search
 
+use anyhow::Result;
+use chrono::{DateTime, Utc};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use parking_lot::RwLock;
-use serde::{Deserialize, Serialize};
-use anyhow::Result;
-use chrono::{DateTime, Utc};
 use tracing::{debug, error, info, warn};
 
 use crate::{
-    PhaseResult, PhaseName, PhaseOutput, SurgicalRequest, Language,
-    ContextWindow, ContextSegment, SourceBreakdown, RetrievalSource,
-    SymbolMatch, PatternMatch, SimilarCodeMatch,
-    RetrievalLayer,
-    indexing_layer::GlobalSymbolIndexer,
+    ContextSegment, ContextWindow, Language, PatternMatch, PhaseName, PhaseOutput, PhaseResult,
+    RetrievalLayer, RetrievalSource, SimilarCodeMatch, SourceBreakdown, SurgicalRequest,
+    SymbolMatch, indexing_layer::GlobalSymbolIndexer,
 };
 
 /// Retrieval configuration
@@ -72,7 +70,11 @@ impl MultiEngineRetriever {
     }
 
     /// Core retrieval method - multi-engine fusion search
-    pub async fn retrieve(&self, query: &str, _language: Language) -> Result<Vec<FusedSearchResult>> {
+    pub async fn retrieve(
+        &self,
+        query: &str,
+        _language: Language,
+    ) -> Result<Vec<FusedSearchResult>> {
         let start_time = std::time::Instant::now();
 
         info!(query = %query[..query.len().min(50)], "Starting multi-engine retrieval");
@@ -140,7 +142,11 @@ impl MultiEngineRetriever {
     }
 
     /// Build context window from results
-    pub fn build_context_window(&self, results: &[FusedSearchResult], request: &SurgicalRequest) -> ContextWindow {
+    pub fn build_context_window(
+        &self,
+        results: &[FusedSearchResult],
+        request: &SurgicalRequest,
+    ) -> ContextWindow {
         let mut segments = Vec::new();
         let mut total_tokens = 0;
         let mut breakdown = SourceBreakdown {
@@ -154,7 +160,7 @@ impl MultiEngineRetriever {
         for result in results {
             // Check token limit
             let estimated_tokens = result.content.content.len() / 4; // Rough estimate
-            
+
             if total_tokens + estimated_tokens > self.config.max_context_window_tokens {
                 warn!(
                     current_tokens = total_tokens,
@@ -210,7 +216,7 @@ impl RetrievalLayer for MultiEngineRetriever {
 
         // Extract query from intent (simplified)
         let query = request.intent.clone();
-        
+
         // Infer target language
         let language = Language::Rust; // Default to Rust
 
@@ -219,14 +225,12 @@ impl RetrievalLayer for MultiEngineRetriever {
 
         // Build context window
         let context_window = self.build_context_window(&search_results, request);
-        
+
         // Check if context window is empty before using it
         let is_empty = context_window.segments.is_empty();
 
         // Extract relevance scores
-        let relevance_scores: Vec<f64> = search_results.iter()
-            .map(|r| r.final_score)
-            .collect();
+        let relevance_scores: Vec<f64> = search_results.iter().map(|r| r.final_score).collect();
 
         let duration_ms = start_time.elapsed().as_millis() as u64;
 
@@ -248,10 +252,15 @@ impl RetrievalLayer for MultiEngineRetriever {
         })
     }
 
-    async fn search_symbol(&self, name: &str, _language: Option<Language>) -> Result<Vec<SymbolMatch>> {
+    async fn search_symbol(
+        &self,
+        name: &str,
+        _language: Option<Language>,
+    ) -> Result<Vec<SymbolMatch>> {
         let symbols = self.indexer.find_symbol_by_name(name).await;
 
-        Ok(symbols.into_iter()
+        Ok(symbols
+            .into_iter()
             .map(|s| SymbolMatch {
                 symbol_name: s.name.clone(),
                 kind: s.kind,
@@ -262,7 +271,11 @@ impl RetrievalLayer for MultiEngineRetriever {
             .collect())
     }
 
-    async fn search_code_pattern(&self, pattern: &str, _language: Option<Language>) -> Result<Vec<PatternMatch>> {
+    async fn search_code_pattern(
+        &self,
+        pattern: &str,
+        _language: Option<Language>,
+    ) -> Result<Vec<PatternMatch>> {
         // Simplified implementation
         Ok(vec![PatternMatch {
             file_path: PathBuf::from(""),
@@ -273,7 +286,12 @@ impl RetrievalLayer for MultiEngineRetriever {
         }])
     }
 
-    async fn find_similar_code(&self, code: &str, _language: Language, _top_k: usize) -> Result<Vec<SimilarCodeMatch>> {
+    async fn find_similar_code(
+        &self,
+        code: &str,
+        _language: Language,
+        _top_k: usize,
+    ) -> Result<Vec<SimilarCodeMatch>> {
         // Simplified implementation
         Ok(vec![SimilarCodeMatch {
             file_path: PathBuf::from(""),

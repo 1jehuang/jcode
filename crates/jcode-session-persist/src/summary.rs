@@ -40,7 +40,7 @@ impl SummaryManager {
     ) -> SessionSummary {
         let mut user_count = 0;
         let mut assistant_count = 0;
-        
+
         for msg in messages {
             match msg.role.as_str() {
                 "user" => user_count += 1,

@@ -9,12 +9,12 @@
 //! - **增量快照**：仅对修改的文件创建备份
 //! - **Git 感知回滚**：回滚后自动 git checkout
 
+use super::precise_edit::{EditOperation, EditResult, PreciseEditEngine};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::Instant;
-use super::precise_edit::{EditOperation, EditResult, PreciseEditEngine};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AtomicTransaction {
@@ -100,7 +100,8 @@ impl AtomicEditCoordinator {
             let temp_path = self.temp_dir.join(format!(
                 "{}.tmp.{}",
                 tx.id,
-                op.file_path.extension()
+                op.file_path
+                    .extension()
                     .and_then(|e| e.to_str())
                     .unwrap_or("bak")
             ));
@@ -125,8 +126,12 @@ impl AtomicEditCoordinator {
 
         for (original_path, temp_path) in temp_files {
             // Atomic rename (on most filesystems this is atomic)
-            std::fs::rename(temp_path, original_path)
-                .with_context(|| format!("Failed to atomically rename {:?} to {:?}", temp_path, original_path))?;
+            std::fs::rename(temp_path, original_path).with_context(|| {
+                format!(
+                    "Failed to atomically rename {:?} to {:?}",
+                    temp_path, original_path
+                )
+            })?;
 
             committed += 1;
         }
@@ -135,7 +140,11 @@ impl AtomicEditCoordinator {
     }
 
     /// Rollback from snapshots or temp files
-    async fn rollback_from_temp(&self, temp_files: &HashMap<PathBuf, PathBuf>, snapshots: &HashMap<PathBuf, String>) -> Result<usize> {
+    async fn rollback_from_temp(
+        &self,
+        temp_files: &HashMap<PathBuf, PathBuf>,
+        snapshots: &HashMap<PathBuf, String>,
+    ) -> Result<usize> {
         let mut restored = 0;
 
         // First try to restore from temp files if they exist
@@ -187,7 +196,10 @@ impl AtomicEditCoordinator {
 
     pub async fn commit(&mut self, tx_id: &str) -> Result<CoordinationResult> {
         let start = Instant::now();
-        let tx_idx = self.transactions.iter().position(|t| t.id == tx_id)
+        let tx_idx = self
+            .transactions
+            .iter()
+            .position(|t| t.id == tx_id)
             .ok_or_else(|| anyhow::anyhow!("Transaction {} not found", tx_id))?;
 
         let ops: Vec<EditOperation> = self.transactions[tx_idx].operations.clone();
@@ -202,7 +214,8 @@ impl AtomicEditCoordinator {
                 transaction_id: tx_id.to_string(),
                 status: TransactionStatus::PartialFailure,
                 results: Vec::new(),
-                files_modified: 0, files_rolled_back: 0,
+                files_modified: 0,
+                files_rolled_back: 0,
                 duration_ms: start.elapsed().as_millis() as u64,
                 error: Some(format!("Preflight failed: {} errors", issues.len())),
             });
@@ -247,7 +260,10 @@ impl AtomicEditCoordinator {
             }
             Err(e) => {
                 // Commit failed, rollback from temp files
-                let restored = self.rollback_from_temp(&temp_files, &snapshots).await.unwrap_or(0);
+                let restored = self
+                    .rollback_from_temp(&temp_files, &snapshots)
+                    .await
+                    .unwrap_or(0);
 
                 self.transactions[tx_idx].status = TransactionStatus::RolledBack;
                 self.transactions[tx_idx].completed_at = Some(chrono::Utc::now());
@@ -266,7 +282,10 @@ impl AtomicEditCoordinator {
     }
 
     pub async fn rollback(&mut self, tx_id: &str) -> Result<usize> {
-        let tx_idx = self.transactions.iter().position(|t| t.id == tx_id)
+        let tx_idx = self
+            .transactions
+            .iter()
+            .position(|t| t.id == tx_id)
             .ok_or_else(|| anyhow::anyhow!("Transaction {} not found", tx_id))?;
 
         let tx = &self.transactions[tx_idx];
@@ -297,17 +316,32 @@ impl AtomicEditCoordinator {
 
     /// Get pending transaction count
     pub fn pending_count(&self) -> usize {
-        self.transactions.iter()
-            .filter(|t| t.status == TransactionStatus::Pending || t.status == TransactionStatus::Preparing)
+        self.transactions
+            .iter()
+            .filter(|t| {
+                t.status == TransactionStatus::Pending || t.status == TransactionStatus::Preparing
+            })
             .count()
     }
 
     /// Get statistics about transactions
     pub fn get_stats(&self) -> TransactionStats {
         let total = self.transactions.len();
-        let committed = self.transactions.iter().filter(|t| t.status == TransactionStatus::Committed).count();
-        let rolled_back = self.transactions.iter().filter(|t| t.status == TransactionStatus::RolledBack).count();
-        let failed = self.transactions.iter().filter(|t| t.status == TransactionStatus::PartialFailure).count();
+        let committed = self
+            .transactions
+            .iter()
+            .filter(|t| t.status == TransactionStatus::Committed)
+            .count();
+        let rolled_back = self
+            .transactions
+            .iter()
+            .filter(|t| t.status == TransactionStatus::RolledBack)
+            .count();
+        let failed = self
+            .transactions
+            .iter()
+            .filter(|t| t.status == TransactionStatus::PartialFailure)
+            .count();
         let pending = self.pending_count();
 
         TransactionStats {
@@ -323,8 +357,7 @@ impl AtomicEditCoordinator {
         let cutoff = chrono::Utc::now() - chrono::Duration::hours(older_than_hours as i64);
         let before = self.transactions.len();
         self.transactions.retain(|tx| {
-            tx.status == TransactionStatus::Pending ||
-            tx.completed_at.is_none_or(|c| c > cutoff)
+            tx.status == TransactionStatus::Pending || tx.completed_at.is_none_or(|c| c > cutoff)
         });
         before - self.transactions.len()
     }
@@ -338,7 +371,10 @@ pub struct PreflightIssue {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum IssueSeverity { Warning, Error }
+pub enum IssueSeverity {
+    Warning,
+    Error,
+}
 
 /// Statistics about transactions
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -373,14 +409,14 @@ mod tests {
         let p = tmp.path().join("commit_test.rs");
         std::fs::write(&p, "let x = 1;\n").unwrap();
 
-        let tx_id = coord.begin_transaction(vec![
-            EditOperation {
+        let tx_id = coord
+            .begin_transaction(vec![EditOperation {
                 file_path: p.clone(),
                 search_block: vec!["let x = 1;".into()],
                 replace_block: vec!["let x = 42;".into()],
                 ..Default::default()
-            },
-        ]).unwrap();
+            }])
+            .unwrap();
 
         let result = coord.commit(&tx_id).await.unwrap();
         assert_eq!(result.status, TransactionStatus::Committed);
@@ -395,14 +431,14 @@ mod tests {
         let p = tmp.path().join("rollback_test.rs");
         std::fs::write(&p, "original content\n").unwrap();
 
-        let tx_id = coord.begin_transaction(vec![
-            EditOperation {
+        let tx_id = coord
+            .begin_transaction(vec![EditOperation {
                 file_path: p.clone(),
                 search_block: vec!["original content".into()],
                 replace_block: vec!["modified content".into()],
                 ..Default::default()
-            },
-        ]).unwrap();
+            }])
+            .unwrap();
 
         coord.commit(&tx_id).await.unwrap();
         let restored = coord.rollback(&tx_id).await.unwrap();
@@ -416,14 +452,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let coord = AtomicEditCoordinator::new(tmp.path());
 
-        let issues = coord.preflight_check(&[
-            EditOperation {
+        let issues = coord
+            .preflight_check(&[EditOperation {
                 file_path: tmp.path().join("nonexistent.rs"),
                 search_block: vec!["anything".into()],
                 replace_block: vec!["replacement".into()],
                 ..Default::default()
-            },
-        ]).unwrap();
+            }])
+            .unwrap();
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].severity, IssueSeverity::Error);
     }
@@ -441,14 +477,14 @@ mod tests {
         let p = tmp.path().join("stats_test.rs");
         std::fs::write(&p, "test\n").unwrap();
 
-        let tx_id = coord.begin_transaction(vec![
-            EditOperation {
+        let tx_id = coord
+            .begin_transaction(vec![EditOperation {
                 file_path: p.clone(),
                 search_block: vec!["test".into()],
                 replace_block: vec!["modified".into()],
                 ..Default::default()
-            },
-        ]).unwrap();
+            }])
+            .unwrap();
 
         let stats = coord.get_stats();
         assert_eq!(stats.total, 1);

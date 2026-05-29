@@ -1,7 +1,7 @@
-use std::sync::Arc;
 use async_trait::async_trait;
-use tokio::sync::RwLock;
 use carpai_internal::*;
+use std::sync::Arc;
+use tokio::sync::RwLock;
 
 pub struct MockEventBus {
     events: Arc<RwLock<Vec<BusEventEnvelope>>>,
@@ -54,7 +54,9 @@ impl EventBus for MockEventBus {
                 Ok(None)
             }
 
-            fn len(&self) -> usize { 0 }
+            fn len(&self) -> usize {
+                0
+            }
         }
         Ok(Box::new(NoopSubscriber))
     }

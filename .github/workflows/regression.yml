@@ -1,0 +1,256 @@
+# Open-AutoGLM Visual Regression Testing
+# Runs after refactoring batches to verify no UI regression.
+# Requires: baseline screenshots stored in repo under tests/regression/baselines/
+
+name: Regression
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'crates/carpai-core/src/**'      # 核心逻辑变更触发
+      - 'mcp-servers/open_autoglm/**'     # MCP server 变更触发
+  pull_request:
+    branches: [main, master]
+    paths:
+      - 'crates/carpai-core/src/**'
+      - 'mcp-servers/open_autoglm/**'
+  workflow_dispatch:                      # 手动触发
+    inputs:
+      test_suite:
+        description: 'Regression test suite file'
+        required: false
+        default: 'tests/regression/suites/smoke.json'
+
+concurrency:
+  group: regression-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: '3.11'
+  AUTOGLM_SCREENSHOT_DIR: ${{ github.workspace }}/.regression/screenshots
+  AUTOGLM_BASELINE_DIR: ${{ github.workspace }}/tests/regression/baselines
+  DIFF_THRESHOLD: 5.0
+
+jobs:
+  visual_regression:
+    name: Visual Regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: mcp-servers/requirements.txt
+
+      - name: Install MCP server dependencies
+        run: |
+          pip install -r mcp-servers/requirements.txt
+          pip install playwright
+          playwright install chromium
+
+      - name: Start Open-AutoGLM MCP Server (background)
+        run: |
+          python mcp-servers/open_autoglm/src/server.py &
+          sleep 2
+          echo "MCP Server started (PID: $!)"
+
+      - name: Verify MCP server health
+        run: |
+          # Send health check via JSON-RPC over stdio
+          echo '{"jsonrpc":"2.0","id":1,"method":"mcp.list_tools"}' | \
+            python mcp-servers/open_autoglm/src/server.py | \
+            python -c "import sys,json; data=json.load(sys.stdin); print(f'Tools available: {len(data[\"result\"][\"tools\"])}')"
+
+      - name: Run Regression Test Suite
+        id: regression
+        run: |
+          SUITE="${{ github.event.inputs.test_suite || 'tests/regression/suites/smoke.json' }}"
+          
+          python -c "
+          import json, subprocess, sys
+          
+          # Load test suite
+          with open('$SUITE') as f:
+              steps = json.load(f)
+          
+          results = {'total': len(steps), 'passed': 0, 'failed': 0, 'details': []}
+          
+          for i, step in enumerate(steps):
+              action = step.get('action', '')
+              try:
+                  if action == 'navigate':
+                      # Call MCP tool via subprocess
+                      cmd = json.dumps({
+                          'jsonrpc': '2.0', 'id': i+1,
+                          'method': 'mcp.call_tool',
+                          'params': {'name': 'browser_navigate', 'arguments': {'url': step['url']}}
+                      })
+                      result = subprocess.run(
+                          ['python', 'mcp-servers/open_autoglm/src/server.py'],
+                          input=cmd, capture_output=True, text=True, timeout=30
+                      )
+                      results['details'].append({'step': i+1, 'action': action, 'status': 'pass'})
+                      results['passed'] += 1
+                      
+                  elif action == 'screenshot' or step.get('screenshot_after'):
+                      # Take screenshot
+                      desc = step.get('description', f'step_{i+1}')
+                      cmd = json.dumps({
+                          'jsonrpc': '2.0', 'id': i+1,
+                          'method': 'mcp.call_tool',
+                          'params': {'name': 'browser_screenshot', 'arguments': {'description': desc}}
+                      })
+                      result = subprocess.run(
+                          ['python', 'mcp-servers/open_autoglm/src/server.py'],
+                          input=cmd, capture_output=True, text=True, timeout=30
+                      )
+                      results['details'].append({'step': i+1, 'action': action, 'status': 'pass'})
+                      results['passed'] += 1
+                      
+                  elif action == 'click':
+                      cmd = json.dumps({
+                          'jsonrpc': '2.0', 'id': i+1,
+                          'method': 'mcp.call_tool',
+                          'params': {'name': 'browser_click', 'arguments': {
+                              'selector': step.get('selector', ''),
+                              'text': step.get('text', '')
+                          }}
+                      })
+                      result = subprocess.run(
+                          ['python', 'mcp-servers/open_autoglm/src/server.py'],
+                          input=cmd, capture_output=True, text=True, timeout=30
+                      )
+                      results['details'].append({'step': i+1, 'action': action, 'status': 'pass'})
+                      results['passed'] += 1
+                      
+              except Exception as e:
+                  results['details'].append({'step': i+1, 'action': action, 'status': 'fail', 'error': str(e)})
+                  results['failed'] += 1
+          
+          # Save report
+          with open('.regression/report.json', 'w') as f:
+              json.dump(results, f, indent=2)
+          
+          print(f'Passed: {results[\"passed\"]}/{results[\"total\"]}')
+          if results['failed'] > 0:
+              print(f'Failed: {results[\"failed\"]}')
+              sys.exit(1)
+          "
+
+      - name: Compare with baseline screenshots
+        run: |
+          python -c "
+          import os, json, sys
+          from PIL import Image, ImageChops, ImageDraw
+          import numpy as np
+          
+          baseline_dir = '${{ env.AUTOGLM_BASELINE_DIR }}'
+          screenshot_dir = '${{ env.AUTOGLM_SCREENSHOT_DIR }}'
+          diff_dir = os.path.join('${{ github.workspace }}', '.regression', 'diffs')
+          os.makedirs(diff_dir, exist_ok=True)
+          
+          threshold = float('${{ env.DIFF_THRESHOLD }}')
+          failures = []
+          
+          # Compare each screenshot with its baseline
+          for fname in os.listdir(screenshot_dir):
+              if not fname.endswith('.png'):
+                  continue
+              screenshot = os.path.join(screenshot_dir, fname)
+              baseline = os.path.join(baseline_dir, fname)
+              
+              if not os.path.exists(baseline):
+                  # First run: save as baseline
+                  import shutil
+                  os.makedirs(baseline_dir, exist_ok=True)
+                  shutil.copy(screenshot, baseline)
+                  print(f'[BASELINE] Created baseline: {fname}')
+                  continue
+              
+              with Image.open(baseline).convert('RGB') as base_img:
+                  with Image.open(screenshot).convert('RGB') as new_img:
+                      diff = ImageChops.difference(base_img, new_img)
+                      diff_pct = float(np.array(diff).mean())
+                      
+                      if diff_pct > threshold:
+                          # Highlight differences and save
+                          mask = np.array(diff) > 30
+                          highlight = base_img.copy()
+                          draw = ImageDraw.Draw(highlight)
+                          for y in range(mask.shape[0]):
+                              for x in range(mask.shape[1]):
+                                  if mask[y, x].any():
+                                      draw.rectangle([x-2, y-2, x+2, y+2], outline='red', width=1)
+                          diff_path = os.path.join(diff_dir, fname)
+                          highlight.save(diff_path)
+                          
+                          failures.append({
+                              'file': fname,
+                              'diff_pct': round(diff_pct, 2),
+                              'diff_image': diff_path
+                          })
+                          print(f'[FAIL] {fname}: diff={diff_pct:.1f}% (threshold={threshold}%)')
+                      else:
+                          print(f'[PASS] {fname}: diff={diff_pct:.1f}%')
+          
+          if failures:
+              with open(os.path.join(diff_dir, 'failures.json'), 'w') as f:
+                  json.dump(failures, f, indent=2)
+              print(f'\\nRegression FAILED: {len(failures)} screenshots exceed threshold')
+              sys.exit(1)
+          else:
+              print(f'\\nRegression PASSED: all screenshots match baselines')
+          "
+
+      - name: Upload regression report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-report
+          path: |
+            .regression/
+          retention-days: 14
+
+      - name: Comment PR with regression results
+        if: github.event_name == 'pull_request' && always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const reportPath = '.regression/report.json';
+            const diffDir = '.regression/diffs';
+            
+            let summary = '## Visual Regression Results\\n\\n';
+            
+            if (fs.existsSync(reportPath)) {
+              const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+              summary += `| | Count |\\n|---|---|\\n`;
+              summary += `| ✅ Passed | ${report.passed} |\\n`;
+              summary += `| ❌ Failed | ${report.failed} |\\n`;
+              summary += `| 📸 Screenshots taken | ${report.total} |\\n\\n`;
+            }
+            
+            if (fs.existsSync(diffDir) && fs.readdirSync(diffDir).length > 0) {
+              summary += '### ❌ Visual Differences Detected\\n\\n';
+              summary += '| Screenshot | Diff % | Preview |\\n|---|---|---|\\n';
+              fs.readdirSync(diffDir).filter(f => f.endsWith('.png')).forEach(f => {
+                summary += `| ${f} | N/A | ![diff](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}/artifacts) |\\n`;
+              });
+            } else {
+              summary += '✅ All screenshots match baselines\\n';
+            }
+            
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: summary
+            });
