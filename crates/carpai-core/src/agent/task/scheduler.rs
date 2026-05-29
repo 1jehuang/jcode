@@ -342,7 +342,7 @@ mod tests {
     fn test_dependency_handling() {
         let mut scheduler = TaskScheduler::new(10);
 
-        let mut task_a = make_task("A", SchedulerPriority::High);
+        let task_a = make_task("A", SchedulerPriority::High);
         scheduler.add_task(task_a);
 
         let mut task_b = make_task("B", SchedulerPriority::High);

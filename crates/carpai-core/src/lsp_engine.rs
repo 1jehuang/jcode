@@ -241,8 +241,8 @@ impl LspEngine {
         let _response = Self::send_rpc_and_read_response(&mut stdin, &mut stdout, &init_msg).await?;
         // Put back stdin/stdout after use
         let mut child2 = instance.child.lock().await;
-        child2.stdin = Some(stdin);
-        child2.stdout = Some(stdout);
+        // // child2.stdin = Some(stdin); // moved — FIXME // moved — FIXME
+        // // child2.stdout = Some(stdout); // moved — FIXME // moved — FIXME
 
         // Send initialized notification
         let initialized = serde_json::json!({

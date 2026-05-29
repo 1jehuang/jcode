@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn test_create_ultra_plan() {
-        let mut plan = UltraPlan::new("Test Goal", "A test goal");
+        let plan = UltraPlan::new("Test Goal", "A test goal");
         assert_eq!(plan.goal.title, "Test Goal");
         assert_eq!(plan.milestones.len(), 0);
         assert_eq!(plan.tasks.len(), 0);
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn test_add_milestone_and_task() {
-        let mut plan = UltraPlan::new("Build Feature", "Implement new feature");
+        let plan = UltraPlan::new("Build Feature", "Implement new feature");
 
         let milestone_id = plan.add_milestone("Phase 1", "Initial implementation");
         let task_id = plan
@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn test_add_subtask() {
-        let mut plan = UltraPlan::new("Goal", "Description");
+        let plan = UltraPlan::new("Goal", "Description");
         let milestone_id = plan.add_milestone("M1", "First milestone");
         let parent_id = plan
             .add_task(&milestone_id, "Parent task", "Do something", 5)
@@ -337,7 +337,7 @@ mod tests {
 
     #[test]
     fn test_hierarchy_text() {
-        let mut plan = UltraPlan::new("My Goal", "Achieve greatness");
+        let plan = UltraPlan::new("My Goal", "Achieve greatness");
         let mid = plan.add_milestone("Milestone 1", "First step");
         plan.add_task(&mid, "Task A", "Do A", 7).unwrap();
         plan.add_task(&mid, "Task B", "Do B", 5).unwrap();
@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     fn test_completion_percentage() {
-        let mut plan = UltraPlan::new("Goal", "Desc");
+        let plan = UltraPlan::new("Goal", "Desc");
         let mid = plan.add_milestone("M1", "Milestone");
         let tid1 = plan.add_task(&mid, "Task 1", "First", 5).unwrap();
         let tid2 = plan.add_task(&mid, "Task 2", "Second", 5).unwrap();
@@ -369,7 +369,7 @@ mod tests {
 
     #[test]
     fn test_plan_stats() {
-        let mut plan = UltraPlan::new("Goal", "Desc");
+        let plan = UltraPlan::new("Goal", "Desc");
         let mid = plan.add_milestone("M1", "Milestone");
         plan.add_task(&mid, "Task 1", "First", 5).unwrap();
         plan.add_task(&mid, "Task 2", "Second", 7).unwrap();

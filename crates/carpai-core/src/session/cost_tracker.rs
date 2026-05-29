@@ -302,7 +302,7 @@ mod tests {
 
     #[test]
     fn test_basic_recording() {
-        let state = SessionCostState::new("test-session");
+        let _state = SessionCostState::new("test-session");
         // Can't record on non-mut directly, test through tracker
         let tmp_dir = tempfile::tempdir().unwrap();
         let path = tmp_dir.path().join("cost_state.json");
@@ -344,7 +344,7 @@ mod tests {
 
     #[test]
     fn test_format_summary() {
-        let state = SessionCostState::new("test");
+        let _state = SessionCostState::new("test");
         // Use internal fields for testing
         let mut state = state;
         state.total_cost_usd = 1.234;

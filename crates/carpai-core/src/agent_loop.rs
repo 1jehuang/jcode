@@ -341,7 +341,7 @@ pub async fn execute_agent_turn_cached(
             .filter_map(|block| match block { ContentBlock::Text { text } => Some(text.as_str()), _ => None })
             .collect::<Vec<_>>().join("\n");
         ChatMessage {
-            role: text.clone(),
+            role: ChatRole::User,
             content: ChatContent::Text(text),
             name: None,
         }
@@ -606,6 +606,7 @@ pub async fn execute_agent_turn_with_session(
         },
         session_id: sid.clone(),
         duration_ms: start.elapsed().as_millis() as u64,
+            prefix_snapshot: None,
     };
 
     info!(session_id = %session_id, duration_ms = output.duration_ms, "Agent turn complete (server mode)");

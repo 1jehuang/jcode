@@ -36,6 +36,8 @@ pub struct MemoryNode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Default)]
+#[derive(Default)]
 pub enum MemoryNodeType {
     Fact,
     Decision,

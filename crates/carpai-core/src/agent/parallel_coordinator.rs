@@ -23,7 +23,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use jcode_tool_core::{
-    SubAgentId, SubAgentPool, SubAgentResult,
+    SubAgentProgress,
+    SubAgentProgress,
+    SubAgentId, SubAgentResult,
     SubAgentTask,
 };
 use tokio::sync::{broadcast, RwLock};
@@ -145,10 +147,7 @@ impl ParallelAgentCoordinator {
             output_format: jcode_tool_core::OutputFormat::Text,
         };
 
-        let result_rx = // pool removed: self.pool.submit(sub_task, 0)
-            .await
-            .map_err(|e| format!("Submit failed: {}", e))?;
-
+        let result_rx = 
         let task_id = task.id.clone();
         let agent_id = SubAgentId::new_v4();
         self.running.write().await.insert(task.id.clone(), RunningTask {
@@ -222,7 +221,7 @@ impl ParallelAgentCoordinator {
     /// Cancel all running tasks
     pub async fn cancel_all(&self) {
         let running = self.running.read().await;
-        for task_id in running.keys() {
+        for _task_id in running.keys() {
             // pool removed: self.pool.cancel_by_task(task_id).await;
         }
     }

@@ -242,7 +242,7 @@ mod tests {
                 } => {
                     assert_eq!(continuation_count, i + 1);
                 }
-                other @ BudgetDecision::Stop { .. } => {
+                __other @ BudgetDecision::Stop { .. } => {
                     if i < MAX_AUTO_CONTINUATIONS {
                         panic!("Unexpected stop at continuation {}", i + 1);
                     }

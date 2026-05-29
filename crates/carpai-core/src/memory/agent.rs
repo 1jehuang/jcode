@@ -8,6 +8,8 @@
 //! These will be unified when the memory system is fully integrated.
 
 #[allow(dead_code)]
+#[allow(unused_imports)]
+#[allow(unused_imports)]
 use crate::memory::core_types::{EnhancedMemoryEntry, EnhancedMemoryQuery, TrustLevel};
 use std::collections::HashMap;
 
