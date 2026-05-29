@@ -275,6 +275,172 @@ pub async fn execute_agent_turn(ctx: &AgentContext, user_message: &str) -> Resul
     })
 }
 
+/// Execute an agent turn with an explicit session_id.
+///
+/// This is the **server-mode variant** of `execute_agent_turn`. Instead of
+/// hardcoding `"default-session"`, each client gets its own session ID,
+/// enabling:
+/// - Multi-tenant isolation
+/// - Per-session CacheAwareContextBuilder persistence
+/// - Session-level cache hit rate tracking
+///
+/// The caller (REST/gRPC handler) manages the session lifecycle and
+/// CacheAwareContextBuilder persistence between requests.
+pub async fn execute_agent_turn_with_session(
+    ctx: &AgentContext,
+    user_message: &str,
+    session_id: &str,
+) -> Result<AgentTurnOutput> {
+    let start = Instant::now();
+    let sid = SessionId(session_id.to_string());
+
+    info!(session_id = %session_id, "Starting agent turn (server mode)");
+
+    // Step 1: Ensure session exists
+    let sessions = &ctx.sessions;
+    match sessions.load_session(&sid).await {
+        Ok(Some(_existing)) => { /* session already exists */ }
+        Ok(None) => {
+            let meta = SessionMeta {
+                id: sid.clone(),
+                title: Some("Server Session".into()),
+                owner_id: None,
+                state: SessionState::Active,
+                model: Some(ctx.config.default_model.clone()),
+                working_dir: Some(ctx.config.working_dir.to_string_lossy().to_string()),
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+                last_active_at: Some(chrono::Utc::now()),
+                tags: HashMap::new(),
+                message_count: 0,
+                parent_id: None,
+            };
+            sessions.create_session(meta).await
+                .map_err(|e| anyhow::anyhow!("Failed to create session: {}", e))?;
+        }
+        Err(e) => return Err(anyhow::anyhow!("Session error: {}", e)),
+    }
+
+    // Step 2: Append user message
+    sessions.append_messages(&sid, vec![StoredMessage {
+        id: uuid::Uuid::new_v4().to_string(),
+        role: MessageRole::User,
+        content: vec![ContentBlock::Text(user_message.to_string())],
+        timestamp: chrono::Utc::now(),
+        token_usage: None,
+        model: None,
+    }]).await.map_err(|e| anyhow::anyhow!("Failed to save message: {}", e))?;
+
+    // Step 3: Load session history
+    let loaded = sessions.load_session(&sid).await
+        .map_err(|e| anyhow::anyhow!("Failed to load session: {}", e))?
+        .ok_or_else(|| anyhow::anyhow!("Session not found after creation"))?;
+
+    let chat_messages: Vec<ChatMessage> = loaded.messages.iter().map(|m| {
+        let text = m.content.iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        ChatMessage {
+            role: text.clone(), // pass content as role for ChatMessage compat
+            content: ChatContent::Text(text),
+            name: None,
+            tool_calls: None,
+            tool_call_id: None,
+        }
+    }).collect();
+
+    // Step 4: Cache-optimized inference
+    use crate::completion::cache_aware::CacheAwareContextBuilder;
+    let inference = &ctx.inference;
+
+    let mut cache_builder = CacheAwareContextBuilder::new(
+        "You are CarpAI, an expert programming assistant. \
+         Generate high-quality, idiomatic code with clear explanations."
+    ).with_session_id(session_id.to_string());
+
+    cache_builder.append_history(&chat_messages[..chat_messages.len().saturating_sub(1)]);
+    if let Some(last_msg) = chat_messages.last() {
+        cache_builder.add_user_message(match &last_msg.content {
+            ChatContent::Text(t) => t.clone(),
+            ChatContent::Parts(p) => p.iter()
+                .filter_map(|part| part.text.as_ref()).cloned()
+                .collect::<Vec<_>>().join("\n"),
+        });
+    }
+
+    let optimized_messages = cache_builder.build();
+
+    let request = ChatCompletionRequest {
+        messages: optimized_messages,
+        model: ctx.config.default_model.clone(),
+        max_tokens: Some(4096),
+        temperature: Some(0.7),
+        top_p: None,
+        stop: None,
+        presence_penalty: None,
+        frequency_penalty: None,
+        tools: None,
+        tool_choice: None,
+        user_id: None,
+        session_id: Some(session_id.to_string()),
+        metadata: HashMap::new(),
+    };
+
+    let response = inference.complete_chat(request).await
+        .map_err(|e| anyhow::anyhow!("Inference failed: {}", e))?;
+
+    // Record cache efficiency
+    let token_total = response.usage.prompt_tokens + response.usage.completion_tokens;
+    GLOBAL_CACHE_TRACKER.record_request(
+        &response.model,
+        cache_builder.compute_prefix_hash().len(),
+        cache_builder.cache_efficiency().history_bytes,
+        cache_builder.cache_efficiency().draft_bytes,
+        Some(session_id),
+    ).await;
+    GLOBAL_BUG_DETECTOR.report_tool_cost("inference", token_total as u64).await;
+
+    // Step 5: Extract response text
+    let text = match &response.choices.first() {
+        Some(choice) => match &choice.message.content {
+            ChatContent::Text(t) => t.clone(),
+            ChatContent::Parts(p) => p.iter()
+                .filter_map(|part| part.text.as_ref()).cloned()
+                .collect::<Vec<_>>().join("\n"),
+        },
+        None => String::new(),
+    };
+
+    // Step 6: Save assistant response
+    let _ = sessions.append_messages(&sid, vec![StoredMessage {
+        id: uuid::Uuid::new_v4().to_string(),
+        role: MessageRole::Assistant,
+        content: vec![ContentBlock::Text(text.clone())],
+        timestamp: chrono::Utc::now(),
+        token_usage: None,
+        model: None,
+    }]).await;
+
+    let output = AgentTurnOutput {
+        text,
+        tool_calls: vec![],
+        usage: TokenUsage {
+            prompt_tokens: response.usage.prompt_tokens,
+            completion_tokens: response.usage.completion_tokens,
+            total_tokens: response.usage.prompt_tokens + response.usage.completion_tokens,
+        },
+        session_id: sid.clone(),
+        duration_ms: start.elapsed().as_millis() as u64,
+    };
+
+    info!(session_id = %session_id, duration_ms = output.duration_ms, "Agent turn complete (server mode)");
+    Ok(output)
+}
+
 /// Output of a single agent interaction
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AgentTurnOutput {
