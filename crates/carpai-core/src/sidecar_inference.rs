@@ -16,7 +16,7 @@ use carpai_internal::inference_backend::ModelProviderEntry;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use crate::completion::fallback::{AutoFallbackRouter, FallbackStrategy, InferenceTarget};
+use crate::completion::fallback::{AutoFallbackRouter, InferenceTarget};
 
 /// Layer 1: Sidecar inference backend that calls an external LLM API
 pub struct SidecarInferenceBackend {

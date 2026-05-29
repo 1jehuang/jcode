@@ -5,7 +5,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Session identifier — migrated from jcode_session_types
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, RwLock};
-use tracing::{info, warn};
+use tracing::info;
 
 /// A single LSP diagnostic
 #[derive(Debug, Clone)]
@@ -220,8 +220,10 @@ impl LspEngine {
 
     async fn send_initialize(&self, instance: &LsInstance) -> Result<(), String> {
         let mut child = instance.child.lock().await;
-        let stdin = child.stdin.as_mut().ok_or("No stdin")?;
-        let stdout = child.stdout.as_mut().ok_or("No stdout")?;
+        // Take ownership of stdin/stdout to avoid MutexGuard lifetime issue
+        let mut stdin = child.stdin.take().ok_or("No stdin")?;
+        let mut stdout = child.stdout.take().ok_or("No stdout")?;
+        drop(child);
         let mut id = instance.request_id.lock().await;
         *id += 1;
 
@@ -236,7 +238,11 @@ impl LspEngine {
             }
         });
 
-        let _response = Self::send_rpc_and_read_response(stdin, stdout, &init_msg).await?;
+        let _response = Self::send_rpc_and_read_response(&mut stdin, &mut stdout, &init_msg).await?;
+        // Put back stdin/stdout after use
+        let mut child2 = instance.child.lock().await;
+        child2.stdin = Some(stdin);
+        child2.stdout = Some(stdout);
 
         // Send initialized notification
         let initialized = serde_json::json!({

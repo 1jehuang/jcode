@@ -142,7 +142,7 @@ pub async fn execute_agent_turn(ctx: &AgentContext, user_message: &str) -> Resul
     //
     // This enables 85-92% KV Cache hit rate on local models (GLM5.1/Qwen3.6/Kimi2.6)
     // and 95-99% prefix-cache hit rate on DeepSeek API.
-    use crate::completion::cache_aware::CacheAwareContextBuilder;
+    use crate::completion::cache_aware::{CacheAwareContextBuilder, PrefixSnapshot};
     let inference = &ctx.inference;
 
     // Build request with three-zone context partitioning
@@ -347,7 +347,7 @@ pub async fn execute_agent_turn_cached(
     }).collect();
 
     // 🔗 Persistent cache: restore prefix state from previous turn
-    use crate::completion::cache_aware::CacheAwareContextBuilder;
+    use crate::completion::cache_aware::{CacheAwareContextBuilder, PrefixSnapshot};
     let mut cache_builder = CacheAwareContextBuilder::new(
         "You are CarpAI, an expert programming assistant. Generate high-quality, idiomatic code."
     ).with_session_id(session_id.to_string());
@@ -511,13 +511,13 @@ pub async fn execute_agent_turn_with_session(
     let chat_messages: Vec<ChatMessage> = loaded.messages.iter().map(|m| {
         let text = m.content.iter()
             .filter_map(|block| match block {
-                ContentBlock::Text(t) => Some(t.as_str()),
+                ContentBlock::Text { text: t } => Some(t.as_str()),
                 _ => None,
             })
             .collect::<Vec<_>>()
             .join("\n");
         ChatMessage {
-            role: text.clone(), // pass content as role for ChatMessage compat
+            role: ChatRole::User,
             content: ChatContent::Text(text),
             name: None,
             tool_calls: None,
@@ -526,7 +526,7 @@ pub async fn execute_agent_turn_with_session(
     }).collect();
 
     // Step 4: Cache-optimized inference
-    use crate::completion::cache_aware::CacheAwareContextBuilder;
+    use crate::completion::cache_aware::{CacheAwareContextBuilder, PrefixSnapshot};
     let inference = &ctx.inference;
 
     let mut cache_builder = CacheAwareContextBuilder::new(

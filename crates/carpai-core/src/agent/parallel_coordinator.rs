@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use jcode_tool_core::{
-    AgentRunner, SubAgentConfig, SubAgentId, SubAgentPool, SubAgentProgress, SubAgentResult,
+    AgentRunner, SubAgentConfig, SubAgentId, SubAgentPool, SubAgentResult,
     SubAgentTask,
 };
 use tokio::sync::{broadcast, RwLock};
@@ -88,16 +88,21 @@ struct RunningTask {
 }
 
 impl ParallelAgentCoordinator {
-    /// Create a new coordinator
-    pub fn new(max_concurrent: usize, runner: Arc<dyn AgentRunner>) -> Self {
-        let config = SubAgentConfig {
+    /// Create a new coordinator without a pre-built SubAgentPool.
+    /// Use `new_with_pool` if you need pool-based execution.
+    pub fn new(max_concurrent: usize) -> Self {
+        let (progress_tx, _) = broadcast::channel(256);
+        Self {
             max_concurrent,
-            max_nesting_depth: 1,
-            default_max_turns: 30,
-            default_timeout_secs: 600,
-            max_memory_mb: 512,
-        };
-        let pool = Arc::new(SubAgentPool::new(config, runner));
+            file_locks: Arc::new(RwLock::new(HashMap::new())),
+            running: Arc::new(RwLock::new(HashMap::new())),
+            task_deps: Arc::new(RwLock::new(HashMap::new())),
+            progress_tx,
+        }
+    }
+
+    /// Create a coordinator with an existing SubAgentPool
+    pub fn new_with_pool(max_concurrent: usize, pool: Arc<SubAgentPool>) -> Self {
         let (progress_tx, _) = broadcast::channel(256);
 
         Self {
@@ -160,6 +165,7 @@ impl ParallelAgentCoordinator {
             .await
             .map_err(|e| format!("Submit failed: {}", e))?;
 
+        let task_id = task.id.clone();
         let agent_id = SubAgentId::new_v4();
         self.running.write().await.insert(task.id.clone(), RunningTask {
             task,
@@ -169,7 +175,7 @@ impl ParallelAgentCoordinator {
         });
 
         self.progress_tx.send(CoordinatorProgress::TaskStarted {
-            task_id: task.id.clone(),
+            task_id: task_id.clone(),
         }).ok();
 
         Ok(())
@@ -178,7 +184,7 @@ impl ParallelAgentCoordinator {
     /// Poll for completed tasks — call this periodically or await the receiver
     pub async fn poll_completed(&self) -> Vec<ParallelTaskResult> {
         let mut results = Vec::new();
-        let mut to_remove = Vec::new();
+        let mut to_remove: Vec<String> = Vec::new();
 
         {
             let running = self.running.read().await;

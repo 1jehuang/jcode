@@ -91,6 +91,7 @@ impl ToolCallRepair {
                 Ok(v) => v,
                 Err(e) => {
                     valid = false;
+                    let _ = valid;
                     round_results.push(RoundResult {
                         round: 1, passed: false, was_repaired: false,
                         message: format!("JSON parse error: {}", e),

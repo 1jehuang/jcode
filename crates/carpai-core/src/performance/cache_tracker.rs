@@ -47,7 +47,7 @@ pub fn stable_message_hash(msg: &TrackedMessage) -> u64 {
     for block in &msg.content {
         // All our messages use Text content blocks
         let text = match block {
-            ContentBlock::Text { text } => text,
+            ContentBlock::Text { text, .. } => text,
             _ => return 0,
         };
         text.hash(&mut hasher);
