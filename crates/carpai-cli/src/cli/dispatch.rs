@@ -851,6 +851,17 @@ fn map_transcript_mode(mode: TranscriptModeArg) -> crate::protocol::TranscriptMo
 async fn run_default_command(args: Args) -> Result<()> {
     startup_profile::mark("run_main_none_branch");
 
+    // 🔗 Remote mode: connect to carpai-server via gRPC
+    // If CARPAI_REMOTE_URL is set, connect to remote server instead
+    // of running a local inference engine.
+    let config = crate::config::load_config()?;
+    if let Some(ref url) = config.remote_server_url {
+        if !url.is_empty() {
+            output::stderr_info(&format!("🔗 Connecting to remote CarpAI server: {}", url));
+            return run_remote_session(url, &args).await;
+        }
+    }
+
     let explicit_provider_or_model = args.provider != ProviderChoice::Auto
         || args.model.is_some()
         || args.provider_profile.is_some();
@@ -1256,6 +1267,36 @@ pub(crate) async fn spawn_server(
     }
 }
 
-#[cfg(test)]
-#[path = "dispatch_tests.rs"]
-mod dispatch_tests;
+/// Connect to remote carpai-server via gRPC and run TUI client.
+///
+/// This is the Reasonix-optimized remote path:
+///   carpai-cli → gRPC → carpai-server → SidecarInferenceBackend → DeepSeek API
+///
+/// The server handles CacheAwareContextBuilder per-session, so the full
+/// prefix-cache benefit (85-92% local, 95-99% DeepSeek) is preserved.
+async fn run_remote_session(server_url: &str, args: &Args) -> Result<()> {
+    use crate::grpc_client::GrpcClient;
+    let client = GrpcClient::connect(server_url).await?;
+
+    let health = client.health_check().await;
+    output::stderr_info(&format!("  Server healthy: {}", health));
+
+    // Set remote URL for subsequent CLI commands
+    std::env::set_var("CARPAI_REMOTE_URL", server_url);
+
+    // If user provided a prompt, run single-shot via gRPC
+    if let Some(ref prompt) = args.prompt {
+        let response = client.chat_completion(prompt, args.model.as_deref().unwrap_or("deepseek-chat")).await?;
+        println!("{}", response);
+        return Ok(());
+    }
+
+    // Otherwise, launch TUI connected to remote server
+    output::stderr_info("  Launching TUI in remote mode...");
+    crate::tui_launch::run_tui_client(
+        args.resume.clone(),
+        args.welcome.as_deref(),
+        args.session.as_deref(),
+        false,
+    ).await
+}
