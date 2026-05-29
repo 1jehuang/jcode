@@ -521,8 +521,7 @@ pub async fn execute_agent_turn_with_session(
             role: ChatRole::User,
             content: ChatContent::Text(text),
             name: None,
-                        tool_call_id: None,
-        }
+                                }
     }).collect();
 
     // Step 4: Cache-optimized inference

@@ -379,7 +379,7 @@ mod tests {
 
     #[test]
     fn test_empty_builder() {
-        let builder = CacheAwareContextBuilder::new("You are a helpful assistant.");
+        let mut builder = CacheAwareContextBuilder::new("You are a helpful assistant.");
         let msgs = builder.build();
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].role, ChatRole::System);
@@ -415,7 +415,7 @@ mod tests {
 
     #[test]
     fn test_context_window_check() {
-        let builder = CacheAwareContextBuilder::new("x".repeat(1000));
+        let mut builder = CacheAwareContextBuilder::new("x".repeat(1000));
         assert!(builder.validate_context_window(10000).is_ok());
         assert!(builder.validate_context_window(100).is_err());
     }

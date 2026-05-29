@@ -333,7 +333,7 @@ mod tests {
     use tempfile;
 
     fn make_verifier() -> PlanVerifier {
-        PlanVerifier::new(tempfile::tempdir().unwrap())
+        PlanVerifier::new(tempfile::tempdir().unwrap().path().to_path_buf())
     }
 
     #[test]
@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn test_token_budget_exceeded() {
-        let v = PlanVerifier::new(tempfile::tempdir().unwrap()).with_token_budget(100);
+        let v = PlanVerifier::new(tempfile::tempdir().unwrap().path().to_path_buf()).with_token_budget(100);
 
         let steps = vec![PlanStep {
             id: "s1".into(),

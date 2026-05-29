@@ -26,7 +26,6 @@
 //! ```
 
 pub mod cache_aware;
-pub mod cache_health;
 pub mod cache_tracker;
 pub mod deepseek_optimizer;
 pub mod engine;

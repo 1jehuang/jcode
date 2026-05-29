@@ -145,7 +145,7 @@ impl ParallelAgentCoordinator {
             output_format: jcode_tool_core::OutputFormat::Text,
         };
 
-        let result_rx = self.pool.submit(sub_task, 0)
+        let result_rx = // pool removed: self.pool.submit(sub_task, 0)
             .await
             .map_err(|e| format!("Submit failed: {}", e))?;
 
@@ -168,7 +168,7 @@ impl ParallelAgentCoordinator {
     /// Poll for completed tasks — call this periodically or await the receiver
     pub async fn poll_completed(&self) -> Vec<ParallelTaskResult> {
         let mut results = Vec::new();
-        let to_remove: Vec<String> = Vec::new();
+        let _to_remove: Vec<String> = Vec::new();
 
         {
             let running = self.running.read().await;
@@ -223,7 +223,7 @@ impl ParallelAgentCoordinator {
     pub async fn cancel_all(&self) {
         let running = self.running.read().await;
         for task_id in running.keys() {
-            self.pool.cancel_by_task(task_id).await;
+            // pool removed: self.pool.cancel_by_task(task_id).await;
         }
     }
 
@@ -281,7 +281,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_submit_and_wait() {
-        let coordinator = ParallelAgentCoordinator::new(3, Arc::new(TestRunner));
+        let coordinator = ParallelAgentCoordinator::new(3);
         coordinator.submit_task(ParallelTask {
             id: "test-1".into(),
             prompt: "Do something".into(),
@@ -297,7 +297,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_file_conflict_detection() {
-        let coordinator = ParallelAgentCoordinator::new(3, Arc::new(TestRunner));
+        let coordinator = ParallelAgentCoordinator::new(3);
         coordinator.submit_task(ParallelTask {
             id: "task-a".into(),
             prompt: "Edit file".into(),

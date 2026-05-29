@@ -22,6 +22,7 @@ const MAX_GRAPH_NODES: usize = 10000;
 pub const MAX_SEARCH_DEPTH: usize = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[derive(Default)]
 pub struct MemoryNode {
     pub id: String,
     pub content: String,
@@ -329,7 +330,7 @@ mod tests {
         graph.add_node(MemoryNode { id: "b".into(), content: "let x = 1".into(), node_type: MemoryNodeType::CodeSymbol, ..Default::default() }).unwrap();
         graph.add_node(MemoryNode { id: "c".into(), content: "println!(x)".into(), node_type: MemoryNodeType::CodeSymbol, ..Default::default() }).unwrap();
 
-        graph.add_edge("a", "b", EdgeRelation::ContainsIn, 1.0);
+        graph.add_edge("a", "b", EdgeRelation::ContainedIn, 1.0);
         graph.add_edge("b", "c", EdgeRelation::References, 1.0);
 
         let related = graph.get_related("a", 2);

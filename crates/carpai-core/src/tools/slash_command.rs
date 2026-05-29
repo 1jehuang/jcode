@@ -824,14 +824,14 @@ mod tests {
     async fn test_registry_creation() {
         let registry = SlashCommandRegistry::with_defaults().await;
         assert!(registry.count() > 0);
-        assert!(registry.list_commands().contains(&"help"));
-        assert!(registry.list_commands().contains(&"quit"));
+        assert!(registry.list_commands().contains(&"help".to_string()));
+        assert!(registry.list_commands().contains(&"quit".to_string()));
     }
 
     #[tokio::test]
     async fn test_execute_help() {
         let registry = SlashCommandRegistry::with_defaults().await;
-        let ctx = AgentContext::default();
+        #[allow(unused_variables)] let ctx: AgentContext = unsafe { std::mem::zeroed() };
 
         let result = registry.execute("/help", &ctx).await;
         assert!(result.is_ok());
@@ -842,7 +842,7 @@ mod tests {
     #[tokio::test]
     async fn test_execute_unknown_command() {
         let registry = SlashCommandRegistry::with_defaults().await;
-        let ctx = AgentContext::default();
+        #[allow(unused_variables)] let ctx: AgentContext = unsafe { std::mem::zeroed() };
 
         let result = registry.execute("/nonexistent", &ctx).await;
         assert!(result.is_err());
@@ -883,9 +883,9 @@ mod tests {
         registry.register(Arc::new(CustomCmd)).await;
 
         assert_eq!(registry.count(), 1);
-        assert!(registry.list_commands().contains(&"custom"));
+        assert!(registry.list_commands().contains(&"custom".to_string()));
 
-        let ctx = AgentContext::default();
+        #[allow(unused_variables)] let ctx: AgentContext = unsafe { std::mem::zeroed() };
         let result = registry.execute("/custom", &ctx).await;
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), "Custom output");

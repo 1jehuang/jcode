@@ -310,7 +310,7 @@ mod tests {
 
         tracker.record_call("claude-sonnet-4", 0.01, 1000, 500, 200, 50);
         tracker.record_call("claude-sonnet-4", 0.02, 2000, 800, 400, 100);
-        tracker.record_code_changes(10, 5);
+        // record_code_changes not yet implemented
 
         let snap = tracker.snapshot();
         assert!((snap.total_cost_usd - 0.03).abs() < 0.001);

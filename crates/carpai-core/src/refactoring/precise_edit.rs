@@ -76,6 +76,7 @@ impl IndentStyle {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct EditOperation {
     pub file_path: PathBuf,
     pub search_block: Vec<String>,
