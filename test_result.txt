@@ -1,0 +1,682 @@
+   Compiling carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)
+error[E0425]: cannot find type `SubAgentProgress` in this scope
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:266:62
+    |
+266 |             _progress_tx: tokio::sync::mpsc::UnboundedSender<SubAgentProgress>,
+    |                                                              ^^^^^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this struct
+    |
+256 +     use crate::agent::sub_agents::SubAgentProgress;
+    |
+
+error[E0433]: cannot find type `MemoryScope` in this scope
+   --> crates\carpai-core\src\memory\agent.rs:122:20
+    |
+122 |             scope: MemoryScope::Session,
+    |                    ^^^^^^^^^^^ use of undeclared type `MemoryScope`
+    |
+help: consider importing this enum through its public re-export
+    |
+108 +     use crate::memory::MemoryScope;
+    |
+
+warning: unused import: `SubAgentPool`
+  --> crates\carpai-core\src\agent\parallel_coordinator.rs:26:17
+   |
+26 |     SubAgentId, SubAgentPool, SubAgentResult,
+   |                 ^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+error[E0308]: mismatched types
+   --> crates\carpai-core\src\agent_loop.rs:344:19
+    |
+344 |             role: text.clone(),
+    |                   ^^^^^^^^^^^^ expected `ChatRole`, found `String`
+
+error[E0560]: struct `carpai_internal::ChatMessage` has no field named `tool_call_id`
+   --> crates\carpai-core\src\agent_loop.rs:524:25
+    |
+524 |                         tool_call_id: None,
+    |                         ^^^^^^^^^^^^ `carpai_internal::ChatMessage` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0063]: missing field `prefix_snapshot` in initializer of `AgentTurnOutput`
+   --> crates\carpai-core\src\agent_loop.rs:600:18
+    |
+600 |     let output = AgentTurnOutput {
+    |                  ^^^^^^^^^^^^^^^ missing `prefix_snapshot`
+
+error[E0609]: no field `pool` on type `&parallel_coordinator::ParallelAgentCoordinator`
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:148:30
+    |
+148 |         let result_rx = self.pool.submit(sub_task, 0)
+    |                              ^^^^ unknown field
+    |
+    = note: available fields are: `max_concurrent`, `running`, `completed`, `locked_files`, `progress_tx`
+
+error[E0609]: no field `pool` on type `&parallel_coordinator::ParallelAgentCoordinator`
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:226:18
+    |
+226 |             self.pool.cancel_by_task(task_id).await;
+    |                  ^^^^ unknown field
+    |
+    = note: available fields are: `max_concurrent`, `running`, `completed`, `locked_files`, `progress_tx`
+
+error[E0034]: multiple applicable items in scope
+   --> crates\carpai-core\src\completion\cache_health.rs:81:33
+    |
+ 81 |     let tracker_stats = tracker.aggregate_stats().await;
+    |                                 ^^^^^^^^^^^^^^^ multiple `aggregate_stats` found
+    |
+note: candidate #1 is defined in an impl for the type `completion::cache_tracker::CacheHitTracker`
+   --> crates\carpai-core\src\completion\cache_health.rs:137:5
+    |
+137 |     pub async fn aggregate_stats(&self) -> AggregateCacheStats {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: candidate #2 is defined in an impl for the type `completion::cache_tracker::CacheHitTracker`
+   --> crates\carpai-core\src\completion\cache_tracker.rs:131:5
+    |
+131 |     pub async fn aggregate_stats(&self) -> AggregateCacheStats {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0609]: no field `model_stats` on type `&completion::cache_tracker::CacheHitTracker`
+   --> crates\carpai-core\src\completion\cache_health.rs:138:30
+    |
+138 |         let per_model = self.model_stats.read().await;
+    |                              ^^^^^^^^^^^ unknown field
+
+error[E0560]: struct `AggregateCacheStats` has no field named `total_cache_hits`
+   --> crates\carpai-core\src\completion\cache_health.rs:154:13
+    |
+154 |             total_cache_hits: total_hits,
+    |             ^^^^^^^^^^^^^^^^ `AggregateCacheStats` does not have this field
+    |
+    = note: available fields are: `cache_hit_rate`, `avg_cached_fraction`, `active_models`, `active_sessions`, `stable_prefix_sessions`, `uptime_secs`
+
+error[E0560]: struct `AggregateCacheStats` has no field named `model_hit_rates`
+   --> crates\carpai-core\src\completion\cache_health.rs:156:13
+    |
+156 |             model_hit_rates: model_rates,
+    |             ^^^^^^^^^^^^^^^ `AggregateCacheStats` does not have this field
+    |
+    = note: available fields are: `cache_hit_rate`, `avg_cached_fraction`, `active_models`, `active_sessions`, `stable_prefix_sessions`, `uptime_secs`
+
+error[E0382]: borrow of moved value: `stdin`
+   --> crates\carpai-core\src\lsp_engine.rs:255:9
+    |
+224 |         let mut stdin = child.stdin.take().ok_or("No stdin")?;
+    |             --------- move occurs because `stdin` has type `tokio::process::ChildStdin`, which does not implement the `Copy` trait
+...
+244 |         child2.stdin = Some(stdin);
+    |                             ----- value moved here
+...
+255 |         stdin.write_all(header.as_bytes()).await.map_err(|e| e.to_string())?;
+    |         ^^^^^ value borrowed here after move
+
+error[E0592]: duplicate definitions with name `aggregate_stats`
+   --> crates\carpai-core\src\completion\cache_health.rs:137:5
+    |
+137 |     pub async fn aggregate_stats(&self) -> AggregateCacheStats {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ duplicate definitions for `aggregate_stats`
+    |
+   ::: crates\carpai-core\src\completion\cache_tracker.rs:131:5
+    |
+131 |     pub async fn aggregate_stats(&self) -> AggregateCacheStats {
+    |     ---------------------------------------------------------- other definition for `aggregate_stats`
+
+error[E0061]: this function takes 1 argument but 2 arguments were supplied
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:284:27
+    |
+284 |         let coordinator = ParallelAgentCoordinator::new(3, Arc::new(TestRunner));
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^    -------------------- unexpected argument #2 of type `std::sync::Arc<TestRunner>`
+    |
+note: associated function defined here
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:91:12
+    |
+ 91 |     pub fn new(max_concurrent: usize) -> Self {
+    |            ^^^
+help: remove the extra argument
+    |
+284 -         let coordinator = ParallelAgentCoordinator::new(3, Arc::new(TestRunner));
+284 +         let coordinator = ParallelAgentCoordinator::new(3);
+    |
+
+error[E0061]: this function takes 1 argument but 2 arguments were supplied
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:300:27
+    |
+300 |         let coordinator = ParallelAgentCoordinator::new(3, Arc::new(TestRunner));
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^    -------------------- unexpected argument #2 of type `std::sync::Arc<TestRunner>`
+    |
+note: associated function defined here
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:91:12
+    |
+ 91 |     pub fn new(max_concurrent: usize) -> Self {
+    |            ^^^
+help: remove the extra argument
+    |
+300 -         let coordinator = ParallelAgentCoordinator::new(3, Arc::new(TestRunner));
+300 +         let coordinator = ParallelAgentCoordinator::new(3);
+    |
+
+error[E0277]: the trait bound `std::path::PathBuf: From<TempDir>` is not satisfied
+   --> crates\carpai-core\src\agent\task\verifier.rs:336:27
+    |
+336 |         PlanVerifier::new(tempfile::tempdir().unwrap())
+    |         ----------------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `From<TempDir>` is not implemented for `std::path::PathBuf`
+    |         |
+    |         required by a bound introduced by this call
+    |
+    = help: the following other types implement trait `From<T>`:
+              `std::path::PathBuf` implements `From<&T>`
+              `std::path::PathBuf` implements `From<Box<std::path::Path>>`
+              `std::path::PathBuf` implements `From<Cow<'_, std::path::Path>>`
+              `std::path::PathBuf` implements `From<OsString>`
+              `std::path::PathBuf` implements `From<std::string::String>`
+    = note: required for `TempDir` to implement `Into<std::path::PathBuf>`
+note: required by a bound in `verifier::PlanVerifier::new`
+   --> crates\carpai-core\src\agent\task\verifier.rs:125:37
+    |
+125 |     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
+    |                                     ^^^^^^^^^^^^^ required by this bound in `PlanVerifier::new`
+
+error[E0277]: the trait bound `std::path::PathBuf: From<TempDir>` is not satisfied
+   --> crates\carpai-core\src\agent\task\verifier.rs:434:35
+    |
+434 |         let v = PlanVerifier::new(tempfile::tempdir().unwrap()).with_token_budget(100);
+    |                 ----------------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `From<TempDir>` is not implemented for `std::path::PathBuf`
+    |                 |
+    |                 required by a bound introduced by this call
+    |
+    = help: the following other types implement trait `From<T>`:
+              `std::path::PathBuf` implements `From<&T>`
+              `std::path::PathBuf` implements `From<Box<std::path::Path>>`
+              `std::path::PathBuf` implements `From<Cow<'_, std::path::Path>>`
+              `std::path::PathBuf` implements `From<OsString>`
+              `std::path::PathBuf` implements `From<std::string::String>`
+    = note: required for `TempDir` to implement `Into<std::path::PathBuf>`
+note: required by a bound in `verifier::PlanVerifier::new`
+   --> crates\carpai-core\src\agent\task\verifier.rs:125:37
+    |
+125 |     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
+    |                                     ^^^^^^^^^^^^^ required by this bound in `PlanVerifier::new`
+
+error[E0277]: the trait bound `semantic::MemoryNode: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\memory\semantic.rs:313:48
+    |
+313 |             node_type: MemoryNodeType::Fact, ..Default::default()
+    |                                                ^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+    |
+help: the trait `std::default::Default` is not implemented for `semantic::MemoryNode`
+   --> crates\carpai-core\src\memory\semantic.rs:25:1
+    |
+ 25 | pub struct MemoryNode {
+    | ^^^^^^^^^^^^^^^^^^^^^
+
+error[E0277]: the trait bound `semantic::MemoryNode: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\memory\semantic.rs:317:48
+    |
+317 |             node_type: MemoryNodeType::Fact, ..Default::default()
+    |                                                ^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+    |
+help: the trait `std::default::Default` is not implemented for `semantic::MemoryNode`
+   --> crates\carpai-core\src\memory\semantic.rs:25:1
+    |
+ 25 | pub struct MemoryNode {
+    | ^^^^^^^^^^^^^^^^^^^^^
+
+error[E0277]: the trait bound `semantic::MemoryNode: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\memory\semantic.rs:328:121
+    |
+328 | ..., node_type: MemoryNodeType::CodeSymbol, ..Default::default() }).unwrap();
+    |                                               ^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+    |
+help: the trait `std::default::Default` is not implemented for `semantic::MemoryNode`
+   --> crates\carpai-core\src\memory\semantic.rs:25:1
+    |
+ 25 | pub struct MemoryNode {
+    | ^^^^^^^^^^^^^^^^^^^^^
+
+error[E0277]: the trait bound `semantic::MemoryNode: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\memory\semantic.rs:329:123
+    |
+329 | ..., node_type: MemoryNodeType::CodeSymbol, ..Default::default() }).unwrap();
+    |                                               ^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+    |
+help: the trait `std::default::Default` is not implemented for `semantic::MemoryNode`
+   --> crates\carpai-core\src\memory\semantic.rs:25:1
+    |
+ 25 | pub struct MemoryNode {
+    | ^^^^^^^^^^^^^^^^^^^^^
+
+error[E0277]: the trait bound `semantic::MemoryNode: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\memory\semantic.rs:330:125
+    |
+330 | ..., node_type: MemoryNodeType::CodeSymbol, ..Default::default() }).unwrap();
+    |                                               ^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+    |
+help: the trait `std::default::Default` is not implemented for `semantic::MemoryNode`
+   --> crates\carpai-core\src\memory\semantic.rs:25:1
+    |
+ 25 | pub struct MemoryNode {
+    | ^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no variant or associated item named `ContainsIn` found for enum `semantic::EdgeRelation` in the current scope
+   --> crates\carpai-core\src\memory\semantic.rs:332:48
+    |
+ 58 | pub enum EdgeRelation {
+    | --------------------- variant or associated item `ContainsIn` not found for this enum
+...
+332 |         graph.add_edge("a", "b", EdgeRelation::ContainsIn, 1.0);
+    |                                                ^^^^^^^^^^ variant or associated item not found in `semantic::EdgeRelation`
+    |
+help: there is a variant with a similar name
+    |
+332 -         graph.add_edge("a", "b", EdgeRelation::ContainsIn, 1.0);
+332 +         graph.add_edge("a", "b", EdgeRelation::ContainedIn, 1.0);
+    |
+
+error[E0277]: the trait bound `semantic::MemoryNode: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\memory\semantic.rs:348:19
+    |
+348 |                 ..Default::default()
+    |                   ^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+    |
+help: the trait `std::default::Default` is not implemented for `semantic::MemoryNode`
+   --> crates\carpai-core\src\memory\semantic.rs:25:1
+    |
+ 25 | pub struct MemoryNode {
+    | ^^^^^^^^^^^^^^^^^^^^^
+
+error[E0277]: the trait bound `semantic::MemoryNode: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\memory\semantic.rs:367:113
+    |
+367 | ...into(), node_type: MemoryNodeType::Fact, ..Default::default() }).unwrap();
+    |                                               ^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+    |
+help: the trait `std::default::Default` is not implemented for `semantic::MemoryNode`
+   --> crates\carpai-core\src\memory\semantic.rs:25:1
+    |
+ 25 | pub struct MemoryNode {
+    | ^^^^^^^^^^^^^^^^^^^^^
+
+error[E0277]: the trait bound `semantic::MemoryNode: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\memory\semantic.rs:382:19
+    |
+382 |                 ..Default::default()
+    |                   ^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+    |
+help: the trait `std::default::Default` is not implemented for `semantic::MemoryNode`
+   --> crates\carpai-core\src\memory\semantic.rs:25:1
+    |
+ 25 | pub struct MemoryNode {
+    | ^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `record_code_changes` found for struct `cost_tracker::SessionCostTracker` in the current scope
+   --> crates\carpai-core\src\session\cost_tracker.rs:313:17
+    |
+196 | pub struct SessionCostTracker {
+    | ----------------------------- method `record_code_changes` not found for this struct
+...
+313 |         tracker.record_code_changes(10, 5);
+    |                 ^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `record_call` with a similar name, but with different arguments
+   --> crates\carpai-core\src\session\cost_tracker.rs:262:5
+    |
+262 | /     pub fn record_call(
+263 | |         &self,
+264 | |         model: &str,
+265 | |         cost_usd: f64,
+...   |
+269 | |         cache_creation: u64,
+270 | |     ) {
+    | |_____^
+
+error[E0034]: multiple applicable items in scope
+   --> crates\carpai-core\src\completion\cache_tracker.rs:206:27
+    |
+206 |         let agg = tracker.aggregate_stats().await;
+    |                           ^^^^^^^^^^^^^^^ multiple `aggregate_stats` found
+    |
+note: candidate #1 is defined in an impl for the type `completion::cache_tracker::CacheHitTracker`
+   --> crates\carpai-core\src\completion\cache_health.rs:137:5
+    |
+137 |     pub async fn aggregate_stats(&self) -> AggregateCacheStats {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: candidate #2 is defined in an impl for the type `completion::cache_tracker::CacheHitTracker`
+   --> crates\carpai-core\src\completion\cache_tracker.rs:131:5
+    |
+131 |     pub async fn aggregate_stats(&self) -> AggregateCacheStats {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0034]: multiple applicable items in scope
+   --> crates\carpai-core\src\completion\cache_tracker.rs:221:27
+    |
+221 |         let agg = tracker.aggregate_stats().await;
+    |                           ^^^^^^^^^^^^^^^ multiple `aggregate_stats` found
+    |
+note: candidate #1 is defined in an impl for the type `completion::cache_tracker::CacheHitTracker`
+   --> crates\carpai-core\src\completion\cache_health.rs:137:5
+    |
+137 |     pub async fn aggregate_stats(&self) -> AggregateCacheStats {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: candidate #2 is defined in an impl for the type `completion::cache_tracker::CacheHitTracker`
+   --> crates\carpai-core\src\completion\cache_tracker.rs:131:5
+    |
+131 |     pub async fn aggregate_stats(&self) -> AggregateCacheStats {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0308]: mismatched types
+    --> crates\carpai-core\src\tools\slash_command.rs:827:51
+     |
+ 827 |         assert!(registry.list_commands().contains(&"help"));
+     |                                          -------- ^^^^^^^ expected `&String`, found `&&str`
+     |                                          |
+     |                                          arguments to this method are incorrect
+     |
+     = note: expected reference `&std::string::String`
+                found reference `&&'static str`
+note: method defined here
+    --> C:\Users\lenovo\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\core\src\slice\mod.rs:2589:12
+     |
+2589 |     pub fn contains(&self, x: &T) -> bool
+     |            ^^^^^^^^
+
+error[E0308]: mismatched types
+    --> crates\carpai-core\src\tools\slash_command.rs:828:51
+     |
+ 828 |         assert!(registry.list_commands().contains(&"quit"));
+     |                                          -------- ^^^^^^^ expected `&String`, found `&&str`
+     |                                          |
+     |                                          arguments to this method are incorrect
+     |
+     = note: expected reference `&std::string::String`
+                found reference `&&'static str`
+note: method defined here
+    --> C:\Users\lenovo\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\core\src\slice\mod.rs:2589:12
+     |
+2589 |     pub fn contains(&self, x: &T) -> bool
+     |            ^^^^^^^^
+
+error[E0599]: no function or associated item named `default` found for struct `carpai_internal::AgentContext` in the current scope
+   --> crates\carpai-core\src\tools\slash_command.rs:834:33
+    |
+834 |         let ctx = AgentContext::default();
+    |                                 ^^^^^^^ function or associated item not found in `carpai_internal::AgentContext`
+    |
+note: if you're trying to build a new `carpai_internal::AgentContext`, consider using `carpai_internal::AgentContext::new` which returns `carpai_internal::AgentContext`
+   --> crates\carpai-internal\src\agent_context.rs:231:5
+    |
+231 | /     pub fn new(
+232 | |         config: AppConfig,
+233 | |         sessions: Arc<dyn SessionStore>,
+234 | |         tools: Arc<dyn ToolExecutor>,
+...   |
+241 | |         user_id: String,
+242 | |     ) -> Self {
+    | |_____________^
+
+error[E0599]: no function or associated item named `default` found for struct `carpai_internal::AgentContext` in the current scope
+   --> crates\carpai-core\src\tools\slash_command.rs:845:33
+    |
+845 |         let ctx = AgentContext::default();
+    |                                 ^^^^^^^ function or associated item not found in `carpai_internal::AgentContext`
+    |
+note: if you're trying to build a new `carpai_internal::AgentContext`, consider using `carpai_internal::AgentContext::new` which returns `carpai_internal::AgentContext`
+   --> crates\carpai-internal\src\agent_context.rs:231:5
+    |
+231 | /     pub fn new(
+232 | |         config: AppConfig,
+233 | |         sessions: Arc<dyn SessionStore>,
+234 | |         tools: Arc<dyn ToolExecutor>,
+...   |
+241 | |         user_id: String,
+242 | |     ) -> Self {
+    | |_____________^
+
+error[E0308]: mismatched types
+    --> crates\carpai-core\src\tools\slash_command.rs:886:51
+     |
+ 886 |         assert!(registry.list_commands().contains(&"custom"));
+     |                                          -------- ^^^^^^^^^ expected `&String`, found `&&str`
+     |                                          |
+     |                                          arguments to this method are incorrect
+     |
+     = note: expected reference `&std::string::String`
+                found reference `&&'static str`
+note: method defined here
+    --> C:\Users\lenovo\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\core\src\slice\mod.rs:2589:12
+     |
+2589 |     pub fn contains(&self, x: &T) -> bool
+     |            ^^^^^^^^
+
+error[E0599]: no function or associated item named `default` found for struct `carpai_internal::AgentContext` in the current scope
+   --> crates\carpai-core\src\tools\slash_command.rs:888:33
+    |
+888 |         let ctx = AgentContext::default();
+    |                                 ^^^^^^^ function or associated item not found in `carpai_internal::AgentContext`
+    |
+note: if you're trying to build a new `carpai_internal::AgentContext`, consider using `carpai_internal::AgentContext::new` which returns `carpai_internal::AgentContext`
+   --> crates\carpai-internal\src\agent_context.rs:231:5
+    |
+231 | /     pub fn new(
+232 | |         config: AppConfig,
+233 | |         sessions: Arc<dyn SessionStore>,
+234 | |         tools: Arc<dyn ToolExecutor>,
+...   |
+241 | |         user_id: String,
+242 | |     ) -> Self {
+    | |_____________^
+
+error[E0277]: the trait bound `precise_edit::EditOperation: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\refactoring\atomic_edit.rs:417:19
+    |
+417 |                 ..Default::default()
+    |                   ^^^^^^^^^^^^^^^^^^ the trait `std::default::Default` is not implemented for `precise_edit::EditOperation`
+    |
+help: consider annotating `precise_edit::EditOperation` with `#[derive(Default)]`
+   --> crates\carpai-core\src\refactoring\precise_edit.rs:79:1
+    |
+ 79 + #[derive(Default)]
+ 80 | pub struct EditOperation {
+    |
+
+error[E0277]: the trait bound `precise_edit::EditOperation: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\refactoring\atomic_edit.rs:439:19
+    |
+439 |                 ..Default::default()
+    |                   ^^^^^^^^^^^^^^^^^^ the trait `std::default::Default` is not implemented for `precise_edit::EditOperation`
+    |
+help: consider annotating `precise_edit::EditOperation` with `#[derive(Default)]`
+   --> crates\carpai-core\src\refactoring\precise_edit.rs:79:1
+    |
+ 79 + #[derive(Default)]
+ 80 | pub struct EditOperation {
+    |
+
+error[E0277]: the trait bound `precise_edit::EditOperation: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\refactoring\atomic_edit.rs:460:19
+    |
+460 |                 ..Default::default()
+    |                   ^^^^^^^^^^^^^^^^^^ the trait `std::default::Default` is not implemented for `precise_edit::EditOperation`
+    |
+help: consider annotating `precise_edit::EditOperation` with `#[derive(Default)]`
+   --> crates\carpai-core\src\refactoring\precise_edit.rs:79:1
+    |
+ 79 + #[derive(Default)]
+ 80 | pub struct EditOperation {
+    |
+
+error[E0277]: the trait bound `precise_edit::EditOperation: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\refactoring\atomic_edit.rs:485:19
+    |
+485 |                 ..Default::default()
+    |                   ^^^^^^^^^^^^^^^^^^ the trait `std::default::Default` is not implemented for `precise_edit::EditOperation`
+    |
+help: consider annotating `precise_edit::EditOperation` with `#[derive(Default)]`
+   --> crates\carpai-core\src\refactoring\precise_edit.rs:79:1
+    |
+ 79 + #[derive(Default)]
+ 80 | pub struct EditOperation {
+    |
+
+error[E0277]: the trait bound `precise_edit::EditOperation: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\refactoring\precise_edit.rs:460:15
+    |
+460 |             ..Default::default()
+    |               ^^^^^^^^^^^^^^^^^^ the trait `std::default::Default` is not implemented for `precise_edit::EditOperation`
+    |
+help: consider annotating `precise_edit::EditOperation` with `#[derive(Default)]`
+    |
+ 79 + #[derive(Default)]
+ 80 | pub struct EditOperation {
+    |
+
+error[E0277]: the trait bound `precise_edit::EditOperation: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\refactoring\precise_edit.rs:482:15
+    |
+482 |             ..Default::default()
+    |               ^^^^^^^^^^^^^^^^^^ the trait `std::default::Default` is not implemented for `precise_edit::EditOperation`
+    |
+help: consider annotating `precise_edit::EditOperation` with `#[derive(Default)]`
+    |
+ 79 + #[derive(Default)]
+ 80 | pub struct EditOperation {
+    |
+
+error[E0277]: the trait bound `precise_edit::EditOperation: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\refactoring\precise_edit.rs:503:19
+    |
+503 |                 ..Default::default()
+    |                   ^^^^^^^^^^^^^^^^^^ the trait `std::default::Default` is not implemented for `precise_edit::EditOperation`
+    |
+help: consider annotating `precise_edit::EditOperation` with `#[derive(Default)]`
+    |
+ 79 + #[derive(Default)]
+ 80 | pub struct EditOperation {
+    |
+
+error[E0277]: the trait bound `precise_edit::EditOperation: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\refactoring\precise_edit.rs:509:19
+    |
+509 |                 ..Default::default()
+    |                   ^^^^^^^^^^^^^^^^^^ the trait `std::default::Default` is not implemented for `precise_edit::EditOperation`
+    |
+help: consider annotating `precise_edit::EditOperation` with `#[derive(Default)]`
+    |
+ 79 + #[derive(Default)]
+ 80 | pub struct EditOperation {
+    |
+
+error[E0277]: the trait bound `precise_edit::EditOperation: std::default::Default` is not satisfied
+   --> crates\carpai-core\src\refactoring\precise_edit.rs:543:15
+    |
+543 |             ..Default::default()
+    |               ^^^^^^^^^^^^^^^^^^ the trait `std::default::Default` is not implemented for `precise_edit::EditOperation`
+    |
+help: consider annotating `precise_edit::EditOperation` with `#[derive(Default)]`
+    |
+ 79 + #[derive(Default)]
+ 80 | pub struct EditOperation {
+    |
+
+error[E0283]: type annotations needed
+   --> crates\carpai-core\src\refactoring\streaming_preview.rs:387:13
+    |
+384 |         preview.add_file_diff(
+    |                 ------------- required by a bound introduced by this call
+...
+387 |             None,
+    |             ^^^^ cannot infer type of the type parameter `T` declared on the enum `Option`
+    |
+    = note: cannot satisfy `_: Into<std::string::String>`
+note: required by a bound in `streaming_preview::StreamingDiffPreview::add_file_diff`
+   --> crates\carpai-core\src\refactoring\streaming_preview.rs:119:34
+    |
+115 |     pub fn add_file_diff(
+    |            ------------- required by a bound in this associated function
+...
+119 |         old_content: Option<impl Into<String>>,
+    |                                  ^^^^^^^^^^^^ required by this bound in `StreamingDiffPreview::add_file_diff`
+help: consider specifying the generic argument
+    |
+387 |             None::<T>,
+    |                 +++++
+
+error[E0499]: cannot borrow `store` as mutable more than once at a time
+   --> crates\carpai-core\src\local_memory_backend.rs:236:35
+    |
+228 |         let primary = store
+    |                       ----- first mutable borrow occurs here
+...
+236 |             if let Some(merged) = store.remove(merge_id.as_str()) {
+    |                                   ^^^^^ second mutable borrow occurs here
+...
+242 |         primary.reinforcements.extend(add_reinforcements);
+    |         ---------------------- first borrow later used here
+
+warning: unused variable: `to_remove`
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:171:13
+    |
+171 |         let to_remove: Vec<String> = Vec::new();
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_to_remove`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates\carpai-core\src\agent\task\scheduler.rs:345:13
+    |
+345 |         let mut task_a = make_task("A", SchedulerPriority::High);
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates\carpai-core\src\agent\task\ultraplan.rs:302:13
+    |
+302 |         let mut plan = UltraPlan::new("Test Goal", "A test goal");
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+
+error[E0596]: cannot borrow `builder` as mutable, as it is not declared as mutable
+   --> crates\carpai-core\src\completion\cache_aware.rs:383:20
+    |
+383 |         let msgs = builder.build();
+    |                    ^^^^^^^ cannot borrow as mutable
+    |
+help: consider changing this to be mutable
+    |
+382 |         let mut builder = CacheAwareContextBuilder::new("You are a helpful assistant.");
+    |             +++
+
+error[E0596]: cannot borrow `builder` as mutable, as it is not declared as mutable
+   --> crates\carpai-core\src\completion\cache_aware.rs:418:13
+    |
+418 |         let builder = CacheAwareContextBuilder::new("x".repeat(1000));
+    |             ^^^^^^^ not mutable
+419 |         assert!(builder.validate_context_window(10000).is_ok());
+    |                 ------- cannot borrow as mutable
+420 |         assert!(builder.validate_context_window(100).is_err());
+    |                 ------- cannot borrow as mutable
+    |
+help: consider changing this to be mutable
+    |
+418 |         let mut builder = CacheAwareContextBuilder::new("x".repeat(1000));
+    |             +++
+
+warning: unused variable: `other`
+   --> crates\carpai-core\src\performance\token_budget.rs:245:17
+    |
+245 |                 other @ BudgetDecision::Stop { .. } => {
+    |                 ^^^^^ help: if this is intentional, prefix it with an underscore: `_other`
+
+Some errors have detailed explanations: E0034, E0061, E0063, E0277, E0283, E0308, E0382, E0425, E0433...
+For more information about an error, try `rustc --explain E0034`.
+warning: `carpai-core` (lib test) generated 5 warnings
+error: could not compile `carpai-core` (lib test) due to 48 previous errors; 5 warnings emitted
