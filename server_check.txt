@@ -1,147 +1,148 @@
-    Checking tokio-util v0.7.18
-    Checking tower v0.5.3
-    Checking axum-core v0.4.5
-    Checking axum-core v0.3.4
-    Checking jcode-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-core)
-    Checking jcode-multi-file-edit v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-multi-file-edit)
-    Checking sqlx-core v0.8.6
-    Checking opentelemetry_sdk v0.27.1
-    Checking tower-http v0.6.11
-    Checking h2 v0.4.14
-    Checking tower v0.4.13
-    Checking h2 v0.3.27
-    Checking axum v0.7.9
-    Checking jcode-agent-runtime v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-agent-runtime)
-    Checking jcode-tool-core v0.12.0 (D:\studying\Codecargo\CarpAI\crates\jcode-tool-core)
-    Checking sqlx-postgres v0.8.6
-    Checking jcode-storage v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-storage)
-    Checking jcode-cross-file-repair v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-cross-file-repair)
-    Checking tokio-tungstenite v0.29.0
-    Checking jcode-memory-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-memory-types)
-    Checking hyper v1.9.0
-warning: carpai-server@0.1.0: carpai-server: protoc not found — skipping proto compilation
-    Checking hyper v0.14.32
-    Checking hyper-util v0.1.20
-    Checking sqlx v0.8.6
-    Checking hyper-timeout v0.5.2
-    Checking hyper-rustls v0.27.9
-    Checking hyper-tls v0.6.0
-    Checking axum v0.8.9
-    Checking hyper-timeout v0.4.1
-    Checking axum v0.6.20
-    Checking tonic v0.12.3
-    Checking reqwest v0.12.28
-    Checking opentelemetry-proto v0.27.0
-    Checking jcode-provider-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\jcode-provider-core)
-    Checking tonic v0.11.0
-    Checking opentelemetry-otlp v0.27.0
     Checking carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)
-    Checking tonic-health v0.11.0
-warning: unused import: `SubAgentPool`
-  --> crates\carpai-core\src\agent\parallel_coordinator.rs:26:17
+warning: carpai-server@0.1.0: carpai-server: protoc not found — skipping proto compilation
+error: expected expression, found `let` statement
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:151:9
+    |
+151 |         let task_id = task.id.clone();
+    |         ^^^
+    |
+    = note: only supported directly in conditions of `if` and `while` expressions
+
+error[E0252]: the name `SubAgentProgress` is defined multiple times
+  --> crates\carpai-core\src\agent\parallel_coordinator.rs:27:5
    |
-26 |     SubAgentId, SubAgentPool, SubAgentResult,
-   |                 ^^^^^^^^^^^^
+26 |     SubAgentProgress,
+   |     ---------------- previous import of the type `SubAgentProgress` here
+27 |     SubAgentProgress,
+   |     ^^^^^^^^^^^^^^^^-
+   |     |
+   |     `SubAgentProgress` reimported here
+   |     help: remove unnecessary import
+   |
+   = note: `SubAgentProgress` must be defined only once in the type namespace of this module
+
+error[E0665]: `#[derive(Default)]` on enum with no `#[default]`
+  --> crates\carpai-core\src\memory\semantic.rs:39:10
+   |
+39 |   #[derive(Default)]
+   |            ^^^^^^^
+40 |   #[derive(Default)]
+41 | / pub enum MemoryNodeType {
+42 | |     Fact,
+43 | |     Decision,
+44 | |     CodeSymbol,
+...  |
+48 | |     Summary,
+49 | | }
+   | |_- this enum needs a unit variant marked with `#[default]`
+   |
+help: make this unit variant default by placing `#[default]` on it
+   |
+42 |     #[default] Fact,
+   |     ++++++++++
+help: make this unit variant default by placing `#[default]` on it
+   |
+43 |     #[default] Decision,
+   |     ++++++++++
+help: make this unit variant default by placing `#[default]` on it
+   |
+44 |     #[default] CodeSymbol,
+   |     ++++++++++
+help: make this unit variant default by placing `#[default]` on it
+   |
+45 |     #[default] ErrorPattern,
+   |     ++++++++++
+help: make this unit variant default by placing `#[default]` on it
+   |
+46 |     #[default] UserPreference,
+   |     ++++++++++
+help: make this unit variant default by placing `#[default]` on it
+   |
+47 |     #[default] ProjectConvention,
+   |     ++++++++++
+help: make this unit variant default by placing `#[default]` on it
+   |
+48 |     #[default] Summary,
+   |     ++++++++++
+
+error[E0665]: `#[derive(Default)]` on enum with no `#[default]`
+  --> crates\carpai-core\src\memory\semantic.rs:40:10
+   |
+40 |   #[derive(Default)]
+   |            ^^^^^^^
+41 | / pub enum MemoryNodeType {
+42 | |     Fact,
+43 | |     Decision,
+44 | |     CodeSymbol,
+...  |
+48 | |     Summary,
+49 | | }
+   | |_- this enum needs a unit variant marked with `#[default]`
+   |
+help: make this unit variant default by placing `#[default]` on it
+   |
+42 |     #[default] Fact,
+   |     ++++++++++
+help: make this unit variant default by placing `#[default]` on it
+   |
+43 |     #[default] Decision,
+   |     ++++++++++
+help: make this unit variant default by placing `#[default]` on it
+   |
+44 |     #[default] CodeSymbol,
+   |     ++++++++++
+help: make this unit variant default by placing `#[default]` on it
+   |
+45 |     #[default] ErrorPattern,
+   |     ++++++++++
+help: make this unit variant default by placing `#[default]` on it
+   |
+46 |     #[default] UserPreference,
+   |     ++++++++++
+help: make this unit variant default by placing `#[default]` on it
+   |
+47 |     #[default] ProjectConvention,
+   |     ++++++++++
+help: make this unit variant default by placing `#[default]` on it
+   |
+48 |     #[default] Summary,
+   |     ++++++++++
+
+warning: unused imports: `SubAgentProgress` and `SubAgentProgress`
+  --> crates\carpai-core\src\agent\parallel_coordinator.rs:26:5
+   |
+26 |     SubAgentProgress,
+   |     ^^^^^^^^^^^^^^^^
+27 |     SubAgentProgress,
+   |     ^^^^^^^^^^^^^^^^
    |
    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
 
-error[E0308]: mismatched types
-   --> crates\carpai-core\src\agent_loop.rs:344:19
-    |
-344 |             role: text.clone(),
-    |                   ^^^^^^^^^^^^ expected `ChatRole`, found `String`
+error[E0119]: conflicting implementations of trait `std::default::Default` for type `MemoryNodeType`
+  --> crates\carpai-core\src\memory\semantic.rs:40:10
+   |
+39 | #[derive(Default)]
+   |          ------- first implementation here
+40 | #[derive(Default)]
+   |          ^^^^^^^ conflicting implementation for `MemoryNodeType`
 
-error[E0560]: struct `carpai_internal::ChatMessage` has no field named `tool_call_id`
-   --> crates\carpai-core\src\agent_loop.rs:524:25
+warning: variable does not need to be mutable
+   --> crates\carpai-core\src\agent_loop.rs:425:9
     |
-524 |                         tool_call_id: None,
-    |                         ^^^^^^^^^^^^ `carpai_internal::ChatMessage` does not have this field
+425 |     let mut output = AgentTurnOutput {
+    |         ----^^^^^^
+    |         |
+    |         help: remove this `mut`
     |
-    = note: all struct fields are already assigned
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
 
-error[E0063]: missing field `prefix_snapshot` in initializer of `AgentTurnOutput`
-   --> crates\carpai-core\src\agent_loop.rs:600:18
+warning: variable does not need to be mutable
+   --> crates\carpai-core\src\lsp_engine.rs:243:13
     |
-600 |     let output = AgentTurnOutput {
-    |                  ^^^^^^^^^^^^^^^ missing `prefix_snapshot`
-
-error[E0609]: no field `pool` on type `&ParallelAgentCoordinator`
-   --> crates\carpai-core\src\agent\parallel_coordinator.rs:148:30
-    |
-148 |         let result_rx = self.pool.submit(sub_task, 0)
-    |                              ^^^^ unknown field
-    |
-    = note: available fields are: `max_concurrent`, `running`, `completed`, `locked_files`, `progress_tx`
-
-error[E0609]: no field `pool` on type `&ParallelAgentCoordinator`
-   --> crates\carpai-core\src\agent\parallel_coordinator.rs:226:18
-    |
-226 |             self.pool.cancel_by_task(task_id).await;
-    |                  ^^^^ unknown field
-    |
-    = note: available fields are: `max_concurrent`, `running`, `completed`, `locked_files`, `progress_tx`
-
-error[E0034]: multiple applicable items in scope
-   --> crates\carpai-core\src\completion\cache_health.rs:81:33
-    |
- 81 |     let tracker_stats = tracker.aggregate_stats().await;
-    |                                 ^^^^^^^^^^^^^^^ multiple `aggregate_stats` found
-    |
-note: candidate #1 is defined in an impl for the type `CacheHitTracker`
-   --> crates\carpai-core\src\completion\cache_tracker.rs:131:5
-    |
-131 |     pub async fn aggregate_stats(&self) -> AggregateCacheStats {
-    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note: candidate #2 is defined in an impl for the type `CacheHitTracker`
-   --> crates\carpai-core\src\completion\cache_health.rs:137:5
-    |
-137 |     pub async fn aggregate_stats(&self) -> AggregateCacheStats {
-    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-error[E0609]: no field `model_stats` on type `&CacheHitTracker`
-   --> crates\carpai-core\src\completion\cache_health.rs:138:30
-    |
-138 |         let per_model = self.model_stats.read().await;
-    |                              ^^^^^^^^^^^ unknown field
-
-error[E0560]: struct `AggregateCacheStats` has no field named `total_cache_hits`
-   --> crates\carpai-core\src\completion\cache_health.rs:154:13
-    |
-154 |             total_cache_hits: total_hits,
-    |             ^^^^^^^^^^^^^^^^ `AggregateCacheStats` does not have this field
-    |
-    = note: available fields are: `cache_hit_rate`, `avg_cached_fraction`, `active_models`, `active_sessions`, `stable_prefix_sessions`, `uptime_secs`
-
-error[E0560]: struct `AggregateCacheStats` has no field named `model_hit_rates`
-   --> crates\carpai-core\src\completion\cache_health.rs:156:13
-    |
-156 |             model_hit_rates: model_rates,
-    |             ^^^^^^^^^^^^^^^ `AggregateCacheStats` does not have this field
-    |
-    = note: available fields are: `cache_hit_rate`, `avg_cached_fraction`, `active_models`, `active_sessions`, `stable_prefix_sessions`, `uptime_secs`
-
-error[E0382]: borrow of moved value: `stdin`
-   --> crates\carpai-core\src\lsp_engine.rs:255:9
-    |
-224 |         let mut stdin = child.stdin.take().ok_or("No stdin")?;
-    |             --------- move occurs because `stdin` has type `tokio::process::ChildStdin`, which does not implement the `Copy` trait
-...
-244 |         child2.stdin = Some(stdin);
-    |                             ----- value moved here
-...
-255 |         stdin.write_all(header.as_bytes()).await.map_err(|e| e.to_string())?;
-    |         ^^^^^ value borrowed here after move
-
-error[E0592]: duplicate definitions with name `aggregate_stats`
-   --> crates\carpai-core\src\completion\cache_health.rs:137:5
-    |
-137 |     pub async fn aggregate_stats(&self) -> AggregateCacheStats {
-    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ duplicate definitions for `aggregate_stats`
-    |
-   ::: crates\carpai-core\src\completion\cache_tracker.rs:131:5
-    |
-131 |     pub async fn aggregate_stats(&self) -> AggregateCacheStats {
-    |     ---------------------------------------------------------- other definition for `aggregate_stats`
+243 |         let mut child2 = instance.child.lock().await;
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
 
 error[E0499]: cannot borrow `store` as mutable more than once at a time
    --> crates\carpai-core\src\local_memory_backend.rs:236:35
@@ -155,15 +156,15 @@ error[E0499]: cannot borrow `store` as mutable more than once at a time
 242 |         primary.reinforcements.extend(add_reinforcements);
     |         ---------------------- first borrow later used here
 
-warning: unused variable: `to_remove`
-   --> crates\carpai-core\src\agent\parallel_coordinator.rs:171:13
+warning: unused variable: `child2`
+   --> crates\carpai-core\src\lsp_engine.rs:243:13
     |
-171 |         let to_remove: Vec<String> = Vec::new();
-    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_to_remove`
+243 |         let mut child2 = instance.child.lock().await;
+    |             ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_child2`
     |
     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
 
-Some errors have detailed explanations: E0034, E0063, E0308, E0382, E0499, E0560, E0592, E0609.
-For more information about an error, try `rustc --explain E0034`.
-warning: `carpai-core` (lib) generated 2 warnings
-error: could not compile `carpai-core` (lib) due to 12 previous errors; 2 warnings emitted
+Some errors have detailed explanations: E0119, E0252, E0499, E0665.
+For more information about an error, try `rustc --explain E0119`.
+warning: `carpai-core` (lib) generated 4 warnings
+error: could not compile `carpai-core` (lib) due to 6 previous errors; 4 warnings emitted

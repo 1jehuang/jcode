@@ -23,9 +23,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use jcode_tool_core::{
-    SubAgentProgress,
-    SubAgentProgress,
-    SubAgentId, SubAgentResult,
+    SubAgentId, SubAgentProgress, SubAgentResult,
     SubAgentTask,
 };
 use tokio::sync::{broadcast, RwLock};

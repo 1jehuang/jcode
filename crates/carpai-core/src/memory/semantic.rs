@@ -35,10 +35,9 @@ pub struct MemoryNode {
     pub metadata: HashMap<String, String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[derive(Default)]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum MemoryNodeType {
+    #[default]
     Fact,
     Decision,
     CodeSymbol,
