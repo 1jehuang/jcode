@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use jcode_tool_core::{
-    AgentRunner, SubAgentConfig, SubAgentId, SubAgentPool, SubAgentResult,
+    SubAgentId, SubAgentPool, SubAgentResult,
     SubAgentTask,
 };
 use tokio::sync::{broadcast, RwLock};
@@ -56,8 +56,6 @@ pub struct ParallelTaskResult {
 
 /// Parallel agent workspace — manages N agents working simultaneously
 pub struct ParallelAgentCoordinator {
-    /// SubAgent pool for actual execution
-    pool: Arc<SubAgentPool>,
     /// Maximum concurrent agents
     max_concurrent: usize,
     /// Currently running tasks
@@ -94,23 +92,12 @@ impl ParallelAgentCoordinator {
         let (progress_tx, _) = broadcast::channel(256);
         Self {
             max_concurrent,
-            file_locks: Arc::new(RwLock::new(HashMap::new())),
+            locked_files: Arc::new(RwLock::new(HashSet::new())),
             running: Arc::new(RwLock::new(HashMap::new())),
-            task_deps: Arc::new(RwLock::new(HashMap::new())),
+            completed: Arc::new(RwLock::new(Vec::new())),
             progress_tx,
         }
     }
-
-    /// Create a coordinator with an existing SubAgentPool
-    pub fn new_with_pool(max_concurrent: usize, pool: Arc<SubAgentPool>) -> Self {
-        let (progress_tx, _) = broadcast::channel(256);
-
-        Self {
-            pool,
-            max_concurrent,
-            running: Arc::new(RwLock::new(HashMap::new())),
-            completed: Arc::new(RwLock::new(Vec::new())),
-            locked_files: Arc::new(RwLock::new(HashSet::new())),
             progress_tx,
         }
     }
@@ -184,11 +171,11 @@ impl ParallelAgentCoordinator {
     /// Poll for completed tasks — call this periodically or await the receiver
     pub async fn poll_completed(&self) -> Vec<ParallelTaskResult> {
         let mut results = Vec::new();
-        let mut to_remove: Vec<String> = Vec::new();
+        let to_remove: Vec<String> = Vec::new();
 
         {
             let running = self.running.read().await;
-            for (task_id, rt) in running.iter() {
+            for (_task_id, _rt) in running.iter() {
                 // Check if the oneshot has resolved (non-blocking via try_recv equivalent)
                 // For simplicity, we'll check running status via the pool
             }

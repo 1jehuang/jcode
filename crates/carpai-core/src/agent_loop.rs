@@ -2,6 +2,7 @@ use crate::{
     InProcessEventBus, LocalFileSessionStore, LocalFileSystem, LocalMemoryBackend,
     LocalToolExecutor, SidecarInferenceBackend,
 };
+use crate::completion::cache_aware::PrefixSnapshot;
 use crate::completion::fallback::{AutoFallbackRouter, FallbackStrategy};
 use anyhow::Result;
 use carpai_internal::*;
@@ -142,7 +143,7 @@ pub async fn execute_agent_turn(ctx: &AgentContext, user_message: &str) -> Resul
     //
     // This enables 85-92% KV Cache hit rate on local models (GLM5.1/Qwen3.6/Kimi2.6)
     // and 95-99% prefix-cache hit rate on DeepSeek API.
-    use crate::completion::cache_aware::{CacheAwareContextBuilder, PrefixSnapshot};
+    use crate::completion::cache_aware::CacheAwareContextBuilder;
     let inference = &ctx.inference;
 
     // Build request with three-zone context partitioning
@@ -347,7 +348,7 @@ pub async fn execute_agent_turn_cached(
     }).collect();
 
     // 🔗 Persistent cache: restore prefix state from previous turn
-    use crate::completion::cache_aware::{CacheAwareContextBuilder, PrefixSnapshot};
+    use crate::completion::cache_aware::CacheAwareContextBuilder;
     let mut cache_builder = CacheAwareContextBuilder::new(
         "You are CarpAI, an expert programming assistant. Generate high-quality, idiomatic code."
     ).with_session_id(session_id.to_string());
@@ -520,13 +521,12 @@ pub async fn execute_agent_turn_with_session(
             role: ChatRole::User,
             content: ChatContent::Text(text),
             name: None,
-            tool_calls: None,
-            tool_call_id: None,
+                        tool_call_id: None,
         }
     }).collect();
 
     // Step 4: Cache-optimized inference
-    use crate::completion::cache_aware::{CacheAwareContextBuilder, PrefixSnapshot};
+    use crate::completion::cache_aware::CacheAwareContextBuilder;
     let inference = &ctx.inference;
 
     let mut cache_builder = CacheAwareContextBuilder::new(
