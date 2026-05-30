@@ -7,6 +7,7 @@
 //! - Compilation and diagnostics integration
 //! - Transaction management and rollback support
 //! - Delivery pipeline for safe code deployment
+//! - Spec-driven refactoring tracker (OpenSpec-inspired SDD)
 
 // --- Core Engine ---
 pub mod engine;
@@ -26,6 +27,7 @@ pub mod verify_pipeline;
 
 // --- Delivery ---
 pub mod delivery_pipeline;
+pub mod spec_tracker;
 
 // Re-export key types
 pub use atomic_edit::{AtomicEditCoordinator, TransactionStatus};
