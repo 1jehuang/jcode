@@ -97,7 +97,7 @@ fn build_linux_systemd_inhibit_command() -> Command {
     let mut command = Command::new("systemd-inhibit");
     command
         .arg("--what=sleep:handle-lid-switch")
-        .arg("--who=jcode")
+        .arg("--who=carpai")
         .arg("--why=Carpai is streaming or processing active work")
         .arg("sleep")
         .arg("infinity")
@@ -144,7 +144,7 @@ mod tests {
 
         assert_eq!(command_name(&command), "systemd-inhibit");
         assert!(args.contains(&"--what=sleep:handle-lid-switch".to_string()));
-        assert!(args.contains(&"--who=jcode".to_string()));
+        assert!(args.contains(&"--who=carpai".to_string()));
         assert!(args.contains(&"sleep".to_string()));
         assert!(args.contains(&"infinity".to_string()));
     }

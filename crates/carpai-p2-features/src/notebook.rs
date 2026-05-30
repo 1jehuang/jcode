@@ -86,7 +86,7 @@ impl Notebook {
             nbformat_minor: 5,
             metadata: NotebookMetadata {
                 kernelspec: Some(KernelSpec {
-                    name: format!("{}-jcode", language),
+                    name: format!("{}-carpai", language),
                     display_name: language.to_string(),
                     language: language.to_string(),
                 }),

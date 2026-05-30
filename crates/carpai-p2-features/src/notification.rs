@@ -381,7 +381,7 @@ impl NotificationDispatcher {
             use std::process::Command;
 
             Command::new("notify-send")
-                .arg("--app-name=jcode")
+                .arg("--app-name=carpai")
                 .arg(format!(
                     "--icon={}",
                     match msg.level {

@@ -341,7 +341,7 @@ fn version_display_candidates() -> Vec<String> {
 #[cfg(test)]
 fn configured_auth_count(auth: &AuthStatus) -> usize {
     [
-        auth.jcode,
+        auth.carpai,
         auth.anthropic.state,
         auth.openrouter,
         auth.azure,

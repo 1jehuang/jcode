@@ -453,7 +453,7 @@ pub const OPENAI_COMPAT_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfi
     api_base: "https://api.openai.com/v1",
     api_key_env: "OPENAI_COMPAT_API_KEY",
     env_file: "openai-compatible.env",
-    setup_url: "https://github.com/1jehuang/jcode#openai-compatible-providers",
+    setup_url: "https://github.com/1jehuang/carpai#openai-compatible-providers",
     default_model: None,
     requires_api_key: true,
 };

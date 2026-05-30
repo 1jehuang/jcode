@@ -71,7 +71,7 @@ pub fn poll_imap_once(host: &str, port: u16, user: &str, pass: &str) -> Result<V
 
     session.select("INBOX")?;
 
-    let reply_search = session.search("UNSEEN HEADER In-Reply-To \"@jcode>\"")?;
+    let reply_search = session.search("UNSEEN HEADER In-Reply-To \"@carpai>\"")?;
     let button_search = session.search("UNSEEN SUBJECT \"[carpai-perm:\"")?;
 
     let mut all_seqs: Vec<_> = reply_search.into_iter().chain(button_search).collect();
@@ -98,10 +98,10 @@ pub fn poll_imap_once(host: &str, port: u16, user: &str, pass: &str) -> Result<V
             let in_reply_to = parsed.in_reply_to().as_text().unwrap_or("").to_string();
             let subject = parsed.subject().unwrap_or("");
 
-            let cycle_id = if in_reply_to.contains("@jcode>") {
+            let cycle_id = if in_reply_to.contains("@carpai>") {
                 in_reply_to
                     .trim_start_matches("<ambient-")
-                    .trim_end_matches("@jcode>")
+                    .trim_end_matches("@carpai>")
                     .to_string()
             } else if let Some(start) = subject.find("[carpai-perm:") {
                 let rest = &subject[start + "[carpai-perm:".len()..];
@@ -525,6 +525,6 @@ mod tests {
         );
         assert!(html.contains("Permission Request"));
         assert!(html.contains("req_123"));
-        assert!(html.contains("mailto:jcode@example.com"));
+        assert!(html.contains("mailto:carpai@example.com"));
     }
 }

@@ -282,31 +282,31 @@ impl VscodeExtensionManifest {
                 VscodeMenu {
                     command: "carpai.explainCode".to_string(),
                     when: Some("editorHasSelection".to_string()),
-                    group: Some("9_jcode@1".to_string()), // Custom group after built-in items
+                    group: Some("9_carpai@1".to_string()), // Custom group after built-in items
                     ..Default::default()
                 },
                 VscodeMenu {
                     command: "carpai.fixError".to_string(),
                     when: Some("editorHasSelection || editorTextFocus".to_string()),
-                    group: Some("9_jcode@2".to_string()),
+                    group: Some("9_carpai@2".to_string()),
                     ..Default::default()
                 },
                 VscodeMenu {
                     command: "carpai.refactorSelection".to_string(),
                     when: Some("editorHasSelection".to_string()),
-                    group: Some("9_jcode@3".to_string()),
+                    group: Some("9_carpai@3".to_string()),
                     ..Default::default()
                 },
                 VscodeMenu {
                     command: "carpai.generateTests".to_string(),
                     when: Some("editorHasSelection".to_string()),
-                    group: Some("9_jcode@4".to_string()),
+                    group: Some("9_carpai@4".to_string()),
                     ..Default::default()
                 },
                 VscodeMenu {
                     command: "carpai.documentCode".to_string(),
                     when: Some("editorHasSelection".to_string()),
-                    group: Some("9_jcode@5".to_string()),
+                    group: Some("9_carpai@5".to_string()),
                     ..Default::default()
                 },
                 
@@ -678,7 +678,7 @@ function showWelcomeMessage(context: vscode.ExtensionContext) {
             if (choice === 'Get Started') {
                 vscode.commands.executeCommand('carpai.openChat');
             } else if (choice === 'Learn More') {
-                vscode.env.openExternal(vscode.Uri.parse('https://github.com/carpai-dev/jcode'));
+                vscode.env.openExternal(vscode.Uri.parse('https://github.com/carpai-dev/carpai'));
             }
         });
         
@@ -796,7 +796,7 @@ export class CarpaiClient {
 <html>
 <head>
     <meta charset="UTF-8">
-    <title>jcode Chat</title>
+    <title>carpai Chat</title>
     <style>
         body { font-family: var(--vscode-font-family); padding: 10px; }
         #input-area { margin-bottom: 10px; }
@@ -924,7 +924,7 @@ export class CarpaiClient {
 
 ```bash
 # From VS Code marketplace (when published)
-ext install carpai.jcode
+ext install carpai.carpai
 
 # Or build from source
 cd vscode-extension

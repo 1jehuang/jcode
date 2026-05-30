@@ -79,13 +79,13 @@ fn detected_resume_terminal_recognizes_handterm_term_program() {
 #[test]
 fn shell_command_quotes_single_quotes_for_handterm_exec() {
     let command = shell_command(&[
-        "/tmp/jcode binary".to_string(),
+        "/tmp/carpai binary".to_string(),
         "--resume".to_string(),
         "session'quote".to_string(),
     ]);
     assert_eq!(
         command,
-        "'/tmp/jcode binary' '--resume' 'session'\"'\"'quote'"
+        "'/tmp/carpai binary' '--resume' 'session'\"'\"'quote'"
     );
 }
 
