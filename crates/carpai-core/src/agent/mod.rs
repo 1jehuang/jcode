@@ -11,6 +11,7 @@
 // --- Core Agent Types ---
 pub mod concurrency_integration;
 pub mod cross_file_repair;
+pub mod issue_driven;
 pub mod karpathy_principles;
 pub mod parallel_coordinator;
 pub mod plan_mode;
