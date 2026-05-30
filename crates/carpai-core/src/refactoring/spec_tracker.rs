@@ -344,6 +344,162 @@ impl SpecTracker {
     }
 }
 
+// ===================================================================
+// Constitution System — Spec-Kit inspired project governance layer
+// ===================================================================
+
+/// Project constitution: global constraints that govern ALL refactoring.
+///
+/// Spec-Kit's key innovation: a constitution.md that defines immutable
+/// project-level rules. Every spec proposal must comply. Every AI-generated
+/// change is validated against it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ProjectConstitution {
+    /// Project name and description
+    pub project: String,
+    /// Code quality rules (e.g., "all public APIs must be documented")
+    pub code_quality_rules: Vec<String>,
+    /// Testing standards (e.g., "min 80% test coverage", "must pass CI")
+    pub test_standards: Vec<String>,
+    /// Security constraints (e.g., "no hardcoded secrets", "validate all inputs")
+    pub security_constraints: Vec<String>,
+    /// Architecture constraints (e.g., "no circular deps", "follow layered arch")
+    pub architecture_constraints: Vec<String>,
+    /// Performance baseline (e.g., "API <100ms p99", "binary <50MB")
+    pub performance_baseline: Vec<String>,
+    /// Version and timestamp
+    pub version: u32,
+    pub last_updated: chrono::DateTime<chrono::Utc>,
+}
+
+impl ProjectConstitution {
+    /// Create a default constitution for Rust projects
+    pub fn default_rust() -> Self {
+        Self {
+            project: "CarpAI Project".into(),
+            code_quality_rules: vec![
+                "All public APIs MUST be documented with doc comments".into(),
+                "Functions MUST NOT exceed 200 lines (refactor if so)".into(),
+                "Cyclomatic complexity MUST be <= 15 per function".into(),
+                "No `unwrap()` in production code — use proper error handling".into(),
+            ],
+            test_standards: vec![
+                "Unit tests MUST cover all public functions".into(),
+                "Integration tests MUST cover all API endpoints".into(),
+                "Regression tests MUST pass before spec verification".into(),
+            ],
+            security_constraints: vec![
+                "No hardcoded secrets or API keys in source code".into(),
+                "All user input MUST be validated and sanitized".into(),
+                "Authentication MUST use JWT with proper expiry".into(),
+            ],
+            architecture_constraints: vec![
+                "Follow layer architecture: internal → core → server/cli".into(),
+                "No circular dependencies between crates".into(),
+                "All database access through repository pattern".into(),
+            ],
+            performance_baseline: vec![
+                "API response <100ms p99 for local requests".into(),
+                "Binary size <80MB for release builds".into(),
+                "Memory usage <500MB idle for server process".into(),
+            ],
+            version: 1,
+            last_updated: chrono::Utc::now(),
+        }
+    }
+
+    /// Validate a spec proposal against the constitution
+    pub fn validate_proposal(&self, proposal: &SpecProposal) -> ConstitutionValidation {
+        let mut violations = Vec::new();
+
+        // Check: does the proposal violate any code quality rules?
+        for rule in &self.code_quality_rules {
+            if let Some(violation) = self.check_rule(rule, proposal) {
+                violations.push(violation);
+            }
+        }
+
+        // Check: does the proposal maintain test standards?
+        let has_test_scenario = proposal.scenarios.iter()
+            .any(|s| s.name.contains("test") || s.name.contains("verify"));
+        if !has_test_scenario {
+            violations.push(ConstitutionViolation {
+                rule: "Test standards".into(),
+                severity: ViolationSeverity::Warning,
+                message: "Proposal lacks explicit test verification scenario".into(),
+            });
+        }
+
+        // Check: does the proposal violate security constraints?
+        let sensitive_keywords = ["password", "secret", "token", "key", "credential"];
+        for kw in &sensitive_keywords {
+            if proposal.to.to_lowercase().contains(kw) {
+                for rule in &self.security_constraints {
+                    if rule.to_lowercase().contains(kw) {
+                        violations.push(ConstitutionViolation {
+                            rule: "Security constraint".into(),
+                            severity: ViolationSeverity::Error,
+                            message: format!("Proposal involves sensitive keyword '{}' — review required", kw),
+                        });
+                    }
+                }
+            }
+        }
+
+        ConstitutionValidation {
+            passed: violations.iter().all(|v| v.severity != ViolationSeverity::Error),
+            violations,
+            proposal_id: proposal.id.clone(),
+        }
+    }
+
+    fn check_rule(&self, rule: &str, proposal: &SpecProposal) -> Option<ConstitutionViolation> {
+        let lower_rule = rule.to_lowercase();
+        let lower_to = proposal.to.to_lowercase();
+
+        if lower_rule.contains("unwrap") && lower_to.contains("unwrap") {
+            return Some(ConstitutionViolation {
+                rule: rule.clone(),
+                severity: ViolationSeverity::Error,
+                message: "Proposal may introduce unwrap() — use proper error handling".into(),
+            });
+        }
+        if lower_rule.contains("documented") {
+            let has_docs = proposal.design_decisions.iter()
+                .any(|d| d.to_lowercase().contains("doc"));
+            if !has_docs {
+                return Some(ConstitutionViolation {
+                    rule: rule.clone(),
+                    severity: ViolationSeverity::Warning,
+                    message: "Proposal should include documentation plan".into(),
+                });
+            }
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ConstitutionValidation {
+    pub passed: bool,
+    pub violations: Vec<ConstitutionViolation>,
+    pub proposal_id: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ConstitutionViolation {
+    pub rule: String,
+    pub severity: ViolationSeverity,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum ViolationSeverity {
+    Error,
+    Warning,
+    Info,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
