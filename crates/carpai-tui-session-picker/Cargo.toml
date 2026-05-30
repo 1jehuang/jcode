@@ -1,0 +1,15 @@
+[package]
+name = "carpai-tui-session-picker"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+carpai-message-types = { path = "../carpai-message-types" }
+carpai-session-types = { path = "../carpai-session-types" }
+serde = { version = "1", features = ["derive"], optional = true }
+
+[features]
+default = []
+serde = ["dep:serde"]

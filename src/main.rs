@@ -36,7 +36,7 @@ fn configure_system_allocator() {
     }
 
     const M_ARENA_MAX: i32 = -8;
-    let arena_max = std::env::var("JCODE_GLIBC_ARENA_MAX")
+    let arena_max = std::env::var("CARPAI_GLIBC_ARENA_MAX")
         .ok()
         .and_then(|value| value.trim().parse::<i32>().ok())
         .filter(|value| *value > 0)
@@ -94,5 +94,5 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?;
 
-    runtime.block_on(async { jcode::run().await })
+    runtime.block_on(async { carpai::run().await })
 }

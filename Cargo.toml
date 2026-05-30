@@ -18,93 +18,93 @@ autobins = false
 [workspace]
 members = [
     ".",
-    "crates/jcode-agent-runtime",
-    "crates/jcode-ambient-types",
-    "crates/jcode-auth-types",
-    "crates/jcode-embedding",
-    "crates/jcode-gateway-types",
-    "crates/jcode-import-core",
-    "crates/jcode-pdf",
-    "crates/jcode-background-types",
-    "crates/jcode-batch-types",
-    "crates/jcode-build-support",
-    "crates/jcode-compaction-core",
-    "crates/jcode-config-types",
-    "crates/jcode-core",
-    "crates/jcode-memory-types",
-    "crates/jcode-message-types",
-    "crates/jcode-overnight-core",
-    "crates/jcode-plan",
-    "crates/jcode-swarm-core",
-    "crates/jcode-protocol",
-    "crates/jcode-selfdev-types",
-    "crates/jcode-session-types",
-    "crates/jcode-storage",
-    "crates/jcode-side-panel-types",
-    "crates/jcode-azure-auth",
-    "crates/jcode-notify-email",
-    "crates/jcode-provider-metadata",
-    "crates/jcode-provider-core",
-    "crates/jcode-provider-openrouter",
-    "crates/jcode-provider-openai",
-    "crates/jcode-provider-gemini",
-    "crates/jcode-tui-markdown",
-    "crates/jcode-tui-messages",
-    "crates/jcode-usage-types",
-    "crates/jcode-tui-core",
-    "crates/jcode-tui-mermaid",
-    "crates/jcode-task-types",
-    "crates/jcode-tool-core",
-    "crates/jcode-tool-types",
-    "crates/jcode-tui-account-picker",
-    "crates/jcode-tui-render",
-    "crates/jcode-tui-session-picker",
-    "crates/jcode-tui-style",
-    "crates/jcode-tui-tool-display",
-    "crates/jcode-tui-usage-overlay",
-    "crates/jcode-update-core",
-    "crates/jcode-terminal-launch",
-    "crates/jcode-tui-workspace",
-    "crates/jcode-mobile-core",
-    "crates/jcode-mobile-sim",
-    "crates/jcode-desktop",
+    "crates/carpai-agent-runtime",
+    "crates/carpai-ambient-types",
+    "crates/carpai-auth-types",
+    "crates/carpai-embedding",
+    "crates/carpai-gateway-types",
+    "crates/carpai-import-core",
+    "crates/carpai-pdf",
+    "crates/carpai-background-types",
+    "crates/carpai-batch-types",
+    "crates/carpai-build-support",
+    "crates/carpai-compaction-core",
+    "crates/carpai-config-types",
+    "crates/carpai-engine-core",
+    "crates/carpai-memory-types",
+    "crates/carpai-message-types",
+    "crates/carpai-overnight-core",
+    "crates/carpai-plan",
+    "crates/carpai-swarm-core",
+    "crates/carpai-protocol",
+    "crates/carpai-selfdev-types",
+    "crates/carpai-session-types",
+    "crates/carpai-storage",
+    "crates/carpai-side-panel-types",
+    "crates/carpai-azure-auth",
+    "crates/carpai-notify-email",
+    "crates/carpai-provider-metadata",
+    "crates/carpai-provider-core",
+    "crates/carpai-provider-openrouter",
+    "crates/carpai-provider-openai",
+    "crates/carpai-provider-gemini",
+    "crates/carpai-tui-markdown",
+    "crates/carpai-tui-messages",
+    "crates/carpai-usage-types",
+    "crates/carpai-tui-core",
+    "crates/carpai-tui-mermaid",
+    "crates/carpai-task-types",
+    "crates/carpai-tool-core",
+    "crates/carpai-tool-types",
+    "crates/carpai-tui-account-picker",
+    "crates/carpai-tui-render",
+    "crates/carpai-tui-session-picker",
+    "crates/carpai-tui-style",
+    "crates/carpai-tui-tool-display",
+    "crates/carpai-tui-usage-overlay",
+    "crates/carpai-update-core",
+    "crates/carpai-terminal-launch",
+    "crates/carpai-tui-workspace",
+    "crates/carpai-mobile-core",
+    "crates/carpai-mobile-sim",
+    "crates/carpai-desktop",
     # Merged types crates (replacing individual *-types crates)
-    "crates/jcode-core-types",
-    "crates/jcode-runtime-types",
-    "crates/jcode-ui-types",
+    "crates/carpai-core-types",
+    "crates/carpai-runtime-types",
+    "crates/carpai-ui-types",
     # 新增: Claude Code 移植模块
-    "crates/jcode-sandbox",
-    "crates/jcode-mcp-advanced",
-    "crates/jcode-hooks",
-    "crates/jcode-lsp",
-    "crates/jcode-p2-features",
-    "crates/jcode-session-persist",
+    "crates/carpai-sandbox",
+    "crates/carpai-mcp-advanced",
+    "crates/carpai-hooks",
+    "crates/carpai-lsp",
+    "crates/carpai-p2-features",
+    "crates/carpai-session-persist",
     # 编译引擎
-    "crates/jcode-build-engine",
+    "crates/carpai-build-engine",
     # 锁管理器
-    "crates/jcode-lock-manager",
+    "crates/carpai-lock-manager",
     # 多文件原子化编辑 (Swarm 能力强化)
-    "crates/jcode-multi-file-edit",
+    "crates/carpai-multi-file-edit",
     # 跨文件修复引擎
-    "crates/jcode-cross-file-repair",
+    "crates/carpai-cross-file-repair",
     # 自动补全引擎
-    "crates/jcode-completion",
+    "crates/carpai-completion",
     # 微型 CI
-    "crates/jcode-micro-ci",
+    "crates/carpai-micro-ci",
     # 代码价值六维分类
-    "crates/jcode-code-value",
+    "crates/carpai-code-value",
     # CI 配置生成器
-    "crates/jcode-ci-generator",
+    "crates/carpai-ci-generator",
     # 项目构建器 (Builder模式)
-    "crates/jcode-project-builder",
+    "crates/carpai-project-builder",
     # Skills 模式 + 链式调用
-    "crates/jcode-skills",
+    "crates/carpai-skills",
     
     # Vendor: agentgrep (git 依赖本地化，消除供应链风险)
     # 运行 scripts/vendor_agentgrep.sh 填充此目录
     "crates/vendor-agentgrep",
     # RAG 工具链闭环系统
-    "crates/jcode-rag",
+    "crates/carpai-rag",
     # Internal API Layer (trait definitions for decoupling)
     "crates/carpai-internal",
     # Core Business Logic Layer (local implementations + agent runtime + config)
@@ -118,30 +118,30 @@ members = [
     # Enterprise Server 代码已搬迁到 src/enterprise/ (由 enterprise feature 控制)
     "crates/carpai-codebase",
     # CPU Inference Engine (llama.cpp wrapper)
-    "crates/jcode-cpu-inference",
+    "crates/carpai-cpu-inference",
     # 聚合类型 re-export crate
-    "crates/jcode-types",
+    "crates/carpai-types",
     # 高级 Agent 循环引擎
-    "crates/jcode-agent-advanced",
+    "crates/carpai-agent-advanced",
     # 上下文管理与缓存系统
-    "crates/jcode-context-management",
+    "crates/carpai-context-management",
     # 性能监控与诊断系统
-    "crates/jcode-telemetry",
+    "crates/carpai-telemetry",
     # 动态配置
-    "crates/jcode-config-dynamic",
+    "crates/carpai-config-dynamic",
     # 默认配置和发现
-    "crates/jcode-defaults",
+    "crates/carpai-defaults",
     # IDE 集成
-    "crates/jcode-ide-integration",
+    "crates/carpai-ide-integration",
     # 统一调度器
-    "crates/jcode-unified-scheduler",
+    "crates/carpai-unified-scheduler",
 ]
 
 # Workspace 包元数据 (供成员 crate 继承)
 [workspace.package]
 edition = "2024"
 version = "0.12.0"
-authors = ["JCode Contributors"]
+authors = ["CarpAI Contributors"]
 license = "MIT"
 
 [workspace.dependencies]
@@ -178,11 +178,11 @@ tower = "0.5"
 tonic-health = "0.11"
 
 [lib]
-name = "jcode"
+name = "carpai"
 path = "src/lib.rs"
 
 [[bin]]
-name = "jcode"
+name = "carpai"
 path = "src/main.rs"
 
 [[bin]]
@@ -190,7 +190,7 @@ name = "test_api"
 path = "src/bin/test_api.rs"
 
 [[bin]]
-name = "jcode-harness"
+name = "carpai-harness"
 path = "src/bin/harness.rs"
 
 [[bin]]
@@ -245,12 +245,12 @@ name = "carpai_e2e"
 path = "tests/carpai_e2e_main.rs"
 
 [[bin]]
-name = "jcode-grpc"
-path = "src/bin/jcode-grpc.rs"
+name = "carpai-grpc"
+path = "src/bin/carpai-grpc.rs"
 
 [[bin]]
-name = "jcode-server"
-path = "src/bin/jcode-server.rs"
+name = "carpai-server"
+path = "src/bin/carpai-server.rs"
 
 [dependencies]
 # Memory allocator (reduces fragmentation for long-running server)
@@ -319,9 +319,9 @@ num_cpus = "1"           # Get number of CPUs
 cron = "0.12"             # Cron expression parsing for task scheduler
 
 # Embeddings (local inference) - behind feature flag (163 crates, slow to compile)
-jcode-embedding = { path = "crates/jcode-embedding", optional = true }
-jcode-gateway-types = { path = "crates/jcode-gateway-types" }
-jcode-import-core = { path = "crates/jcode-import-core" }
+carpai-embedding = { path = "crates/carpai-embedding", optional = true }
+carpai-gateway-types = { path = "crates/carpai-gateway-types" }
+carpai-import-core = { path = "crates/carpai-import-core" }
 
 # OAuth
 base64 = "0.22"
@@ -331,34 +331,34 @@ rand_distr = "0.5"
 hex = "0.4"
 url = "2"
 open = "5"               # Open URLs in browser
-jcode-auth-types = { path = "crates/jcode-auth-types" }
-jcode-azure-auth = { path = "crates/jcode-azure-auth" }
-jcode-agent-runtime = { path = "crates/jcode-agent-runtime" }
-jcode-ambient-types = { path = "crates/jcode-ambient-types" }
-jcode-notify-email = { path = "crates/jcode-notify-email" }
-jcode-provider-metadata = { path = "crates/jcode-provider-metadata" }
-jcode-provider-core = { path = "crates/jcode-provider-core" }
-jcode-provider-openai = { path = "crates/jcode-provider-openai" }
-jcode-provider-openrouter = { path = "crates/jcode-provider-openrouter" }
-jcode-cross-file-repair = { path = "crates/jcode-cross-file-repair" }
-jcode-multi-file-edit = { path = "crates/jcode-multi-file-edit" }
-jcode-skills = { path = "crates/jcode-skills" }
-jcode-mcp-advanced = { path = "crates/jcode-mcp-advanced" }
-jcode-provider-gemini = { path = "crates/jcode-provider-gemini" }
-jcode-tui-markdown = { path = "crates/jcode-tui-markdown", optional = true }
-jcode-tui-messages = { path = "crates/jcode-tui-messages", optional = true }
-jcode-tui-core = { path = "crates/jcode-tui-core", optional = true }
-jcode-tui-mermaid = { path = "crates/jcode-tui-mermaid", optional = true }
-jcode-tui-account-picker = { path = "crates/jcode-tui-account-picker", optional = true }
-jcode-tui-render = { path = "crates/jcode-tui-render", optional = true }
-jcode-tui-session-picker = { path = "crates/jcode-tui-session-picker", optional = true }
-jcode-tui-style = { path = "crates/jcode-tui-style", optional = true }
-jcode-tui-tool-display = { path = "crates/jcode-tui-tool-display", optional = true }
-jcode-tui-usage-overlay = { path = "crates/jcode-tui-usage-overlay", optional = true }
-jcode-update-core = { path = "crates/jcode-update-core", optional = true }
-jcode-terminal-launch = { path = "crates/jcode-terminal-launch", optional = true }
-jcode-tui-workspace = { path = "crates/jcode-tui-workspace", optional = true }
-jcode-usage-types = { path = "crates/jcode-usage-types", optional = true }
+carpai-auth-types = { path = "crates/carpai-auth-types" }
+carpai-azure-auth = { path = "crates/carpai-azure-auth" }
+carpai-agent-runtime = { path = "crates/carpai-agent-runtime" }
+carpai-ambient-types = { path = "crates/carpai-ambient-types" }
+carpai-notify-email = { path = "crates/carpai-notify-email" }
+carpai-provider-metadata = { path = "crates/carpai-provider-metadata" }
+carpai-provider-core = { path = "crates/carpai-provider-core" }
+carpai-provider-openai = { path = "crates/carpai-provider-openai" }
+carpai-provider-openrouter = { path = "crates/carpai-provider-openrouter" }
+carpai-cross-file-repair = { path = "crates/carpai-cross-file-repair" }
+carpai-multi-file-edit = { path = "crates/carpai-multi-file-edit" }
+carpai-skills = { path = "crates/carpai-skills" }
+carpai-mcp-advanced = { path = "crates/carpai-mcp-advanced" }
+carpai-provider-gemini = { path = "crates/carpai-provider-gemini" }
+carpai-tui-markdown = { path = "crates/carpai-tui-markdown", optional = true }
+carpai-tui-messages = { path = "crates/carpai-tui-messages", optional = true }
+carpai-tui-core = { path = "crates/carpai-tui-core", optional = true }
+carpai-tui-mermaid = { path = "crates/carpai-tui-mermaid", optional = true }
+carpai-tui-account-picker = { path = "crates/carpai-tui-account-picker", optional = true }
+carpai-tui-render = { path = "crates/carpai-tui-render", optional = true }
+carpai-tui-session-picker = { path = "crates/carpai-tui-session-picker", optional = true }
+carpai-tui-style = { path = "crates/carpai-tui-style", optional = true }
+carpai-tui-tool-display = { path = "crates/carpai-tui-tool-display", optional = true }
+carpai-tui-usage-overlay = { path = "crates/carpai-tui-usage-overlay", optional = true }
+carpai-update-core = { path = "crates/carpai-update-core", optional = true }
+carpai-terminal-launch = { path = "crates/carpai-terminal-launch", optional = true }
+carpai-tui-workspace = { path = "crates/carpai-tui-workspace", optional = true }
+carpai-usage-types = { path = "crates/carpai-usage-types", optional = true }
 
 # Streaming
 tokio-stream = "0.1"
@@ -374,32 +374,32 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 unicode-width = "0.2"   # Unicode character display width
 
 # PDF parsing (behind feature flag)
-jcode-pdf = { path = "crates/jcode-pdf", optional = true }
-jcode-background-types = { path = "crates/jcode-background-types" }
-jcode-batch-types = { path = "crates/jcode-batch-types" }
-jcode-build-support = { path = "crates/jcode-build-support" }
-jcode-compaction-core = { path = "crates/jcode-compaction-core" }
-jcode-config-types = { path = "crates/jcode-config-types" }
-jcode-core = { path = "crates/jcode-core" }
-jcode-memory-types = { path = "crates/jcode-memory-types" }
-jcode-message-types = { path = "crates/jcode-message-types" }
-jcode-overnight-core = { path = "crates/jcode-overnight-core" }
-jcode-plan = { path = "crates/jcode-plan" }
-jcode-swarm-core = { path = "crates/jcode-swarm-core" }
-jcode-protocol = { path = "crates/jcode-protocol" }
-jcode-selfdev-types = { path = "crates/jcode-selfdev-types" }
-jcode-session-types = { path = "crates/jcode-session-types" }
-jcode-storage = { path = "crates/jcode-storage" }
-jcode-task-types = { path = "crates/jcode-task-types" }
-jcode-tool-core = { path = "crates/jcode-tool-core" }
-jcode-tool-types = { path = "crates/jcode-tool-types" }
-jcode-side-panel-types = { path = "crates/jcode-side-panel-types" }
-jcode-lock-manager = { path = "crates/jcode-lock-manager" }
-jcode-micro-ci = { path = "crates/jcode-micro-ci" }
-jcode-code-value = { path = "crates/jcode-code-value" }
-jcode-completion = { path = "crates/jcode-completion" }
-jcode-lsp = { path = "crates/jcode-lsp" }
-jcode-unified-scheduler = { path = "crates/jcode-unified-scheduler" }
+carpai-pdf = { path = "crates/carpai-pdf", optional = true }
+carpai-background-types = { path = "crates/carpai-background-types" }
+carpai-batch-types = { path = "crates/carpai-batch-types" }
+carpai-build-support = { path = "crates/carpai-build-support" }
+carpai-compaction-core = { path = "crates/carpai-compaction-core" }
+carpai-config-types = { path = "crates/carpai-config-types" }
+carpai-engine-core = { path = "crates/carpai-engine-core" }
+carpai-memory-types = { path = "crates/carpai-memory-types" }
+carpai-message-types = { path = "crates/carpai-message-types" }
+carpai-overnight-core = { path = "crates/carpai-overnight-core" }
+carpai-plan = { path = "crates/carpai-plan" }
+carpai-swarm-core = { path = "crates/carpai-swarm-core" }
+carpai-protocol = { path = "crates/carpai-protocol" }
+carpai-selfdev-types = { path = "crates/carpai-selfdev-types" }
+carpai-session-types = { path = "crates/carpai-session-types" }
+carpai-storage = { path = "crates/carpai-storage" }
+carpai-task-types = { path = "crates/carpai-task-types" }
+carpai-tool-core = { path = "crates/carpai-tool-core" }
+carpai-tool-types = { path = "crates/carpai-tool-types" }
+carpai-side-panel-types = { path = "crates/carpai-side-panel-types" }
+carpai-lock-manager = { path = "crates/carpai-lock-manager" }
+carpai-micro-ci = { path = "crates/carpai-micro-ci" }
+carpai-code-value = { path = "crates/carpai-code-value" }
+carpai-completion = { path = "crates/carpai-completion" }
+carpai-lsp = { path = "crates/carpai-lsp" }
+carpai-unified-scheduler = { path = "crates/carpai-unified-scheduler" }
 
 # Archive extraction (for auto-update)
 flate2 = "1"
@@ -431,7 +431,7 @@ sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "postgres", "ch
 sys-info = "0.9"
 mdns-sd = { version = "0.13" }
 prometheus = { version = "0.13", default-features = false }
-jcode-cpu-inference = { path = "crates/jcode-cpu-inference" }
+carpai-cpu-inference = { path = "crates/carpai-cpu-inference" }
 
 # REST dependencies
 axum = { version = "0.8", features = ["ws"] }
@@ -477,20 +477,20 @@ cli = [
     "dep:crossterm",
     "dep:arboard",
     "dep:image",
-    "dep:jcode-tui-markdown",
-    "dep:jcode-tui-messages",
-    "dep:jcode-tui-core",
-    "dep:jcode-tui-mermaid",
-    "dep:jcode-tui-account-picker",
-    "dep:jcode-tui-render",
-    "dep:jcode-tui-session-picker",
-    "dep:jcode-tui-style",
-    "dep:jcode-tui-tool-display",
-    "dep:jcode-tui-usage-overlay",
-    "dep:jcode-update-core",
-    "dep:jcode-terminal-launch",
-    "dep:jcode-tui-workspace",
-    "dep:jcode-usage-types",
+    "dep:carpai-tui-markdown",
+    "dep:carpai-tui-messages",
+    "dep:carpai-tui-core",
+    "dep:carpai-tui-mermaid",
+    "dep:carpai-tui-account-picker",
+    "dep:carpai-tui-render",
+    "dep:carpai-tui-session-picker",
+    "dep:carpai-tui-style",
+    "dep:carpai-tui-tool-display",
+    "dep:carpai-tui-usage-overlay",
+    "dep:carpai-update-core",
+    "dep:carpai-terminal-launch",
+    "dep:carpai-tui-workspace",
+    "dep:carpai-usage-types",
 ]
 
 # Default: CLI only (client-only release)
@@ -518,8 +518,8 @@ jemalloc-prof = [
 ]
 
 # Embeddings (heavyweight ONNX/tokenizer stack — opt-in only)
-embeddings = ["dep:jcode-embedding"]
-pdf = ["dep:jcode-pdf"]
+embeddings = ["dep:carpai-embedding"]
+pdf = ["dep:carpai-pdf"]
 
 # Optional subsystems
 audit = []           # Auto-mode decision audit trail

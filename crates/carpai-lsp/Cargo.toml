@@ -1,0 +1,31 @@
+[package]
+name = "carpai-lsp"
+version.workspace = true
+edition.workspace = true
+description = "LSP (Language Server Protocol) 集成 - 符号跳转/引用查找/诊断/补全/AST重构"
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+futures = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+lsp-types = { workspace = true }
+regex = "1"
+tokio-stream = "0.1"
+tungstenite = "0.24"
+tokio-tungstenite = { version = "0.24", features = ["connect", "rustls-tls-native-roots"] }
+parking_lot = "0.12"
+# Real tree-sitter integration
+tree-sitter = "0.24"
+tree-sitter-rust = "0.23"
+
+[dev-dependencies]
+tokio-test = "0.4"

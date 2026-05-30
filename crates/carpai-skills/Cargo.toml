@@ -1,0 +1,21 @@
+[package]
+name = "carpai-skills"
+version = "0.1.0"
+edition = "2021"
+description = "Skills mode & chain calling — encapsulate dev workflows: TAPD→code→test→deploy"
+
+[dependencies]
+tokio = { workspace = true, features = ["fs", "process", "sync", "rt", "macros", "net"] }
+tokio-stream = { workspace = true, features = ["fs"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+tracing = "0.1"
+regex = "1"
+parking_lot = "0.12"
+async-trait = "0.1"
+chrono = { workspace = true }
+reqwest = { workspace = true }
+futures = { workspace = true }
+carpai-ci-generator = { path = "../carpai-ci-generator" }
+carpai-project-builder = { path = "../carpai-project-builder" }

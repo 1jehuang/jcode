@@ -31,8 +31,8 @@ tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 
 # Shared types (from existing crates)
-jcode-core-types = { path = "../jcode-core-types" }
-jcode-runtime-types = { path = "../jcode-runtime-types" }
+carpai-core-types = { path = "../carpai-core-types" }
+carpai-runtime-types = { path = "../carpai-runtime-types" }
 
 [dev-dependencies]
 tokio-test = "0.4"

@@ -1,0 +1,9 @@
+[package]
+name = "carpai-batch-types"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+carpai-message-types = { path = "../carpai-message-types" }
+serde = { version = "1", features = ["derive"] }

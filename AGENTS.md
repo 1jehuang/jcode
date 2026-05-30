@@ -11,7 +11,7 @@
 - **Remote builds available** - Use `scripts/remote_build.sh` to offload heavy cargo work to another machine. If your build is terminated, likely is because there are not enough resources on this machine to build. use remote build in that case. Try checking the resource avaliablity on the machine before you run a build. 
 
 ## Logs
-- Logs are written to `~/.jcode/logs/` (daily files like `jcode-YYYY-MM-DD.log`).
+- Logs are written to `~/.carpai/logs/` (daily files like `carpai-YYYY-MM-DD.log`).
 
 ## Debug Socket
 - Use the debug socket for runtime level debugging
@@ -136,7 +136,7 @@ cargo check 获取当前状态
 
 | # | 模块 | 错误 | 修复 |
 |---|---|---|---|
-| 1 | `crates/jcode-cross-file-repair/src/ast.rs` | AstEditOp 新增 Insert/Delete/Replace 变体 | ✅ 已完成 |
+| 1 | `crates/carpai-cross-file-repair/src/ast.rs` | AstEditOp 新增 Insert/Delete/Replace 变体 | ✅ 已完成 |
 | 2 | `src/agent/cross_file_repair.rs` | `operation`→`operations`, 字段修正 | ✅ 已完成 |
 | 3 | `src/tui/app/tui_lifecycle.rs` | `CompletionPrefetchState::new`→`::Idle` | ✅ 已完成 |
 | 4 | `src/tui/app/tui_lifecycle.rs` | ProviderAdapter 桩 | ✅ 已完成 |
@@ -147,16 +147,16 @@ cargo check 获取当前状态
 
 ```bash
 # 验证每个 crate 后再试根 crate
-cargo check -p jcode-config-types           # ✅ 已知通过
-cargo check -p jcode-unified-scheduler      # ⚠ 上次 17warnings，已修复
-cargo check -p carpai-codebase              # ⚠ 修复了 TantivyDocument
-cargo check -p jcode-cross-file-repair      # ⚠ 修复了 AstEditOp 变体
-cargo check -p jcode-completion             # ⚠ CompletionProvider trait
-cargo check -p jcode-tool-core              # ⚠ 标记了 dead_code
-cargo check -p jcode-skills                 # ⚠ 标记了 unused_assignments
-cargo check -p jcode-enterprise-server      # ⚠ edition 2024
-cargo check -p jcode-distributed-inference   # ⚠ edition 2024
-cargo check -p carpai                       # 最终验证
+cargo check -p carpai-config-types           # ✅ 已知通过
+cargo check -p carpai-unified-scheduler      # ⚠ 上次 17warnings，已修复
+cargo check -p carpai-codebase               # ⚠ 修复了 TantivyDocument
+cargo check -p carpai-cross-file-repair      # ⚠ 修复了 AstEditOp 变体
+cargo check -p carpai-completion             # ⚠ CompletionProvider trait
+cargo check -p carpai-tool-core              # ⚠ 标记了 dead_code
+cargo check -p carpai-skills                 # ⚠ 标记了 unused_assignments
+cargo check -p carpai-enterprise-server      # ⚠ edition 2024
+cargo check -p carpai-distributed-inference   # ⚠ edition 2024
+cargo check -p carpai                        # 最终验证
 ```
 
 如果 cargo check 被锁定，先清理进程：
@@ -165,11 +165,11 @@ taskkill /f /im cargo.exe ; taskkill /f /im rustc.exe
 ```
 
 ## Install Notes
-- `~/.local/bin/jcode` is the launcher symlink used from `PATH`.
-- `~/.jcode/builds/current/jcode` is the active local/source-build channel; self-dev builds and `scripts/install_release.sh` point the launcher here.
-- `~/.jcode/builds/stable/jcode` is the stable release channel; `scripts/install.sh` installs this and points the launcher here.
-- `~/.jcode/builds/versions/<version>/jcode` stores immutable binaries.
-- `~/.jcode/builds/canary/jcode` still exists for canary/testing flows, but it is not the primary self-dev install path.
-- On Windows, the equivalents are `%LOCALAPPDATA%\\jcode\\bin\\jcode.exe` for the launcher, `%LOCALAPPDATA%\\jcode\\builds\\stable\\jcode.exe` for stable, and `%LOCALAPPDATA%\\jcode\\builds\\versions\\<version>\\jcode.exe` for immutable installs; `scripts/install.ps1` currently installs the stable channel.
+- `~/.local/bin/carpai` is the launcher symlink used from `PATH`.
+- `~/.carpai/builds/current/carpai` is the active local/source-build channel; self-dev builds and `scripts/install_release.sh` point the launcher here.
+- `~/.carpai/builds/stable/carpai` is the stable release channel; `scripts/install.sh` installs this and points the launcher here.
+- `~/.carpai/builds/versions/<version>/carpai` stores immutable binaries.
+- `~/.carpai/builds/canary/carpai` still exists for canary/testing flows, but it is not the primary self-dev install path.
+- On Windows, the equivalents are `%LOCALAPPDATA%\\carpai\\bin\\carpai.exe` for the launcher, `%LOCALAPPDATA%\\carpai\\builds\\stable\\carpai.exe` for stable, and `%LOCALAPPDATA%\\carpai\\builds\\versions\\<version>\\carpai.exe` for immutable installs; `scripts/install.ps1` currently installs the stable channel.
 - Ensure `~/.local/bin` is **before** `~/.cargo/bin` in `PATH`.
 

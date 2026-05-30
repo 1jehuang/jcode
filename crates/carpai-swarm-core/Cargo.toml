@@ -1,0 +1,9 @@
+[package]
+name = "carpai-swarm-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+carpai-plan = { path = "../carpai-plan" }
+serde = { version = "1", features = ["derive"] }

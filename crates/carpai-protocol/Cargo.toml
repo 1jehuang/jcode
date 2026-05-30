@@ -1,0 +1,21 @@
+[package]
+name = "carpai-protocol"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+carpai-batch-types = { path = "../carpai-batch-types" }
+carpai-config-types = { path = "../carpai-config-types" }
+carpai-message-types = { path = "../carpai-message-types" }
+carpai-plan = { path = "../carpai-plan" }
+carpai-provider-core = { path = "../carpai-provider-core" }
+carpai-selfdev-types = { path = "../carpai-selfdev-types" }
+carpai-session-types = { path = "../carpai-session-types" }
+carpai-side-panel-types = { path = "../carpai-side-panel-types" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+anyhow = "1"
+rand = "0.9"
