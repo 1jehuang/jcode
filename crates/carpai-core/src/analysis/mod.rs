@@ -22,6 +22,10 @@ pub mod merkle_dag;
 // --- Search & Fusion ---
 pub mod rrf_fusion;
 
+// --- Architecture Analysis (GitNexus-inspired) ---
+pub mod community_detect;
+pub mod execution_flow;
+
 // Re-export key types
 pub use classifier::{
     ClassificationRequest, ClassificationResponse, ClassificationResult,
