@@ -465,8 +465,8 @@ impl EnvironmentDetector {
     }
 
     /// Generate optimal configuration based on detected capabilities
-    pub fn generate_optimal_config(caps: &SystemCapabilities) -> crate::config::JcodeConfig {
-        let mut config = crate::config::JcodeConfig::zero_config();
+    pub fn generate_optimal_config(caps: &SystemCapabilities) -> crate::config::CarpaiConfig {
+        let mut config = crate::config::CarpaiConfig::zero_config();
 
         // Select best available provider
         if let Some(best_provider) = caps.available_providers.iter().find(|p| p.is_configured) {

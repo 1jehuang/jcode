@@ -483,7 +483,7 @@ impl Plan {
 // Protocol compatibility layer — types/functions used by jcode-protocol
 // ════════════════════════════════════════════════════════════════
 
-/// Alias for protocol layer (jcode-protocol uses PlanItem internally)
+/// Alias for protocol layer (carpai-protocol uses PlanItem internally)
 pub type PlanItem = PlanStep;
 
 /// Task progress tracking for swarm coordination

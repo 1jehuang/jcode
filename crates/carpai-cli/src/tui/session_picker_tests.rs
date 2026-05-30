@@ -80,7 +80,7 @@ fn make_session_with_flags(
         search_index,
         server_name: None,
         server_icon: None,
-        source: SessionSource::Jcode,
+        source: SessionSource::Carpai,
         resume_target: ResumeTarget::JcodeSession {
             session_id: id.to_string(),
         },

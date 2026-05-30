@@ -399,14 +399,14 @@ pub(super) fn poll_local_transfer_prepare(app: &mut App) -> bool {
                         }
                         Ok(false) => {
                             app.push_display_message(DisplayMessage::system(format!(
-                                "↗ Transfer session **{}** created.\n\nNo terminal was opened automatically. Resume manually:\n```\njcode --resume {}\n```",
+                                "↗ Transfer session **{}** created.\n\nNo terminal was opened automatically. Resume manually:\n```\ncarpai --resume {}\n```",
                                 prepared.session_name, prepared.session_id
                             )));
                             app.set_status_notice("Transfer session created");
                         }
                         Err(error) => {
                             app.push_display_message(DisplayMessage::error(format!(
-                                "Transfer session **{}** was created but failed to open a window: {}\n\nResume manually: `jcode --resume {}`",
+                                "Transfer session **{}** was created but failed to open a window: {}\n\nResume manually: `carpai --resume {}`",
                                 prepared.session_name, error, prepared.session_id
                             )));
                             app.set_status_notice("Transfer open failed");
@@ -1607,7 +1607,7 @@ fn handle_selfdev_command(app: &mut App, trimmed: &str) -> bool {
                     "Created self-dev session `{}` but could not auto-open a supported terminal.\n\nRun manually:\n`{}`",
                     launch.session_id,
                     launch.command_preview().unwrap_or_else(|| format!(
-                        "jcode --resume {} self-dev",
+                        "carpai --resume {} self-dev",
                         launch.session_id
                     ))
                 )

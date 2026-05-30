@@ -1,4 +1,4 @@
-//! # CarpTMS 编译引擎 (jcode-build-engine)
+//! # CarpTMS 编译引擎 (carpai-build-engine)
 //!
 //! 基于 **Ruflo-Parallax** 三层调度架构的编译引擎：
 //! - **第一层：全局调度层 (GlobalScheduler)** - 算力供需匹配、节点管理、动态定价

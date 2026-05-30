@@ -331,7 +331,7 @@ pub enum Request {
         capabilities: Vec<String>,
     },
 
-    /// Send a task to jcode agent
+    /// Send a task to carpai agent
     #[serde(rename = "agent_task")]
     AgentTask {
         id: u64,

@@ -30,7 +30,7 @@ fn session_picker_resume_action_keeps_overlay_open() {
                 search_index: "keep-open keep open".to_string(),
                 server_name: None,
                 server_icon: None,
-                source: crate::tui::session_picker::SessionSource::Jcode,
+                source: crate::tui::session_picker::SessionSource::Carpai,
                 resume_target: crate::tui::session_picker::ResumeTarget::JcodeSession {
                     session_id: "session_keep_open".to_string(),
                 },
@@ -80,7 +80,7 @@ fn session_picker_ctrl_enter_queues_current_terminal_resume_and_closes_overlay()
                 search_index: "here".to_string(),
                 server_name: None,
                 server_icon: None,
-                source: crate::tui::session_picker::SessionSource::Jcode,
+                source: crate::tui::session_picker::SessionSource::Carpai,
                 resume_target: crate::tui::session_picker::ResumeTarget::JcodeSession {
                     session_id: "session_here_123".to_string(),
                 },

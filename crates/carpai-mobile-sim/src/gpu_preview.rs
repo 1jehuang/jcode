@@ -135,7 +135,7 @@ pub fn run_preview(scene: VisualScene) -> Result<()> {
     let event_loop = EventLoop::new().context("failed to create mobile preview event loop")?;
     let window: &'static Window = Box::leak(Box::new(
         WindowBuilder::new()
-            .with_title("Jcode Mobile Rust Scene Preview")
+            .with_title("Carpai Mobile Rust Scene Preview")
             .with_inner_size(LogicalSize::new(
                 scene.viewport.width as f64 * PREVIEW_SCALE,
                 scene.viewport.height as f64 * PREVIEW_SCALE,

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 /// Main jcode configuration structure
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct JcodeConfig {
+pub struct CarpaiConfig {
     /// LLM provider settings
     pub llm: LlmConfig,
 
@@ -37,7 +37,7 @@ pub struct JcodeConfig {
     pub logging: LoggingConfig,
 }
 
-impl Default for JcodeConfig {
+impl Default for CarpaiConfig {
     fn default() -> Self {
         Self {
             llm: LlmConfig::default(),
@@ -51,7 +51,7 @@ impl Default for JcodeConfig {
     }
 }
 
-impl JcodeConfig {
+impl CarpaiConfig {
     /// Create zero-config defaults (like Cursor's first-run experience)
     pub fn zero_config() -> Self {
         Self::default()
@@ -605,7 +605,7 @@ impl ConfigProfile {
     }
 
     /// Apply profile to base configuration
-    pub fn apply_to(&self, mut config: JcodeConfig) -> JcodeConfig {
+    pub fn apply_to(&self, mut config: CarpaiConfig) -> CarpaiConfig {
         match self {
             Self::Development => {
                 config.logging.level = "debug".to_string();

@@ -47,7 +47,7 @@ impl ToolDefinition {
 
     /// Approximate prompt-token cost of this tool's top-level description.
     ///
-    /// This uses jcode's standard chars/4 heuristic, matching other token
+    /// This uses carpai's standard chars/4 heuristic, matching other token
     /// budget estimates in the codebase.
     #[inline]
     pub fn description_token_estimate(&self) -> usize {

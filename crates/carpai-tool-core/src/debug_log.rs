@@ -359,7 +359,7 @@ mod tests {
 
     #[test]
     fn test_buffered_writer() {
-        let temp = std::env::temp_dir().join("jcode-test-bw.txt");
+        let temp = std::env::temp_dir().join("carpai-test-bw.txt");
         let mut writer = BufferedWriter::new(Some(temp.clone()));
 
         writer.write("line 1".to_string());

@@ -10,7 +10,7 @@ use syntect::highlighting::{Style as SynStyle, ThemeSet};
 use syntect::parsing::SyntaxSet;
 use unicode_width::UnicodeWidthStr;
 
-use jcode_tui_mermaid as mermaid;
+use carpai_tui_mermaid as mermaid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
 pub enum DiagramDisplayMode {

@@ -176,77 +176,77 @@ impl CompletionMetrics {
 
         // Counter metrics
         output.push_str(&format!(
-            "# HELP jcode_completion_requests_total Total completion requests\n# TYPE jcode_completion_requests_total counter\njcode_completion_requests_total {}\n",
+            "# HELP carpai_completion_requests_total Total completion requests\n# TYPE carpai_completion_requests_total counter\ncarpai_completion_requests_total {}\n",
             self.total_requests.load(Ordering::Relaxed)
         ));
 
         output.push_str(&format!(
-            "# HELP jcode_completion_cache_hits_total Cache hits\n# TYPE jcode_completion_cache_hits_total counter\njcode_completion_cache_hits_total {}\n",
+            "# HELP carpai_completion_cache_hits_total Cache hits\n# TYPE carpai_completion_cache_hits_total counter\ncarpai_completion_cache_hits_total {}\n",
             self.cache_hits.load(Ordering::Relaxed)
         ));
 
         output.push_str(&format!(
-            "# HELP jcode_completion_cache_misses_total Cache misses\n# TYPE jcode_completion_cache_misses_total counter\njcode_completion_cache_misses_total {}\n",
+            "# HELP carpai_completion_cache_misses_total Cache misses\n# TYPE carpai_completion_cache_misses_total counter\ncarpai_completion_cache_misses_total {}\n",
             self.cache_misses.load(Ordering::Relaxed)
         ));
 
         output.push_str(&format!(
-            "# HELP jcode_completion_acceptances_total User acceptances\n# TYPE jcode_completion_acceptances_total counter\njcode_completion_acceptances_total {}\n",
+            "# HELP carpai_completion_acceptances_total User acceptances\n# TYPE carpai_completion_acceptances_total counter\ncarpai_completion_acceptances_total {}\n",
             self.completions_accepted.load(Ordering::Relaxed)
         ));
 
         output.push_str(&format!(
-            "# HELP jcode_completion_rejections_total User rejections\n# TYPE jcode_completion_rejections_total counter\njcode_completion_rejections_total {}\n",
+            "# HELP carpai_completion_rejections_total User rejections\n# TYPE carpai_completion_rejections_total counter\ncarpai_completion_rejections_total {}\n",
             self.completions_rejected.load(Ordering::Relaxed)
         ));
 
         output.push_str(&format!(
-            "# HELP jcode_completion_prefetch_requests_total Prefetch requests\n# TYPE jcode_completion_prefetch_requests_total counter\njcode_completion_prefetch_requests_total {}\n",
+            "# HELP carpai_completion_prefetch_requests_total Prefetch requests\n# TYPE carpai_completion_prefetch_requests_total counter\ncarpai_completion_prefetch_requests_total {}\n",
             self.prefetch_requests.load(Ordering::Relaxed)
         ));
 
         output.push_str(&format!(
-            "# HELP jcode_completion_errors_total Completion errors\n# TYPE jcode_completion_errors_total counter\njcode_completion_errors_total {}\n",
+            "# HELP carpai_completion_errors_total Completion errors\n# TYPE carpai_completion_errors_total counter\ncarpai_completion_errors_total {}\n",
             self.errors.load(Ordering::Relaxed)
         ));
 
         // Gauge metrics
         output.push_str(&format!(
-            "# HELP jcode_completion_cache_size Current cache size\n# TYPE jcode_completion_cache_size gauge\njcode_completion_cache_size {}\n",
+            "# HELP carpai_completion_cache_size Current cache size\n# TYPE carpai_completion_cache_size gauge\ncarpai_completion_cache_size {}\n",
             self.cache_size.load(Ordering::Relaxed)
         ));
 
         output.push_str(&format!(
-            "# HELP jcode_completion_learned_patterns Learned behavior patterns\n# TYPE jcode_completion_learned_patterns gauge\njcode_completion_learned_patterns {}\n",
+            "# HELP carpai_completion_learned_patterns Learned behavior patterns\n# TYPE carpai_completion_learned_patterns gauge\ncarpai_completion_learned_patterns {}\n",
             self.learned_patterns.load(Ordering::Relaxed)
         ));
 
         // Histogram-like metrics
         output.push_str(&format!(
-            "# HELP jcode_completion_latency_ms_avg Average completion latency\n# TYPE jcode_completion_latency_ms_avg gauge\njcode_completion_latency_ms_avg {:.2}\n",
+            "# HELP carpai_completion_latency_ms_avg Average completion latency\n# TYPE carpai_completion_latency_ms_avg gauge\ncarpai_completion_latency_ms_avg {:.2}\n",
             self.get_avg_latency_ms()
         ));
 
         output.push_str(&format!(
-            "# HELP jcode_completion_latency_ms_p95 P95 completion latency\n# TYPE jcode_completion_latency_ms_p95 gauge\njcode_completion_latency_ms_p95 {:.2}\n",
+            "# HELP carpai_completion_latency_ms_p95 P95 completion latency\n# TYPE carpai_completion_latency_ms_p95 gauge\ncarpai_completion_latency_ms_p95 {:.2}\n",
             self.get_p95_latency_ms()
         ));
 
         // Summary metrics
         output.push_str(&format!(
-            "# HELP jcode_completion_cache_hit_rate Cache hit rate\n# TYPE jcode_completion_cache_hit_rate gauge\njcode_completion_cache_hit_rate {:.4}\n",
+            "# HELP carpai_completion_cache_hit_rate Cache hit rate\n# TYPE carpai_completion_cache_hit_rate gauge\ncarpai_completion_cache_hit_rate {:.4}\n",
             self.get_cache_hit_rate()
         ));
 
         output.push_str(&format!(
-            "# HELP jcode_completion_acceptance_rate Acceptance rate\n# TYPE jcode_completion_acceptance_rate gauge\njcode_completion_acceptance_rate {:.4}\n",
+            "# HELP carpai_completion_acceptance_rate Acceptance rate\n# TYPE carpai_completion_acceptance_rate gauge\ncarpai_completion_acceptance_rate {:.4}\n",
             self.get_acceptance_rate()
         ));
 
         // Uptime metric
         let uptime_secs = self.session_start.elapsed().as_secs();
         output.push_str(&format!(
-            "# HELP jcode_completion_uptime_seconds Session uptime in seconds\n# TYPE jcode_completion_uptime_seconds gauge\njcode_completion_uptime_seconds {}\n",
+            "# HELP carpai_completion_uptime_seconds Session uptime in seconds\n# TYPE carpai_completion_uptime_seconds gauge\ncarpai_completion_uptime_seconds {}\n",
             uptime_secs
         ));
 
@@ -318,7 +318,7 @@ mod tests {
         metrics.record_cache_hit();
 
         let output = metrics.generate_prometheus_metrics();
-        assert!(output.contains("jcode_completion_requests_total 1"));
-        assert!(output.contains("jcode_completion_cache_hits_total 1"));
+        assert!(output.contains("carpai_completion_requests_total 1"));
+        assert!(output.contains("carpai_completion_cache_hits_total 1"));
     }
 }

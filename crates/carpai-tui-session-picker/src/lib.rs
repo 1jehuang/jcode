@@ -258,21 +258,21 @@ mod tests {
     #[test]
     fn source_predicates_cover_provider_and_model_fallbacks() {
         assert!(session_is_claude_code(
-            SessionSource::Jcode,
+            SessionSource::Carpai,
             "imported_cc_123"
         ));
         assert!(session_is_codex(
-            SessionSource::Jcode,
+            SessionSource::Carpai,
             Some("openai/codex-mini")
         ));
-        assert!(session_is_pi(SessionSource::Jcode, Some("pi-main"), None));
+        assert!(session_is_pi(SessionSource::Carpai, Some("pi-main"), None));
         assert!(session_is_pi(
-            SessionSource::Jcode,
+            SessionSource::Carpai,
             None,
             Some("vendor/pi-fast")
         ));
         assert!(session_is_open_code(
-            SessionSource::Jcode,
+            SessionSource::Carpai,
             Some("opencode-go")
         ));
     }

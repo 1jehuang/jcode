@@ -3,7 +3,7 @@
 //! Provides one-click configuration presets for common use cases,
 //! making CarpAI as easy to start as Cursor.
 
-use crate::config::JcodeConfig;
+use crate::config::CarpaiConfig;
 use serde::{Deserialize, Serialize};
 
 /// Pre-configured quick-start scenarios
@@ -13,7 +13,7 @@ pub struct QuickStartPreset {
     pub display_name: String,
     pub description: String,
     pub icon: String, // emoji for UI display
-    pub config: JcodeConfig,
+    pub config: CarpaiConfig,
     pub prerequisites: Vec<String>,
     pub estimated_setup_time: String,
 }
@@ -39,7 +39,7 @@ impl QuickStartPreset {
 
     /// 🚀 **CarpAI Default Preset** (Recommended - Auto-detect optimal config)
     pub fn carpai_default_preset() -> Self {
-        let mut config = JcodeConfig::zero_config();
+        let mut config = CarpaiConfig::zero_config();
 
         // Smart defaults that work for 80% of users
         config.llm.auto_detect_api_key = true;
@@ -67,7 +67,7 @@ impl QuickStartPreset {
 
     /// ☁️ Deepseek Cloud Preset (Best value for Chinese users)
     pub fn deepseek_cloud_preset() -> Self {
-        let mut config = JcodeConfig::zero_config();
+        let mut config = CarpaiConfig::zero_config();
 
         config.llm.default_provider = "deepseek".to_string();
         config.llm.default_model = "deepseek-chat".to_string();
@@ -93,7 +93,7 @@ impl QuickStartPreset {
 
     /// 🤖 OpenAI-Compatible Preset
     pub fn openai_compatible_preset() -> Self {
-        let mut config = JcodeConfig::zero_config();
+        let mut config = CarpaiConfig::zero_config();
 
         config.llm.default_provider = "openai-compatible".to_string();
         config.llm.default_model = "gpt-4-turbo".to_string();
@@ -125,7 +125,7 @@ impl QuickStartPreset {
 
     /// 💻 Local vLLM Preset (Privacy-first)
     pub fn local_vllm_preset() -> Self {
-        let mut config = JcodeConfig::zero_config();
+        let mut config = CarpaiConfig::zero_config();
 
         config.llm.default_provider = "vllm".to_string();
         config.llm.default_model = "Qwen2.5-72B-Instruct-AWQ".to_string();
@@ -162,7 +162,7 @@ impl QuickStartPreset {
 
     /// 🔄 Cursor Migration Preset (Drop-in replacement)
     pub fn cursor_migration_preset() -> Self {
-        let mut config = JcodeConfig::zero_config();
+        let mut config = CarpaiConfig::zero_config();
 
         config.llm.default_model = "gpt-4".to_string();
         config.llm.default_provider = "openai-compatible".to_string();
@@ -194,7 +194,7 @@ impl QuickStartPreset {
 
     /// 🔧 Development Mode Preset
     pub fn development_mode_preset() -> Self {
-        let mut config = JcodeConfig::zero_config();
+        let mut config = CarpaiConfig::zero_config();
 
         config.logging.level = "debug".to_string();
         config.logging.include_source_location = true;
@@ -219,7 +219,7 @@ impl QuickStartPreset {
 
     /// 🏭 Production Mode Preset
     pub fn production_mode_preset() -> Self {
-        let mut config = JcodeConfig::zero_config();
+        let mut config = CarpaiConfig::zero_config();
 
         config.logging.level = "warn".to_string();
         config.logging.json_format = true;

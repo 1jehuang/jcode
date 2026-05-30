@@ -13,7 +13,7 @@ pub(super) fn external_auth_blocked_message(
     login_hint: &str,
 ) -> String {
     format!(
-        "Found existing {} credentials from {} at {} but jcode will not read them without confirmation. Re-run in an interactive terminal to approve this auth source for future jcode sessions, or run `{}`.",
+        "Found existing {} credentials from {} at {} but carpai will not read them without confirmation. Re-run in an interactive terminal to approve this auth source for future jcode sessions, or run `{}`.",
         provider_name,
         source_name,
         path.display(),
@@ -207,7 +207,7 @@ fn prompt_to_review_external_auth_sources(
     eprintln!("Found existing logins that jcode can reuse.");
     eprintln!("Nothing has been imported yet.");
     eprintln!(
-        "Approve the sources you want jcode to read in place; rejected sources stay untouched."
+        "Approve the sources you want carpai to read in place; rejected sources stay untouched."
     );
     eprintln!();
 

@@ -283,7 +283,7 @@ async fn test_metrics_collection() {
 
     // Test Prometheus output
     let prom_output = metrics.generate_prometheus_metrics();
-    assert!(prom_output.contains("jcode_completion_requests_total 1"));
+    assert!(prom_output.contains("carpai_completion_requests_total 1"));
 }
 
 // ============================================================================

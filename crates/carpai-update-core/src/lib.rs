@@ -134,11 +134,11 @@ pub fn update_estimate(summary: String, duration: Duration) -> UpdateEstimate {
 pub fn get_asset_name() -> &'static str {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
-        "jcode-linux-x86_64"
+        "carpai-linux-x86_64"
     }
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     {
-        "jcode-linux-aarch64"
+        "carpai-linux-aarch64"
     }
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     {
@@ -348,12 +348,12 @@ mod tests {
     #[test]
     fn sha256sums_accepts_standard_and_binary_lines() {
         let checksums = parse_sha256sums(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  jcode-linux-x86_64\n\
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  carpai-linux-x86_64\n\
              bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *jcode-macos-aarch64\n",
         )
         .unwrap();
         assert_eq!(
-            checksums.get("jcode-linux-x86_64").map(String::as_str),
+            checksums.get("carpai-linux-x86_64").map(String::as_str),
             Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         );
         assert_eq!(
@@ -366,14 +366,14 @@ mod tests {
     fn checksum_verification_accepts_matching_digest() {
         let bytes = b"hello world";
         let digest = format!("{:x}", Sha256::digest(bytes));
-        let sums = format!("{}  jcode-linux-x86_64\n", digest);
-        verify_asset_checksum_text(&sums, "jcode-linux-x86_64", bytes).unwrap();
+        let sums = format!("{}  carpai-linux-x86_64\n", digest);
+        verify_asset_checksum_text(&sums, "carpai-linux-x86_64", bytes).unwrap();
     }
 
     #[test]
     fn checksum_verification_rejects_mismatch() {
-        let sums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  jcode-linux-x86_64\n";
-        let err = verify_asset_checksum_text(sums, "jcode-linux-x86_64", b"hello")
+        let sums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  carpai-linux-x86_64\n";
+        let err = verify_asset_checksum_text(sums, "carpai-linux-x86_64", b"hello")
             .unwrap_err()
             .to_string();
         assert!(err.contains("Checksum mismatch"));
@@ -382,7 +382,7 @@ mod tests {
     #[test]
     fn checksum_verification_requires_asset_entry() {
         let sums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other\n";
-        let err = verify_asset_checksum_text(sums, "jcode-linux-x86_64", b"hello")
+        let err = verify_asset_checksum_text(sums, "carpai-linux-x86_64", b"hello")
             .unwrap_err()
             .to_string();
         assert!(err.contains("does not list"));

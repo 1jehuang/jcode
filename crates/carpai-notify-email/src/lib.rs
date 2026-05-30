@@ -42,7 +42,7 @@ pub async fn send_email(request: SendEmailRequest<'_>) -> Result<()> {
         .header(ContentType::TEXT_HTML);
 
     if let Some(cid) = request.cycle_id {
-        let msg_id = format!("<ambient-{}@jcode>", cid);
+        let msg_id = format!("<ambient-{}@carpai>", cid);
         builder = builder.message_id(Some(msg_id));
     }
 

@@ -520,12 +520,12 @@ pub const CARPAI_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDescript
     id: "jcode",
     display_name: "Jcode Subscription",
     auth_kind: LoginProviderAuthKind::ApiKey,
-    auth_state_key: LoginProviderAuthStateKey::Jcode,
+    auth_state_key: LoginProviderAuthStateKey::Carpai,
     auth_status_method: "API key",
     aliases: &["subscription", "jcode-subscription"],
     menu_detail: "curated jcode subscription models",
     recommended: false,
-    target: LoginProviderTarget::Jcode,
+    target: LoginProviderTarget::Carpai,
     order: LoginProviderSurfaceOrder::new(Some(3), Some(3), Some(3), Some(3), Some(3)),
 };
 

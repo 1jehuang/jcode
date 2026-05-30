@@ -58,7 +58,7 @@ impl Default for PairingForm {
             host: String::new(),
             port: "7643".to_string(),
             pair_code: String::new(),
-            device_name: "jcode simulator".to_string(),
+            device_name: "carpai simulator".to_string(),
         }
     }
 }
@@ -111,7 +111,7 @@ impl SimulatorState {
                     host: "devbox.tailnet.ts.net".to_string(),
                     port: "7643".to_string(),
                     pair_code: "123456".to_string(),
-                    device_name: "jcode simulator".to_string(),
+                    device_name: "carpai simulator".to_string(),
                 },
                 status_message: Some("Fields prefilled for simulated pairing.".to_string()),
                 ..Self::for_scenario(ScenarioName::Onboarding)
@@ -130,7 +130,7 @@ impl SimulatorState {
                         host: server.host.clone(),
                         port: server.port.clone(),
                         pair_code: String::new(),
-                        device_name: "jcode simulator".to_string(),
+                        device_name: "carpai simulator".to_string(),
                     },
                     saved_servers: vec![server.clone()],
                     selected_server: Some(server),
@@ -161,7 +161,7 @@ impl SimulatorState {
                     host: "devbox.tailnet.ts.net".to_string(),
                     port: "7643".to_string(),
                     pair_code: "000000".to_string(),
-                    device_name: "jcode simulator".to_string(),
+                    device_name: "carpai simulator".to_string(),
                 },
                 status_message: None,
                 error_message: Some("Invalid or expired pairing code.".to_string()),
@@ -172,7 +172,7 @@ impl SimulatorState {
                     host: "offline.tailnet.ts.net".to_string(),
                     port: "7643".to_string(),
                     pair_code: "123456".to_string(),
-                    device_name: "jcode simulator".to_string(),
+                    device_name: "carpai simulator".to_string(),
                 },
                 status_message: None,
                 error_message: Some(

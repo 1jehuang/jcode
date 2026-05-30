@@ -4,7 +4,7 @@ use super::{
 };
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use jcode_storage as storage;
+use carpai_storage as storage;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -59,7 +59,7 @@ pub fn binary_stem() -> &'static str {
 
 pub fn binary_name() -> &'static str {
     if cfg!(windows) {
-        "jcode.exe"
+        "carpai.exe"
     } else {
         binary_stem()
     }

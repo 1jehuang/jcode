@@ -91,7 +91,7 @@ enum DesktopSessionCommand {
 pub fn launch_resume_session(session_id: &str, title: &str) -> Result<()> {
     let title = format!("jcode · {}", compact_title(title));
     let candidates = terminal_candidates(&title, &["--resume", session_id]);
-    launch_first_available_terminal(candidates, &format!("jcode --resume {session_id}"))
+    launch_first_available_terminal(candidates, &format!("carpai --resume {session_id}"))
 }
 
 pub fn launch_new_session() -> Result<()> {
