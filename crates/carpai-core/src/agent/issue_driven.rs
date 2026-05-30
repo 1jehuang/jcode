@@ -1,22 +1,29 @@
 //! Issue-Driven Agent Trigger — Symphony-inspired autonomous task picking
 //!
-//! Converts issue trackers (GitHub Issues, Linear, Jira) into a control plane
-//! for CarpAI agents. When an issue is filed, CarpAI automatically:
-//! 1. Analyzes the issue → extracts intent + scope
-//! 2. Generates a spec proposal (via SpecTracker)
-//! 3. Executes the refactoring (via RefactorEngine)
-//! 4. Creates a PR with verification results
+//! Converts issue trackers into a control plane for CarpAI agents.
+//! Supports both cloud and air-gapped (intranet) deployments.
+//!
+//! ## Mode 1: Webhook (Cloud & Self-Hosted)
+//! GitHub / GitLab / Gitea / Gitee / Linear / Jira / Bugzilla
+//!   → HTTP webhook → CarpAI server → process issue
+//!
+//! ## Mode 2: File Polling (Fully Air-Gapped / Intranet)
+//! ~/.carpai/issues/inbox/*.issue.md
+//!   → CarpAI periodically scans → processes → moves to archive/
+//! Zero network requirement. Works on classified/isolated networks.
 //!
 //! ## Architecture
 //!
-//! Issue Tracker Webhook → IssueParser → CarpAI SDD Pipeline → PR Delivery
-//!                                  ↓
-//!                    SpecTracker::create_proposal()
-//!                    RefactorEngine::execute()
-//!                    SpecTracker::verify()
-//!                    GitWorkflow::create_pr()
+//! Issue Tracker (Webhook or File) → IssueParser → CarpAI SDD Pipeline → PR / Patch File
+//!                                         ↓
+//!                           SpecTracker::create_proposal()
+//!                           RefactorEngine::execute()
+//!                           SpecTracker::verify()
+//!                           GitWorkflow::create_pr()
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Duration;
 
 /// A parsed issue from any tracker (GitHub/Linear/Jira)
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -33,9 +40,16 @@ pub struct ParsedIssue {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum IssueTracker {
     GitHub,
+    GitLab,
+    Gitea,
+    Gitee,
     Linear,
     Jira,
-    Custom(String),
+    Bugzilla,
+    /// Generic webhook (any custom system sending JSON)
+    GenericWebhook,
+    /// File-based polling (fully offline/air-gapped)
+    FilePolling,
 }
 
 /// Extracted action from an issue
@@ -61,6 +75,23 @@ pub struct IssueDrivenOrchestrator {
     repos: HashMap<String, RepoConfig>,
     /// Active issue processing
     active_issues: HashMap<String, String>, // issue_id → proposal_id
+    /// File polling configuration (for air-gapped mode)
+    polling: PollingConfig,
+}
+
+/// File-based polling configuration for air-gapped deployments
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PollingConfig {
+    /// Whether file polling is enabled
+    pub enabled: bool,
+    /// Directory to watch for new issues
+    pub inbox_dir: PathBuf,
+    /// Directory for processed issues
+    pub archive_dir: PathBuf,
+    /// Polling interval
+    pub interval: Duration,
+    /// File extension for issue files
+    pub issue_extension: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -76,10 +107,103 @@ pub struct RepoConfig {
 
 impl IssueDrivenOrchestrator {
     pub fn new() -> Self {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         Self {
             repos: HashMap::new(),
             active_issues: HashMap::new(),
+            polling: PollingConfig {
+                enabled: false,
+                inbox_dir: home.join(".carpai").join("issues").join("inbox"),
+                archive_dir: home.join(".carpai").join("issues").join("archive"),
+                interval: Duration::from_secs(60),
+                issue_extension: ".issue.md".to_string(),
+            },
         }
+    }
+
+    /// Enable air-gapped file polling mode
+    pub fn enable_polling(&mut self, inbox: PathBuf, archive: PathBuf) {
+        self.polling = PollingConfig {
+            enabled: true,
+            inbox_dir: inbox,
+            archive_dir: archive,
+            interval: Duration::from_secs(60),
+            issue_extension: ".issue.md".to_string(),
+        };
+    }
+
+    /// Scan inbox directory for new issue files (air-gapped mode)
+    pub fn poll_issues(&mut self) -> Vec<ParsedIssue> {
+        if !self.polling.enabled {
+            return Vec::new();
+        }
+
+        let _ = std::fs::create_dir_all(&self.polling.inbox_dir);
+        let _ = std::fs::create_dir_all(&self.polling.archive_dir);
+
+        let mut issues = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&self.polling.inbox_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().map_or(false, |e| e == "md")
+                    && path.file_name().map_or(false, |n| n.to_string_lossy().contains("issue")) {
+                    if let Ok(content) = std::fs::read_to_string(&path) {
+                        let issue = self.parse_file_issue(&path, &content);
+                        // Move to archive after processing
+                        let archive_path = self.polling.archive_dir.join(
+                            path.file_name().unwrap()
+                        );
+                        let _ = std::fs::rename(&path, &archive_path);
+                        issues.push(issue);
+                    }
+                }
+            }
+        }
+        issues
+    }
+
+    /// Parse a file-based issue (air-gapped format)
+    fn parse_file_issue(&self, path: &PathBuf, content: &str) -> ParsedIssue {
+        let title = content.lines().next().unwrap_or("Untitled")
+            .trim_start_matches('#').trim().to_string();
+        let body = content.lines().skip(1).collect::<Vec<_>>().join("\n");
+
+        let labels: Vec<String> = content.lines()
+            .filter(|l| l.trim().starts_with("labels:"))
+            .flat_map(|l| l.replace("labels:", "").split(',').map(|s| s.trim().to_string()).collect::<Vec<_>>())
+            .collect();
+
+        ParsedIssue {
+            id: path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+            title,
+            body,
+            labels,
+            assignee: None,
+            tracker: IssueTracker::FilePolling,
+            created_at: path.metadata().ok()
+                .and_then(|m| m.modified().ok())
+                .map(|t| format!("{:?}", t))
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Generate a template issue file for air-gapped usage
+    pub fn generate_template(&self) -> String {
+        r#"# Refactor: [brief description]
+
+## What
+Describe what needs to change.
+
+## Files
+- src/auth.rs
+- src/middleware.rs
+
+## From → To (for migrations)
+Rocket → Axum
+
+labels: P1, refactor
+assignee: auto
+"#.to_string()
     }
 
     /// Register a repository for issue monitoring
@@ -238,5 +362,49 @@ mod tests {
             created_at: "".into(),
         };
         assert!(orch.should_act(&issue));
+    }
+
+    #[test]
+    fn test_file_polling_mode() {
+        let mut orch = IssueDrivenOrchestrator::new();
+        let inbox = tempfile::tempdir().unwrap();
+        let archive = tempfile::tempdir().unwrap();
+
+        // Write an issue file
+        let issue_path = inbox.path().join("001-refactor-auth.issue.md");
+        std::fs::write(&issue_path,
+            "# Refactor auth.rs from Rocket to Axum\n\n## Files\n- src/auth.rs\n\nlabels: P1, refactor\n"
+        ).unwrap();
+
+        orch.enable_polling(inbox.into_path(), archive.into_path());
+        let issues = orch.poll_issues();
+
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].tracker, IssueTracker::FilePolling);
+        assert!(issues[0].title.contains("Refactor"));
+    }
+
+    #[test]
+    fn test_template_generation() {
+        let orch = IssueDrivenOrchestrator::new();
+        let template = orch.generate_template();
+        assert!(template.contains("Refactor:"));
+        assert!(template.contains("Files"));
+        assert!(template.contains("labels:"));
+    }
+
+    #[test]
+    fn test_gitea_gitlab_bugzilla_parity() {
+        let orch = IssueDrivenOrchestrator::new();
+        for tracker in [IssueTracker::Gitea, IssueTracker::GitLab, IssueTracker::Bugzilla, IssueTracker::Gitee] {
+            let issue = ParsedIssue {
+                id: "1".into(), title: "Refactor auth from session to JWT".into(),
+                body: "src/auth.rs".into(), labels: vec!["P1".into()],
+                assignee: None, tracker: tracker.clone(), created_at: "".into(),
+            };
+            let intent = orch.parse_issue(&issue);
+            assert!(intent.automatable, "Failed for {:?}", tracker);
+            assert_eq!(intent.target, "auth");
+        }
     }
 }
