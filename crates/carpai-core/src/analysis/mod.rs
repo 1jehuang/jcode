@@ -11,6 +11,7 @@
 pub mod ast_splitter;
 pub mod browser_test;
 pub mod classifier;
+pub mod e2e_acceptance;
 
 // --- Context Management ---
 pub mod context_pruner;
