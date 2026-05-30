@@ -1,28 +1,31 @@
 //! CarpAI Performance Baseline Benchmarks
 //!
-//! Measures: compilation time, binary size, memory usage, agent turn latency,
-//! concurrent request throughput.
-//!
 //! Run: cargo bench --bench performance_baseline
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
+use std::sync::Arc;
 use std::time::Duration;
 
 // ---------------------------------------------------------------------------
-// Benchmark 1: Agent Turn Latency (single user, sequential)
+// Benchmark 1: Agent Turn Latency (framework overhead, no real LLM call)
 // ---------------------------------------------------------------------------
 fn bench_agent_turn_latency(c: &mut Criterion) {
+    use carpai_core::agent_loop::execute_agent_turn;
+    use carpai_core::build_local_agent_context;
+    use carpai_core::config::CoreConfig;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
     let mut group = c.benchmark_group("agent_turn");
     group.measurement_time(Duration::from_secs(30));
 
-    // Setup: create minimal agent context (no real LLM call — measures overhead)
-    let rt = tokio::runtime::Runtime::new().unwrap();
-
-    group.bench_function("execute_turn_overhead", |b| {
+    group.bench_function("build_context_execute_overhead", |b| {
         b.to_async(&rt).iter(|| async {
-            // This is a placeholder — will call execute_agent_turn() when compiled
-            tokio::time::sleep(Duration::from_micros(100)).await;
-            black_box(42)
+            // Measures framework overhead: context building + session I/O
+            // No real LLM call — SidecarInferenceBackend is not initialized
+            let config = CoreConfig::default();
+            let ctx = build_local_agent_context(&config);
+            let output = execute_agent_turn(&ctx, "benchmark request").await;
+            black_box(output.is_ok())
         })
     });
     group.finish();
@@ -39,7 +42,6 @@ fn bench_context_builder(c: &mut Criterion) {
             let mut builder = CacheAwareContextBuilder::new(
                 "You are CarpAI, an expert programming assistant."
             );
-            // Simulate 10 turns of conversation
             for i in 0..10 {
                 builder.start_turn();
                 builder.add_user_message(format!("Question {}: write a function", i));
@@ -48,6 +50,17 @@ fn bench_context_builder(c: &mut Criterion) {
             }
             let messages = builder.build();
             black_box(messages.len())
+        })
+    });
+
+    c.bench_function("prefix_check_100_iterations", |b| {
+        b.iter(|| {
+            let mut builder = CacheAwareContextBuilder::new("stable system prompt");
+            for _ in 0..100 {
+                builder.add_user_message("dynamic content");
+                builder.build();
+            }
+            black_box(builder.stable_prefix_count())
         })
     });
 }
@@ -79,6 +92,17 @@ fn bench_session_io(c: &mut Criterion) {
                 };
                 store.append_messages(&id, vec![msg]).await.unwrap();
             }
+            let loaded = store.load_session(&id).await.unwrap();
+            black_box(loaded.unwrap().messages.len())
+        })
+    });
+
+    c.bench_function("session_load_only", |b| {
+        b.to_async(&rt).iter(|| async {
+            let dir = tempdir().unwrap();
+            let store = LocalFileSessionStore::new(dir.into_path());
+            let meta = SessionMeta::default();
+            let id = store.create_session(meta).await.unwrap();
             let loaded = store.load_session(&id).await.unwrap();
             black_box(loaded.unwrap().messages.len())
         })
@@ -121,8 +145,8 @@ fn bench_cache_stability(c: &mut Criterion) {
                 "stable system prompt that never changes"
             );
             builder.add_user_message("dynamic content in draft zone");
-            builder.build(); // first build sets baseline
-            builder.build(); // second build — should detect stable prefix
+            builder.build();
+            builder.build();
             black_box(builder.stable_prefix_count())
         })
     });

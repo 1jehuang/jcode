@@ -227,6 +227,7 @@ impl LspEngine {
         let mut id = instance.request_id.lock().await;
         *id += 1;
 
+        // Send initialize request
         let init_msg = serde_json::json!({
             "jsonrpc": "2.0",
             "id": *id,
@@ -237,24 +238,29 @@ impl LspEngine {
                 "capabilities": {}
             }
         });
-
-        let _response = Self::send_rpc_and_read_response(&mut stdin, &mut stdout, &init_msg).await?;
-        // Put back stdin/stdout after use
-        let mut child2 = instance.child.lock().await;
-        // // child2.stdin = Some(stdin); // moved — FIXME // moved — FIXME
-        // // child2.stdout = Some(stdout); // moved — FIXME // moved — FIXME
-
-        // Send initialized notification
-        let initialized = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "initialized",
-            "params": {}
-        });
-        let body = serde_json::to_string(&initialized).map_err(|e| e.to_string())?;
+        let body = serde_json::to_string(&init_msg).unwrap();
         let header = format!("Content-Length: {}\r\n\r\n", body.len());
         stdin.write_all(header.as_bytes()).await.map_err(|e| e.to_string())?;
         stdin.write_all(body.as_bytes()).await.map_err(|e| e.to_string())?;
 
+        // Read initialize response
+        if let Ok(resp) = Self::read_next_message(&mut stdout).await {
+            // Send initialized notification (no response needed)
+            let notif = serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "initialized",
+                "params": {}
+            });
+            let nb = serde_json::to_string(&notif).unwrap();
+            let nh = format!("Content-Length: {}\r\n\r\n", nb.len());
+            stdin.write_all(nh.as_bytes()).await.map_err(|e| e.to_string())?;
+            stdin.write_all(nb.as_bytes()).await.map_err(|e| e.to_string())?;
+        }
+
+        // Return handles to child process for future use
+        let mut child = instance.child.lock().await;
+        child.stdin = Some(stdin);
+        child.stdout = Some(stdout);
         Ok(())
     }
 

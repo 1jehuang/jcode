@@ -281,12 +281,24 @@ async fn execute_tool() -> &'static str {
 // === Completions (FIM) ===
 
 async fn completions(
-    State(_state): State<Arc<AppState>>,
-    Json(_req): Json<serde_json::Value>,
-) -> &'static str {
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<serde_json::Value>,
+) -> impl IntoResponse {
     // FIM completions: delegate to carpai_core::completion::engine
-    // TODO: wire CodeCompletion trait
-    "{\"choices\":[]}"
+    let prefix = req["suffix"].as_str().unwrap_or("");
+    let suffix = req["suffix"].as_str().unwrap_or("");
+    let model = req["model"].as_str().unwrap_or("auto");
+    let max_tokens = req["max_tokens"].as_u64().unwrap_or(256) as usize;
+
+    let result = carpai_core::completion::engine::complete_fim(
+        &state.ctx.agent_ctx,
+        prefix,
+        suffix,
+        model,
+        max_tokens,
+    ).await.unwrap_or_default();
+
+    axum::Json(serde_json::json!({"choices": [{"text": result}]}))
 }
 
 // === Health ===
