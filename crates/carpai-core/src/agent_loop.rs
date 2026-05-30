@@ -14,6 +14,7 @@ use tracing::{info, warn};
 // Lazy-initialized global singletons for cross-module integration
 use once_cell::sync::Lazy;
 use crate::completion::cache_tracker::CacheHitTracker;
+use crate::memory::auto_dream::AutoDream;
 use crate::performance::bug_detector::BugDetector;
 
 /// Global cache hit tracker — records every inference for cache analytics
@@ -21,6 +22,11 @@ pub static GLOBAL_CACHE_TRACKER: Lazy<CacheHitTracker> = Lazy::new(CacheHitTrack
 
 /// Global bug detector — learns from compilation errors and tool failures
 pub static GLOBAL_BUG_DETECTOR: Lazy<BugDetector> = Lazy::new(BugDetector::new);
+
+/// Global AutoDream memory consolidation — runs during idle time to deduplicate memories
+pub static GLOBAL_DREAMER: Lazy<AutoDream> = Lazy::new(|| {
+    AutoDream::new(std::path::PathBuf::from(".carpai/dreams"))
+});
 
 /// Information about a tool call made during agent execution
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
