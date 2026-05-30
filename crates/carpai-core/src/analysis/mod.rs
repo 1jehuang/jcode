@@ -37,6 +37,9 @@ pub mod engine;
 // Re-export key types
 pub use engine::AnalysisEngine;
 pub use tool_profile::{AgentRole, ToolProfileRegistry};
+
+// Re-export Mermaid graph
+pub use crate::memory::knowledge_graph::KnowledgeGraph;
 pub use classifier::{
     ClassificationRequest, ClassificationResponse, ClassificationResult,
     LlmClassifier as CodeClassifier,

@@ -55,6 +55,33 @@ impl AnalysisEngine {
         detector.summarize(&result)
     }
 
+    /// Generate Mermaid architecture diagram from communities + edges
+    pub fn generate_mermaid(&self, edges: &[SymbolEdge], title: &str) -> String {
+        let detector = CommunityDetector::new();
+        let result = detector.detect(edges);
+
+        let mut mermaid = format!("graph TD\n    title[\"{}\"]\n", title);
+
+        // Nodes per community
+        for (comm_id, members) in &result.communities {
+            mermaid.push_str(&format!("    subgraph community_{}[\"Module {}\"]\n", comm_id, comm_id + 1));
+            for member in members.iter().take(10) {
+                let short = member.split("::").last().unwrap_or(member);
+                mermaid.push_str(&format!("        {}[\"{}\"]\n", member.replace("::", "_"), short));
+            }
+            mermaid.push_str("    end\n");
+        }
+
+        // Edges
+        for edge in edges {
+            let from = edge.from.replace("::", "_");
+            let to = edge.to.replace("::", "_");
+            mermaid.push_str(&format!("    {} --> {}\n", from, to));
+        }
+
+        mermaid
+    }
+
     /// Trace execution flow from entry points through call graph
     pub fn trace_execution(
         &self,
