@@ -9,6 +9,7 @@
 
 // --- AST & Classification ---
 pub mod ast_splitter;
+pub mod browser_test;
 pub mod classifier;
 
 // --- Context Management ---
