@@ -14,6 +14,7 @@ pub mod cross_file_repair;
 pub mod issue_driven;
 pub mod karpathy_principles;
 pub mod parallel_coordinator;
+pub mod permission_mode;
 pub mod plan_mode;
 pub mod reasoning_rules;
 pub mod runtime;

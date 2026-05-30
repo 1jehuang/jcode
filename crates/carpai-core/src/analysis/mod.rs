@@ -28,6 +28,7 @@ pub mod rrf_fusion;
 pub mod community_detect;
 pub mod design_verify;
 pub mod execution_flow;
+pub mod lsp_feedback;
 pub mod security_scanner;
 pub mod tool_profile;
 
