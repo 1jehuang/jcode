@@ -716,7 +716,7 @@ export class JcodeClient {
             documentSelector: [{ scheme: 'file' }, { scheme: 'untitled' }],
             synchronize: {
                 configurationSection: 'jcode',
-                fileEvents: '**/.jcode/config.toml'
+                fileEvents: '**/.carpai/config.toml'
             },
             outputChannel: this.outputChannel
         };
@@ -787,7 +787,7 @@ export class JcodeClient {
     }
     
     private get extensionUri(): vscode.Uri {
-        return vscode.extensions.getExtension('jcode.jcode')!.extensionUri;
+        return vscode.extensions.getExtension('jcode.carpai')!.extensionUri;
     }
     
     private getChatPanelHtml(): string {

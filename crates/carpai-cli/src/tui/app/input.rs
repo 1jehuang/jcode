@@ -1928,7 +1928,7 @@ impl App {
             // daemon-side `skill_manage reload_all` can update a different process.
             // On a slash miss, synchronously refresh from the active session working
             // directory before reporting Unknown skill so project-local skills such
-            // as .jcode/skills/optimization work immediately after reload/build.
+            // as .carpai/skills/optimization work immediately after reload/build.
             if skill.is_none() {
                 let working_dir = self
                     .session

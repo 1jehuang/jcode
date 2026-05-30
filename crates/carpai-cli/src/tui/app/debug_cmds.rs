@@ -96,7 +96,7 @@ impl App {
                 "diagram_pane_position": format!("{:?}", self.diagram_pane_position),
                 "diagram_zoom": self.diagram_zoom,
                 "diagram_count": crate::tui::mermaid::get_active_diagrams().len(),
-                "version": env!("JCODE_VERSION"),
+                "version": env!("CARPAI_VERSION"),
             })
             .to_string()
         } else if cmd == "swarm" || cmd == "swarm-status" {
@@ -499,11 +499,11 @@ impl App {
             }
         } else if cmd.starts_with("bundle-start:") {
             let name = cmd.strip_prefix("bundle-start:").unwrap_or("test");
-            crate::env::set_var("JCODE_TEST_BUNDLE", name);
+            crate::env::set_var("CARPAI_TEST_BUNDLE", name);
             format!("OK: test bundle '{}' started", name)
         } else if cmd == "bundle-save" {
             use crate::tui::test_harness::TestBundle;
-            let name = std::env::var("JCODE_TEST_BUNDLE").unwrap_or_else(|_| "unnamed".to_string());
+            let name = std::env::var("CARPAI_TEST_BUNDLE").unwrap_or_else(|_| "unnamed".to_string());
             let bundle = TestBundle::new(&name);
             let path = TestBundle::default_path(&name);
             match bundle.save(&path) {
@@ -517,7 +517,7 @@ impl App {
                 Err(e) => format!("script error: {}", e),
             }
         } else if cmd == "version" {
-            format!("version: {}", env!("JCODE_VERSION"))
+            format!("version: {}", env!("CARPAI_VERSION"))
         } else if cmd == "help" {
             "Debug commands:\n\
                  - message:<text> - inject and submit a message\n\
@@ -662,7 +662,7 @@ impl App {
 
             // The actual exec happens in main.rs when run() returns
             // We store the binary path in an env var for the reload handler
-            crate::env::set_var("JCODE_MIGRATE_BINARY", stable_binary);
+            crate::env::set_var("CARPAI_MIGRATE_BINARY", stable_binary);
 
             crate::logging::info(&format!("Migrating to stable version {}...", version));
             self.set_status_notice(format!("Migrating to stable {}...", version));

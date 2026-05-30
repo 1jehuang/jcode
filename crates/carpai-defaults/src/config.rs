@@ -2,9 +2,9 @@
 //!
 //! Provides hierarchical configuration with smart defaults:
 //! 1. Built-in defaults (works without any config)
-//! 2. User config (~/.jcode/config.toml)
-//! 3. Project config (.jcode/config.toml)
-//! 4. Environment variables (JCODE_*)
+//! 2. User config (~/.carpai/config.toml)
+//! 3. Project config (.carpai/config.toml)
+//! 4. Environment variables (CARPAI_*)
 //! 5. Command-line arguments (highest priority)
 
 use anyhow::{Context, Result};
@@ -63,17 +63,17 @@ impl JcodeConfig {
 
         // Priority order:
         // 1. Built-in defaults (already set)
-        // 2. Global user config (~/.jcode/config.toml)
+        // 2. Global user config (~/.carpai/config.toml)
         if let Some(user_config) = Self::load_user_config()? {
             config = config.merge(user_config);
         }
 
-        // 3. Project config (.jcode/config.toml)
+        // 3. Project config (.carpai/config.toml)
         if let Some(project_config) = Self::load_project_config()? {
             config = config.merge(project_config);
         }
 
-        // 4. Environment variables (JCODE_LLM_MODEL, etc.)
+        // 4. Environment variables (CARPAI_LLM_MODEL, etc.)
         config = config.apply_env_overrides();
 
         Ok(config)
@@ -81,7 +81,7 @@ impl JcodeConfig {
 
     /// Load user-level configuration
     fn load_user_config() -> Result<Option<Self>> {
-        let config_path = dirs::home_dir().map(|p| p.join(".jcode").join("config.toml"));
+        let config_path = dirs::home_dir().map(|p| p.join(".carpai").join("config.toml"));
 
         match config_path {
             Some(path) if path.exists() => {
@@ -97,12 +97,12 @@ impl JcodeConfig {
 
     /// Load project-level configuration
     fn load_project_config() -> Result<Option<Self>> {
-        // Search for .jcode/config.toml in current directory and parents
+        // Search for .carpai/config.toml in current directory and parents
         let current_dir = std::env::current_dir()?;
         let mut search_path = Some(current_dir.as_path());
 
         while let Some(path) = search_path {
-            let config_path = path.join(".jcode").join("config.toml");
+            let config_path = path.join(".carpai").join("config.toml");
 
             if config_path.exists() {
                 let content = std::fs::read_to_string(&config_path)
@@ -121,27 +121,27 @@ impl JcodeConfig {
     /// Apply environment variable overrides
     fn apply_env_overrides(mut self) -> Self {
         // LLM settings
-        if let Ok(model) = std::env::var("JCODE_LLM_MODEL") {
+        if let Ok(model) = std::env::var("CARPAI_LLM_MODEL") {
             self.llm.default_model = model;
         }
-        if let Ok(provider) = std::env::var("JCODE_LLM_PROVIDER") {
+        if let Ok(provider) = std::env::var("CARPAI_LLM_PROVIDER") {
             self.llm.default_provider = provider;
         }
         if std::env::var("DEEPSEEK_API_KEY").is_ok()
             || std::env::var("OPENAI_API_KEY").is_ok()
-            || std::env::var("JCODE_LLM_API_KEY").is_ok()
+            || std::env::var("CARPAI_LLM_API_KEY").is_ok()
         {
             // Auto-detect which API key is available
             self.llm.auto_detect_api_key = true;
         }
 
         // Server settings
-        if let Ok(port) = std::env::var("JCODE_GRPC_PORT") {
+        if let Ok(port) = std::env::var("CARPAI_GRPC_PORT") {
             if let Ok(port_num) = port.parse::<u16>() {
                 self.grpc.port = port_num;
             }
         }
-        if let Ok(port) = std::env::var("JCODE_REST_PORT") {
+        if let Ok(port) = std::env::var("CARPAI_REST_PORT") {
             if let Ok(port_num) = port.parse::<u16>() {
                 self.rest.port = port_num;
             }
@@ -179,7 +179,7 @@ impl JcodeConfig {
     pub fn save_user_config(&self) -> Result<PathBuf> {
         let config_dir = dirs::home_dir()
             .ok_or_else(|| anyhow::anyhow!("Cannot determine home directory"))?
-            .join(".jcode");
+            .join(".carpai");
 
         std::fs::create_dir_all(&config_dir)?;
 

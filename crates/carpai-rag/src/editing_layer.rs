@@ -27,7 +27,7 @@ impl Default for EditingConfig {
     fn default() -> Self {
         Self {
             auto_backup: true,
-            backup_dir: PathBuf::from(".jcode/backups"),
+            backup_dir: PathBuf::from(".carpai/backups"),
             enable_conflict_detection: true,
         }
     }

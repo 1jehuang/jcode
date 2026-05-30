@@ -46,7 +46,7 @@ fn swarm_status_debounce_member_threshold() -> usize {
     static CACHED: OnceLock<AtomicUsize> = OnceLock::new();
     CACHED
         .get_or_init(|| {
-            let configured = std::env::var("JCODE_SWARM_STATUS_DEBOUNCE_MEMBER_THRESHOLD")
+            let configured = std::env::var("CARPAI_SWARM_STATUS_DEBOUNCE_MEMBER_THRESHOLD")
                 .ok()
                 .and_then(|value| value.trim().parse::<usize>().ok())
                 .filter(|value| *value > 0)
@@ -60,7 +60,7 @@ fn swarm_status_debounce_ms() -> u64 {
     static CACHED: OnceLock<AtomicU64> = OnceLock::new();
     CACHED
         .get_or_init(|| {
-            let configured = std::env::var("JCODE_SWARM_STATUS_DEBOUNCE_MS")
+            let configured = std::env::var("CARPAI_SWARM_STATUS_DEBOUNCE_MS")
                 .ok()
                 .and_then(|value| value.trim().parse::<u64>().ok())
                 .filter(|value| *value > 0)
@@ -87,21 +87,21 @@ pub(super) fn now_unix_ms() -> u64 {
 
 pub(super) fn swarm_task_heartbeat_interval() -> Duration {
     Duration::from_secs(configured_positive_u64(
-        "JCODE_SWARM_TASK_HEARTBEAT_SECS",
+        "CARPAI_SWARM_TASK_HEARTBEAT_SECS",
         DEFAULT_SWARM_TASK_HEARTBEAT_SECS,
     ))
 }
 
 pub(super) fn swarm_task_stale_after() -> Duration {
     Duration::from_secs(configured_positive_u64(
-        "JCODE_SWARM_TASK_STALE_AFTER_SECS",
+        "CARPAI_SWARM_TASK_STALE_AFTER_SECS",
         DEFAULT_SWARM_TASK_STALE_AFTER_SECS,
     ))
 }
 
 pub(super) fn swarm_task_sweep_interval() -> Duration {
     Duration::from_secs(configured_positive_u64(
-        "JCODE_SWARM_TASK_SWEEP_INTERVAL_SECS",
+        "CARPAI_SWARM_TASK_SWEEP_INTERVAL_SECS",
         DEFAULT_SWARM_TASK_SWEEP_INTERVAL_SECS,
     ))
 }
@@ -537,8 +537,8 @@ pub(super) async fn remove_session_from_swarm(
             let swarm = swarms.get(swarm_id);
             swarm.map(|swarm_set| {
                 // 根据策略选举新的 Coordinator
-                // 默认 Simple（向后兼容），通过 JCODE_SWARM_ELECTION_STRATEGY=vote|capability 切换
-                let strategy = match std::env::var("JCODE_SWARM_ELECTION_STRATEGY")
+                // 默认 Simple（向后兼容），通过 CARPAI_SWARM_ELECTION_STRATEGY=vote|capability 切换
+                let strategy = match std::env::var("CARPAI_SWARM_ELECTION_STRATEGY")
                     .as_deref()
                     .ok()
                 {

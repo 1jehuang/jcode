@@ -87,7 +87,7 @@ pub(super) fn ctrl_bracket_fallback_to_esc(_code: &mut KeyCode, _modifiers: &mut
 
 /// Debug command file path
 pub(super) fn debug_cmd_path() -> PathBuf {
-    if let Ok(path) = std::env::var("JCODE_DEBUG_CMD_PATH") {
+    if let Ok(path) = std::env::var("CARPAI_DEBUG_CMD_PATH") {
         return PathBuf::from(path);
     }
     std::env::temp_dir().join("jcode_debug_cmd")
@@ -95,7 +95,7 @@ pub(super) fn debug_cmd_path() -> PathBuf {
 
 /// Debug response file path
 pub(super) fn debug_response_path() -> PathBuf {
-    if let Ok(path) = std::env::var("JCODE_DEBUG_RESPONSE_PATH") {
+    if let Ok(path) = std::env::var("CARPAI_DEBUG_RESPONSE_PATH") {
         return PathBuf::from(path);
     }
     std::env::temp_dir().join("jcode_debug_response")

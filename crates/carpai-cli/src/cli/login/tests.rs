@@ -28,8 +28,8 @@ fn scriptable_resume_command_matches_input_kind() {
 fn load_pending_login_removes_expired_record() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    crate::env::set_var("JCODE_HOME", temp.path());
+    let prev_home = std::env::var_os("CARPAI_HOME");
+    crate::env::set_var("CARPAI_HOME", temp.path());
 
     let path = pending_login_path("openai").expect("pending path");
     let record = PendingScriptableLoginRecord {
@@ -47,15 +47,15 @@ fn load_pending_login_removes_expired_record() {
     assert!(err.to_string().contains("expired"));
     assert!(!path.exists(), "expired pending login should be removed");
 
-    set_or_clear_env("JCODE_HOME", prev_home);
+    set_or_clear_env("CARPAI_HOME", prev_home);
 }
 
 #[test]
 fn load_pending_login_accepts_legacy_format() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    crate::env::set_var("JCODE_HOME", temp.path());
+    let prev_home = std::env::var_os("CARPAI_HOME");
+    crate::env::set_var("CARPAI_HOME", temp.path());
 
     let path = pending_login_path("gemini").expect("pending path");
     let legacy = PendingScriptableLogin::Gemini {
@@ -76,7 +76,7 @@ fn load_pending_login_accepts_legacy_format() {
         other => panic!("unexpected login variant: {:?}", other),
     }
 
-    set_or_clear_env("JCODE_HOME", prev_home);
+    set_or_clear_env("CARPAI_HOME", prev_home);
 }
 
 #[test]

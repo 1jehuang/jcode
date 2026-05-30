@@ -1,13 +1,13 @@
 syntax = "proto3";
 
-package jcode;
+package carpai;
 
 import "google/protobuf/struct.proto";
 
-option go_package = "github.com/1jehuang/jcode/proto";
+option go_package = "github.com/1jehuang/carpai/proto";
 option java_multiple_files = true;
-option java_package = "com.jcode";
-option java_outer_classname = "JcodeProto";
+option java_package = "com.carpai";
+option java_outer_classname = "CarpaiProto";
 
 service SessionService {
   rpc CreateSession(CreateSessionRequest) returns (CreateSessionResponse);

@@ -235,7 +235,7 @@ async fn register_visible_spawned_member_marks_startup_as_running() {
 fn prepare_visible_spawn_session_persists_startup_before_launch() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    crate::env::set_var("JCODE_HOME", temp_home.path());
+    crate::env::set_var("CARPAI_HOME", temp_home.path());
 
     let worktree = tempfile::TempDir::new().expect("temp worktree");
     let startup = "Please start by auditing prompt delivery.";
@@ -272,14 +272,14 @@ fn prepare_visible_spawn_session_persists_startup_before_launch() {
         "startup file should remain for launched visible session"
     );
 
-    crate::env::remove_var("JCODE_HOME");
+    crate::env::remove_var("CARPAI_HOME");
 }
 
 #[test]
 fn prepare_visible_spawn_session_cleans_startup_when_launch_not_started() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    crate::env::set_var("JCODE_HOME", temp_home.path());
+    crate::env::set_var("CARPAI_HOME", temp_home.path());
 
     let worktree = tempfile::TempDir::new().expect("temp worktree");
 
@@ -305,14 +305,14 @@ fn prepare_visible_spawn_session_cleans_startup_when_launch_not_started() {
         "prepared session should be cleaned up when visible launch does not start"
     );
 
-    crate::env::remove_var("JCODE_HOME");
+    crate::env::remove_var("CARPAI_HOME");
 }
 
 #[test]
 fn prepare_visible_spawn_session_cleans_session_when_launch_errors() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    crate::env::set_var("JCODE_HOME", temp_home.path());
+    crate::env::set_var("CARPAI_HOME", temp_home.path());
 
     let worktree = tempfile::TempDir::new().expect("temp worktree");
 
@@ -337,7 +337,7 @@ fn prepare_visible_spawn_session_cleans_session_when_launch_errors() {
         "failed visible launch should not leave orphan prepared sessions"
     );
 
-    crate::env::remove_var("JCODE_HOME");
+    crate::env::remove_var("CARPAI_HOME");
 }
 
 #[tokio::test]

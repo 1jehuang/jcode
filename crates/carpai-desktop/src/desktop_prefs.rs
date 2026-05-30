@@ -72,11 +72,11 @@ fn write_preferences_file(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn preferences_path() -> Result<PathBuf> {
-    if let Ok(path) = std::env::var("JCODE_DESKTOP_STATE") {
+    if let Ok(path) = std::env::var("CARPAI_DESKTOP_STATE") {
         return Ok(PathBuf::from(path));
     }
 
-    if let Ok(path) = std::env::var("JCODE_HOME") {
+    if let Ok(path) = std::env::var("CARPAI_HOME") {
         return Ok(PathBuf::from(path).join("config/jcode/desktop-state.json"));
     }
 
@@ -109,7 +109,7 @@ mod tests {
             std::env::temp_dir().join(format!("jcode-desktop-prefs-test-{}", std::process::id()));
         let path = dir.join("state.json");
         unsafe {
-            std::env::set_var("JCODE_DESKTOP_STATE", &path);
+            std::env::set_var("CARPAI_DESKTOP_STATE", &path);
         }
 
         let preferences = DesktopPreferences {
@@ -122,7 +122,7 @@ mod tests {
         assert!(!path.with_extension("json.tmp").exists());
 
         unsafe {
-            std::env::remove_var("JCODE_DESKTOP_STATE");
+            std::env::remove_var("CARPAI_DESKTOP_STATE");
         }
         let _ = fs::remove_dir_all(dir);
         Ok(())

@@ -1,6 +1,6 @@
 use std::process::{Child, Command, Stdio};
 
-const DISABLE_ENV: &str = "JCODE_DISABLE_POWER_INHIBIT";
+const DISABLE_ENV: &str = "CARPAI_DISABLE_POWER_INHIBIT";
 
 /// Best-effort inhibitor that keeps laptops awake while Jcode is actively
 /// streaming/processing. The helper process is kept alive only while active work

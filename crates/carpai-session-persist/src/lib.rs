@@ -44,7 +44,7 @@ pub const SNAPSHOT_AUTO_SAVE_INTERVAL_SECS: u64 = 60;
 pub const MAX_MEMORY_EVENTS: usize = 1000;
 
 /// 存储目录名称
-pub const STORAGE_DIR_NAME: &str = ".jcode";
+pub const STORAGE_DIR_NAME: &str = ".carpai";
 pub const SESSIONS_SUBDIR: &str = "sessions";
 pub const ARCHIVE_SUBDIR: &str = "archive";
 

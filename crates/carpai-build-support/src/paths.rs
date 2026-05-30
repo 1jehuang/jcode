@@ -264,13 +264,13 @@ fn non_empty_env_path(name: &str) -> Option<PathBuf> {
 /// Directory for the single launcher path users execute from PATH.
 ///
 /// Defaults to `~/.local/bin` on Unix, `%LOCALAPPDATA%\jcode\bin` on Windows.
-/// Overridable with `JCODE_INSTALL_DIR`.
+/// Overridable with `CARPAI_INSTALL_DIR`.
 pub fn launcher_dir() -> Result<PathBuf> {
-    if let Some(custom) = non_empty_env_path("JCODE_INSTALL_DIR") {
+    if let Some(custom) = non_empty_env_path("CARPAI_INSTALL_DIR") {
         return Ok(custom);
     }
 
-    if let Some(sandbox_home) = non_empty_env_path("JCODE_HOME") {
+    if let Some(sandbox_home) = non_empty_env_path("CARPAI_HOME") {
         return Ok(sandbox_home.join("bin"));
     }
 

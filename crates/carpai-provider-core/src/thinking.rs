@@ -127,7 +127,7 @@ fn model_has_thinking_capability(model: &str) -> bool {
 ///
 /// 源自 Claude Code 的 `shouldEnableThinkingByDefault()`
 pub fn should_enable_thinking_by_default() -> bool {
-    std::env::var("JCODE_THINKING_ENABLED")
+    std::env::var("CARPAI_THINKING_ENABLED")
         .map(|v| {
             matches!(
                 v.to_lowercase().as_str(),
@@ -137,7 +137,7 @@ pub fn should_enable_thinking_by_default() -> bool {
         .unwrap_or_else(|_| {
             // 默认启用，除非明确设置
             !matches!(
-                std::env::var("JCODE_THINKING_DISABLED")
+                std::env::var("CARPAI_THINKING_DISABLED")
                     .unwrap_or_default()
                     .to_lowercase()
                     .as_str(),

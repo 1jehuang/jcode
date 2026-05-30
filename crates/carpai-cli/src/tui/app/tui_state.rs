@@ -44,7 +44,7 @@ impl App {
     }
 
     fn configured_remote_provider_hint(&self) -> Option<String> {
-        std::env::var("JCODE_PROVIDER")
+        std::env::var("CARPAI_PROVIDER")
             .ok()
             .or_else(|| crate::config::config().provider.default_provider.clone())
             .map(|provider| provider.trim().to_string())
@@ -53,7 +53,7 @@ impl App {
 
     fn configured_remote_model_hint(&self) -> Option<String> {
         Self::sanitize_remote_model_hint(
-            std::env::var("JCODE_MODEL")
+            std::env::var("CARPAI_MODEL")
                 .ok()
                 .or_else(|| crate::config::config().provider.default_model.clone()),
         )

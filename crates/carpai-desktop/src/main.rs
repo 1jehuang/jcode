@@ -747,7 +747,7 @@ fn desktop_help_text() -> String {
 
 fn startup_log_requested(args: &[String]) -> bool {
     args.iter().any(|arg| arg == "--startup-log")
-        || std::env::var_os("JCODE_DESKTOP_STARTUP_LOG").is_some_and(env_flag_enabled)
+        || std::env::var_os("CARPAI_DESKTOP_STARTUP_LOG").is_some_and(env_flag_enabled)
 }
 
 fn startup_benchmark_requested(args: &[String]) -> bool {
@@ -2253,7 +2253,7 @@ fn workspace_status_text(workspace: &Workspace) -> String {
 }
 
 fn desktop_build_hash_label() -> &'static str {
-    option_env!("JCODE_DESKTOP_GIT_HASH").unwrap_or("unknown")
+    option_env!("CARPAI_DESKTOP_GIT_HASH").unwrap_or("unknown")
 }
 
 #[cfg(test)]

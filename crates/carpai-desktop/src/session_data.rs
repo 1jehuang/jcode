@@ -126,12 +126,12 @@ fn load_session_card(path: &Path) -> Result<Option<SessionCard>> {
 }
 
 fn jcode_sessions_dir() -> Result<PathBuf> {
-    let jcode_home = match std::env::var_os("JCODE_HOME") {
+    let jcode_home = match std::env::var_os("CARPAI_HOME") {
         Some(path) => PathBuf::from(path),
         None => std::env::var_os("HOME")
             .map(PathBuf::from)
             .context("HOME is not set")?
-            .join(".jcode"),
+            .join(".carpai"),
     };
     Ok(jcode_home.join("sessions"))
 }

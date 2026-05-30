@@ -6,7 +6,7 @@
 //! - `FeatureFlag` 枚举 — 所有特性标志的单一真相源
 //! - `FlagValue` — 支持布尔/字符串/数值类型
 //! - `FlagClient` — 缓存读取 + 环境覆盖 + 可选的远程评估
-//! - 环境变量 `JCODE_FEATURE_*` 可以覆盖任何标志
+//! - 环境变量 `CARPAI_FEATURE_*` 可以覆盖任何标志
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -73,7 +73,7 @@ impl FeatureFlag {
 
     /// 环境变量名称
     pub fn env_var(&self) -> String {
-        format!("JCODE_FEATURE_{}", self.name().to_uppercase())
+        format!("CARPAI_FEATURE_{}", self.name().to_uppercase())
     }
 }
 
@@ -184,7 +184,7 @@ impl FlagClient {
     fn load_env_overrides(&self) {
         let mut overrides = HashMap::new();
         for (key, value) in std::env::vars() {
-            if let Some(flag_name) = key.strip_prefix("JCODE_FEATURE_") {
+            if let Some(flag_name) = key.strip_prefix("CARPAI_FEATURE_") {
                 let normalized = flag_name.to_lowercase().replace('_', "");
                 let flag = FEATURE_FLAGS.iter().find(|f| {
                     let fn_lower = f.name().to_lowercase().replace('_', "");
@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn test_flag_env_var() {
         let var = FeatureFlag::McpAdvanced.env_var();
-        assert_eq!(var, "JCODE_FEATURE_MCP_ADVANCED");
+        assert_eq!(var, "CARPAI_FEATURE_MCP_ADVANCED");
     }
 
     #[test]

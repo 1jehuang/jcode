@@ -80,7 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Layer 3: 编辑层 - 安全编辑器
     let editor = Arc::new(SafeEditor::new(EditingConfig {
         auto_backup: true,
-        backup_dir: PathBuf::from(".jcode/backups"),
+        backup_dir: PathBuf::from(".carpai/backups"),
         enable_conflict_detection: true,
         conflict_resolution_strategy: carpai_rag::editing_layer::ConflictStrategy::Abort,
         ..Default::default()

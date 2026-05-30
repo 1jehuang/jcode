@@ -303,7 +303,7 @@ fn detect() -> SystemProfile {
         &terminal,
     );
 
-    let tier = match std::env::var("JCODE_PERFORMANCE_TIER").ok().as_deref() {
+    let tier = match std::env::var("CARPAI_PERFORMANCE_TIER").ok().as_deref() {
         Some("full") => PerformanceTier::Full,
         Some("reduced") => PerformanceTier::Reduced,
         Some("minimal") => PerformanceTier::Minimal,

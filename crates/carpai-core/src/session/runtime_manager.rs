@@ -118,9 +118,9 @@ pub struct SessionStats {
 // Active PID Management (migrated from root src/session_active_pids.rs)
 // ========================================================================
 
-/// Get the active PIDs directory path (~/.jcode/active_pids)
+/// Get the active PIDs directory path (~/.carpai/active_pids)
 fn active_pids_dir() -> Option<std::path::PathBuf> {
-    dirs::home_dir().map(|d| d.join(".jcode").join("active_pids"))
+    dirs::home_dir().map(|d| d.join(".carpai").join("active_pids"))
 }
 
 /// Register a PID for a session (writes `dir/{session_id}` = `{pid}`)
@@ -152,7 +152,7 @@ pub fn find_active_session_id_by_pid(pid: u32) -> Option<String> {
     None
 }
 
-/// List all active session IDs tracked in ~/.jcode/active_pids
+/// List all active session IDs tracked in ~/.carpai/active_pids
 pub fn active_session_ids() -> Vec<String> {
     let Some(dir) = active_pids_dir() else { return Vec::new() };
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };

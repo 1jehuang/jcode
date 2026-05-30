@@ -3,11 +3,11 @@ use super::*;
 /// Extract semantic version for UI display/grouping.
 pub(super) fn semver() -> &'static str {
     static SEMVER: OnceLock<String> = OnceLock::new();
-    SEMVER.get_or_init(|| format!("v{}", env!("JCODE_SEMVER")))
+    SEMVER.get_or_init(|| format!("v{}", env!("CARPAI_SEMVER")))
 }
 
 /// True when this process is running from the stable release binary path.
-/// Only matches the explicit ~/.jcode/builds/stable/jcode path, NOT
+/// Only matches the explicit ~/.carpai/builds/stable/jcode path, NOT
 /// ~/.local/bin/jcode launcher path (which now points to current).
 pub(super) fn is_running_stable_release() -> bool {
     static IS_STABLE: OnceLock<bool> = OnceLock::new();
@@ -83,7 +83,7 @@ pub(super) fn format_age(secs: i64) -> String {
 }
 
 pub(super) fn binary_age() -> Option<String> {
-    let git_date = env!("JCODE_GIT_DATE");
+    let git_date = env!("CARPAI_GIT_DATE");
 
     let now = chrono::Utc::now();
 

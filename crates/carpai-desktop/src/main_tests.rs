@@ -669,7 +669,7 @@ fn single_session_header_exposes_desktop_binary_and_version() {
         session_id: "session_header".to_string(),
     });
     let key = single_session_text_key(&app, PhysicalSize::new(900, 700));
-    let build_version = option_env!("JCODE_DESKTOP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    let build_version = option_env!("CARPAI_DESKTOP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
 
     assert!(key.version.contains(build_version));
     assert!(
@@ -780,7 +780,7 @@ fn single_session_visual_state_smoke_covers_markdown_spinner_and_switcher() {
     assert_visual_text_contains(&switcher_key, "desktop session switcher");
     assert_visual_text_contains(
         &switcher_key,
-        "loading recent sessions from ~/.jcode/sessions...",
+        "loading recent sessions from ~/.carpai/sessions...",
     );
 }
 

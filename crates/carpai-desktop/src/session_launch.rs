@@ -1147,10 +1147,10 @@ fn send_desktop_event_ref(
 }
 
 fn socket_path() -> PathBuf {
-    if let Ok(custom) = std::env::var("JCODE_SOCKET") {
+    if let Ok(custom) = std::env::var("CARPAI_SOCKET") {
         return PathBuf::from(custom);
     }
-    if let Ok(dir) = std::env::var("JCODE_RUNTIME_DIR") {
+    if let Ok(dir) = std::env::var("CARPAI_RUNTIME_DIR") {
         return PathBuf::from(dir).join("jcode.sock");
     }
     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
@@ -1203,7 +1203,7 @@ fn launch_first_available_terminal(candidates: Vec<Command>, description: &str) 
 fn terminal_candidates(title: &str, jcode_args: &[&str]) -> Vec<Command> {
     let mut candidates = Vec::new();
 
-    if let Ok(program) = std::env::var("JCODE_DESKTOP_TERMINAL") {
+    if let Ok(program) = std::env::var("CARPAI_DESKTOP_TERMINAL") {
         candidates.push(terminal_command(program, &[], jcode_args));
     }
 
@@ -1246,7 +1246,7 @@ fn terminal_command(
 }
 
 fn jcode_bin() -> String {
-    std::env::var("JCODE_BIN").unwrap_or_else(|_| "jcode".to_string())
+    std::env::var("CARPAI_BIN").unwrap_or_else(|_| "jcode".to_string())
 }
 
 fn compact_title(title: &str) -> String {
@@ -1444,9 +1444,9 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&socket_path);
         let listener = UnixListener::bind(&socket_path)?;
-        let previous_socket = std::env::var_os("JCODE_SOCKET");
+        let previous_socket = std::env::var_os("CARPAI_SOCKET");
         unsafe {
-            std::env::set_var("JCODE_SOCKET", &socket_path);
+            std::env::set_var("CARPAI_SOCKET", &socket_path);
         }
 
         let server = std::thread::spawn(move || fake_desktop_server_roundtrip(listener));
@@ -1461,7 +1461,7 @@ mod tests {
             command_rx,
         );
 
-        restore_env_var("JCODE_SOCKET", previous_socket);
+        restore_env_var("CARPAI_SOCKET", previous_socket);
         let _ = std::fs::remove_file(&socket_path);
 
         assert_eq!(result?, "session_desktop_fake");

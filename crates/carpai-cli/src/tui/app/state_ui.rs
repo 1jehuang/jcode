@@ -1178,7 +1178,7 @@ fn format_cache_stats(app: &App) -> String {
 
 pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
     if trimmed == "/version" {
-        let version = env!("JCODE_VERSION");
+        let version = env!("CARPAI_VERSION");
         let is_canary = if app.session.is_canary {
             " (canary/self-dev)"
         } else {
@@ -1248,7 +1248,7 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
     }
 
     if trimmed == "/info" {
-        let version = env!("JCODE_VERSION");
+        let version = env!("CARPAI_VERSION");
         let terminal_size = crossterm::terminal::size()
             .map(|(w, h)| format!("{}x{}", w, h))
             .unwrap_or_else(|_| "unknown".to_string());

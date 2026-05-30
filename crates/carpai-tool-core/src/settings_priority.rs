@@ -5,8 +5,8 @@
 //! ## 优先级（从低到高）
 //! 1. `PolicySettings` — 策略设置（最高权限，不可被覆盖）
 //! 2. `FlagSettings` — 功能标志设置
-//! 3. `ProjectSettings` — 项目级设置 (.jcode/config.toml)
-//! 4. `UserSettings` — 用户级设置 (~/.jcode/config.toml)
+//! 3. `ProjectSettings` — 项目级设置 (.carpai/config.toml)
+//! 4. `UserSettings` — 用户级设置 (~/.carpai/config.toml)
 //! 5. `LocalSettings` — 本地/环境变量设置 (最低优先级，实际被 env override 覆盖)
 
 use std::collections::HashMap;
@@ -17,9 +17,9 @@ use std::path::PathBuf;
 pub enum SettingSource {
     /// 本地/环境变量（最低优先级）
     LocalSettings = 0,
-    /// 用户级设置 ~/.jcode/config.toml
+    /// 用户级设置 ~/.carpai/config.toml
     UserSettings = 1,
-    /// 项目级设置 ./.jcode/config.toml
+    /// 项目级设置 ./.carpai/config.toml
     ProjectSettings = 2,
     /// 功能标志设置
     FlagSettings = 3,

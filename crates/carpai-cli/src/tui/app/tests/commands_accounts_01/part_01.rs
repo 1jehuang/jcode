@@ -363,8 +363,8 @@ fn test_help_topic_shows_refactor_command_details() {
 fn test_save_command_bookmarks_session_with_memory_enabled() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    crate::env::set_var("JCODE_HOME", temp.path());
+    let prev_home = std::env::var_os("CARPAI_HOME");
+    crate::env::set_var("CARPAI_HOME", temp.path());
 
     let mut app = create_test_app();
     app.memory_enabled = true;
@@ -388,9 +388,9 @@ fn test_save_command_bookmarks_session_with_memory_enabled() {
     assert!(msg.content.contains("quick-label"));
 
     if let Some(prev_home) = prev_home {
-        crate::env::set_var("JCODE_HOME", prev_home);
+        crate::env::set_var("CARPAI_HOME", prev_home);
     } else {
-        crate::env::remove_var("JCODE_HOME");
+        crate::env::remove_var("CARPAI_HOME");
     }
 }
 
@@ -400,8 +400,8 @@ fn test_goals_command_opens_overview_in_side_panel() {
     let temp = tempfile::tempdir().expect("tempdir");
     let project = temp.path().join("repo");
     std::fs::create_dir_all(&project).expect("project dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    crate::env::set_var("JCODE_HOME", temp.path());
+    let prev_home = std::env::var_os("CARPAI_HOME");
+    crate::env::set_var("CARPAI_HOME", temp.path());
 
     crate::goal::create_goal(
         crate::goal::GoalCreateInput {
@@ -426,9 +426,9 @@ fn test_goals_command_opens_overview_in_side_panel() {
     assert!(msg.content.contains("Opened goals overview"));
 
     if let Some(prev_home) = prev_home {
-        crate::env::set_var("JCODE_HOME", prev_home);
+        crate::env::set_var("CARPAI_HOME", prev_home);
     } else {
-        crate::env::remove_var("JCODE_HOME");
+        crate::env::remove_var("CARPAI_HOME");
     }
 }
 
@@ -447,8 +447,8 @@ fn test_btw_command_requires_question() {
 fn test_btw_command_prepares_side_panel_and_hidden_turn() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    crate::env::set_var("JCODE_HOME", temp.path());
+    let prev_home = std::env::var_os("CARPAI_HOME");
+    crate::env::set_var("CARPAI_HOME", temp.path());
 
     let mut app = create_test_app();
     app.input = "/btw what did we decide about config?".to_string();
@@ -474,9 +474,9 @@ fn test_btw_command_prepares_side_panel_and_hidden_turn() {
     assert!(msg.content.contains("Running `/btw`"));
 
     if let Some(prev_home) = prev_home {
-        crate::env::set_var("JCODE_HOME", prev_home);
+        crate::env::set_var("CARPAI_HOME", prev_home);
     } else {
-        crate::env::remove_var("JCODE_HOME");
+        crate::env::remove_var("CARPAI_HOME");
     }
 }
 
@@ -484,8 +484,8 @@ fn test_btw_command_prepares_side_panel_and_hidden_turn() {
 fn test_btw_command_in_remote_mode_queues_followup_instead_of_erroring() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    crate::env::set_var("JCODE_HOME", temp.path());
+    let prev_home = std::env::var_os("CARPAI_HOME");
+    crate::env::set_var("CARPAI_HOME", temp.path());
 
     let mut app = create_test_app();
     app.is_remote = true;
@@ -504,9 +504,9 @@ fn test_btw_command_in_remote_mode_queues_followup_instead_of_erroring() {
     assert!(msg.content.contains("Running `/btw`"));
 
     if let Some(prev_home) = prev_home {
-        crate::env::set_var("JCODE_HOME", prev_home);
+        crate::env::set_var("CARPAI_HOME", prev_home);
     } else {
-        crate::env::remove_var("JCODE_HOME");
+        crate::env::remove_var("CARPAI_HOME");
     }
 }
 
@@ -789,8 +789,8 @@ fn test_goals_show_command_focuses_goal_page() {
     let temp = tempfile::tempdir().expect("tempdir");
     let project = temp.path().join("repo");
     std::fs::create_dir_all(&project).expect("project dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    crate::env::set_var("JCODE_HOME", temp.path());
+    let prev_home = std::env::var_os("CARPAI_HOME");
+    crate::env::set_var("CARPAI_HOME", temp.path());
 
     let goal = crate::goal::create_goal(
         crate::goal::GoalCreateInput {
@@ -813,9 +813,9 @@ fn test_goals_show_command_focuses_goal_page() {
     );
 
     if let Some(prev_home) = prev_home {
-        crate::env::set_var("JCODE_HOME", prev_home);
+        crate::env::set_var("CARPAI_HOME", prev_home);
     } else {
-        crate::env::remove_var("JCODE_HOME");
+        crate::env::remove_var("CARPAI_HOME");
     }
 }
 

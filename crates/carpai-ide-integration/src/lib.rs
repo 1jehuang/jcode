@@ -12,7 +12,7 @@
 //! - `src/services/mcp/client.ts` — MCP 客户端 IDE RPC 调用
 //!
 //! ## 功能概览
-//! 1. **IDE Lockfile 发现协议**: 扫描 `~/.jcode/ide/*.lock` 自动发现运行中的 IDE
+//! 1. **IDE Lockfile 发现协议**: 扫描 `~/.carpai/ide/*.lock` 自动发现运行中的 IDE
 //! 2. **双协议支持**: WebSocket (实时双向) + SSE (服务端推送)
 //! 3. **LSP 语言服务客户端**: 基于 tower-lsp，支持多服务器路由
 //! 4. **MCP IDE 桥接**: IDE 注册为特殊 MCP Server，Agent 统一调用

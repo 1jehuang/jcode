@@ -183,7 +183,7 @@ fn format_countdown_until_handles_subminute_and_minutes() {
 #[test]
 fn gather_ambient_info_filters_to_session_reminders_when_ambient_disabled() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+    let _home = EnvVarGuard::set_path("CARPAI_HOME", temp.path());
 
     let mut manager = AmbientManager::new().expect("ambient manager");
     let first_due = Utc::now() + ChronoDuration::minutes(5);

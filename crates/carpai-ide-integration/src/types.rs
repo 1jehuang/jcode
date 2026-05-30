@@ -6,7 +6,7 @@
 //! - src/hooks/useIDEIntegration.tsx (MCP IDE 桥接)
 //!
 //! 设计原则:
-//! - Lockfile 服务发现协议: 扫描 ~/.jcode/ide/*.lock 发现运行中的 IDE
+//! - Lockfile 服务发现协议: 扫描 ~/.carpai/ide/*.lock 发现运行中的 IDE
 //! - 双协议支持: WebSocket (实时) + SSE (服务端推送)
 //! - MCP 抽象: IDE 被注册为特殊的 MCP Server
 
@@ -138,7 +138,7 @@ impl std::fmt::Display for IdeType {
 /// Lockfile JSON 内容结构
 /// 对应 Claude Code: `type LockfileJsonContent`
 ///
-/// 存储位置: `~/.jcode/ide/{port}.lock`
+/// 存储位置: `~/.carpai/ide/{port}.lock`
 /// 格式示例: {"workspaceFolders": ["/home/user/project"], "pid": 12345, "ideName": "Cursor"}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]

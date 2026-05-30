@@ -148,7 +148,7 @@ pub struct DebugLogManager {
 
 impl DebugLogManager {
     /// 创建新的调试日志管理器
-    /// `debug_dir`: 调试文件目录（如 ~/.jcode/debug/）
+    /// `debug_dir`: 调试文件目录（如 ~/.carpai/debug/）
     /// `session_id`: 当前会话 ID
     /// `debug_pattern`: 可选的调试过滤模式
     pub fn new(debug_dir: Option<PathBuf>, session_id: &str, debug_pattern: Option<&str>) -> Self {

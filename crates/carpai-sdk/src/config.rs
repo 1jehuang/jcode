@@ -195,7 +195,7 @@ impl AuthConfig {
             // Check common environment variables
             std::env::var("CARPAI_API_KEY")
                 .or_else(|_| std::env::var("OPENAI_API_KEY"))
-                .or_else(|_| std::env::var("JCODE_API_KEY"))
+                .or_else(|_| std::env::var("CARPAI_API_KEY"))
                 .ok()
         } else {
             None

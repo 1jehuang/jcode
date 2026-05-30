@@ -16,7 +16,7 @@
 //! - 新增 `extract_token_identity` 从请求中提取 Token 标识
 //!
 //! ## 配置
-//! 通过 `JCODE_GRPC_API_TOKEN` 环境变量或 `~/.jcode/config.toml` 中的 `[grpc]` 节配置。
+//! 通过 `CARPAI_GRPC_API_TOKEN` 环境变量或 `~/.carpai/config.toml` 中的 `[grpc]` 节配置。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -321,7 +321,7 @@ impl ClientTokenInterceptor {
 
     /// 从环境变量创建客户端 Token 拦截器
     pub fn from_env() -> Self {
-        let token = std::env::var("JCODE_GRPC_API_TOKEN").ok();
+        let token = std::env::var("CARPAI_GRPC_API_TOKEN").ok();
         Self::new(token.as_deref())
     }
 

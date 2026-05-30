@@ -33,8 +33,8 @@ fn test_handle_server_event_service_tier_changed_mentions_next_request_when_stre
 fn test_reload_handoff_active_when_server_reload_flag_set() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
-    crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    let prev_runtime = std::env::var_os("CARPAI_RUNTIME_DIR");
+    crate::env::set_var("CARPAI_RUNTIME_DIR", temp.path());
 
     let state = remote::RemoteRunState {
         server_reload_in_progress: true,
@@ -44,9 +44,9 @@ fn test_reload_handoff_active_when_server_reload_flag_set() {
     assert!(remote::reload_handoff_active(&state));
 
     if let Some(prev_runtime) = prev_runtime {
-        crate::env::set_var("JCODE_RUNTIME_DIR", prev_runtime);
+        crate::env::set_var("CARPAI_RUNTIME_DIR", prev_runtime);
     } else {
-        crate::env::remove_var("JCODE_RUNTIME_DIR");
+        crate::env::remove_var("CARPAI_RUNTIME_DIR");
     }
 }
 
@@ -54,17 +54,17 @@ fn test_reload_handoff_active_when_server_reload_flag_set() {
 fn test_reload_handoff_inactive_without_flag_or_marker() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
-    crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    let prev_runtime = std::env::var_os("CARPAI_RUNTIME_DIR");
+    crate::env::set_var("CARPAI_RUNTIME_DIR", temp.path());
 
     let state = remote::RemoteRunState::default();
 
     assert!(!remote::reload_handoff_active(&state));
 
     if let Some(prev_runtime) = prev_runtime {
-        crate::env::set_var("JCODE_RUNTIME_DIR", prev_runtime);
+        crate::env::set_var("CARPAI_RUNTIME_DIR", prev_runtime);
     } else {
-        crate::env::remove_var("JCODE_RUNTIME_DIR");
+        crate::env::remove_var("CARPAI_RUNTIME_DIR");
     }
 }
 
@@ -72,8 +72,8 @@ fn test_reload_handoff_inactive_without_flag_or_marker() {
 fn test_reload_handoff_active_when_reload_marker_present() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
-    crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    let prev_runtime = std::env::var_os("CARPAI_RUNTIME_DIR");
+    crate::env::set_var("CARPAI_RUNTIME_DIR", temp.path());
 
     crate::server::write_reload_state(
         "reload-marker-test",
@@ -90,9 +90,9 @@ fn test_reload_handoff_active_when_reload_marker_present() {
 
     crate::server::clear_reload_marker();
     if let Some(prev_runtime) = prev_runtime {
-        crate::env::set_var("JCODE_RUNTIME_DIR", prev_runtime);
+        crate::env::set_var("CARPAI_RUNTIME_DIR", prev_runtime);
     } else {
-        crate::env::remove_var("JCODE_RUNTIME_DIR");
+        crate::env::remove_var("CARPAI_RUNTIME_DIR");
     }
 }
 
@@ -100,8 +100,8 @@ fn test_reload_handoff_active_when_reload_marker_present() {
 fn test_reload_handoff_active_when_socket_ready_marker_present() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
-    crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    let prev_runtime = std::env::var_os("CARPAI_RUNTIME_DIR");
+    crate::env::set_var("CARPAI_RUNTIME_DIR", temp.path());
 
     crate::server::write_reload_state(
         "reload-marker-test",
@@ -116,9 +116,9 @@ fn test_reload_handoff_active_when_socket_ready_marker_present() {
 
     crate::server::clear_reload_marker();
     if let Some(prev_runtime) = prev_runtime {
-        crate::env::set_var("JCODE_RUNTIME_DIR", prev_runtime);
+        crate::env::set_var("CARPAI_RUNTIME_DIR", prev_runtime);
     } else {
-        crate::env::remove_var("JCODE_RUNTIME_DIR");
+        crate::env::remove_var("CARPAI_RUNTIME_DIR");
     }
 }
 
@@ -771,8 +771,8 @@ fn test_handle_server_event_side_panel_state_updates_snapshot() {
 fn test_remote_swarm_status_does_not_clobber_newer_session_history_on_disk() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    crate::env::set_var("JCODE_HOME", temp_home.path());
+    let prev_home = std::env::var_os("CARPAI_HOME");
+    crate::env::set_var("CARPAI_HOME", temp_home.path());
 
     let session_id = "session_remote_preserve_history";
     let mut session = crate::session::Session::create_with_id(
@@ -833,8 +833,8 @@ fn test_remote_swarm_status_does_not_clobber_newer_session_history_on_disk() {
     assert_eq!(last_text, "newer server-side message");
 
     if let Some(prev_home) = prev_home {
-        crate::env::set_var("JCODE_HOME", prev_home);
+        crate::env::set_var("CARPAI_HOME", prev_home);
     } else {
-        crate::env::remove_var("JCODE_HOME");
+        crate::env::remove_var("CARPAI_HOME");
     }
 }

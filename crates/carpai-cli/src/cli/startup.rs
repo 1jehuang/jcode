@@ -92,7 +92,7 @@ fn parse_and_prepare_args() -> Result<Args> {
     }
 
     if args.trace {
-        crate::env::set_var("JCODE_TRACE", "1");
+        crate::env::set_var("CARPAI_TRACE", "1");
     }
 
     if let Some(ref socket) = args.socket {

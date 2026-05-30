@@ -16,7 +16,7 @@ use tracing::{debug, info, warn};
 /// IDE 检测器配置
 #[derive(Debug, Clone)]
 pub struct IdeDetectorConfig {
-    /// Lockfile 存储目录 (默认: ~/.jcode/ide/)
+    /// Lockfile 存储目录 (默认: ~/.carpai/ide/)
     pub lockfile_dir: Option<PathBuf>,
 
     /// 当前工作目录 (用于匹配 workspace)
@@ -72,19 +72,19 @@ impl IdeDetector {
     }
 
     /// 获取 Lockfile 目录路径
-    /// 默认: ~/.jcode/ide/
+    /// 默认: ~/.carpai/ide/
     fn lockfile_dir(&self) -> PathBuf {
         self.config.lockfile_dir.clone().unwrap_or_else(|| {
             dirs::home_dir()
-                .map(|h| h.join(".jcode").join("ide"))
-                .unwrap_or_else(|| PathBuf::from("/tmp/.jcode/ide"))
+                .map(|h| h.join(".carpai").join("ide"))
+                .unwrap_or_else(|| PathBuf::from("/tmp/.carpai/ide"))
         })
     }
 
     /// 检测所有可用的 IDE 实例
     ///
     /// ## 流程 (移植自 Claude Code detectIDEs):
-    /// 1. 扫描 `~/.jcode/ide/` 目录下所有 `.lock` 文件
+    /// 1. 扫描 `~/.carpai/ide/` 目录下所有 `.lock` 文件
     /// 2. 按 mtime 排序 (最新优先)
     /// 3. 并行读取所有 lockfile 内容
     /// 4. 校验 cwd 匹配 + PID 有效性

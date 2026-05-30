@@ -18,8 +18,8 @@ impl TestHomeGuard {
             .prefix("jcode-server-debug-testers-home-")
             .tempdir()
             .expect("create temp home");
-        let prev_home = std::env::var_os("JCODE_HOME");
-        crate::env::set_var("JCODE_HOME", temp_home.path());
+        let prev_home = std::env::var_os("CARPAI_HOME");
+        crate::env::set_var("CARPAI_HOME", temp_home.path());
         Self {
             _lock: lock,
             prev_home,
@@ -31,9 +31,9 @@ impl TestHomeGuard {
 impl Drop for TestHomeGuard {
     fn drop(&mut self) {
         if let Some(prev_home) = &self.prev_home {
-            crate::env::set_var("JCODE_HOME", prev_home);
+            crate::env::set_var("CARPAI_HOME", prev_home);
         } else {
-            crate::env::remove_var("JCODE_HOME");
+            crate::env::remove_var("CARPAI_HOME");
         }
     }
 }

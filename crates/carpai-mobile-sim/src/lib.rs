@@ -868,7 +868,7 @@ fn describe_record_assertion(params: &Value) -> String {
 }
 
 fn runtime_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("JCODE_RUNTIME_DIR") {
+    if let Ok(dir) = std::env::var("CARPAI_RUNTIME_DIR") {
         return PathBuf::from(dir);
     }
     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {

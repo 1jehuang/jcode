@@ -64,7 +64,7 @@ pub struct MergedConfig {
 // 全局配置结构 (对应 Claude Code GlobalConfig)
 // ============================================================================
 
-/// 全局配置 (~/.jcode/config.json)
+/// 全局配置 (~/.carpai/config.json)
 ///
 /// 移植自 Claude Code GlobalConfig 类型, 保留 JCode 特有字段
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,14 +148,14 @@ impl GlobalConfig {
     /// 获取全局配置文件路径
     pub fn config_file_path() -> PathBuf {
         dirs::home_dir()
-            .map(|h| h.join(".jcode").join("config.json"))
-            .unwrap_or_else(|| PathBuf::from("/tmp/.jcode/config.json"))
+            .map(|h| h.join(".carpai").join("config.json"))
+            .unwrap_or_else(|| PathBuf::from("/tmp/.carpai/config.json"))
     }
 
     /// 备份目录路径
     pub fn backups_dir_path() -> PathBuf {
         dirs::home_dir()
-            .map(|h| h.join(".jcode").join("backups"))
-            .unwrap_or_else(|| PathBuf::from("/tmp/.jcode/backups"))
+            .map(|h| h.join(".carpai").join("backups"))
+            .unwrap_or_else(|| PathBuf::from("/tmp/.carpai/backups"))
     }
 }

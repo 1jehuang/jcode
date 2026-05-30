@@ -446,7 +446,7 @@ pub(super) fn build_persistent_header(app: &dyn TuiState, width: u16) -> Vec<Lin
     );
 
     let version_text = if is_running_stable_release() {
-        let tag = env!("JCODE_GIT_TAG");
+        let tag = env!("CARPAI_GIT_TAG");
         if tag.is_empty() || tag.contains('-') {
             let full = format!("{} · release · built {}", semver(), build_info);
             if full.chars().count() <= w {
@@ -747,7 +747,7 @@ mod tests {
     fn ensure_test_jcode_home_if_unset() {
         static TEST_HOME: OnceLock<std::path::PathBuf> = OnceLock::new();
 
-        if std::env::var_os("JCODE_HOME").is_some() {
+        if std::env::var_os("CARPAI_HOME").is_some() {
             return;
         }
 
@@ -756,7 +756,7 @@ mod tests {
             let _ = std::fs::create_dir_all(&path);
             path
         });
-        crate::env::set_var("JCODE_HOME", path);
+        crate::env::set_var("CARPAI_HOME", path);
     }
 
     fn create_test_app() -> crate::tui::app::App {
@@ -846,10 +846,10 @@ mod tests {
     #[test]
     fn build_persistent_header_prefers_configured_model_during_remote_connect() {
         let _guard = crate::storage::lock_test_env();
-        let prev_model = std::env::var_os("JCODE_MODEL");
-        let prev_provider = std::env::var_os("JCODE_PROVIDER");
-        crate::env::set_var("JCODE_MODEL", "gpt-5.4");
-        crate::env::set_var("JCODE_PROVIDER", "openai");
+        let prev_model = std::env::var_os("CARPAI_MODEL");
+        let prev_provider = std::env::var_os("CARPAI_PROVIDER");
+        crate::env::set_var("CARPAI_MODEL", "gpt-5.4");
+        crate::env::set_var("CARPAI_PROVIDER", "openai");
 
         let app = crate::tui::app::App::new_for_remote(None);
         let lines = build_persistent_header(&app, 80);
@@ -863,14 +863,14 @@ mod tests {
         assert!(!rendered.contains("connecting to server…"));
 
         if let Some(prev_model) = prev_model {
-            crate::env::set_var("JCODE_MODEL", prev_model);
+            crate::env::set_var("CARPAI_MODEL", prev_model);
         } else {
-            crate::env::remove_var("JCODE_MODEL");
+            crate::env::remove_var("CARPAI_MODEL");
         }
         if let Some(prev_provider) = prev_provider {
-            crate::env::set_var("JCODE_PROVIDER", prev_provider);
+            crate::env::set_var("CARPAI_PROVIDER", prev_provider);
         } else {
-            crate::env::remove_var("JCODE_PROVIDER");
+            crate::env::remove_var("CARPAI_PROVIDER");
         }
     }
 

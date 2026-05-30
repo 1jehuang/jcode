@@ -129,7 +129,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             mode: AppMode::Cli,
-            data_dir: PathBuf::from(".jcode/data"),
+            data_dir: PathBuf::from(".carpai/data"),
             working_dir: PathBuf::from("."),
             default_model: "default".into(),
             max_context_tokens: 200_000,

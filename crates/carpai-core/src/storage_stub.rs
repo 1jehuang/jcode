@@ -15,5 +15,5 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
 /// Get jcode data directory
 pub fn jcode_dir() -> anyhow::Result<std::path::PathBuf> {
     let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("No home dir"))?;
-    Ok(home.join(".jcode"))
+    Ok(home.join(".carpai"))
 }

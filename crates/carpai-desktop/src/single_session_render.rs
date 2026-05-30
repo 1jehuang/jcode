@@ -1302,7 +1302,7 @@ fn visualize_composer_whitespace(text: &str) -> String {
 }
 
 pub(crate) fn desktop_header_version_label() -> String {
-    let version = option_env!("JCODE_DESKTOP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    let version = option_env!("CARPAI_DESKTOP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
     let binary = std::env::current_exe()
         .ok()
         .map(|path| path.display().to_string())
@@ -1311,8 +1311,8 @@ pub(crate) fn desktop_header_version_label() -> String {
 }
 
 pub(crate) fn fresh_welcome_version_label() -> String {
-    let version = option_env!("JCODE_PRODUCT_VERSION")
-        .or(option_env!("JCODE_DESKTOP_VERSION"))
+    let version = option_env!("CARPAI_PRODUCT_VERSION")
+        .or(option_env!("CARPAI_DESKTOP_VERSION"))
         .unwrap_or(env!("CARGO_PKG_VERSION"));
     format!("jcode {version}")
 }

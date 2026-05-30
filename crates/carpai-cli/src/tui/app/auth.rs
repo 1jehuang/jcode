@@ -64,7 +64,7 @@ impl App {
     pub(super) fn show_jcode_subscription_status(&mut self) {
         let configured_key = crate::subscription_catalog::configured_api_key().is_some();
         let configured_base = crate::subscription_catalog::configured_api_base()
-            .unwrap_or_else(|| crate::subscription_catalog::DEFAULT_JCODE_API_BASE.to_string());
+            .unwrap_or_else(|| crate::subscription_catalog::DEFAULT_CARPAI_API_BASE.to_string());
         let runtime_mode = crate::subscription_catalog::is_runtime_mode_enabled();
 
         let mut message = String::from("**Jcode Subscription Status**\n\n");
@@ -930,7 +930,7 @@ impl App {
         let provider_id = openai_compatible_profile
             .map(|profile| profile.id.to_string())
             .unwrap_or_else(|| match key_name {
-                crate::subscription_catalog::JCODE_API_KEY_ENV => "jcode".to_string(),
+                crate::subscription_catalog::CARPAI_API_KEY_ENV => "jcode".to_string(),
                 "OPENROUTER_API_KEY" => "openrouter".to_string(),
                 _ => provider.to_ascii_lowercase().replace(' ', "-"),
             });
@@ -1509,13 +1509,13 @@ impl App {
                                 )
                             }
                         })()
-                    } else if key_name == crate::subscription_catalog::JCODE_API_KEY_ENV {
+                    } else if key_name == crate::subscription_catalog::CARPAI_API_KEY_ENV {
                         (|| {
                             let mut content = format!("{}={}\n", key_name, key);
                             if let Some(base) = crate::subscription_catalog::configured_api_base() {
                                 content.push_str(&format!(
                                     "{}={}\n",
-                                    crate::subscription_catalog::JCODE_API_BASE_ENV,
+                                    crate::subscription_catalog::CARPAI_API_BASE_ENV,
                                     base
                                 ));
                             }
@@ -1549,7 +1549,7 @@ impl App {
                         if key_name == crate::provider::bedrock::API_KEY_ENV {
                             crate::cli::provider_init::lock_model_provider("bedrock");
                             if let Some(default_model) = default_model.as_deref() {
-                                crate::env::set_var("JCODE_BEDROCK_MODEL", default_model);
+                                crate::env::set_var("CARPAI_BEDROCK_MODEL", default_model);
                             }
                         }
 
@@ -1563,7 +1563,7 @@ impl App {
                                 .and_then(|resolved| resolved.default_model.as_deref())
                                 .or(default_model.as_deref())
                             {
-                                crate::env::set_var("JCODE_OPENROUTER_MODEL", default_model);
+                                crate::env::set_var("CARPAI_OPENROUTER_MODEL", default_model);
                             }
                             self.start_openai_compatible_post_login_activation(provider.clone());
                         }
@@ -1575,7 +1575,7 @@ impl App {
                         let model_hint = effective_default_model
                             .map(|m| format!("\nSuggested default model: `{}`", m))
                             .unwrap_or_default();
-                        let guidance = if key_name == crate::subscription_catalog::JCODE_API_KEY_ENV
+                        let guidance = if key_name == crate::subscription_catalog::CARPAI_API_KEY_ENV
                         {
                             format!(
                                 "Use `/login jcode` to access curated models via your router. If the model list looks stale, run `/refresh-model-list`.\nDocs: {}",
@@ -1665,7 +1665,7 @@ impl App {
                         }
                     };
                     if let Err(err) = crate::provider_catalog::save_env_value_to_env_file(
-                        "JCODE_OPENAI_COMPAT_API_BASE",
+                        "CARPAI_OPENAI_COMPAT_API_BASE",
                         crate::provider_catalog::OPENAI_COMPAT_PROFILE.env_file,
                         Some(&normalized),
                     ) {
@@ -2063,7 +2063,7 @@ fn save_tui_openai_compatible_api_base(
             anyhow::anyhow!("OpenAI-compatible API base must be https://... or http://localhost.")
         })?;
         crate::provider_catalog::save_env_value_to_env_file(
-            "JCODE_OPENAI_COMPAT_API_BASE",
+            "CARPAI_OPENAI_COMPAT_API_BASE",
             crate::provider_catalog::OPENAI_COMPAT_PROFILE.env_file,
             Some(&normalized),
         )?;
