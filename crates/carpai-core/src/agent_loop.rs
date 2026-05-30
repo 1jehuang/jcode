@@ -55,6 +55,18 @@ pub async fn execute_agent_turn(ctx: &AgentContext, user_message: &str) -> Resul
     info!(working_dir = ?ctx.config.working_dir, "Starting agent turn");
 
     // 🔗 Initialize analysis engine for AST-aware context building
+    // 🔗 Extract reasoning attributes from user prompt (UI UX Pro Max pattern)
+    // Maps natural language → structured tags → appropriate CarpAI capabilities
+    let reasoner = crate::agent::reasoning_rules::ReasoningEngine::new();
+    let reasoning = reasoner.reason(user_message);
+    info!(
+        action = %reasoning.attributes.action,
+        domain = %reasoning.attributes.domain,
+        rules = ?reasoning.matched_rules,
+        role = %reasoning.suggested_role,
+        "Prompt reasoning complete"
+    );
+
     // All 7 analysis modules (ast_splitter, community_detect, execution_flow,
     // design_verify, rrf_fusion, merkle_dag, tool_profile) are accessible via
     // this single entry point. Profile is set to Full for maximum capability.

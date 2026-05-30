@@ -13,6 +13,7 @@ pub mod concurrency_integration;
 pub mod cross_file_repair;
 pub mod parallel_coordinator;
 pub mod plan_mode;
+pub mod reasoning_rules;
 pub mod runtime;
 pub mod skill_system;
 pub mod streaming;
