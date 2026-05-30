@@ -28,6 +28,11 @@ pub static GLOBAL_DREAMER: Lazy<AutoDream> = Lazy::new(|| {
     AutoDream::new(std::path::PathBuf::from(".carpai/dreams"))
 });
 
+/// Global self-learning engine — tracks improvement over time
+pub static GLOBAL_LEARNER: Lazy<crate::agent::self_learn::SelfLearningEngine> = Lazy::new(
+    crate::agent::self_learn::SelfLearningEngine::new
+);
+
 /// Information about a tool call made during agent execution
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ToolCallInfo {
@@ -285,6 +290,9 @@ pub async fn execute_agent_turn(ctx: &AgentContext, user_message: &str) -> Resul
         tool_calls = tool_calls_info.len(),
         "Agent turn completed"
     );
+
+    // 🔗 Record this turn for self-learning metrics
+    GLOBAL_LEARNER.record_turn(true);
 
     Ok(AgentTurnOutput {
         text: response_text,

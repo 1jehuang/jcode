@@ -19,6 +19,7 @@ pub mod reasoning_rules;
 pub mod runtime;
 pub mod quality_gate;
 pub mod self_correct;
+pub mod self_learn;
 pub mod skill_optimizer;
 pub mod skill_system;
 pub mod streaming;
