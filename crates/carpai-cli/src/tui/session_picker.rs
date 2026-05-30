@@ -436,7 +436,7 @@ impl SessionPicker {
                 (
                     s.resume_target.clone(),
                     match &s.resume_target {
-                        ResumeTarget::JcodeSession { session_id } => Some(session_id.clone()),
+                        ResumeTarget::CarpaiSession { session_id } => Some(session_id.clone()),
                         ResumeTarget::ClaudeCodeSession { session_id, .. } => {
                             Some(session_id.clone())
                         }
@@ -457,7 +457,7 @@ impl SessionPicker {
         };
 
         let preview = match resume_target {
-            ResumeTarget::JcodeSession { .. } => {
+            ResumeTarget::CarpaiSession { .. } => {
                 let Ok(session) = Session::load(&session_id) else {
                     return;
                 };

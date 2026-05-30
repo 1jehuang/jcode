@@ -61,13 +61,13 @@ impl App {
         notices.join("\n")
     }
 
-    pub(super) fn show_jcode_subscription_status(&mut self) {
+    pub(super) fn show_carpai_subscription_status(&mut self) {
         let configured_key = crate::subscription_catalog::configured_api_key().is_some();
         let configured_base = crate::subscription_catalog::configured_api_base()
             .unwrap_or_else(|| crate::subscription_catalog::DEFAULT_CARPAI_API_BASE.to_string());
         let runtime_mode = crate::subscription_catalog::is_runtime_mode_enabled();
 
-        let mut message = String::from("**Jcode Subscription Status**\n\n");
+        let mut message = String::from("**Carpai Subscription Status**\n\n");
         message.push_str(&format!(
             "- Credentials: {}\n",
             if configured_key {
@@ -113,8 +113,8 @@ impl App {
 
         message.push_str("\n**Planned tiers**\n\n");
         for tier in [
-            crate::subscription_catalog::JcodeTier::Starter20,
-            crate::subscription_catalog::JcodeTier::Pro100,
+            crate::subscription_catalog::CarpaiTier::Starter20,
+            crate::subscription_catalog::CarpaiTier::Pro100,
         ] {
             message.push_str(&format!(
                 "- {} → ${}/mo retail, about ${:.2} usable inference budget\n",
@@ -125,7 +125,7 @@ impl App {
         }
 
         message.push_str(
-            "\nUsage/billing reporting is not live yet; this command is a scaffold for the curated jcode-managed subscription path.",
+            "\nUsage/billing reporting is not live yet; this command is a scaffold for the curated carpai-managed subscription path.",
         );
 
         self.push_display_message(DisplayMessage::system(message));
@@ -201,7 +201,7 @@ impl App {
                     }
                 }
             }
-            crate::provider_catalog::LoginProviderTarget::Jcode => self.start_jcode_login(),
+            crate::provider_catalog::LoginProviderTarget::Jcode => self.start_carpai_login(),
             crate::provider_catalog::LoginProviderTarget::Claude => self.start_claude_login(),
             crate::provider_catalog::LoginProviderTarget::OpenAi => self.start_openai_login(),
             crate::provider_catalog::LoginProviderTarget::OpenAiApiKey => {
@@ -256,9 +256,9 @@ impl App {
         self.start_claude_login_for_account(&label);
     }
 
-    fn start_jcode_login(&mut self) {
+    fn start_carpai_login(&mut self) {
         self.push_display_message(DisplayMessage::system(
-            "**Jcode Subscription Login**\n\n\
+            "**Carpai Subscription Login**\n\n\
              This doesn't exist yet.\n\n\
              This would be a carpai subscription for a curated list of models chosen for good compatibility with jcode. It would work similarly to OpenRouter, but carpai would pick the best model/provider routes by balancing price, performance, KV cache support, latency, and throughput. Right now, the model of choice would be DeepSeek V4 Pro.\n\n\
              The goal would be to maximize the amount of token usage you get for your subscription. The plan is to stay around zero profit until carpai can beat raw API prices while providing some level of competitive subsidization. This subscription would be required for the mobile app version.\n\n\

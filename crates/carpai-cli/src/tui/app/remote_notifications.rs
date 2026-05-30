@@ -355,12 +355,12 @@ mod tests {
         let presentation = present_swarm_notification(
             "moss",
             &NotificationType::FileConflict {
-                path: "/home/jeremy/jcode/src/tool/communicate.rs".to_string(),
+                path: "/home/jeremy/carpai/src/tool/communicate.rs".to_string(),
                 operation: "edited".to_string(),
                 summary: Some("edited lines 323-348 (1 occurrence)".to_string()),
                 detail: Some("323- old line\n323+ new line".to_string()),
             },
-            "⚠ File activity: /home/jeremy/jcode/src/tool/communicate.rs — moss just edited this file you previously worked with: edited lines 323-348 (1 occurrence)",
+            "⚠ File activity: /home/jeremy/carpai/src/tool/communicate.rs — moss just edited this file you previously worked with: edited lines 323-348 (1 occurrence)",
         );
 
         assert_eq!(presentation.title, "File activity · moss");

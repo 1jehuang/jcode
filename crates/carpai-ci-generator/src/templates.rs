@@ -30,7 +30,7 @@ impl CiTemplate {
         let lint_cmd = Self::lint_command(stack);
 
         format!(
-            r#"# jcode-auto-generated .gitlab-ci.yml
+            r#"# carpai-auto-generated .gitlab-ci.yml
 # Tech: {lang} / {fw} / {bt}
 
 image: {image}
@@ -114,7 +114,7 @@ deploy:
     /// 生成 GitHub Actions 配置
     pub fn github_actions(stack: &TechStack) -> String {
         format!(
-            r#"# jcode-auto-generated GitHub Actions
+            r#"# carpai-auto-generated GitHub Actions
 name: CI
 on: [push, pull_request]
 jobs:
@@ -133,7 +133,7 @@ jobs:
     /// 生成 Jenkinsfile
     pub fn jenkinsfile(stack: &TechStack) -> String {
         format!(
-            r#"// jcode-auto-generated Jenkinsfile
+            r#"// carpai-auto-generated Jenkinsfile
 pipeline {{
     agent any
     stages {{

@@ -2,7 +2,7 @@
 name = "carpai-mobile-core"
 version = "0.1.0"
 edition = "2024"
-description = "Shared headless mobile simulator core for jcode"
+description = "Shared headless mobile simulator core for carpai"
 
 [dependencies]
 anyhow = "1"

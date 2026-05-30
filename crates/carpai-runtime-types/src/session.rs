@@ -113,7 +113,7 @@ pub struct EnvSnapshot {
     pub provider: String,
     pub model: String,
     pub carpai_version: String,
-    pub jcode_git_hash: Option<String>,
+    pub carpai_git_hash: Option<String>,
     pub jcode_git_dirty: Option<bool>,
     pub os: String,
     pub arch: String,

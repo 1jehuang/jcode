@@ -81,7 +81,7 @@ fn make_session_with_flags(
         server_name: None,
         server_icon: None,
         source: SessionSource::Carpai,
-        resume_target: ResumeTarget::JcodeSession {
+        resume_target: ResumeTarget::CarpaiSession {
             session_id: id.to_string(),
         },
         external_path: None,
@@ -671,10 +671,10 @@ fn test_space_selects_multiple_sessions_and_enter_returns_them() {
             assert_eq!(
                 ids,
                 vec![
-                    ResumeTarget::JcodeSession {
+                    ResumeTarget::CarpaiSession {
                         session_id: "session_newer".to_string(),
                     },
-                    ResumeTarget::JcodeSession {
+                    ResumeTarget::CarpaiSession {
                         session_id: "session_older".to_string(),
                     }
                 ]

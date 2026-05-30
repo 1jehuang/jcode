@@ -146,7 +146,7 @@ fn test_subscription_command_shows_jcode_status_scaffold() {
         .last()
         .expect("missing /subscription response");
     assert_eq!(msg.role, "system");
-    assert!(msg.content.contains("Jcode Subscription Status"));
+    assert!(msg.content.contains("Carpai Subscription Status"));
     assert!(msg.content.contains("/login jcode"));
     assert!(msg.content.contains("Healer Alpha"));
     assert!(msg.content.contains("Kimi K2.5"));

@@ -153,7 +153,7 @@ fn session_transcript_contains_query(session: &SessionInfo, query_lower: &str) -
 #[cfg(test)]
 fn transcript_paths_for_session(session: &SessionInfo) -> Vec<PathBuf> {
     match &session.resume_target {
-        ResumeTarget::JcodeSession { session_id } => {
+        ResumeTarget::CarpaiSession { session_id } => {
             let Ok(sessions_dir) = storage::carpai_dir().map(|dir| dir.join("sessions")) else {
                 return Vec::new();
             };
@@ -1055,7 +1055,7 @@ pub fn load_sessions() -> Result<Vec<SessionInfo>> {
                 server_name: None,
                 server_icon: None,
                 source,
-                resume_target: ResumeTarget::JcodeSession {
+                resume_target: ResumeTarget::CarpaiSession {
                     session_id: stem.to_string(),
                 },
                 external_path: None,

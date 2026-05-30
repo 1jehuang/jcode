@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-description = "IDE deep integration module for JCode - ported from Claude Code ide.ts, LSPClient.ts, useIDEIntegration.tsx"
+description = "IDE deep integration module for CarpAI - ported from Claude Code ide.ts, LSPClient.ts, useIDEIntegration.tsx"
 
 [dependencies]
 # Async runtime

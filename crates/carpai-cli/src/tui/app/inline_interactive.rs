@@ -1354,7 +1354,7 @@ impl App {
             let current_session_id = super::commands::active_session_id(self);
             let mut names = Vec::with_capacity(targets.len());
             for target in targets {
-                let ResumeTarget::JcodeSession { session_id } = target else {
+                let ResumeTarget::CarpaiSession { session_id } = target else {
                     continue;
                 };
                 let queue_position = catchup_queue_position(&current_session_id, session_id);
@@ -1407,7 +1407,7 @@ impl App {
             }
 
             let name = match target {
-                ResumeTarget::JcodeSession { session_id } => {
+                ResumeTarget::CarpaiSession { session_id } => {
                     crate::id::extract_session_name(session_id)
                         .map(|s| s.to_string())
                         .unwrap_or_else(|| session_id.to_string())
@@ -1427,7 +1427,7 @@ impl App {
                     format!("OpenCode {}", &session_id[..session_id.len().min(8)])
                 }
             };
-            let resolved_target = match crate::import::resolve_resume_target_to_jcode(target) {
+            let resolved_target = match crate::import::resolve_resume_target_to_carpai(target) {
                 Ok(target) => target,
                 Err(err) => {
                     failed.push(format!("failed to import {}: {}", name, err));
@@ -1492,7 +1492,7 @@ impl App {
         };
 
         let name = match target {
-            ResumeTarget::JcodeSession { session_id } => {
+            ResumeTarget::CarpaiSession { session_id } => {
                 crate::id::extract_session_name(session_id)
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| session_id.to_string())
@@ -1513,7 +1513,7 @@ impl App {
             }
         };
 
-        let resolved_target = match crate::import::resolve_resume_target_to_jcode(target) {
+        let resolved_target = match crate::import::resolve_resume_target_to_carpai(target) {
             Ok(target) => target,
             Err(err) => {
                 self.push_display_message(DisplayMessage::error(format!(
@@ -1524,7 +1524,7 @@ impl App {
             }
         };
 
-        let ResumeTarget::JcodeSession { session_id } = resolved_target else {
+        let ResumeTarget::CarpaiSession { session_id } = resolved_target else {
             self.push_display_message(DisplayMessage::error(format!(
                 "Cannot resume {} in the current terminal.",
                 name

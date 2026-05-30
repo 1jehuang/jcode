@@ -27,7 +27,7 @@ impl SessionSource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ResumeTarget {
-    JcodeSession {
+    CarpaiSession {
         session_id: String,
     },
     ClaudeCodeSession {
@@ -50,7 +50,7 @@ pub enum ResumeTarget {
 impl ResumeTarget {
     pub fn stable_id(&self) -> &str {
         match self {
-            Self::JcodeSession { session_id } => session_id,
+            Self::CarpaiSession { session_id } => session_id,
             Self::ClaudeCodeSession { session_id, .. } => session_id,
             Self::CodexSession { session_id, .. } => session_id,
             Self::PiSession { session_path } => session_path,

@@ -44,7 +44,7 @@ pub(crate) fn handle_auth_command(app: &mut App, trimmed: &str) -> bool {
     }
 
     if trimmed == "/subscription" || trimmed == "/subscription status" {
-        app.show_jcode_subscription_status();
+        app.show_carpai_subscription_status();
         return true;
     }
 

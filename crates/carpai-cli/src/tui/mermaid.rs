@@ -1,6 +1,6 @@
 pub use carpai_tui_mermaid::*;
 
-pub fn install_jcode_mermaid_hooks() {
+pub fn install_carpai_mermaid_hooks() {
     carpai_tui_mermaid::set_log_hooks(crate::logging::info, crate::logging::warn);
     carpai_tui_mermaid::set_render_completed_hook(|| {
         crate::bus::Bus::global().publish(crate::bus::BusEvent::MermaidRenderCompleted);

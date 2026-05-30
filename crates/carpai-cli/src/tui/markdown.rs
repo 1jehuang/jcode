@@ -40,7 +40,7 @@ fn to_markdown_spacing_mode(
     }
 }
 
-pub fn install_jcode_markdown_hooks() {
+pub fn install_carpai_markdown_hooks() {
     carpai_tui_markdown::set_config_snapshot_hook(|| {
         let cfg = crate::config::config();
         carpai_tui_markdown::MarkdownConfigSnapshot {

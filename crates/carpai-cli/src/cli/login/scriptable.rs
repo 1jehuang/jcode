@@ -311,7 +311,7 @@ pub(super) async fn complete_scriptable_claude_login(
             status: "authenticated",
             provider: provider_id.to_string(),
             account_label: Some(account_label.clone()),
-            credentials_path: Some(auth::claude::jcode_path()?.display().to_string()),
+            credentials_path: Some(auth::claude::carpai_path()?.display().to_string()),
             email: profile_email.clone(),
         },
     )?;
@@ -320,7 +320,7 @@ pub(super) async fn complete_scriptable_claude_login(
         eprintln!(
             "Account '{}' stored at {}",
             account_label,
-            auth::claude::jcode_path()?.display()
+            auth::claude::carpai_path()?.display()
         );
         if let Some(email) = profile_email {
             eprintln!("Profile email: {}", email);

@@ -2,7 +2,7 @@
 name = "carpai-mobile-sim"
 version = "0.1.0"
 edition = "2024"
-description = "Headless-first mobile simulator and control CLI for jcode"
+description = "Headless-first mobile simulator and control CLI for carpai"
 
 [dependencies]
 anyhow = "1"

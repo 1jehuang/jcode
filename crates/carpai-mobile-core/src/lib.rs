@@ -207,7 +207,7 @@ impl SimulatorState {
                 state.messages.push(ChatMessage {
                     id: "msg-tool-approval".to_string(),
                     role: MessageRole::System,
-                    text: "Tool approval required: bash: cargo test -p jcode-mobile-core."
+                    text: "Tool approval required: bash: cargo test -p carpai-mobile-core."
                         .to_string(),
                 });
                 state.status_message = Some("Waiting for simulated tool approval.".to_string());
