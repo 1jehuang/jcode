@@ -28,6 +28,11 @@ pub static GLOBAL_DREAMER: Lazy<AutoDream> = Lazy::new(|| {
     AutoDream::new(std::path::PathBuf::from(".carpai/dreams"))
 });
 
+/// Global semantic memory extractor — auto-extracts facts/decisions/patterns every turn
+pub static GLOBAL_MEMORY_EXTRACTOR: Lazy<crate::memory::semantic_memory::SemanticMemoryExtractor> = Lazy::new(
+    crate::memory::semantic_memory::SemanticMemoryExtractor::new
+);
+
 /// Global self-learning engine — tracks improvement over time
 pub static GLOBAL_LEARNER: Lazy<crate::agent::self_learn::SelfLearningEngine> = Lazy::new(
     crate::agent::self_learn::SelfLearningEngine::new
@@ -291,6 +296,13 @@ pub async fn execute_agent_turn(ctx: &AgentContext, user_message: &str) -> Resul
         "Agent turn completed"
     );
 
+    // 🔗 Extract semantic memories from this turn (auto-vector, no model tool call needed)
+    let _ = GLOBAL_MEMORY_EXTRACTOR.extract_from_turn(
+        user_message,
+        &response_text,
+        true,
+    );
+
     // 🔗 Record this turn for self-learning metrics
     GLOBAL_LEARNER.record_turn(true);
 
@@ -454,6 +466,11 @@ pub async fn execute_agent_turn_cached(
         timestamp: chrono::Utc::now(),
         token_usage: None, model: None,
     }]).await;
+
+    // 🔗 Extract semantic memories from this server turn
+    let _ = GLOBAL_MEMORY_EXTRACTOR.extract_from_turn(
+        user_message, &text, true,
+    );
 
     // 🔗 Capture updated prefix snapshot for next turn
     let prefix_snapshot = cache_builder.prefix_snapshot();
@@ -635,6 +652,11 @@ pub async fn execute_agent_turn_with_session(
         token_usage: None,
         model: None,
     }]).await;
+
+    // 🔗 Extract semantic memories from this REST/gRPC turn
+    let _ = GLOBAL_MEMORY_EXTRACTOR.extract_from_turn(
+        user_message, &text, true,
+    );
 
     let output = AgentTurnOutput {
         text,
