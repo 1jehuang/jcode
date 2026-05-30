@@ -322,7 +322,7 @@ impl VscodeExtensionManifest {
                 VscodeMenu {
                     command: "carpai.showStatus".to_string(),
                     when: None,
-                    group: Some("9_jcode".to_string()),
+                    group: Some("9_carpai".to_string()),
                     ..Default::default()
                 },
             ]),
