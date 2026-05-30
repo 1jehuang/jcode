@@ -168,11 +168,8 @@ pub async fn execute_agent_turn(ctx: &AgentContext, user_message: &str) -> Resul
 
     // Build request with three-zone context partitioning
     let mut cache_builder = CacheAwareContextBuilder::new(
-        // ⚠️ CRITICAL: System prompt MUST be fully static.
-        // No timestamps, no user IDs, no session IDs in prefix zone.
-        "You are CarpAI, an expert programming assistant. \
-         Generate high-quality, idiomatic code with clear explanations. \
-         Follow the user's instructions precisely and verify your work."
+        // ⚠️ Karpathy's 4 Principles embedded — fully static for 95%+ cache hit rate
+        crate::agent::karpathy_principles::KarpathyPrinciples::system_prompt()
     )
     .with_session_id(session_id.to_string());
 
@@ -375,7 +372,7 @@ pub async fn execute_agent_turn_cached(
     // 🔗 Persistent cache: restore prefix state from previous turn
     use crate::completion::cache_aware::CacheAwareContextBuilder;
     let mut cache_builder = CacheAwareContextBuilder::new(
-        "You are CarpAI, an expert programming assistant. Generate high-quality, idiomatic code."
+        crate::agent::karpathy_principles::KarpathyPrinciples::system_prompt()
     ).with_session_id(session_id.to_string());
 
     if let Some(snap) = previous_snapshot {
@@ -559,8 +556,7 @@ pub async fn execute_agent_turn_with_session(
     let inference = &ctx.inference;
 
     let mut cache_builder = CacheAwareContextBuilder::new(
-        "You are CarpAI, an expert programming assistant. \
-         Generate high-quality, idiomatic code with clear explanations."
+        crate::agent::karpathy_principles::KarpathyPrinciples::system_prompt()
     ).with_session_id(session_id.to_string());
 
     cache_builder.append_history(&chat_messages[..chat_messages.len().saturating_sub(1)]);
