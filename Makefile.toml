@@ -1,0 +1,37 @@
+# CarpAI Development Commands (cargo-make)
+# Install: cargo install cargo-make
+# Run:     cargo make <task>
+
+[tasks.check-core]
+command = "cargo"
+args = ["check", "-p", "carpai-core"]
+description = "Fast check carpai-core (with sccache)"
+
+[tasks.check-server]
+command = "cargo"
+args = ["check", "-p", "carpai-server"]
+
+[tasks.check-all]
+dependencies = ["check-core", "check-server"]
+description = "Check all main crates"
+
+[tasks.test-core]
+command = "cargo"
+args = ["nextest", "run", "-p", "carpai-core", "--lib"]
+description = "Run core tests (nextest, 2-3x faster)"
+
+[tasks.test-all]
+command = "cargo"
+args = ["nextest", "run", "--workspace", "--exclude", "carpai-mobile-sim", "--exclude", "carpai-mobile-core"]
+
+[tasks.bench]
+command = "cargo"
+args = ["bench", "--bench", "performance_baseline"]
+
+[tasks.verify]
+dependencies = ["check-core", "test-core"]
+description = "Full verification: check + test"
+
+[tasks.setup]
+script = { file = "scripts/dev_setup.sh" }
+description = "Install dev toolchain (sccache + nextest)"

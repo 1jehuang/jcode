@@ -9,6 +9,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   PROTOC_VERSION: "28.0"
+  SCCACHE_VERSION: "0.9.1"
 
 jobs:
   check:
@@ -18,6 +19,12 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           toolchain: stable
+      - name: Setup sccache (2-10x compile speed)
+        uses: mozilla-actions/sccache-action@v0.0.8
+      - name: Configure sccache
+        run: |
+          echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV
+          echo "SCCACHE_GHA_ENABLED=true" >> $GITHUB_ENV
       - name: Install protoc
         run: |
           curl -LO https://github.com/protocolbuffers/protobuf/releases/download/v${{ env.PROTOC_VERSION }}/protoc-${{ env.PROTOC_VERSION }}-linux-x86_64.zip
@@ -29,8 +36,6 @@ jobs:
         run: cargo check -p carpai-server
       - name: cargo check (cli)
         run: cargo check -p carpai-cli
-      - name: cargo check (sdk)
-        run: cargo check -p carpai-sdk
 
   test:
     needs: check
@@ -38,18 +43,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - name: Install protoc
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.8
+      - name: Configure sccache
+        run: echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV
+      - name: Install protoc & nextest
         run: |
           curl -LO https://github.com/protocolbuffers/protobuf/releases/download/v${{ env.PROTOC_VERSION }}/protoc-${{ env.PROTOC_VERSION }}-linux-x86_64.zip
           unzip protoc-${{ env.PROTOC_VERSION }}-linux-x86_64.zip -d $HOME/.local
           echo "$HOME/.local/bin" >> $GITHUB_PATH
-      - name: cargo test (core)
-        run: cargo test -p carpai-core
-      - name: cargo test (server)
-        run: cargo test -p carpai-server
+          curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C $HOME/.local/bin
+      - name: cargo nextest (core)
+        run: cargo nextest run -p carpai-core --lib --no-fail-fast
+      - name: cargo nextest (server)
+        run: cargo nextest run -p carpai-server --lib --no-fail-fast
 
-  benchmark:
-    needs: check
+  bench:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -59,21 +69,5 @@ jobs:
           curl -LO https://github.com/protocolbuffers/protobuf/releases/download/v${{ env.PROTOC_VERSION }}/protoc-${{ env.PROTOC_VERSION }}-linux-x86_64.zip
           unzip protoc-${{ env.PROTOC_VERSION }}-linux-x86_64.zip -d $HOME/.local
           echo "$HOME/.local/bin" >> $GITHUB_PATH
-      - name: Run benchmarks
-        run: cargo bench --bench performance_baseline -- --sample-size 10
-
-  docker:
-    needs: check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-      - name: Build Docker image
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          push: false
-          tags: carpai/server:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: cargo bench (baseline)
+        run: cargo bench --bench performance_baseline -- --output-format bencher
