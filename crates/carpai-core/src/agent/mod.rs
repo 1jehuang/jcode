@@ -16,6 +16,7 @@ pub mod parallel_coordinator;
 pub mod plan_mode;
 pub mod reasoning_rules;
 pub mod runtime;
+pub mod skill_optimizer;
 pub mod skill_system;
 pub mod streaming;
 pub mod sub_agents;
