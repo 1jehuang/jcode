@@ -24,7 +24,9 @@ pub mod rrf_fusion;
 
 // --- Architecture Analysis (GitNexus-inspired) ---
 pub mod community_detect;
+pub mod design_verify;
 pub mod execution_flow;
+pub mod tool_profile;
 
 // Re-export key types
 pub use classifier::{
