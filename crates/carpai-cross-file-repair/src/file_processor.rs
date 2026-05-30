@@ -1,7 +1,7 @@
 use crate::ast::{AstAdapter, AstEdit, LanguageKind};
 use crate::bridge::EditBridge;
 use crate::dependency::DependencyGraph;
-use jcode_multi_file_edit::MultiFileEngine;
+use carpai_multi_file_edit::MultiFileEngine;
 use std::path::Path;
 use std::sync::Arc;
 

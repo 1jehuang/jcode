@@ -60,7 +60,7 @@ fn ensure_private_runtime_dir(path: &Path) {
     let _ = std::fs::create_dir_all(path);
     #[cfg(unix)]
     {
-        let _ = jcode_core::fs::set_directory_permissions_owner_only(path);
+        let _ = carpai_core::fs::set_directory_permissions_owner_only(path);
     }
 }
 
@@ -123,14 +123,14 @@ pub fn harden_user_config_permissions() {
     if let Some(config_dir) = dirs::config_dir() {
         let jcode_config_dir = config_dir.join("jcode");
         if jcode_config_dir.exists() {
-            let _ = jcode_core::fs::set_directory_permissions_owner_only(&jcode_config_dir);
+            let _ = carpai_core::fs::set_directory_permissions_owner_only(&jcode_config_dir);
         }
     }
 
     if let Ok(jcode_home) = jcode_dir()
         && jcode_home.exists()
     {
-        let _ = jcode_core::fs::set_directory_permissions_owner_only(&jcode_home);
+        let _ = carpai_core::fs::set_directory_permissions_owner_only(&jcode_home);
     }
 }
 
@@ -140,10 +140,10 @@ pub fn harden_user_config_permissions() {
 /// be tightened opportunistically.
 pub fn harden_secret_file_permissions(path: &Path) {
     if let Some(parent) = path.parent() {
-        let _ = jcode_core::fs::set_directory_permissions_owner_only(parent);
+        let _ = carpai_core::fs::set_directory_permissions_owner_only(parent);
     }
     if path.exists() {
-        let _ = jcode_core::fs::set_permissions_owner_only(path);
+        let _ = carpai_core::fs::set_permissions_owner_only(path);
     }
 }
 
@@ -184,7 +184,7 @@ pub fn validate_external_auth_file(path: &Path) -> Result<PathBuf> {
 pub fn ensure_dir(path: &Path) -> Result<()> {
     if !path.exists() {
         std::fs::create_dir_all(path)?;
-        jcode_core::fs::set_directory_permissions_owner_only(path)?;
+        carpai_core::fs::set_directory_permissions_owner_only(path)?;
     }
     Ok(())
 }
@@ -192,9 +192,9 @@ pub fn ensure_dir(path: &Path) -> Result<()> {
 pub fn write_text_secret(path: &Path, content: &str) -> Result<()> {
     write_bytes_inner(path, content.as_bytes(), true)?;
     if let Some(parent) = path.parent() {
-        jcode_core::fs::set_directory_permissions_owner_only(parent)?;
+        carpai_core::fs::set_directory_permissions_owner_only(parent)?;
     }
-    jcode_core::fs::set_permissions_owner_only(path)?;
+    carpai_core::fs::set_permissions_owner_only(path)?;
     Ok(())
 }
 
@@ -233,9 +233,9 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
 pub fn write_json_secret<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
     write_json_inner(path, value, true)?;
     if let Some(parent) = path.parent() {
-        jcode_core::fs::set_directory_permissions_owner_only(parent)?;
+        carpai_core::fs::set_directory_permissions_owner_only(parent)?;
     }
-    jcode_core::fs::set_permissions_owner_only(path)?;
+    carpai_core::fs::set_permissions_owner_only(path)?;
     Ok(())
 }
 

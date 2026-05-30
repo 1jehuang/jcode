@@ -29,7 +29,7 @@ use proto::{
 
 use std::sync::Arc;
 use parking_lot::RwLock;
-use jcode_lsp::LspOperations;
+use carpai_lsp::LspOperations;
 
 // ══════════════════════════════════════════════════════════════════
 // GrpcServerBuilder
@@ -433,14 +433,14 @@ impl JoyCodeService for JoyCodeServiceImpl {
 
 struct OpenCodeServiceImpl {
     provider: Arc<dyn crate::provider::Provider>,
-    lsp_manager: Arc<jcode_lsp::LspServerManager>,
+    lsp_manager: Arc<carpai_lsp::LspServerManager>,
 }
 
 impl OpenCodeServiceImpl {
     fn new(provider: Arc<dyn crate::provider::Provider>) -> Self {
         Self {
             provider,
-            lsp_manager: Arc::new(jcode_lsp::LspServerManager::new().with_workspace(".")),
+            lsp_manager: Arc::new(carpai_lsp::LspServerManager::new().with_workspace(".")),
         }
     }
 }

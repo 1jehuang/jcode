@@ -14,26 +14,26 @@ use super::provider_init;
 use super::terminal::{cleanup_tui_runtime, init_tui_runtime};
 
 // LSP helper functions
-fn lsp_manager() -> &'static Mutex<Option<Arc<jcode_lsp::LspServerManager>>> {
-    static MGR: LazyLock<Mutex<Option<Arc<jcode_lsp::LspServerManager>>>> =
+fn lsp_manager() -> &'static Mutex<Option<Arc<carpai_lsp::LspServerManager>>> {
+    static MGR: LazyLock<Mutex<Option<Arc<carpai_lsp::LspServerManager>>>> =
         LazyLock::new(|| Mutex::new(None));
     &*MGR
 }
 
-async fn ensure_lsp_manager() -> Result<Arc<jcode_lsp::LspServerManager>> {
+async fn ensure_lsp_manager() -> Result<Arc<carpai_lsp::LspServerManager>> {
     let cell = lsp_manager();
     let mut guard = cell.lock().map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
     if let Some(ref mgr) = *guard {
         return Ok(mgr.clone());
     }
-    let mgr = Arc::new(jcode_lsp::LspServerManager::new());
+    let mgr = Arc::new(carpai_lsp::LspServerManager::new());
     *guard = Some(mgr.clone());
     Ok(mgr)
 }
 
 async fn with_lsp_client<F, R>(file_path: &str, f: F) -> Result<R>
 where
-    F: for<'a> Fn(&'a jcode_lsp::LspClient) -> Pin<Box<dyn std::future::Future<Output = Result<R>> + Send + 'a>>,
+    F: for<'a> Fn(&'a carpai_lsp::LspClient) -> Pin<Box<dyn std::future::Future<Output = Result<R>> + Send + 'a>>,
 {
     let mgr = ensure_lsp_manager().await?;
     let client_lock = mgr.get_or_start_server_for_file(file_path).await
@@ -66,7 +66,7 @@ pub async fn run_code_value_command(
     emit_json: bool,
     output_path: Option<&str>,
 ) -> Result<()> {
-    use jcode_code_value::{CargoDiagnosticParser, Classifier};
+    use carpai_code_value::{CargoDiagnosticParser, Classifier};
     use std::path::Path;
 
     let diagnostics = if let Some(path) = input_path {
@@ -144,7 +144,7 @@ pub async fn run_code_value_command(
     Ok(())
 }
 
-fn print_human_report(report: &jcode_code_value::ClassificationReport) {
+fn print_human_report(report: &carpai_code_value::ClassificationReport) {
     println!();
     println!("╔══════════════════════════════════════════════════╗");
     println!("║        📊 代码价值六维分类评估报告              ║");
@@ -166,12 +166,12 @@ fn print_human_report(report: &jcode_code_value::ClassificationReport) {
             0.0
         };
         let icon = match summary.category {
-            jcode_code_value::CodeValueCategory::Reserved => "📌",
-            jcode_code_value::CodeValueCategory::Legacy => "🕰️",
-            jcode_code_value::CodeValueCategory::MissingFeature => "🔧",
-            jcode_code_value::CodeValueCategory::Invalid => "🚫",
-            jcode_code_value::CodeValueCategory::Duplicate => "📋",
-            jcode_code_value::CodeValueCategory::Redundant => "🧹",
+            carpai_code_value::CodeValueCategory::Reserved => "📌",
+            carpai_code_value::CodeValueCategory::Legacy => "🕰️",
+            carpai_code_value::CodeValueCategory::MissingFeature => "🔧",
+            carpai_code_value::CodeValueCategory::Invalid => "🚫",
+            carpai_code_value::CodeValueCategory::Duplicate => "📋",
+            carpai_code_value::CodeValueCategory::Redundant => "🧹",
         };
         println!(
             "║  {} {}({}): {:>4} 项 ({:>5.1}%)                   ║",
@@ -190,12 +190,12 @@ fn print_human_report(report: &jcode_code_value::ClassificationReport) {
 
     for (i, diag) in report.diagnostics.iter().enumerate() {
         let icon = match diag.category {
-            jcode_code_value::CodeValueCategory::Reserved => "📌",
-            jcode_code_value::CodeValueCategory::Legacy => "🕰️",
-            jcode_code_value::CodeValueCategory::MissingFeature => "🔧",
-            jcode_code_value::CodeValueCategory::Invalid => "🚫",
-            jcode_code_value::CodeValueCategory::Duplicate => "📋",
-            jcode_code_value::CodeValueCategory::Redundant => "🧹",
+            carpai_code_value::CodeValueCategory::Reserved => "📌",
+            carpai_code_value::CodeValueCategory::Legacy => "🕰️",
+            carpai_code_value::CodeValueCategory::MissingFeature => "🔧",
+            carpai_code_value::CodeValueCategory::Invalid => "🚫",
+            carpai_code_value::CodeValueCategory::Duplicate => "📋",
+            carpai_code_value::CodeValueCategory::Redundant => "🧹",
         };
 
         println!(

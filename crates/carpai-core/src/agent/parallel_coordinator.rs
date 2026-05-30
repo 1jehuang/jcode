@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use jcode_tool_core::{
+use carpai_tool_core::{
     SubAgentId, SubAgentProgress, SubAgentResult,
     SubAgentTask,
 };
@@ -142,7 +142,7 @@ impl ParallelAgentCoordinator {
             max_turns: 30,
             timeout_secs: 600,
             allow_nested_agents: false,
-            output_format: jcode_tool_core::OutputFormat::Text,
+            output_format: carpai_tool_core::OutputFormat::Text,
         };
 
         let result_rx = 
@@ -251,7 +251,7 @@ pub struct CoordinatorStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jcode_tool_core::AgentRunner;
+    use carpai_tool_core::AgentRunner;
 
     struct TestRunner;
     #[async_trait::async_trait]

@@ -20,5 +20,5 @@ reqwest = { version = "0.12", features = ["json", "stream"] }
 # carpai-llm = { path = "../carpai-llm" }  # dir missing, unused
 
 [lib]
-name = "jcode_cpu_inference"
+name = "carpai_cpu_inference"
 path = "src/lib.rs"

@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, anyhow, bail};
-use jcode_mobile_core::{
+use carpai_mobile_core::{
     DispatchReport, ScenarioName, ScreenshotSnapshot, SimulatorAction, SimulatorStore,
     UiNodeAction, diff_screenshots, hit_test, hit_test_actionable, render_text,
     screenshot_snapshot,
@@ -77,7 +77,7 @@ pub async fn run_server(socket_path: &Path, initial_scenario: ScenarioName) -> R
     let listener = UnixListener::bind(socket_path)
         .with_context(|| format!("bind unix socket {}", socket_path.display()))?;
     let store = Arc::new(Mutex::new(SimulatorStore::new(
-        jcode_mobile_core::SimulatorState::for_scenario(initial_scenario),
+        carpai_mobile_core::SimulatorState::for_scenario(initial_scenario),
     )));
     let started_at_ms = now_ms();
     let socket_path_string = socket_path.display().to_string();
@@ -550,7 +550,7 @@ async fn handle_request(
                 .cloned()
                 .ok_or_else(|| anyhow!("missing trace field"));
             match trace_value.and_then(|value| {
-                serde_json::from_value::<jcode_mobile_core::ReplayTrace>(value).map_err(Into::into)
+                serde_json::from_value::<carpai_mobile_core::ReplayTrace>(value).map_err(Into::into)
             }) {
                 Ok(expected) => match expected.assert_replays() {
                     Err(err) => Err(err),
@@ -659,7 +659,7 @@ fn required_i32(params: &Value, field: &str) -> Result<i32> {
 }
 
 fn text_action_for_node(
-    state: &jcode_mobile_core::SimulatorState,
+    state: &carpai_mobile_core::SimulatorState,
     node_id: &str,
     text: &str,
     append: bool,
@@ -692,7 +692,7 @@ fn text_action_for_node(
 }
 
 fn keypress_action(
-    state: &jcode_mobile_core::SimulatorState,
+    state: &carpai_mobile_core::SimulatorState,
     node_id: &str,
     key: &str,
 ) -> Result<Option<SimulatorAction>> {

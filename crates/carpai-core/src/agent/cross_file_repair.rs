@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use tracing::info;
 
-use jcode_cross_file_repair::{
+use carpai_cross_file_repair::{
     AstEdit, AstEditOp, CrossFileRepairEngine, LanguageKind, TreeSitterAstAdapter, TypeChecker,
 };
 

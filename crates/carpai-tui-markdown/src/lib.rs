@@ -721,7 +721,7 @@ fn rendered_rule_width(max_width: Option<usize>) -> usize {
 }
 
 // Colors matching ui.rs palette
-use jcode_tui_workspace::color_support::rgb;
+use carpai_tui_workspace::color_support::rgb;
 fn code_bg() -> Color {
     rgb(45, 45, 45)
 }

@@ -6,7 +6,7 @@
 //! - Cache effectiveness
 //! - Multi-language support
 
-use jcode_completion::*;
+use carpai_completion::*;
 use std::time::Instant;
 
 /// Test helper: Create a mock completion provider
@@ -229,7 +229,7 @@ async fn test_collab_aware_completer() {
 
 #[tokio::test]
 async fn test_semantic_search() {
-    use jcode_completion::{CodeSnippet, SemanticCompleter, SemanticConfig};
+    use carpai_completion::{CodeSnippet, SemanticCompleter, SemanticConfig};
 
     let config = SemanticConfig::default();
     let completer = SemanticCompleter::new(config);
@@ -254,7 +254,7 @@ async fn test_semantic_search() {
 
 #[tokio::test]
 async fn test_metrics_collection() {
-    use jcode_completion::metrics::get_metrics;
+    use carpai_completion::metrics::get_metrics;
 
     let metrics = get_metrics();
     metrics.reset();
@@ -369,7 +369,7 @@ async fn benchmark_ast_parsing() {
 
 #[tokio::test]
 async fn benchmark_embedding_generation() {
-    use jcode_completion::{EmbeddingModelConfig, FallbackEmbeddingModel};
+    use carpai_completion::{EmbeddingModelConfig, FallbackEmbeddingModel};
 
     let config = EmbeddingModelConfig::default();
     let model = FallbackEmbeddingModel::new(config);

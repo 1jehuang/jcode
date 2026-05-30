@@ -7,7 +7,7 @@ authors.workspace = true
 license.workspace = true
 
 [lib]
-name = "jcode_tool_core"
+name = "carpai_tool_core"
 path = "src/lib.rs"
 
 [dependencies]

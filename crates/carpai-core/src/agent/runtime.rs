@@ -22,7 +22,7 @@ use crate::compilation_engine::{
 use crate::claude_agent_port::{
     PlanManager, RetryHook,
 };
-use jcode_tool_core::{
+use carpai_tool_core::{
     SubAgentPool, SubAgentConfig, SubAgentTask, SubAgentResult,
     SubAgentId, SubAgentProgress, AgentRunner,
 };

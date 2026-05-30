@@ -1,10 +1,10 @@
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
-use jcode_mobile_core::{
+use carpai_mobile_core::{
     ReplayTrace, ScenarioName, ScreenshotSnapshot, SimulatorAction, SimulatorState, SimulatorStore,
     VisualScene,
 };
-use jcode_mobile_sim::{
+use carpai_mobile_sim::{
     AutomationRequest, default_socket_path, request_status, run_server, send_request,
 };
 use serde_json::{Value, json};
@@ -275,7 +275,7 @@ async fn main() -> Result<()> {
         }
         Command::Preview { socket, scenario } => {
             let scene = resolve_preview_scene(socket, &scenario).await?;
-            jcode_mobile_sim::gpu_preview::run_preview(scene)
+            carpai_mobile_sim::gpu_preview::run_preview(scene)
         }
         Command::PreviewMesh {
             socket,
@@ -283,7 +283,7 @@ async fn main() -> Result<()> {
             output,
         } => {
             let scene = resolve_preview_scene(socket, &scenario).await?;
-            let mesh = jcode_mobile_sim::gpu_preview::build_preview_mesh(&scene);
+            let mesh = carpai_mobile_sim::gpu_preview::build_preview_mesh(&scene);
             write_or_print_json(serde_json::to_value(mesh)?, output)
         }
         Command::Render { socket, output } => {

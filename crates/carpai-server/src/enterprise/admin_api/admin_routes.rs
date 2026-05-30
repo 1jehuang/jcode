@@ -22,7 +22,7 @@ use axum::{
     Json, Router,
     middleware,
 };
-use jcode_auth::rbac::{Role, Permission, PermissionContext};
+use carpai_auth::rbac::{Role, Permission, PermissionContext};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 

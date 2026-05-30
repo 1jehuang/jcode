@@ -4,13 +4,13 @@ use crate::spawn_on;
 
 impl Server {
     /// Initialize GPU scheduler with auto-detection
-    fn initialize_gpu_scheduler() -> Option<Arc<jcode_unified_scheduler::UnifiedScheduler>> {
+    fn initialize_gpu_scheduler() -> Option<Arc<carpai_unified_scheduler::UnifiedScheduler>> {
         use tracing::info;
 
         // Try to detect GPUs using NVML (if feature enabled)
         #[cfg(feature = "gpu-discovery")]
         {
-            match jcode_unified_scheduler::gpu_discovery::discover_gpus_nvml() {
+            match carpai_unified_scheduler::gpu_discovery::discover_gpus_nvml() {
                 Ok(topology) => {
                     if topology.gpus.is_empty() {
                         info!("No NVIDIA GPUs detected, GPU scheduling disabled");
@@ -23,13 +23,13 @@ impl Server {
                     );
 
                     // Create scheduler config with GPU support
-                    let config = jcode_unified_scheduler::SchedulerConfig {
+                    let config = carpai_unified_scheduler::SchedulerConfig {
                         gpu_balance_strategy: "balanced".to_string(), // balanced | latency | throughput | power
                         enable_gpu_inference: true,
                         ..Default::default()
                     };
 
-                    let scheduler = Arc::new(jcode_unified_scheduler::UnifiedScheduler::new(config));
+                    let scheduler = Arc::new(carpai_unified_scheduler::UnifiedScheduler::new(config));
 
                     // Log GPU details
                     for gpu in &topology.gpus {
@@ -101,7 +101,7 @@ impl Server {
         // LSP manager will be initialized on-demand when needed
         let (lsp_manager, lsp_event_bridge, conflict_detector) = {
             // Try to create LSP manager if we can
-            let manager = Arc::new(jcode_lsp::LspServerManager::new());
+            let manager = Arc::new(carpai_lsp::LspServerManager::new());
             let lsp_manager = Some(Arc::clone(&manager));
             let conflict_detector = Some(Arc::new(SymbolConflictDetector::new(manager)));
             (lsp_manager, None, conflict_detector)
@@ -195,7 +195,7 @@ impl Server {
     }
 
     /// Get the LSP server manager if available
-    pub fn lsp_manager(&self) -> Option<Arc<jcode_lsp::LspServerManager>> {
+    pub fn lsp_manager(&self) -> Option<Arc<carpai_lsp::LspServerManager>> {
         self.lsp_manager.clone()
     }
 
@@ -215,7 +215,7 @@ impl Server {
     /// for a specific swarm session. Call this when a swarm session needs LSP support.
     pub async fn enable_lsp_features(
         &mut self,
-        swarm_channel: Arc<RwLock<jcode_swarm_core::ChannelIndex>>,
+        swarm_channel: Arc<RwLock<carpai_swarm_core::ChannelIndex>>,
         swarm_id: String,
     ) -> Result<(), anyhow::Error> {
         use tracing::info;
@@ -223,7 +223,7 @@ impl Server {
         // Create LSP manager if not already present
         if self.lsp_manager.is_none() {
             info!("Initializing LSP server manager");
-            let manager = Arc::new(jcode_lsp::LspServerManager::new());
+            let manager = Arc::new(carpai_lsp::LspServerManager::new());
             self.lsp_manager = Some(manager);
         }
 

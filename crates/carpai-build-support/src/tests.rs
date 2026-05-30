@@ -12,12 +12,12 @@ fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
     let _guard = test_env_lock();
     let temp_home = tempfile::tempdir().expect("tempdir");
     let prev_home = std::env::var_os("JCODE_HOME");
-    jcode_core::env::set_var("JCODE_HOME", temp_home.path());
+    carpai_core::env::set_var("JCODE_HOME", temp_home.path());
     let result = f();
     if let Some(prev_home) = prev_home {
-        jcode_core::env::set_var("JCODE_HOME", prev_home);
+        carpai_core::env::set_var("JCODE_HOME", prev_home);
     } else {
-        jcode_core::env::remove_var("JCODE_HOME");
+        carpai_core::env::remove_var("JCODE_HOME");
     }
     result
 }
@@ -193,7 +193,7 @@ fn test_client_update_candidate_prefers_dev_binary_for_selfdev() {
     let _guard = test_env_lock();
     let temp_home = tempfile::tempdir().expect("tempdir");
     let prev_home = std::env::var_os("JCODE_HOME");
-    jcode_core::env::set_var("JCODE_HOME", temp_home.path());
+    carpai_core::env::set_var("JCODE_HOME", temp_home.path());
 
     let version = "test-current";
     let version_binary =
@@ -209,9 +209,9 @@ fn test_client_update_candidate_prefers_dev_binary_for_selfdev() {
     );
 
     if let Some(prev_home) = prev_home {
-        jcode_core::env::set_var("JCODE_HOME", prev_home);
+        carpai_core::env::set_var("JCODE_HOME", prev_home);
     } else {
-        jcode_core::env::remove_var("JCODE_HOME");
+        carpai_core::env::remove_var("JCODE_HOME");
     }
 }
 

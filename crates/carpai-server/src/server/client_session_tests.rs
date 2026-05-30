@@ -15,7 +15,7 @@ use crate::server::{
 use crate::tool::Registry;
 use anyhow::Result;
 use async_trait::async_trait;
-use jcode_agent_runtime::InterruptSignal;
+use carpai_agent_runtime::InterruptSignal;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -44,8 +44,8 @@
 //! | Progress yield | yield from generator | mpsc channel + async iterator |
 //! | Ordering guarantee | Generator preserves order | Ordered result buffer |
 
-use jcode_message_types::{ContentBlock, Message, Role, ToolCall};
-use jcode_tool_types::ToolOutput;
+use carpai_message_types::{ContentBlock, Message, Role, ToolCall};
+use carpai_tool_types::ToolOutput;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;

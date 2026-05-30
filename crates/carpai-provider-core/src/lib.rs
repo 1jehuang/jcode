@@ -41,7 +41,7 @@ pub use thinking::{
 use anyhow::Result;
 use async_trait::async_trait;
 use futures::Stream;
-use jcode_message_types::{
+use carpai_message_types::{
     ContentBlock, Message, Role, StreamEvent, ToolDefinition, messages_with_dynamic_system_context,
 };
 use serde::{Deserialize, Serialize};

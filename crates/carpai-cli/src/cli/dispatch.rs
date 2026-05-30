@@ -65,7 +65,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 use crate::enterprise::quota::UsageTracker;
                 use crate::enterprise::priority::PriorityRuleEngine;
                 use crate::enterprise::enterprise::EnterpriseServerState;
-                use jcode_unified_scheduler::{UnifiedScheduler, SchedulerConfig, NodeHardwareInfo};
+                use carpai_unified_scheduler::{UnifiedScheduler, SchedulerConfig, NodeHardwareInfo};
                 use tokio::sync::RwLock;
                 use std::collections::HashMap;
                 use tracing::info;

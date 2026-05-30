@@ -10,7 +10,7 @@ use std::time::Duration;
 use crate::abort_controller::{AbortController, AbortReason, AbortSignal};
 use crate::model_fallback::FallbackTrigger;
 use crate::{ABORT_GRACE_PERIOD_MS, MAX_PARALLEL_TOOLS};
-use jcode_types::*;
+use carpai_types::*;
 
 /// 工具执行结果
 #[derive(Debug, Clone, Serialize, Deserialize)]

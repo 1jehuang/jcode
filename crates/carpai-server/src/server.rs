@@ -87,8 +87,8 @@ use crate::runtime_memory_log::{
 use crate::tool::selfdev::ReloadContext;
 use crate::transport::Listener;
 use anyhow::Result;
-use jcode_agent_runtime::{InterruptSignal, SoftInterruptSource};
-use jcode_swarm_core::{
+use carpai_agent_runtime::{InterruptSignal, SoftInterruptSource};
+use carpai_swarm_core::{
     append_swarm_completion_report_instructions, format_structured_completion_report,
     summarize_plan_items, truncate_detail,
 };
@@ -442,7 +442,7 @@ pub struct Server {
     /// Real-time collaboration server for multi-user editing sessions.
     collab_server: Arc<collab::CollaborationServer>,
     /// Optional LSP server manager for language intelligence features.
-    lsp_manager: Option<Arc<jcode_lsp::LspServerManager>>,
+    lsp_manager: Option<Arc<carpai_lsp::LspServerManager>>,
     /// Optional LSP event bridge that forwards diagnostics to Swarm channels.
     lsp_event_bridge: Option<Arc<LspEventBridge>>,
     /// Optional symbol conflict detector for Swarm task scheduling.
@@ -450,7 +450,7 @@ pub struct Server {
     /// Backpressure controller to prevent overload cascading failures
     backpressure_controller: Arc<crate::backpressure::BackpressureController>,
     /// GPU load balancer scheduler (optional, activated when GPUs available)
-    gpu_scheduler: Option<Arc<jcode_unified_scheduler::UnifiedScheduler>>,
+    gpu_scheduler: Option<Arc<carpai_unified_scheduler::UnifiedScheduler>>,
 }
 
 mod server_impl;

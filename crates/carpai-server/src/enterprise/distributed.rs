@@ -13,7 +13,7 @@
 //! - `jcode-unified-scheduler::water_filling`: 水填负载均衡
 
 use crate::enterprise::config::EnterpriseConfig;
-use jcode_unified_scheduler::{
+use carpai_unified_scheduler::{
     layer_allocator::LayerAllocator,
     request_router::RequestRouter,
     resource_node::NodeManager,
@@ -261,7 +261,7 @@ impl DistributedInferenceScheduler {
     }
 
     /// 故障转移：当节点失效时自动切换到备用节点
-    pub async fn failover(&self, failed_node_id: jcode_unified_scheduler::NodeId) -> anyhow::Result<Option<InferenceRoute>> {
+    pub async fn failover(&self, failed_node_id: carpai_unified_scheduler::NodeId) -> anyhow::Result<Option<InferenceRoute>> {
         let nodes = { let m = self.node_manager.read().await; m.active_node_list() };
         
         // 排除故障节点，选择下一个最佳节点
@@ -318,7 +318,7 @@ impl DistributedInferenceScheduler {
 /// 节点健康状态
 #[derive(Debug, Clone)]
 pub struct NodeHealthStatus {
-    pub node_id: jcode_unified_scheduler::NodeId,
+    pub node_id: carpai_unified_scheduler::NodeId,
     pub is_healthy: bool,
     pub latency_ms: f64,
     pub load_ratio: f64,
@@ -328,7 +328,7 @@ pub struct NodeHealthStatus {
 #[derive(Debug,Clone)]
 pub struct InferenceRoute {
     pub model_name: String,
-    pub target_node: Option<jcode_unified_scheduler::NodeId>,
-    pub layer_assignments: Vec<(jcode_unified_scheduler::NodeId, u32)>,
+    pub target_node: Option<carpai_unified_scheduler::NodeId>,
+    pub layer_assignments: Vec<(carpai_unified_scheduler::NodeId, u32)>,
     pub total_layers: u32,
 }

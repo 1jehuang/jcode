@@ -12,9 +12,9 @@ mod tool_discovery;
 
 use anyhow::Result;
 use async_trait::async_trait;
-use jcode_agent_runtime::InterruptSignal;
-use jcode_message_types::ToolDefinition;
-use jcode_tool_types::ToolOutput;
+use carpai_agent_runtime::InterruptSignal;
+use carpai_message_types::ToolDefinition;
+use carpai_tool_types::ToolOutput;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 

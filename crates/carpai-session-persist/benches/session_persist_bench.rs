@@ -1,5 +1,5 @@
 use criterion::{Criterion, criterion_group, criterion_main};
-use jcode_session_persist::SessionStore;
+use carpai_session_persist::SessionStore;
 use tempfile::tempdir;
 use uuid::Uuid;
 

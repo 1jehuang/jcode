@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) use jcode_tui_messages::{centered_wrap_width, left_pad_lines_for_centered_mode};
+pub(super) use carpai_tui_messages::{centered_wrap_width, left_pad_lines_for_centered_mode};
 
 pub(crate) fn get_cached_message_lines<F>(
     msg: &DisplayMessage,
@@ -11,11 +11,11 @@ pub(crate) fn get_cached_message_lines<F>(
 where
     F: FnOnce(&DisplayMessage, u16, crate::config::DiffDisplayMode) -> Vec<Line<'static>>,
 {
-    jcode_tui_messages::get_cached_message_lines(
+    carpai_tui_messages::get_cached_message_lines(
         msg,
         width,
         diff_mode,
-        jcode_tui_messages::MessageCacheContext {
+        carpai_tui_messages::MessageCacheContext {
             diagram_mode: crate::config::config().display.diagram_mode,
             centered: markdown::center_code_blocks(),
             mermaid_epoch: crate::tui::mermaid::deferred_render_epoch(),

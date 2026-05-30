@@ -15,7 +15,7 @@ use axum::{
     Router,
 };
 use carpai_sdk::types::{CompletionRequest, CompletionResponse};
-use jcode_completion::CompletionProvider;
+use carpai_completion::CompletionProvider;
 use serde_json::json;
 use std::sync::Arc;
 use tower_http::cors::{Any, CorsLayer};

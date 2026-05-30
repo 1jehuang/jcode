@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use chrono::{DateTime, Utc};
 
 // 复用 CarpAI 核心 auth crate 的 JWT + RBAC
-pub use jcode_auth::jwt::{JwtManager, JwtClaims};
-pub use jcode_auth::rbac::{RbacEngine, Permission, PermissionContext};
+pub use carpai_auth::jwt::{JwtManager, JwtClaims};
+pub use carpai_auth::rbac::{RbacEngine, Permission, PermissionContext};
 
 // ============ 企业独有类型（CarpAI 核心 auth 没有的）============
 

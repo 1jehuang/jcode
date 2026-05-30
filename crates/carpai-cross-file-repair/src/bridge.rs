@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::ast::{AstAdapter, AstEdit, AstEditOp, AstNode, TreeSitterAstAdapter};
-use jcode_multi_file_edit::{FileEditOp, FileOperation, FileSet};
+use carpai_multi_file_edit::{FileEditOp, FileOperation, FileSet};
 
 /// Bridge converter: AstEdit -> FileSet
 pub struct EditBridge {

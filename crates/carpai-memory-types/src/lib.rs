@@ -278,7 +278,7 @@ impl MemoryEntry {
         let now = Utc::now();
         let content = content.into();
         Self {
-            id: jcode_core::id::new_id("mem"),
+            id: carpai_core::id::new_id("mem"),
             category,
             search_text: normalize_memory_search_text(&content, &[]),
             content,

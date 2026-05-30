@@ -3,7 +3,7 @@
 //! This example demonstrates how to configure and use the complete
 //! enterprise security stack for CarpAI.
 
-use jcode_auth::*;
+use carpai_auth::*;
 use std::sync::Arc;
 
 #[tokio::main]

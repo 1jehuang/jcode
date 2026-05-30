@@ -3,7 +3,7 @@
 //! DashScope 使用 OpenAI 兼容 API，详见:
 //! https://help.aliyun.com/zh/model-studio/developer-reference/use-qwen-by-chat-completions
 
-use jcode_message_types::Message;
+use carpai_message_types::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

@@ -1,4 +1,4 @@
-use jcode_message_types::{ContentBlock, Message, Role};
+use carpai_message_types::{ContentBlock, Message, Role};
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 

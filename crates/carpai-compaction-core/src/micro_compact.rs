@@ -42,7 +42,7 @@
 //! Called in `turn_loops.rs` just before building the API payload, after memory injection.
 //! The function mutates messages in-place and returns stats about what was cleared.
 
-use jcode_message_types::{ContentBlock, Message, Role};
+use carpai_message_types::{ContentBlock, Message, Role};
 use std::collections::HashSet;
 use std::time::SystemTime;
 
@@ -343,7 +343,7 @@ impl Default for MicroCompactor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jcode_message_types::ContentBlock;
+    use carpai_message_types::ContentBlock;
 
     fn make_assistant_msg(tool_name: &str, tool_id: &str, ts_secs: u64) -> Message {
         Message {

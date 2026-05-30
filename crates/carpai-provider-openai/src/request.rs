@@ -1,8 +1,8 @@
-use jcode_message_types::{
+use carpai_message_types::{
     ContentBlock, Message as ChatMessage, Role, TOOL_OUTPUT_MISSING_TEXT, ToolDefinition,
     sanitize_tool_id,
 };
-use jcode_provider_core::openai_schema::{
+use carpai_provider_core::openai_schema::{
     openai_compatible_schema, schema_supports_strict, strict_normalize_schema,
 };
 use serde_json::Value;
@@ -534,7 +534,7 @@ pub fn build_responses_input_with_logger(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jcode_message_types::ToolDefinition;
+    use carpai_message_types::ToolDefinition;
     use serde_json::json;
 
     #[test]

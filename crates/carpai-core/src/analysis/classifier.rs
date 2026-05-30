@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow};
 use futures::StreamExt;
-use jcode_message_types::Message;
-use jcode_provider_core::{EventStream, Provider};
+use carpai_message_types::Message;
+use carpai_provider_core::{EventStream, Provider};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -220,7 +220,7 @@ impl LlmClassifier {
         provider: &dyn Provider,
         request: &ClassificationRequest,
     ) -> Result<ClassificationResponse> {
-        use jcode_message_types::StreamEvent;
+        use carpai_message_types::StreamEvent;
 
         let system_prompt = self.build_classifier_system_prompt().await;
         let user_prompt = self.build_classifier_user_prompt(request);

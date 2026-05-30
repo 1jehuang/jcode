@@ -14,8 +14,8 @@ use crate::enterprise::{
     quota::{UsageTracker, SharedUsageTracker, QuotaPolicy, UsageTier},
 };
 use carpai_core::completion::cache_aware::PrefixSnapshot;
-use jcode_llm::{LlmProvider, LlmProviderFactory, OpenAiCompatibleProvider, config::LlmConfig};
-use jcode_unified_scheduler::{UnifiedScheduler, SchedulerConfig, NodeHardwareInfo};
+use carpai_llm::{LlmProvider, LlmProviderFactory, OpenAiCompatibleProvider, config::LlmConfig};
+use carpai_unified_scheduler::{UnifiedScheduler, SchedulerConfig, NodeHardwareInfo};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -212,7 +212,7 @@ impl EnterpriseServer {
             .map(|m| m.total as f64 / 1024.0 / 1024.0)
             .unwrap_or(16.0);
         let cpu_cores = num_cpus::get_physical() as u32;
-        let node_hw = jcode_unified_scheduler::NodeHardwareInfo {
+        let node_hw = carpai_unified_scheduler::NodeHardwareInfo {
             node_id: uuid::Uuid::new_v4(),
             num_gpus: 0,
             gpu_name: "CPU-only".into(),
@@ -348,18 +348,18 @@ impl EnterpriseServer {
         // 5. 启动 gRPC 服务（CarpVoid / IDE 客户端接入）
         let grpc_addr = format!("{}:{}", config.server.bind, config.server.grpc_port)
             .parse::<std::net::SocketAddr>()?;
-        let grpc_state = jcode_grpc::LlmServerState::new(
+        let grpc_state = carpai_grpc::LlmServerState::new(
             // 使用第一个可用 provider 作为默认
             state.providers.read().await.values().next().cloned()
                 .unwrap_or_else(|| LlmProviderFactory::create_provider(
-                    jcode_llm::config::LlmConfig::deepseek_chat()
+                    carpai_llm::config::LlmConfig::deepseek_chat()
                 ))
         );
         // 注册所有已加载的 provider
         for (name, provider) in state.providers.read().await.iter() {
             grpc_state.register_provider(name.clone(), provider.clone());
         }
-        let grpc_service = jcode_grpc::LlmServiceImpl::new(Arc::new(grpc_state));
+        let grpc_service = carpai_grpc::LlmServiceImpl::new(Arc::new(grpc_state));
         tokio::spawn(async move {
             info!("🌐 gRPC: http://{}", grpc_addr);
             match tonic::transport::Server::builder()

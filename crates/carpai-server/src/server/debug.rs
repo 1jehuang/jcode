@@ -27,7 +27,7 @@ use crate::protocol::{Request, ServerEvent, TranscriptMode, decode_request, enco
 use crate::provider::Provider;
 use crate::transport::Stream;
 use anyhow::Result;
-use jcode_agent_runtime::InterruptSignal;
+use carpai_agent_runtime::InterruptSignal;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;

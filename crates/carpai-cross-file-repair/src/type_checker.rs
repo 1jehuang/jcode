@@ -1,7 +1,7 @@
 /// Type-checker bridge -- runs `cargo check` for Rust, uses LSP for other languages.
 
 #[cfg(feature = "lsp-bridge")]
-use jcode_lsp::LspServerManager;
+use carpai_lsp::LspServerManager;
 #[cfg(feature = "lsp-bridge")]
 use std::sync::Arc;
 

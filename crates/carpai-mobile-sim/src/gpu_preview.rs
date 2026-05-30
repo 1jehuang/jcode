@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
-use jcode_mobile_core::{UiRect, VisualPrimitive, VisualScene};
+use carpai_mobile_core::{UiRect, VisualPrimitive, VisualScene};
 use serde::{Deserialize, Serialize};
 use wgpu::util::DeviceExt;
 use wgpu::{CompositeAlphaMode, PresentMode, SurfaceError, TextureUsages};
@@ -791,7 +791,7 @@ fn bitmap_glyph(ch: char) -> Option<[u8; 7]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jcode_mobile_core::{ScenarioName, SimulatorState, SimulatorStore};
+    use carpai_mobile_core::{ScenarioName, SimulatorState, SimulatorStore};
 
     #[test]
     fn preview_mesh_is_deterministic_triangle_list_from_visual_scene() {

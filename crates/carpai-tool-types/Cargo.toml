@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [lib]
-name = "jcode_tool_types"
+name = "carpai_tool_types"
 path = "src/lib.rs"
 
 [dependencies]

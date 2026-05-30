@@ -21,8 +21,8 @@
 //! bridge.start().await;  // runs in background
 //! ```
 
-use jcode_lsp::{LspOperations, LspServerManager};
-use jcode_swarm_core::ChannelIndex;
+use carpai_lsp::{LspOperations, LspServerManager};
+use carpai_swarm_core::ChannelIndex;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{debug, info};

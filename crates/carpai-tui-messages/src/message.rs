@@ -1,4 +1,4 @@
-use jcode_message_types::ToolCall;
+use carpai_message_types::ToolCall;
 use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};

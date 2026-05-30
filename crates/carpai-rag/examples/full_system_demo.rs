@@ -10,7 +10,7 @@
 //! 3. 确保修改不会破坏现有功能
 //! 4. 添加调试断点以便后续观察
 
-use jcode_rag::{
+use carpai_rag::{
     DebuggingConfig,
     EditingConfig,
 
@@ -82,7 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         auto_backup: true,
         backup_dir: PathBuf::from(".jcode/backups"),
         enable_conflict_detection: true,
-        conflict_resolution_strategy: jcode_rag::editing_layer::ConflictStrategy::Abort,
+        conflict_resolution_strategy: carpai_rag::editing_layer::ConflictStrategy::Abort,
         ..Default::default()
     }));
 
@@ -93,7 +93,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         enable_compilation_check: true,
         enable_test_execution: false, // 演示中不实际运行测试
         enable_linting: true,
-        error_handling: jcode_rag::validation_layer::ErrorHandlingPolicy::CollectAll,
+        error_handling: carpai_rag::validation_layer::ErrorHandlingPolicy::CollectAll,
         ..Default::default()
     }));
 
@@ -104,7 +104,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         enable_log_injection: true,
         enable_breakpoint_management: true,
         enable_execution_tracing: true,
-        default_log_level: jcode_rag::LogLevel::Debug,
+        default_log_level: carpai_rag::LogLevel::Debug,
         max_injections_per_file: 10,
         ..Default::default()
     }));
@@ -186,7 +186,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// 打印手术结果详情
-fn print_surgical_result(result: &jcode_rag::SurgicalResult) {
+fn print_surgical_result(result: &carpai_rag::SurgicalResult) {
     println!("╔══════════════════════════════════════════════════════╗");
     println!("║           SURGICAL RESULT REPORT                    ║");
     println!("╠══════════════════════════════════════════════════════╣");
@@ -221,7 +221,7 @@ fn print_surgical_result(result: &jcode_rag::SurgicalResult) {
 
         // 显示关键信息
         match &phase.output {
-            jcode_rag::PhaseOutput::IndexingOutput {
+            carpai_rag::PhaseOutput::IndexingOutput {
                 symbols_found,
                 files_indexed,
                 ..
@@ -231,7 +231,7 @@ fn print_surgical_result(result: &jcode_rag::SurgicalResult) {
                     symbols_found, files_indexed
                 );
             }
-            jcode_rag::PhaseOutput::RetrievalOutput {
+            carpai_rag::PhaseOutput::RetrievalOutput {
                 context_windows, ..
             } => {
                 for ctx in context_windows {
@@ -242,7 +242,7 @@ fn print_surgical_result(result: &jcode_rag::SurgicalResult) {
                     );
                 }
             }
-            jcode_rag::PhaseOutput::EditingOutput {
+            carpai_rag::PhaseOutput::EditingOutput {
                 diffs_generated,
                 files_modified,
                 ..
@@ -253,7 +253,7 @@ fn print_surgical_result(result: &jcode_rag::SurgicalResult) {
                     files_modified.len()
                 );
             }
-            jcode_rag::PhaseOutput::ValidationOutput {
+            carpai_rag::PhaseOutput::ValidationOutput {
                 compilation_results,
                 test_results,
                 ..
@@ -265,7 +265,7 @@ fn print_surgical_result(result: &jcode_rag::SurgicalResult) {
                     test_results.len()
                 );
             }
-            jcode_rag::PhaseOutput::DebuggingOutput {
+            carpai_rag::PhaseOutput::DebuggingOutput {
                 logs_injected,
                 breakpoints_set,
                 traces_captured,
@@ -322,12 +322,12 @@ fn print_surgical_result(result: &jcode_rag::SurgicalResult) {
 struct DummyStringSearcher;
 
 #[async_trait::async_trait]
-impl jcode_rag::retrieval_layer::StringSearchProvider for DummyStringSearcher {
+impl carpai_rag::retrieval_layer::StringSearchProvider for DummyStringSearcher {
     async fn search(
         &self,
         _pattern: &str,
-        _options: &jcode_rag::retrieval_layer::GrepConfig,
-    ) -> Result<Vec<jcode_rag::retrieval_layer::RawSearchResult>, anyhow::Error> {
+        _options: &carpai_rag::retrieval_layer::GrepConfig,
+    ) -> Result<Vec<carpai_rag::retrieval_layer::RawSearchResult>, anyhow::Error> {
         // 返回空结果用于演示
         Ok(Vec::new())
     }

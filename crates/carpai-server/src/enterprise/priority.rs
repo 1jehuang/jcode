@@ -86,7 +86,7 @@ impl std::fmt::Display for EnterprisePriority {
     }
 }
 
-impl From<EnterprisePriority> for jcode_unified_scheduler::TaskPriority {
+impl From<EnterprisePriority> for carpai_unified_scheduler::TaskPriority {
     fn from(p: EnterprisePriority) -> Self {
         match p {
             EnterprisePriority::Realtime => Self::Critical,

@@ -1,7 +1,7 @@
 //! Storage utilities — bridge to jcode-storage
 //! Migrated from root src/storage.rs for session.rs compatibility
 
-pub use jcode_storage::*;
+pub use carpai_storage::*;
 
 use serde::de::DeserializeOwned;
 use std::path::Path;

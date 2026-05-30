@@ -112,7 +112,7 @@ async fn test_lsp_client_startup(config: &TestConfig) -> TestDetail {
     info!("Test: LSP Client Startup");
 
     // 尝试创建 LSP Client（如果 rust-analyzer 可用）
-    match jcode_lsp::LspClient::new(
+    match carpai_lsp::LspClient::new(
         "test-rust-analyzer",
         "rust-analyzer",
         &["--log-info"],

@@ -849,7 +849,7 @@ impl App {
 
     /// Initialize the Inline Completion Engine
     pub fn init_completion_engine(&mut self) {
-        use jcode_completion::CompletionEngine;
+        use carpai_completion::CompletionEngine;
         
         // Create a provider for completion (reuse existing provider if possible)
         // Note: self.provider is Arc<dyn Provider>, needs adapter to jcode_completion::CompletionProvider
@@ -871,7 +871,7 @@ impl App {
     
     /// Create a CompletionProvider adapter from the current LLM provider
     /// TODO: Implement proper adapter when Provider trait alignment is resolved
-    fn create_completion_provider(&self) -> Option<Box<dyn jcode_completion::CompletionProvider>> {
+    fn create_completion_provider(&self) -> Option<Box<dyn carpai_completion::CompletionProvider>> {
         None
     }
 

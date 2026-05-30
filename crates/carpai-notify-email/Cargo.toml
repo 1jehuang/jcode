@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [lib]
-name = "jcode_notify_email"
+name = "carpai_notify_email"
 path = "src/lib.rs"
 
 [dependencies]

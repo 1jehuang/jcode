@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
-use jcode_message_types::ToolCall;
-use jcode_session_types::SessionStatus;
+use carpai_message_types::ToolCall;
+use carpai_session_types::SessionStatus;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
