@@ -3,6 +3,7 @@
 //! This module contains all memory-related business logic implementations.
 
 pub mod advanced;
+pub mod auto_dream;
 pub mod agent;
 pub mod compaction;
 pub mod core_types;

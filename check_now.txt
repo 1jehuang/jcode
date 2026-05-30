@@ -1,0 +1,7 @@
+    Blocking waiting for file lock on package cache
+error: cyclic package dependency: package `carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)` depends on itself. Cycle:
+package `carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)`
+    ... which satisfies path dependency `carpai-core` (locked to 0.1.0) of package `carpai-memory-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-memory-types)`
+    ... which satisfies path dependency `carpai-memory-types` of package `carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)`
+    ... which satisfies path dependency `carpai-core` (locked to 0.1.0) of package `carpai-build-support v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-build-support)`
+    ... which satisfies path dependency `carpai-build-support` of package `carpai v1.0.0 (D:\studying\Codecargo\CarpAI)`
