@@ -227,12 +227,12 @@ fn auth_status_check_fast_ignores_expired_full_cache() {
 fn copilot_recent_token_exchange_failure_is_not_auto_usable() {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = std::env::var_os("CARPAI_HOME");
     let prev_copilot_token = std::env::var_os("COPILOT_GITHUB_TOKEN");
     let prev_gh_token = std::env::var_os("GH_TOKEN");
     let prev_github_token = std::env::var_os("GITHUB_TOKEN");
 
-    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::set_var("CARPAI_HOME", temp.path());
     crate::env::remove_var("COPILOT_GITHUB_TOKEN");
     crate::env::remove_var("GH_TOKEN");
     crate::env::remove_var("GITHUB_TOKEN");
@@ -272,7 +272,7 @@ fn copilot_recent_token_exchange_failure_is_not_auto_usable() {
     assert_eq!(status.copilot, AuthState::Available);
     assert!(status.copilot_has_api_token);
 
-    restore_env_var("JCODE_HOME", prev_home);
+    restore_env_var("CARPAI_HOME", prev_home);
     restore_env_var("COPILOT_GITHUB_TOKEN", prev_copilot_token);
     restore_env_var("GH_TOKEN", prev_gh_token);
     restore_env_var("GITHUB_TOKEN", prev_github_token);
@@ -284,11 +284,11 @@ fn copilot_recent_token_exchange_failure_is_not_auto_usable() {
 fn openrouter_like_status_is_provider_specific() {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = std::env::var_os("CARPAI_HOME");
     let prev_chutes = std::env::var_os("CHUTES_API_KEY");
     let prev_opencode = std::env::var_os("OPENCODE_API_KEY");
 
-    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::set_var("CARPAI_HOME", temp.path());
     crate::env::set_var("CHUTES_API_KEY", "chutes-test-key");
     crate::env::remove_var("OPENCODE_API_KEY");
     AuthStatus::invalidate_cache();
@@ -307,7 +307,7 @@ fn openrouter_like_status_is_provider_specific() {
         "API key (`CHUTES_API_KEY`)".to_string()
     );
 
-    restore_env_var("JCODE_HOME", prev_home);
+    restore_env_var("CARPAI_HOME", prev_home);
     restore_env_var("CHUTES_API_KEY", prev_chutes);
     restore_env_var("OPENCODE_API_KEY", prev_opencode);
     AuthStatus::invalidate_cache();

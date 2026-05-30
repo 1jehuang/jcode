@@ -7,12 +7,12 @@ use anyhow::Result;
 use async_trait::async_trait;
 use std::sync::{Arc, RwLock};
 
-pub struct JcodeProvider {
+pub struct CarpaiProvider {
     inner: MultiProvider,
     selected_model: Arc<RwLock<String>>,
 }
 
-impl JcodeProvider {
+impl CarpaiProvider {
     pub fn new() -> Self {
         crate::subscription_catalog::apply_runtime_env();
         Self::apply_runtime_profile();
@@ -42,14 +42,14 @@ impl JcodeProvider {
     }
 }
 
-impl Default for JcodeProvider {
+impl Default for CarpaiProvider {
     fn default() -> Self {
         Self::new()
     }
 }
 
 #[async_trait]
-impl Provider for JcodeProvider {
+impl Provider for CarpaiProvider {
     async fn complete(
         &self,
         messages: &[Message],
@@ -257,7 +257,7 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
 
         runtime.block_on(async {
-            let provider = JcodeProvider::new();
+            let provider = CarpaiProvider::new();
             assert!(crate::subscription_catalog::is_runtime_mode_enabled());
             assert!(
                 provider
@@ -277,7 +277,7 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
 
         runtime.block_on(async {
-            let provider = JcodeProvider::new();
+            let provider = CarpaiProvider::new();
             assert_eq!(provider.name(), "Jcode Subscription");
             let model = provider.model();
             assert!(

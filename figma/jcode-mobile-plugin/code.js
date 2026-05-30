@@ -34,7 +34,7 @@ async function main() {
   await loadFonts();
 
   const section = figma.createSection();
-  section.name = 'jcode mobile concept';
+  section.name = 'carpai mobile concept';
   figma.currentPage.appendChild(section);
 
   const startX = 0;
@@ -52,7 +52,7 @@ async function main() {
   section.resizeWithoutConstraints((PHONE.width * 3) + (PHONE.gap * 2), PHONE.height + 120);
 
   figma.viewport.scrollAndZoomIntoView([section]);
-  figma.closePlugin('Created jcode mobile concept screens.');
+  figma.closePlugin('Created carpai mobile concept screens.');
 }
 
 async function loadFonts() {
@@ -84,7 +84,7 @@ function buildSectionHeader(parent, x, y) {
   parent.appendChild(eyebrow);
 
   const title = createText({
-    text: 'Current jcode iOS shell, translated into editable Figma screens',
+    text: 'Current carpai iOS shell, translated into editable Figma screens',
     x,
     y: y + 20,
     width: 760,
@@ -151,7 +151,7 @@ function buildOnboarding(frame) {
   frame.appendChild(promptCursor);
 
   frame.appendChild(createText({
-    text: 'jcode', x: 126, y: 232, width: 140,
+    text: 'carpai', x: 126, y: 232, width: 140,
     fontSize: 28, fontFamily: 'Inter', fontStyle: 'Bold', fill: COLORS.textPrimary, align: 'CENTER'
   }));
 
@@ -170,7 +170,7 @@ function buildOnboarding(frame) {
   }));
 
   frame.appendChild(createText({
-    text: 'Run jcode pair on your computer\nto generate a QR code.',
+    text: 'Run carpai pair on your computer\nto generate a QR code.',
     x: 56, y: 440, width: 281,
     fontSize: 13, lineHeight: 20,
     fontFamily: 'Inter', fontStyle: 'Regular', fill: COLORS.textSecondary, align: 'CENTER'
@@ -186,7 +186,7 @@ function buildOnboarding(frame) {
 
   addLabeledInput(frame, 'Host', 'my-macbook', 36, 560, 'server.rack');
   addLabeledInput(frame, 'Port', '7643', 36, 620, 'number');
-  addLabeledInput(frame, 'Pair Code', '6-digit code from jcode pair', 36, 680, 'key.fill');
+  addLabeledInput(frame, 'Pair Code', '6-digit code from carpai pair', 36, 680, 'key.fill');
   addLabeledInput(frame, 'Device Name', 'My iPhone', 36, 740, 'iphone');
 
   const pairButton = roundedRect(36, 788, 321, 48, 14, COLORS.accent);
@@ -204,7 +204,7 @@ function buildChat(frame) {
   frame.appendChild(header);
   frame.appendChild(ellipse(24, 74, 8, 8, COLORS.statusOnline));
   frame.appendChild(createText({
-    text: 'jcode', x: 40, y: 58, width: 160,
+    text: 'carpai', x: 40, y: 58, width: 160,
     fontSize: 17, fontFamily: 'Inter', fontStyle: 'Semi Bold', fill: COLORS.textPrimary
   }));
   frame.appendChild(createText({
@@ -213,7 +213,7 @@ function buildChat(frame) {
   }));
   addPill(frame, 'gpt-5', 307, 62, 62, 24, COLORS.accentDim, COLORS.accent, 'Roboto Mono');
 
-  addSystemBubble(frame, 20, 144, 288, 60, 'Connected to jcode over Tailscale.');
+  addSystemBubble(frame, 20, 144, 288, 60, 'Connected to carpai over Tailscale.');
   addUserBubble(frame, 113, 226, 260, 64, 'Can you summarize the reload path and check the latest build status?');
   addAssistantBubble(frame, 20, 310, 316, 116, 'Yep — I checked the current server reload flow and verified the selfdev hooks.\n\nNext I\'m tightening the handoff and validating the test path.');
 
@@ -340,7 +340,7 @@ function addAssistantBubble(frame, x, y, w, h, text) {
   const bubble = roundedRect(x, y, w, h, 14, COLORS.assistantBubble, COLORS.border);
   frame.appendChild(bubble);
   frame.appendChild(createText({
-    text: 'jcode', x, y: y - 16, width: 48,
+    text: 'carpai', x, y: y - 16, width: 48,
     fontSize: 11, fontFamily: 'Inter', fontStyle: 'Medium', fill: COLORS.textTertiary
   }));
   frame.appendChild(createText({

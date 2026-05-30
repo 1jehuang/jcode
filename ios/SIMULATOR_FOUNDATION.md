@@ -1,4 +1,4 @@
-# jcode Mobile App Simulator Foundation
+# carpai Mobile App Simulator Foundation
 
 This document describes the first simulation slice now checked into the repo.
 
@@ -10,7 +10,7 @@ For the current day-to-day agent workflow, see
 
 ## Product direction
 
-The simulator is intended to be a **Linux-native simulator for the jcode mobile
+The simulator is intended to be a **Linux-native simulator for the carpai mobile
 application itself**. It is not Apple iOS Simulator, not an iPhone mirror, and
 not a substitute for final on-device validation. Its purpose is to let humans
 and AI agents build, run, inspect, test, and iterate on the mobile app without a
@@ -71,7 +71,7 @@ inspection:
 - replay bundles
 - high-level assertions
 - fake backend scenarios
-- integration with jcode debug/tester tooling
+- integration with carpai debug/tester tooling
 
 The goal is for an agent to test autonomously in every way a human would, while
 also having richer semantic APIs than a human has.
@@ -82,7 +82,7 @@ The simulator's authoritative visual model is **not HTML**. HTML may be useful
 as a debugging shell in the future, but it should not define the mobile app's
 look or layout.
 
-`jcode-mobile-core` now emits a serializable `VisualScene` contract:
+`carpai-mobile-core` now emits a serializable `VisualScene` contract:
 
 - schema version and logical point coordinate space
 - viewport dimensions matching the mobile simulator target
@@ -107,7 +107,7 @@ This keeps the future iOS app thin: it should host a surface, forward input to
 Rust, receive Rust scene updates, and draw the same Rust-owned scene model that
 the Linux simulator can render.
 
-`jcode-mobile-sim` now includes the first non-HTML graphics backend:
+`carpai-mobile-sim` now includes the first non-HTML graphics backend:
 
 - `preview-mesh` converts `VisualScene` into deterministic wgpu triangle-list
   vertices for tests and backend contract validation
@@ -121,7 +121,7 @@ draw from the same Rust-owned visual contract intended for iOS.
 
 ## Rust-owned gateway protocol helpers
 
-`jcode-mobile-core::protocol` owns the gateway-facing mobile protocol shapes and
+`carpai-mobile-core::protocol` owns the gateway-facing mobile protocol shapes and
 transport helpers that the future iOS shell can call through FFI:
 
 - `MobileRequest` and `MobileServerEvent` for typed request/event JSON
@@ -164,7 +164,7 @@ Supported baseline scenarios:
 
 ## Fake backend model
 
-The simulator includes a deterministic in-process fake jcode backend for effects
+The simulator includes a deterministic in-process fake carpai backend for effects
 emitted by the mobile core.
 
 Current fake backend behavior:
@@ -175,7 +175,7 @@ Current fake backend behavior:
   `offline` or `unreachable`
 - message sends append `Simulated response to: <message>` and finish the turn
 
-This lets agents validate pairing and chat behavior without a real jcode server,
+This lets agents validate pairing and chat behavior without a real carpai server,
 MacBook, Xcode, Apple iOS Simulator, or iPhone.
 
 ## CLI usage
@@ -463,7 +463,7 @@ Not included yet:
 - live render inspector
 - iOS host integration
 - shared custom renderer backend
-- fake jcode backend that exercises real pairing/WebSocket/protocol flows
+- fake carpai backend that exercises real pairing/WebSocket/protocol flows
 - physical gesture physics beyond deterministic acknowledgement
 - Rust-owned mobile protocol adapters equivalent to the current Swift SDK
 

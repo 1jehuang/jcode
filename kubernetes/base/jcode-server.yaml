@@ -37,7 +37,7 @@ spec:
             - name: JCODE_BIND_ADDR
               value: "0.0.0.0"
             - name: RUST_LOG
-              value: "jcode=info"
+              value: "carpai=info"
             - name: DATABASE_URL
               value: "postgresql://carpai:carpai_dev_password@postgres:5432/carpai"
             - name: VECTOR_STORE_TYPE

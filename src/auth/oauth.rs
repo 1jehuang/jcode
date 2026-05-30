@@ -87,7 +87,7 @@ fn ensure_claude_inference_scope(scopes: &[String], action: &str) -> Result<()> 
     }
 
     anyhow::bail!(
-        "Claude OAuth {} returned a token without the required user:inference scope (scopes: {}). Re-run `jcode login --provider claude` so jcode opens the Claude.ai OAuth flow, or import/use a fresh Claude Code login.",
+        "Claude OAuth {} returned a token without the required user:inference scope (scopes: {}). Re-run `carpai login --provider claude` so carpai opens the Claude.ai OAuth flow, or import/use a fresh Claude Code login.",
         action,
         scopes.join(" ")
     )
@@ -629,7 +629,7 @@ pub fn parse_callback_input_with_state(input: &str) -> Result<(String, String)> 
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "Please paste the full callback URL or query string so jcode can verify the login state."
+                "Please paste the full callback URL or query string so carpai can verify the login state."
             )
         })?;
     Ok((code, state))
@@ -696,7 +696,7 @@ async fn exchange_claude_code_at_url(
         let text = resp.text().await?;
         if status == reqwest::StatusCode::FORBIDDEN && looks_like_cloudflare_challenge(&text) {
             anyhow::bail!(
-                "Token exchange was blocked by Cloudflare before Anthropic returned OAuth tokens. jcode now matches Claude Code's JSON token exchange, but this network/IP is still being challenged. Switch VPN exit IP or network, then retry with `jcode login --provider claude --no-browser` and paste the callback URL."
+                "Token exchange was blocked by Cloudflare before Anthropic returned OAuth tokens. carpai now matches Claude Code's JSON token exchange, but this network/IP is still being challenged. Switch VPN exit IP or network, then retry with `carpai login --provider claude --no-browser` and paste the callback URL."
             );
         }
         anyhow::bail!("Token exchange failed (HTTP {}): {}", status, text);
@@ -906,7 +906,7 @@ pub async fn login_openai(no_browser: bool) -> Result<OAuthTokens> {
     exchange_openai_callback_input(&verifier, trimmed, &state, &redirect_uri).await
 }
 
-/// Save Claude tokens to jcode's credentials file (active account or first numbered account).
+/// Save Claude tokens to carpai's credentials file (active account or first numbered account).
 pub fn save_claude_tokens(tokens: &OAuthTokens) -> Result<()> {
     let label = claude_auth::login_target_label(None)?;
     save_claude_tokens_for_account(tokens, &label)
@@ -983,7 +983,7 @@ pub async fn update_claude_account_profile(
     Ok(email)
 }
 
-/// Load Claude tokens from jcode's credentials file (active account).
+/// Load Claude tokens from carpai's credentials file (active account).
 pub fn load_claude_tokens() -> Result<OAuthTokens> {
     if let Ok(creds) = claude_auth::load_credentials() {
         return Ok(OAuthTokens {
@@ -995,7 +995,7 @@ pub fn load_claude_tokens() -> Result<OAuthTokens> {
         });
     }
 
-    anyhow::bail!("No Claude Max OAuth credentials found. Run 'jcode login --provider claude'.");
+    anyhow::bail!("No Claude Max OAuth credentials found. Run 'carpai login --provider claude'.");
 }
 
 /// Load Claude tokens for a specific stored account label.
@@ -1224,7 +1224,7 @@ async fn refresh_openai_tokens_inner(
             save_openai_tokens_for_account(&oauth_tokens, label)?;
         } else {
             crate::logging::info(
-                "Refreshed OpenAI/Codex tokens from an external source without storing them in jcode auth",
+                "Refreshed OpenAI/Codex tokens from an external source without storing them in carpai auth",
             );
         }
         Ok(oauth_tokens)

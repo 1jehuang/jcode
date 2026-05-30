@@ -286,7 +286,7 @@ impl Workspace {
             mode: InputMode::Navigation,
             surfaces: vec![Surface {
                 id: 1,
-                title: "no jcode sessions found".to_string(),
+                title: "no carpai sessions found".to_string(),
                 body_lines: vec![
                     "start a session in the tui".to_string(),
                     "then restart this desktop prototype".to_string(),

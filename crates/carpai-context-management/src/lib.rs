@@ -1,4 +1,4 @@
-// jcode-context-management
+// carpai-context-management
 // ════════════════════════════════════════════════════════════════
 // 上下文管理与缓存系统 - 移植自 Claude Code
 //

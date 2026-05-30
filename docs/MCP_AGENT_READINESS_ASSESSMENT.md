@@ -243,8 +243,8 @@ rename_symbol(
 - ❌ 无文档同步机制
 
 **已有但未集成**:
-- ✅ `jcode-multi-file-edit`提供原子提交（但未接入）
-- ✅ `jcode-cross-file-repair`提供类型检查（但未接入）
+- ✅ `carpai-multi-file-edit`提供原子提交（但未接入）
+- ✅ `carpai-cross-file-repair`提供类型检查（但未接入）
 
 ---
 
@@ -269,7 +269,7 @@ rename_symbol(
 ```
 
 **已有但未集成**:
-- ✅ `jcode-cross-file-repair::SelfCorrectionLoop`可自主修复
+- ✅ `carpai-cross-file-repair::SelfCorrectionLoop`可自主修复
 - ✅ `TypeChecker`可检测类型错误
 - 🔴 但未在Agent工作流中调用
 

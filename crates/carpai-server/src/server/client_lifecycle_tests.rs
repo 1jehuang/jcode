@@ -375,7 +375,7 @@ async fn lightweight_comm_request_skips_full_session_initialization() {
         event_history,
         event_counter,
         swarm_event_tx,
-        "jcode-test".to_string(),
+        "carpai-test".to_string(),
         "🧪".to_string(),
         mcp_pool,
         shutdown_signals,

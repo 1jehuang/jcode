@@ -1,4 +1,4 @@
-//! # jcode-skills
+//! # carpai-skills
 //! Skills 模式 & 链式调用 — 将复杂开发流程封装成标准技能。
 //!
 //! ## 架构

@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn test_track_and_rewind() {
-        let dir = std::env::temp_dir().join("jcode-test-fh");
+        let dir = std::env::temp_dir().join("carpai-test-fh");
         let _ = fs::create_dir_all(&dir);
 
         let file_path = dir.join("test.txt");
@@ -384,8 +384,8 @@ mod tests {
 
     #[test]
     fn test_copy_backups() {
-        let src = std::env::temp_dir().join("jcode-test-fh-src");
-        let dst = std::env::temp_dir().join("jcode-test-fh-dst");
+        let src = std::env::temp_dir().join("carpai-test-fh-src");
+        let dst = std::env::temp_dir().join("carpai-test-fh-dst");
         let _ = fs::create_dir_all(&src);
 
         let mut fh = FileHistory::new().with_backup_dir(src.clone());

@@ -36,7 +36,7 @@
 - 集群部署架构
 
 ### 3. RBAC权限系统实现
-**文件**: `crates/jcode-enterprise-server/src/auth/rbac.rs`
+**文件**: `crates/carpai-enterprise-server/src/auth/rbac.rs`
 
 **已实现功能**:
 
@@ -115,7 +115,7 @@ impl PolicyEngine {
 ```
 
 ### 4. 审计日志系统实现
-**文件**: `crates/jcode-enterprise-server/src/audit/mod.rs`
+**文件**: `crates/carpai-enterprise-server/src/audit/mod.rs`
 
 **已实现功能**:
 

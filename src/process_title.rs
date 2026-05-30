@@ -1,7 +1,7 @@
 use crate::cli::args::{AmbientCommand, Args, Command};
 
 const LINUX_PROCESS_TITLE_LIMIT: usize = 15;
-pub const KILLALL_PROCESS_NAME: &str = "jcode";
+pub const KILLALL_PROCESS_NAME: &str = "carpai";
 
 fn compact_process_title(prefix: &str, name: Option<&str>) -> String {
     let mut title = prefix.to_string();
@@ -82,14 +82,14 @@ fn set_killall_process_name() {
 }
 
 pub(crate) fn set_server_title(server_name: &str) {
-    set_title(compact_process_title("jcode:s:", Some(server_name)));
+    set_title(compact_process_title("carpai:s:", Some(server_name)));
 }
 
 pub(crate) fn set_client_generic_title(is_selfdev: bool) {
     let prefix = if is_selfdev {
-        "jcode:selfdev"
+        "carpai:selfdev"
     } else {
-        "jcode:client"
+        "carpai:client"
     };
     set_title(compact_process_title(prefix, None));
 }
@@ -99,7 +99,7 @@ pub(crate) fn set_client_session_title(session_id: &str, is_selfdev: bool) {
 }
 
 pub(crate) fn set_client_display_title(session_name: &str, is_selfdev: bool) {
-    let prefix = if is_selfdev { "jcode:d:" } else { "jcode:c:" };
+    let prefix = if is_selfdev { "carpai:d:" } else { "carpai:c:" };
     set_title(compact_process_title(prefix, Some(session_name)));
 }
 
@@ -108,73 +108,73 @@ pub(crate) fn set_client_remote_display_title(
     session_name: &str,
     is_selfdev: bool,
 ) {
-    if server_name.is_empty() || server_name.eq_ignore_ascii_case("jcode") {
+    if server_name.is_empty() || server_name.eq_ignore_ascii_case("carpai") {
         set_client_display_title(session_name, is_selfdev);
         return;
     }
-    let prefix = if is_selfdev { "jcode:d:" } else { "jcode:c:" };
+    let prefix = if is_selfdev { "carpai:d:" } else { "carpai:c:" };
     set_title(format!("{prefix}{server_name}/{session_name}"));
 }
 
 pub(crate) fn initial_title(args: &Args) -> String {
     match &args.command {
-        Some(Command::Serve { .. }) => "jcode:server".to_string(),
-        Some(Command::Connect) => "jcode:client".to_string(),
-        Some(Command::Run { .. }) => "jcode run".to_string(),
-        Some(Command::Login { .. }) => "jcode login".to_string(),
-        Some(Command::Repl) => "jcode repl".to_string(),
-        Some(Command::Update) => "jcode update".to_string(),
-        Some(Command::Version { .. }) => "jcode version".to_string(),
-        Some(Command::Usage { .. }) => "jcode usage".to_string(),
-        Some(Command::SelfDev { .. }) => "jcode:selfdev".to_string(),
-        Some(Command::Debug { .. }) => "jcode debug".to_string(),
-        Some(Command::Auth(_)) => "jcode auth".to_string(),
-        Some(Command::Provider(_)) => "jcode provider".to_string(),
-        Some(Command::Memory(_)) => "jcode memory".to_string(),
-        Some(Command::Session(_)) => "jcode session".to_string(),
-        Some(Command::Build { .. }) => "jcode build".to_string(),
+        Some(Command::Serve { .. }) => "carpai:server".to_string(),
+        Some(Command::Connect) => "carpai:client".to_string(),
+        Some(Command::Run { .. }) => "carpai run".to_string(),
+        Some(Command::Login { .. }) => "carpai login".to_string(),
+        Some(Command::Repl) => "carpai repl".to_string(),
+        Some(Command::Update) => "carpai update".to_string(),
+        Some(Command::Version { .. }) => "carpai version".to_string(),
+        Some(Command::Usage { .. }) => "carpai usage".to_string(),
+        Some(Command::SelfDev { .. }) => "carpai:selfdev".to_string(),
+        Some(Command::Debug { .. }) => "carpai debug".to_string(),
+        Some(Command::Auth(_)) => "carpai auth".to_string(),
+        Some(Command::Provider(_)) => "carpai provider".to_string(),
+        Some(Command::Memory(_)) => "carpai memory".to_string(),
+        Some(Command::Session(_)) => "carpai session".to_string(),
+        Some(Command::Build { .. }) => "carpai build".to_string(),
         Some(Command::Ambient(subcommand)) => match subcommand {
-            AmbientCommand::RunVisible => "jcode ambient visible".to_string(),
-            _ => "jcode ambient".to_string(),
+            AmbientCommand::RunVisible => "carpai ambient visible".to_string(),
+            _ => "carpai ambient".to_string(),
         },
-        Some(Command::Pair { .. }) => "jcode pair".to_string(),
-        Some(Command::Permissions) => "jcode permissions".to_string(),
-        Some(Command::Transcript { .. }) => "jcode transcript".to_string(),
-        Some(Command::Dictate { .. }) => "jcode dictate".to_string(),
+        Some(Command::Pair { .. }) => "carpai pair".to_string(),
+        Some(Command::Permissions) => "carpai permissions".to_string(),
+        Some(Command::Transcript { .. }) => "carpai transcript".to_string(),
+        Some(Command::Dictate { .. }) => "carpai dictate".to_string(),
         Some(Command::SetupHotkey {
             listen_macos_hotkey,
         }) => {
             if *listen_macos_hotkey {
-                "jcode hotkey listener".to_string()
+                "carpai hotkey listener".to_string()
             } else {
-                "jcode hotkey setup".to_string()
+                "carpai hotkey setup".to_string()
             }
         }
-        Some(Command::Browser { .. }) => "jcode browser".to_string(),
-        Some(Command::Replay { .. }) => "jcode replay".to_string(),
-        Some(Command::Model(_)) => "jcode model".to_string(),
-        Some(Command::AuthTest { .. }) => "jcode auth-test".to_string(),
-        Some(Command::Restart { .. }) => "jcode restart".to_string(),
-        Some(Command::CodeValue { .. }) => "jcode code-value".to_string(),
-        Some(Command::Mcp(_)) => "jcode mcp".to_string(),
-        Some(Command::Doctor { .. }) => "jcode doctor".to_string(),
-        Some(Command::Init { .. }) => "jcode init".to_string(),
-        Some(Command::SetupLauncher) => "jcode setup-launcher".to_string(),
+        Some(Command::Browser { .. }) => "carpai browser".to_string(),
+        Some(Command::Replay { .. }) => "carpai replay".to_string(),
+        Some(Command::Model(_)) => "carpai model".to_string(),
+        Some(Command::AuthTest { .. }) => "carpai auth-test".to_string(),
+        Some(Command::Restart { .. }) => "carpai restart".to_string(),
+        Some(Command::CodeValue { .. }) => "carpai code-value".to_string(),
+        Some(Command::Mcp(_)) => "carpai mcp".to_string(),
+        Some(Command::Doctor { .. }) => "carpai doctor".to_string(),
+        Some(Command::Init { .. }) => "carpai init".to_string(),
+        Some(Command::SetupLauncher) => "carpai setup-launcher".to_string(),
         None => {
             if let Some(resume) = args.resume.as_deref().filter(|resume| !resume.is_empty()) {
                 let prefix = if crate::cli::selfdev::client_selfdev_requested() {
-                    "jcode:d:"
+                    "carpai:d:"
                 } else {
-                    "jcode:c:"
+                    "carpai:c:"
                 };
                 compact_process_title(prefix, Some(&session_name(resume)))
             } else if crate::cli::selfdev::client_selfdev_requested() {
-                "jcode:selfdev".to_string()
+                "carpai:selfdev".to_string()
             } else {
-                "jcode:client".to_string()
+                "carpai:client".to_string()
             }
         }
-        _ => "jcode".to_string(),
+        _ => "carpai".to_string(),
     }
 }
 
@@ -205,16 +205,16 @@ mod tests {
     #[test]
     fn initial_title_labels_server() {
         with_selfdev_env_removed(|| {
-            let args = Args::parse_from(["jcode", "serve"]);
-            assert_eq!(initial_title(&args), "jcode:server");
+            let args = Args::parse_from(["carpai", "serve"]);
+            assert_eq!(initial_title(&args), "carpai:server");
         });
     }
 
     #[test]
     fn initial_title_labels_resume_client_with_short_name() {
         with_selfdev_env_removed(|| {
-            let args = Args::parse_from(["jcode", "--resume", "session_fox_123"]);
-            assert_eq!(initial_title(&args), "jcode:c:fox");
+            let args = Args::parse_from(["carpai", "--resume", "session_fox_123"]);
+            assert_eq!(initial_title(&args), "carpai:c:fox");
         });
     }
 
@@ -231,9 +231,9 @@ mod tests {
     #[test]
     fn terminal_session_label_for_id_reads_custom_title_from_session() {
         let _guard = lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = std::env::var_os("CARPAI_HOME");
         let temp = tempfile::tempdir().expect("temp dir");
-        crate::env::set_var("JCODE_HOME", temp.path());
+        crate::env::set_var("CARPAI_HOME", temp.path());
 
         let mut session = crate::session::Session::create_with_id(
             "session_fox_123".to_string(),
@@ -249,17 +249,17 @@ mod tests {
         );
 
         if let Some(previous_home) = previous_home {
-            crate::env::set_var("JCODE_HOME", previous_home);
+            crate::env::set_var("CARPAI_HOME", previous_home);
         } else {
-            crate::env::remove_var("JCODE_HOME");
+            crate::env::remove_var("CARPAI_HOME");
         }
     }
 
     #[test]
     fn initial_title_labels_selfdev_command() {
         with_selfdev_env_removed(|| {
-            let args = Args::parse_from(["jcode", "self-dev"]);
-            assert_eq!(initial_title(&args), "jcode:selfdev");
+            let args = Args::parse_from(["carpai", "self-dev"]);
+            assert_eq!(initial_title(&args), "carpai:selfdev");
         });
     }
 }

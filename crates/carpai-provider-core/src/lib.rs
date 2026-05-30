@@ -238,12 +238,12 @@ pub trait Provider: Send + Sync {
         PremiumMode::Normal
     }
 
-    /// Returns true if jcode should use its own compaction for this provider.
+    /// Returns true if carpai should use its own compaction for this provider.
     fn supports_compaction(&self) -> bool {
         false
     }
 
-    /// Returns true if jcode should proactively run its own summary-based compaction.
+    /// Returns true if carpai should proactively run its own summary-based compaction.
     fn uses_jcode_compaction(&self) -> bool {
         self.supports_compaction()
     }
@@ -331,7 +331,7 @@ pub enum PremiumMode {
 /// Channel for sending provider-native tool results back to a provider bridge.
 pub type NativeToolResultSender = tokio::sync::mpsc::Sender<NativeToolResult>;
 
-/// Native tool result to send back to provider bridges that delegate tool execution to jcode.
+/// Native tool result to send back to provider bridges that delegate tool execution to carpai.
 #[derive(Debug, Clone, Serialize)]
 pub struct NativeToolResult {
     #[serde(rename = "type")]
@@ -389,7 +389,7 @@ pub fn shared_http_client() -> reqwest::Client {
                 .pool_max_idle_per_host(8)
                 .build()
                 .unwrap_or_else(|err| {
-                    eprintln!("jcode: failed to build shared provider HTTP client: {err}");
+                    eprintln!("carpai: failed to build shared provider HTTP client: {err}");
                     reqwest::Client::new()
                 })
         })

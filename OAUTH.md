@@ -6,13 +6,13 @@ This document explains how authentication works in J-Code.
 
 J-Code can detect existing local credentials and can also run built-in OAuth and API-key login flows.
 
-For auth files managed by other tools/CLIs, jcode asks before reading them. If you
-approve a source, jcode remembers that approval for that external auth file path
+For auth files managed by other tools/CLIs, carpai asks before reading them. If you
+approve a source, carpai remembers that approval for that external auth file path
 for future sessions and still leaves the original file untouched (no move,
 rewrite, or permission mutation). Symlinked external auth files are rejected.
 
 Credentials are stored locally:
-- J-Code Claude OAuth (if logged in via `jcode login --provider claude`): `~/.jcode/auth.json`
+- J-Code Claude OAuth (if logged in via `carpai login --provider claude`): `~/.jcode/auth.json`
 - Claude Code CLI: `~/.claude/.credentials.json`
 - OpenCode (optional provider/OAuth import source): `~/.local/share/opencode/auth.json`
 - pi (optional provider/OAuth import source): `~/.pi/agent/auth.json`
@@ -37,11 +37,11 @@ Relevant code:
 ## Claude (Claude Max)
 
 ### Login steps
-1. Run `jcode login --provider claude` (recommended), or `jcode login` and choose Claude.
-   - For headless / SSH use: `jcode login --provider claude --no-browser`
-   - For scriptable remote flows: `jcode login --provider claude --print-auth-url`, then later complete with `--callback-url` or `--auth-code`
-2. Alternative: run `claude` (or `claude setup-token`). jcode can detect `~/.claude/.credentials.json`, ask before reading it, and remember that approval for future sessions.
-3. Verify with `jcode --provider claude run "Say hello from jcode"`.
+1. Run `carpai login --provider claude` (recommended), or `carpai login` and choose Claude.
+   - For headless / SSH use: `carpai login --provider claude --no-browser`
+   - For scriptable remote flows: `carpai login --provider claude --print-auth-url`, then later complete with `--callback-url` or `--auth-code`
+2. Alternative: run `claude` (or `claude setup-token`). carpai can detect `~/.claude/.credentials.json`, ask before reading it, and remember that approval for future sessions.
+3. Verify with `carpai --provider claude run "Say hello from jcode"`.
 
 Credential discovery order is:
 1. `~/.jcode/auth.json`
@@ -56,7 +56,7 @@ compatibility, and transport.
 
 #### Claude OAuth direct API compatibility
 Claude Code OAuth tokens can be used directly against the Messages API, but only
-if the request matches the Claude Code "OAuth contract". jcode applies this
+if the request matches the Claude Code "OAuth contract". carpai applies this
 automatically for the default Claude runtime path.
 
 Required behaviors (applied by the Anthropic provider):
@@ -68,7 +68,7 @@ Required behaviors (applied by the Anthropic provider):
   - `You are Claude Code, Anthropic's official CLI for Claude.`
 
 Tool name allow-list:
-Claude OAuth requests reject certain tool names. jcode remaps tool names on the
+Claude OAuth requests reject certain tool names. carpai remaps tool names on the
 wire and maps them back on responses so native tools continue to work. The
 mapping is:
 - `bash` → `shell_exec`
@@ -103,12 +103,12 @@ These environment variables control the deprecated Claude Code CLI transport:
 ## OpenAI / Codex OAuth
 
 ### Login steps
-1. Run `jcode login --provider openai`.
-   - For headless / SSH use: `jcode login --provider openai --no-browser`
-   - For scriptable remote flows: `jcode login --provider openai --print-auth-url`, then later complete with `--callback-url`
+1. Run `carpai login --provider openai`.
+   - For headless / SSH use: `carpai login --provider openai --no-browser`
+   - For scriptable remote flows: `carpai login --provider openai --print-auth-url`, then later complete with `--callback-url`
 2. Your browser opens to the OpenAI OAuth page unless you use `--no-browser`. The local callback listens on
    `http://localhost:1455/auth/callback` by default.
-   If port `1455` is unavailable, jcode falls back to a manual paste flow where
+   If port `1455` is unavailable, carpai falls back to a manual paste flow where
    you can paste the full callback URL or query string.
 3. After login, tokens are saved to `~/.jcode/openai-auth.json`.
 
@@ -118,7 +118,7 @@ Credential discovery order is:
 3. trusted OpenCode/pi OAuth in `~/.local/share/opencode/auth.json` / `~/.pi/agent/auth.json`
 4. `OPENAI_API_KEY`
 
-If jcode finds existing credentials in `~/.codex/auth.json`, it asks before
+If carpai finds existing credentials in `~/.codex/auth.json`, it asks before
 reading them. When approved, it remembers that trust decision for future jcode
 sessions and still does not move, delete, or rewrite the Codex file.
 
@@ -134,8 +134,8 @@ Otherwise it uses:
 - `https://api.openai.com/v1/responses`
 
 ### Troubleshooting
-- Claude 401/auth errors: run `jcode login --provider claude`.
-- 401/403: re-run `jcode login --provider openai`.
+- Claude 401/auth errors: run `carpai login --provider claude`.
+- 401/403: re-run `carpai login --provider openai`.
 - Callback issues: make sure port 1455 is free and the browser can reach
   `http://localhost:1455/auth/callback`.
 
@@ -147,14 +147,14 @@ was not another browser OAuth flow, but support for **Azure OpenAI** using eithe
 - **Azure OpenAI API keys**.
 
 ### Login/setup steps
-1. Run `jcode login --provider azure`.
+1. Run `carpai login --provider azure`.
 2. Enter your Azure OpenAI endpoint, for example:
    - `https://your-resource.openai.azure.com`
 3. Enter your Azure deployment/model name.
 4. Choose one auth mode:
    - **Entra ID** (recommended)
    - **API key**
-5. jcode saves settings to `~/.config/jcode/azure-openai.env`.
+5. carpai saves settings to `~/.config/jcode/azure-openai.env`.
 
 ### Stored configuration
 The Azure env file may contain:
@@ -164,10 +164,10 @@ The Azure env file may contain:
 - `AZURE_OPENAI_API_KEY` (only when using key auth)
 
 ### Runtime behavior
-- jcode normalizes the endpoint to the newer Azure OpenAI `/openai/v1` base.
-- In **Entra ID** mode, jcode obtains bearer tokens using `azure_identity::DefaultAzureCredential` with scope:
+- carpai normalizes the endpoint to the newer Azure OpenAI `/openai/v1` base.
+- In **Entra ID** mode, carpai obtains bearer tokens using `azure_identity::DefaultAzureCredential` with scope:
   - `https://cognitiveservices.azure.com/.default`
-- In **API key** mode, jcode sends the credential in the Azure-style `api-key` header.
+- In **API key** mode, carpai sends the credential in the Azure-style `api-key` header.
 - The Azure provider currently reuses J-Code's OpenAI-compatible transport layer under the hood.
 - Model catalog fetching is disabled for Azure by default, so you should configure a deployment/model explicitly.
 
@@ -181,32 +181,32 @@ The Azure env file may contain:
 - If Entra ID auth fails locally, try `az login` first.
 - Make sure your identity has access to the Azure OpenAI resource.
 - If requests fail with deployment/model errors, verify `AZURE_OPENAI_MODEL` matches your deployed model name.
-- If you prefer static credentials, re-run `jcode login --provider azure` and choose API key mode.
+- If you prefer static credentials, re-run `carpai login --provider azure` and choose API key mode.
 
 ## Gemini OAuth
 
 ### Login steps
-1. Run `jcode login --provider gemini` or `/login gemini` inside the TUI.
-   - For headless / SSH use: `jcode login --provider gemini --no-browser`
-   - For scriptable remote flows: `jcode login --provider gemini --print-auth-url`, then later complete with `--auth-code`
-2. jcode opens a browser to the Google OAuth flow used for Gemini Code Assist unless you use `--no-browser`.
-3. If local callback binding is unavailable, jcode falls back to a manual paste flow using `https://codeassist.google.com/authcode`.
+1. Run `carpai login --provider gemini` or `/login gemini` inside the TUI.
+   - For headless / SSH use: `carpai login --provider gemini --no-browser`
+   - For scriptable remote flows: `carpai login --provider gemini --print-auth-url`, then later complete with `--auth-code`
+2. carpai opens a browser to the Google OAuth flow used for Gemini Code Assist unless you use `--no-browser`.
+3. If local callback binding is unavailable, carpai falls back to a manual paste flow using `https://codeassist.google.com/authcode`.
 4. Tokens are saved to `~/.jcode/gemini_oauth.json`.
 
 ### Credential discovery order
-1. Native jcode Gemini tokens: `~/.jcode/gemini_oauth.json`
+1. Native carpai Gemini tokens: `~/.jcode/gemini_oauth.json`
 2. Gemini CLI OAuth source (read only after approval): `~/.gemini/oauth_creds.json`
 3. trusted OpenCode/pi OAuth in `~/.local/share/opencode/auth.json` / `~/.pi/agent/auth.json`
 
 ### Runtime notes
-- jcode uses native Google OAuth and talks to the Google Code Assist backend directly.
+- carpai uses native Google OAuth and talks to the Google Code Assist backend directly.
 - Expired tokens are refreshed automatically using the Google refresh token.
 - Some school / Workspace accounts may require `GOOGLE_CLOUD_PROJECT` or `GOOGLE_CLOUD_PROJECT_ID` for Code Assist entitlement checks.
 
 ### Troubleshooting
 - If browser launch fails, use `--no-browser` and the pasted callback/code flow.
 - If entitlement or onboarding fails for a Workspace account, set `GOOGLE_CLOUD_PROJECT` and retry.
-- If login succeeds but requests fail later, re-run `jcode login --provider gemini` to refresh the stored session.
+- If login succeeds but requests fail later, re-run `carpai login --provider gemini` to refresh the stored session.
 
 ### Auth verification
 Use the built-in auth verifier to test the full local auth/runtime path after login:
@@ -235,12 +235,12 @@ For Gmail/Google it verifies credential discovery and token refresh, but skips m
 ## OpenAI-compatible API-key providers
 
 J-Code also ships first-class provider presets for many OpenAI-compatible APIs.
-These providers use the same built-in login flow pattern: `jcode login --provider <name>`.
+These providers use the same built-in login flow pattern: `carpai login --provider <name>`.
 
 For arbitrary OpenAI-compatible APIs, especially when an agent is doing setup, prefer the named profile command instead of hand-editing config:
 
 ```bash
-printf '%s' "$MY_API_KEY" | jcode provider add my-api \
+printf '%s' "$MY_API_KEY" | carpai provider add my-api \
   --base-url https://llm.example.com/v1 \
   --model my-model-id \
   --api-key-stdin \
@@ -255,7 +255,7 @@ This writes `[providers.my-api]` in `~/.jcode/config.toml` and stores the key in
 Two notable presets are:
 
 ### Fireworks
-- Login: `jcode login --provider fireworks`
+- Login: `carpai login --provider fireworks`
 - Stored env file: `~/.config/jcode/fireworks.env`
 - API key env var: `FIREWORKS_API_KEY`
 - Base URL: `https://api.fireworks.ai/inference/v1`
@@ -263,17 +263,17 @@ Two notable presets are:
 - Docs: <https://docs.fireworks.ai/tools-sdks/openai-compatibility>
 
 ### MiniMax
-- Login: `jcode login --provider minimax`
+- Login: `carpai login --provider minimax`
 - Stored env file: `~/.config/jcode/minimax.env`
 - API key env var: `OPENAI_API_KEY`
 - Base URL: `https://api.minimax.io/v1`
 - Default model hint: `MiniMax-M2.7`
 - Docs: <https://platform.minimax.io/docs/guides/text-generation>
 
-These are first-class jcode provider presets, not just manual custom endpoint examples.
+These are first-class carpai provider presets, not just manual custom endpoint examples.
 You can still use `openai-compatible` for arbitrary custom providers when there is not a built-in preset.
 
-If jcode finds matching API keys in trusted OpenCode/pi auth files, it can reuse them for the corresponding provider preset without asking you to paste the key again.
+If carpai finds matching API keys in trusted OpenCode/pi auth files, it can reuse them for the corresponding provider preset without asking you to paste the key again.
 
 ## Experimental CLI Providers
 
@@ -285,20 +285,20 @@ J-Code also supports experimental CLI-backed providers, plus Antigravity with na
 Cursor uses jcode's native HTTPS transport. Copilot uses GitHub device-flow auth. Antigravity login/auth storage is handled natively by jcode.
 
 ### Cursor
-- Login: `jcode login --provider cursor`
+- Login: `carpai login --provider cursor`
   - saves `CURSOR_API_KEY` to `~/.config/jcode/cursor.env`
 - Runtime:
-  - jcode uses native HTTPS requests
-  - if a Cursor API key is configured, jcode exchanges/uses it directly
+  - carpai uses native HTTPS requests
+  - if a Cursor API key is configured, carpai exchanges/uses it directly
 - Env vars:
   - `JCODE_CURSOR_MODEL` (default: `composer-1.5`)
   - `CURSOR_API_KEY` (optional; overrides saved key)
 
 ### GitHub Copilot
-- Login: `jcode login --provider copilot`
-  - Headless / SSH: `jcode login --provider copilot --no-browser`
-  - Scriptable remote flow: `jcode login --provider copilot --print-auth-url`, then later `jcode login --provider copilot --complete`
-  - jcode uses GitHub device code flow and can print the verification URL/QR without opening a local browser.
+- Login: `carpai login --provider copilot`
+  - Headless / SSH: `carpai login --provider copilot --no-browser`
+  - Scriptable remote flow: `carpai login --provider copilot --print-auth-url`, then later `carpai login --provider copilot --complete`
+  - carpai uses GitHub device code flow and can print the verification URL/QR without opening a local browser.
 - Credential discovery order:
   1. `COPILOT_GITHUB_TOKEN`
   2. `GH_TOKEN`
@@ -313,15 +313,15 @@ Cursor uses jcode's native HTTPS transport. Copilot uses GitHub device-flow auth
   - `JCODE_COPILOT_MODEL` (default: `claude-sonnet-4`)
 
 ### Antigravity
-- Login: `jcode login --provider antigravity` (native Google OAuth flow; does **not** require Antigravity to be installed)
-  - Headless / SSH: `jcode login --provider antigravity --no-browser`
-  - Scriptable remote flow: `jcode login --provider antigravity --print-auth-url`, then later complete with `--callback-url`
+- Login: `carpai login --provider antigravity` (native Google OAuth flow; does **not** require Antigravity to be installed)
+  - Headless / SSH: `carpai login --provider antigravity --no-browser`
+  - Scriptable remote flow: `carpai login --provider antigravity --print-auth-url`, then later complete with `--callback-url`
 - Tokens: `~/.jcode/antigravity_oauth.json`
 - Credential discovery order:
-  1. native jcode tokens at `~/.jcode/antigravity_oauth.json`
+  1. native carpai tokens at `~/.jcode/antigravity_oauth.json`
   2. trusted OpenCode/pi OAuth entries when present
 - Runtime:
-  - jcode authenticates directly and stores/refreshes Antigravity OAuth tokens itself
+  - carpai authenticates directly and stores/refreshes Antigravity OAuth tokens itself
   - the provider transport still shells out to the Antigravity CLI for completions if you choose `--provider antigravity`
 - Env vars:
   - `JCODE_ANTIGRAVITY_CLIENT_ID` (optional override for OAuth client id)
@@ -335,12 +335,12 @@ Cursor uses jcode's native HTTPS transport. Copilot uses GitHub device-flow auth
 ## Google / Gmail OAuth
 
 ### Login steps
-1. Run `jcode login --provider google`.
-   - For headless / SSH use: `jcode login --provider google --no-browser`
-   - For scriptable remote flows after credentials are already configured: `jcode login --provider google --print-auth-url`
-2. If Google credentials are not configured yet, jcode first walks you through saving your client ID/client secret or importing the JSON credentials file.
+1. Run `carpai login --provider google`.
+   - For headless / SSH use: `carpai login --provider google --no-browser`
+   - For scriptable remote flows after credentials are already configured: `carpai login --provider google --print-auth-url`
+2. If Google credentials are not configured yet, carpai first walks you through saving your client ID/client secret or importing the JSON credentials file.
 3. For scriptable Google flows, choose the Gmail scope with `--google-access-tier full|readonly` if you do not want the default full access tier.
-4. Complete the printed flow later with `jcode login --provider google --callback-url '<full callback url or query>'`.
+4. Complete the printed flow later with `carpai login --provider google --callback-url '<full callback url or query>'`.
 
 ### Notes
 - Google/Gmail scriptable auth requires saved OAuth client credentials first.
@@ -348,7 +348,7 @@ Cursor uses jcode's native HTTPS transport. Copilot uses GitHub device-flow auth
 
 ## Scriptable auth state lifecycle
 
-- jcode stores temporary scriptable login state in `~/.jcode/pending-login/*.json`
+- carpai stores temporary scriptable login state in `~/.jcode/pending-login/*.json`
 - pending state expires automatically
 - stale pending entries are cleaned up when scriptable login flows start or resume
 - Copilot `--print-auth-url` stores the GitHub device code session and `--complete` resumes polling later

@@ -715,7 +715,7 @@ fn run_git(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
 }
 
 pub fn overnight_root_dir() -> Result<PathBuf> {
-    Ok(storage::jcode_dir()?.join("overnight"))
+    Ok(storage::carpai_dir()?.join("overnight"))
 }
 
 pub fn runs_dir() -> Result<PathBuf> {

@@ -611,7 +611,7 @@ pub struct ProviderConfig {
     pub openai_native_compaction_threshold_tokens: usize,
     /// How to handle cross-provider failover when the same input would be resent elsewhere.
     pub cross_provider_failover: CrossProviderFailoverMode,
-    /// Whether jcode should automatically try another account on the same provider
+    /// Whether carpai should automatically try another account on the same provider
     /// before falling back to a different provider.
     pub same_provider_account_failover: bool,
     /// Copilot premium request mode: "normal", "one", or "zero"
@@ -790,7 +790,7 @@ impl Default for GatewayConfig {
 pub struct WorkspaceConfig {
     /// Enable multi-project workspace mode (default: false)
     pub enabled: bool,
-    /// Path to the workspace configuration file (.jcode-workspace.json)
+    /// Path to the workspace configuration file (.carpai-workspace.json)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config_path: Option<String>,
     /// Auto-discover projects in subdirectories on startup

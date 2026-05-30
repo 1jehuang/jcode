@@ -1,20 +1,20 @@
 <div align="center">
 
-# jcode
+# carpai
 
-[![Latest Release](https://img.shields.io/github/v/release/1jehuang/jcode?style=flat-square)](https://github.com/1jehuang/jcode/releases)
-[![License](https://img.shields.io/github/license/1jehuang/jcode?style=flat-square)](LICENSE)
-[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-blue?style=flat-square)](https://github.com/1jehuang/jcode/releases)
-[![Commit Activity](https://img.shields.io/github/commit-activity/m/1jehuang/jcode?style=flat-square)](https://github.com/1jehuang/jcode/commits/master)
-[![GitHub Stars](https://img.shields.io/github/stars/1jehuang/jcode?style=flat-square)](https://github.com/1jehuang/jcode/stargazers)
+[![Latest Release](https://img.shields.io/github/v/release/1jehuang/carpai?style=flat-square)](https://github.com/1jehuang/carpai/releases)
+[![License](https://img.shields.io/github/license/1jehuang/carpai?style=flat-square)](LICENSE)
+[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-blue?style=flat-square)](https://github.com/1jehuang/carpai/releases)
+[![Commit Activity](https://img.shields.io/github/commit-activity/m/1jehuang/carpai?style=flat-square)](https://github.com/1jehuang/carpai/commits/master)
+[![GitHub Stars](https://img.shields.io/github/stars/1jehuang/carpai?style=flat-square)](https://github.com/1jehuang/carpai/stargazers)
 
 The next generation coding agent harness to raise the skill ceiling. <br>
 Built for multi-session workflows, infinite customizability, and performance. 
 
 <br>
 
-<a href="https://github.com/1jehuang/jcode/releases/download/readme-assets/jcode-memory-demo.mp4">
-  <img src="https://github.com/1jehuang/jcode/releases/download/readme-assets/jcode-memory-demo.webp" alt="jcode memory demonstration" width="800">
+<a href="https://github.com/1jehuang/carpai/releases/download/readme-assets/carpai-memory-demo.mp4">
+  <img src="https://github.com/1jehuang/carpai/releases/download/readme-assets/carpai-memory-demo.webp" alt="carpai memory demonstration" width="800">
 </a>
 
 <br>
@@ -33,7 +33,7 @@ Built for multi-session workflows, infinite customizability, and performance.
 
 ```bash
 # macOS & Linux
-curl -fsSL https://raw.githubusercontent.com/1jehuang/jcode/master/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/1jehuang/carpai/master/scripts/install.sh | bash
 ```
 
 Need Windows, Homebrew, source builds, provider setup, or tell your agent to set it up for you?
@@ -48,7 +48,7 @@ Need Windows, Homebrew, source builds, provider setup, or tell your agent to set
 
 </div>
 
-jcode is built to be as performant and resource efficient as possible. Every metric is optimized to the bone, which is important for scaling multi-session workflows. Here we sample a few metrics to show the difference: RAM usage and boot up.
+carpai is built to be as performant and resource efficient as possible. Every metric is optimized to the bone, which is important for scaling multi-session workflows. Here we sample a few metrics to show the difference: RAM usage and boot up.
 
 ### RAM comparison
 
@@ -68,12 +68,12 @@ jcode is built to be as performant and resource efficient as possible. Every met
         </thead>
         <tbody>
           <tr>
-            <td><strong>jcode (local embedding off)</strong></td>
+            <td><strong>carpai (local embedding off)</strong></td>
             <td align="right"><strong>27.8 MB</strong></td>
             <td align="right">baseline</td>
           </tr>
           <tr>
-            <td><strong>jcode</strong></td>
+            <td><strong>carpai</strong></td>
             <td align="right"><strong>167.1 MB</strong></td>
             <td align="right"><strong>6.0× more RAM</strong></td>
           </tr>
@@ -123,12 +123,12 @@ jcode is built to be as performant and resource efficient as possible. Every met
         </thead>
         <tbody>
           <tr>
-            <td><strong>jcode (local embedding off)</strong></td>
+            <td><strong>carpai (local embedding off)</strong></td>
             <td align="right"><strong>117.0 MB</strong></td>
             <td align="right">baseline</td>
           </tr>
           <tr>
-            <td><strong>jcode</strong></td>
+            <td><strong>carpai</strong></td>
             <td align="right"><strong>260.8 MB</strong></td>
             <td align="right"><strong>2.2× more RAM</strong></td>
           </tr>
@@ -176,7 +176,7 @@ jcode is built to be as performant and resource efficient as possible. Every met
 
 | Tool | Time to first frame | Range | Comparison |
 |---|---:|---:|---:|
-| **jcode** | **14.0 ms** | 10.1–19.3 ms | baseline |
+| **carpai** | **14.0 ms** | 10.1–19.3 ms | baseline |
 | **pi** | **590.7 ms** | 369.6–934.8 ms | **42.2× slower** |
 | **Codex CLI** | **882.8 ms** | 742.3–1640.9 ms | **63.1× slower** |
 | **OpenCode** | **1035.9 ms** | 922.5–1104.4 ms | **74.0× slower** |
@@ -194,7 +194,7 @@ Measured on this Linux machine across 10 interactive PTY launches.
 
 | Tool | Time to first input | Range | Comparison |
 |---|---:|---:|---:|
-| **jcode** | **48.7 ms** | 30.3–62.7 ms | baseline |
+| **carpai** | **48.7 ms** | 30.3–62.7 ms | baseline |
 | **pi** | **596.4 ms** | 373.9–955.2 ms | **12.2× slower** |
 | **Codex CLI** | **905.8 ms** | 760.1–1675.7 ms | **18.6× slower** |
 | **OpenCode** | **1047.9 ms** | 931.1–1116.9 ms | **21.5× slower** |
@@ -212,8 +212,8 @@ Measured on this Linux machine across 10 interactive PTY launches.
 
 | Tool | Extra PSS per added session | Comparison |
 |---|---:|---:|
-| **jcode (local embedding off)** | **~9.9 MB** | baseline |
-| **jcode** | **~10.4 MB** | **1.1× more RAM** |
+| **carpai (local embedding off)** | **~9.9 MB** | baseline |
+| **carpai** | **~10.4 MB** | **1.1× more RAM** |
 | **pi** | **~76.5 MB** | **7.7× more RAM** |
 | **Codex CLI** | **~21.6 MB** | **2.2× more RAM** |
 | **OpenCode** | **~318.4 MB** | **32.2× more RAM** |
@@ -224,7 +224,7 @@ Measured on this Linux machine across 10 interactive PTY launches.
 </div>
 versions tested for this corrected memory rerun:
 
-- `jcode v0.9.1888-dev (be386f2)`
+- `carpai v0.9.1888-dev (be386f2)`
 - `pi 0.62.0`
 - `codex-cli 0.120.0`
 - `opencode 1.0.203`
@@ -234,11 +234,11 @@ versions tested for this corrected memory rerun:
 
 <div align="center">
 
-  <a href="https://github.com/1jehuang/jcode/releases/download/readme-assets/jcode-performance-demo.mp4">
-    <img src="https://github.com/1jehuang/jcode/releases/download/readme-assets/jcode-performance-demo.webp" alt="jcode performance demonstration" width="900">
+  <a href="https://github.com/1jehuang/carpai/releases/download/readme-assets/carpai-performance-demo.mp4">
+    <img src="https://github.com/1jehuang/carpai/releases/download/readme-assets/carpai-performance-demo.webp" alt="carpai performance demonstration" width="900">
   </a>
 
-  <p><em>jcode performance demonstration</em></p>
+  <p><em>carpai performance demonstration</em></p>
 
 </div>
 
@@ -247,7 +247,7 @@ versions tested for this corrected memory rerun:
 
 ## Memory (Agent memory)
 
-Jcode embeds each turn/response as a semantic vector. Every turn does queries a graph of memories to efficiently find related memory entries via a cosine similarity check. The embedding hits are fed into the conversation, or optionally uses a memory sideagent which verifies the memories are relevant, and potentially does more work for information retreival before injecting into the conversation. This results in a human like memory system which allows the agent to automatically recall relevant information to the conversation without actively calling memory tools or being a token burner. 
+Carpai embeds each turn/response as a semantic vector. Every turn does queries a graph of memories to efficiently find related memory entries via a cosine similarity check. The embedding hits are fed into the conversation, or optionally uses a memory sideagent which verifies the memories are relevant, and potentially does more work for information retreival before injecting into the conversation. This results in a human like memory system which allows the agent to automatically recall relevant information to the conversation without actively calling memory tools or being a token burner. 
 ot 
 To have memories which are retrieved, they must also be extracted and stored. Every so often (semantic drift, K turns since last extraction, session end, etc), memories are extracted via a memory sideagent, and put into the memory graph. 
 
@@ -257,11 +257,11 @@ Memories are automatically consolidated every so often via the ambient mode. Thi
 
 <div align="center">
 
-  <a href="https://github.com/1jehuang/jcode/releases/download/readme-assets/jcode-memory-demo.mp4">
-    <img src="https://github.com/1jehuang/jcode/releases/download/readme-assets/jcode-memory-demo.webp" alt="jcode memory demonstration" width="900">
+  <a href="https://github.com/1jehuang/carpai/releases/download/readme-assets/carpai-memory-demo.mp4">
+    <img src="https://github.com/1jehuang/carpai/releases/download/readme-assets/carpai-memory-demo.webp" alt="carpai memory demonstration" width="900">
   </a>
 
-  <p><em>jcode memory demonstration</em></p>
+  <p><em>carpai memory demonstration</em></p>
 
 </div>
 
@@ -271,18 +271,18 @@ Memories are automatically consolidated every so often via the ambient mode. Thi
 
 ## UI: Side panels, Diagrams, Info Widgets, rendering, scrolling, alignment
 
-The side panel is a place for auxiliary information. Tell your jcode agent to load a file into the side panel and see it update in real time, or tell your agent to write directly to the side panel, or use it as a diff viewer. The side panel (and chat) is able to render mermaid diagrams inline. 
+The side panel is a place for auxiliary information. Tell your carpai agent to load a file into the side panel and see it update in real time, or tell your agent to write directly to the side panel, or use it as a diff viewer. The side panel (and chat) is able to render mermaid diagrams inline. 
 <img width="2877" height="1762" alt="image" src="https://github.com/user-attachments/assets/6c7bec81-ef3f-434d-8a7b-d55f8a54e5cf" />
 
 To make this possible, I created a new mermaid rendering library to render diagrams 1800x faster. It has no browser or Typescript dependency. See https://github.com/1jehuang/mermaid-rs-renderer
 
 To show you important information without taking space away from the screen that could be used for responses, I developed info widgets. Info widgets will only ever take up the negative space on the screen to show you information, and will get out of the way if there isn't any. 
 
-Jcode can render at over a thousand fps. Your monitor will not have the refresh rate to show you, but this means you will not have silly flicker problems. 
+Carpai can render at over a thousand fps. Your monitor will not have the refresh rate to show you, but this means you will not have silly flicker problems. 
 
-The custom scrollback implementation of jcode allows it to do much more than a native scrollback. However, it is a terminal-level limitation that I cannot have smooth, partial line scrolling with a custom scrollback. To fix this, I made my own terminal. Handterm https://github.com/1jehuang/handterm implements a native scroll api, and also happens to be very effiecent. This is a work in progress. Scrolling is still well implemented for normal terminals.
+The custom scrollback implementation of carpai allows it to do much more than a native scrollback. However, it is a terminal-level limitation that I cannot have smooth, partial line scrolling with a custom scrollback. To fix this, I made my own terminal. Handterm https://github.com/1jehuang/handterm implements a native scroll api, and also happens to be very effiecent. This is a work in progress. Scrolling is still well implemented for normal terminals.
 
-Jcode is left-aligned by default. You can switch to centered mode with the `Alt+C` hotkey, with the `/alignment` command, or in the config.
+Carpai is left-aligned by default. You can switch to centered mode with the `Alt+C` hotkey, with the `/alignment` command, or in the config.
 
 ---
 
@@ -292,11 +292,11 @@ Spawn two or more agents in the same repo, and they will automatically be manage
 
 <div align="center">
 
-  <a href="https://github.com/1jehuang/jcode/releases/download/readme-assets/swarm-demo.mp4">
-    <img src="https://github.com/1jehuang/jcode/releases/download/readme-assets/jcode-swarm-demonstration.webp" alt="jcode swarm demonstration" width="900">
+  <a href="https://github.com/1jehuang/carpai/releases/download/readme-assets/swarm-demo.mp4">
+    <img src="https://github.com/1jehuang/carpai/releases/download/readme-assets/carpai-swarm-demonstration.webp" alt="carpai swarm demonstration" width="900">
   </a>
 
-  <p><em>jcode swarm demonstration</em></p>
+  <p><em>carpai swarm demonstration</em></p>
 
 </div>
 
@@ -306,35 +306,35 @@ Agents are also able to spawn their own swarms autonomously. They have a swarm t
 
 ## OAuth and Providers
 
-jcode works with subscription-backed OAuth flows and many provider integrations, so you can use the models you already pay for and still fall back to direct API providers when needed.
+carpai works with subscription-backed OAuth flows and many provider integrations, so you can use the models you already pay for and still fall back to direct API providers when needed.
 
 ### Supported built-in login flows
 
-- **Claude** (`jcode login --provider claude`)
-- **OpenAI / ChatGPT / Codex** (`jcode login --provider openai`)
-- **Google Gemini** (`jcode login --provider gemini`)
-- **GitHub Copilot** (`jcode login --provider copilot`)
-- **Azure OpenAI** (`jcode login --provider azure`)
-- **Alibaba Cloud Coding Plan** (`jcode login --provider alibaba-coding-plan`)
-- **Fireworks** (`jcode login --provider fireworks`)
-- **MiniMax** (`jcode login --provider minimax`)
-- **LM Studio** (`jcode login --provider lmstudio`)
-- **Ollama** (`jcode login --provider ollama`)
-- **Custom OpenAI-compatible endpoint** (`jcode login --provider openai-compatible`)
+- **Claude** (`carpai login --provider claude`)
+- **OpenAI / ChatGPT / Codex** (`carpai login --provider openai`)
+- **Google Gemini** (`carpai login --provider gemini`)
+- **GitHub Copilot** (`carpai login --provider copilot`)
+- **Azure OpenAI** (`carpai login --provider azure`)
+- **Alibaba Cloud Coding Plan** (`carpai login --provider alibaba-coding-plan`)
+- **Fireworks** (`carpai login --provider fireworks`)
+- **MiniMax** (`carpai login --provider minimax`)
+- **LM Studio** (`carpai login --provider lmstudio`)
+- **Ollama** (`carpai login --provider ollama`)
+- **Custom OpenAI-compatible endpoint** (`carpai login --provider openai-compatible`)
 
-For custom OpenAI-compatible endpoints, jcode now prompts for the API base and supports local localhost servers without requiring an API key.
+For custom OpenAI-compatible endpoints, carpai now prompts for the API base and supports local localhost servers without requiring an API key.
 
 ### Config-file setup for self-hosted endpoints and MCP
 
-If you prefer to configure things by editing files instead of using the login UI, jcode supports both a custom OpenAI-compatible endpoint config and MCP config files.
+If you prefer to configure things by editing files instead of using the login UI, carpai supports both a custom OpenAI-compatible endpoint config and MCP config files.
 
 #### Self-hosted OpenAI-compatible endpoints, including vLLM
 
-For agents and scripts, the preferred path is the one-shot provider profile command. It writes a named profile to `~/.jcode/config.toml`, stores secrets in jcode's private app config directory when requested, and prints exact run/validation commands:
+For agents and scripts, the preferred path is the one-shot provider profile command. It writes a named profile to `~/.carpai/config.toml`, stores secrets in carpai's private app config directory when requested, and prints exact run/validation commands:
 
 ```bash
 # Secret-safe setup for a hosted OpenAI-compatible API.
-printf '%s' "$MY_API_KEY" | jcode provider add my-api \
+printf '%s' "$MY_API_KEY" | carpai provider add my-api \
   --base-url https://llm.example.com/v1 \
   --model my-model-id \
   --api-key-stdin \
@@ -342,16 +342,16 @@ printf '%s' "$MY_API_KEY" | jcode provider add my-api \
   --json
 
 # Smoke test the profile.
-jcode --provider-profile my-api auth-test --prompt 'Reply exactly JCODE_PROVIDER_SETUP_OK'
+carpai --provider-profile my-api auth-test --prompt 'Reply exactly CARPAI_PROVIDER_SETUP_OK'
 
 # Use it directly.
-jcode --provider-profile my-api run 'hello'
+carpai --provider-profile my-api run 'hello'
 ```
 
 For local servers that do not require auth:
 
 ```bash
-jcode provider add local-vllm \
+carpai provider add local-vllm \
   --base-url http://localhost:8000/v1 \
   --model Qwen/Qwen3-Coder-30B-A3B-Instruct \
   --no-api-key \
@@ -366,7 +366,7 @@ Useful flags:
 - `--overwrite`: replace an existing profile of the same name.
 - `--model-catalog`: use the endpoint's `/models` response in addition to configured models.
 
-The generated profile can also be edited manually in `~/.jcode/config.toml`:
+The generated profile can also be edited manually in `~/.carpai/config.toml`:
 
 ```toml
 [provider]
@@ -376,7 +376,7 @@ default_model = "my-model-id"
 [providers.my-api]
 type = "openai-compatible"
 base_url = "https://llm.example.com/v1"
-api_key_env = "JCODE_PROVIDER_MY_API_API_KEY"
+api_key_env = "CARPAI_PROVIDER_MY_API_API_KEY"
 env_file = "provider-my-api.env"
 default_model = "my-model-id"
 
@@ -385,24 +385,24 @@ id = "my-model-id"
 context_window = 128000
 ```
 
-The custom OpenAI-compatible provider reads overrides from environment variables or from an env file in jcode's app config directory. On Linux this is usually `~/.config/jcode/`, so the default file is usually:
+The custom OpenAI-compatible provider reads overrides from environment variables or from an env file in carpai's app config directory. On Linux this is usually `~/.config/carpai/`, so the default file is usually:
 
 ```text
-~/.config/jcode/openai-compatible.env
+~/.config/carpai/openai-compatible.env
 ```
 
 Example for a local or LAN vLLM server:
 
 ```bash
-JCODE_OPENAI_COMPAT_API_BASE=http://192.168.1.50:8000/v1
-JCODE_OPENAI_COMPAT_DEFAULT_MODEL=Qwen/Qwen3-Coder-30B-A3B-Instruct
+CARPAI_OPENAI_COMPAT_API_BASE=http://192.168.1.50:8000/v1
+CARPAI_OPENAI_COMPAT_DEFAULT_MODEL=Qwen/Qwen3-Coder-30B-A3B-Instruct
 # Optional if your server expects auth
 OPENAI_COMPAT_API_KEY=your-token-here
 ```
 
 Notes:
 
-- `jcode login --provider openai-compatible` can create or update this for you.
+- `carpai login --provider openai-compatible` can create or update this for you.
 - Plain `http://` is accepted for `localhost` and private LAN IPs. Public remote HTTP is still rejected.
 - HTTPS endpoints work as usual.
 
@@ -412,8 +412,8 @@ MCP config is separate from `config.toml`.
 
 Primary config files:
 
-- `~/.jcode/mcp.json` for global MCP servers
-- `.jcode/mcp.json` for project-local MCP servers
+- `~/.carpai/mcp.json` for global MCP servers
+- `.carpai/mcp.json` for project-local MCP servers
 
 Compatibility fallback:
 
@@ -434,36 +434,36 @@ Example MCP config:
 }
 ```
 
-On first run, jcode also tries to import MCP servers from `~/.claude/mcp.json` and `~/.codex/config.toml` if `~/.jcode/mcp.json` does not exist yet.
+On first run, carpai also tries to import MCP servers from `~/.claude/mcp.json` and `~/.codex/config.toml` if `~/.carpai/mcp.json` does not exist yet.
 
-For headless or SSH sessions, OAuth-style providers support `jcode login --provider <provider> --no-browser` (alias: `--headless`) so jcode prints the auth URL/QR and falls back to manual code or callback paste instead of trying to launch a local browser.
+For headless or SSH sessions, OAuth-style providers support `carpai login --provider <provider> --no-browser` (alias: `--headless`) so carpai prints the auth URL/QR and falls back to manual code or callback paste instead of trying to launch a local browser.
 
 For more scriptable remote flows, `claude`, `openai`, `gemini`, and `antigravity` also support a two-step pattern:
 
 ```bash
 # Step 1: print a resumable auth URL
-jcode login --provider openai --print-auth-url --json
+carpai login --provider openai --print-auth-url --json
 
 # Step 2: complete later with the callback URL or auth code
-jcode login --provider openai --callback-url 'http://localhost:1455/auth/callback?...'
-jcode login --provider gemini --auth-code '...'
+carpai login --provider openai --callback-url 'http://localhost:1455/auth/callback?...'
+carpai login --provider gemini --auth-code '...'
 ```
 
 Additional scriptable cases:
 
 ```bash
 # Copilot device flow: print URL + user code, then complete later
-jcode login --provider copilot --print-auth-url --json
-jcode login --provider copilot --complete
+carpai login --provider copilot --print-auth-url --json
+carpai login --provider copilot --complete
 
 # Gmail/Google OAuth after credentials are already configured
-jcode login --provider google --print-auth-url --google-access-tier readonly
-jcode login --provider google --callback-url 'http://127.0.0.1:8456?...'
+carpai login --provider google --print-auth-url --google-access-tier readonly
+carpai login --provider google --callback-url 'http://127.0.0.1:8456?...'
 ```
 
-Pending scriptable login state is stored under `~/.jcode/pending-login/`, automatically expires, and stale entries are cleaned up when new scriptable logins start or resume.
+Pending scriptable login state is stored under `~/.carpai/pending-login/`, automatically expires, and stale entries are cleaned up when new scriptable logins start or resume.
 
-For the built-in OpenAI login flow, jcode opens a local callback on
+For the built-in OpenAI login flow, carpai opens a local callback on
 `http://localhost:1455/auth/callback` by default.
 
 <img width="2877" height="1762" alt="Screenshot from 2026-04-02 14-28-51" src="https://github.com/user-attachments/assets/530684c0-9d12-4363-aa0e-1b39a0d4e1be" />
@@ -475,15 +475,15 @@ The above image is the first page of provider logins
 - **Aggregator / compatibility providers:** `openrouter`, `openai-compatible`
 - **Additional provider integrations:** `opencode`, `opencode-go`, `zai` / `kimi`, `302ai`, `baseten`, `cortecs`, `deepseek`, `firmware`, `huggingface`, `moonshotai`, `nebius`, `scaleway`, `stackit`, `groq`, `mistral`, `perplexity`, `togetherai`, `deepinfra`, `fireworks`, `minimax`, `xai`, `lmstudio`, `ollama`, `chutes`, `cerebras`, `cursor`, `antigravity`, `google`
 
-Jcode also supports easy multi-account switching. Ran out of tokens on your first ChatGPT Pro subscription? /account and quickly switch to your second. 
+Carpai also supports easy multi-account switching. Ran out of tokens on your first ChatGPT Pro subscription? /account and quickly switch to your second. 
 
 ---
 
 ## Customizability / Self-Dev
 
-Jcode is inventing a new form of customizability. One that doesn't limit you to what a plugin or extension can do. Tell your jcode agent to enter self dev mode, and it will start modifying its own source code. Jcode is optimized to iterate on itself. There is significant infrastructure around self developement, which allows it to edit, build, and test its own source code, then reload its own binary and continue work in your (potentially many) sessions, fully automatically. 
+Carpai is inventing a new form of customizability. One that doesn't limit you to what a plugin or extension can do. Tell your carpai agent to enter self dev mode, and it will start modifying its own source code. Carpai is optimized to iterate on itself. There is significant infrastructure around self developement, which allows it to edit, build, and test its own source code, then reload its own binary and continue work in your (potentially many) sessions, fully automatically. 
 
-It is reccomended that you use a frontier model for this. The jcode codebase is not a simple one, and weaker models can make subtle, breaking changes. GPT 5.5 or the latest available frontier model works well.
+It is reccomended that you use a frontier model for this. The carpai codebase is not a simple one, and weaker models can make subtle, breaking changes. GPT 5.5 or the latest available frontier model works well.
 
 <!-- Add self-dev demo thumbnail/video and fuller writeup here. -->
 
@@ -491,17 +491,17 @@ It is reccomended that you use a frontier model for this. The jcode codebase is 
 
 ## Misc.
 
-The devil is in the details. There are many undocumented optimizations and niceties that jcode implements. Some examples: 
+The devil is in the details. There are many undocumented optimizations and niceties that carpai implements. Some examples: 
 
 Anthropic's Claude cache goes cold after 5 minutes. If you initiate Claude after these 5 minutes, you have a cache miss, potentially costing you lots of tokens. The ui warns you when the cache went cold, and notfies you if there was an unexpected cache miss. 
 
-jcode comes with instructions on how to set up Firefox Agent Bridge. Ask you agent to set it up, and then you will have browser automation in jcode as well. 
+carpai comes with instructions on how to set up Firefox Agent Bridge. Ask you agent to set it up, and then you will have browser automation in carpai as well. 
 
-Agent grep is a grep tool I made for the jcode agent. It adds file strucuture information (ie the list of functions, their displacement, etc) to the grep return, so that the agent can infer more of what the file doesn without actually reading the file. It also implements a harness-level integration that adaptively truncates returns based on what the agent has already seen. This saves on context a lot. 
+Agent grep is a grep tool I made for the carpai agent. It adds file strucuture information (ie the list of functions, their displacement, etc) to the grep return, so that the agent can infer more of what the file doesn without actually reading the file. It also implements a harness-level integration that adaptively truncates returns based on what the agent has already seen. This saves on context a lot. 
 
 Inputs are by default interleaved with the working agent. It sends the input as soon as it safely can without breaking the KV cache. Submit with shift enter instead, and it will send a queue send, and wait for the agent to fully finish its turn before sending.
 
-Resume sessions from different harnesses. Claude code broke on you? Resume the session from jcode and continue where you left off. Session resume is supported for codex, claude code, opencode, and pi. 
+Resume sessions from different harnesses. Claude code broke on you? Resume the session from carpai and continue where you left off. Session resume is supported for codex, claude code, opencode, and pi. 
 
 <img width="2877" height="1762" alt="Screenshot from 2026-04-11 16-28-52" src="https://github.com/user-attachments/assets/c2b383cf-2531-4217-85ae-6a863354dc97" />
 image of /Resume for codex sessions
@@ -513,7 +513,7 @@ Skills are not all loaded on startup. The conversation is embedded as a semantic
 
 ## iOS Application / Native OpenClaw
 
-A native iOS application version of jcode is coming soon. This will allow you to work with jcode on your personal machine's environment from your phone, via Tailscale. Openclaw like features will be bundled with this iOS application. 
+A native iOS application version of carpai is coming soon. This will allow you to work with carpai on your personal machine's environment from your phone, via Tailscale. Openclaw like features will be bundled with this iOS application. 
 
 ---
 
@@ -535,32 +535,32 @@ Build speed improvements: An incremental debug cargo build with cache enabled ta
 
 ```bash
 # Launch the TUI
-jcode
+carpai
 
 # Run a single command non-interactively
-jcode run "say hello"
+carpai run "say hello"
 
 # Resume a previous session by memorable name
-jcode --resume fox
+carpai --resume fox
 
 # Run as a persistent background server, then attach more clients
-jcode serve
-jcode connect
+carpai serve
+carpai connect
 
 # Send voice input from your configured STT command
-jcode dictate
+carpai dictate
 ```
 
-jcode supports interactive TUI use, non-interactive runs, persistent server/client workflows,
+carpai supports interactive TUI use, non-interactive runs, persistent server/client workflows,
 and hotkey-friendly dictation without requiring a bundled speech-to-text stack.
 
 <div align="center">
 
-  <a href="https://github.com/1jehuang/jcode/releases/download/readme-assets/workflow.mp4">
-    <img src="https://github.com/1jehuang/jcode/releases/download/readme-assets/jcode-workflow-demonstration.webp" alt="jcode workflow demonstration" width="900">
+  <a href="https://github.com/1jehuang/carpai/releases/download/readme-assets/workflow.mp4">
+    <img src="https://github.com/1jehuang/carpai/releases/download/readme-assets/carpai-workflow-demonstration.webp" alt="carpai workflow demonstration" width="900">
   </a>
 
-  <p><em>jcode workflow demonstration</em></p>
+  <p><em>carpai workflow demonstration</em></p>
 
 </div>
 
@@ -568,7 +568,7 @@ and hotkey-friendly dictation without requiring a bundled speech-to-text stack.
 
 ## Browser Automation
 
-jcode includes a first-class built-in `browser` tool for browser control inside agent sessions.
+carpai includes a first-class built-in `browser` tool for browser control inside agent sessions.
 
 Current built-in backend:
 - Firefox via Firefox Agent Bridge
@@ -594,8 +594,8 @@ Current built-in tool actions include:
 Quick setup:
 
 ```bash
-jcode browser status
-jcode browser setup
+carpai browser status
+carpai browser setup
 ```
 
 Once setup is complete, the model can use the built-in `browser` tool directly. The UI also summarizes browser tool calls compactly, for example opening a URL, clicking a selector, or typing into a field without echoing sensitive typed text.
@@ -626,96 +626,96 @@ Notes:
 
 ### Setup
 
-If you want another agent to set up jcode for you, give it this prompt:
+If you want another agent to set up carpai for you, give it this prompt:
 
 ```text
-Set up jcode on this machine for me.
+Set up carpai on this machine for me.
 
-1. Detect the operating system, available package managers, and shell environment, then install jcode using the best matching command below instead of referring me somewhere else:
+1. Detect the operating system, available package managers, and shell environment, then install carpai using the best matching command below instead of referring me somewhere else:
 
    - macOS with Homebrew available:
-     brew tap 1jehuang/jcode
-     brew install jcode
+     brew tap 1jehuang/carpai
+     brew install carpai
 
    - macOS or Linux via install script:
-     curl -fsSL https://raw.githubusercontent.com/1jehuang/jcode/master/scripts/install.sh | bash
+     curl -fsSL https://raw.githubusercontent.com/1jehuang/carpai/master/scripts/install.sh | bash
 
    - Windows PowerShell:
-     irm https://raw.githubusercontent.com/1jehuang/jcode/master/scripts/install.ps1 | iex
+     irm https://raw.githubusercontent.com/1jehuang/carpai/master/scripts/install.ps1 | iex
 
    - From source if the above paths are not appropriate:
-     git clone https://github.com/1jehuang/jcode.git
-     cd jcode
+     git clone https://github.com/1jehuang/carpai.git
+     cd carpai
      cargo build --release
      scripts/install_release.sh
 
    - For local self-dev / refactor work on Linux x86_64, prefer:
-     scripts/dev_cargo.sh build --release -p jcode --bin jcode
+     scripts/dev_cargo.sh build --release -p carpai --bin carpai
      scripts/dev_cargo.sh --print-setup
      scripts/install_release.sh
 
-2. Verify that `jcode` is on my `PATH`.
-3. Launch `jcode` once in a new terminal window/session to confirm it starts successfully.
+2. Verify that `carpai` is on my `PATH`.
+3. Launch `carpai` once in a new terminal window/session to confirm it starts successfully.
 4. Before attempting any interactive login flow, assess which providers are already available non-interactively and prefer those first. Check existing local credentials, config files, CLI sessions, and environment variables such as:
-   - Claude: `~/.jcode/auth.json`, `~/.claude/.credentials.json`, `~/.local/share/opencode/auth.json`, `ANTHROPIC_API_KEY`
-   - OpenAI: `~/.jcode/openai-auth.json`, `~/.codex/auth.json`, `OPENAI_API_KEY`
-   - Gemini: `~/.jcode/gemini_oauth.json`, `~/.gemini/oauth_creds.json`
+   - Claude: `~/.carpai/auth.json`, `~/.claude/.credentials.json`, `~/.local/share/opencode/auth.json`, `ANTHROPIC_API_KEY`
+   - OpenAI: `~/.carpai/openai-auth.json`, `~/.codex/auth.json`, `OPENAI_API_KEY`
+   - Gemini: `~/.carpai/gemini_oauth.json`, `~/.gemini/oauth_creds.json`
    - GitHub Copilot: existing auth under `~/.config/github-copilot/`
-   - Azure OpenAI: `~/.config/jcode/azure-openai.env`, `AZURE_OPENAI_*`, or an existing `az login`
+   - Azure OpenAI: `~/.config/carpai/azure-openai.env`, `AZURE_OPENAI_*`, or an existing `az login`
    - OpenRouter: `OPENROUTER_API_KEY`
-   - Fireworks: `~/.config/jcode/fireworks.env`, `FIREWORKS_API_KEY`
-   - MiniMax: `~/.config/jcode/minimax.env`, `MINIMAX_API_KEY`
-   - Alibaba Cloud Coding Plan: existing jcode config/env if present
-5. Prefer whichever provider is already configured and verify it with `jcode auth-test --all-configured` or a provider-specific auth test when appropriate.
+   - Fireworks: `~/.config/carpai/fireworks.env`, `FIREWORKS_API_KEY`
+   - MiniMax: `~/.config/carpai/minimax.env`, `MINIMAX_API_KEY`
+   - Alibaba Cloud Coding Plan: existing carpai config/env if present
+5. Prefer whichever provider is already configured and verify it with `carpai auth-test --all-configured` or a provider-specific auth test when appropriate.
 6. Only if no usable provider is already configured, guide me through the minimal manual step needed:
-   - Claude: `jcode login --provider claude`
-   - GitHub Copilot: `jcode login --provider copilot`
-   - OpenAI: `jcode login --provider openai`
-   - Gemini: `jcode login --provider gemini`
-   - Azure OpenAI: `jcode login --provider azure`
-   - Fireworks: `jcode login --provider fireworks`
-   - MiniMax: `jcode login --provider minimax`
-   - Alibaba Cloud Coding Plan: `jcode login --provider alibaba-coding-plan`
+   - Claude: `carpai login --provider claude`
+   - GitHub Copilot: `carpai login --provider copilot`
+   - OpenAI: `carpai login --provider openai`
+   - Gemini: `carpai login --provider gemini`
+   - Azure OpenAI: `carpai login --provider azure`
+   - Fireworks: `carpai login --provider fireworks`
+   - MiniMax: `carpai login --provider minimax`
+   - Alibaba Cloud Coding Plan: `carpai login --provider alibaba-coding-plan`
    - OpenRouter: help me set `OPENROUTER_API_KEY`
    - Anthropic direct API: help me set `ANTHROPIC_API_KEY`
-7. After setup, run a simple smoke test with `jcode run "say hello"` and confirm it works.
-8. If I want browser automation, also check `jcode browser status`. If browser automation is not ready, run `jcode browser setup`, verify the built-in `browser` tool works, and explain any remaining manual step.
+7. After setup, run a simple smoke test with `carpai run "say hello"` and confirm it works.
+8. If I want browser automation, also check `carpai browser status`. If browser automation is not ready, run `carpai browser setup`, verify the built-in `browser` tool works, and explain any remaining manual step.
 9. Explain any manual step that still needs me, especially browser OAuth, device login, API key entry, or browser extension approval.
 ```
 
-This is intended to be a copy-paste bootstrap prompt for jcode itself or any other coding agent.
+This is intended to be a copy-paste bootstrap prompt for carpai itself or any other coding agent.
 
 ### Quick Install
 
 ```bash
 # macOS & Linux
-curl -fsSL https://raw.githubusercontent.com/1jehuang/jcode/master/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/1jehuang/carpai/master/scripts/install.sh | bash
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/1jehuang/jcode/master/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/1jehuang/carpai/master/scripts/install.ps1 | iex
 ```
 
 ### macOS via Homebrew
 
 ```bash
-brew tap 1jehuang/jcode
-brew install jcode
+brew tap 1jehuang/carpai
+brew install carpai
 ```
 
 ### From Source (all platforms)
 
 ```bash
-git clone https://github.com/1jehuang/jcode.git
-cd jcode
+git clone https://github.com/1jehuang/carpai.git
+cd carpai
 cargo build --release
 ```
 
 For local self-dev / refactor work on Linux x86_64, prefer:
 
 ```bash
-scripts/dev_cargo.sh build --release -p jcode --bin jcode
+scripts/dev_cargo.sh build --release -p carpai --bin carpai
 scripts/dev_cargo.sh --print-setup
 ```
 

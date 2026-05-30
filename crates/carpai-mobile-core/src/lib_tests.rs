@@ -325,7 +325,7 @@ fn text_render_exposes_human_readable_layout() {
     let store = SimulatorStore::new(SimulatorState::for_scenario(ScenarioName::ConnectedChat));
     let text = render_text(&store.semantic_tree());
 
-    assert!(text.contains("jcode mobile simulator"));
+    assert!(text.contains("carpai mobile simulator"));
     assert!(text.contains("screen: Chat"));
     assert!(text.contains("chat.send [Button]"));
     assert!(text.contains("@280,766 94x44"));

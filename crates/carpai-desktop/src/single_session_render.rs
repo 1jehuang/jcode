@@ -1314,7 +1314,7 @@ pub(crate) fn fresh_welcome_version_label() -> String {
     let version = option_env!("CARPAI_PRODUCT_VERSION")
         .or(option_env!("CARPAI_DESKTOP_VERSION"))
         .unwrap_or(env!("CARGO_PKG_VERSION"));
-    format!("jcode {version}")
+    format!("carpai {version}")
 }
 
 fn fresh_welcome_version_font_size() -> f32 {

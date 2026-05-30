@@ -29,7 +29,7 @@
 **状态**: 🔴 未开始
 
 ### 业务价值
-激活已实现的 `jcode-auth` crate，使 Enterprise Server 具备完整的 OAuth2/JWT/RBAC/审计/GDPR 功能，达到生产就绪状态。
+激活已实现的 `carpai-auth` crate，使 Enterprise Server 具备完整的 OAuth2/JWT/RBAC/审计/GDPR 功能，达到生产就绪状态。
 
 ### 验收标准
 - ✅ 所有认证请求经过 jcode-auth 的 JwtManager
@@ -40,7 +40,7 @@
 
 ### 子任务列表
 
-#### Week 1: jcode-auth 集成准备
+#### Week 1: carpai-auth 集成准备
 - [ ] **TASK-001** - 在 enterprise-server Cargo.toml 中添加 jcode-auth 依赖
   - 文件: `crates/jcode-enterprise-server/Cargo.toml`
   - 预估: 0.5 人天
@@ -406,7 +406,7 @@
 ### 验收标准
 - ✅ 整体项目测试覆盖率 ≥ 70%
 - ✅ jcode-auth 覆盖率 ≥ 85%
-- ✅ jcode-completion 覆盖率 ≥ 75%
+- ✅ carpai-completion 覆盖率 ≥ 75%
 - ✅ src/server/* 覆盖率 ≥ 70%
 - ✅ CI 中集成覆盖率检查
 
@@ -434,8 +434,8 @@
   - 预估: 4 人天
   - 标签: `type: test`, `priority: P1`, `component: auth`
 
-- [ ] **TASK-053** - jcode-completion 测试补充
-  - 文件: `crates/jcode-completion/tests/*.rs`
+- [ ] **TASK-053** - carpai-completion 测试补充
+  - 文件: `crates/carpai-completion/tests/*.rs`
   - 预估: 4 人天
   - 标签: `type: test`, `priority: P1`, `component: completion`
 

@@ -55,7 +55,7 @@ fn test_fast_status_shows_saved_default() {
 
 #[test]
 fn test_alignment_command_persists_and_applies_immediately() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         app.set_centered(false);
         app.input = "/alignment centered".to_string();
@@ -78,7 +78,7 @@ fn test_alignment_command_persists_and_applies_immediately() {
 
 #[test]
 fn test_alignment_status_shows_current_and_saved_defaults() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         crate::config::Config::set_display_centered(false).expect("save alignment default");
 
         let mut app = create_test_app();

@@ -442,7 +442,7 @@ impl BenchState {
                 .then(|| match side_panel_source {
                     SidePanelSource::LinkedFile => Some(
                         std::env::temp_dir()
-                            .join("jcode_tui_bench")
+                            .join("carpai_tui_bench")
                             .join("side_panel_linked.md"),
                     ),
                     SidePanelSource::Managed => None,

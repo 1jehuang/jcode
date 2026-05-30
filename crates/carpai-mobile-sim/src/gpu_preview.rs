@@ -219,7 +219,7 @@ impl<'window> PreviewCanvas<'window> {
         let (device, queue) = adapter
             .request_device(
                 &wgpu::DeviceDescriptor {
-                    label: Some("jcode-mobile-preview-device"),
+                    label: Some("carpai-mobile-preview-device"),
                     required_features: wgpu::Features::empty(),
                     required_limits: wgpu::Limits::default(),
                 },
@@ -260,16 +260,16 @@ impl<'window> PreviewCanvas<'window> {
         surface.configure(&device, &config);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("jcode-mobile-preview-shader"),
+            label: Some("carpai-mobile-preview-shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("jcode-mobile-preview-pipeline-layout"),
+            label: Some("carpai-mobile-preview-pipeline-layout"),
             bind_group_layouts: &[],
             push_constant_ranges: &[],
         });
         let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("jcode-mobile-preview-pipeline"),
+            label: Some("carpai-mobile-preview-pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -330,19 +330,19 @@ impl<'window> PreviewCanvas<'window> {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("jcode-mobile-preview-render"),
+                label: Some("carpai-mobile-preview-render"),
             });
         let vertices = build_preview_vertices_for_size(&self.scene, self.size);
         let vertex_buffer = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("jcode-mobile-preview-vertices"),
+                label: Some("carpai-mobile-preview-vertices"),
                 contents: bytemuck::cast_slice(&vertices),
                 usage: wgpu::BufferUsages::VERTEX,
             });
         {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("jcode-mobile-preview-pass"),
+                label: Some("carpai-mobile-preview-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,

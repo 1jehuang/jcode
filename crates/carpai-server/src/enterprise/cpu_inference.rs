@@ -47,7 +47,7 @@ pub struct ModelInstance {
     pub port: u16,
     /// 进程句柄
     process: Option<Child>,
-    /// API base URL（用于 jcode-llm 的 OpenAiCompatibleProvider）
+    /// API base URL（用于 carpai-llm 的 OpenAiCompatibleProvider）
     pub api_base_url: String,
     /// 状态
     pub status: EngineStatus,

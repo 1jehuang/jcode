@@ -2,7 +2,7 @@
 
 **Date**: 2026-05-21
 **Status**: ✅ **COMPLETED**
-**Module**: `crates/jcode-distributed-inference/src/kv_cache_optimizer.rs`
+**Module**: `crates/carpai-distributed-inference/src/kv_cache_optimizer.rs`
 
 ---
 

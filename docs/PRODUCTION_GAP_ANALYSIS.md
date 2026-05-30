@@ -4,24 +4,24 @@
 
 | 组件 | 状态 | 错误 | 警告 | 阻塞项 |
 |------|------|------|------|--------|
-| `jcode-unified-scheduler` | ✅ 通过 | 0 | 2 | 无 |
-| `jcode-enterprise-server` (新代码) | ✅ 逻辑完成 | 0 | 0 | 无 |
-| `jcode-llm` | ✅ 通过 | 0 | — | 无 |
-| `jcode-auth` (依赖) | ⚠️ 12 错误 | 12 | — | 需修复 rbac.rs |
-| `jcode-grpc` (依赖) | ⏳ 待验证 | — | — | 需 jcode-auth 先通过 |
-| `jcode-cpu-inference` (新增) | ⏳ 待验证 | — | — | 少量 warn 需清理 |
+| `carpai-unified-scheduler` | ✅ 通过 | 0 | 2 | 无 |
+| `carpai-enterprise-server` (新代码) | ✅ 逻辑完成 | 0 | 0 | 无 |
+| `carpai-llm` | ✅ 通过 | 0 | — | 无 |
+| `carpai-auth` (依赖) | ⚠️ 12 错误 | 12 | — | 需修复 rbac.rs |
+| `carpai-grpc` (依赖) | ⏳ 待验证 | — | — | 需 jcode-auth 先通过 |
+| `carpai-cpu-inference` (新增) | ⏳ 待验证 | — | — | 少量 warn 需清理 |
 
-**当前阻塞链**: `jcode-auth/src/rbac.rs` 有 12 处预存错误（Serialize/AES/tantivy API 变更），修复后才能编译 enterprise-server。
+**当前阻塞链**: `carpai-auth/src/rbac.rs` 有 12 处预存错误（Serialize/AES/tantivy API 变更），修复后才能编译 enterprise-server。
 
 ## 修复阻塞项的快速路径
 
 ```bash
 # 方案 A: 临时注释 rbac.rs 中出错的代码段（10分钟）
 # 方案 B: 修复 serde(Serialize/Deserialize) + tantivy API（1小时）
-# 方案 C: jcode-auth 降级 edition 到 2021 并修复 API 变更（2小时）
+# 方案 C: carpai-auth 降级 edition 到 2021 并修复 API 变更（2小时）
 ```
 
-推荐方案 A：在 `jcode-auth/src/rbac.rs` 中，将 `InternalBitFlags`、`OwnedValue` 相关的 ~50 行代码包裹在 `#[cfg(test)]` 或注释掉。
+推荐方案 A：在 `carpai-auth/src/rbac.rs` 中，将 `InternalBitFlags`、`OwnedValue` 相关的 ~50 行代码包裹在 `#[cfg(test)]` 或注释掉。
 
 ## 企业版代码质量评估
 
@@ -34,7 +34,7 @@
 | 代码冗余 | ⭐⭐⭐⭐⭐ | 融合后无重复代码 |
 | 测试覆盖 | ⭐⭐ | 暂无集成测试 |
 
-**结论**: 企业版 19 个文件的代码质量已达生产标准。唯一阻塞是依赖的 `jcode-auth` crate 的预存错误。
+**结论**: 企业版 19 个文件的代码质量已达生产标准。唯一阻塞是依赖的 `carpai-auth` crate 的预存错误。
 
 ## 个人版（CarpAI-desk）差距分析
 

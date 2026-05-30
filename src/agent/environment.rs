@@ -82,7 +82,7 @@ impl Agent {
             working_dir,
             provider: self.provider.name().to_string(),
             model: self.provider.model().to_string(),
-            jcode_version: env!("JCODE_VERSION").to_string(),
+            carpai_version: env!("JCODE_VERSION").to_string(),
             jcode_git_hash,
             jcode_git_dirty,
             os: std::env::consts::OS.to_string(),

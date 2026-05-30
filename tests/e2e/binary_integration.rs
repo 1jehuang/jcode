@@ -2,11 +2,11 @@ use crate::test_support::*;
 
 // ============================================================================
 // Binary Integration Tests
-// These tests run the actual jcode binary and require real credentials.
+// These tests run the actual carpai binary and require real credentials.
 // Run with: cargo test --test e2e binary_integration -- --ignored
 // ============================================================================
 
-/// Test that the jcode binary can run independent with Claude provider
+/// Test that the carpai binary can run independent with Claude provider
 #[tokio::test]
 #[ignore] // Requires Claude credentials
 async fn binary_integration_independent_claude() -> Result<()> {
@@ -18,7 +18,7 @@ async fn binary_integration_independent_claude() -> Result<()> {
             "run",
             "--release",
             "--bin",
-            "jcode",
+            "carpai",
             "--",
             "run",
             "Say 'test-ok' and nothing else",
@@ -38,7 +38,7 @@ async fn binary_integration_independent_claude() -> Result<()> {
     Ok(())
 }
 
-/// Test that the jcode binary can run with OpenAI provider
+/// Test that the carpai binary can run with OpenAI provider
 #[tokio::test]
 #[ignore] // Requires OpenAI/Codex credentials
 async fn binary_integration_openai_provider() -> Result<()> {
@@ -50,7 +50,7 @@ async fn binary_integration_openai_provider() -> Result<()> {
             "run",
             "--release",
             "--bin",
-            "jcode",
+            "carpai",
             "--",
             "--provider",
             "openai",
@@ -77,7 +77,7 @@ async fn binary_integration_openai_provider() -> Result<()> {
     Ok(())
 }
 
-/// Test that jcode version command works
+/// Test that carpai version command works
 #[tokio::test]
 async fn binary_version_command() -> Result<()> {
     use std::process::Command;
@@ -91,8 +91,8 @@ async fn binary_version_command() -> Result<()> {
 
     assert!(output.status.success(), "Version command should succeed");
     assert!(
-        stdout.contains("jcode") || stdout.contains("20"),
-        "Version should contain 'jcode' or date. Got: {}",
+        stdout.contains("carpai") || stdout.contains("20"),
+        "Version should contain 'carpai' or date. Got: {}",
         stdout
     );
 
@@ -101,7 +101,7 @@ async fn binary_version_command() -> Result<()> {
 
 /// Test full server reload handoff against a real spawned server process.
 ///
-/// Requires a built release binary at target/release/jcode because the reload
+/// Requires a built release binary at target/release/carpai because the reload
 /// flow execs into the repo's reload candidate.
 #[tokio::test]
 #[ignore]
@@ -118,7 +118,7 @@ async fn binary_integration_reload_handoff() -> Result<()> {
     }
 
     let temp_root = tempfile::Builder::new()
-        .prefix("jcode-reload-e2e-")
+        .prefix("carpai-reload-e2e-")
         .tempdir()?;
     let runtime_dir = temp_root.path().join("runtime");
     let home_dir = temp_root.path().join("home");
@@ -128,8 +128,8 @@ async fn binary_integration_reload_handoff() -> Result<()> {
     std::fs::create_dir_all(&home_dir)?;
     std::fs::create_dir_all(&install_dir)?;
 
-    let socket_path = runtime_dir.join("jcode.sock");
-    let debug_socket_path = runtime_dir.join("jcode-debug.sock");
+    let socket_path = runtime_dir.join("carpai.sock");
+    let debug_socket_path = runtime_dir.join("carpai-debug.sock");
 
     let stderr_file = std::fs::File::create(&stderr_path)?;
     let mut child = Command::new(env!("CARGO_BIN_EXE_jcode"))
@@ -140,7 +140,7 @@ async fn binary_integration_reload_handoff() -> Result<()> {
         // This test must exercise the real exec-based reload handoff, not the
         // in-process test shortcut used by other e2e cases.
         .env_remove("JCODE_TEST_SESSION")
-        .env("JCODE_HOME", &home_dir)
+        .env("CARPAI_HOME", &home_dir)
         .env("JCODE_RUNTIME_DIR", &runtime_dir)
         .env("JCODE_INSTALL_DIR", &install_dir)
         .env("JCODE_DEBUG_CONTROL", "1")
@@ -228,7 +228,7 @@ async fn binary_integration_reload_handoff() -> Result<()> {
 
 /// Test repeated self-dev reload handoff against a real TUI client running in a PTY.
 ///
-/// Requires a built release binary at target/release/jcode because the
+/// Requires a built release binary at target/release/carpai because the
 /// self-dev server reload path execs into the repo's reload candidate.
 #[cfg(unix)]
 #[tokio::test]
@@ -246,7 +246,7 @@ async fn binary_integration_selfdev_reload_reconnects_quickly() -> Result<()> {
     }
 
     let temp_root = tempfile::Builder::new()
-        .prefix("jcode-selfdev-reload-e2e-")
+        .prefix("carpai-selfdev-reload-e2e-")
         .tempdir()?;
     let runtime_dir = temp_root.path().join("runtime");
     let home_dir = temp_root.path().join("home");
@@ -255,12 +255,12 @@ async fn binary_integration_selfdev_reload_reconnects_quickly() -> Result<()> {
     std::fs::create_dir_all(&home_dir)?;
     std::fs::create_dir_all(&install_dir)?;
 
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", &home_dir);
+    let _home_guard = EnvVarGuard::set("CARPAI_HOME", &home_dir);
     let _runtime_guard = EnvVarGuard::set("JCODE_RUNTIME_DIR", &runtime_dir);
     let _install_guard = EnvVarGuard::set("JCODE_INSTALL_DIR", &install_dir);
 
-    let socket_path = runtime_dir.join("jcode.sock");
-    let debug_socket_path = runtime_dir.join("jcode-debug.sock");
+    let socket_path = runtime_dir.join("carpai.sock");
+    let debug_socket_path = runtime_dir.join("carpai-debug.sock");
     let mut command = Command::new(&release_binary);
     command
         .arg("--no-update")
@@ -269,7 +269,7 @@ async fn binary_integration_selfdev_reload_reconnects_quickly() -> Result<()> {
         .arg("self-dev")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .env_remove("JCODE_TEST_SESSION")
-        .env("JCODE_HOME", &home_dir)
+        .env("CARPAI_HOME", &home_dir)
         .env("JCODE_RUNTIME_DIR", &runtime_dir)
         .env("JCODE_INSTALL_DIR", &install_dir);
 
@@ -352,7 +352,7 @@ async fn binary_integration_selfdev_client_reload_resumes_session() -> Result<()
     }
 
     let temp_root = tempfile::Builder::new()
-        .prefix("jcode-selfdev-client-reload-e2e-")
+        .prefix("carpai-selfdev-client-reload-e2e-")
         .tempdir()?;
     let runtime_dir = temp_root.path().join("runtime");
     let home_dir = temp_root.path().join("home");
@@ -361,13 +361,13 @@ async fn binary_integration_selfdev_client_reload_resumes_session() -> Result<()
     std::fs::create_dir_all(&home_dir)?;
     std::fs::create_dir_all(&install_dir)?;
 
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", &home_dir);
+    let _home_guard = EnvVarGuard::set("CARPAI_HOME", &home_dir);
     let _runtime_guard = EnvVarGuard::set("JCODE_RUNTIME_DIR", &runtime_dir);
     let _install_guard = EnvVarGuard::set("JCODE_INSTALL_DIR", &install_dir);
 
-    let socket_path = runtime_dir.join("jcode.sock");
-    let debug_socket_path = runtime_dir.join("jcode-debug.sock");
-    let starter_binary = temp_root.path().join("jcode-selfdev-client-starter");
+    let socket_path = runtime_dir.join("carpai.sock");
+    let debug_socket_path = runtime_dir.join("carpai-debug.sock");
+    let starter_binary = temp_root.path().join("carpai-selfdev-client-starter");
     std::fs::copy(env!("CARGO_BIN_EXE_jcode"), &starter_binary)?;
     let starter_mtime = std::fs::metadata(&release_binary)?
         .modified()?
@@ -383,7 +383,7 @@ async fn binary_integration_selfdev_client_reload_resumes_session() -> Result<()
         .arg("self-dev")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .env_remove("JCODE_TEST_SESSION")
-        .env("JCODE_HOME", &home_dir)
+        .env("CARPAI_HOME", &home_dir)
         .env("JCODE_RUNTIME_DIR", &runtime_dir)
         .env("JCODE_INSTALL_DIR", &install_dir);
 
@@ -514,7 +514,7 @@ async fn binary_integration_selfdev_full_reload_resumes_session_quickly() -> Res
     }
 
     let temp_root = tempfile::Builder::new()
-        .prefix("jcode-selfdev-full-reload-e2e-")
+        .prefix("carpai-selfdev-full-reload-e2e-")
         .tempdir()?;
     let runtime_dir = temp_root.path().join("runtime");
     let home_dir = temp_root.path().join("home");
@@ -523,13 +523,13 @@ async fn binary_integration_selfdev_full_reload_resumes_session_quickly() -> Res
     std::fs::create_dir_all(&home_dir)?;
     std::fs::create_dir_all(&install_dir)?;
 
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", &home_dir);
+    let _home_guard = EnvVarGuard::set("CARPAI_HOME", &home_dir);
     let _runtime_guard = EnvVarGuard::set("JCODE_RUNTIME_DIR", &runtime_dir);
     let _install_guard = EnvVarGuard::set("JCODE_INSTALL_DIR", &install_dir);
 
-    let socket_path = runtime_dir.join("jcode.sock");
-    let debug_socket_path = runtime_dir.join("jcode-debug.sock");
-    let starter_binary = temp_root.path().join("jcode-selfdev-full-reload-starter");
+    let socket_path = runtime_dir.join("carpai.sock");
+    let debug_socket_path = runtime_dir.join("carpai-debug.sock");
+    let starter_binary = temp_root.path().join("carpai-selfdev-full-reload-starter");
     std::fs::copy(env!("CARGO_BIN_EXE_jcode"), &starter_binary)?;
     let starter_mtime = std::fs::metadata(&release_binary)?
         .modified()?
@@ -545,7 +545,7 @@ async fn binary_integration_selfdev_full_reload_resumes_session_quickly() -> Res
         .arg("self-dev")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .env_remove("JCODE_TEST_SESSION")
-        .env("JCODE_HOME", &home_dir)
+        .env("CARPAI_HOME", &home_dir)
         .env("JCODE_RUNTIME_DIR", &runtime_dir)
         .env("JCODE_INSTALL_DIR", &install_dir);
 

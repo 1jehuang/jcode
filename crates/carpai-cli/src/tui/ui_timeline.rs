@@ -1088,7 +1088,7 @@ fn render_footer(area: Rect, buf: &mut Buffer, manager: &TimelineManager) {
 
 fn generate_sample_sessions(count: usize, now: DateTime<Utc>) -> Vec<TimelineSession> {
     let mut sessions = Vec::with_capacity(count);
-    let projects = ["carpai", "jcode-core", "jcode-tui", "jcode-swarm", "jcode-storage"];
+    let projects = ["carpai", "carpai-core", "carpai-tui", "carpai-swarm", "carpai-storage"];
     let branches = [
         Some("main".into()),
         Some("feature/timeline".into()),

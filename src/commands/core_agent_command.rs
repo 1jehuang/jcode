@@ -1,7 +1,7 @@
 //! 三大核心功能 CLI 入口
-//!   jcode agent fix     — 错误修复闭环 (FixEngine + AutoFixLoop)
-//!   jcode agent plan    — 自主规划闭环 (AutonomousAgent)
-//!   jcode agent refactor — 语义重构闭环 (AstRenamer + ImportManager)
+//!   carpai agent fix     — 错误修复闭环 (FixEngine + AutoFixLoop)
+//!   carpai agent plan    — 自主规划闭环 (AutonomousAgent)
+//!   carpai agent refactor — 语义重构闭环 (AstRenamer + ImportManager)
 
 use std::path::Path;
 use clap::Subcommand;

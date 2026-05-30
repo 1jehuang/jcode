@@ -142,19 +142,19 @@ pub fn get_asset_name() -> &'static str {
     }
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     {
-        "jcode-macos-x86_64"
+        "carpai-macos-x86_64"
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        "jcode-macos-aarch64"
+        "carpai-macos-aarch64"
     }
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
-        "jcode-windows-x86_64.exe"
+        "carpai-windows-x86_64.exe"
     }
     #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
     {
-        "jcode-windows-aarch64.exe"
+        "carpai-windows-aarch64.exe"
     }
     #[cfg(not(any(
         all(target_os = "linux", target_arch = "x86_64"),
@@ -165,7 +165,7 @@ pub fn get_asset_name() -> &'static str {
         all(target_os = "windows", target_arch = "aarch64"),
     )))]
     {
-        "jcode-unknown"
+        "carpai-unknown"
     }
 }
 
@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn asset_name_is_supported() {
-        assert_ne!(get_asset_name(), "jcode-unknown");
+        assert_ne!(get_asset_name(), "carpai-unknown");
     }
 
     #[test]
@@ -357,7 +357,7 @@ mod tests {
             Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         );
         assert_eq!(
-            checksums.get("jcode-macos-aarch64").map(String::as_str),
+            checksums.get("carpai-macos-aarch64").map(String::as_str),
             Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
         );
     }

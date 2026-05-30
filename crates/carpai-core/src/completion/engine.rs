@@ -1,7 +1,7 @@
 //! Completion Engine — Multi-provider abstraction layer
 //!
 //! Provides a unified `CompletionEngine` that wraps multiple completion providers
-//! with automatic fallback chaining. Integrates with `jcode-completion` through
+//! with automatic fallback chaining. Integrates with `carpai-completion` through
 //! an abstraction trait, and supports local (Ollama) and cloud providers.
 //!
 //! ## Provider Architecture
@@ -9,7 +9,7 @@
 //! ```text
 //! CompletionEngine
 //!   ├── LocalCompletionProvider  (Ollama / llama.cpp / OpenAI-compatible)
-//!   ├── JcodeCompletionProvider  (jcode-completion crate integration stub)
+//!   ├── CarpaiCompletionProvider  (carpai-completion crate integration stub)
 //!   └── Fallback chain: provider[0] → provider[1] → ... → error
 //! ```
 
@@ -266,23 +266,23 @@ impl CompletionProvider for LocalCompletionProvider {
 }
 
 // ========================================================================
-// JcodeCompletionProvider — jcode-completion integration stub
+// CarpaiCompletionProvider — carpai-completion integration stub
 // ========================================================================
 //
-// NOTE: This is a stub/documentation placeholder. The real jcode-completion
+// NOTE: This is a stub/documentation placeholder. The real carpai-completion
 // crate provides multi-provider completion with caching, quality scoring,
 // and LSP integration. When carpai-core gains a direct dependency on
-// jcode-completion, replace this stub with the real implementation.
+// carpai-completion, replace this stub with the real implementation.
 //
 // Integration points:
-//   - jcode_completion::CodeCompletionEngine (main entry)
-//   - jcode_completion::providers::CompletionProviderConfig (provider config)
-//   - jcode_completion::cache::CompletionCache (response caching)
-//   - jcode_completion::quality::QualityScorer (candidate ranking)
+//   - carpai_completion::CodeCompletionEngine (main entry)
+//   - carpai_completion::providers::CompletionProviderConfig (provider config)
+//   - carpai_completion::cache::CompletionCache (response caching)
+//   - carpai_completion::quality::QualityScorer (candidate ranking)
 
-/// Stub provider documenting jcode-completion integration
+/// Stub provider documenting carpai-completion integration
 ///
-/// In production, this would wrap `jcode_completion::CodeCompletionEngine`
+/// In production, this would wrap `carpai_completion::CodeCompletionEngine`
 /// and delegate to its multi-provider pipeline (Ollama → OpenAI → Anthropic).
 pub struct JcodeCompletionProvider {
     _endpoint: String,
@@ -306,12 +306,12 @@ impl CompletionProvider for JcodeCompletionProvider {
     ) -> Result<CompletionResponseInternal, CompletionEngineError> {
         Err(CompletionEngineError::ProviderError {
             provider: self.name().to_string(),
-            message: "JcodeCompletionProvider is a stub — integrate jcode-completion crate for production use".to_string(),
+            message: "JcodeCompletionProvider is a stub — integrate carpai-completion crate for production use".to_string(),
         })
     }
 
     fn name(&self) -> &str {
-        "jcode-completion"
+        "carpai-completion"
     }
 
     async fn is_available(&self) -> bool {
@@ -353,7 +353,7 @@ impl CompletionEngine {
                     &config.completion_provider,
                 )));
             }
-            "jcode" => {
+            "carpai" => {
                 info!("Creating JcodeCompletionProvider (stub)");
                 let endpoint = config
                     .completion_provider
@@ -666,6 +666,6 @@ mod tests {
     #[test]
     fn test_jcode_stub_name() {
         let provider = JcodeCompletionProvider::new("http://localhost:8080", "model");
-        assert_eq!(provider.name(), "jcode-completion");
+        assert_eq!(provider.name(), "carpai-completion");
     }
 }

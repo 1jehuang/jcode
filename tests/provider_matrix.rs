@@ -21,7 +21,7 @@ fn lock_env() -> MutexGuard<'static, ()> {
 
 fn tracked_env_vars() -> Vec<String> {
     let mut keys: HashSet<String> = [
-        "JCODE_HOME",
+        "CARPAI_HOME",
         "XDG_CONFIG_HOME",
         "JCODE_OPENROUTER_API_BASE",
         "JCODE_OPENROUTER_API_KEY_NAME",
@@ -64,7 +64,7 @@ impl TestEnv {
     fn new() -> Result<Self> {
         let lock = lock_env();
         let temp = tempfile::Builder::new()
-            .prefix("jcode-provider-matrix-")
+            .prefix("carpai-provider-matrix-")
             .tempdir()?;
         let saved = tracked_env_vars()
             .into_iter()
@@ -78,9 +78,9 @@ impl TestEnv {
             jcode::env::remove_var(key);
         }
 
-        let config_root = temp.path().join("config").join("jcode");
+        let config_root = temp.path().join("config").join("carpai");
         std::fs::create_dir_all(&config_root)?;
-        jcode::env::set_var("JCODE_HOME", temp.path());
+        jcode::env::set_var("CARPAI_HOME", temp.path());
         apply_openai_compatible_profile_env(None);
         AuthStatus::invalidate_cache();
 
@@ -92,7 +92,7 @@ impl TestEnv {
     }
 
     fn config_dir(&self) -> PathBuf {
-        self.temp.path().join("config").join("jcode")
+        self.temp.path().join("config").join("carpai")
     }
 
     fn clear_profile_keys(&self) {

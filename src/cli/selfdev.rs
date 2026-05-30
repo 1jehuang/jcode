@@ -40,7 +40,7 @@ pub async fn run_self_dev(should_build: bool, resume_session: Option<String>) ->
     crate::env::set_var(CLIENT_SELFDEV_ENV, "1");
 
     let repo_dir =
-        build::get_repo_dir().ok_or_else(|| anyhow::anyhow!("Could not find jcode repository"))?;
+        build::get_repo_dir().ok_or_else(|| anyhow::anyhow!("Could not find carpai repository"))?;
 
     startup_profile::mark("selfdev_session_create");
     let is_resume = resume_session.is_some();
@@ -82,7 +82,7 @@ pub async fn run_self_dev(should_build: bool, resume_session: Option<String>) ->
     if !target_binary.exists() {
         anyhow::bail!(
             "No binary found at {:?}\n\
-             Run 'jcode self-dev --build' first, or build with '{}' and then publish current.",
+             Run 'carpai self-dev --build' first, or build with '{}' and then publish current.",
             target_binary,
             build::selfdev_build_command(&repo_dir).display,
         );

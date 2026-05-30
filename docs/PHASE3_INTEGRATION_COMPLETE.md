@@ -273,7 +273,7 @@ export SLACK_BOT_TOKEN="xoxb-..."
 // 完整初始化示例
 let mut agent = Agent::new(provider, registry);
 
-// 1. 启用OpenTelemetry (已在jcode-server.rs中全局初始化)
+// 1. 启用OpenTelemetry (已在carpai-server.rs中全局初始化)
 // tracing::info!("OTel already initialized");
 
 // 2. 配置MCP工具发现

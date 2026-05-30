@@ -86,14 +86,14 @@ impl App {
             self.session.is_canary
         };
         let suffix = if is_canary { " [self-dev]" } else { "" };
-        let server_name = self.remote_server_short_name.as_deref().unwrap_or("jcode");
+        let server_name = self.remote_server_short_name.as_deref().unwrap_or("carpai");
         let icon = connection_type_icon(self.connection_type.as_deref()).unwrap_or(session_icon);
-        let server_label = if server_name.eq_ignore_ascii_case("jcode") {
-            "jcode".to_string()
+        let server_label = if server_name.eq_ignore_ascii_case("carpai") {
+            "carpai".to_string()
         } else {
-            format!("jcode/{}", server_name.to_lowercase())
+            format!("carpai/{}", server_name.to_lowercase())
         };
-        if server_name.eq_ignore_ascii_case("jcode") {
+        if server_name.eq_ignore_ascii_case("carpai") {
             crate::process_title::set_client_display_title(&session_name, is_canary);
         } else {
             crate::process_title::set_client_remote_display_title(
@@ -466,7 +466,7 @@ pub(super) fn handle_dev_command(app: &mut App, trimmed: &str) -> bool {
     if trimmed == "/restart" {
         app.push_display_message(DisplayMessage {
             role: "system".to_string(),
-            content: "Restarting jcode (same binary, session preserved)...".to_string(),
+            content: "Restarting carpai (same binary, session preserved)...".to_string(),
             tool_calls: vec![],
             duration_secs: None,
             title: None,

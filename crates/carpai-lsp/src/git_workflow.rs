@@ -11,7 +11,7 @@
 //!
 //! ## 使用示例
 //! ```rust
-//! use jcode_lsp::git_workflow::GitWorkflowManager;
+//! use carpai_lsp::git_workflow::GitWorkflowManager;
 //!
 //! let manager = GitWorkflowManager::new("/path/to/repo")?;
 //!

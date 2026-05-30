@@ -1,4 +1,4 @@
-//! # jcode-project-builder
+//! # carpai-project-builder
 //! Builder 模式项目脚手架 — 代码 + Dockerfile + Swagger + CI/CD 一键生成
 //!
 //! ## 使用方式

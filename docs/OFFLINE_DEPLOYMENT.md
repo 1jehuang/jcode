@@ -365,7 +365,7 @@ docker exec carpai-redis-node-1 redis-cli CONFIG SET appendonly yes
 ### JCode Server优化
 
 ```yaml
-# kubernetes/base/jcode-server.yaml
+# kubernetes/base/carpai-server.yaml
 resources:
   requests:
     cpu: "2"

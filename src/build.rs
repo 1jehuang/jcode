@@ -1,7 +1,7 @@
 //! Build system entry point.
 //!
-//! This module bridges the `jcode_build_support` utilities (binary paths, versioning, etc.)
-//! with the multi-language `BuildExecutor` from `build_module` and the `jcode-build-engine` crate.
+//! This module bridges the `carpai_build_support` utilities (binary paths, versioning, etc.)
+//! with the multi-language `BuildExecutor` from `build_module` and the `carpai-build-engine` crate.
 //!
 //! The `run_build_command` in `cli/commands.rs` uses the types defined here
 //! to provide a unified CLI -> BuildExecutor -> MicroCi pipeline.
@@ -15,7 +15,7 @@ pub use jcode_build_support::{
     current_build_info, current_git_diff, current_git_hash, current_git_hash_full,
     current_source_state, current_version_file, ensure_source_state_matches,
     find_dev_binary, get_repo_dir, install_binary_at_version, install_local_release,
-    install_version, is_jcode_repo, is_working_tree_dirty, launcher_binary_path,
+    install_version, is_carpai_repo, is_working_tree_dirty, launcher_binary_path,
     launcher_dir, manifest_path, PendingActivation, preferred_reload_candidate,
     promote_version_to_shared_server,
     publish_local_current_build, publish_local_current_build_for_source,

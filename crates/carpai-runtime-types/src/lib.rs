@@ -1,6 +1,6 @@
 //! Runtime type definitions: message, session, tool, batch, background
 //!
-//! Merged from: jcode-message-types, carpai-session-types, jcode-tool-types, jcode-batch-types, jcode-background-types
+//! Merged from: carpai-message-types, carpai-session-types, carpai-tool-types, carpai-batch-types, carpai-background-types
 
 pub mod background;
 pub mod batch;

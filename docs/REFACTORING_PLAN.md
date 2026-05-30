@@ -64,7 +64,7 @@
 
 #### 问题 A："空心化"的服务端
 
-**文件**: `src/bin/jcode-server.rs:133-137`
+**文件**: `src/bin/carpai-server.rs:133-137`
 ```rust
 let api_state = ApiState {
     completion_engine: None,  // ← "Will be injected when engines are ready"
@@ -99,7 +99,7 @@ let api_state = ApiState {
 **文件**: `src/session/persistence.rs` — 基于本地 JSON 文件的增量恢复
 
 **已有基础设施**:
-- `crates/jcode-session-persist/src/incremental_recovery.rs` — 通用的 Snapshot/Diff 恢复引擎
+- `crates/carpai-session-persist/src/incremental_recovery.rs` — 通用的 Snapshot/Diff 恢复引擎
 - `src/session_cost_tracker.rs` — 成本追踪（也是本地文件）
 
 **缺失**: 服务端需要的 Redis/DB 后端适配器
@@ -139,11 +139,11 @@ let api_state = ApiState {
 | **InferenceRouter** | `src/rest_llm.rs` | ⚠️ 改造后复用 | 需接入 InferenceEngine trait |
 | **AST 解析** | `src/ast/` (6 语言) | ✅ 直接复用 | Tree-sitter Rust/Python/JS/Go/C/C++ |
 | **重构引擎** | `src/refactor_engine.rs` | ✅ 直接复用 | 原子编辑 + 两阶段提交 + Checkpoint |
-| **会话恢复** | `crates/jcode-session-persist/` | ✅ 直接复用 | Snapshot + Incremental Diff |
+| **会话恢复** | `crates/carpai-session-persist/` | ✅ 直接复用 | Snapshot + Incremental Diff |
 | **统一调度器** | `crates/jcode-unified-scheduler/` | ✅ 直接复用 | 任务队列 + 优先级 + 资源管理 |
 | **MCP 协议** | `src/mcp/` | ✅ 直接复用 | 工具发现 + 编排 + 审计 |
 | **RAG 引擎** | `crates/jcode-rag/` | ✅ 直接复用 | 向量检索 + 混合排序 |
-| **补全引擎** | `crates/jcode-completion/` | ✅ 直接复用 | AST 上下文 + LLM 生成 + Behavior Learning |
+| **补全引擎** | `crates/carpai-completion/` | ✅ 直接复用 | AST 上下文 + LLM 生成 + Behavior Learning |
 
 ---
 
@@ -189,7 +189,7 @@ cargo check 2>&1 | head -100   # 先看第一层错误
 
 #### 0.3 注入真实引擎到服务端（解决"空心化"）
 
-**文件**: `src/bin/jcode-server.rs`
+**文件**: `src/bin/carpai-server.rs`
 
 ```rust
 // 替换 None 为真实引擎实例
@@ -718,7 +718,7 @@ impl RemoteAgent {
 #### 3.3 CLI 入口改造
 
 ```rust
-// src/main.rs (或 src/bin/jcode.rs)
+// src/main.rs (或 src/bin/carpai.rs)
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
@@ -827,19 +827,19 @@ impl CarpAiClient {
 ```
 carpai-server (binary)
 ├── carpai-internal [traits]
-├── jcode-completion [completion engine]
+├── carpai-completion [completion engine]
 ├── jcode-provider-* [40+ LLM providers]
 ├── jcode-rag [vector search]
 ├── jcode-unified-scheduler [task scheduling]
 ├── jcode-cpu-inference [local GPU inference]
-├── jcode-grpc [gRPC server]
+├── carpai-grpc [gRPC server]
 ├── tokio + axum + tonic [runtime + http + rpc]
 └── (optional) jcode-enterprise-server [distributed]
 
 carpai-cli (binary)
 ├── carpai-internal [traits]
 ├── carpai-sdk [client library]
-├── jcode-completion
+├── carpai-completion
 ├── jcode-provider-* [for sidecar]
 ├── jcode-tui-* [terminal UI]
 ├── ratatui + crossterm [TUI framework]
@@ -855,7 +855,7 @@ carpai-internal (library) ← 共享核心
 ├── async-trait
 ├── serde
 ├── anyhow + thiserror
-└── jcode-core-types + jcode-runtime-types
+└── jcode-core-types + carpai-runtime-types
 ```
 
 ---
@@ -907,7 +907,7 @@ carpai-internal (library) ← 共享核心
 | `src/git/` + `src/git_workflow.rs` | `crates/carpai-git/` (新建) | 小改 |
 | `src/config/` | `crates/carpai-config/` (新建) | 小改 |
 | `src/provider/mod.rs` + 子目录 | 保持独立 crate | 小改（已基本独立） |
-| `src/mcp/` | 保持独立 crate (`jcode-mcp-advanced`) | 无改动 |
+| `src/mcp/` | 保持独立 crate (`carpai-mcp-advanced`) | 无改动 |
 
 ### 5.4 条件编译保留在 monorepo root（过渡期）
 

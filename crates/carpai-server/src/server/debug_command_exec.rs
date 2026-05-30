@@ -237,8 +237,8 @@ pub(super) async fn execute_debug_command(
         let connected_servers: Vec<String> = connected.keys().cloned().collect();
 
         let config = McpConfig::load();
-        let config_path = if let Ok(jcode_dir) = crate::storage::jcode_dir() {
-            let path = jcode_dir.join("mcp.json");
+        let config_path = if let Ok(carpai_dir) = crate::storage::carpai_dir() {
+            let path = carpai_dir.join("mcp.json");
             if path.exists() {
                 Some(path.to_string_lossy().to_string())
             } else {
@@ -578,13 +578,13 @@ pub(super) async fn execute_debug_command(
 
     if trimmed == "reload" {
         let repo_dir = crate::build::get_repo_dir()
-            .ok_or_else(|| anyhow::anyhow!("Could not find jcode repository directory"))?;
+            .ok_or_else(|| anyhow::anyhow!("Could not find carpai repository directory"))?;
 
         let target_binary = crate::build::find_dev_binary(&repo_dir)
             .unwrap_or_else(|| build::release_binary_path(&repo_dir));
         if !target_binary.exists() {
             return Err(anyhow::anyhow!(format!(
-                "No binary found at {}. Run 'jcode self-dev --build' first, or build with 'scripts/dev_cargo.sh build --profile selfdev -p jcode --bin jcode' and publish current.",
+                "No binary found at {}. Run 'carpai self-dev --build' first, or build with 'scripts/dev_cargo.sh build --profile selfdev -p carpai --bin jcode' and publish current.",
                 target_binary.display()
             )));
         }
@@ -601,8 +601,8 @@ pub(super) async fn execute_debug_command(
         manifest.canary_status = Some(crate::build::CanaryStatus::Testing);
         manifest.save()?;
 
-        let jcode_dir = crate::storage::jcode_dir()?;
-        let info_path = jcode_dir.join("reload-info");
+        let carpai_dir = crate::storage::carpai_dir()?;
+        let info_path = carpai_dir.join("reload-info");
         std::fs::write(&info_path, format!("reload:{}", hash))?;
 
         let _request_id = super::send_reload_signal(hash.clone(), None, false);

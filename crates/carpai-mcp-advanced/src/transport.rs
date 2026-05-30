@@ -506,7 +506,7 @@ impl HttpTransport {
         let request = serde_json::json!({
             "protocolVersion": crate::MCP_PROTOCOL_VERSION,
             "capabilities": client_caps,
-            "clientInfo": { "name": "jcode-mcp", "version": "0.1.0" },
+            "clientInfo": { "name": "carpai-mcp", "version": "0.1.0" },
         });
 
         let response = self.client.post(&url).json(&request).send().await?;

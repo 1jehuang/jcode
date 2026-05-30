@@ -8,7 +8,7 @@ fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
+fn with_temp_carpai_home<T>(f: impl FnOnce() -> T) -> T {
     let _guard = test_env_lock();
     let temp_home = tempfile::tempdir().expect("tempdir");
     let prev_home = std::env::var_os("CARPAI_HOME");
@@ -27,7 +27,7 @@ fn create_git_repo_fixture() -> tempfile::TempDir {
     std::fs::create_dir_all(temp.path().join(".git")).expect("create .git dir");
     std::fs::write(
         temp.path().join("Cargo.toml"),
-        "[package]\nname = \"jcode\"\nversion = \"0.0.0\"\n",
+        "[package]\nname = \"carpai\"\nversion = \"0.0.0\"\n",
     )
     .expect("write Cargo.toml");
     std::process::Command::new("git")
@@ -87,7 +87,7 @@ fn test_binary_version_hash_mismatch_rejects_publish_candidate() {
         git_hash: Some("oldhash".to_string()),
     };
 
-    let error = validate_binary_version_matches_source_report(&report, Path::new("jcode"), &source)
+    let error = validate_binary_version_matches_source_report(&report, Path::new("carpai"), &source)
         .expect_err("mismatched git hash should be rejected");
 
     assert!(
@@ -173,13 +173,13 @@ fn test_binary_choice_for_canary_session() {
 #[test]
 fn test_find_repo_in_ancestors_walks_upward() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let repo = temp.path().join("jcode-repo");
+    let repo = temp.path().join("carpai-repo");
     let nested = repo.join("a").join("b").join("c");
 
     std::fs::create_dir_all(repo.join(".git")).expect("create .git");
     std::fs::write(
         repo.join("Cargo.toml"),
-        "[package]\nname = \"jcode\"\nversion = \"0.0.0\"\n",
+        "[package]\nname = \"carpai\"\nversion = \"0.0.0\"\n",
     )
     .expect("write Cargo.toml");
     std::fs::create_dir_all(&nested).expect("create nested dirs");
@@ -216,17 +216,17 @@ fn test_client_update_candidate_prefers_dev_binary_for_selfdev() {
 }
 
 #[test]
-fn launcher_dir_uses_sandbox_bin_when_jcode_home_is_set() {
-    with_temp_jcode_home(|| {
+fn launcher_dir_uses_sandbox_bin_when_carpai_home_is_set() {
+    with_temp_carpai_home(|| {
         let launcher_dir = launcher_dir().expect("launcher dir");
-        let expected = storage::jcode_dir().expect("jcode dir").join("bin");
+        let expected = storage::carpai_dir().expect("carpai dir").join("bin");
         assert_eq!(launcher_dir, expected);
     });
 }
 
 #[test]
 fn update_launcher_symlink_stays_inside_sandbox_home() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let version = "sandbox-current";
         let version_binary =
             install_binary_at_version(std::env::current_exe().as_ref().unwrap(), version)
@@ -234,8 +234,8 @@ fn update_launcher_symlink_stays_inside_sandbox_home() {
         update_current_symlink(version).expect("update current symlink");
 
         let launcher = update_launcher_symlink_to_current().expect("update launcher");
-        let expected_launcher = storage::jcode_dir()
-            .expect("jcode dir")
+        let expected_launcher = storage::carpai_dir()
+            .expect("carpai dir")
             .join("bin")
             .join(binary_name());
         assert_eq!(launcher, expected_launcher);
@@ -275,7 +275,7 @@ fn dirty_source_state_uses_fingerprint_in_version_label() {
 
 #[test]
 fn pending_activation_can_complete_and_roll_back() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let current_version = "stable-prev";
         let shared_version = "shared-prev";
         install_binary_at_version(std::env::current_exe().as_ref().unwrap(), current_version)
@@ -335,7 +335,7 @@ fn pending_activation_can_complete_and_roll_back() {
 
 #[test]
 fn shared_server_candidate_prefers_approved_channel_over_current() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let approved_version = "shared-ok";
         let current_version = "current-dev";
         install_binary_at_version(std::env::current_exe().as_ref().unwrap(), approved_version)

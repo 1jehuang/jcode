@@ -287,13 +287,13 @@ impl McpConfig {
     }
 
     /// Import MCP servers from Claude Code and Codex CLI on first run.
-    /// Only runs if ~/.jcode/mcp.json doesn't exist yet.
+    /// Only runs if ~/.carpai/mcp.json doesn't exist yet.
     #[expect(
         clippy::collapsible_if,
         reason = "Import logic keeps source-specific MCP config handling explicit"
     )]
     fn import_from_external() {
-        let jcode_mcp = match crate::storage::jcode_dir() {
+        let jcode_mcp = match crate::storage::carpai_dir() {
             Ok(dir) => dir.join("mcp.json"),
             Err(_) => return,
         };
@@ -401,7 +401,7 @@ impl McpConfig {
         Ok(config)
     }
 
-    /// Load from default locations (merges jcode global + local, local overrides)
+    /// Load from default locations (merges carpai global + local, local overrides)
     #[expect(
         clippy::collapsible_if,
         reason = "Import logic keeps source-specific MCP config merge order explicit"
@@ -412,9 +412,9 @@ impl McpConfig {
 
         let mut merged = Self::default();
 
-        // Load jcode's own global config (~/.jcode/mcp.json)
-        if let Ok(jcode_dir) = crate::storage::jcode_dir() {
-            let jcode_mcp = jcode_dir.join("mcp.json");
+        // Load carpai's own global config (~/.carpai/mcp.json)
+        if let Ok(carpai_dir) = crate::storage::carpai_dir() {
+            let jcode_mcp = carpai_dir.join("mcp.json");
             if jcode_mcp.exists() {
                 if let Ok(config) = Self::load_from_file(&jcode_mcp) {
                     merged.servers.extend(config.servers);
@@ -422,7 +422,7 @@ impl McpConfig {
             }
         }
 
-        // Load project-local jcode config (.jcode/mcp.json)
+        // Load project-local carpai config (.carpai/mcp.json)
         let local_jcode = std::path::Path::new(".jcode/mcp.json");
         if local_jcode.exists() {
             if let Ok(config) = Self::load_from_file(local_jcode) {

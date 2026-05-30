@@ -31,7 +31,7 @@ pub fn runtime_dir() -> PathBuf {
 }
 
 fn fallback_runtime_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("jcode-{}", runtime_user_discriminator()))
+    std::env::temp_dir().join(format!("carpai-{}", runtime_user_discriminator()))
 }
 
 #[cfg(unix)]
@@ -64,7 +64,7 @@ fn ensure_private_runtime_dir(path: &Path) {
     }
 }
 
-pub fn jcode_dir() -> Result<PathBuf> {
+pub fn carpai_dir() -> Result<PathBuf> {
     if let Ok(path) = std::env::var("CARPAI_HOME") {
         return Ok(PathBuf::from(path));
     }
@@ -74,23 +74,23 @@ pub fn jcode_dir() -> Result<PathBuf> {
 }
 
 pub fn logs_dir() -> Result<PathBuf> {
-    Ok(jcode_dir()?.join("logs"))
+    Ok(carpai_dir()?.join("logs"))
 }
 
-/// Resolve jcode's app-owned config directory.
+/// Resolve carpai's app-owned config directory.
 ///
-/// Default location is the platform config dir + `jcode` (for example
-/// `~/.config/jcode` on Linux). When `CARPAI_HOME` is set, sandbox this under
-/// `$CARPAI_HOME/config/jcode` so self-dev/tests do not leak into the user's
+/// Default location is the platform config dir + `carpai` (for example
+/// `~/.config/carpai` on Linux). When `CARPAI_HOME` is set, sandbox this under
+/// `$CARPAI_HOME/config/carpai` so self-dev/tests do not leak into the user's
 /// real config directory.
 pub fn app_config_dir() -> Result<PathBuf> {
     if let Ok(path) = std::env::var("CARPAI_HOME") {
-        return Ok(PathBuf::from(path).join("config").join("jcode"));
+        return Ok(PathBuf::from(path).join("config").join("carpai"));
     }
 
     let config_dir =
         dirs::config_dir().ok_or_else(|| anyhow::anyhow!("No config directory found"))?;
-    Ok(config_dir.join("jcode"))
+    Ok(config_dir.join("carpai"))
 }
 
 /// Resolve a path under the user's home directory, but sandbox it under
@@ -121,16 +121,16 @@ pub fn user_home_path(relative: impl AsRef<Path>) -> Result<PathBuf> {
 /// filesystems, but it narrows exposure on typical Unix systems.
 pub fn harden_user_config_permissions() {
     if let Some(config_dir) = dirs::config_dir() {
-        let jcode_config_dir = config_dir.join("jcode");
-        if jcode_config_dir.exists() {
-            let _ = carpai_core::fs::set_directory_permissions_owner_only(&jcode_config_dir);
+        let carpai_config_dir = config_dir.join("carpai");
+        if carpai_config_dir.exists() {
+            let _ = carpai_core::fs::set_directory_permissions_owner_only(&carpai_config_dir);
         }
     }
 
-    if let Ok(jcode_home) = jcode_dir()
-        && jcode_home.exists()
+    if let Ok(carpai_home) = carpai_dir()
+        && carpai_home.exists()
     {
-        let _ = carpai_core::fs::set_directory_permissions_owner_only(&jcode_home);
+        let _ = carpai_core::fs::set_directory_permissions_owner_only(&carpai_home);
     }
 }
 
@@ -149,7 +149,7 @@ pub fn harden_secret_file_permissions(path: &Path) {
 
 /// Validate an external auth file managed by another tool before reading it.
 ///
-/// jcode intentionally avoids mutating these files. We also reject obvious risky
+/// carpai intentionally avoids mutating these files. We also reject obvious risky
 /// cases like symlinks so a remembered trust decision stays bound to a real file
 /// path rather than an arbitrary redirect.
 pub fn validate_external_auth_file(path: &Path) -> Result<PathBuf> {

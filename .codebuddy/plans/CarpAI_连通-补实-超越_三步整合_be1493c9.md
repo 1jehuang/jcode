@@ -99,18 +99,18 @@ CarpAI 三阶段架构升级：将6个互不连接的独立模块打通为端到
 
 在根`Cargo.toml`的`[dependencies]`中添加：
 
-- `jcode-cross-file-repair = { path = "crates/jcode-cross-file-repair" }`
-- `jcode-multi-file-edit = { path = "crates/jcode-multi-file-edit" }`
-- `jcode-skills = { path = "crates/jcode-skills" }`
-- `jcode-mcp-advanced = { path = "crates/jcode-mcp-advanced" }`
+- `carpai-cross-file-repair = { path = "crates/jcode-cross-file-repair" }`
+- `carpai-multi-file-edit = { path = "crates/jcode-multi-file-edit" }`
+- `carpai-skills = { path = "crates/jcode-skills" }`
+- `carpai-mcp-advanced = { path = "crates/jcode-mcp-advanced" }`
 
 这4个crate当前编译但未被链接，添加依赖后主二进制可以使用其API。
 
 **2. AstEdit → FileSet 适配器**
 
-核心问题：`jcode-cross-file-repair`输出`Vec<AstEdit>`，`jcode-multi-file-edit`输入`Vec<FileSet>`，类型不兼容。
+核心问题：`carpai-cross-file-repair`输出`Vec<AstEdit>`，`carpai-multi-file-edit`输入`Vec<FileSet>`，类型不兼容。
 
-方案：在`jcode-cross-file-repair`中新增`bridge.rs`模块，实现`AstEdit → FileOperation → FileSet`的转换函数：
+方案：在`carpai-cross-file-repair`中新增`bridge.rs`模块，实现`AstEdit → FileOperation → FileSet`的转换函数：
 
 - `AstEditOp::ReplaceFunction` → `FileEditOp::Replace { start_line, end_line, new_content }`
 - `AstEditOp::AddImport` → `FileEditOp::Insert { line: 1, content }`
@@ -118,7 +118,7 @@ CarpAI 三阶段架构升级：将6个互不连接的独立模块打通为端到
 - `AstEditOp::ChangeType` → `FileEditOp::Replace`
 - `AstEditOp::RenameSymbol` → `FileEditOp::Replace`
 
-在`jcode-cross-file-repair/Cargo.toml`中添加`jcode-multi-file-edit`依赖。
+在`carpai-cross-file-repair/Cargo.toml`中添加`carpai-multi-file-edit`依赖。
 
 **3. StdioTransport修复**
 
@@ -131,7 +131,7 @@ CarpAI 三阶段架构升级：将6个互不连接的独立模块打通为端到
 - `connect()`中spawn子进程后设置为`Some(tx)`/`Some(rx)`
 - 使用时通过`as_ref().expect("transport not connected")`确保已连接
 
-**4. WS层LSP处理器接入真实jcode-lsp**
+**4. WS层LSP处理器接入真实carpai-lsp**
 
 `src/ws/handlers/lsp.rs`中4个函数全部返回模拟数据。需要注入`LspServerManager`实例。
 
@@ -166,7 +166,7 @@ impl TypeChecker {
 }
 ```
 
-在`jcode-cross-file-repair/Cargo.toml`中添加`jcode-lsp`为可选依赖（feature门控）。
+在`carpai-cross-file-repair/Cargo.toml`中添加`carpai-lsp`为可选依赖（feature门控）。
 
 **6. TreeSitterAstAdapter多语言升级**
 

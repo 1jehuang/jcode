@@ -73,7 +73,7 @@
 **错误**: `E0424: expected value, found module self` (2处)
 
 **修复步骤**:
-1. 检查 `jcode-message-types` crate 中是否有 ContentBlock
+1. 检查 `carpai-message-types` crate 中是否有 ContentBlock
 2. 如果没有，在 `src/types/` 中定义
 3. 更新所有引用位置
 

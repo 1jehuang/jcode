@@ -1,6 +1,6 @@
 # Windows Support Architecture
 
-This document describes how jcode achieves cross-platform support for Linux, macOS, and Windows.
+This document describes how carpai achieves cross-platform support for Linux, macOS, and Windows.
 
 ## Status
 
@@ -26,7 +26,7 @@ Unlike the current Unix self-dev/local-build flow, the PowerShell installer curr
 
 ## Transport Layer (`src/transport/`)
 
-The transport layer abstracts IPC (Inter-Process Communication). On Unix, jcode uses Unix domain sockets. On Windows, jcode uses named pipes.
+The transport layer abstracts IPC (Inter-Process Communication). On Unix, carpai uses Unix domain sockets. On Windows, carpai uses named pipes.
 
 ### Module Structure
 

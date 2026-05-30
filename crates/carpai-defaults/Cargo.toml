@@ -2,7 +2,7 @@
 name = "carpai-defaults"
 version = "0.1.0"
 edition = "2024"
-description = "Zero-configuration startup system for jcode (Cursor-like out-of-box experience)"
+description = "Zero-configuration startup system for carpai (Cursor-like out-of-box experience)"
 
 [dependencies]
 # Configuration management

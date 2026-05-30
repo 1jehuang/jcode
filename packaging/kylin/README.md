@@ -42,7 +42,7 @@ cd jcode
 cargo build --release
 sudo cp target/release/jcode /usr/local/bin/
 sudo cp target/release/jcode-server /usr/local/bin/
-sudo cp target/release/jcode-grpc /usr/local/bin/
+sudo cp target/release/carpai-grpc /usr/local/bin/
 ```
 
 ### 方式 2：交叉编译（从 x86_64 开发机）
@@ -62,7 +62,7 @@ scp /tmp/jcode-kylin-*.tar.gz user@kylin:~/
 ```bash
 # 构建 KylinOS 兼容镜像
 podman build -t jcode-kylin -f packaging/kylin/Dockerfile .
-podman run -it --rm jcode-kylin jcode --help
+podman run -it --rm jcode-kylin carpai --help
 ```
 
 ## 已知问题
@@ -90,15 +90,15 @@ cargo run -- --help
 cargo run -- --version
 
 # 启动 gRPC 服务器（测试服务模式）
-JCODE_GRPC_PORT=50051 cargo run --bin jcode-grpc
+JCODE_GRPC_PORT=50051 cargo run --bin carpai-grpc
 ```
 
 ## 桌面入口
 
-桌面入口文件 `packaging/linux/jcode-desktop.desktop` 可在 UKUI 桌面环境中注册使用：
+桌面入口文件 `packaging/linux/carpai-desktop.desktop` 可在 UKUI 桌面环境中注册使用：
 
 ```bash
-sudo cp packaging/linux/jcode-desktop.desktop /usr/share/applications/
+sudo cp packaging/linux/carpai-desktop.desktop /usr/share/applications/
 ```
 
 ## 系统服务

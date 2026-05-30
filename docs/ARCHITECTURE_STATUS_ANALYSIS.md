@@ -80,7 +80,7 @@
 | **CLI/TUI** (cli, tui, dashboard, buddy, voice, vim) | ~25 | `cli` | `carpai-cli` |
 | **Provider/LLM** (provider, inference_*, embedding, sidecar) | ~12 | always | `carpai-core`(trait) + `carpai-server`(remote impl) |
 | **Memory 系统** (memory_*, knowledge_*) | ~15 | always | `carpai-core` |
-| **重构引擎** (refactor_*, diff_*, edit_*) | ~15 | always | `carpai-core` 或独立的 `jcode-refactor` |
+| **重构引擎** (refactor_*, diff_*, edit_*) | ~15 | always | `carpai-core` 或独立的 `carpai-refactor` |
 | **工具/MCP** (tool, mcp, slash_command) | ~5 | always | `carpai-core` |
 | **企业特性** (enterprise, audit, quota) | ~4 | `enterprise` | `carpai-server` |
 | **基础设施** (config, session, git, storage, file_*) | ~20 | always | 按职责分 |

@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
-/// Get the jcode repository directory
+/// Get the carpai repository directory
 pub fn get_repo_dir() -> Option<PathBuf> {
     // First try: compile-time directory
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
     let path = PathBuf::from(manifest_dir);
-    if is_jcode_repo(&path) {
+    if is_carpai_repo(&path) {
         return Some(path);
     }
 
@@ -25,7 +25,7 @@ pub fn get_repo_dir() -> Option<PathBuf> {
             .parent()
             .and_then(|p| p.parent())
             .and_then(|p| p.parent())
-            && is_jcode_repo(repo)
+            && is_carpai_repo(repo)
         {
             return Some(repo.to_path_buf());
         }
@@ -46,7 +46,7 @@ pub fn get_repo_dir() -> Option<PathBuf> {
 
 pub fn find_repo_in_ancestors(start: &Path) -> Option<PathBuf> {
     for dir in start.ancestors() {
-        if is_jcode_repo(dir) {
+        if is_carpai_repo(dir) {
             return Some(dir.to_path_buf());
         }
     }
@@ -54,7 +54,7 @@ pub fn find_repo_in_ancestors(start: &Path) -> Option<PathBuf> {
 }
 
 pub fn binary_stem() -> &'static str {
-    "jcode"
+    "carpai"
 }
 
 pub fn binary_name() -> &'static str {
@@ -113,10 +113,10 @@ pub fn selfdev_build_command_for_target(
         explicit => explicit,
     };
     let specs = match target {
-        SelfDevBuildTarget::Tui => vec![("jcode", "jcode")],
-        SelfDevBuildTarget::Desktop => vec![("jcode-desktop", "jcode-desktop")],
+        SelfDevBuildTarget::Tui => vec![("carpai", "carpai")],
+        SelfDevBuildTarget::Desktop => vec![("carpai-desktop", "carpai-desktop")],
         SelfDevBuildTarget::All | SelfDevBuildTarget::Auto => {
-            vec![("jcode", "jcode"), ("jcode-desktop", "jcode-desktop")]
+            vec![("carpai", "carpai"), ("carpai-desktop", "carpai-desktop")]
         }
     };
     let wrapper = repo_dir.join("scripts").join("dev_cargo.sh");
@@ -188,7 +188,7 @@ fn infer_selfdev_build_target(repo_dir: &Path) -> SelfDevBuildTarget {
         if path == "Cargo.toml" || path == "Cargo.lock" || path.starts_with(".cargo/") {
             desktop = true;
             other = true;
-        } else if path.starts_with("crates/jcode-desktop/") {
+        } else if path.starts_with("crates/carpai-desktop/") {
             desktop = true;
         } else if !path.is_empty() {
             other = true;
@@ -263,7 +263,7 @@ fn non_empty_env_path(name: &str) -> Option<PathBuf> {
 
 /// Directory for the single launcher path users execute from PATH.
 ///
-/// Defaults to `~/.local/bin` on Unix, `%LOCALAPPDATA%\jcode\bin` on Windows.
+/// Defaults to `~/.local/bin` on Unix, `%LOCALAPPDATA%\carpai\bin` on Windows.
 /// Overridable with `CARPAI_INSTALL_DIR`.
 pub fn launcher_dir() -> Result<PathBuf> {
     if let Some(custom) = non_empty_env_path("CARPAI_INSTALL_DIR") {
@@ -277,12 +277,12 @@ pub fn launcher_dir() -> Result<PathBuf> {
     #[cfg(windows)]
     {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            return Ok(PathBuf::from(local).join("jcode").join("bin"));
+            return Ok(PathBuf::from(local).join("carpai").join("bin"));
         }
         Ok(home_dir()?
             .join("AppData")
             .join("Local")
-            .join("jcode")
+            .join("carpai")
             .join("bin"))
     }
     #[cfg(not(windows))]
@@ -291,7 +291,7 @@ pub fn launcher_dir() -> Result<PathBuf> {
     }
 }
 
-/// Path to the launcher binary (`~/.local/bin/jcode` by default).
+/// Path to the launcher binary (`~/.local/bin/carpai` by default).
 pub fn launcher_binary_path() -> Result<PathBuf> {
     Ok(launcher_dir()?.join(binary_name()))
 }
@@ -422,9 +422,9 @@ pub fn preferred_reload_candidate(is_selfdev_session: bool) -> Option<(PathBuf, 
     }
 }
 
-/// Check if a directory is the jcode repository
-pub fn is_jcode_repo(dir: &Path) -> bool {
-    // Check for Cargo.toml with name = "jcode"
+/// Check if a directory is the carpai repository
+pub fn is_carpai_repo(dir: &Path) -> bool {
+    // Check for Cargo.toml with name = "carpai"
     let cargo_toml = dir.join("Cargo.toml");
     if !cargo_toml.exists() {
         return false;
@@ -437,7 +437,7 @@ pub fn is_jcode_repo(dir: &Path) -> bool {
 
     // Read Cargo.toml and check package name
     if let Ok(content) = std::fs::read_to_string(&cargo_toml)
-        && content.contains("name = \"jcode\"")
+        && content.contains("name = \"carpai\"")
     {
         return true;
     }

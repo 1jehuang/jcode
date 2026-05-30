@@ -13,7 +13,7 @@
 //! ```rust,no_run
 //! use std::sync::Arc;
 //! use carpai::tdd::{TestGenerator, TddRefactorer};
-//! use jcode_provider_core::Provider;
+//! use carpai_provider_core::Provider;
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {

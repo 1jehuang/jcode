@@ -1076,6 +1076,6 @@ mod tests {
         assert!(markdown.contains("**OpenAI** (`openai`)"));
         assert!(markdown.contains("**Next steps**"));
         assert!(markdown.contains("carpai login --provider openai"));
-        assert!(markdown.contains("Review current state: `jcode auth status --json`"));
+        assert!(markdown.contains("Review current state: `carpai auth status --json`"));
     }
 }

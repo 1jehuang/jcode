@@ -1,4 +1,4 @@
-//! # jcode-cross-file-repair
+//! # carpai-cross-file-repair
 //! Cross-file repair engine with type-checking self-correction loop.
 //!
 //! ## Architecture

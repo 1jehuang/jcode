@@ -1,4 +1,4 @@
-//! # jcode-completion
+//! # carpai-completion
 //! 三层架构自动补全引擎：
 //!
 //! ```text

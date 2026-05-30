@@ -5,7 +5,7 @@
 //!   现在: Tree-sitter AST → 精确符号解析 → 作用域限定替换
 //!   未来: LSP 类型查询 → 精确类型替换
 //!
-//! 复用: crates/jcode-cross-file-repair/src/ast.rs 的 TreeSitterAstAdapter
+//! 复用: crates/carpai-cross-file-repair/src/ast.rs 的 TreeSitterAstAdapter
 
 use std::collections::HashMap;
 use std::path::Path;

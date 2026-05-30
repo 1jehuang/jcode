@@ -1,4 +1,4 @@
-// jcode-types - 聚合类型 re-export crate
+// carpai-types - 聚合类型 re-export crate
 // 统一从各个实际类型 crate 导出核心类型
 
 pub use carpai_config_types::*;

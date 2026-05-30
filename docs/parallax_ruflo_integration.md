@@ -2,7 +2,7 @@
 
 ## 现状
 
-核心代码已实现但尚未装配。UnifiedScheduler (1217行) + GOAP (890行) + UnifiedQueue (440行) 在 `jcode-unified-scheduler` crate 中，但 `enterprise-server` 的 `serve()` 流程从未实例化它。请求直接走 `jcode-llm` provider 通道绕过所有调度层。
+核心代码已实现但尚未装配。UnifiedScheduler (1217行) + GOAP (890行) + UnifiedQueue (440行) 在 `carpai-unified-scheduler` crate 中，但 `enterprise-server` 的 `serve()` 流程从未实例化它。请求直接走 `carpai-llm` provider 通道绕过所有调度层。
 
 ## 目标
 
@@ -19,7 +19,7 @@
 
 ### Step 1: 装配 UnifiedScheduler 到 enterprise-server（~2小时）
 
-**文件**: `crates/jcode-enterprise-server/src/enterprise.rs`
+**文件**: `crates/carpai-enterprise-server/src/enterprise.rs`
 
 ```diff
 + use jcode_unified_scheduler::UnifiedScheduler;
@@ -44,7 +44,7 @@
 
 ### Step 2: API 入口集成 Priority → Scheduler（~1小时）
 
-**文件**: `crates/jcode-enterprise-server/src/admin_api/openai_routes.rs`
+**文件**: `crates/carpai-enterprise-server/src/admin_api/openai_routes.rs`
 
 ```diff
   async fn chat_completions_handler(
@@ -74,7 +74,7 @@
 
 ### Step 3: Parallax 层分配 → 实际推理路径（~3小时）
 
-**文件**: `crates/jcode-enterprise-server/src/distributed.rs`
+**文件**: `crates/carpai-enterprise-server/src/distributed.rs`
 
 ```diff
   pub async fn route_request(

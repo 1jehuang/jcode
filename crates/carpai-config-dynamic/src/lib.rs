@@ -24,7 +24,7 @@ pub use file_watcher::{ConfigCache, ConfigFileWatcher};
 pub use safe_writer::{SafeConfigWriter, SafeWriteOptions, WriteProtectionError};
 
 // ============================================================================
-// 配置来源类型定义 (扩展 jcode-config-types)
+// 配置来源类型定义 (扩展 carpai-config-types)
 // ============================================================================
 
 use serde::{Deserialize, Serialize};
@@ -101,7 +101,7 @@ pub struct GlobalConfig {
     pub cached_growthbook_features: Option<HashMap<String, String>>,
 
     // === UI/显示 ===
-    /// 默认 diff 显示模式 (继承自 jcode-config-types DisplayConfig)
+    /// 默认 diff 显示模式 (继承自 carpai-config-types DisplayConfig)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_diff_mode: Option<String>,
 

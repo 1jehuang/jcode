@@ -2,7 +2,7 @@ use std::process::{Child, Command, Stdio};
 
 const DISABLE_ENV: &str = "CARPAI_DISABLE_POWER_INHIBIT";
 
-/// Best-effort inhibitor that keeps laptops awake while Jcode is actively
+/// Best-effort inhibitor that keeps laptops awake while Carpai is actively
 /// streaming/processing. The helper process is kept alive only while active work
 /// exists, then killed immediately so normal power management resumes.
 pub(crate) struct PowerInhibitor {
@@ -46,7 +46,7 @@ impl PowerInhibitor {
                 self.child = Some(child);
             }
             Err(error) => {
-                eprintln!("jcode: failed to acquire power inhibitor: {error}");
+                eprintln!("carpai: failed to acquire power inhibitor: {error}");
                 self.available = false;
             }
         }

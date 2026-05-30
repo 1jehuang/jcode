@@ -102,17 +102,17 @@ pub fn auth_failure_recovery_hint(provider_id: &str, reason: AuthFailureReason) 
         | AuthFailureReason::CallbackTimeout
         | AuthFailureReason::CallbackPortUnavailable
         | AuthFailureReason::NonInteractiveTerminal => format!(
-            "Try a manual-safe fallback: `jcode login --provider {} --print-auth-url`, then complete with `--callback-url` or `--auth-code`.",
+            "Try a manual-safe fallback: `carpai login --provider {} --print-auth-url`, then complete with `--callback-url` or `--auth-code`.",
             provider
         ),
         AuthFailureReason::ManualInputMissing => {
             "Retry the same flow and paste the full callback URL, authorization code, or required API key when prompted.".to_string()
         }
         AuthFailureReason::SaveFailed => {
-            "Check whether jcode can write its config directory, or retry inside an isolated sandbox with `bash scripts/onboarding_sandbox.sh fresh`.".to_string()
+            "Check whether carpai can write its config directory, or retry inside an isolated sandbox with `bash scripts/onboarding_sandbox.sh fresh`.".to_string()
         }
         AuthFailureReason::PostLoginValidationFailed => format!(
-            "Credentials were saved, but runtime verification failed. Run `jcode auth-test --provider {}` and `jcode auth doctor {}` for guided diagnosis.",
+            "Credentials were saved, but runtime verification failed. Run `carpai auth-test --provider {}` and `carpai auth doctor {}` for guided diagnosis.",
             provider, provider
         ),
         AuthFailureReason::ImportUnavailable => {
@@ -125,15 +125,15 @@ pub fn auth_failure_recovery_hint(provider_id: &str, reason: AuthFailureReason) 
             "Retry the device-code flow, or switch to another supported auth method if available.".to_string()
         }
         AuthFailureReason::RateLimited => format!(
-            "The provider accepted the browser callback but rate-limited the token exchange. Wait before retrying, avoid repeated immediate attempts, and keep using existing credentials if they still validate with `jcode auth doctor {} --validate`.",
+            "The provider accepted the browser callback but rate-limited the token exchange. Wait before retrying, avoid repeated immediate attempts, and keep using existing credentials if they still validate with `carpai auth doctor {} --validate`.",
             provider
         ),
         AuthFailureReason::OAuthExchangeFailed => format!(
-            "Retry the OAuth flow, and if it keeps failing use `jcode login --provider {} --print-auth-url` so the callback can be completed manually.",
+            "Retry the OAuth flow, and if it keeps failing use `carpai login --provider {} --print-auth-url` so the callback can be completed manually.",
             provider
         ),
         AuthFailureReason::Unknown => {
-            "Run `jcode auth status`, then `jcode auth doctor` for a structured diagnosis.".to_string()
+            "Run `carpai auth status`, then `carpai auth doctor` for a structured diagnosis.".to_string()
         }
     };
 

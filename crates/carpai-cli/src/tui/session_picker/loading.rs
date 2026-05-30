@@ -154,7 +154,7 @@ fn session_transcript_contains_query(session: &SessionInfo, query_lower: &str) -
 fn transcript_paths_for_session(session: &SessionInfo) -> Vec<PathBuf> {
     match &session.resume_target {
         ResumeTarget::JcodeSession { session_id } => {
-            let Ok(sessions_dir) = storage::jcode_dir().map(|dir| dir.join("sessions")) else {
+            let Ok(sessions_dir) = storage::carpai_dir().map(|dir| dir.join("sessions")) else {
                 return Vec::new();
             };
             vec![
@@ -935,7 +935,7 @@ pub(super) fn crashed_sessions_from_all_sessions(
 }
 
 pub fn load_sessions() -> Result<Vec<SessionInfo>> {
-    let sessions_dir = storage::jcode_dir()?.join("sessions");
+    let sessions_dir = storage::carpai_dir()?.join("sessions");
     let scan_limit = session_scan_limit();
 
     if let Ok(cache) = session_list_cache().lock()

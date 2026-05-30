@@ -611,7 +611,7 @@ fn generate_config_summary() -> String {
 pub async fn handle_version_command(json_output: bool) -> Result<String> {
     let version_info = json!({
         "version": env!("JCODE_VERSION"),
-        "build_date": option_env!("JCODE_BUILD_DATE").unwrap_or("unknown"),
+        "build_date": option_env!("CARPAI_BUILD_DATE").unwrap_or("unknown"),
         "commit_hash": option_env!("JCODE_COMMIT_HASH").unwrap_or("unknown"),
         "rust_version": "1.84.0 (2025 edition)",
         "platform": std::env::consts::OS,

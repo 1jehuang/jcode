@@ -3,13 +3,13 @@
 //! 对标 Claude Code 的 /plan 命令 + plans.ts 持久化
 //!
 //! 命令:
-//!   jcode plan new <goal>            — 创建新计划
-//!   jcode plan list                  — 列出所有计划
-//!   jcode plan show <slug>           — 显示计划内容
-//!   jcode plan edit <slug>           — 编辑计划
-//!   jcode plan recover <slug>        — 恢复计划 (三级)
-//!   jcode plan fork <src> <dst>      — 分支计划
-//!   jcode plan delete <slug>         — 删除计划
+//!   carpai plan new <goal>            — 创建新计划
+//!   carpai plan list                  — 列出所有计划
+//!   carpai plan show <slug>           — 显示计划内容
+//!   carpai plan edit <slug>           — 编辑计划
+//!   carpai plan recover <slug>        — 恢复计划 (三级)
+//!   carpai plan fork <src> <dst>      — 分支计划
+//!   carpai plan delete <slug>         — 删除计划
 
 use std::path::Path;
 use std::sync::Arc;
@@ -34,14 +34,14 @@ impl PlanCli {
         let slug = self.manager.generate_slug();
         let content = self.build_plan_content(slug.clone(), goal);
         let path = self.manager.save_plan(&slug, &content, None).await?;
-        Ok(format!("✅ Created plan '{}'\n   File: {}\n   Run: jcode plan show {}", slug, path.display(), slug))
+        Ok(format!("✅ Created plan '{}'\n   File: {}\n   Run: carpai plan show {}", slug, path.display(), slug))
     }
 
     /// 列出所有计划
     pub async fn list(&self) -> Result<String, String> {
         let plans = self.manager.list_plans().await?;
         if plans.is_empty() {
-            return Ok("📋 No plans found. Create one with: jcode plan new \"<goal>\"".to_string());
+            return Ok("📋 No plans found. Create one with: carpai plan new \"<goal>\"".to_string());
         }
         let mut out = format!("📋 Plans ({}):\n", plans.len());
         for plan in &plans {
@@ -71,7 +71,7 @@ impl PlanCli {
                 // 三级恢复都失败 → 新建空计划
                 let content = format!("# Plan: {}\n\n> Recovered empty - edit to add steps\n", slug);
                 self.manager.save_plan(slug, &content, None).await?;
-                Ok(format!("🆕 Created empty plan '{}'. Edit with: jcode plan edit {}", slug, slug))
+                Ok(format!("🆕 Created empty plan '{}'. Edit with: carpai plan edit {}", slug, slug))
             }
         }
     }

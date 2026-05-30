@@ -1,6 +1,6 @@
 //! Cross-File Repair Engine Integration for Agent Workflow
 //!
-//! Integrates `jcode-cross-file-repair` crate into the Agent's plan execution pipeline.
+//! Integrates `carpai-cross-file-repair` crate into the Agent's plan execution pipeline.
 //! Provides automatic type-checking and self-correction for multi-file edits.
 
 use std::sync::Arc;

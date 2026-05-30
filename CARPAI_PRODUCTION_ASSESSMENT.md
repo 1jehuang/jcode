@@ -24,9 +24,9 @@
 编译修复 (2天)
   ├── carpai-codebase: 6 errors (OwnedValue, 类型推断)
   ├── carpai-sdk: 5 errors (未解析导入)
-  ├── jcode-session-persist: ~32 errors (SessionId, 字段缺失)
+  ├── carpai-session-persist: ~32 errors (SessionId, 字段缺失)
   ├── jcode-cpu-inference: 6 errors (Copy trait, 借用)
-  └── jcode-completion: 3 errors (字段名不匹配)
+  └── carpai-completion: 3 errors (字段名不匹配)
 
 测试补充 (1天)
   ├── lsp_code_actions 添加 #[cfg(test)]
@@ -132,7 +132,7 @@ NAT 穿透方案:
 | `crates/jcode-distributed-inference/` | Worker 节点基座，直接复用 gRPC 通信 |
 | `src/gateway.rs` (WebSocket :7643) | 外部节点接入网关，解析 WebSocket 连接 |
 | `crates/jcode-cpu-inference/` | 本地 GGUF 推理引擎 (llama.cpp) |
-| `crates/jcode-grpc/` | gRPC 服务端 + 客户端 |
+| `crates/carpai-grpc/` | gRPC 服务端 + 客户端 |
 | `AutoFallbackRouter` | 边缘节点故障→自动切换到其他节点 |
 | `src/tui/test_harness.rs` | 边缘节点测试框架 |
 

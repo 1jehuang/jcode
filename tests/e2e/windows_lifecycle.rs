@@ -19,7 +19,7 @@ impl SpawnedWindowsServer {
             .join("target")
             .join("x86_64-pc-windows-msvc")
             .join("release")
-            .join("jcode.exe");
+            .join("carpai.exe");
         if release_binary.exists() {
             return release_binary;
         }
@@ -37,8 +37,8 @@ impl SpawnedWindowsServer {
         std::fs::create_dir_all(&runtime_dir)?;
         std::fs::create_dir_all(&install_dir)?;
 
-        let socket_path = runtime_dir.join("jcode-windows-lifecycle.sock");
-        let debug_socket_path = runtime_dir.join("jcode-windows-lifecycle-debug.sock");
+        let socket_path = runtime_dir.join("carpai-windows-lifecycle.sock");
+        let debug_socket_path = runtime_dir.join("carpai-windows-lifecycle-debug.sock");
 
         let stdout_file = std::fs::File::create(&stdout_path)?;
         let stderr_file = std::fs::File::create(&stderr_path)?;
@@ -53,7 +53,7 @@ impl SpawnedWindowsServer {
             .arg("windows-e2e-model")
             .arg("serve")
             .env_remove("JCODE_TEST_SESSION")
-            .env("JCODE_HOME", &home_dir)
+            .env("CARPAI_HOME", &home_dir)
             .env("JCODE_RUNTIME_DIR", &runtime_dir)
             .env("JCODE_INSTALL_DIR", &install_dir)
             .env("JCODE_NO_TELEMETRY", "1")
@@ -89,7 +89,7 @@ impl SpawnedWindowsServer {
     fn apply_env<'a>(&self, command: &'a mut Command) -> &'a mut Command {
         command
             .env_remove("JCODE_TEST_SESSION")
-            .env("JCODE_HOME", &self.home_dir)
+            .env("CARPAI_HOME", &self.home_dir)
             .env("JCODE_RUNTIME_DIR", &self.runtime_dir)
             .env("JCODE_INSTALL_DIR", &self.install_dir)
             .env("JCODE_NO_TELEMETRY", "1")
@@ -180,7 +180,7 @@ impl SpawnedWindowsServer {
             let _ = std::fs::copy(&self.stderr_path, artifact_dir.join("server-stderr.log"));
             let logs_dir = self.home_dir.join("logs");
             if let Ok(entries) = std::fs::read_dir(logs_dir) {
-                let copied_logs_dir = artifact_dir.join("jcode-logs");
+                let copied_logs_dir = artifact_dir.join("carpai-logs");
                 let _ = std::fs::create_dir_all(&copied_logs_dir);
                 for entry in entries.flatten() {
                     let path = entry.path();
@@ -236,7 +236,7 @@ async fn wait_for_server_unreachable(socket_path: &std::path::Path) -> Result<()
 #[tokio::test]
 async fn windows_binary_server_accepts_clients_and_debug_cli() -> Result<()> {
     let _env = setup_test_env()?;
-    let server = SpawnedWindowsServer::spawn("jcode-windows-lifecycle-")?;
+    let server = SpawnedWindowsServer::spawn("carpai-windows-lifecycle-")?;
 
     let result = async {
         server.wait_ready().await?;
@@ -292,7 +292,7 @@ async fn windows_binary_server_accepts_clients_and_debug_cli() -> Result<()> {
 #[tokio::test]
 async fn windows_binary_server_rebinds_named_pipe_after_exit() -> Result<()> {
     let _env = setup_test_env()?;
-    let mut first = SpawnedWindowsServer::spawn("jcode-windows-rebind-")?;
+    let mut first = SpawnedWindowsServer::spawn("carpai-windows-rebind-")?;
 
     let result = async {
         first.wait_ready().await?;

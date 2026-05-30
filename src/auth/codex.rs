@@ -111,7 +111,7 @@ fn relabel_accounts(auth: &mut JcodeOpenAiAuthFile) -> bool {
 }
 
 fn jcode_auth_path() -> Result<PathBuf> {
-    Ok(crate::storage::jcode_dir()?.join("openai-auth.json"))
+    Ok(crate::storage::carpai_dir()?.join("openai-auth.json"))
 }
 
 fn legacy_auth_path() -> Result<PathBuf> {
@@ -321,7 +321,7 @@ pub fn load_credentials() -> Result<CodexCredentials> {
         {
             return Ok(creds);
         }
-        expired_candidates.push(("jcode", creds));
+        expired_candidates.push(("carpai", creds));
     }
 
     if legacy_allowed {
@@ -407,7 +407,7 @@ pub fn upsert_account_from_tokens(
 fn load_jcode_credentials() -> Result<CodexCredentials> {
     let auth = load_auth_file()?;
     if auth.openai_accounts.is_empty() {
-        anyhow::bail!("No OpenAI accounts configured in jcode auth file")
+        anyhow::bail!("No OpenAI accounts configured in carpai auth file")
     }
 
     let active_label = get_active_account_override()
@@ -419,7 +419,7 @@ fn load_jcode_credentials() -> Result<CodexCredentials> {
         .iter()
         .find(|account| account.label == active_label)
         .or_else(|| auth.openai_accounts.first())
-        .context("No OpenAI accounts in jcode auth file")?;
+        .context("No OpenAI accounts in carpai auth file")?;
 
     Ok(credentials_from_account(account))
 }

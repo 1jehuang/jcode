@@ -24,7 +24,7 @@ For IAM/SSO credentials:
 ```bash
 export AWS_PROFILE=my-profile
 export AWS_REGION=us-east-1
-# Optional Jcode-specific overrides:
+# Optional Carpai-specific overrides:
 export JCODE_BEDROCK_PROFILE=my-profile
 export JCODE_BEDROCK_REGION=us-east-1
 ```
@@ -72,7 +72,7 @@ Model discovery additionally uses:
 
 If you enable STS validation with `JCODE_BEDROCK_VALIDATE_STS=1`, allow `sts:GetCallerIdentity`.
 
-## Run Jcode with Bedrock
+## Run Carpai with Bedrock
 
 ```bash
 jcode --provider bedrock --model anthropic.claude-3-5-sonnet-20241022-v2:0
@@ -111,7 +111,7 @@ The live test is ignored by default. Run it only with valid AWS credentials and 
 JCODE_BEDROCK_LIVE_TEST=1 \
 AWS_PROFILE=my-profile \
 AWS_REGION=us-east-1 \
-cargo test -p jcode --lib provider::bedrock::tests::bedrock_live_smoke_test -- --ignored
+cargo test -p carpai --lib provider::bedrock::tests::bedrock_live_smoke_test -- --ignored
 ```
 
 ## Troubleshooting

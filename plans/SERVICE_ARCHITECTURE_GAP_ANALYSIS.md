@@ -44,7 +44,7 @@
 
 #### 1. gRPC服务定义 (95%完成) 🔵
 
-**文件**: `proto/jcode.proto` (2562行)
+**文件**: `proto/carpai.proto` (2562行)
 
 **已定义的服务**:
 - ✅ **SessionService** - 会话管理

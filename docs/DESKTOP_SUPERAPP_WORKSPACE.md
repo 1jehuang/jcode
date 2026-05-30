@@ -397,11 +397,11 @@ The command palette should be the universal way to access everything:
 - background tasks
 - debug views
 
-It should be backed by a shared command registry in `jcode-client-core`, not hardcoded separately per UI.
+It should be backed by a shared command registry in `carpai-client-core`, not hardcoded separately per UI.
 
 ## Data model additions
 
-`jcode-client-core` should include a workspace layout state model:
+`carpai-client-core` should include a workspace layout state model:
 
 ```rust
 struct WorkspaceLayoutState {

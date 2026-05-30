@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------//
 // Cache Break Detection — Enhanced cache_tracker with token-based detection  //
 // ---------------------------------------------------------------------------//!
-//! Extends jcode's existing `cache_tracker.rs` (which tracks message prefix
+//! Extends carpai's existing `cache_tracker.rs` (which tracks message prefix
 //! hashes) with **token-level cache break detection** ported from Claude
 //! Code's `promptCacheBreakDetection.ts`.
 //!

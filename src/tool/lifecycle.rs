@@ -1,6 +1,6 @@
 //! # Tool 增强生命周期 — 借鉴 Claude Code 的 Tool 接口设计
 //!
-//! 在现有 `jcode-tool-core::Tool` trait 基础上补充：
+//! 在现有 `carpai-tool-core::Tool` trait 基础上补充：
 //! - `validate_input()` — 输入预验证（Claude Code 的 validateInput）
 //! - `prompt_description()` — 工具自身提示词描述（Claude Code 的 prompt()）
 //! - `interrupt_behavior()` — 中断行为策略（Claude Code 的 interruptBehavior）

@@ -36,7 +36,7 @@ pub(crate) async fn register_resume() {
             spawn(move || async move {
                 let trimmed = a.trim().to_string();
                 if trimmed.is_empty() {
-                    if let Ok(jd) = crate::storage::jcode_dir().map(|d| d.join("sessions")) {
+                    if let Ok(jd) = crate::storage::carpai_dir().map(|d| d.join("sessions")) {
                         let e: Vec<_> = std::fs::read_dir(&jd).into_iter().flat_map(|r| r.filter_map(|e| e.ok())).filter(|e| e.path().extension().map(|x|x=="json").unwrap_or(false)).collect();
                         if e.is_empty() { eprintln!("  No sessions.\n"); return; }
                         eprintln!("\n📋 Sessions\n");

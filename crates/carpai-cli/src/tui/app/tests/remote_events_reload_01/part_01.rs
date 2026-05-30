@@ -282,9 +282,9 @@ fn test_handle_post_connect_marker_without_reload_context_does_not_queue_selfdev
     remote.mark_history_loaded();
 
     let session_id = "session_marker_only";
-    let jcode_dir = crate::storage::jcode_dir().expect("jcode dir");
+    let carpai_dir = crate::storage::carpai_dir().expect("carpai dir");
     std::fs::write(
-        jcode_dir.join(format!("client-reload-pending-{}", session_id)),
+        carpai_dir.join(format!("client-reload-pending-{}", session_id)),
         "Reloaded with build test123\n",
     )
     .expect("write client reload marker");
@@ -783,7 +783,7 @@ fn test_remote_done_recovers_stranded_soft_interrupt_as_queued_followup() {
 
 #[test]
 fn test_remote_done_auto_pokes_again_when_todos_remain() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();

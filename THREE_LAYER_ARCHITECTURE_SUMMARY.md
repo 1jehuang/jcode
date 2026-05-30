@@ -230,7 +230,7 @@ docker compose --profile enterprise up -d
 # - Redis Cluster (6节点)
 # - Milvus (可选,--profile milvus)
 # - Higress网关 (可选,--profile higress)
-# - jcode-server
+# - carpai-server
 
 # 验证部署
 ./scripts/verify_three_layer_architecture.sh enterprise
@@ -280,7 +280,7 @@ cargo check --bin jcode
 
 # 运行单元测试
 cargo test --package jcode-enterprise-server kv_cache_storage
-cargo test --package jcode three_layer_load_balancer
+cargo test --package carpai three_layer_load_balancer
 ```
 
 ### 集成测试

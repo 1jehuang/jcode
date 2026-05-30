@@ -35,7 +35,7 @@ fn test_new_for_remote_does_not_requeue_acked_pending_soft_interrupts() {
 
 #[test]
 fn test_initial_history_bootstrap_preserves_restored_interleave_state() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let session_id = "session_reload_restore_interleave";
         let mut session = crate::session::Session::create_with_id(
             session_id.to_string(),
@@ -111,7 +111,7 @@ fn test_initial_history_bootstrap_preserves_restored_interleave_state() {
 
 #[test]
 fn test_initial_history_bootstrap_skips_resubmit_when_prompt_already_in_history() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let session_id = "session_reload_prompt_already_in_history";
         let mut session = crate::session::Session::create_with_id(
             session_id.to_string(),

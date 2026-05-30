@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Session identifier — migrated from jcode_session_types
+/// Session identifier — migrated from carpai_session_types
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SessionId(pub String);
 
@@ -17,7 +17,7 @@ impl std::fmt::Display for SessionId {
     }
 }
 
-/// Session status — migrated from jcode_session_types
+/// Session status — migrated from carpai_session_types
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionStatus {
     Active,
@@ -27,7 +27,7 @@ pub enum SessionStatus {
     Crashed,
 }
 
-/// Memory injection — migrated from jcode_session_types
+/// Memory injection — migrated from carpai_session_types
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredMemoryInjection {
     pub id: String,

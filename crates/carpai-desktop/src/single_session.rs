@@ -2605,7 +2605,7 @@ pub(crate) fn single_session_surface(
         id: 1,
         title: session
             .map(|session| session.title.clone())
-            .unwrap_or_else(|| "new jcode session".to_string()),
+            .unwrap_or_else(|| "new carpai session".to_string()),
         body_lines: lines.clone(),
         detail_lines: lines,
         session_id: session.map(|session| session.session_id.clone()),

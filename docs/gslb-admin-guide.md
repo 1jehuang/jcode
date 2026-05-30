@@ -237,6 +237,6 @@ client.gslb.set_strategy("latency")
 1. **Single Region**: GPU load balancing works automatically
 2. **Multi-Region**: Follow the GSLB setup guide above
 3. **Monitoring**: Set up Prometheus + Grafana dashboards
-4. **Testing**: Use `jcode admin gslb status` to verify configuration
+4. **Testing**: Use `carpai admin gslb status` to verify configuration
 
 For enterprise support, contact your CarpAI account manager.

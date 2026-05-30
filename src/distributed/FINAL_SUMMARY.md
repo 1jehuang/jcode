@@ -73,12 +73,12 @@ pub async fn get_cluster_info(&self) -> ClusterInfo
 ### 3. CLI 集成 (`cli.rs`)
 
 **命令**:
-- ✅ `jcode cluster start` - 启动节点
-- ✅ `jcode cluster stop` - 停止节点
-- ✅ `jcode cluster status` - 查看状态
-- ✅ `jcode cluster init-config` - 生成配置
-- ✅ `jcode cluster list-nodes` - 列出节点
-- ✅ `jcode cluster elect-leader` - 触发电选举
+- ✅ `carpai cluster start` - 启动节点
+- ✅ `carpai cluster stop` - 停止节点
+- ✅ `carpai cluster status` - 查看状态
+- ✅ `carpai cluster init-config` - 生成配置
+- ✅ `carpai cluster list-nodes` - 列出节点
+- ✅ `carpai cluster elect-leader` - 触发电选举
 
 **集成点**:
 - ✅ `src/cli/args.rs` - Command 枚举添加
@@ -310,13 +310,13 @@ curl http://127.0.0.1:9090/api/status | jq
 
 ```bash
 # 启用调试日志
-RUST_LOG=debug jcode serve
+RUST_LOG=debug carpai serve
 
 # 只看集群日志
-RUST_LOG=cluster=info jcode serve
+RUST_LOG=cluster=info carpai serve
 
 # 只看选举日志
-RUST_LOG=cluster.election=debug jcode serve
+RUST_LOG=cluster.election=debug carpai serve
 ```
 
 ---
@@ -502,7 +502,7 @@ cargo test --lib distributed::integration_tests -- --nocapture
 
 **Q: 如何调试选举问题?**
 ```bash
-RUST_LOG=cluster.election=debug jcode serve
+RUST_LOG=cluster.election=debug carpai serve
 ```
 
 **Q: 为什么我的节点没有成为领导者?**

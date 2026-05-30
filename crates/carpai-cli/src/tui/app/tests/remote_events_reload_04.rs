@@ -780,7 +780,7 @@ fn test_remote_review_shows_processing_until_split_response() {
 
 #[test]
 fn test_remote_super_space_routes_next_prompt_to_new_session() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         app.is_remote = true;
         app.input = "hello from split".to_string();

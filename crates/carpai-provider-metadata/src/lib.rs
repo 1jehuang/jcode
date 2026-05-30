@@ -517,13 +517,13 @@ pub const AUTO_IMPORT_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDes
 };
 
 pub const CARPAI_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDescriptor {
-    id: "jcode",
+    id: "carpai",
     display_name: "Jcode Subscription",
     auth_kind: LoginProviderAuthKind::ApiKey,
     auth_state_key: LoginProviderAuthStateKey::Carpai,
     auth_status_method: "API key",
-    aliases: &["subscription", "jcode-subscription"],
-    menu_detail: "curated jcode subscription models",
+    aliases: &["subscription", "carpai-subscription"],
+    menu_detail: "curated carpai subscription models",
     recommended: false,
     target: LoginProviderTarget::Carpai,
     order: LoginProviderSurfaceOrder::new(Some(3), Some(3), Some(3), Some(3), Some(3)),
@@ -1292,7 +1292,7 @@ mod tests {
     fn matrix_login_provider_aliases_resolve_to_canonical_ids() {
         assert_eq!(
             resolve_login_provider("subscription").map(|provider| provider.id),
-            Some("jcode")
+            Some("carpai")
         );
         assert_eq!(
             resolve_login_provider("anthropic").map(|provider| provider.id),
@@ -1434,7 +1434,7 @@ mod tests {
         );
         assert_eq!(
             resolve_login_selection("4", &providers).map(|provider| provider.id),
-            Some("jcode")
+            Some("carpai")
         );
         assert_eq!(
             resolve_login_selection("5", &providers).map(|provider| provider.id),

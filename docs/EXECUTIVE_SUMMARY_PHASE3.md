@@ -68,8 +68,8 @@
 **关键任务**:
 1. 🔴 **P3b-1~3**: 集成Phase 1已实现模块
    - 调用图感知 (`AstParser::get_call_graph`)
-   - 跨文件修复引擎 (`jcode-cross-file-repair`)
-   - 多文件编辑引擎 (`jcode-multi-file-edit`)
+   - 跨文件修复引擎 (`carpai-cross-file-repair`)
+   - 多文件编辑引擎 (`carpai-multi-file-edit`)
 
 2. 🔴 **P3b-4**: 实现CrossFilePlanner
    - 基于调用图生成多步修改计划

@@ -1,4 +1,4 @@
-//! Message types — bridge to jcode-message-types
+//! Message types — bridge to carpai-message-types
 //! Migrated from root src/message.rs for session.rs compatibility
 
 pub use carpai_message_types::{

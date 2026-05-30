@@ -108,7 +108,7 @@ CarpAI Monorepo
 
 | 类别 | 规范 | 正确示例 | 错误示例 |
 |------|------|---------|---------|
-| **Crate 名称** | `carpai-{layer}` | `carpai-internal`, `carpai-core` | `jcode-carpi-core`, `CarpaiCore` |
+| **Crate 名称** | `carpai-{layer}` | `carpai-internal`, `carpai-core` | `carpai-carpi-core`, `CarpaiCore` |
 | **Trait 名称** | `{名词}Store\|Executor\|Backend\|Provider` | `SessionStore`, `ToolExecutor` | `ISessionManager`, `IToolRunner` |
 | **Local 实现** | `Local{Trait名}` 或 `{Sidecar}...{Trait名}` | `LocalFileSessionStore`, `SidecarInferenceBackend` | `session_store_impl`, `InferenceBackendImpl` |
 | **Server 实现** | `{Storage}{Trait名}` 或 `{Protocol}...{Trait名}` | `RedisSessionStore`, `GrpcAgentService` | `ServerSessionStore` |
@@ -592,7 +592,7 @@ default_tenant = "org-default"
 
 补全: crates/carpai-core/src/completion/
   completion.rs, completion_engine.rs, completion_quality.rs, auto_fallback.rs (~4)
-注意: completion_engine 是 jcode-completion 的包装层
+注意: completion_engine 是 carpai-completion 的包装层
 总计: ~8 模块
 ```
 
@@ -630,9 +630,9 @@ crates/carpai-core/src/performance/
 
 | 模块 | 处置 | 理由 |
 |------|------|------|
-| crdt | 归档 `jcode-experimental/` | P2P 未来价值 |
-| dictation | 归档 `jcode-experimental/` | 未完成 |
-| dap, debugger | 归档 `jcode-debug/` | 未接入 |
+| crdt | 归档 `carpai-experimental/` | P2P 未来价值 |
+| dictation | 归档 `carpai-experimental/` | 未完成 |
+| dap, debugger | 归档 `carpai-debug/` | 未接入 |
 | env | **删除** | 被 config 覆盖 |
 | goal | **合并** task_planner | 重复 |
 | import | **删除** | 被 refactor_engine 覆盖 |

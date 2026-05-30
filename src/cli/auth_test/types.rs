@@ -81,7 +81,7 @@ impl AuthTestTarget {
                     .to_string(),
             ]),
             Self::Openai => Ok(vec![
-                crate::storage::jcode_dir()?
+                crate::storage::carpai_dir()?
                     .join("openai-auth.json")
                     .display()
                     .to_string(),
@@ -144,7 +144,7 @@ impl AuthTestTarget {
             Self::Cursor => Ok(vec![
                 dirs::config_dir()
                     .ok_or_else(|| anyhow::anyhow!("No config directory found"))?
-                    .join("jcode")
+                    .join("carpai")
                     .join("cursor.env")
                     .display()
                     .to_string(),

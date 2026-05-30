@@ -906,8 +906,8 @@ mod tests {
     fn test_backend_selection_prefers_openai() {
         // Make backend selection deterministic by isolating credentials.
         let _guard = crate::storage::lock_test_env();
-        let temp = tempfile::TempDir::new().expect("create temp jcode home");
-        let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+        let temp = tempfile::TempDir::new().expect("create temp carpai home");
+        let _home = EnvVarGuard::set_path("CARPAI_HOME", temp.path());
         let _openai = EnvVarGuard::unset("OPENAI_API_KEY");
 
         codex::upsert_account_from_tokens("openai-1", "sk-test-key-123", "", None, None)
@@ -933,8 +933,8 @@ mod tests {
     #[test]
     fn test_chatgpt_oauth_keeps_spark_when_available() {
         let _guard = crate::storage::lock_test_env();
-        let temp = tempfile::TempDir::new().expect("create temp jcode home");
-        let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+        let temp = tempfile::TempDir::new().expect("create temp carpai home");
+        let _home = EnvVarGuard::set_path("CARPAI_HOME", temp.path());
         codex::set_active_account_override(Some("openai-1".to_string()));
         crate::provider::clear_all_model_unavailability_for_account();
         crate::provider::populate_account_models(vec![
@@ -952,8 +952,8 @@ mod tests {
     #[test]
     fn test_chatgpt_oauth_falls_back_to_gpt_5_4_low_when_spark_unavailable() {
         let _guard = crate::storage::lock_test_env();
-        let temp = tempfile::TempDir::new().expect("create temp jcode home");
-        let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+        let temp = tempfile::TempDir::new().expect("create temp carpai home");
+        let _home = EnvVarGuard::set_path("CARPAI_HOME", temp.path());
         codex::set_active_account_override(Some("openai-1".to_string()));
         crate::provider::clear_all_model_unavailability_for_account();
         crate::provider::populate_account_models(vec![

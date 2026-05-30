@@ -7,7 +7,7 @@ const VALIDATION_STATUS_FILE: &str = "auth-validation.json";
 pub use carpai_auth_types::ProviderValidationRecord;
 
 pub fn status_path() -> Result<PathBuf> {
-    Ok(crate::storage::jcode_dir()?.join(VALIDATION_STATUS_FILE))
+    Ok(crate::storage::carpai_dir()?.join(VALIDATION_STATUS_FILE))
 }
 
 pub fn load_all() -> BTreeMap<String, ProviderValidationRecord> {

@@ -290,7 +290,7 @@ struct NumaNode {
 - [ ] 节点预热（预加载模型权重）
 - [ ] 灰度上线（先分配少量流量验证）
 
-**当前代码位置**: [layer_allocator.rs:200](crates/jcode-unified-scheduler/src/layer_allocator.rs:200)
+**当前代码位置**: [layer_allocator.rs:200](crates/carpai-unified-scheduler/src/layer_allocator.rs:200)
 
 ---
 

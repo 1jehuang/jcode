@@ -5,7 +5,7 @@
 ### ❌ 错误做法：服务端做 VS Code 插件
 
 **问题**:
-- 服务端（jcode-grpc）是 **后端服务**，不应该包含前端 UI 代码
+- 服务端（carpai-grpc）是 **后端服务**，不应该包含前端 UI 代码
 - VS Code 扩展属于 **客户端层**，应该独立于后端
 - 混合会导致：
   - 职责不清
@@ -378,7 +378,7 @@ class CarpAiCompletionProvider(private val sdk: CarpAiSdk) : CompletionProvider<
 ❌ **不要在服务端做 VS Code 插件**
 ✅ **应该这样做**:
 
-1. **服务端** (jcode-grpc): 保持纯粹的后端服务
+1. **服务端** (carpai-grpc): 保持纯粹的后端服务
 2. **SDK 层** (carpai-sdk): 新建一个 crate，提供统一的客户端 API
 3. **IDE 插件**: 各自独立，都依赖 SDK
 

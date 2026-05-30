@@ -363,7 +363,7 @@ async fn run() -> Result<()> {
                                 session_launch::launch_validated_resume_session(&session_id, &title)
                             {
                                 eprintln!(
-                                    "jcode-desktop: failed to open session {session_id}: {error:#}"
+                                    "carpai-desktop: failed to open session {session_id}: {error:#}"
                                 );
                             }
                         }
@@ -376,7 +376,7 @@ async fn run() -> Result<()> {
                             }
 
                             if let Err(error) = session_launch::launch_new_session() {
-                                eprintln!("jcode-desktop: failed to spawn session: {error:#}");
+                                eprintln!("carpai-desktop: failed to spawn session: {error:#}");
                             } else {
                                 std::thread::sleep(SESSION_SPAWN_REFRESH_DELAY);
                                 app.refresh_sessions();
@@ -422,7 +422,7 @@ async fn run() -> Result<()> {
                                         window.request_redraw();
                                     }
                                     Err(error) => eprintln!(
-                                        "jcode-desktop: failed to send image draft to {session_id}: {error:#}"
+                                        "carpai-desktop: failed to send image draft to {session_id}: {error:#}"
                                     ),
                                 }
                             } else if let Err(error) = session_launch::send_message_to_session(
@@ -431,7 +431,7 @@ async fn run() -> Result<()> {
                                 &message,
                             ) {
                                 eprintln!(
-                                    "jcode-desktop: failed to send draft to {session_id}: {error:#}"
+                                    "carpai-desktop: failed to send draft to {session_id}: {error:#}"
                                 );
                             } else {
                                 std::thread::sleep(SESSION_SPAWN_REFRESH_DELAY);
@@ -516,7 +516,7 @@ async fn run() -> Result<()> {
                                         &card.title,
                                     ) {
                                         eprintln!(
-                                            "jcode-desktop: failed to restore crashed session {}: {error:#}",
+                                            "carpai-desktop: failed to restore crashed session {}: {error:#}",
                                             card.session_id
                                         );
                                     }
@@ -651,7 +651,7 @@ async fn run() -> Result<()> {
 
                 if let Some(relaunch) = hot_reloader.poll() {
                     if let Err(error) = relaunch.spawn() {
-                        eprintln!("jcode-desktop: failed to hot reload desktop: {error:#}");
+                        eprintln!("carpai-desktop: failed to hot reload desktop: {error:#}");
                     } else {
                         target.exit();
                         return;
@@ -676,7 +676,7 @@ fn load_session_cards_for_desktop() -> Vec<workspace::SessionCard> {
     match session_data::load_recent_session_cards() {
         Ok(cards) => cards,
         Err(error) => {
-            eprintln!("jcode-desktop: failed to load session metadata: {error:#}");
+            eprintln!("carpai-desktop: failed to load session metadata: {error:#}");
             Vec::new()
         }
     }
@@ -686,7 +686,7 @@ fn load_crashed_session_cards_for_desktop() -> Vec<workspace::SessionCard> {
     match session_data::load_crashed_session_cards() {
         Ok(cards) => cards,
         Err(error) => {
-            eprintln!("jcode-desktop: failed to load crashed session metadata: {error:#}");
+            eprintln!("carpai-desktop: failed to load crashed session metadata: {error:#}");
             Vec::new()
         }
     }
@@ -697,7 +697,7 @@ fn spawn_recovery_session_count_scan(
     startup_trace: DesktopStartupTrace,
 ) {
     if let Err(error) = std::thread::Builder::new()
-        .name("jcode-desktop-recovery-scan".to_string())
+        .name("carpai-desktop-recovery-scan".to_string())
         .spawn(move || {
             startup_trace.mark("recovery scan started");
             let recovery_count = load_crashed_session_cards_for_desktop().len();
@@ -707,7 +707,7 @@ fn spawn_recovery_session_count_scan(
             let _ = recovery_count_tx.send(recovery_count);
         })
     {
-        eprintln!("jcode-desktop: failed to start recovery scan: {error:#}");
+        eprintln!("carpai-desktop: failed to start recovery scan: {error:#}");
     }
 }
 
@@ -727,7 +727,7 @@ const DESKTOP_HELP_LINES: &[&str] = &[
     "Jcode Desktop",
     "",
     "Usage:",
-    "  jcode-desktop [OPTIONS]",
+    "  carpai-desktop [OPTIONS]",
     "",
     "Options:",
     "  --fullscreen                 Start borderless fullscreen",
@@ -779,7 +779,7 @@ impl DesktopStartupTrace {
     fn mark(&self, milestone: &str) {
         if self.enabled {
             eprintln!(
-                "jcode-desktop startup +{:>7.2} ms  {milestone}",
+                "carpai-desktop startup +{:>7.2} ms  {milestone}",
                 self.started_at.elapsed().as_secs_f64() * 1000.0
             );
         }
@@ -992,7 +992,7 @@ fn load_desktop_preferences() -> Option<workspace::DesktopPreferences> {
     match desktop_prefs::load_preferences() {
         Ok(preferences) => preferences,
         Err(error) => {
-            eprintln!("jcode-desktop: failed to load desktop preferences: {error:#}");
+            eprintln!("carpai-desktop: failed to load desktop preferences: {error:#}");
             None
         }
     }
@@ -1000,7 +1000,7 @@ fn load_desktop_preferences() -> Option<workspace::DesktopPreferences> {
 
 fn save_desktop_preferences(workspace: &Workspace) {
     if let Err(error) = desktop_prefs::save_preferences(&workspace.preferences()) {
-        eprintln!("jcode-desktop: failed to save desktop preferences: {error:#}");
+        eprintln!("carpai-desktop: failed to save desktop preferences: {error:#}");
     }
 }
 
@@ -1700,7 +1700,7 @@ impl<'window> Canvas<'window> {
         let (device, queue) = adapter
             .request_device(
                 &wgpu::DeviceDescriptor {
-                    label: Some("jcode-desktop-device"),
+                    label: Some("carpai-desktop-device"),
                     required_features: wgpu::Features::empty(),
                     required_limits: wgpu::Limits::default(),
                 },
@@ -1743,16 +1743,16 @@ impl<'window> Canvas<'window> {
         startup_trace.mark("surface configured");
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("jcode-desktop-primitive-shader"),
+            label: Some("carpai-desktop-primitive-shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("jcode-desktop-primitive-pipeline-layout"),
+            label: Some("carpai-desktop-primitive-pipeline-layout"),
             bind_group_layouts: &[],
             push_constant_ranges: &[],
         });
         let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("jcode-desktop-primitive-pipeline"),
+            label: Some("carpai-desktop-primitive-pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -1855,7 +1855,7 @@ impl<'window> Canvas<'window> {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("jcode-desktop-render-workspace"),
+                label: Some("carpai-desktop-render-workspace"),
             });
         let now = Instant::now();
         let spinner_tick = desktop_spinner_tick(now);
@@ -1911,7 +1911,7 @@ impl<'window> Canvas<'window> {
         let vertex_buffer = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("jcode-desktop-workspace-vertices"),
+                label: Some("carpai-desktop-workspace-vertices"),
                 contents: bytemuck::cast_slice(&vertices),
                 usage: wgpu::BufferUsages::VERTEX,
             });
@@ -1939,13 +1939,13 @@ impl<'window> Canvas<'window> {
                 text_areas,
                 &mut self.swash_cache,
             ) {
-                eprintln!("jcode-desktop: failed to prepare text: {error:?}");
+                eprintln!("carpai-desktop: failed to prepare text: {error:?}");
             }
         }
 
         {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("jcode-desktop-workspace-pass"),
+                label: Some("carpai-desktop-workspace-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
@@ -1966,7 +1966,7 @@ impl<'window> Canvas<'window> {
                     .text_renderer
                     .render(&self.text_atlas, &mut render_pass)
             {
-                eprintln!("jcode-desktop: failed to render text: {error:?}");
+                eprintln!("carpai-desktop: failed to render text: {error:?}");
             }
         }
 

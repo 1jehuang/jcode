@@ -1,5 +1,5 @@
 //! Simple undo/redo manager using session message snapshots.
-//! Snapshots stored at `~/.jcode/undo/<session_id>/`.
+//! Snapshots stored at `~/.carpai/undo/<session_id>/`.
 
 use anyhow::Result;
 use std::collections::HashMap;
@@ -28,7 +28,7 @@ pub struct UndoManager {
 
 impl UndoManager {
     fn new() -> Self {
-        let dir = crate::storage::jcode_dir()
+        let dir = crate::storage::carpai_dir()
             .map(|d| d.join("undo"))
             .unwrap_or_else(|_| PathBuf::from("./.jcode/undo"));
         Self { sessions: HashMap::new(), undo_dir: dir }

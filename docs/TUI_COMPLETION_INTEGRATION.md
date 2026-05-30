@@ -8,7 +8,7 @@
 
 ✅ **已完成**:
 1. `src/tui/completion_helper.rs` - 预取状态管理器
-2. `jcode_completion::CompletionEngine` API 就绪
+2. `carpai_completion::CompletionEngine` API 就绪
 3. 流式预取机制已实现
 
 ## 集成步骤

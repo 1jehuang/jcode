@@ -1,8 +1,8 @@
 //! GPU 推理优化器集成
 //!
-//! 将推理优化器集成到 jcode-cpu-inference 和 jcode-llm 工作流中。
-//! 挂载点: crates/jcode-cpu-inference/src/lib.rs 的 CpuEngine::start()
-//!         crates/jcode-llm/src/lib.rs 的 LlmProvider
+//! 将推理优化器集成到 carpai-cpu-inference 和 carpai-llm 工作流中。
+//! 挂载点: crates/carpai-cpu-inference/src/lib.rs 的 CpuEngine::start()
+//!         crates/carpai-llm/src/lib.rs 的 LlmProvider
 //!
 //! 优化策略:
 //! 1. KV 缓存池管理 (PagedAttention)

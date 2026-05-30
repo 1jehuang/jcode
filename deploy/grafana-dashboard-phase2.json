@@ -56,11 +56,11 @@
         "gridPos": {"h": 8, "w": 6, "x": 18, "y": 0},
         "targets": [
           {
-            "expr": "kube_deployment_spec_replicas{deployment='jcode-server'}",
+            "expr": "kube_deployment_spec_replicas{deployment='carpai-server'}",
             "legendFormat": "Desired"
           },
           {
-            "expr": "kube_deployment_status_replicas_available{deployment='jcode-server'}",
+            "expr": "kube_deployment_status_replicas_available{deployment='carpai-server'}",
             "legendFormat": "Available"
           }
         ]

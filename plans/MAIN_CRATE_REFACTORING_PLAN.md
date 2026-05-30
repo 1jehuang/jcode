@@ -19,7 +19,7 @@
 #### B. 缺失的类型
 | 缺失类型 | 影响范围 | 建议 |
 |---------|---------|------|
-| `ContentBlock` | 消息处理 | 添加到 `jcode-message-types` 或创建本地定义 |
+| `ContentBlock` | 消息处理 | 添加到 `carpai-message-types` 或创建本地定义 |
 | `RedisCache` | 缓存模块 | 创建 `src/cache/redis_cache.rs` 或删除引用 |
 | `RenderRect` | 已修复 | ✅ 已通过类型别名解决 |
 | `TddConfig` | 已修复 | ✅ 已添加到 tdd/mod.rs |
@@ -109,7 +109,7 @@ pub struct CompletionHelper {
 ### Phase 2: 修复类型系统问题 (2-3天)
 
 #### 2.1 ContentBlock 类型
-检查 `jcode-message-types` crate，如果不存在：
+检查 `carpai-message-types` crate，如果不存在：
 - 在 `src/types/content_block.rs` 中创建
 - 或者在 `src/lib.rs` 中添加定义
 

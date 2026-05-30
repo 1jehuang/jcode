@@ -84,7 +84,7 @@ side_panel, agentgrep, (MCP-proxied tools) ...
 | 命令注册 | 单一 `commands.rs` (138KB) | 每个命令独立文件 | **CarpAI 可维护性差** |
 | 工具注册 | 单一 `tool/mod.rs` | `tools.ts` + 227 独立文件 | 同上 |
 | Hook 系统 | ❌ 无 | 104 文件 | 缺少 IDE 事件响应 |
-| LSP 集成 | ⚠️ 基础 (`jcode-lsp`) | 深度集成 | 缺少智能提示 |
+| LSP 集成 | ⚠️ 基础 (`carpai-lsp`) | 深度集成 | 缺少智能提示 |
 | IDE 桥接 | ⚠️ 骨架 | `src/hooks/*` 全实现 | 缺少 IDE 上下文感知 |
 
 ### 1.5 性能差距 (估算)
@@ -380,7 +380,7 @@ carpai buddy [on|off|share]
 |------|--------|-------------|--------|------|
 | **CLI 命令广度** | 33/100 | 100+ | 50+ | 缺批量重构、审查|
 | **工具体系** | 30+/227 | 227+ | 100+ | 缺 AST 工具 |
-| **AST 索引** | 60% | 10% | 90% | ✅ 已有 `jcode-lsp` + tree-sitter + LSP client |
+| **AST 索引** | 60% | 10% | 90% | ✅ 已有 `carpai-lsp` + tree-sitter + LSP client |
 | **多文件重构** | 40% | 30% | 90% | ✅ 已有 `ast_operations.rs`，缺 CLI 命令 |
 | **调试器** | 0% | 5% | 85% | ❌ 全缺，DAP 客户端需新建 |
 | **LLM 能力** | 95% | 100% | 100% | 使用相同 API |
@@ -414,7 +414,7 @@ Q4 2026
 
 | 里程碑 | 交付物 | 时间估计 | 已有基础 |
 |--------|--------|---------|---------|
-| M1 - 代码导航 CLI | `carpai code-nav goto-def/find-refs` 等 | **1-2 天** | ✅ `jcode-lsp` + `LspOperations` trait |
+| M1 - 代码导航 CLI | `carpai code-nav goto-def/find-refs` 等 | **1-2 天** | ✅ `carpai-lsp` + `LspOperations` trait |
 | M2 - 重构 CLI | `carpai refactor rename/extract` 等 | **1 周** | ✅ `ast_operations.rs` (37KB) |
 | M3 - 代码审查 | `carpai review --staged` | 1 周 | ⚠️ 需新建 |
 | M4 - 调试 MVP | 断点设置 + 单步 CLI | 3-4 周 | ❌ DAP 客户端需新建 |

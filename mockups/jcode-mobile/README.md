@@ -1,4 +1,4 @@
-# jcode mobile HTML mockups
+# carpai mobile HTML mockups
 
 Open `index.html` in any browser.
 

@@ -9,8 +9,8 @@
 
 ### Phase 0.5 — 编译修复
 - [x] 修复 `crates/carpai-server/src/app.rs` 的 git 合并冲突标记
-- [x] 创建 `crates/jcode-llm/` (Cargo.toml + lib.rs)
-- [x] 验证 `jcode-swarm-core` ✅ 编译通过
+- [x] 创建 `crates/carpai-llm/` (Cargo.toml + lib.rs)
+- [x] 验证 `carpai-swarm-core` ✅ 编译通过
 
 ### Phase 1A — 6 个 Local Stub 实现
 - [x] `InProcessEventBus` — tokio::broadcast 完整 EventBus
@@ -24,7 +24,7 @@
 ### Phase 1B — Agent 系统完整迁移
 - [x] `agent/runtime.rs` — 712 行 AutonomousAgent 替换 308 行骨架
 - [x] `rest_llm.rs`、`compilation_engine.rs`、`claude_agent_port.rs` 桥接模块
-- [x] 添加 `jcode-tool-core` 依赖
+- [x] 添加 `carpai-tool-core` 依赖
 
 ### Phase 1C — 记忆+会话迁移
 - [x] 5 个孤立内存模块声明
@@ -32,7 +32,7 @@
 - [x] `session/cost_tracker.rs`、`gc.rs`、`export.rs` 迁移
 - [x] `session/runtime_manager.rs` active_pids 合并
 - [x] `session/session_main_full.rs` 54KB session 迁移 (import 重写)
-- [x] 添加 `jcode-memory-types`、`jcode-storage` 依赖
+- [x] 添加 `carpai-memory-types`、`carpai-storage` 依赖
 
 ### Phase 1D — 工具+补全 (已预先就绪)
 - [x] `tools/mcp.rs` 53KB、`tools/registry.rs` 47KB、`tools/slash_command.rs` 28KB

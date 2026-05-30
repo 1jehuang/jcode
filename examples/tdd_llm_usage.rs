@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 // 注意：实际使用时需要导入正确的模块
 // use carpai::tdd::{TestGenerator, TddRefactorer};
-// use jcode_provider_core::Provider;
+// use carpai_provider_core::Provider;
 
 /// 示例1: 直接使用LLM生成测试代码
 pub async fn example_direct_llm_generation() -> Result<(), Box<dyn std::error::Error>> {

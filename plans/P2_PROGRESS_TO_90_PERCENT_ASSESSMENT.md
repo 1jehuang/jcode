@@ -244,7 +244,7 @@ Dashboard:     40% → 70% (+30%)
 ### 瓶颈3: 编译错误阻塞
 
 **问题**:
-- `jcode-unified-scheduler`模块有大量编译错误
+- `carpai-unified-scheduler`模块有大量编译错误
 - 阻止整体`cargo build`
 - 影响集成测试
 
@@ -383,7 +383,7 @@ Week 7:
    - 确定是否有DevOps支持Redis/pgvector部署
 
 2. **解决编译错误**
-   - 修复`jcode-unified-scheduler`的关键错误
+   - 修复`carpai-unified-scheduler`的关键错误
    - 确保可以整体编译
 
 3. **选择方案**

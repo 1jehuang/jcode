@@ -85,7 +85,7 @@ CarpAI 当前是一个**单体 Monolith 架构**的 Rust 项目，`src/lib.rs` �
          ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │                  crates/ (100+ independent crates)                  │
-│  jcode-completion │ jcode-auth │ jcode-lsp │ jcode-grpc           │
+│  carpai-completion │ jcode-auth │ jcode-lsp │ carpai-grpc           │
 │  jcode-sandbox │ jcode-tool-core │ jcode-hooks │ carpai-sdk      │
 │  carpai-codebase │ carpai-ide-plugin │ ... (+90 more)             │
 └─────────────────────────────────────────────────────────────────────┘
@@ -575,18 +575,18 @@ const DEFAULT_TIMEOUT: u64 = 30; // hardcoded!
 │              crates/ (Existing Infrastructure)                      │
 │                                                                      │
 │  已有独立 crate (可直接依赖):                                        │
-│  ├─ jcode-completion     (补全引擎, 14 子模块)                      │
+│  ├─ carpai-completion     (补全引擎, 14 子模块)                      │
 │  ├─ jcode-tool-core      (工具核心)                                  │
 │  ├─ jcode-mcp-advanced   (MCP 协议)                                 │
 │  ├─ jcode-sandbox        (沙盒执行)                                 │
-│  ├─ jcode-session-persist(会话持久化)                               │
+│  ├─ carpai-session-persist(会话持久化)                               │
 │  ├─ jcode-unified-scheduler (调度器)                                │
 │  ├─ carpai-codebase      (代码库索引)                               │
 │  └─ carpai-sdk           (IDE 插件 SDK) ✅                          │
 │                                                                      │
 │  待整合到 core/server/cli 的辅助 crate:                             │
 │  ├─ jcode-auth           → carpai-server/auth                       │
-│  ├─ jcode-grpc           → carpai-server/grpc                       │
+│  ├─ carpai-grpc           → carpai-server/grpc                       │
 │  ├─ jcode-lsp            → carpai-core/lsp                          │
 │  ├─ jcode-hooks          → carpai-core/hooks                        │
 │  └─ ... (90+ other utility crates)                                 │
@@ -675,7 +675,7 @@ crates/
         │
         ├── completion/               # 补全引擎 (代理层)
         │   ├── mod.rs
-        │   ├── engine.rs             # 委托给 jcode-completion
+        │   ├── engine.rs             # 委托给 carpai-completion
         │   └── quality.rs            # 从 completion_quality.rs
         │
         ├── refactoring/              # 重构引擎
@@ -707,11 +707,11 @@ crates/
 ```toml
 [dependencies]
 # 内部 crates (已有)
-jcode-completion = { path = "../jcode-completion" }
+carpai-completion = { path = "../carpai-completion" }
 jcode-tool-core = { path = "../jcode-tool-core" }
 jcode-mcp-advanced = { path = "../jcode-mcp-advanced" }
 jcode-sandbox = { path = "../jcode-sandbox" }
-jcode-session-persist = { path = "../jcode-session-persist" }
+carpai-session-persist = { path = "../carpai-session-persist" }
 jcode-unified-scheduler = { path = "../jcode-unified-scheduler" }
 carpai-codebase = { path = "../carpai-codebase" }
 
@@ -779,7 +779,7 @@ crates/
 - **不包含任何 UI 代码**（纯 headless server）
 - **依赖 carpai-core** 获取业务逻辑
 - **委托认证给 jcode-auth**
-- **委托 gRPC 给 jcode-grpc**
+- **委托 gRPC 给 carpai-grpc**
 
 #### 2.3 carpai-cli（客户端）
 
@@ -844,7 +844,7 @@ crates/
 | `src/knowledge*.rs` (3个) | carpai-core | `src/memory/knowledge.rs` | 🟢 易 | 合并 |
 | `src/tool.rs` | carpai-core | `src/tools/mod.rs` | 🟢 易 | 纯移动 |
 | `src/mcp.rs` | carpai-core | `src/tools/mcp.rs` | 🟢 易 | 委托给 jcode-mcp-advanced |
-| `src/completion*.rs` (4个) | carpai-core | `src/completion/*.rs` | 🟡 中 | 委托给 jcode-completion |
+| `src/completion*.rs` (4个) | carpai-core | `src/completion/*.rs` | 🟡 中 | 委托给 carpai-completion |
 | `src/refactor*.rs` (14个) | carpai-core | `src/refactoring/*.rs` | 🔴 难 | 最大模块组，需仔细拆分 |
 | `src/ast*.rs` (8个) | carpai-core | `src/ast/*.rs` | 🟡 中 | 含 tree-sitter 依赖 |
 | `src/session*.rs` (6个) | carpai-core | `src/session/*.rs` | 🟡 中 | 移除全局 static |
@@ -863,7 +863,7 @@ crates/
 | 当前路径 | 目标 Crate | 目标路径 | 难度 | 备注 |
 |---------|-----------|---------|------|------|
 | `src/api/` | carpai-server | `src/rest/` | 🟡 中 | 重构路由结构 |
-| `src/grpc/` | carpai-server | `src/grpc/` | 🟢 易 | 委托给 jcode-grpc |
+| `src/grpc/` | carpai-server | `src/grpc/` | 🟢 易 | 委托给 carpai-grpc |
 | `src/rest/` | carpai-server | `src/rest/handlers/` | 🟢 易 | 纯移动 |
 | `src/ws/` | carpai-server | `src/ws/` | 🟢 易 | 纯移动 |
 | `src/transport/` | carpai-server | `src/transport/` | 🟢 易 | 抽象传输层 |
@@ -1206,7 +1206,7 @@ gpu = ["dep:jcode-cpu-inference"]
 # crates/carpai-server/Cargo.toml
 [features]
 default = ["grpc", "rest", "ws"]
-grpc = ["dep:jcode-grpc"]
+grpc = ["dep:carpai-grpc"]
 rest = ["dep:axum"]  # or actix
 ws = ["dep:tokio-tungstenite"]
 auth-jwt = ["dep:jcode-auth"]
@@ -1294,7 +1294,7 @@ cargo build -p carpai-sdk --features "minimal"
 - [ ] 迁移 `src/completion*.rs` (4个) → `carpai-core/src/completion/`
 - [ ] 开始迁移 `src/refactor*.rs` (14个) → `carpai-core/src/refactoring/`
   - 优先: `refactor_engine.rs`, `diff_engine.rs`, `atomic_edit_coordinator.rs`
-- [ ] 委托给已有 crates（`jcode-completion`, `jcode-cross-file-repair`）
+- [ ] 委托给已有 crates（`carpai-completion`, `carpai-cross-file-repair`）
 
 **Day 8-9: AST & Session**
 - [ ] 迁移 `src/ast*.rs` (8个) → `carpai-core/src/ast/`
@@ -1324,7 +1324,7 @@ cargo build -p carpai-sdk --features "minimal"
 
 **Day 11-12: Server 初始化**
 - [ ] 创建 `crates/carpai-server/Cargo.toml`
-- [ ] 依赖 `carpai-core` + `jcode-grpc` + `jcode-auth`
+- [ ] 依赖 `carpai-core` + `carpai-grpc` + `carpai-auth`
 - [ ] 定义 `ServerConfig`（继承 `CoreConfig`）
 - [ ] 实现 `CarpAIServer::new()` 构造函数
 
@@ -1336,7 +1336,7 @@ cargo build -p carpai-sdk --features "minimal"
 
 **Day 15: Auth & Security**
 - [ ] 迁移 `src/auth/` → `carpai-server/src/auth/`
-- [ ] 整合 `jcode-auth`（JWT, OAuth, RBAC）
+- [ ] 整合 `carpai-auth`（JWT, OAuth, RBAC）
 - [ ] 迁移 `src/security*.rs` (3个) → `auth/security.rs`
 - [ ] 实现中间件链（Auth → RateLimit → Logging）
 

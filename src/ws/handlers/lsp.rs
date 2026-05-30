@@ -1,6 +1,6 @@
 //! LSP 语言服务处理器
 //!
-//! 通过 jcode-lsp crate 提供代码智能功能：
+//! 通过 carpai-lsp crate 提供代码智能功能：
 //! - 代码补全 (textDocument/completion)
 //! - 定义跳转 (textDocument/definition)
 //! - 引用查找 (textDocument/references)

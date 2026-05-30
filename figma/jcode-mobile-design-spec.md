@@ -1,4 +1,4 @@
-# jcode mobile design spec
+# carpai mobile design spec
 
 This concept is derived from the current native iOS client in:
 
@@ -8,7 +8,7 @@ This concept is derived from the current native iOS client in:
 
 ## Product framing
 
-jcode mobile is not a terminal emulator. It is a touch-first remote control and conversation surface for a jcode server running on a developer’s laptop or desktop.
+jcode mobile is not a terminal emulator. It is a touch-first remote control and conversation surface for a carpai server running on a developer’s laptop or desktop.
 
 Core themes:
 - dark, calm, focused
@@ -56,13 +56,13 @@ Core themes:
 
 ## 1. Onboarding
 
-Purpose: pair a phone with a running jcode server.
+Purpose: pair a phone with a running carpai server.
 
 Content:
 - animated terminal prompt mark
 - product title and pocket-assistant positioning
 - primary CTA: scan QR code
-- helper text referencing `jcode pair`
+- helper text referencing `carpai pair`
 - manual connection form with host, port, pair code, device name
 - secondary CTA: pair & connect
 
@@ -98,8 +98,8 @@ Content:
 
 ## What the included assets are for
 
-- `jcode-mobile-plugin/` generates editable screens directly in Figma
-- `jcode-mobile-mockup.svg` gives a fast importable preview
+- `carpai-mobile-plugin/` generates editable screens directly in Figma
+- `carpai-mobile-mockup.svg` gives a fast importable preview
 
 ## Suggested next iterations
 

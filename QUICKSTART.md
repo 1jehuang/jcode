@@ -1,6 +1,6 @@
-# 🚀 jcode 快速启动指南 - 开箱即用体验
+# 🚀 carpai 快速启动指南 - 开箱即用体验
 
-> **目标**: 让 jcode 的开箱即用体验达到或超过 Cursor 水平！
+> **目标**: 让 carpai 的开箱即用体验达到或超过 Cursor 水平！
 
 ## 📋 安装步骤（3分钟搞定）
 
@@ -24,7 +24,7 @@ irm https://raw.githubusercontent.com/jcode-dev/jcode/main/scripts/install.ps1 |
 
 ### 方法二：手动安装
 
-#### Step 1: 获取 jcode
+#### Step 1: 获取 carpai
 
 **选项 A: 从源码编译**
 ```bash
@@ -36,9 +36,9 @@ cargo build --release
 **选项 B: 下载预编译二进制**（即将提供）
 ```bash
 # 下载对应平台的二进制文件
-# Windows: jcode-x86_64-pc-windows-msvc.zip
-# macOS:   jcode-aarch64-apple-darwin.tar.gz
-# Linux:   jcode-x86_64-unknown-linux-gnu.tar.gz
+# Windows: carpai-x86_64-pc-windows-msvc.zip
+# macOS:   carpai-aarch64-apple-darwin.tar.gz
+# Linux:   carpai-x86_64-unknown-linux-gnu.tar.gz
 
 # 解压到 ~/.local/bin/
 tar -xzf jcode-*.tar.gz -C ~/.local/bin/
@@ -58,7 +58,7 @@ export OPENAI_API_KEY='your-openai-api-key'
 
 **或者使用 VS Code 设置 UI**:
 1. 打开 VS Code → Settings (`Ctrl+,`)
-2. 搜索 `jcode.llm.apiKey`
+2. 搜索 `carpai.llm.apiKey`
 3. 粘贴你的 API Key
 
 #### Step 3: 启动服务器
@@ -66,7 +66,7 @@ export OPENAI_API_KEY='your-openai-api-key'
 ```bash
 jcode server start
 # 输出:
-# ✅ jcode server started successfully!
+# ✅ carpai server started successfully!
 #    gRPC endpoint: [::]:50051
 #    REST API:      http://127.0.0.1:3000
 #    Health check:  http://127.0.0.1:3000/health
@@ -78,7 +78,7 @@ jcode server start
 # 从 VS Code 命令行
 code --install-extension jcode.jcode
 
-# 或在 VS Code 中搜索 "jcode" 并点击 Install
+# 或在 VS Code 中搜索 "carpai" 并点击 Install
 ```
 
 ---
@@ -125,7 +125,7 @@ code --install-extension jcode.jcode
 
 ### Level 0: 零配置（开箱即用）
 
-**什么都不用做！** jcode 会自动：
+**什么都不用做！** carpai 会自动：
 - 检测可用的 LLM Provider
 - 选择最优模型
 - 根据硬件调整性能参数
@@ -179,14 +179,14 @@ log_file = "~/.jcode/logs/jcode.log"
 
 ## 🆚 与 Cursor 对比
 
-| 特性 | Cursor | jcode | 说明 |
+| 特性 | Cursor | carpai | 说明 |
 |------|--------|-------|------|
 | **安装复杂度** | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ | 同样简单 |
 | **首次使用时间** | < 1 分钟 | < 2 分钟 | 接近 |
-| **配置灵活性** | ⭐⭐⭐ | ⭐⭐⭐⭐⭐ | jcode 更灵活 |
-| **Provider 选择** | 仅 OpenAI/Anthropic | Deepseek/vLLM/llama.cpp/OpenAI | jcode 更多选择 |
+| **配置灵活性** | ⭐⭐⭐ | ⭐⭐⭐⭐⭐ | carpai 更灵活 |
+| **Provider 选择** | 仅 OpenAI/Anthropic | Deepseek/vLLM/llama.cpp/OpenAI | carpai 更多选择 |
 | **本地模式** | ❌ 不支持 | ✅ 完整支持 | 隐私保护 |
-| **价格** | $20/月 | 免费（自托管）/ 云API费用 | jcode 更经济 |
+| **价格** | $20/月 | 免费（自托管）/ 云API费用 | carpai 更经济 |
 | **开源** | ❌ 闭源 | ✅ MIT 许可 | 完全透明 |
 | **中文支持** | ⚠️ 一般 | ✅ 优秀 | Deepseek 原生支持 |
 
@@ -279,9 +279,9 @@ netstat -ano | findstr 50051  # Windows
 
 **检查清单**:
 1. ✅ VS Code 扩展已安装且启用
-2. ✅ jcode server 正在运行
+2. ✅ carpai server 正在运行
 3. ✅ 光标在代码编辑器中
-4. ✅ 设置中 `jcode.vscode.inlineCompletionEnabled = true`
+4. ✅ 设置中 `carpai.vscode.inlineCompletionEnabled = true`
 5. ✅ 尝试重启 VS Code
 
 ### 问题：响应速度慢
@@ -289,7 +289,7 @@ netstat -ano | findstr 50051  # Windows
 **优化方案**:
 
 ```toml
-# ~/.jcode/config.toml
+# ~/.carpai/config.toml
 [performance]
 stream_buffer_size = 8192     # 增大缓冲区
 enable_cache = true           # 启用缓存
@@ -325,7 +325,7 @@ max_retries = 2              # 减少重试次数
 
 ## 🎉 下一步
 
-恭喜！你已经完成了 jcode 的初始设置。
+恭喜！你已经完成了 carpai 的初始设置。
 
 **现在你可以**:
 1. ✨ 开始编写代码，享受 AI 辅助
@@ -333,9 +333,9 @@ max_retries = 2              # 减少重试次数
 3. 🤝 加入社区，分享你的使用经验
 4. 🐛 发现问题？提交 Issue 或 PR
 
-**记住**: jcode 是开源项目，你的贡献会让它变得更好！
+**记住**: carpai 是开源项目，你的贡献会让它变得更好！
 
 ---
 
 *最后更新: 2026-05-12*
-*版本: jcode v0.1.0*
+*版本: carpai v0.1.0*

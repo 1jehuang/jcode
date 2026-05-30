@@ -1,10 +1,10 @@
-//! # jcode-multi-file-edit
+//! # carpai-multi-file-edit
 //! Composer-style multi-file atomic edit engine.
 //!
 //! ## Architecture
 //!
 //! ```text
-//! Plan (jcode-plan) -> FileSetAnalyzer -> FileEditPlanner
+//! Plan (carpai-plan) -> FileSetAnalyzer -> FileEditPlanner
 //!                                         v
 //!                                ParallelASTProcessor  <- tokio::join!
 //!                                         v
@@ -14,7 +14,7 @@
 //! ```
 //!
 //! ## Core Flow
-//! 1. Accept a Plan from jcode-plan (multi-step, cross-file)
+//! 1. Accept a Plan from carpai-plan (multi-step, cross-file)
 //! 2. Decompose into individual file operations
 //! 3. Process files in parallel using tokio::join! — parse AST, compute diffs
 //! 4. Merge results into a single unified diff

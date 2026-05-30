@@ -2,8 +2,8 @@ use crate::provider_catalog;
 
 pub const JCODE_API_KEY_ENV: &str = "JCODE_API_KEY";
 pub const JCODE_API_BASE_ENV: &str = "JCODE_API_BASE";
-pub const JCODE_ENV_FILE: &str = "jcode-subscription.env";
-pub const JCODE_CACHE_NAMESPACE: &str = "jcode-subscription";
+pub const JCODE_ENV_FILE: &str = "carpai-subscription.env";
+pub const JCODE_CACHE_NAMESPACE: &str = "carpai-subscription";
 pub const JCODE_SUBSCRIPTION_ACTIVE_ENV: &str = "JCODE_SUBSCRIPTION_ACTIVE";
 pub const DEFAULT_JCODE_API_BASE: &str = "https://subscription.jcode.invalid/v1";
 
@@ -134,10 +134,10 @@ pub fn is_curated_model(model: &str) -> bool {
 pub fn routing_policy_detail(model: &CuratedModel) -> String {
     match model.routing_policy {
         UpstreamRoutingPolicy::CacheCapableOnly => {
-            "jcode subscription routing · cache-capable upstreams only".to_string()
+            "carpai subscription routing · cache-capable upstreams only".to_string()
         }
         UpstreamRoutingPolicy::ProviderAllowlist(providers) => format!(
-            "jcode subscription routing · curated upstream: {}",
+            "carpai subscription routing · curated upstream: {}",
             providers.join(", ")
         ),
     }

@@ -26,7 +26,7 @@
 
 **在主应用中的使用**:
 ```rust
-// src/bin/jcode-server.rs
+// src/bin/carpai-server.rs
 use jcode::security::{ApiKeyValidator, PasswordHasher, EndpointRateLimiter};
 
 let api_key_validator = Arc::new(ApiKeyValidator::new("carpai_", 32, 64));
@@ -93,7 +93,7 @@ pub use carpai_internal::{
 
 ### ✅ 4. 主服务器二进制更新
 
-**文件**: `src/bin/jcode-server.rs`
+**文件**: `src/bin/carpai-server.rs`
 
 **新增功能**:
 1. **安全配置加载**:
@@ -286,7 +286,7 @@ curl -H "Authorization: Bearer other_abc123" \
        └── tools.rs
 
 ✅ Layer 3 (Concrete): Engines
-   ├── crates/jcode-completion/ (CompletionEngine)
+   ├── crates/carpai-completion/ (CompletionEngine)
    ├── crates/jcode-llm/ (LLM Providers)
    └── src/auth/ (JWT/OAuth)
 ```

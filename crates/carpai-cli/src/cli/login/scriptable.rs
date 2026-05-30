@@ -363,7 +363,7 @@ pub(super) async fn complete_scriptable_openai_login(
     auth::oauth::save_openai_tokens_for_account(&tokens, &account_label)?;
     clear_pending_login(&pending_path);
     crate::telemetry::record_auth_success(provider_id, "oauth");
-    let credentials_path = crate::storage::jcode_dir()?.join("openai-auth.json");
+    let credentials_path = crate::storage::carpai_dir()?.join("openai-auth.json");
     emit_scriptable_auth_success(
         options.json,
         ScriptableAuthSuccess {
@@ -580,13 +580,13 @@ pub(super) async fn complete_scriptable_copilot_login(
 }
 
 pub(super) fn pending_login_path(key: &str) -> Result<PathBuf> {
-    Ok(crate::storage::jcode_dir()?
+    Ok(crate::storage::carpai_dir()?
         .join("pending-login")
         .join(format!("{key}.json")))
 }
 
 pub(super) fn pending_login_dir() -> Result<PathBuf> {
-    Ok(crate::storage::jcode_dir()?.join("pending-login"))
+    Ok(crate::storage::carpai_dir()?.join("pending-login"))
 }
 
 pub(super) fn require_scriptable_input(

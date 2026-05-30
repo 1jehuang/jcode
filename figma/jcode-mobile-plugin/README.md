@@ -1,6 +1,6 @@
-# jcode Mobile Screens plugin
+# carpai Mobile Screens plugin
 
-A tiny development plugin for Figma that creates editable mock screens for the current jcode iOS app concept.
+A tiny development plugin for Figma that creates editable mock screens for the current carpai iOS app concept.
 
 ## Import into Figma
 
@@ -8,7 +8,7 @@ A tiny development plugin for Figma that creates editable mock screens for the c
 2. Open any design file
 3. Go to **Plugins → Development → Import plugin from manifest...**
 4. Choose `manifest.json` from this directory
-5. Run **Plugins → Development → jcode Mobile Screens**
+5. Run **Plugins → Development → carpai Mobile Screens**
 
 ## What it creates
 

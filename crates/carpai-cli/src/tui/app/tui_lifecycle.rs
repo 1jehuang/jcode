@@ -852,7 +852,7 @@ impl App {
         use carpai_completion::CompletionEngine;
         
         // Create a provider for completion (reuse existing provider if possible)
-        // Note: self.provider is Arc<dyn Provider>, needs adapter to jcode_completion::CompletionProvider
+        // Note: self.provider is Arc<dyn Provider>, needs adapter to carpai_completion::CompletionProvider
         if let Some(completion_provider) = self.create_completion_provider() {
             let engine = CompletionEngine::new(
                 completion_provider,

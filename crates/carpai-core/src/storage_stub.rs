@@ -1,4 +1,4 @@
-//! Storage utilities — bridge to jcode-storage
+//! Storage utilities — bridge to carpai-storage
 //! Migrated from root src/storage.rs for session.rs compatibility
 
 pub use carpai_storage::*;
@@ -12,8 +12,8 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
     Ok(serde_json::from_str(&content)?)
 }
 
-/// Get jcode data directory
-pub fn jcode_dir() -> anyhow::Result<std::path::PathBuf> {
+/// Get carpai data directory
+pub fn carpai_dir() -> anyhow::Result<std::path::PathBuf> {
     let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("No home dir"))?;
     Ok(home.join(".carpai"))
 }

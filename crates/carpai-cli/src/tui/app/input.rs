@@ -1902,7 +1902,7 @@ impl App {
 
             if self.is_remote {
                 self.push_display_message(DisplayMessage::system(
-                    "Input-line `!` shell commands are only available in a local jcode TUI session.",
+                    "Input-line `!` shell commands are only available in a local carpai TUI session.",
                 ));
                 self.set_status_notice("Local shell unavailable in remote mode");
                 return;

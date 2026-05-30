@@ -75,7 +75,7 @@ Rust target:
 - `MobileAppState`
 - `MobileAction`
 - `MobileEffect`
-- reducers/state machines in `jcode-mobile-core`
+- reducers/state machines in `carpai-mobile-core`
 - stable serialization for snapshots and replay
 
 ### Pairing flow
@@ -240,4 +240,4 @@ Move credential data model, list/select/remove behavior, and migration/versionin
 
 ## Completion status
 
-This audit completes milestone M3 at the documentation/planning level. The next implementation milestone is M4: expand `jcode-mobile-core` into the real shared mobile app state/effect/reducer/protocol core.
+This audit completes milestone M3 at the documentation/planning level. The next implementation milestone is M4: expand `carpai-mobile-core` into the real shared mobile app state/effect/reducer/protocol core.

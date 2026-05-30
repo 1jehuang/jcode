@@ -112,7 +112,7 @@ pub struct EnvSnapshot {
     pub working_dir: Option<String>,
     pub provider: String,
     pub model: String,
-    pub jcode_version: String,
+    pub carpai_version: String,
     pub jcode_git_hash: Option<String>,
     pub jcode_git_dirty: Option<bool>,
     pub os: String,
@@ -893,7 +893,7 @@ mod session_search_tests {
         ));
         assert!(session_search_working_dir_matches(
             "/workspace/jcode",
-            "jcode"
+            "carpai"
         ));
         assert!(!session_search_working_dir_matches(
             "/workspace/jcode",

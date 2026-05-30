@@ -1,6 +1,6 @@
 # Desktop Single Session Design
 
-This document describes the visual target for the default `jcode-desktop` single-session mode.
+This document describes the visual target for the default `carpai-desktop` single-session mode.
 
 ## Layering
 

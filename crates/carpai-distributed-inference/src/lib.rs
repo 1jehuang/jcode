@@ -1,4 +1,4 @@
-//! # jcode-distributed-inference
+//! # carpai-distributed-inference
 //!
 //! CarpAI 分布式推理引擎 — 实现 Parallax 流水线并行的 Worker 节点服务。
 //!
@@ -18,7 +18,7 @@ pub mod speculative;
 
 // 重导出 tonic 生成的 proto 代码
 pub mod proto {
-    tonic::include_proto!("jcode");
+    tonic::include_proto!("carpai");
 }
 
 use anyhow::Result;

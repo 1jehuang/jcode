@@ -45,12 +45,12 @@
 
 **已完成**:
 ```rust
-✅ crates/jcode-completion/src/streaming_prefetch.rs (331行)
+✅ crates/carpai-completion/src/streaming_prefetch.rs (331行)
    - StreamingPrefetcher实现完整
    - LRU缓存机制
    - 编辑模式检测
    
-✅ crates/jcode-completion/src/behavior_learner.rs
+✅ crates/carpai-completion/src/behavior_learner.rs
    - 用户行为学习框架
    - 偏好记录
    
@@ -106,7 +106,7 @@
    - DAG依赖图构建
    - 拓扑排序
    
-✅ crates/jcode-grpc/src/agent.rs (922行)
+✅ crates/carpai-grpc/src/agent.rs (922行)
    - AgentOrchestrator完整实现
    - 任务执行框架
    - 内存管理
@@ -440,7 +440,7 @@
 1. **Inline Completion Engine**
    ```rust
    // 问题: CompletionEngine存在但未被Agent调用
-   // 位置: crates/jcode-completion/src/lib.rs
+   // 位置: crates/carpai-completion/src/lib.rs
    // 应该集成到: src/agent/turn_execution.rs
    ```
 
@@ -454,7 +454,7 @@
 3. **Multi-file Edit Engine**
    ```rust
    // 问题: MultiFileEngine存在但未被batch_edit使用
-   // 位置: crates/jcode-multi-file-edit/src/lib.rs
+   // 位置: crates/carpai-multi-file-edit/src/lib.rs
    // 应该替换: src/tool/batch_edit.rs的简单替换逻辑
    ```
 
@@ -520,7 +520,7 @@
 🔴 **测试严重不足**:
 ```bash
 # 测试覆盖率估算
-crates/jcode-completion: ~30% (有integration_tests.rs)
+crates/carpai-completion: ~30% (有integration_tests.rs)
 crates/jcode-cross-file-repair: ~10% (仅有lib.rs中的简单测试)
 src/tool/batch_edit.rs: 0% (无测试)
 src/task_decomposer.rs: 0% (无测试)

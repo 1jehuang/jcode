@@ -101,7 +101,7 @@ io_bandwidth: 500MB/s
 
 ### 5. GPU Load Balancing ⚠️ PARTIALLY INTEGRATED
 
-**Location**: `crates/jcode-unified-scheduler/src/gpu_load_balancer.rs` (500+ lines)
+**Location**: `crates/carpai-unified-scheduler/src/gpu_load_balancer.rs` (500+ lines)
 **Status**:
 - ✅ Module exists with full implementation
 - ✅ NVML GPU discovery implemented

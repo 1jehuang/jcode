@@ -1,4 +1,4 @@
-//! OpenAI 兼容 API 路由（同 jcode-llm 的 rest_api，但扩展了多模型路由
+//! OpenAI 兼容 API 路由（同 carpai-llm 的 rest_api，但扩展了多模型路由
 //! 和管理层面的认证、用量统计、负载均衡）
 //!
 //! 端点:

@@ -162,7 +162,7 @@ export function activate(context: vscode.ExtensionContext) {
     );
     
     // Start DAP server
-    const server = cp.spawn('jcode', ['dap-server']);
+    const server = cp.spawn('carpai', ['dap-server']);
     // ... configure connection ...
 }
 ```
@@ -173,7 +173,7 @@ export function activate(context: vscode.ExtensionContext) {
 
 ### Step 3: LSP Code Actions
 
-**文件**: `crates/jcode-lsp/src/lib.rs`
+**文件**: `crates/carpai-lsp/src/lib.rs`
 
 **需要添加的代码**:
 ```rust

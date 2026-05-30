@@ -1,6 +1,6 @@
-# jcode wrapper / scripting guide
+# carpai wrapper / scripting guide
 
-This document describes the non-interactive CLI surface intended for wrappers, scripts, and other tools that invoke `jcode`.
+This document describes the non-interactive CLI surface intended for wrappers, scripts, and other tools that invoke `carpai`.
 
 ## Recommended flags
 
@@ -130,5 +130,5 @@ JSON output includes:
 
 - JSON commands are designed so the intended machine-readable result is printed to `stdout`
 - With `--quiet`, wrapper-oriented commands should keep `stderr` empty unless there is a real warning/error
-- `jcode model list` and `jcode run --json` do not require the TUI
-- `jcode model list` does not require an already-running shared server
+- `carpai model list` and `carpai run --json` do not require the TUI
+- `carpai model list` does not require an already-running shared server

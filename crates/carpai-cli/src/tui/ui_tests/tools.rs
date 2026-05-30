@@ -418,7 +418,7 @@ fn test_tool_summary_bash_truncation_keeps_start_and_end() {
         id: "call_bash_middle".to_string(),
         name: "bash".to_string(),
         input: serde_json::json!({
-            "command": "cargo test --package jcode --lib tui::ui::tests::render_tool_message_batch_flat_subcall_params_include_read_details -- --nocapture"
+            "command": "cargo test --package carpai --lib tui::ui::tests::render_tool_message_batch_flat_subcall_params_include_read_details -- --nocapture"
         }),
         intent: None,
     };
@@ -440,7 +440,7 @@ fn test_tool_summary_bash_keeps_full_command_when_width_fits() {
         id: "call_bash_full".to_string(),
         name: "bash".to_string(),
         input: serde_json::json!({
-            "command": "cargo test --package jcode --lib tui::ui::tests::render_tool_message_batch_rows_do_not_soft_wrap_on_narrow_width -- --nocapture"
+            "command": "cargo test --package carpai --lib tui::ui::tests::render_tool_message_batch_rows_do_not_soft_wrap_on_narrow_width -- --nocapture"
         }),
         intent: None,
     };
@@ -449,7 +449,7 @@ fn test_tool_summary_bash_keeps_full_command_when_width_fits() {
 
     assert_eq!(
         summary,
-        "$ cargo test --package jcode --lib tui::ui::tests::render_tool_message_batch_rows_do_not_soft_wrap_on_narrow_width -- --nocapture"
+        "$ cargo test --package carpai --lib tui::ui::tests::render_tool_message_batch_rows_do_not_soft_wrap_on_narrow_width -- --nocapture"
     );
     assert!(!summary.contains('…'), "summary={summary:?}");
 }
@@ -460,7 +460,7 @@ fn test_render_batch_subcall_line_keeps_full_bash_summary_when_row_fits() {
         id: "batch-1-bash".to_string(),
         name: "bash".to_string(),
         input: serde_json::json!({
-            "command": "cargo test --package jcode --lib tui::ui::tests::render_tool_message_batch_rows_do_not_soft_wrap_on_narrow_width -- --nocapture"
+            "command": "cargo test --package carpai --lib tui::ui::tests::render_tool_message_batch_rows_do_not_soft_wrap_on_narrow_width -- --nocapture"
         }),
         intent: None,
     };
@@ -800,7 +800,7 @@ fn test_render_tool_message_keeps_token_badge_when_intent_is_truncated() {
             id: "call_long_intent".to_string(),
             name: "bash".to_string(),
             input: serde_json::json!({
-                "command": "cargo test --package jcode --lib tui::ui::tests::very_long_test_name -- --nocapture"
+                "command": "cargo test --package carpai --lib tui::ui::tests::very_long_test_name -- --nocapture"
             }),
             intent: Some(
                 "Inspect and validate the extremely long wrapping behavior for tool rows"

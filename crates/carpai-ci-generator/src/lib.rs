@@ -1,4 +1,4 @@
-//! # jcode-ci-generator
+//! # carpai-ci-generator
 //! CI 配置生成器 — 自动检测技术栈 -> 生成标准 CI 配置
 //!
 //! ## 支持平台

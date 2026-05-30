@@ -7,10 +7,10 @@
 //!     → 冷却后自动恢复 Local
 //!
 //! 复用现有组件:
-//!   - crates/jcode-cpu-inference CpuEngine (本地)
-//!   - crates/jcode-llm DeepseekProvider (云端)
-//!   - jcode-provider-core/failover.rs (降级策略)
-//!   - jcode-agent-advanced/model_fallback.rs (降级链)
+//!   - crates/carpai-cpu-inference CpuEngine (本地)
+//!   - crates/carpai-llm DeepseekProvider (云端)
+//!   - carpai-provider-core/failover.rs (降级策略)
+//!   - carpai-agent-advanced/model_fallback.rs (降级链)
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

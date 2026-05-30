@@ -320,7 +320,7 @@ impl AmbientRunnerHandle {
 
     /// Get recent transcript log summaries.
     pub async fn log_json(&self) -> String {
-        let transcripts_dir = match crate::storage::jcode_dir() {
+        let transcripts_dir = match crate::storage::carpai_dir() {
             Ok(d) => d.join("ambient").join("transcripts"),
             Err(e) => return format!("{{\"error\": \"{}\"}}", e),
         };
@@ -993,16 +993,16 @@ impl AmbientRunnerHandle {
             let _ = std::fs::remove_file(&result_path);
         }
 
-        // Find the jcode binary
+        // Find the carpai binary
         let jcode_bin =
-            std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("jcode"));
+            std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("carpai"));
 
-        // Spawn kitty with `jcode ambient run-visible`
-        logging::info("Ambient visible: spawning kitty with jcode TUI");
+        // Spawn kitty with `carpai ambient run-visible`
+        logging::info("Ambient visible: spawning kitty with carpai TUI");
         let child = std::process::Command::new("kitty")
             .args([
                 "--title",
-                "🤖 jcode ambient cycle",
+                "🤖 carpai ambient cycle",
                 "-e",
                 &jcode_bin.to_string_lossy(),
                 "ambient",

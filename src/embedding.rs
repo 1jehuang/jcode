@@ -1,8 +1,8 @@
-//! Embedding facade for jcode.
+//! Embedding facade for carpai.
 //!
-//! The heavy ONNX/tokenizer implementation lives in the `jcode-embedding`
+//! The heavy ONNX/tokenizer implementation lives in the `carpai-embedding`
 //! workspace crate so unchanged embedding code can stay cached across self-dev
-//! builds. This module keeps jcode's process-wide cache, stats, and local path /
+//! builds. This module keeps carpai's process-wide cache, stats, and local path /
 //! logging integration stable.
 
 #[cfg(feature = "embeddings")]
@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(feature = "embeddings")]
 use std::time::{Duration, Instant};
 
-use crate::storage::jcode_dir;
+use crate::storage::carpai_dir;
 
 /// LRU cache capacity for recent embeddings
 const EMBEDDING_CACHE_CAPACITY: usize = 128;
@@ -428,7 +428,7 @@ pub fn find_similar(
 
 #[cfg(feature = "embeddings")]
 pub fn models_dir() -> Result<PathBuf> {
-    let dir = jcode_dir()?.join("models").join(backend::MODEL_NAME);
+    let dir = carpai_dir()?.join("models").join(backend::MODEL_NAME);
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }

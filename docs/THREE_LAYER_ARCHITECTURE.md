@@ -275,7 +275,7 @@ docker compose --profile enterprise up -d
 # - Redis Cluster (6节点)
 # - Milvus (可选,--profile milvus)
 # - Higress网关 (可选,--profile higress)
-# - jcode-server
+# - carpai-server
 
 # 验证集群状态
 docker compose exec redis-node-1 redis-cli --cluster check redis-node-1:6379
@@ -310,9 +310,9 @@ redis-cli CONFIG SET save "900 1 300 10 60 10000"
 ```yaml
 # deploy/prometheus.yml
 scrape_configs:
-  - job_name: 'jcode-server'
+  - job_name: 'carpai-server'
     static_configs:
-      - targets: ['jcode-server:8081']
+      - targets: ['carpai-server:8081']
     metrics_path: '/metrics'
 
   - job_name: 'redis-cluster'

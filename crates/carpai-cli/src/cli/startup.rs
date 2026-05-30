@@ -20,7 +20,7 @@ pub async fn run() -> Result<()> {
     startup_profile::mark("logging_init");
     logging::cleanup_old_logs();
     startup_profile::mark("log_cleanup");
-    logging::info("jcode starting");
+    logging::info("carpai starting");
     crate::core::platform::raise_nofile_limit_best_effort(8_192);
     startup_profile::mark("nofile_limit");
 
@@ -152,7 +152,7 @@ fn spawn_background_update_check(args: &Args) {
                         ));
                     }
                 } else {
-                    logging::info("Update available! Run `jcode update` or `/reload` to update.");
+                    logging::info("Update available! Run `carpai update` or `/reload` to update.");
                 }
             }
             logging::info(&format!(
@@ -208,26 +208,26 @@ mod tests {
 
     #[test]
     fn auto_install_allowed_without_live_terminal() {
-        let args = parse_args(&["jcode", "login"]);
+        let args = parse_args(&["carpai", "login"]);
         assert!(should_auto_install_update(&args, false));
     }
 
     #[test]
     fn auto_install_deferred_when_live_terminal_is_attached() {
-        let args = parse_args(&["jcode", "login"]);
+        let args = parse_args(&["carpai", "login"]);
         assert!(!should_auto_install_update(&args, true));
     }
 
     #[test]
     fn auto_install_respects_explicit_disable_even_without_terminal() {
-        let mut args = parse_args(&["jcode", "login"]);
+        let mut args = parse_args(&["carpai", "login"]);
         args.auto_update = false;
         assert!(!should_auto_install_update(&args, false));
     }
 
     #[test]
     fn update_command_still_skips_background_check_before_auto_install_logic() {
-        let args = parse_args(&["jcode", "update"]);
+        let args = parse_args(&["carpai", "update"]);
         assert!(matches!(args.command, Some(Command::Update)));
         assert!(!should_auto_install_update(&args, true));
         assert!(should_auto_install_update(&args, false));

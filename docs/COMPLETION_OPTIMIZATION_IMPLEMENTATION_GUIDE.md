@@ -2,7 +2,7 @@
 
 ## 📋 执行摘要
 
-本文档详细说明了 CarpAI (`jcode-completion`) 已完成的所有优化措施，包括 P0/P1/P2 三个阶段的实现细节、API 使用方法和集成步骤。
+本文档详细说明了 CarpAI (`carpai-completion`) 已完成的所有优化措施，包括 P0/P1/P2 三个阶段的实现细节、API 使用方法和集成步骤。
 
 **编译状态**: ✅ 所有模块编译通过，无错误  
 **版本**: v2.0 (2026-05-21)
@@ -235,7 +235,7 @@ match request.message_type {
 
 ### 1. 多行补全支持
 
-**文件位置**: `crates/jcode-completion/src/multiline_completion.rs`
+**文件位置**: `crates/carpai-completion/src/multiline_completion.rs`
 
 #### 核心功能
 
@@ -321,7 +321,7 @@ self.templates.insert(
 **步骤 1: 添加 tree-sitter 依赖**
 
 ```toml
-# crates/jcode-completion/Cargo.toml
+# crates/carpai-completion/Cargo.toml
 [dependencies]
 tree-sitter = "0.20"
 tree-sitter-rust = "0.20"
@@ -331,7 +331,7 @@ tree-sitter-typescript = "0.20"
 **步骤 2: 创建 AST 解析器**
 
 ```rust
-// 新文件: crates/jcode-completion/src/ast_parser.rs
+// 新文件: crates/carpai-completion/src/ast_parser.rs
 use tree_sitter::{Parser, Tree, Node};
 
 pub struct AstParser {
@@ -380,7 +380,7 @@ if let Some(tree) = ast_parser.parse(content) {
 
 ### 1. 向量嵌入检索
 
-**文件位置**: `crates/jcode-completion/src/semantic_search.rs`
+**文件位置**: `crates/carpai-completion/src/semantic_search.rs`
 
 #### 核心功能
 
@@ -496,7 +496,7 @@ let response = reqwest::Client::new()
 
 ### 2. 协作感知补全
 
-**文件位置**: `crates/jcode-completion/src/collab_aware_completion.rs`
+**文件位置**: `crates/carpai-completion/src/collab_aware_completion.rs`
 
 #### 核心功能
 
@@ -643,7 +643,7 @@ export COLLAB_CONFLICT_THRESHOLD=0.8      # 默认 0.8
 ### 配置文件示例
 
 ```yaml
-# ~/.jcode/completion_config.yaml
+# ~/.carpai/completion_config.yaml
 completion:
   prefetch:
     enabled: true

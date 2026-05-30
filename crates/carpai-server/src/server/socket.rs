@@ -8,7 +8,7 @@ pub fn socket_path() -> PathBuf {
     if let Ok(custom) = std::env::var("CARPAI_SOCKET") {
         return PathBuf::from(custom);
     }
-    crate::storage::runtime_dir().join("jcode.sock")
+    crate::storage::runtime_dir().join("carpai.sock")
 }
 
 /// Debug socket path for testing/introspection
@@ -18,7 +18,7 @@ pub fn debug_socket_path() -> PathBuf {
     let filename = main_path
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("jcode.sock");
+        .unwrap_or("carpai.sock");
     let debug_filename = filename.replace(".sock", "-debug.sock");
     main_path.with_file_name(debug_filename)
 }
@@ -56,7 +56,7 @@ pub async fn connect_socket(path: &std::path::Path) -> Result<Stream> {
         Ok(stream) => Ok(stream),
         Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused && path.exists() => {
             anyhow::bail!(
-                "Socket exists but refused the connection at {}. Retry, or remove it after confirming no jcode server is running.",
+                "Socket exists but refused the connection at {}. Retry, or remove it after confirming no carpai server is running.",
                 path.display()
             )
         }
@@ -85,7 +85,7 @@ pub async fn has_live_listener(path: &std::path::Path) -> bool {
 
 #[cfg(unix)]
 pub(super) fn daemon_lock_path() -> PathBuf {
-    crate::storage::runtime_dir().join("jcode-daemon.lock")
+    crate::storage::runtime_dir().join("carpai-daemon.lock")
 }
 
 #[cfg(unix)]
@@ -132,7 +132,7 @@ pub(super) fn acquire_daemon_lock() -> Result<DaemonLockGuard> {
     let path = daemon_lock_path();
     try_acquire_daemon_lock(&path)?.ok_or_else(|| {
         anyhow::anyhow!(
-            "Another jcode server process is already running for runtime dir {}",
+            "Another carpai server process is already running for runtime dir {}",
             crate::storage::runtime_dir().display()
         )
     })
@@ -305,7 +305,7 @@ pub(super) fn take_server_start_stderr(child: &mut std::process::Child) -> Strin
 
 #[cfg(unix)]
 pub(super) fn server_start_matches_existing_server(stderr_output: &str) -> bool {
-    stderr_output.contains("Another jcode server process is already running")
+    stderr_output.contains("Another carpai server process is already running")
         || stderr_output.contains("Refusing to replace active server socket")
 }
 

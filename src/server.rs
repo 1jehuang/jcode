@@ -1,6 +1,6 @@
 //! Server module — enterprise server startup and management
 //!
-//! The main server binary is at `src/bin/jcode-server.rs`.
+//! The main server binary is at `src/bin/carpai-server.rs`.
 //! Enterprise server crate is at `crates/carpai-server/`.
 
 /// Server version information

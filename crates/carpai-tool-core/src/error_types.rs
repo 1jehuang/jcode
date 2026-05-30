@@ -145,7 +145,7 @@ pub enum BudgetError {
     TurnBudgetExceeded,
 }
 
-/// 统一错误类型（所有 jcode 错误的包装）
+/// 统一错误类型（所有 carpai 错误的包装）
 #[derive(Error, Debug, Clone)]
 pub enum JcodeError {
     #[error(transparent)]

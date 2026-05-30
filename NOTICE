@@ -10,11 +10,11 @@ This project incorporates code from multiple open-source projects:
 - Copyright (c) 2024 Alibaba Cloud (www.alibabacloud.com)
 - Used in: crates/qwen-llm/
 
-### 2. jcode
-- Source: https://github.com/<jcode-owner>/jcode
+### 2. carpai
+- Source: https://github.com/<carpai-owner>/carpai
 - License: MIT License
 - Copyright (c) [Year] [Author/Organization]
-- Used in: crates/jcode-agent/
+- Used in: crates/carpai-agent/
 
 ### 3. opencode
 - Source: https://github.com/<opencode-owner>/opencode (archived)

@@ -7,7 +7,7 @@
 //! - textDocument/hover (悬停提示)
 //! - textDocument/definition (跳转定义)
 //!
-//! 底层复用 jcode-llm 的 Provider 链完成推理
+//! 底层复用 carpai-llm 的 Provider 链完成推理
 
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -49,7 +49,7 @@ impl LspServer {
         *self.running.write().await = true;
         println!("[CarpAI LSP] Server started (stdio mode)");
         println!("[CarpAI LSP] Connect from VSCode: add to settings.json:");
-        println!("  \"carpai.lspServer.command\": \"jcode lsp\"");
+        println!("  \"carpai.lspServer.command\": \"carpai lsp\"");
         println!("  \"carpai.lspServer.args\": [\"--stdio\"]");
 
         let running = self.running.clone();

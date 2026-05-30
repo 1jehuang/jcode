@@ -417,7 +417,7 @@ fn format_background_task_notification_markdown_highlights_failure_reason() -> R
         session_id: "session".to_string(),
         status: BackgroundTaskStatus::Failed,
         exit_code: Some(101),
-        output_preview: "[stderr]    Compiling jcode\nsccache: Compile terminated by signal 15\n[stderr] error: could not compile `jcode` (lib)".to_string(),
+        output_preview: "[stderr]    Compiling jcode\nsccache: Compile terminated by signal 15\n[stderr] error: could not compile `carpai` (lib)".to_string(),
         output_file: std::path::PathBuf::from("/tmp/output.log"),
         duration_secs: 62.5,
         notify: true,

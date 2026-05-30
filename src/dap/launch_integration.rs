@@ -345,7 +345,7 @@ mod tests {
         let temp = std::env::temp_dir().join("carpai-debug-skill-test");
         let log_dir = temp.join(".carpai/logs");
         let _ = std::fs::create_dir_all(&log_dir);
-        std::fs::write(log_dir.join("jcode-2026-05-23.log"),
+        std::fs::write(log_dir.join("carpai-2026-05-23.log"),
             "2026-05-23T01:00:00 [INFO] server: started\n\
              2026-05-23T01:01:00 [ERROR] compiler: type mismatch\n\
              2026-05-23T01:02:00 [WARN] cache: hit rate low\n"

@@ -1,4 +1,4 @@
-//! VS Code Extension Framework for jcode
+//! VS Code Extension Framework for carpai
 //!
 //! Provides seamless VS Code integration, matching Cursor's experience:
 //! - Inline completions (Tab completion like Copilot)
@@ -109,14 +109,14 @@ pub struct VscodeScripts {
 }
 
 impl VscodeExtensionManifest {
-    /// Generate jcode VS Code extension manifest
+    /// Generate carpai VS Code extension manifest
     pub fn generate_jcode_manifest() -> Self {
         Self {
-            name: "jcode".to_string(),
-            display_name: "jcode".to_string(),
+            name: "carpai".to_string(),
+            display_name: "carpai".to_string(),
             description: "AI-powered coding assistant (Cursor-compatible, open-source alternative)".to_string(),
             version: "0.1.0".to_string(),
-            publisher: "jcode-community".to_string(),
+            publisher: "carpai-community".to_string(),
             engines: VscodeEngines {
                 vscode: "^1.85.0".to_string(), // Support recent VS Code versions
             },
@@ -145,99 +145,99 @@ impl VscodeExtensionManifest {
             commands: vec![
                 // Core commands
                 VscodeCommand {
-                    command: "jcode.start".to_string(),
-                    title: "Start jcode Server".to_string(),
-                    category: Some("jcode".to_string()),
+                    command: "carpai.start".to_string(),
+                    title: "Start carpai Server".to_string(),
+                    category: Some("carpai".to_string()),
                     icon: Some("$(play)".to_string()),
                 },
                 VscodeCommand {
-                    command: "jcode.stop".to_string(),
-                    title: "Stop jcode Server".to_string(),
-                    category: Some("jcode".to_string()),
+                    command: "carpai.stop".to_string(),
+                    title: "Stop carpai Server".to_string(),
+                    category: Some("carpai".to_string()),
                     icon: Some("$(stop)".to_string()),
                 },
                 
                 // Chat commands
                 VscodeCommand {
-                    command: "jcode.openChat".to_string(),
-                    title: "Open jcode Chat Panel".to_string(),
-                    category: Some("jcode".to_string()),
+                    command: "carpai.openChat".to_string(),
+                    title: "Open carpai Chat Panel".to_string(),
+                    category: Some("carpai".to_string()),
                     icon: Some("$(comment-discussion)".to_string()),
                 },
                 VscodeCommand {
-                    command: "jcode.askQuestion".to_string(),
-                    title: "Ask jcode a Question".to_string(),
-                    category: Some("jcode".to_string()),
+                    command: "carpai.askQuestion".to_string(),
+                    title: "Ask carpai a Question".to_string(),
+                    category: Some("carpai".to_string()),
                     icon: Some("$(question)".to_string()),
                 },
                 
                 // Completion commands
                 VscodeCommand {
-                    command: "jcode.inlineCompletion".to_string(),
+                    command: "carpai.inlineCompletion".to_string(),
                     title: "Trigger Inline Completion".to_string(),
-                    category: Some("jcode".to_string()),
+                    category: Some("carpai".to_string()),
                 },
                 VscodeCommand {
-                    command: "jcode.acceptInlineCompletion".to_string(),
+                    command: "carpai.acceptInlineCompletion".to_string(),
                     title: "Accept Inline Completion (Tab)".to_string(),
-                    category: Some("jcode".to_string()),
+                    category: Some("carpai".to_string()),
                 },
                 
                 // Context actions
                 VscodeCommand {
-                    command: "jcode.explainCode".to_string(),
+                    command: "carpai.explainCode".to_string(),
                     title: "Explain Selected Code".to_string(),
-                    category: Some("jcode".to_string()),
+                    category: Some("carpai".to_string()),
                     icon: Some("$(lightbulb)".to_string()),
                 },
                 VscodeCommand {
-                    command: "jcode.fixError".to_string(),
+                    command: "carpai.fixError".to_string(),
                     title: "Fix Error at Cursor".to_string(),
-                    category: Some("jcode".to_string()),
+                    category: Some("carpai".to_string()),
                     icon: Some "$(bug)",
                 },
                 VscodeCommand {
-                    command: "jcode.refactorSelection".to_string(),
+                    command: "carpai.refactorSelection".to_string(),
                     title: "Refactor Selection with AI".to_string(),
-                    category: Some("jcode".to_string()),
+                    category: Some("carpai".to_string()),
                     icon: Some("$(edit)",
                 },
                 VscodeCommand {
-                    command: "jcode.generateTests".to_string(),
+                    command: "carpai.generateTests".to_string(),
                     title: "Generate Tests for Selection".to_string(),
-                    category: Some("jcode".to_string()),
+                    category: Some("carpai".to_string()),
                     icon: Some("$(beaker)",
                 },
                 
                 // Documentation commands
                 VscodeCommand {
-                    command: "jcode.documentCode".to_string(),
+                    command: "carpai.documentCode".to_string(),
                     title: "Generate Documentation".to_string(),
-                    category: Some("jcode".to_string()),
+                    category: Some("carpai".to_string()),
                     icon: Some("$(book)",
                 },
                 VscodeCommand {
-                    command: "jcode.addComments".to_string(),
+                    command: "carpai.addComments".to_string(),
                     title: "Add Comments to Code".to_string(),
-                    category: Some("jcode".to_string()),
+                    category: Some("carpai".to_string()),
                 },
                 
                 // Settings commands
                 VscodeCommand {
-                    command: "jcode.showSettings".to_string(),
-                    title: "Open jcode Settings".to_string(),
-                    category: Some("jcode".to_string()),
+                    command: "carpai.showSettings".to_string(),
+                    title: "Open carpai Settings".to_string(),
+                    category: Some("carpai".to_string()),
                     icon: Some("$(gear)",
                 },
                 VscodeCommand {
-                    command: "jcode.switchModel".to_string(),
+                    command: "carpai.switchModel".to_string(),
                     title: "Switch LLM Model".to_string(),
-                    category: Some("jcode".to_string()),
+                    category: Some("carpai".to_string()),
                 },
                 VscodeCommand {
-                    command: "jcode.showStatus".to_string(),
-                    title: "Show jcode Status".to_string(),
-                    category: Some("jcode".to_string()),
+                    command: "carpai.showStatus".to_string(),
+                    title: "Show carpai Status".to_string(),
+                    category: Some("carpai".to_string()),
                 },
             ],
             
@@ -246,31 +246,31 @@ impl VscodeExtensionManifest {
             keybindings: Some(vec![
                 // Cursor-like keybindings
                 VscodeKeybinding {
-                    command: "jcode.inlineCompletion".to_string(),
+                    command: "carpai.inlineCompletion".to_string(),
                     key: "alt+\\\\".to_string(), // Alt + \ (same as Copilot)
                     when: Some("editorTextFocus && !editorReadonly && !suggestWidgetVisible".to_string()),
                     ..Default::default()
                 },
                 VscodeKeybinding {
-                    command: "jcode.acceptInlineCompletion".to_string(),
+                    command: "carpai.acceptInlineCompletion".to_string(),
                     key: "tab".to_string(),
                     when: Some("editorTextFocus && !editorReadonly && jcode.hasInlineCompletion".to_string()),
                     ..Default::default()
                 },
                 VscodeKeybinding {
-                    command: "jcode.openChat".to_string(),
+                    command: "carpai.openChat".to_string(),
                     key: "ctrl+shift+j".to_string(), // Same as Cursor's chat shortcut
                     when: None,
                     ..Default::default()
                 },
                 VscodeKeybinding {
-                    command: "jcode.explainCode".to_string(),
+                    command: "carpai.explainCode".to_string(),
                     key: "ctrl+k ctrl+i".to_string(),
                     when: Some("editorHasSelection && editorTextFocus".to_string()),
                     ..Default::default()
                 },
                 VscodeKeybinding {
-                    command: "jcode.fixError".to_string(),
+                    command: "carpai.fixError".to_string(),
                     key: "ctrl+.".to_string(),
                     when: Some("editorTextFocus && !editorReadonly".to_string()),
                     ..Default::default()
@@ -280,31 +280,31 @@ impl VscodeExtensionManifest {
             menus: Some(vec![
                 // Editor context menu
                 VscodeMenu {
-                    command: "jcode.explainCode".to_string(),
+                    command: "carpai.explainCode".to_string(),
                     when: Some("editorHasSelection".to_string()),
                     group: Some("9_jcode@1".to_string()), // Custom group after built-in items
                     ..Default::default()
                 },
                 VscodeMenu {
-                    command: "jcode.fixError".to_string(),
+                    command: "carpai.fixError".to_string(),
                     when: Some("editorHasSelection || editorTextFocus".to_string()),
                     group: Some("9_jcode@2".to_string()),
                     ..Default::default()
                 },
                 VscodeMenu {
-                    command: "jcode.refactorSelection".to_string(),
+                    command: "carpai.refactorSelection".to_string(),
                     when: Some("editorHasSelection".to_string()),
                     group: Some("9_jcode@3".to_string()),
                     ..Default::default()
                 },
                 VscodeMenu {
-                    command: "jcode.generateTests".to_string(),
+                    command: "carpai.generateTests".to_string(),
                     when: Some("editorHasSelection".to_string()),
                     group: Some("9_jcode@4".to_string()),
                     ..Default::default()
                 },
                 VscodeMenu {
-                    command: "jcode.documentCode".to_string(),
+                    command: "carpai.documentCode".to_string(),
                     when: Some("editorHasSelection".to_string()),
                     group: Some("9_jcode@5".to_string()),
                     ..Default::default()
@@ -312,7 +312,7 @@ impl VscodeExtensionManifest {
                 
                 // Command palette
                 VscodeMenu {
-                    command: "jcode.openChat".to_string(),
+                    command: "carpai.openChat".to_string(),
                     when: None,
                     group: Some("navigation".to_string()),
                     ..Default::default()
@@ -320,7 +320,7 @@ impl VscodeExtensionManifest {
                 
                 // View menu
                 VscodeMenu {
-                    command: "jcode.showStatus".to_string(),
+                    command: "carpai.showStatus".to_string(),
                     when: None,
                     group: Some("9_jcode".to_string()),
                     ..Default::default()
@@ -328,7 +328,7 @@ impl VscodeExtensionManifest {
             ]),
             
             languages: Some(vec![VscodeLanguage {
-                id: "jcode-chat".to_string(),
+                id: "carpai-chat".to_string(),
                 extensions: vec![".jchat".to_string()],
                 aliases: vec!["Jcode Chat".to_string(), "AI Chat".to_string()],
                 configuration: "languageId".to_string(),
@@ -346,7 +346,7 @@ impl VscodeExtensionManifest {
         
         // LLM Provider Settings
         properties.insert(
-            "jcode.llm.provider".to_string(),
+            "carpai.llm.provider".to_string(),
             VscodeConfigProperty {
                 config_type: "string".to_string(),
                 default: Some(serde_json::json!("deepseek")),
@@ -361,7 +361,7 @@ impl VscodeExtensionManifest {
             });
         
         properties.insert(
-            "jcode.llm.model".to_string(),
+            "carpai.llm.model".to_string(),
             VscodeConfigProperty {
                 config_type: "string".to_string(),
                 default: Some(serde_json::json!("deepseek-chat")),
@@ -370,7 +370,7 @@ impl VscodeExtensionManifest {
             });
         
         properties.insert(
-            "jcode.llm.apiKey".to_string(),
+            "carpai.llm.apiKey".to_string(),
             VscodeConfigProperty {
                 config_type: "string".to_string(),
                 default: None,
@@ -379,7 +379,7 @@ impl VscodeExtensionManifest {
             });
         
         properties.insert(
-            "jcode.llm.customEndpoint".to_string(),
+            "carpai.llm.customEndpoint".to_string(),
             VscodeConfigProperty {
                 config_type: "string".to_string(),
                 default: None,
@@ -389,7 +389,7 @@ impl VscodeExtensionManifest {
         
         // Performance Settings
         properties.insert(
-            "jcode.performance.enableStreaming".to_string(),
+            "carpai.performance.enableStreaming".to_string(),
             VscodeConfigProperty {
                 config_type: "boolean".to_string(),
                 default: Some(serde_json::json!(true)),
@@ -398,7 +398,7 @@ impl VscodeExtensionManifest {
             });
         
         properties.insert(
-            "jcode.performance.maxTokens".to_string(),
+            "carpai.performance.maxTokens".to_string(),
             VscodeConfigProperty {
                 config_type: "number".to_string(),
                 default: Some(serde_json::json!(4096)),
@@ -408,7 +408,7 @@ impl VscodeExtensionManifest {
             });
         
         properties.insert(
-            "jcode.performance.temperature".to_string(),
+            "carpai.performance.temperature".to_string(),
             VscodeConfigProperty {
                 config_type: "number".to_string(),
                 default: Some(serde_json::json!(0.7)),
@@ -419,7 +419,7 @@ impl VscodeExtensionManifest {
         
         // RAG Settings
         properties.insert(
-            "jcode.rag.enabled".to_string(),
+            "carpai.rag.enabled".to_string(),
             VscodeConfigProperty {
                 config_type: "boolean".to_string(),
                 default: Some(serde_json::json!(true)),
@@ -428,7 +428,7 @@ impl VscodeExtensionManifest {
             });
         
         properties.insert(
-            "jcode.rag.maxContextSnippets".to_string(),
+            "carpai.rag.maxContextSnippets".to_string(),
             VscodeConfigProperty {
                 config_type: "number".to_string(),
                 default: Some(serde_json::json!(8)),
@@ -439,7 +439,7 @@ impl VscodeExtensionManifest {
         
         // VS Code Integration Settings
         properties.insert(
-            "jcode.vscode.inlineCompletionEnabled".to_string(),
+            "carpai.vscode.inlineCompletionEnabled".to_string(),
             VscodeConfigProperty {
                 config_type: "boolean".to_string(),
                 default: Some(serde_json::json!(true)),
@@ -448,7 +448,7 @@ impl VscodeExtensionManifest {
             });
         
         properties.insert(
-            "jcode.vscode.chatPanelEnabled".to_string(),
+            "carpai.vscode.chatPanelEnabled".to_string(),
             VscodeConfigProperty {
                 config_type: "boolean".to_string(),
                 default: Some(serde_json::json!(true)),
@@ -457,17 +457,17 @@ impl VscodeExtensionManifest {
             });
         
         properties.insert(
-            "jcode.vscode.autoStartServer".to_string(),
+            "carpai.vscode.autoStartServer".to_string(),
             VscodeConfigProperty {
                 config_type: "boolean".to_string(),
                 default: Some(serde_json::json!(true)),
-                description: "Automatically start jcode server when VS Code opens".to_string(),
+                description: "Automatically start carpai server when VS Code opens".to_string(),
                 ..Default::default()
             });
         
         // Advanced Settings
         properties.insert(
-            "jcode.advanced.debugMode".to_string(),
+            "carpai.advanced.debugMode".to_string(),
             VscodeConfigProperty {
                 config_type: "boolean".to_string(),
                 default: Some(serde_json::json!(false)),
@@ -476,7 +476,7 @@ impl VscodeExtensionManifest {
             });
         
         properties.insert(
-            "jcode.advanced.logLevel".to_string(),
+            "carpai.advanced.logLevel".to_string(),
             VscodeConfigProperty {
                 config_type: "string".to_string(),
                 default: Some(serde_json::json!("info")),
@@ -492,7 +492,7 @@ impl VscodeExtensionManifest {
             });
         
         VscodeConfiguration {
-            title: "jcode".to_string(),
+            title: "carpai".to_string(),
             properties,
         }
     }
@@ -590,7 +590,7 @@ import { JcodeClient } from './client';
 let client: JcodeClient;
 
 export function activate(context: vscode.ExtensionContext) {
-    console.log('jcode is now active!');
+    console.log('carpai is now active!');
     
     client = new JcodeClient();
     
@@ -598,7 +598,7 @@ export function activate(context: vscode.ExtensionContext) {
     registerCommands(context);
     
     // Start server if auto-start is enabled
-    if (vscode.workspace.getConfiguration('jcode').get<boolean>('vscode.autoStartServer')) {
+    if (vscode.workspace.getConfiguration('carpai').get<boolean>('vscode.autoStartServer')) {
         client.start();
     }
     
@@ -614,21 +614,21 @@ export function deactivate() {
 
 function registerCommands(context: vscode.ExtensionContext) {
     const commands = [
-        'jcode.start',
-        'jcode.stop',
-        'jcode.openChat',
-        'jcode.askQuestion',
-        'jcode.inlineCompletion',
-        'jcode.acceptInlineCompletion',
-        'jcode.explainCode',
-        'jcode.fixError',
-        'jcode.refactorSelection',
-        'jcode.generateTests',
-        'jcode.documentCode',
-        'jcode.addComments',
-        'jcode.showSettings',
-        'jcode.switchModel',
-        'jcode.showStatus'
+        'carpai.start',
+        'carpai.stop',
+        'carpai.openChat',
+        'carpai.askQuestion',
+        'carpai.inlineCompletion',
+        'carpai.acceptInlineCompletion',
+        'carpai.explainCode',
+        'carpai.fixError',
+        'carpai.refactorSelection',
+        'carpai.generateTests',
+        'carpai.documentCode',
+        'carpai.addComments',
+        'carpai.showSettings',
+        'carpai.switchModel',
+        'carpai.showStatus'
     ];
     
     commands.forEach(command => {
@@ -640,25 +640,25 @@ function registerCommands(context: vscode.ExtensionContext) {
 
 async function handleCommand(command: string) {
     switch (command) {
-        case 'jcode.start':
+        case 'carpai.start':
             await client?.start();
             break;
-        case 'jcode.stop':
+        case 'carpai.stop':
             await client?.stop();
             break;
-        case 'jcode.openChat':
+        case 'carpai.openChat':
             await client?.openChatPanel();
             break;
-        case 'jcode.inlineCompletion':
+        case 'carpai.inlineCompletion':
             await client?.triggerInlineCompletion();
             break;
-        case 'jcode.explainCode':
+        case 'carpai.explainCode':
             const editor = vscode.window.activeTextEditor;
             if (editor && editor.selection) {
                 await client?.explainCode(editor.selection);
             }
             break;
-        case 'jcode.fixError':
+        case 'carpai.fixError':
             await client?.fixErrorAtCursor();
             break;
         // ... other commands
@@ -668,7 +668,7 @@ async function handleCommand(command: string) {
 }
 
 function showWelcomeMessage(context: vscode.ExtensionContext) {
-    const hasShownWelcome = context.globalState.get<boolean>('jcode.welcomeShown');
+    const hasShownWelcome = context.globalState.get<boolean>('carpai.welcomeShown');
     if (!hasShownWelcome) {
         vscode.window.showInformationMessage(
             '🎉 Welcome to jcode! Your open-source AI coding assistant.',
@@ -676,13 +676,13 @@ function showWelcomeMessage(context: vscode.ExtensionContext) {
             'Learn More'
         ).then(choice => {
             if (choice === 'Get Started') {
-                vscode.commands.executeCommand('jcode.openChat');
+                vscode.commands.executeCommand('carpai.openChat');
             } else if (choice === 'Learn More') {
                 vscode.env.openExternal(vscode.Uri.parse('https://github.com/jcode-dev/jcode'));
             }
         });
         
-        context.globalState.update('jcode.welcomeShown', true);
+        context.globalState.update('carpai.welcomeShown', true);
     }
 }
 "#;
@@ -698,12 +698,12 @@ export class JcodeClient {
     private outputChannel: vscode.OutputChannel;
     
     constructor() {
-        this.outputChannel = vscode.window.createOutputChannel('jcode');
+        this.outputChannel = vscode.window.createOutputChannel('carpai');
     }
     
     async start(): Promise<void> {
         if (this.client) {
-            this.outputChannel.appendLine('jcode server already running');
+            this.outputChannel.appendLine('carpai server already running');
             return;
         }
         
@@ -715,35 +715,35 @@ export class JcodeClient {
         const clientOptions: LanguageClientOptions = {
             documentSelector: [{ scheme: 'file' }, { scheme: 'untitled' }],
             synchronize: {
-                configurationSection: 'jcode',
+                configurationSection: 'carpai',
                 fileEvents: '**/.carpai/config.toml'
             },
             outputChannel: this.outputChannel
         };
         
         this.client = new LanguageClient(
-            'jcode',
-            'jcode AI Assistant',
+            'carpai',
+            'carpai AI Assistant',
             serverOptions,
             clientOptions
         );
         
         await this.client.start();
-        this.outputChannel.appendLine('✅ jcode server started successfully');
+        this.outputChannel.appendLine('✅ carpai server started successfully');
     }
     
     async stop(): Promise<void> {
         if (this.client) {
             await this.client.stop();
             this.client = undefined;
-            this.outputChannel.appendLine('⏹️  jcode server stopped');
+            this.outputChannel.appendLine('⏹️  carpai server stopped');
         }
     }
     
     async openChatPanel(): Promise<void> {
         const panel = vscode.window.createWebviewPanel(
-            'jcodeChat',
-            'jcode Chat',
+            'carpaiChat',
+            'carpai Chat',
             vscode.ViewColumn.One,
             { enableScripts: true }
         );
@@ -787,7 +787,7 @@ export class JcodeClient {
     }
     
     private get extensionUri(): vscode.Uri {
-        return vscode.extensions.getExtension('jcode.carpai')!.extensionUri;
+        return vscode.extensions.getExtension('carpai.carpai')!.extensionUri;
     }
     
     private getChatPanelHtml(): string {
@@ -807,7 +807,7 @@ export class JcodeClient {
 </head>
 <body>
     <div id="input-area">
-        <textarea id="question" placeholder="Ask jcode anything about your code..."></textarea><br>
+        <textarea id="question" placeholder="Ask carpai anything about your code..."></textarea><br>
         <button onclick="sendMessage()">Send (Enter)</button>
     </div>
     <div id="response"></div>
@@ -839,7 +839,7 @@ export class JcodeClient {
     
     private async sendRequest(method: string, params: any): Promise<any> {
         if (!this.client) {
-            throw new Error('jcode server not running');
+            throw new Error('carpai server not running');
         }
         
         try {
@@ -855,11 +855,11 @@ export class JcodeClient {
     
     // 5. Generate package.json (npm)
     let npm_package = r#"{
-  "name": "jcode-vscode-extension",
-  "displayName": "jcode",
+  "name": "carpai-vscode-extension",
+  "displayName": "carpai",
   "description": "AI-powered coding assistant (open-source Cursor alternative)",
   "version": "0.1.0",
-  "publisher": "jcode-community",
+  "publisher": "carpai-community",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -877,9 +877,9 @@ export class JcodeClient {
   "contributes": {
     "commands": [
       {
-        "command": "jcode.start",
-        "title": "Start jcode Server",
-        "category": "jcode"
+        "command": "carpai.start",
+        "title": "Start carpai Server",
+        "category": "carpai"
       }
       // ... (commands will be generated from Rust code)
     ]
@@ -906,7 +906,7 @@ export class JcodeClient {
     
     // 6. Generate README
     let readme = r#"
-# jcode VS Code Extension
+# carpai VS Code Extension
 
 ## Features
 
@@ -943,7 +943,7 @@ export OPENAI_API_KEY=your-api-key-here
 
 **Option B**: Use VS Code settings:
 1. Open Settings (Ctrl+,)
-2. Search for "jcode.llm.apiKey"
+2. Search for "carpai.llm.apiKey"
 3. Enter your API key
 
 ### 3️⃣ Start Using!
@@ -964,16 +964,16 @@ export OPENAI_API_KEY=your-api-key-here
 
 ## Configuration
 
-All settings are under `jcode.*` prefix:
+All settings are under `carpai.*` prefix:
 
-- `jcode.llm.provider`: deepseek | openai-compatible | vllm | llamacpp
-- `jcode.llm.model`: Model name (e.g., deepseek-chat, gpt-4-turbo)
-- `jcode.vscode.inlineCompletionEnabled`: Enable/disable Tab completions
-- `jcode.rag.enabled`: Enable codebase-aware context
+- `carpai.llm.provider`: deepseek | openai-compatible | vllm | llamacpp
+- `carpai.llm.model`: Model name (e.g., deepseek-chat, gpt-4-turbo)
+- `carpai.vscode.inlineCompletionEnabled`: Enable/disable Tab completions
+- `carpai.rag.enabled`: Enable codebase-aware context
 
 ## Comparison with Cursor
 
-| Feature | jcode | Cursor |
+| Feature | carpai | Cursor |
 |---------|-------|--------|
 | ✅ Open Source | ✅ | ❌ Proprietary |
 | ✅ Multiple Providers | ❌ Only OpenAI/Anthropic | - |
@@ -1004,7 +1004,7 @@ MIT License - see LICENSE file for details.
 
 ---
 
-**Made with ❤️ by the jcode community**
+**Made with ❤️ by the carpai community**
 "#;
     std::fs::write(output_dir.join("README.md"), readme)?;
     

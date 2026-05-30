@@ -2,7 +2,7 @@
 //!
 //! 源自 Claude Code `src/utils/commitAttribution.ts`
 //!
-//! 追踪 Claude/jcode 对项目文件的修改贡献，计算每次提交中的归因百分比。
+//! 追踪 Claude/carpai 对项目文件的修改贡献，计算每次提交中的归因百分比。
 //! 用于 Telemetry 数据上报，帮助用户了解 AI 辅助开发的实际贡献度。
 
 use std::collections::HashMap;

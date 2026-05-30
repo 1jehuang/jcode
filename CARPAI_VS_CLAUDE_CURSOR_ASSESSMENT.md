@@ -248,7 +248,7 @@ CarpAI      ════════════════════ 8.5 ⭐
 | Python测试 | 0% | 60% pytest覆盖 | **领先** 🏆 |
 | Docker部署 | ❌ | ✅ | **领先** 🏆 |
 | K8s部署 | ❌ | ✅ | **领先** 🏆 |
-| CLI管理 | `claude mcp add` | `jcode mcp status/start/stop/test` | **领先** 🏆 |
+| CLI管理 | `claude mcp add` | `carpai mcp status/start/stop/test` | **领先** 🏆 |
 | Claude Desktop导入 | N/A | ✅ 支持 | 🆕 |
 | Cursor配置兼容 | ❌ | ✅ .cursor/mcp.json | **领先** 🏆 |
 
@@ -297,7 +297,7 @@ CarpAI      ════════════════════ 8.5 ⭐
 | Swarm协作 | ❌ | ❌ | ✅ 多Agent编排 | 🏆 |
 | 3种IDE扩展 | ✅ VSCode | ✅ VSCode | ✅ VSCode+Neovim+JetBrains | 🏆 |
 | 端到端测试 | ❌ | ❌ | ✅ 28用例 | 🏆 |
-| 性能指标监控 | ❌ | ❌ | ✅ jcode perf | 🏆 |
+| 性能指标监控 | ❌ | ❌ | ✅ carpai perf | 🏆 |
 
 ---
 

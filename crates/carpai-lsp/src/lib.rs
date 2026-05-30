@@ -1,9 +1,9 @@
-// jcode-lsp
+// carpai-lsp
 // ════════════════════════════════════════════════════════════════
 // LSP (Language Server Protocol) 统一实现
 //
 // ## 整合成果
-// 将 jcode 中 4 套独立且未完成的 LSP 实现整合为统一的工业级系统：
+// 将 carpai 中 4 套独立且未完成的 LSP 实现整合为统一的工业级系统：
 //
 //   ✅ **transport.rs** — JSON-RPC 2.0 传输层 (来自 completion/lsp_provider)
 //   ✅ **client.rs** — 工业级 LSP Client (整合 ide-integration + lsp_provider)

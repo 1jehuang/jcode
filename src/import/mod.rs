@@ -1,7 +1,7 @@
-//! Import Claude Code sessions into jcode
+//! Import Claude Code sessions into carpai
 //!
 //! This module handles discovering, parsing, and converting Claude Code sessions
-//! so they can be resumed within jcode.
+//! so they can be resumed within carpai.
 
 use crate::message::{ContentBlock, Role};
 use crate::session::{Session, SessionStatus, StoredMessage};
@@ -321,7 +321,7 @@ fn find_session_file(session_id: &str) -> Result<PathBuf> {
     anyhow::bail!("Session {} not found", session_id);
 }
 
-/// Convert Claude Code content blocks to jcode ContentBlocks
+/// Convert Claude Code content blocks to carpai ContentBlocks
 fn convert_content_blocks(content: &ClaudeCodeContent) -> Vec<ContentBlock> {
     match content {
         ClaudeCodeContent::Empty => vec![],
@@ -528,7 +528,7 @@ pub fn import_session_from_file(path: &Path, session_id: &str) -> Result<Session
                 .and_then(|s| s.summary.or(Some(s.first_prompt)))
         });
 
-    // Create jcode session
+    // Create carpai session
     let jcode_session_id = imported_claude_code_session_id(session_id);
     let mut session = Session::create_with_id(jcode_session_id, None, title);
     session.provider_session_id = Some(session_id.to_string());

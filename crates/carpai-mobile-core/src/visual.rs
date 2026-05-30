@@ -199,7 +199,7 @@ pub fn visual_scene(tree: &UiTree) -> VisualScene {
         semantic_node_id: Some(tree.root.id.clone()),
         text: match tree.screen {
             Screen::Onboarding | Screen::Pairing => "Pair jcode".to_string(),
-            Screen::Chat => "jcode".to_string(),
+            Screen::Chat => "carpai".to_string(),
         },
         x: 154,
         y: 58,
@@ -224,7 +224,7 @@ pub fn visual_scene(tree: &UiTree) -> VisualScene {
         schema_version: VISUAL_SCENE_SCHEMA_VERSION,
         viewport,
         coordinate_space: "logical_points_top_left".to_string(),
-        theme: "jcode-mobile-rust-scene-v1".to_string(),
+        theme: "carpai-mobile-rust-scene-v1".to_string(),
         layers,
     }
 }
@@ -260,7 +260,7 @@ pub fn diff_screenshots(
 pub fn render_text(tree: &UiTree) -> String {
     let mut output = String::new();
     output.push_str(&format!(
-        "jcode mobile simulator\nscreen: {:?}\nviewport: {}x{}\n",
+        "carpai mobile simulator\nscreen: {:?}\nviewport: {}x{}\n",
         tree.screen, DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT
     ));
     render_text_node(&mut output, &tree.root, 0);

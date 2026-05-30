@@ -42,7 +42,7 @@ pub async fn run_env_command(options: EnvOptions) -> anyhow::Result<()> {
     tracing::info!("Env command: Environment variable management");
     if options.list {
         println!("🔧 Environment Variables:");
-        println!("   JCODE_HOME: {}", std::env::var("JCODE_HOME").unwrap_or_else(|_| "<not set>".to_string()));
+        println!("   CARPAI_HOME: {}", std::env::var("CARPAI_HOME").unwrap_or_else(|_| "<not set>".to_string()));
         println!("   JCODE_DEV_FEATURE_PROFILE: {}", std::env::var("JCODE_DEV_FEATURE_PROFILE").unwrap_or_else(|_| "<not set>".to_string()));
     } else if let Some(key) = &options.get {
         let value = std::env::var(key).unwrap_or_else(|_| "<not set>".to_string());

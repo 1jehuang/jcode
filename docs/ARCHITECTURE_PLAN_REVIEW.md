@@ -60,7 +60,7 @@
 计划完全没有提到以下已完成的 Phase 0 工作：
 - ✅ Feature Gate 骨架已在 `Cargo.toml` 和 `src/lib.rs` 中实现（`server` / `cli` features）
 - ✅ 安全漏洞已修复（SHA256 → Argon2id，含 legacy 密码兼容）
-- ✅ `jcode-runtime-types` 上游依赖已修复（添加 jcode-message-types）
+- ✅ `carpai-runtime-types` 上游依赖已修复（添加 jcode-message-types）
 - ✅ 服务端入口 `src/bin/jcode-server.rs` 已改写（注入 observability + security 组件）
 
 ---
@@ -303,8 +303,8 @@ cargo machete
 # compaction → memory/compaction.rs (共 4 个)
 
 # 4. 归档实验性模块:
-# dictation → crates/jcode-experimental/
-# dap, debugger → crates/jcode-debug/
+# dictation → crates/carpai-experimental/
+# dap, debugger → crates/carpai-debug/
 # rule_reviewer → enterprise/review.rs (共 3 个)
 ```
 

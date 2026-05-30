@@ -233,7 +233,7 @@ openssl req -newkey rsa:4096 -keyout server-key.pem -out server.csr -nodes -subj
 openssl x509 -req -in server.csr -CA ca-cert.pem -CAkey ca-key.pem -CAcreateserial -out server-cert.pem -days 365
 
 # mTLS: 生成客户端证书
-openssl req -newkey rsa:4096 -keyout client-key.pem -out client.csr -nodes -subj "/CN=jcode-client"
+openssl req -newkey rsa:4096 -keyout client-key.pem -out client.csr -nodes -subj "/CN=carpai-client"
 openssl x509 -req -in client.csr -CA ca-cert.pem -CAkey ca-key.pem -CAcreateserial -out client-cert.pem -days 365
 
 # 清理临时文件

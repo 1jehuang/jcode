@@ -117,7 +117,7 @@
 
 #### 子任务:
 1. **Inline Completion测试**
-   - 文件: `crates/jcode-completion/tests/inline_completion_tests.rs` (新建)
+   - 文件: `crates/carpai-completion/tests/inline_completion_tests.rs` (新建)
    - 测试完整流程：AST解析 -> LLM调用 -> 记忆排序
    - 测试cache hit/miss场景
    - 测试behavior learner

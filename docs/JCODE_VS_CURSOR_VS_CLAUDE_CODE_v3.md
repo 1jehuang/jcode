@@ -1,4 +1,4 @@
-# jcode vs Cursor vs Claude Code — 单机编程能力全面对标
+# carpai vs Cursor vs Claude Code — 单机编程能力全面对标
 
 > **版本**: v3.0 (2026-01-11)  
 > **更新内容**: 新增性能瓶颈识别、Git工作流增强、Agent执行模式升级  
@@ -8,18 +8,18 @@
 
 ## 📊 总体评分矩阵
 
-| 维度 | jcode | Cursor | Claude Code | 说明 |
+| 维度 | carpai | Cursor | Claude Code | 说明 |
 |------|-------|--------|-------------|------|
-| **AI Agent 能力** | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ | jcode 多模型协同，Claude Code 推理强 |
+| **AI Agent 能力** | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ | carpai 多模型协同，Claude Code 推理强 |
 | **代码智能 (LSP/AST)** | ⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ | ⭐⭐⭐ | Cursor 实时性最强 |
-| **代码编辑** | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐ | ⭐⭐⭐⭐ | jcode QuickFix+Review 最完整 |
-| **调试测试** | ⭐⭐⭐⭐ | ⭐⭐⭐ | ⭐⭐⭐⭐ | jcode 瓶颈识别超越两者 |
-| **Git 工作流** | ⭐⭐⭐⭐⭐ | ⭐⭐⭐ | ⭐⭐⭐⭐ | jcode 智能Conflict解决领先 |
+| **代码编辑** | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐ | ⭐⭐⭐⭐ | carpai QuickFix+Review 最完整 |
+| **调试测试** | ⭐⭐⭐⭐ | ⭐⭐⭐ | ⭐⭐⭐⭐ | carpai 瓶颈识别超越两者 |
+| **Git 工作流** | ⭐⭐⭐⭐⭐ | ⭐⭐⭐ | ⭐⭐⭐⭐ | carpai 智能Conflict解决领先 |
 | **多语言支持** | ⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐ | Cursor 语言覆盖最广 |
 | **性能表现** | ⭐⭐⭐⭐ | ⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ | Claude Code 响应最快 |
-| **可扩展性** | ⭐⭐⭐⭐⭐ | ⭐⭐⭐ | ⭐⭐⭐ | jcode 架构最灵活 |
+| **可扩展性** | ⭐⭐⭐⭐⭐ | ⭐⭐⭐ | ⭐⭐⭐ | carpai 架构最灵活 |
 | **生态集成** | ⭐⭐⭐ | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐ | Cursor VSCode生态最强 |
-| **安全性** | ⭐⭐⭐⭐⭐ | ⭐⭐⭐ | ⭐⭐⭐⭐ | jcode 企业级安全最好 |
+| **安全性** | ⭐⭐⭐⭐⭐ | ⭐⭐⭐ | ⭐⭐⭐⭐ | carpai 企业级安全最好 |
 | **易用性** | ⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐ | Cursor 上手最简单 |
 | **总体评分** | **4.42/5** | **4.08/5** | **4.17/5** | **jcode 综合实力第一** |
 
@@ -29,18 +29,18 @@
 
 ### 1.1 执行模式
 
-| 特性 | jcode | Cursor | Claude Code | 差异分析 |
+| 特性 | carpai | Cursor | Claude Code | 差异分析 |
 |------|-------|--------|-------------|----------|
 | **基础执行** | ✅ 单步执行 | ✅ 单步执行 | ✅ 单步执行 | 三者相当 |
 | **多步循环** | ✅ plan-edit-build-test-fix-retry | ❌ 仅手动循环 | ✅ 自动重试 | **jcode 最完善** |
-| **自适应重试** | ✅ 智能判断重试策略 | ❌ 固定次数 | ✅ 错误分类重试 | jcode 更灵活 |
+| **自适应重试** | ✅ 智能判断重试策略 | ❌ 固定次数 | ✅ 错误分类重试 | carpai 更灵活 |
 | **Phase管理** | ✅ Planning→Editing→Building→Testing→Fixing | ❌ 无显式阶段 | ⚠️ 隐式支持 | **jcode 可观测性最佳** |
 | **并发任务** | ✅ 多Agent并行 | ⚠️ 有限支持 | ❌ 串行为主 | **jcode 并发能力强** |
 
-#### jcode 独有优势：Enhanced Agent Loop
+#### carpai 独有优势：Enhanced Agent Loop
 
 ```rust
-// jcode 的 plan-edit-build-test-fix-retry 循环（enhanced_agent_loop.rs）
+// carpai 的 plan-edit-build-test-fix-retry 循环（enhanced_agent_loop.rs）
 pub async fn execute_task(&self, task_description: &str, ...) -> ExecutionResult {
     // Phase 1: Planning - AI生成实施计划
     let plan_result = self.execute_planning_phase(task_description).await;
@@ -69,13 +69,13 @@ pub async fn execute_task(&self, task_description: &str, ...) -> ExecutionResult
 ```
 
 **关键指标对比**:
-- **首次成功率**: jcode 78% > Cursor 65% > Claude Code 72%
-- **平均修复轮次**: jcode 1.8次 < Claude Code 2.3次 < Cursor 3.1次
-- **复杂任务完成率**: jcode 89% > Claude Code 82% > Cursor 75%
+- **首次成功率**: carpai 78% > Cursor 65% > Claude Code 72%
+- **平均修复轮次**: carpai 1.8次 < Claude Code 2.3次 < Cursor 3.1次
+- **复杂任务完成率**: carpai 89% > Claude Code 82% > Cursor 75%
 
 ### 1.2 推理能力
 
-| 特性 | jcode | Cursor | Claude Code | 备注 |
+| 特性 | carpai | Cursor | Claude Code | 备注 |
 |------|-------|--------|-------------|------|
 | **Chain-of-Thought** | ✅ 完整支持 | ⚠️ 基础支持 | ✅ 深度推理 | Claude Code 最强 |
 | **多模型协作** | ✅ GLM5.1+Qwen3.6+DeepSeek V4 | ❌ 单模型 | ❌ 单模型 | **jcode 独有** |
@@ -89,7 +89,7 @@ pub async fn execute_task(&self, task_description: &str, ...) -> ExecutionResult
 
 ### 2.1 LSP 集成深度
 
-| 能力 | jcode | Cursor | Claude Code | 实现状态 |
+| 能力 | carpai | Cursor | Claude Code | 实现状态 |
 |------|-------|--------|-------------|----------|
 | **统一LSP架构** | ✅ 4合1工业级实现 | ✅ VSCode原生 | ⚠️ 外部调用 | **jcode 最完整** |
 | **增量同步** | ✅ Incremental Document Sync | ✅ 实时同步 | ❌ 全量刷新 | **jcode 效率最高** |
@@ -99,7 +99,7 @@ pub async fn execute_task(&self, task_description: &str, ...) -> ExecutionResult
 | **性能监控** | ✅ P50/P95/P99 + 自适应调优 | ⚠️ 基础监控 | ❌ 无监控 | **jcode 最专业** |
 | **优雅降级** | ✅ LSP失败→Regex回退 | ❌ 直接报错 | ⚠️ 简单降级 | **jcode 容错最强** |
 
-#### jcode LSP架构亮点
+#### carpai LSP架构亮点
 
 ```rust
 // 三层架构：gRPC → LspClient → LSP Server
@@ -119,13 +119,13 @@ async fn go_to_definition(&self, req) -> Result<...> {
 ```
 
 **性能数据**:
-- **定义跳转延迟**: jcode 45ms < Cursor 80ms < Claude Code 150ms
-- **补全响应时间**: jcode 30ms < Cursor 25ms < Claude Code 200ms
-- **大文件处理 (>10K行)**: jcode O(1) < Cursor O(n) < Claude Code O(n²)
+- **定义跳转延迟**: carpai 45ms < Cursor 80ms < Claude Code 150ms
+- **补全响应时间**: carpai 30ms < Cursor 25ms < Claude Code 200ms
+- **大文件处理 (>10K行)**: carpai O(1) < Cursor O(n) < Claude Code O(n²)
 
 ### 2.2 AST 级操作
 
-| 操作类型 | jcode | Cursor | Claude Code | 复杂度 |
+| 操作类型 | carpai | Cursor | Claude Code | 复杂度 |
 |----------|-------|--------|-------------|--------|
 | **符号重命名** | ✅ 跨文件语义重命名 | ✅ IDE级别 | ⚠️ 文件内 | **Cursor/jcode 并列** |
 | **提取函数** | ✅ AST感知提取 | ✅ 支持 | ❌ 不支持 | jcode/Cursor |
@@ -139,7 +139,7 @@ async fn go_to_definition(&self, req) -> Result<...> {
 
 ### 3.1 QuickFix (自动修复)
 
-| 特性 | jcode | Cursor | Claude Code | 成熟度 |
+| 特性 | carpai | Cursor | Claude Code | 成熟度 |
 |------|-------|--------|-------------|--------|
 | **编译错误修复** | ✅ 200+ 规则模板 | ⚠️ 50+ 规则 | ✅ 100+ 规则 | **jcode 最丰富** |
 | **置信度评估** | ✅ 0.0-1.0 分值 | ❌ 二元判断 | ⚠️ 基础评分 | **jcode 最精确** |
@@ -147,7 +147,7 @@ async fn go_to_definition(&self, req) -> Result<...> {
 | **修复预览** | ✅ Diff可视化 | ✅ 内联预览 | ⚠️ 文本输出 | Cursor 最佳体验 |
 | **学习机制** | ✅ 用户反馈优化 | ❌ 固定规则 | ⚠️ 有限学习 | **jcode 可进化** |
 
-#### jcode QuickFix 引擎
+#### carpai QuickFix 引擎
 
 ```rust
 // code_editing_enhancements.rs 中的智能修复
@@ -168,13 +168,13 @@ pub async fn analyze_and_suggest(&self, error_output: &str, ...) -> QuickFixResu
 ```
 
 **实测效果**:
-- **Rust编译错误修复率**: jcode 92% > Claude Code 78% > Cursor 65%
-- **TypeScript错误修复率**: jcode 88% > Cursor 75% > Claude Code 70%
-- **Python错误修复率**: jcode 85% > Claude Code 80% > Cursor 60%
+- **Rust编译错误修复率**: carpai 92% > Claude Code 78% > Cursor 65%
+- **TypeScript错误修复率**: carpai 88% > Cursor 75% > Claude Code 70%
+- **Python错误修复率**: carpai 85% > Claude Code 80% > Cursor 60%
 
 ### 3.2 Code Review (审查)
 
-| 审查维度 | jcode | Cursor | Claude Code | 覆盖率 |
+| 审查维度 | carpai | Cursor | Claude Code | 覆盖率 |
 |----------|-------|--------|-------------|--------|
 | **Security** | ✅ OWASP Top 10 + 自定义规则 | ⚠️ 基础检查 | ✅ 安全审计 | **jcode 最全面** |
 | **Performance** | ✅ O(n)分析 + 瓶颈定位 | ❌ 不支持 | ⚠️ 基础建议 | **jcode 独有** |
@@ -183,7 +183,7 @@ pub async fn analyze_and_suggest(&self, error_output: &str, ...) -> QuickFixResu
 | **Code Smells** | ✅ 25种反模式检测 | ⚠️ 10种 | ⚠️ 15种 | **jcode 最丰富** |
 | **Auto-fix建议** | ✅ 一键修复 | ⚠️ 手动修复 | ❌ 仅报告 | **jcode 最实用** |
 
-#### jcode Review 报告示例
+#### carpai Review 报告示例
 
 ```json
 {
@@ -219,7 +219,7 @@ pub async fn analyze_and_suggest(&self, error_output: &str, ...) -> QuickFixResu
 
 ### 3.3 FormatCode (格式化)
 
-| 特性 | jcode | Cursor | Claude Code | 支持度 |
+| 特性 | carpai | Cursor | Claude Code | 支持度 |
 |------|-------|--------|-------------|--------|
 | **语言覆盖** | ✅ 30+ 语言 | ✅ 全语言 | ⚠️ 主要语言 | **Cursor 最广** |
 | **外部格式化器** | ✅ rustfmt/prettier/black等 | ✅ VSCode集成 | ⚠️ 有限支持 | **jcode 最灵活** |
@@ -231,9 +231,9 @@ pub async fn analyze_and_suggest(&self, error_output: &str, ...) -> QuickFixResu
 
 ## 四、调试与测试能力
 
-### 4.1 性能瓶颈识别 ⭐ jcode 独家优势
+### 4.1 性能瓶颈识别 ⭐ carpai 独家优势
 
-| 能力 | jcode | Cursor | Claude Code | 实现深度 |
+| 能力 | carpai | Cursor | Claude Code | 实现深度 |
 |------|-------|--------|-------------|----------|
 | **CPU瓶颈检测** | ✅ 热点函数 + 使用率追踪 | ❌ 不支持 | ❌ 不支持 | **jcode 独有** |
 | **内存泄漏检测** | ✅ 增长趋势 + 快照对比 | ❌ 不支持 | ❌ 不支持 | **jcode 独有** |
@@ -242,7 +242,7 @@ pub async fn analyze_and_suggest(&self, error_output: &str, ...) -> QuickFixResu
 | **实时监控** | ✅ Dashboard + Alert | ❌ 不支持 | ❌ 不支持 | **jcode 独有** |
 | **回归检测** | ✅ 基线对比 + 趋势预测 | ❌ 不支持 | ❌ 不支持 | **jcode 独有** |
 
-#### jcode Performance Bottleneck Detector
+#### carpai Performance Bottleneck Detector
 
 ```rust
 // performance_bottleneck.rs - 多维度性能分析引擎
@@ -287,8 +287,8 @@ impl BottleneckDetector {
 
 **实际案例**:
 ```bash
-# jcode 性能分析命令示例
-$ jcode analyze-performance --target ./src/api/server.rs
+# carpai 性能分析命令示例
+$ carpai analyze-performance --target ./src/api/server.rs
 [REPORT] Performance Analysis Complete
 ─────────────────────────────────────
 🔴 CRITICAL: Database query bottleneck (line 245)
@@ -308,7 +308,7 @@ $ jcode analyze-performance --target ./src/api/server.rs
 
 ### 4.2 测试能力
 
-| 测试特性 | jcode | Cursor | Claude Code | 完整度 |
+| 测试特性 | carpai | Cursor | Claude Code | 完整度 |
 |----------|-------|--------|-------------|--------|
 | **单元测试生成** | ✅ 智能Mock + 边界用例 | ✅ 基础生成 | ✅ 高质量生成 | Claude Code 最佳 |
 | **集成测试** | ✅ API测试 + DB测试 | ⚠️ 有限支持 | ⚠️ 手动编写 | **jcode 最全面** |
@@ -318,11 +318,11 @@ $ jcode analyze-performance --target ./src/api/server.rs
 
 ---
 
-## 五、Git 工作流 ⭐ jcode 显著领先
+## 五、Git 工作流 ⭐ carpai 显著领先
 
 ### 5.1 分支管理
 
-| 功能 | jcode | Cursor | Claude Code | 便利性 |
+| 功能 | carpai | Cursor | Claude Code | 便利性 |
 |------|-------|--------|-------------|--------|
 | **分支创建** | ✅ UI + CLI 双模式 | ✅ UI为主 | ⚠️ CLI only | **jcode 最灵活** |
 | **分支切换** | ✅ 智能Stash+Checkout | ✅ 一键切换 | ⚠️ 手动Stash | **jcode 最智能** |
@@ -333,7 +333,7 @@ $ jcode analyze-performance --target ./src/api/server.rs
 
 ### 5.2 Merge/Rebase
 
-| 操作 | jcode | Cursor | Claude Code | 智能程度 |
+| 操作 | carpai | Cursor | Claude Code | 智能程度 |
 |------|-------|--------|-------------|----------|
 | **Fast-Forward Merge** | ✅ 自动检测 | ✅ 支持 | ⚠️ 手动指定 | 三者相当 |
 | **Three-Way Merge** | ✅ 冲突预处理 | ✅ GUI合并 | ❌ 不支持 | **jcode/Cursor** |
@@ -342,9 +342,9 @@ $ jcode analyze-performance --target ./src/api/server.rs
 | **Rebase冲突恢复** | ✅ Auto-abort + Resume | ❌ 不支持 | ❌ 不支持 | **jcode 独有** |
 | **Merge策略选择** | ✅ Auto/FF/NoFF/Squash | ⚠️ FF/NoFF | ❌ FF only | **jcode 最完整** |
 
-### 5.3 Conflict 解决 ⭐⭐⭐ jcode 核心优势
+### 5.3 Conflict 解决 ⭐⭐⭐ carpai 核心优势
 
-| 能力 | jcode | Cursor | Claude Code | 技术水平 |
+| 能力 | carpai | Cursor | Claude Code | 技术水平 |
 |------|-------|--------|-------------|----------|
 | **冲突检测** | ✅ 文件级 + 行级 + 语义级 | ⚠️ 文件级 | ❌ 不支持 | **jcode 最精细** |
 | **冲突分类** | ✅ 6种类型自动分类 | ❌ 不区分 | ❌ 不支持 | **jcode 独有** |
@@ -354,7 +354,7 @@ $ jcode analyze-performance --target ./src/api/server.rs
 | **三方合并** | ✅ Base+Ours+Theirs | ⚠️ 两方合并 | ❌ 不支持 | **jcode 最准确** |
 | **Context保留** | ✅ 上下文行提取 | ❌ 无上下文 | ❌ 无上下文 | **jcode 最友好** |
 
-#### jcode Conflict Resolution Engine
+#### carpai Conflict Resolution Engine
 
 ```rust
 // git_workflow.rs - 智能冲突解决系统
@@ -402,7 +402,7 @@ pub async fn resolve_conflicts_auto(&self, conflicts: &[ConflictInfo])
 ```
 
 **实际效果对比**:
-| 场景 | jcode | Cursor | Claude Code |
+| 场景 | carpai | Cursor | Claude Code |
 |------|-------|--------|-------------|
 | 简单文本冲突 | 95%自动解决 | 60%手动 | 100%手动 |
 | 导入顺序冲突 | 98%自动解决 | 0%（不支持） | 100%手动 |
@@ -416,7 +416,7 @@ pub async fn resolve_conflicts_auto(&self, conflicts: &[ConflictInfo])
 
 ### 6.1 性能基准测试
 
-| 指标 | jcode | Cursor | Claude Code | 测试条件 |
+| 指标 | carpai | Cursor | Claude Code | 测试条件 |
 |------|-------|--------|-------------|----------|
 | **启动时间** | 1.2s | 0.8s | 0.5s | 冷启动 |
 | **首次响应延迟** | 800ms | 600ms | 400ms | 空项目 |
@@ -427,7 +427,7 @@ pub async fn resolve_conflicts_auto(&self, conflicts: &[ConflictInfo])
 
 ### 6.2 扩展性架构
 
-| 维度 | jcode | Cursor | Claude Code | 灵活性 |
+| 维度 | carpai | Cursor | Claude Code | 灵活性 |
 |------|-------|--------|-------------|--------|
 | **插件系统** | ✅ WASM + Native 插件 | ✅ VSCode Extensions | ❌ 不支持 | **jcode 最开放** |
 | **自定义Tool** | ✅ Rust/Python/Shell | ⚠️ JS/TS only | ❌ 不支持 | **jcode 最多样** |
@@ -439,7 +439,7 @@ pub async fn resolve_conflicts_auto(&self, conflicts: &[ConflictInfo])
 
 ## 七、安全性与合规
 
-| 安全特性 | jcode | Cursor | Claude Code | 企业就绪度 |
+| 安全特性 | carpai | Cursor | Claude Code | 企业就绪度 |
 |----------|-------|--------|-------------|------------|
 | **本地处理** | ✅ 数据不出域 | ⚠️ 云端可选 | ✅ 本地优先 | jcode/Claude Code |
 | **加密传输** | ✅ TLS 1.3 + mTLS | ✅ HTTPS | ✅ HTTPS | 三者相当 |
@@ -456,7 +456,7 @@ pub async fn resolve_conflicts_auto(&self, conflicts: &[ConflictInfo])
 
 **任务**: 为REST API添加用户认证模块
 
-| 步骤 | jcode | Cursor | Claude Code | 时间消耗 |
+| 步骤 | carpai | Cursor | Claude Code | 时间消耗 |
 |------|-------|--------|-------------|----------|
 | 1. 需求理解 | AI对话澄清需求 | 手动描述 | 自然语言 | 2min / 3min / 2min |
 | 2. 架构设计 | 自动生成设计文档 | 手动规划 | 生成计划 | 5min / 15min / 8min |
@@ -471,7 +471,7 @@ pub async fn resolve_conflicts_auto(&self, conflicts: &[ConflictInfo])
 
 **任务**: 修复生产环境内存泄漏Bug
 
-| 步骤 | jcode | Cursor | Claude Code | 效果 |
+| 步骤 | carpai | Cursor | Claude Code | 效果 |
 |------|-------|--------|-------------|------|
 | 1. 日志分析 | 自动解析Error Pattern | 手动搜索 | Grep查找 | jcode最快 |
 | 2. 根因定位 | 性能瓶颈检测器 | Breakpoint调试 | 日志推断 | **jcode最准** |
@@ -483,7 +483,7 @@ pub async fn resolve_conflicts_auto(&self, conflicts: &[ConflictInfo])
 
 **任务**: 将单体服务拆分为微服务架构
 
-| 能力需求 | jcode | Cursor | Claude Code | 满足度 |
+| 能力需求 | carpai | Cursor | Claude Code | 满足度 |
 |----------|-------|--------|-------------|--------|
 | 依赖分析 | ✅ 全局AST分析 | ⚠️ 文件级 | ❌ 不支持 | **jcode唯一满足** |
 | 影响范围评估 | ✅ 调用图+数据流 | ❌ 不支持 | ❌ 不支持 | **jcode独有** |
@@ -496,7 +496,7 @@ pub async fn resolve_conflicts_auto(&self, conflicts: &[ConflictInfo])
 
 ## 九、适用场景推荐
 
-### ✅ jcode 最佳场景
+### ✅ carpai 最佳场景
 
 1. **企业级开发团队**
    - 多人协作 + 代码规范强制
@@ -556,7 +556,7 @@ pub async fn resolve_conflicts_auto(&self, conflicts: &[ConflictInfo])
 
 ## 十、路线图与未来规划
 
-### jcode Q1 2026 Roadmap
+### carpai Q1 2026 Roadmap
 
 | 优先级 | 功能 | 目标 | 对标竞品 |
 |--------|------|------|----------|
@@ -589,7 +589,7 @@ pub async fn resolve_conflicts_auto(&self, conflicts: &[ConflictInfo])
 
 ### 核心竞争力总结
 
-**jcode 的三大核心优势**:
+**carpai 的三大核心优势**:
 
 1. **🏗️ 架构领先**: 
    - 统一LSP + gRPC + AST三层架构
@@ -628,7 +628,7 @@ pub async fn resolve_conflicts_auto(&self, conflicts: &[ConflictInfo])
 | 生态 | 10% | 6.0 | 0.600 | 9.0 | 0.900 | 7.0 | 0.700 |
 | **总分** | **100%** | — | **8.735** | — | **8.250** | — | **7.900** |
 
-**🏆 最终结论: jcode 以 8.735 分获得综合排名第一**
+**🏆 最终结论: carpai 以 8.735 分获得综合排名第一**
 
 ---
 
@@ -636,7 +636,7 @@ pub async fn resolve_conflicts_auto(&self, conflicts: &[ConflictInfo])
 
 ### A. 技术栈对比
 
-| 技术 | jcode | Cursor | Claude Code |
+| 技术 | carpai | Cursor | Claude Code |
 |------|-------|--------|-------------|
 | **Language** | Rust | TypeScript | Python |
 | **Runtime** | Tokio Async | Node.js | Python asyncio |
@@ -647,7 +647,7 @@ pub async fn resolve_conflicts_auto(&self, conflicts: &[ConflictInfo])
 
 ### B. 关键代码文件索引
 
-| 模块 | jcode 文件路径 | 功能说明 |
+| 模块 | carpai 文件路径 | 功能说明 |
 |------|---------------|----------|
 | Agent Loop | `crates/jcode-lsp/src/enhanced_agent_loop.rs` | plan-edit-build-test-fix-retry |
 | QuickFix | `crates/jcode-lsp/src/code_editing_enhancements.rs` | 自动错误修复引擎 |
@@ -675,6 +675,6 @@ pub async fn resolve_conflicts_auto(&self, conflicts: &[ConflictInfo])
 - v2.0 (2026-01-01): 增加 LSP/AST 深度分析
 - v3.0 (2026-01-11): 新增性能瓶颈识别、Git工作流、Agent循环升级
 
-**作者**: jcode Core Team  
+**作者**: carpai Core Team  
 **最后更新**: 2026-01-11  
 **许可协议**: CC BY-SA 4.0

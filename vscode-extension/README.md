@@ -13,7 +13,7 @@ AI coding assistant with multi-agent collaboration, intelligent memory, and blaz
 ## Installation
 
 1. Install CarpAI Server: https://github.com/1jehuang/jcode
-2. Start the server: `jcode serve`
+2. Start the server: `carpai serve`
 3. Install this extension from VSCode Marketplace (coming soon)
 4. Configure server URL in Settings → CarpAI
 

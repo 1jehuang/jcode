@@ -57,10 +57,10 @@ fn jcode_auth_file_roundtrip() {
 }
 
 #[test]
-fn jcode_path_respects_jcode_home() {
+fn jcode_path_respects_carpai_home() {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
-    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _home = EnvVarGuard::set("CARPAI_HOME", temp.path());
 
     assert_eq!(jcode_path().unwrap(), temp.path().join("auth.json"));
     assert_eq!(
@@ -85,7 +85,7 @@ fn jcode_path_respects_jcode_home() {
 fn load_auth_file_renames_existing_labels_to_numbered_scheme() {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
-    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _home = EnvVarGuard::set("CARPAI_HOME", temp.path());
     set_active_account_override(None);
 
     let auth_path = temp.path().join("auth.json");
@@ -349,7 +349,7 @@ fn load_claude_code_credentials_does_not_change_external_permissions() {
 
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("tempdir");
-    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _home = EnvVarGuard::set("CARPAI_HOME", temp.path());
 
     let path = claude_code_path().expect("claude code path");
     std::fs::create_dir_all(path.parent().unwrap()).expect("create dir");

@@ -8,7 +8,7 @@ use crate::storage;
 // ---------------------------------------------------------------------------
 
 pub(super) fn ambient_dir() -> Result<PathBuf> {
-    let dir = storage::jcode_dir()?.join("ambient");
+    let dir = storage::carpai_dir()?.join("ambient");
     storage::ensure_dir(&dir)?;
     Ok(dir)
 }

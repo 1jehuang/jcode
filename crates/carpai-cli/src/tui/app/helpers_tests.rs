@@ -91,7 +91,7 @@ fn shell_command_quotes_single_quotes_for_handterm_exec() {
 
 #[test]
 fn resume_invocation_args_includes_socket_when_present() {
-    let args = resume_invocation_args("ses_123", Some("/tmp/jcode-test.sock"));
+    let args = resume_invocation_args("ses_123", Some("/tmp/carpai-test.sock"));
     assert_eq!(
         args,
         vec![
@@ -99,7 +99,7 @@ fn resume_invocation_args_includes_socket_when_present() {
             "--resume".to_string(),
             "ses_123".to_string(),
             "--socket".to_string(),
-            "/tmp/jcode-test.sock".to_string()
+            "/tmp/carpai-test.sock".to_string()
         ]
     );
 }
@@ -129,7 +129,7 @@ fn build_resume_command_uses_imported_jcode_session_for_claude_code() {
 
     assert_eq!(
         program.file_name().and_then(|name| name.to_str()),
-        Some("jcode")
+        Some("carpai")
     );
     assert_eq!(
         args,
@@ -155,7 +155,7 @@ fn build_resume_command_uses_imported_jcode_session_for_codex() {
 
     assert_eq!(
         program.file_name().and_then(|name| name.to_str()),
-        Some("jcode")
+        Some("carpai")
     );
     assert_eq!(
         args,

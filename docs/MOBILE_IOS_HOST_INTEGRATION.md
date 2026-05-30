@@ -40,7 +40,7 @@ The iOS host should own platform capabilities:
 
 1. **Linux simulator first**
    - Every core behavior should be testable without Apple tooling.
-   - A new app flow should land in `jcode-mobile-core` and `jcode-mobile-sim` before relying on device testing.
+   - A new app flow should land in `carpai-mobile-core` and `carpai-mobile-sim` before relying on device testing.
 
 2. **Rust owns behavior, Swift owns platform**
    - Swift should not duplicate reducers, protocol parsing, or chat/tool state transitions.
@@ -61,14 +61,14 @@ The iOS host should own platform capabilities:
 ```mermaid
 graph TB
     subgraph Rust["Rust crates"]
-        Core["jcode-mobile-core\nstate/actions/effects/reducers"]
+        Core["carpai-mobile-core\nstate/actions/effects/reducers"]
         Protocol["protocol models/adapters"]
         Semantic["semantic UI tree"]
-        FFI["jcode-mobile-ffi\nC ABI + JSON bridge"]
+        FFI["carpai-mobile-ffi\nC ABI + JSON bridge"]
     end
 
     subgraph Linux["Linux simulator"]
-        Sim["jcode-mobile-sim"]
+        Sim["carpai-mobile-sim"]
         Fake["fake backend"]
         Agent["agent automation API"]
     end
@@ -225,9 +225,9 @@ The platform returns event results:
 
 ```json
 { "type": "secure_store_write_finished", "key": "server_token", "ok": true }
-{ "type": "pair_finished", "ok": true, "token": "...", "server_name": "jcode" }
+{ "type": "pair_finished", "ok": true, "token": "...", "server_name": "carpai" }
 { "type": "websocket_event", "event": { "type": "text_delta", "text": "hello" } }
-{ "type": "qr_payload_scanned", "payload": "jcode://pair?..." }
+{ "type": "qr_payload_scanned", "payload": "carpai://pair?..." }
 { "type": "speech_transcript", "text": "run tests", "is_final": true }
 ```
 
@@ -272,7 +272,7 @@ Recommendation: start with Stage 1, but design semantic node IDs and effects as 
 
 Initial target flow:
 
-1. Add `jcode-mobile-ffi` crate.
+1. Add `carpai-mobile-ffi` crate.
 2. Build Rust static library for iOS targets:
    - `aarch64-apple-ios`
    - `aarch64-apple-ios-sim`
@@ -298,8 +298,8 @@ Then package with `xcodebuild -create-xcframework`.
 
 Every new app behavior should have at least one of:
 
-- `jcode-mobile-core` reducer/protocol test
-- `jcode-mobile-sim` automation test
+- `carpai-mobile-core` reducer/protocol test
+- `carpai-mobile-sim` automation test
 - replay/golden test once available
 
 ### iOS smoke tests later

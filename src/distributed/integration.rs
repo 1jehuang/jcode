@@ -1,7 +1,7 @@
 //! Cluster Integration with Main Application Lifecycle
 //!
 //! This module integrates the distributed cluster service into the main
-//! jcode server lifecycle, enabling automatic leader election and
+//! carpai server lifecycle, enabling automatic leader election and
 //! cluster coordination.
 
 use std::sync::Arc;
@@ -180,7 +180,7 @@ pub async fn wait_for_leadership(timeout_ms: u64) -> Result<bool, String> {
 
 /// Get default configuration file path
 fn get_default_config_path() -> std::path::PathBuf {
-    // Try ~/.jcode/cluster-config.json first
+    // Try ~/.carpai/cluster-config.json first
     if let Some(home) = dirs::home_dir() {
         let path = home.join(".jcode").join("cluster-config.json");
         if path.exists() {

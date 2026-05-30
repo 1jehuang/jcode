@@ -74,7 +74,7 @@ pub(crate) async fn register_search() {
             h.spawn(async move {
                 let q = a.replace("--sessions","").trim().to_string();
                 if q.is_empty() { eprintln!("Usage: /search <q>\n"); return; }
-                if let Ok(d) = crate::storage::jcode_dir().map(|d| d.join("sessions")) {
+                if let Ok(d) = crate::storage::carpai_dir().map(|d| d.join("sessions")) {
                     if d.exists() {
                         eprintln!("\n🔍 Searching: {}\n", q);
                         for e in std::fs::read_dir(&d).into_iter().flat_map(|r| r.filter_map(|e| e.ok())).take(30) {

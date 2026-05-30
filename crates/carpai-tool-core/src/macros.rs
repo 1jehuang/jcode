@@ -1,4 +1,4 @@
-//! # jcode-tool-core macros
+//! # carpai-tool-core macros
 //!
 //! Macros ported from Claude Code CLI's `buildTool()` pattern (Tool.ts).
 //!
@@ -10,7 +10,7 @@
 //! ## 使用示例
 //!
 //! ```rust,ignore
-//! use jcode_tool_core::define_tool;
+//! use carpai_tool_core::define_tool;
 //!
 //! define_tool!(
 //!     MyReadTool,

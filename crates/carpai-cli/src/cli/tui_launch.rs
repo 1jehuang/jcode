@@ -24,7 +24,7 @@ pub(crate) fn resumed_window_title(session_id: &str) -> String {
     if let Some(server_info) = crate::registry::find_server_by_socket_sync(&server::socket_path()) {
         format!("{} jcode/{} {}", icon, server_info.name, session_label)
     } else {
-        format!("{} jcode {}", icon, session_label)
+        format!("{} carpai {}", icon, session_label)
     }
 }
 
@@ -155,7 +155,7 @@ pub async fn run_tui_client(
         );
     } else {
         crate::process_title::set_client_generic_title(super::selfdev::client_selfdev_requested());
-        let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle("jcode"));
+        let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle("carpai"));
     }
     startup_profile::mark("terminal_title");
 
@@ -270,7 +270,7 @@ pub async fn run_replay_command(
                         }
                     })
                     .collect::<String>();
-                std::path::PathBuf::from(format!("jcode_swarm_replay_{}_{}.mp4", safe_name, date))
+                std::path::PathBuf::from(format!("carpai_swarm_replay_{}_{}.mp4", safe_name, date))
             } else {
                 std::path::PathBuf::from(output)
             };
@@ -386,7 +386,7 @@ pub async fn run_replay_command(
                     }
                 })
                 .collect::<String>();
-            std::path::PathBuf::from(format!("jcode_replay_{}_{}.mp4", safe_name, date))
+            std::path::PathBuf::from(format!("carpai_replay_{}_{}.mp4", safe_name, date))
         } else {
             std::path::PathBuf::from(output)
         };

@@ -1,7 +1,7 @@
 //! 遥测系统性能基准测试
 //!
 //! 运行: cargo bench --bench telemetry_bench
-//! 条件: jcode-telemetry crate 的 criterion bench
+//! 条件: carpai-telemetry crate 的 criterion bench
 
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 

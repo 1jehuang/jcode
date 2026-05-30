@@ -4,7 +4,7 @@ use crate::provider::models::{ensure_model_allowed_for_subscription, filtered_di
 fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = std::env::var_os("CARPAI_HOME");
     let prev_subscription =
         std::env::var_os(crate::subscription_catalog::JCODE_SUBSCRIPTION_ACTIVE_ENV);
     let saved_profile_env = [
@@ -29,7 +29,7 @@ fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
         "JCODE_PROVIDER_PROFILE_NAME",
     ]
     .map(|key| (key, std::env::var_os(key)));
-    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::set_var("CARPAI_HOME", temp.path());
     for (key, _) in &saved_profile_env {
         crate::env::remove_var(key);
     }
@@ -42,9 +42,9 @@ fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
     crate::auth::claude::set_active_account_override(None);
     crate::auth::codex::set_active_account_override(None);
     if let Some(prev_home) = prev_home {
-        crate::env::set_var("JCODE_HOME", prev_home);
+        crate::env::set_var("CARPAI_HOME", prev_home);
     } else {
-        crate::env::remove_var("JCODE_HOME");
+        crate::env::remove_var("CARPAI_HOME");
     }
     if let Some(prev_subscription) = prev_subscription {
         crate::env::set_var(

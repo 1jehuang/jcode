@@ -1,5 +1,5 @@
 pub mod proto {
-    tonic::include_proto!("jcode");
+    tonic::include_proto!("carpai");
 }
 
 pub mod tls;

@@ -11,7 +11,7 @@
     "lint": "eslint src/**/*.ts"
   },
   "keywords": [
-    "jcode",
+    "carpai",
     "ai",
     "code",
     "completion",

@@ -109,7 +109,7 @@ impl Provider for CountingModelRoutesProvider {
 
 #[test]
 fn test_model_picker_reuses_cached_entries_until_invalidated() {
-    ensure_test_jcode_home_if_unset();
+    ensure_test_carpai_home_if_unset();
     clear_persisted_test_ui_state();
     crate::tui::ui::clear_test_render_state_for_tests();
 
@@ -150,7 +150,7 @@ fn test_model_picker_reuses_cached_entries_until_invalidated() {
 
 #[test]
 fn test_model_picker_opens_loading_state_before_async_routes_complete() {
-    ensure_test_jcode_home_if_unset();
+    ensure_test_carpai_home_if_unset();
     clear_persisted_test_ui_state();
     crate::tui::ui::clear_test_render_state_for_tests();
 
@@ -196,7 +196,7 @@ fn test_model_picker_opens_loading_state_before_async_routes_complete() {
 
 #[test]
 fn test_model_picker_does_not_cache_single_model_fallback() {
-    ensure_test_jcode_home_if_unset();
+    ensure_test_carpai_home_if_unset();
     clear_persisted_test_ui_state();
     crate::tui::ui::clear_test_render_state_for_tests();
 
@@ -256,7 +256,7 @@ fn test_local_model_picker_selection_failure_keeps_picker_open_and_shows_next_st
 
 #[test]
 fn test_login_completed_spawns_auth_refresh_when_runtime_is_available() {
-    ensure_test_jcode_home_if_unset();
+    ensure_test_carpai_home_if_unset();
     clear_persisted_test_ui_state();
     crate::tui::ui::clear_test_render_state_for_tests();
 
@@ -720,7 +720,7 @@ fn test_autojudge_command_toggles_session_preference() {
 
 #[test]
 fn test_transcript_path_command_reports_current_session_file() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         let expected = crate::session::session_path(&app.session.id).expect("session path");
 
@@ -738,7 +738,7 @@ fn test_transcript_path_command_reports_current_session_file() {
 
 #[test]
 fn test_poke_arms_auto_poke_until_todos_are_done() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         crate::todo::save_todos(
             &app.session.id,
@@ -766,7 +766,7 @@ fn test_poke_arms_auto_poke_until_todos_are_done() {
 
 #[test]
 fn test_poke_status_reports_current_state() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         crate::todo::save_todos(
             &app.session.id,
@@ -812,7 +812,7 @@ fn test_poke_status_reports_current_state() {
 
 #[test]
 fn test_poke_off_disarms_and_clears_queued_followup() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         crate::todo::save_todos(
             &app.session.id,
@@ -852,7 +852,7 @@ fn test_poke_off_disarms_and_clears_queued_followup() {
 
 #[test]
 fn test_poke_queues_when_turn_is_in_progress() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         crate::todo::save_todos(
             &app.session.id,
@@ -920,7 +920,7 @@ fn test_poke_queues_when_turn_is_in_progress() {
 
 #[test]
 fn test_finish_turn_auto_pokes_again_when_todos_remain() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         crate::todo::save_todos(
             &app.session.id,
@@ -947,7 +947,7 @@ fn test_finish_turn_auto_pokes_again_when_todos_remain() {
 
 #[test]
 fn test_finish_turn_auto_poke_preserves_visible_turn_started() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         crate::todo::save_todos(
             &app.session.id,
@@ -992,7 +992,7 @@ fn test_help_topic_shows_overnight_command_details() {
 
 #[test]
 fn test_overnight_status_without_runs_is_handled() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         assert!(super::commands::handle_session_command(
             &mut app,
@@ -1027,7 +1027,7 @@ fn test_overnight_help_command_is_handled() {
 
 #[test]
 fn test_overnight_start_runs_as_visible_local_turn() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         assert!(super::commands::handle_session_command(
             &mut app,
@@ -1048,7 +1048,7 @@ fn test_overnight_start_runs_as_visible_local_turn() {
 
 #[test]
 fn test_overnight_start_queues_remote_turn_without_stuck_sending() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         app.is_remote = true;
         assert!(super::commands::handle_session_command(

@@ -37,7 +37,7 @@ pub(super) async fn execute_tester_command(command: &str) -> Result<String> {
 }
 
 fn load_testers() -> Result<Vec<serde_json::Value>> {
-    let path = crate::storage::jcode_dir()?.join("testers.json");
+    let path = crate::storage::carpai_dir()?.join("testers.json");
     if path.exists() {
         let content = std::fs::read_to_string(&path)?;
         if content.trim().is_empty() {
@@ -50,7 +50,7 @@ fn load_testers() -> Result<Vec<serde_json::Value>> {
 }
 
 fn save_testers(testers: &[serde_json::Value]) -> Result<()> {
-    let path = crate::storage::jcode_dir()?.join("testers.json");
+    let path = crate::storage::carpai_dir()?.join("testers.json");
     std::fs::write(&path, serde_json::to_string_pretty(testers)?)?;
     Ok(())
 }
@@ -93,10 +93,10 @@ async fn spawn_tester(opts: serde_json::Value) -> Result<String> {
         ));
     }
 
-    let debug_cmd = std::env::temp_dir().join(format!("jcode_debug_cmd_{}", id));
-    let debug_resp = std::env::temp_dir().join(format!("jcode_debug_response_{}", id));
-    let stdout_path = std::env::temp_dir().join(format!("jcode_tester_stdout_{}", id));
-    let stderr_path = std::env::temp_dir().join(format!("jcode_tester_stderr_{}", id));
+    let debug_cmd = std::env::temp_dir().join(format!("carpai_debug_cmd_{}", id));
+    let debug_resp = std::env::temp_dir().join(format!("carpai_debug_response_{}", id));
+    let stdout_path = std::env::temp_dir().join(format!("carpai_tester_stdout_{}", id));
+    let stderr_path = std::env::temp_dir().join(format!("carpai_tester_stderr_{}", id));
 
     let stdout_file = std::fs::File::create(&stdout_path)?;
     let stderr_file = std::fs::File::create(&stderr_path)?;

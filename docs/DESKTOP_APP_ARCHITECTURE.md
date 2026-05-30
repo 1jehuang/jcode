@@ -1,4 +1,4 @@
-# Jcode Desktop Architecture Direction
+# Carpai Desktop Architecture Direction
 
 Status: Proposed
 Updated: 2026-04-25
@@ -408,10 +408,10 @@ Suggested structure:
 
 ```text
 crates/
-  jcode-desktop-protocol/   # shared protocol/event types if not already covered by server types
-  jcode-desktop-ui/         # UI tree, layout, text/cache abstractions, renderer-agnostic pieces
-  jcode-desktop-renderer/   # wgpu renderer and GPU resources
-  jcode-desktop/            # app shell, platform window, protocol client, product UI
+  carpai-desktop-protocol/   # shared protocol/event types if not already covered by server types
+  carpai-desktop-ui/         # UI tree, layout, text/cache abstractions, renderer-agnostic pieces
+  carpai-desktop-renderer/   # wgpu renderer and GPU resources
+  carpai-desktop/            # app shell, platform window, protocol client, product UI
 ```
 
 If compile time becomes a problem, keep protocol/UI crates lightweight and gate GPU/window dependencies behind the final app crate.

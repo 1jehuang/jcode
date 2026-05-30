@@ -166,7 +166,7 @@ impl MCPClient {
                 "protocolVersion": MCP_PROTOCOL_VERSION,
                 "capabilities": ClientCapabilities::default(),
                 "clientInfo": {
-                    "name": "jcode-mcp",
+                    "name": "carpai-mcp",
                     "version": env!("CARGO_PKG_VERSION")
                 },
             }),

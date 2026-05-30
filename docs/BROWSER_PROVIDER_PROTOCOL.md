@@ -2,7 +2,7 @@
 
 Status: draft
 Owner: jcode
-Audience: jcode core, browser bridge authors, adapter authors
+Audience: carpai core, browser bridge authors, adapter authors
 
 ## Why this exists
 
@@ -15,11 +15,11 @@ jcode should expose a single first-class `browser` tool while remaining compatib
 - Safari automation adapters
 - other third-party browser control systems
 
-The protocol in this document defines the **normalized contract** between jcode and a browser provider.
+The protocol in this document defines the **normalized contract** between carpai and a browser provider.
 
 This is intentionally **not** a demand that every bridge speak exactly the same native command language. Instead:
 
-- jcode defines a **core semantic layer** it can rely on
+- carpai defines a **core semantic layer** it can rely on
 - providers declare the capabilities and commands they support
 - providers may expose **provider-specific commands** beyond the core
 - adapters can translate a provider's native model into this protocol
@@ -37,7 +37,7 @@ That gives us both consistency and room for bridge-specific power features.
    - Firefox, Chrome, Safari, Edge, WebDriver, and other systems should fit.
 
 3. **Capability negotiation**
-   - jcode should know what each provider can and cannot do.
+   - carpai should know what each provider can and cannot do.
 
 4. **Extensibility without fragmentation**
    - We need a standard core, but providers must have room for browser-specific features.
@@ -61,11 +61,11 @@ That gives us both consistency and room for bridge-specific power features.
 
 ## Terminology
 
-- **browser tool**: the user/model-facing jcode tool.
+- **browser tool**: the user/model-facing carpai tool.
 - **provider**: a backend implementation that satisfies this protocol.
 - **bridge**: an external browser integration such as Firefox Agent Bridge.
 - **adapter**: glue code that translates a bridge's native API into this protocol.
-- **browser session**: the provider's isolated session or attachment scope for a jcode session.
+- **browser session**: the provider's isolated session or attachment scope for a carpai session.
 - **page**: a tab, target, or browsing surface under a session.
 - **element ref**: an opaque provider-issued handle for an actionable element.
 
@@ -291,13 +291,13 @@ It only needs a stable handle it can reuse.
 
 ### `session.ensure`
 
-Creates or reuses a browser session for a jcode session.
+Creates or reuses a browser session for a carpai session.
 
 Request:
 
 ```json
 {
-  "client_session_id": "jcode_session_123",
+  "client_session_id": "carpai_session_123",
   "browser_preference": "auto",
   "isolation": "per_jcode_session",
   "attach": "prefer",
@@ -348,7 +348,7 @@ jcode must not assume identifier shape or encode browser semantics into them.
 
 ## Normalized core methods
 
-These are the semantics jcode can rely on.
+These are the semantics carpai can rely on.
 
 ### `page.open`
 
@@ -405,7 +405,7 @@ Providers may use different internal representations, but `page.snapshot` should
 ```json
 {
   "snapshot": {
-    "format": "jcode.page_snapshot.v1",
+    "format": "carpai.page_snapshot.v1",
     "root": {
       "node_id": "n1",
       "role": "document",
@@ -603,7 +603,7 @@ Every custom method should appear in `provider.describe.capabilities.custom_meth
 - optional `input_schema`
 - optional `output_schema`
 
-### Rule 3: jcode core should only rely on normalized methods by default
+### Rule 3: carpai core should only rely on normalized methods by default
 
 The main `browser` tool should prefer the standard core and optional normalized methods.
 Provider-specific methods should only be used when:
@@ -644,7 +644,7 @@ Concrete callable operations:
 
 ### Features
 
-Semantics or qualities that influence jcode behavior:
+Semantics or qualities that influence carpai behavior:
 
 - `element_refs`
 - `a11y_snapshot`
@@ -782,9 +782,9 @@ A future conformance suite should verify at least:
 
 ---
 
-## Recommended jcode integration policy
+## Recommended carpai integration policy
 
-The jcode `browser` tool should:
+The carpai `browser` tool should:
 
 1. prefer normalized core methods
 2. choose a provider based on user preference, availability, and capability quality
@@ -801,7 +801,7 @@ These are intentionally left open for the next iteration.
 1. Should screenshots always be inline, or can providers return file/image handles?
 2. Should event streaming be required for advanced integrations?
 3. How much of raw HTML/DOM should be normalized versus returned as provider data?
-4. Should `page.snapshot` support multiple named formats beyond `jcode.page_snapshot.v1`?
+4. Should `page.snapshot` support multiple named formats beyond `carpai.page_snapshot.v1`?
 5. Should provider-specific methods be invokable through the same `browser` tool or only via debug mode?
 6. Should setup/install flows themselves be standardized beyond status and diagnostics?
 

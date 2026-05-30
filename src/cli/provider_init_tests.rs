@@ -15,7 +15,7 @@ fn lock_env() -> std::sync::MutexGuard<'static, ()> {
 
 #[test]
 fn test_provider_choice_arg_values() {
-    assert_eq!(ProviderChoice::Jcode.as_arg_value(), "jcode");
+    assert_eq!(ProviderChoice::Jcode.as_arg_value(), "carpai");
     assert_eq!(ProviderChoice::Claude.as_arg_value(), "claude");
     assert_eq!(
         ProviderChoice::ClaudeSubprocess.as_arg_value(),
@@ -66,7 +66,7 @@ fn test_server_bootstrap_login_selection_preserves_order() {
     );
     assert_eq!(
         resolve_login_selection("3", &providers).map(|provider| provider.id),
-        Some("jcode")
+        Some("carpai")
     );
     assert_eq!(
         resolve_login_selection("4", &providers).map(|provider| provider.id),
@@ -127,7 +127,7 @@ fn test_init_provider_jcode_delegates_runtime_profile_to_wrapper() {
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     let provider = runtime
         .block_on(init_provider(&ProviderChoice::Jcode, None))
-        .expect("init jcode provider");
+        .expect("init carpai provider");
 
     assert_eq!(provider.name(), "Jcode Subscription");
     assert!(crate::subscription_catalog::is_runtime_mode_enabled());
@@ -383,7 +383,7 @@ async fn init_provider_for_ollama_reapplies_local_compat_runtime_env_after_disab
     let _env_guard = crate::storage::lock_test_env();
     let dir = TempDir::new().expect("temp dir");
     let saved: Vec<(String, Option<String>)> = [
-        "JCODE_HOME",
+        "CARPAI_HOME",
         "JCODE_OPENROUTER_API_BASE",
         "JCODE_OPENROUTER_API_KEY_NAME",
         "JCODE_OPENROUTER_ENV_FILE",
@@ -397,7 +397,7 @@ async fn init_provider_for_ollama_reapplies_local_compat_runtime_env_after_disab
     .map(|k| (k.to_string(), std::env::var(k).ok()))
     .collect();
 
-    crate::env::set_var("JCODE_HOME", dir.path());
+    crate::env::set_var("CARPAI_HOME", dir.path());
     crate::subscription_catalog::apply_runtime_env();
 
     let provider = init_provider_for_validation(&ProviderChoice::Ollama, Some("llama3.2"))
@@ -454,7 +454,7 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
     let _env_guard = crate::storage::lock_test_env();
     let dir = TempDir::new().expect("temp dir");
     let saved: Vec<(String, Option<String>)> = [
-        "JCODE_HOME",
+        "CARPAI_HOME",
         "JCODE_NON_INTERACTIVE",
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
@@ -469,7 +469,7 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
     .map(|k| (k.to_string(), std::env::var(k).ok()))
     .collect();
 
-    crate::env::set_var("JCODE_HOME", dir.path());
+    crate::env::set_var("CARPAI_HOME", dir.path());
     crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
     for key in [
         "ANTHROPIC_API_KEY",
@@ -534,8 +534,8 @@ fn pending_external_auth_review_candidates_include_shared_and_legacy_sources() {
     let _guard = lock_env();
     let _env_guard = crate::storage::lock_test_env();
     let dir = TempDir::new().expect("temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    crate::env::set_var("JCODE_HOME", dir.path());
+    let prev_home = std::env::var_os("CARPAI_HOME");
+    crate::env::set_var("CARPAI_HOME", dir.path());
 
     let opencode_path = crate::auth::external::ExternalAuthSource::OpenCode
         .path()
@@ -581,8 +581,8 @@ fn pending_external_auth_review_candidates_include_shared_and_legacy_sources() {
     }));
 
     if let Some(prev_home) = prev_home {
-        crate::env::set_var("JCODE_HOME", prev_home);
+        crate::env::set_var("CARPAI_HOME", prev_home);
     } else {
-        crate::env::remove_var("JCODE_HOME");
+        crate::env::remove_var("CARPAI_HOME");
     }
 }

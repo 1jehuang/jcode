@@ -100,7 +100,7 @@ fn fast_picker() -> Picker {
 fn prewarm_svg_font_db_async() {
     SVG_FONT_DB_PREWARM_STARTED.get_or_init(|| {
         let _ = std::thread::Builder::new()
-            .name("jcode-mermaid-fontdb-prewarm".to_string())
+            .name("carpai-mermaid-fontdb-prewarm".to_string())
             .spawn(|| {
                 let _ = &*SVG_FONT_DB;
             });

@@ -1,4 +1,4 @@
-//! Bridge module: convert `AstEdit` -> `FileSet` for the `jcode-multi-file-edit` crate.
+//! Bridge module: convert `AstEdit` -> `FileSet` for the `carpai-multi-file-edit` crate.
 //!
 //! This module bridges the semantic-level operations of the cross-file repair engine
 //! (symbol names, import paths) to the line-level operations of the multi-file atomic

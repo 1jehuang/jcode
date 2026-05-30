@@ -6,7 +6,7 @@ AI-powered coding assistant for Neovim with inline completion, chat, code review
 
 - Neovim 0.9+ (0.10+ for inline ghost text)
 - `curl` and `jq` installed
-- CarpAI server running (`jcode` or `carpai-server`)
+- CarpAI server running (`carpai` or `carpai-server`)
 
 ## Installation
 

@@ -4,7 +4,7 @@
 #
 # 前置条件:
 #   1. 在 KylinOS V10 虚拟机上注册 self-hosted runner:
-#      https://github.com/1jehuang/jcode/settings/actions/runners
+#      https://github.com/1jehuang/carpai/settings/actions/runners
 #   2. 安装 Rust: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 #   3. 安装依赖: sudo apt install -y build-essential pkg-config libssl-dev
 #

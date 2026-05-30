@@ -295,7 +295,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_persist_large_result() {
-        let temp_dir = std::env::temp_dir().join("jcode-test-budget");
+        let temp_dir = std::env::temp_dir().join("carpai-test-budget");
         let manager = ToolResultBudgetManager::new(ToolResultBudgetConfig {
             max_result_size_chars: 10,
             aggregate_budget_chars: 5000,

@@ -7,7 +7,7 @@ use serde::Serialize;
 /// Authentication status for all supported providers
 #[derive(Debug, Clone, Default)]
 pub struct AuthStatus {
-    /// Jcode subscription router credentials
+    /// Carpai subscription router credentials
     pub jcode: AuthState,
     /// Anthropic provider (Claude models) - via OAuth or API key
     pub anthropic: ProviderAuth,

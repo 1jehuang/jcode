@@ -673,7 +673,7 @@ fn single_session_header_exposes_desktop_binary_and_version() {
 
     assert!(key.version.contains(build_version));
     assert!(
-        key.version.contains("jcode-desktop") || key.version.contains("jcode_desktop"),
+        key.version.contains("carpai-desktop") || key.version.contains("carpai_desktop"),
         "version label should include the running desktop binary path, got {:?}",
         key.version
     );
@@ -1611,7 +1611,7 @@ fn desktop_app_drains_session_events_into_visible_debug_snapshot() {
 fn headless_chat_smoke_message_parses_hidden_flag() {
     assert_eq!(
         headless_chat_smoke_message(&[
-            "jcode-desktop".to_string(),
+            "carpai-desktop".to_string(),
             "--headless-chat-smoke".to_string(),
             "reply pong".to_string(),
         ]),
@@ -1619,13 +1619,13 @@ fn headless_chat_smoke_message_parses_hidden_flag() {
     );
     assert_eq!(
         headless_chat_smoke_message(&[
-            "jcode-desktop".to_string(),
+            "carpai-desktop".to_string(),
             "--headless-chat-smoke=reply pong".to_string(),
         ]),
         Some("reply pong".to_string())
     );
     assert_eq!(
-        headless_chat_smoke_message(&["jcode-desktop".to_string()]),
+        headless_chat_smoke_message(&["carpai-desktop".to_string()]),
         None
     );
 }
@@ -1646,16 +1646,16 @@ fn desktop_help_text_documents_desktop_options() {
 
 #[test]
 fn desktop_startup_flags_enable_logging_and_benchmark_mode() {
-    let args = vec!["jcode-desktop".to_string(), "--startup-log".to_string()];
+    let args = vec!["carpai-desktop".to_string(), "--startup-log".to_string()];
     assert!(startup_log_requested(&args));
     assert!(!startup_benchmark_requested(&args));
 
     let args = vec![
-        "jcode-desktop".to_string(),
+        "carpai-desktop".to_string(),
         "--startup-benchmark".to_string(),
     ];
     assert!(startup_benchmark_requested(&args));
-    assert!(!startup_log_requested(&["jcode-desktop".to_string()]));
+    assert!(!startup_log_requested(&["carpai-desktop".to_string()]));
 
     assert!(env_flag_enabled(OsString::from("1")));
     assert!(!env_flag_enabled(OsString::from("false")));
@@ -2074,11 +2074,11 @@ fn default_single_session_app_starts_without_attaching_recent_session() {
 #[test]
 fn desktop_mode_defaults_to_single_session_and_gates_workspace_prototype() {
     assert_eq!(
-        desktop_mode_from_args(["jcode-desktop"]),
+        desktop_mode_from_args(["carpai-desktop"]),
         DesktopMode::SingleSession
     );
     assert_eq!(
-        desktop_mode_from_args(["jcode-desktop", "--workspace"]),
+        desktop_mode_from_args(["carpai-desktop", "--workspace"]),
         DesktopMode::WorkspacePrototype
     );
 }

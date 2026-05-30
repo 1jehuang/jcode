@@ -89,14 +89,14 @@ enum DesktopSessionCommand {
 }
 
 pub fn launch_resume_session(session_id: &str, title: &str) -> Result<()> {
-    let title = format!("jcode · {}", compact_title(title));
+    let title = format!("carpai · {}", compact_title(title));
     let candidates = terminal_candidates(&title, &["--resume", session_id]);
     launch_first_available_terminal(candidates, &format!("carpai --resume {session_id}"))
 }
 
 pub fn launch_new_session() -> Result<()> {
-    let candidates = terminal_candidates("jcode · new session", &["--fresh-spawn"]);
-    launch_first_available_terminal(candidates, "jcode")
+    let candidates = terminal_candidates("carpai · new session", &["--fresh-spawn"]);
+    launch_first_available_terminal(candidates, "carpai")
 }
 
 pub fn send_message_to_session(session_id: &str, _title: &str, message: &str) -> Result<()> {
@@ -114,7 +114,7 @@ pub fn send_message_to_session(session_id: &str, _title: &str, message: &str) ->
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .with_context(|| format!("failed to spawn jcode run for {session_id}"))?;
+        .with_context(|| format!("failed to spawn carpai run for {session_id}"))?;
 
     Ok(())
 }
@@ -131,7 +131,7 @@ pub fn spawn_fresh_server_session(
     let (command_tx, command_rx) = mpsc::channel();
     let handle = DesktopSessionHandle { command_tx };
     std::thread::Builder::new()
-        .name("jcode-desktop-fresh-session".to_string())
+        .name("carpai-desktop-fresh-session".to_string())
         .spawn(move || {
             if let Err(error) =
                 run_server_session(None, &message, images, Some(event_tx.clone()), command_rx)
@@ -157,7 +157,7 @@ pub fn spawn_message_to_session(
     let (command_tx, command_rx) = mpsc::channel();
     let handle = DesktopSessionHandle { command_tx };
     std::thread::Builder::new()
-        .name("jcode-desktop-session-message".to_string())
+        .name("carpai-desktop-session-message".to_string())
         .spawn(move || {
             if let Err(error) = run_server_session(
                 Some(&session_id),
@@ -180,7 +180,7 @@ pub fn spawn_cycle_model(
     event_tx: DesktopSessionEventSender,
 ) -> Result<()> {
     std::thread::Builder::new()
-        .name("jcode-desktop-cycle-model".to_string())
+        .name("carpai-desktop-cycle-model".to_string())
         .spawn(move || {
             if let Err(error) = cycle_model(
                 direction,
@@ -216,7 +216,7 @@ pub fn spawn_load_model_catalog(
     event_tx: DesktopSessionEventSender,
 ) -> Result<()> {
     std::thread::Builder::new()
-        .name("jcode-desktop-load-model-catalog".to_string())
+        .name("carpai-desktop-load-model-catalog".to_string())
         .spawn(move || {
             if let Err(error) =
                 load_model_catalog(target_session_id.as_deref(), Some(event_tx.clone()))
@@ -251,7 +251,7 @@ pub fn spawn_set_model(
     event_tx: DesktopSessionEventSender,
 ) -> Result<()> {
     std::thread::Builder::new()
-        .name("jcode-desktop-set-model".to_string())
+        .name("carpai-desktop-set-model".to_string())
         .spawn(move || {
             if let Err(error) =
                 set_model(&model, target_session_id.as_deref(), Some(event_tx.clone()))
@@ -504,7 +504,7 @@ fn ensure_server_running() -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .context("failed to spawn jcode serve")?;
+        .context("failed to spawn carpai serve")?;
 
     connect_server_with_retry(SERVER_START_TIMEOUT).map(|_| ())
 }
@@ -529,11 +529,11 @@ fn connect_server_with_retry_path(socket_path: &PathBuf, timeout: Duration) -> R
     match last_error {
         Some(error) => Err(error).with_context(|| {
             format!(
-                "timed out connecting to jcode server at {}",
+                "timed out connecting to carpai server at {}",
                 socket_path.display()
             )
         }),
-        None => anyhow::bail!("timed out connecting to jcode server"),
+        None => anyhow::bail!("timed out connecting to carpai server"),
     }
 }
 
@@ -620,13 +620,13 @@ fn read_session_id_from_events(
     while started.elapsed() < timeout {
         line.clear();
         match reader.read_line(&mut line) {
-            Ok(0) => anyhow::bail!("jcode server disconnected before assigning a session"),
+            Ok(0) => anyhow::bail!("carpai server disconnected before assigning a session"),
             Ok(_) => {
                 let value: Value = serde_json::from_str(line.trim())
-                    .context("failed to parse jcode server event")?;
+                    .context("failed to parse carpai server event")?;
                 if value.get("type").and_then(Value::as_str) == Some("session") {
                     let Some(session_id) = value.get("session_id").and_then(Value::as_str) else {
-                        anyhow::bail!("jcode server sent malformed session event");
+                        anyhow::bail!("carpai server sent malformed session event");
                     };
                     return Ok(Some(session_id.to_string()));
                 }
@@ -640,7 +640,7 @@ fn read_session_id_from_events(
                         .get("message")
                         .and_then(Value::as_str)
                         .unwrap_or("unknown server error");
-                    anyhow::bail!("jcode server rejected fresh session: {message}");
+                    anyhow::bail!("carpai server rejected fresh session: {message}");
                 }
                 if value.get("type").and_then(Value::as_str) == Some("done")
                     && complete_request_id
@@ -654,11 +654,11 @@ fn read_session_id_from_events(
                     error.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) => {}
-            Err(error) => return Err(error).context("failed to read jcode server event"),
+            Err(error) => return Err(error).context("failed to read carpai server event"),
         }
     }
 
-    anyhow::bail!("timed out waiting for jcode server session id")
+    anyhow::bail!("timed out waiting for carpai server session id")
 }
 
 #[cfg(unix)]
@@ -677,15 +677,15 @@ fn read_session_id_from_state(
     while started.elapsed() < timeout {
         line.clear();
         match reader.read_line(&mut line) {
-            Ok(0) => anyhow::bail!("jcode server disconnected before returning state"),
+            Ok(0) => anyhow::bail!("carpai server disconnected before returning state"),
             Ok(_) => {
                 let value: Value = serde_json::from_str(line.trim())
-                    .context("failed to parse jcode server event")?;
+                    .context("failed to parse carpai server event")?;
                 if value.get("type").and_then(Value::as_str) == Some("state")
                     && value.get("id").and_then(Value::as_u64) == Some(state_request_id)
                 {
                     let Some(session_id) = value.get("session_id").and_then(Value::as_str) else {
-                        anyhow::bail!("jcode server sent malformed state event");
+                        anyhow::bail!("carpai server sent malformed state event");
                     };
                     return Ok(session_id.to_string());
                 }
@@ -701,7 +701,7 @@ fn read_session_id_from_state(
                         .get("message")
                         .and_then(Value::as_str)
                         .unwrap_or("unknown server error");
-                    anyhow::bail!("jcode server rejected state request: {message}");
+                    anyhow::bail!("carpai server rejected state request: {message}");
                 }
             }
             Err(error)
@@ -709,11 +709,11 @@ fn read_session_id_from_state(
                     error.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) => {}
-            Err(error) => return Err(error).context("failed to read jcode server event"),
+            Err(error) => return Err(error).context("failed to read carpai server event"),
         }
     }
 
-    anyhow::bail!("timed out waiting for jcode server state")
+    anyhow::bail!("timed out waiting for carpai server state")
 }
 
 #[cfg(unix)]
@@ -732,10 +732,10 @@ fn read_model_changed(
     while started.elapsed() < timeout {
         line.clear();
         match reader.read_line(&mut line) {
-            Ok(0) => anyhow::bail!("jcode server disconnected before switching model"),
+            Ok(0) => anyhow::bail!("carpai server disconnected before switching model"),
             Ok(_) => {
                 let value: Value = serde_json::from_str(line.trim())
-                    .context("failed to parse jcode server event")?;
+                    .context("failed to parse carpai server event")?;
                 if value.get("type").and_then(Value::as_str) == Some("model_changed")
                     && value.get("id").and_then(Value::as_u64) == Some(request_id)
                 {
@@ -756,7 +756,7 @@ fn read_model_changed(
                         .get("message")
                         .and_then(Value::as_str)
                         .unwrap_or("unknown server error");
-                    anyhow::bail!("jcode server rejected model switch: {message}");
+                    anyhow::bail!("carpai server rejected model switch: {message}");
                 }
             }
             Err(error)
@@ -764,11 +764,11 @@ fn read_model_changed(
                     error.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) => {}
-            Err(error) => return Err(error).context("failed to read jcode server event"),
+            Err(error) => return Err(error).context("failed to read carpai server event"),
         }
     }
 
-    anyhow::bail!("timed out waiting for jcode server model switch")
+    anyhow::bail!("timed out waiting for carpai server model switch")
 }
 
 #[cfg(unix)]
@@ -787,10 +787,10 @@ fn read_model_catalog(
     while started.elapsed() < timeout {
         line.clear();
         match reader.read_line(&mut line) {
-            Ok(0) => anyhow::bail!("jcode server disconnected before loading model catalog"),
+            Ok(0) => anyhow::bail!("carpai server disconnected before loading model catalog"),
             Ok(_) => {
                 let value: Value = serde_json::from_str(line.trim())
-                    .context("failed to parse jcode server event")?;
+                    .context("failed to parse carpai server event")?;
                 if value.get("type").and_then(Value::as_str) == Some("history")
                     && value.get("id").and_then(Value::as_u64) == Some(request_id)
                 {
@@ -798,7 +798,7 @@ fn read_model_catalog(
                         send_desktop_event_ref(event_tx, event);
                         return Ok(());
                     }
-                    anyhow::bail!("jcode server returned malformed model catalog");
+                    anyhow::bail!("carpai server returned malformed model catalog");
                 }
                 if let Some(event) = desktop_event_from_server_value(&value) {
                     if !matches!(event, DesktopSessionEvent::Done) {
@@ -812,7 +812,7 @@ fn read_model_catalog(
                         .get("message")
                         .and_then(Value::as_str)
                         .unwrap_or("unknown server error");
-                    anyhow::bail!("jcode server rejected model catalog request: {message}");
+                    anyhow::bail!("carpai server rejected model catalog request: {message}");
                 }
             }
             Err(error)
@@ -820,11 +820,11 @@ fn read_model_catalog(
                     error.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) => {}
-            Err(error) => return Err(error).context("failed to read jcode server event"),
+            Err(error) => return Err(error).context("failed to read carpai server event"),
         }
     }
 
-    anyhow::bail!("timed out waiting for jcode server model catalog")
+    anyhow::bail!("timed out waiting for carpai server model catalog")
 }
 
 #[cfg(unix)]
@@ -870,7 +870,7 @@ fn drain_session_events(
             {
                 continue;
             }
-            Err(error) => return Err(error).context("failed to read jcode server event"),
+            Err(error) => return Err(error).context("failed to read carpai server event"),
             Ok(_) => {
                 if let Ok(value) = serde_json::from_str::<Value>(line.trim()) {
                     if value.get("type").and_then(Value::as_str) == Some("reloading") {
@@ -1151,14 +1151,14 @@ fn socket_path() -> PathBuf {
         return PathBuf::from(custom);
     }
     if let Ok(dir) = std::env::var("CARPAI_RUNTIME_DIR") {
-        return PathBuf::from(dir).join("jcode.sock");
+        return PathBuf::from(dir).join("carpai.sock");
     }
     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
-        return PathBuf::from(dir).join("jcode.sock");
+        return PathBuf::from(dir).join("carpai.sock");
     }
     std::env::temp_dir()
-        .join(format!("jcode-{}", runtime_user_discriminator()))
-        .join("jcode.sock")
+        .join(format!("carpai-{}", runtime_user_discriminator()))
+        .join("carpai.sock")
 }
 
 #[cfg(unix)]
@@ -1246,7 +1246,7 @@ fn terminal_command(
 }
 
 fn jcode_bin() -> String {
-    std::env::var("CARPAI_BIN").unwrap_or_else(|_| "jcode".to_string())
+    std::env::var("CARPAI_BIN").unwrap_or_else(|_| "carpai".to_string())
 }
 
 fn compact_title(title: &str) -> String {
@@ -1435,7 +1435,7 @@ mod tests {
         static ENV_LOCK: Mutex<()> = Mutex::new(());
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let socket_path = std::env::temp_dir().join(format!(
-            "jcode-desktop-worker-smoke-{}-{}.sock",
+            "carpai-desktop-worker-smoke-{}-{}.sock",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

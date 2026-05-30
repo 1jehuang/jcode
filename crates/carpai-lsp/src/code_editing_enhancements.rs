@@ -1247,7 +1247,7 @@ impl FormatCodeEngine {
     ) -> Result<String, Box<dyn std::error::Error>> {
         // 写入临时文件
         let temp_dir = std::env::temp_dir();
-        let temp_file_path = temp_dir.join("jcode_fmt_temp");
+        let temp_file_path = temp_dir.join("carpai_fmt_temp");
         
         std::fs::write(&temp_file_path, code)?;
         

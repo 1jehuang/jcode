@@ -1,11 +1,11 @@
 //! Platform setup hints shown on startup.
 //!
 //! - Windows: suggest Alt+; hotkey setup and Alacritty install.
-//! - macOS: detect suboptimal terminal and offer guided Ghostty setup via jcode.
+//! - macOS: detect suboptimal terminal and offer guided Ghostty setup via carpai.
 //! - Linux: create a .desktop launcher file.
 //!
 //! Each nudge can be dismissed permanently with "Don't ask again".
-//! State is persisted in `~/.jcode/setup_hints.json`.
+//! State is persisted in `~/.carpai/setup_hints.json`.
 
 use crate::storage;
 #[cfg(target_os = "macos")]
@@ -83,7 +83,7 @@ impl StartupHints {
 
 impl SetupHintsState {
     fn path() -> Result<PathBuf> {
-        Ok(storage::jcode_dir()?.join("setup_hints.json"))
+        Ok(storage::carpai_dir()?.join("setup_hints.json"))
     }
 
     pub fn load() -> Self {
@@ -122,7 +122,7 @@ fn is_ghostty_installed() -> bool {
 
 #[cfg(target_os = "macos")]
 fn mac_hotkey_support_dir() -> Result<PathBuf> {
-    Ok(storage::jcode_dir()?.join("hotkey"))
+    Ok(storage::carpai_dir()?.join("hotkey"))
 }
 
 #[cfg(target_os = "macos")]
@@ -206,7 +206,7 @@ fn install_macos_hotkey_listener(
     let status = std::process::Command::new("launchctl")
         .args(["load", "-w", plist_path.to_string_lossy().as_ref()])
         .status()
-        .context("failed to load jcode LaunchAgent")?;
+        .context("failed to load carpai LaunchAgent")?;
     if !status.success() {
         anyhow::bail!("launchctl load failed with exit code {:?}", status.code());
     }
@@ -220,7 +220,7 @@ fn startup_hints_for_launch(state: &SetupHintsState) -> Option<StartupHints> {
         None
     } else {
         Some(format!(
-            "Press Alt+; from anywhere to open jcode in {}.",
+            "Press Alt+; from anywhere to open carpai in {}.",
             effective_macos_terminal().label()
         ))
     };
@@ -228,7 +228,7 @@ fn startup_hints_for_launch(state: &SetupHintsState) -> Option<StartupHints> {
     let spawn_notice: Option<String> = None;
 
     if state.launch_count == 1 {
-        let mut message = "Tip: jcode is left-aligned by default. Use `/alignment centered` or press `Alt+C` to toggle left/centered for the current session.".to_string();
+        let mut message = "Tip: carpai is left-aligned by default. Use `/alignment centered` or press `Alt+C` to toggle left/centered for the current session.".to_string();
 
         if let Some(spawn_notice) = spawn_notice {
             message.push_str("\n\n");
@@ -278,7 +278,7 @@ fn read_choice() -> String {
 #[cfg(target_os = "macos")]
 fn macos_guided_ghostty_message(current_terminal: MacTerminalKind) -> String {
     format!(
-        "I want to upgrade my macOS terminal setup for jcode. Please guide me step-by-step, wait for confirmation between steps, and keep each step concise.\n\nCurrent terminal: {}\nGoal: install Ghostty and use it for jcode.\n\nPlease help me with:\n1) Detecting if Homebrew is installed (and installing it if missing)\n2) Installing Ghostty\n3) Launching Ghostty and setting it as my preferred terminal for jcode\n4) Optional: adding a macOS keyboard shortcut/launcher flow for jcode\n5) Verifying jcode runs in Ghostty and that inline images/graphics work\n\nAssume I am not an expert; provide exact commands and where to click in macOS settings when needed.",
+        "I want to upgrade my macOS terminal setup for jcode. Please guide me step-by-step, wait for confirmation between steps, and keep each step concise.\n\nCurrent terminal: {}\nGoal: install Ghostty and use it for jcode.\n\nPlease help me with:\n1) Detecting if Homebrew is installed (and installing it if missing)\n2) Installing Ghostty\n3) Launching Ghostty and setting it as my preferred terminal for jcode\n4) Optional: adding a macOS keyboard shortcut/launcher flow for jcode\n5) Verifying carpai runs in Ghostty and that inline images/graphics work\n\nAssume I am not an expert; provide exact commands and where to click in macOS settings when needed.",
         current_terminal.label()
     )
 }
@@ -313,14 +313,14 @@ fn nudge_macos_ghostty(state: &mut SetupHintsState) -> Option<String> {
         );
     } else {
         eprintln!(
-            "\x1b[36m|\x1b[0m    Ghostty offers fast rendering and great jcode UX.         \x1b[36m|\x1b[0m"
+            "\x1b[36m|\x1b[0m    Ghostty offers fast rendering and great carpai UX.         \x1b[36m|\x1b[0m"
         );
     }
     eprintln!(
         "\x1b[36m|\x1b[0m                                                             \x1b[36m|\x1b[0m"
     );
     eprintln!(
-        "\x1b[36m|\x1b[0m    Let jcode guide you through setup right now?             \x1b[36m|\x1b[0m"
+        "\x1b[36m|\x1b[0m    Let carpai guide you through setup right now?             \x1b[36m|\x1b[0m"
     );
     eprintln!(
         "\x1b[36m|\x1b[0m    \x1b[32m[y]\x1b[0m Yes      \x1b[90m[n]\x1b[0m Not now      \x1b[90m[d]\x1b[0m Don't ask again    \x1b[36m|\x1b[0m"
@@ -346,7 +346,7 @@ fn nudge_macos_ghostty(state: &mut SetupHintsState) -> Option<String> {
     }
 }
 
-/// Manual `jcode setup-hotkey` command.
+/// Manual `carpai setup-hotkey` command.
 ///
 /// Runs the full interactive setup flow regardless of launch count.
 pub fn run_setup_hotkey(_listen_macos_hotkey: bool) -> Result<()> {
@@ -361,7 +361,7 @@ pub fn run_setup_hotkey(_listen_macos_hotkey: bool) -> Result<()> {
         eprintln!("\x1b[1mjcode setup-hotkey\x1b[0m");
         eprintln!();
         eprintln!("  Preferred terminal: {}", terminal.label());
-        eprintln!("  Installing a LaunchAgent so Alt+; opens jcode from anywhere.");
+        eprintln!("  Installing a LaunchAgent so Alt+; opens carpai from anywhere.");
         eprintln!();
 
         match install_macos_hotkey_listener(Some(terminal)) {
@@ -375,7 +375,7 @@ pub fn run_setup_hotkey(_listen_macos_hotkey: bool) -> Result<()> {
                 );
                 eprintln!();
                 eprintln!(
-                    "  Press \x1b[1mAlt+;\x1b[0m from anywhere to open jcode in {}.",
+                    "  Press \x1b[1mAlt+;\x1b[0m from anywhere to open carpai in {}.",
                     installed_terminal.label()
                 );
                 return Ok(());
@@ -462,7 +462,7 @@ pub fn maybe_show_setup_hints() -> Option<StartupHints> {
     // On Windows, desktop shortcut creation shells out to PowerShell/COM and can
     // take tens of seconds or hang in some Windows Terminal/WSL launch contexts.
     // Do not run it on the critical startup path. Users can still run
-    // `jcode setup-launcher` explicitly.
+    // `carpai setup-launcher` explicitly.
 
     let startup_hints = startup_hints_for_launch(&state);
 
@@ -499,7 +499,7 @@ pub fn maybe_show_setup_hints() -> Option<StartupHints> {
     }
 }
 
-/// Manual `jcode setup-launcher` command.
+/// Manual `carpai setup-launcher` command.
 pub fn run_setup_launcher() -> Result<()> {
     #[cfg(target_os = "macos")]
     {
@@ -516,7 +516,7 @@ pub fn run_setup_launcher() -> Result<()> {
                     app_dir.display()
                 );
                 eprintln!(
-                    "  \x1b[32m✓\x1b[0m Spotlight/Launchpad/Dock will launch jcode in {}",
+                    "  \x1b[32m✓\x1b[0m Spotlight/Launchpad/Dock will launch carpai in {}",
                     terminal.label()
                 );
                 eprintln!();
@@ -537,10 +537,10 @@ pub fn run_setup_launcher() -> Result<()> {
     }
 }
 
-/// Create a desktop shortcut/launcher for jcode.
+/// Create a desktop shortcut/launcher for carpai.
 ///
 /// - Windows: creates a .lnk shortcut on the Desktop
-/// - macOS: creates a jcode.app bundle in ~/Applications/
+/// - macOS: creates a carpai.app bundle in ~/Applications/
 fn create_desktop_shortcut(state: &mut SetupHintsState) -> Result<()> {
     #[cfg(windows)]
     {

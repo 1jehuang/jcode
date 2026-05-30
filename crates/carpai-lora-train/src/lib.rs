@@ -1,10 +1,10 @@
-//! # jcode-lora-train
+//! # carpai-lora-train
 //! Qwen 代码补全 LoRA — 数据采集 + 训练管线 + 推理适配器
 //!
 //! ## 流程
 //! 1. 采集: 用户每次接受/拒绝补全时，记录 (before, after, accepted) 三元组
 //! 2. 训练: Python 脚本读取数据 -> unsloth LoRA -> 输出 adapter
-//! 3. 推理: jcode 在补全时加载 LoRA adapter -> Qwen 补全更精准
+//! 3. 推理: carpai 在补全时加载 LoRA adapter -> Qwen 补全更精准
 
 mod collector;
 mod inference;

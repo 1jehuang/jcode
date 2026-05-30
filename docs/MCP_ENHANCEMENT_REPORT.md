@@ -63,7 +63,7 @@
   - `--auto-connect`: 自动连接已配置的 MCP Server
   - `--status`: 仅显示状态后退出
 
-### 6. `crates/jcode-ide-integration/src/mcp_ide_bridge.rs` — IDE 桥接 RPC
+### 6. `crates/carpai-ide-integration/src/mcp_ide_bridge.rs` — IDE 桥接 RPC
 
 **改进**:
 - 新增 `reqwest::Client` 字段，存储 HTTP 客户端

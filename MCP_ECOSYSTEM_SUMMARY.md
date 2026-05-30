@@ -76,8 +76,8 @@
 | Rust MCP 实现 | Claude 内部 | Cursor 内部 | 自建 16 模块 | 自建 16 模块 + SDK |
 | Docker 部署 | N/A | N/A | ❌ | ✅ Compose + Dockerfile |
 | K8s 部署 | N/A | N/A | ❌ | ✅ Deployment + Ingress |
-| CLI 配置管理 | `claude mcp add` | UI设置 | ❌ 占位 | ✅ `jcode mcp add/list/...` |
-| Claude Desktop 导入 | N/A | N/A | ❌ | ✅ `jcode mcp import-desktop` |
+| CLI 配置管理 | `claude mcp add` | UI设置 | ❌ 占位 | ✅ `carpai mcp add/list/...` |
+| Claude Desktop 导入 | N/A | N/A | ❌ | ✅ `carpai mcp import-desktop` |
 | IDE 配置兼容 | `.claude/mcp.json` | `.cursor/mcp.json` | ❌ | ✅ `.jcode/mcp.json` + `.vscode/mcp.json` |
 | SSL/TLS | 部分 | 部分 | ❌ | ✅ PostgreSQL SSL |
 | 离线回退 | ❌ | ❌ | ❌ | ✅ PostgreSQL→SQLite |

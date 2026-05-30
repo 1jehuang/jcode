@@ -15,7 +15,7 @@ impl TestHomeGuard {
     fn new() -> Self {
         let lock = lock_env();
         let temp_home = tempfile::Builder::new()
-            .prefix("jcode-server-debug-testers-home-")
+            .prefix("carpai-server-debug-testers-home-")
             .tempdir()
             .expect("create temp home");
         let prev_home = std::env::var_os("CARPAI_HOME");
@@ -65,8 +65,8 @@ fn load_testers_returns_empty_for_missing_or_empty_manifest() {
             .is_empty()
     );
 
-    let manifest_path = crate::storage::jcode_dir()
-        .expect("jcode dir")
+    let manifest_path = crate::storage::carpai_dir()
+        .expect("carpai dir")
         .join("testers.json");
     std::fs::write(&manifest_path, "").expect("write empty manifest");
     assert!(

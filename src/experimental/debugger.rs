@@ -331,9 +331,9 @@ impl DebugClient {
 
     async fn send_initialize(&mut self) -> Result<Value> {
         let args = json!({
-            "clientID": "jcode",
-            "clientName": "jcode-debugger",
-            "adapterID": "jcode",
+            "clientID": "carpai",
+            "clientName": "carpai-debugger",
+            "adapterID": "carpai",
             "linesStartAt1": true,
             "columnsStartAt1": true,
             "supportsProgressReporting": true,

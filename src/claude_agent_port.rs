@@ -236,7 +236,7 @@ pub async fn agent_loop(
 
 /// 模拟 LLM 调用 (实际项目中替换为真实的 Provider 调用)
 async fn simulate_llm_call(state: &AgentState, config: &AgentLoopConfig) -> Result<String, String> {
-    // 在真实实现中，这里调用 jcode-llm 的 Provider
+    // 在真实实现中，这里调用 carpai-llm 的 Provider
     let _ = config;
     Ok(format!("[Turn {}] I analyzed the request...", state.turn))
 }

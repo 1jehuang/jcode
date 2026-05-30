@@ -218,7 +218,7 @@ pub fn render_markdown(
 }
 
 fn state_path() -> Result<std::path::PathBuf> {
-    Ok(crate::storage::jcode_dir()?.join(CATCHUP_STATE_FILE))
+    Ok(crate::storage::carpai_dir()?.join(CATCHUP_STATE_FILE))
 }
 
 fn load_seen_state() -> PersistedCatchupState {

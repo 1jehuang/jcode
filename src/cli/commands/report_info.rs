@@ -336,7 +336,7 @@ async fn run_auth_doctor_validation(
         Ok(Ok(())) => "validation passed".to_string(),
         Ok(Err(err)) => err.to_string(),
         Err(_) => format!(
-            "validation timed out after {}s; run `jcode auth-test --provider {}` for detailed output",
+            "validation timed out after {}s; run `carpai auth-test --provider {}` for detailed output",
             AUTH_DOCTOR_VALIDATION_TIMEOUT_SECS, provider.id
         ),
     }
@@ -448,8 +448,8 @@ pub(super) async fn run_usage_command(emit_json: bool) -> Result<()> {
         println!("No connected providers");
         println!();
         println!("Next steps:");
-        println!("- Use `jcode login --provider claude` to connect Claude OAuth.");
-        println!("- Use `jcode login --provider openai` to connect ChatGPT / Codex OAuth.");
+        println!("- Use `carpai login --provider claude` to connect Claude OAuth.");
+        println!("- Use `carpai login --provider openai` to connect ChatGPT / Codex OAuth.");
         return Ok(());
     }
 
@@ -508,7 +508,7 @@ fn select_auth_doctor_providers(
         let provider =
             crate::provider_catalog::resolve_login_provider(provider_arg).ok_or_else(|| {
                 anyhow::anyhow!(
-                    "Unknown provider '{}'. Use `jcode provider list` to see valid provider ids.",
+                    "Unknown provider '{}'. Use `carpai provider list` to see valid provider ids.",
                     provider_arg
                 )
             })?;

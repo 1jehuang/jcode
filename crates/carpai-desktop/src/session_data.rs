@@ -41,7 +41,7 @@ fn load_recent_session_cards_with_limit(limit: usize) -> Result<Vec<SessionCard>
             Ok(Some(card)) => cards.push(card),
             Ok(None) => {}
             Err(error) => eprintln!(
-                "jcode-desktop: skipped session {}: {error:#}",
+                "carpai-desktop: skipped session {}: {error:#}",
                 candidate.path.display()
             ),
         }
@@ -126,14 +126,14 @@ fn load_session_card(path: &Path) -> Result<Option<SessionCard>> {
 }
 
 fn jcode_sessions_dir() -> Result<PathBuf> {
-    let jcode_home = match std::env::var_os("CARPAI_HOME") {
+    let carpai_home = match std::env::var_os("CARPAI_HOME") {
         Some(path) => PathBuf::from(path),
         None => std::env::var_os("HOME")
             .map(PathBuf::from)
             .context("HOME is not set")?
             .join(".carpai"),
     };
-    Ok(jcode_home.join("sessions"))
+    Ok(carpai_home.join("sessions"))
 }
 
 fn string_field(value: &Value, field: &str) -> Option<String> {

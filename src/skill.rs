@@ -71,9 +71,9 @@ impl SkillRegistry {
     }
 
     /// Import skills from Claude Code and Codex CLI on first run.
-    /// Only runs if ~/.jcode/skills/ doesn't exist yet.
+    /// Only runs if ~/.carpai/skills/ doesn't exist yet.
     fn import_from_external() {
-        let jcode_skills = match crate::storage::jcode_dir() {
+        let jcode_skills = match crate::storage::carpai_dir() {
             Ok(dir) => dir.join("skills"),
             Err(_) => return,
         };
@@ -211,9 +211,9 @@ impl SkillRegistry {
 
         let mut registry = Self::default();
 
-        // Load from ~/.jcode/skills/ (jcode's own global skills)
-        if let Ok(jcode_dir) = crate::storage::jcode_dir() {
-            let jcode_skills = jcode_dir.join("skills");
+        // Load from ~/.carpai/skills/ (carpai's own global skills)
+        if let Ok(carpai_dir) = crate::storage::carpai_dir() {
+            let jcode_skills = carpai_dir.join("skills");
             if jcode_skills.exists() {
                 registry.load_from_dir(&jcode_skills)?;
             }
@@ -230,7 +230,7 @@ impl SkillRegistry {
     }
 
     fn load_project_local_dirs(&mut self, working_dir: Option<&Path>) -> Result<()> {
-        // Load from ./.jcode/skills/ (project-local jcode skills)
+        // Load from ./.carpai/skills/ (project-local carpai skills)
         let local_jcode = Self::project_local_dir(working_dir, ".jcode");
         if local_jcode.exists() {
             self.load_from_dir(&local_jcode)?;
@@ -358,15 +358,15 @@ impl SkillRegistry {
 
         let mut count = 0;
 
-        // Load from ~/.jcode/skills/ (jcode's own global skills)
-        if let Ok(jcode_dir) = crate::storage::jcode_dir() {
-            let jcode_skills = jcode_dir.join("skills");
+        // Load from ~/.carpai/skills/ (carpai's own global skills)
+        if let Ok(carpai_dir) = crate::storage::carpai_dir() {
+            let jcode_skills = carpai_dir.join("skills");
             if jcode_skills.exists() {
                 count += self.load_from_dir_count(&jcode_skills)?;
             }
         }
 
-        // Load from ./.jcode/skills/ (project-local jcode skills)
+        // Load from ./.carpai/skills/ (project-local carpai skills)
         let local_jcode = Self::project_local_dir(working_dir, ".jcode");
         if local_jcode.exists() {
             count += self.load_from_dir_count(&local_jcode)?;

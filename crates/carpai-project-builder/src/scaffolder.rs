@@ -53,7 +53,7 @@ impl ProjectScaffolder {
             files.insert("openapi.yaml".into(), self.generate_swagger());
         }
 
-        // 4. CI/CD 配置 (委托给 jcode-ci-generator)
+        // 4. CI/CD 配置 (委托给 carpai-ci-generator)
         if self.config.with_ci {
             files.insert(".gitlab-ci.yml".into(), self.generate_gitlab_ci());
         }

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// Main jcode configuration structure
+/// Main carpai configuration structure
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CarpaiConfig {
     /// LLM provider settings
@@ -616,7 +616,7 @@ impl ConfigProfile {
             }
             Self::Production => {
                 config.logging.level = "warn".to_string();
-                config.logging.log_file = Some("jcode-production.log".to_string());
+                config.logging.log_file = Some("carpai-production.log".to_string());
                 config.logging.json_format = true;
                 config.performance.enable_cache = true;
                 config.performance.cache_ttl_secs = 600; // 10 minutes

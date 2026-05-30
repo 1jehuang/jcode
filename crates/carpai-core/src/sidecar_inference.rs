@@ -274,7 +274,7 @@ impl InferenceBackend for SidecarInferenceBackend {
     }
 
     fn base_engine(&self) -> Arc<dyn InferenceEngine> {
-        // Simple stub — production codebase uses jcode-provider-core
+        // Simple stub — production codebase uses carpai-provider-core
         Arc::new(StubEngine {
             model: self.model.clone(),
         })

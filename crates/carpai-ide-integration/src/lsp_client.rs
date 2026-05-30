@@ -332,7 +332,7 @@ impl LspClient for StdioLspClient {
                     ..Default::default()
                 })),
                 diagnostic_provider: Some(DiagnosticRegistrationOptions {
-                    identifier: Some("jcode".to_string()),
+                    identifier: Some("carpai".to_string()),
                     inter_file_dependencies: Some(true),
                     workspace_diagnostics: Some(true),
                     ..Default::default()

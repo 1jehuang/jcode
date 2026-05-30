@@ -192,7 +192,7 @@ src/crdt/
 
 **Step 1**: 添加依赖
 ```toml
-# crates/jcode-crdt-engine/Cargo.toml
+# crates/carpai-crdt-engine/Cargo.toml
 [dependencies]
 yrs = "0.17"
 serde = { version = "1", features = ["derive"] }
@@ -201,7 +201,7 @@ tokio = { version = "1", features = ["sync"] }
 
 **Step 2**: 创建Yrs包装器
 ```rust
-// crates/jcode-crdt-engine/src/yrs_engine.rs
+// crates/carpai-crdt-engine/src/yrs_engine.rs
 use yrs::{Doc, Text, Map, Array, Update};
 use std::sync::Arc;
 
@@ -279,7 +279,7 @@ pub use sequence_crdt::SequenceCrdt as CollaborationEngine;  // 向后兼容
 #### Phase 2: 并发测试 (1周)
 
 ```rust
-// crates/jcode-crdt-engine/tests/concurrent_test.rs
+// crates/carpai-crdt-engine/tests/concurrent_test.rs
 use tokio::task;
 use yrs::Doc;
 

@@ -180,7 +180,7 @@ impl AuditEvent {
 }
 ```
 
-**Action Item**: Enhance existing audit logger in `crates/jcode-enterprise-server/src/audit/mod.rs`
+**Action Item**: Enhance existing audit logger in `crates/carpai-enterprise-server/src/audit/mod.rs`
 - Add cryptographic sealing
 - Implement tamper detection
 - Add retention policy enforcement (7 years for SOC2)
@@ -500,7 +500,7 @@ impl KeyManager {
 
 **Implementation**:
 ```yaml
-# kubernetes/hpa/jcode-server-hpa.yaml
+# kubernetes/hpa/carpai-server-hpa.yaml
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:

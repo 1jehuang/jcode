@@ -81,7 +81,7 @@
 ---
 
 #### 3. LSP服务器
-**文件**: `crates/jcode-lsp/src/lib.rs`
+**文件**: `crates/carpai-lsp/src/lib.rs`
 
 **实现状态**:
 ```rust

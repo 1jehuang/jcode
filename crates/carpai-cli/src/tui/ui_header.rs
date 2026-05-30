@@ -331,9 +331,9 @@ fn semver_minor() -> String {
 
 #[cfg(test)]
 fn version_display_candidates() -> Vec<String> {
-    let full = format!("jcode {}", semver());
-    let core = format!("jcode {}", semver_core());
-    let minor = format!("jcode {}", semver_minor());
+    let full = format!("carpai {}", semver());
+    let core = format!("carpai {}", semver_core());
+    let minor = format!("carpai {}", semver_minor());
     let shortest = semver_minor();
     vec![full, core, minor, shortest]
 }
@@ -744,7 +744,7 @@ mod tests {
         }
     }
 
-    fn ensure_test_jcode_home_if_unset() {
+    fn ensure_test_carpai_home_if_unset() {
         static TEST_HOME: OnceLock<std::path::PathBuf> = OnceLock::new();
 
         if std::env::var_os("CARPAI_HOME").is_some() {
@@ -752,7 +752,7 @@ mod tests {
         }
 
         let path = TEST_HOME.get_or_init(|| {
-            let path = std::env::temp_dir().join(format!("jcode-test-home-{}", std::process::id()));
+            let path = std::env::temp_dir().join(format!("carpai-test-home-{}", std::process::id()));
             let _ = std::fs::create_dir_all(&path);
             path
         });
@@ -760,7 +760,7 @@ mod tests {
     }
 
     fn create_test_app() -> crate::tui::app::App {
-        ensure_test_jcode_home_if_unset();
+        ensure_test_carpai_home_if_unset();
 
         let provider: Arc<dyn Provider> = Arc::new(MockProvider);
         let rt = tokio::runtime::Runtime::new().expect("test runtime");

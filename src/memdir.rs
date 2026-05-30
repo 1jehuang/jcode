@@ -4,7 +4,7 @@
 //! 每个记忆条目是一个独立文件，按类别/时间分目录组织。
 //!
 //! ```
-//! ~/.jcode/memdir/
+//! ~/.carpai/memdir/
 //! ├── projects/
 //! │   ├── carpai/
 //! │   │   ├── 2026-05-23_architecture-decision.md

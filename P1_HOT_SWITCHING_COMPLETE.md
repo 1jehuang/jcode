@@ -2,7 +2,7 @@
 
 **Date**: 2026-05-21
 **Status**: ✅ **COMPLETED**
-**Module**: `crates/jcode-cpu-inference/src/graceful_manager.rs`
+**Module**: `crates/carpai-cpu-inference/src/graceful_manager.rs`
 
 ---
 

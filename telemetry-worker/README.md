@@ -1,4 +1,4 @@
-# jcode Telemetry Worker
+# carpai Telemetry Worker
 
 Cloudflare Worker that receives anonymous telemetry events from jcode.
 

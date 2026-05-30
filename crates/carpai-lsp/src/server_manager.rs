@@ -1,7 +1,7 @@
 //! LSP Server Manager — 多语言 Server 生命周期管理
 //!
 //! ## 整合来源
-//! - **jcode-lsp/server_manager.rs**: LanguageId 枚举、ServerConfig、LspOperations trait
+//! - **carpai-lsp/server_manager.rs**: LanguageId 枚举、ServerConfig、LspOperations trait
 //! - **ide-integration/lsp_client.rs**: 12 种语言内置配置、扩展名路由
 //! - **src/lsp_client.rs**: server_for_file 路由逻辑
 //!
@@ -123,7 +123,7 @@ impl Default for ServerConfig {
     }
 }
 
-/// 内置 Server 配置表 — 整合自 ide-integration 和 jcode-lsp
+/// 内置 Server 配置表 — 整合自 ide-integration 和 carpai-lsp
 ///
 /// 对标 Claude Code 的自动发现机制，但使用静态配置更可靠
 fn builtin_server_configs() -> Vec<ServerConfig> {
@@ -337,7 +337,7 @@ impl LspServerManager {
     /// 这是核心路由方法！整合了三套实现的逻辑：
     /// - src/lsp_client.rs: server_for_file() 扩展名匹配
     /// - ide-integration: get_client_for_file() 路由
-    /// - jcode-lsp: get_or_start_server_for_file() 懒加载
+    /// - carpai-lsp: get_or_start_server_for_file() 懒加载
     pub async fn get_or_start_server_for_file(
         &self,
         file_path: &str,
@@ -473,7 +473,7 @@ impl LspServerManager {
     /// 从文件路径推断语言
     ///
     /// 整合了三套实现的语言检测逻辑：
-    /// - jcode-lsp: detect_language_from_path()
+    /// - carpai-lsp: detect_language_from_path()
     /// - ide-integration: get_builtin_lsp_servers() 扩展名映射
     /// - src/lsp_client.rs: server_for_file() 扩展名查找
     fn detect_language_from_path(path: &str) -> LanguageId {

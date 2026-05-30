@@ -104,10 +104,10 @@ impl NotificationDispatcher {
 
     /// Send a permission request notification (high priority).
     pub fn dispatch_permission_request(&self, action: &str, description: &str, request_id: &str) {
-        let title = format!("jcode: permission needed ({})", action);
-        let safe_body = "An ambient action needs your approval. Open jcode to review.".to_string();
+        let title = format!("carpai: permission needed ({})", action);
+        let safe_body = "An ambient action needs your approval. Open carpai to review.".to_string();
         let detailed_body = format!(
-            "Action: {}\n{}\n\nRequest ID: {}\nReview in jcode to approve or deny.",
+            "Action: {}\n{}\n\nRequest ID: {}\nReview in carpai to approve or deny.",
             action, description, request_id
         );
 
@@ -116,7 +116,7 @@ impl NotificationDispatcher {
             .config
             .email_from
             .as_deref()
-            .unwrap_or("jcode@localhost");
+            .unwrap_or("carpai@localhost");
         let email_html = build_permission_email_html(action, description, request_id, reply_to);
 
         self.send_all_with_email_override(
@@ -420,7 +420,7 @@ fn format_cycle_body_safe(transcript: &AmbientTranscript) -> String {
         ));
     }
 
-    lines.push("Check jcode for full details.".to_string());
+    lines.push("Check carpai for full details.".to_string());
     lines.join("\n")
 }
 
@@ -493,7 +493,7 @@ mod tests {
         let body = format_cycle_body_safe(&transcript);
         assert!(body.contains("Memories modified: 3"));
         assert!(body.contains("Compactions: 1"));
-        assert!(body.contains("Check jcode for full details"));
+        assert!(body.contains("Check carpai for full details"));
         // Safe body must NOT include model-generated summary
         assert!(!body.contains("Cleaned up"));
         assert!(!body.contains("permission"));
@@ -546,7 +546,7 @@ mod tests {
 
         let safe = format_cycle_body_safe(&transcript);
         assert!(safe.contains("2 permission request(s) pending"));
-        assert!(safe.contains("Check jcode for full details"));
+        assert!(safe.contains("Check carpai for full details"));
 
         let detailed = format_cycle_body_detailed(&transcript);
         assert!(detailed.contains("2 permission request(s) pending"));

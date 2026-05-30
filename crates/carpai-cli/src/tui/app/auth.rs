@@ -42,19 +42,19 @@ impl App {
             );
             if let Some(target) = callback_target {
                 notices.push(format!(
-                    "Local callback target `{}` is unavailable, so jcode is using manual-safe paste completion instead.",
+                    "Local callback target `{}` is unavailable, so carpai is using manual-safe paste completion instead.",
                     target
                 ));
             } else {
                 notices.push(
-                    "The local callback listener is unavailable, so jcode is using manual-safe paste completion instead."
+                    "The local callback listener is unavailable, so carpai is using manual-safe paste completion instead."
                         .to_string(),
                 );
             }
         }
         if !notices.is_empty() {
             notices.push(format!(
-                "If login still fails, run `jcode auth doctor {}` for a guided diagnosis.",
+                "If login still fails, run `carpai auth doctor {}` for a guided diagnosis.",
                 provider_id
             ));
         }
@@ -158,7 +158,7 @@ impl App {
             ));
         }
         message.push_str(
-            "\nUse `/login <provider>` to authenticate. `/login jcode` is for curated jcode subscription access; `/account` opens the provider/account management center, `/account <provider> settings` shows provider-specific controls, and `/auth doctor` or `/account <provider> doctor` shows recovery steps.",
+            "\nUse `/login <provider>` to authenticate. `/login jcode` is for curated carpai subscription access; `/account` opens the provider/account management center, `/account <provider> settings` shows provider-specific controls, and `/auth doctor` or `/account <provider> doctor` shows recovery steps.",
         );
         self.push_display_message(DisplayMessage::system(message));
     }
@@ -260,12 +260,12 @@ impl App {
         self.push_display_message(DisplayMessage::system(
             "**Jcode Subscription Login**\n\n\
              This doesn't exist yet.\n\n\
-             This would be a jcode subscription for a curated list of models chosen for good compatibility with jcode. It would work similarly to OpenRouter, but jcode would pick the best model/provider routes by balancing price, performance, KV cache support, latency, and throughput. Right now, the model of choice would be DeepSeek V4 Pro.\n\n\
-             The goal would be to maximize the amount of token usage you get for your subscription. The plan is to stay around zero profit until jcode can beat raw API prices while providing some level of competitive subsidization. This subscription would be required for the mobile app version.\n\n\
+             This would be a carpai subscription for a curated list of models chosen for good compatibility with jcode. It would work similarly to OpenRouter, but carpai would pick the best model/provider routes by balancing price, performance, KV cache support, latency, and throughput. Right now, the model of choice would be DeepSeek V4 Pro.\n\n\
+             The goal would be to maximize the amount of token usage you get for your subscription. The plan is to stay around zero profit until carpai can beat raw API prices while providing some level of competitive subsidization. This subscription would be required for the mobile app version.\n\n\
              If you are interested in this, please send feedback letting me know."
                 .to_string(),
         ));
-        self.set_status_notice("Login: jcode unavailable");
+        self.set_status_notice("Login: carpai unavailable");
     }
 
     pub(super) fn start_claude_login_for_account(&mut self, label: &str) {
@@ -930,7 +930,7 @@ impl App {
         let provider_id = openai_compatible_profile
             .map(|profile| profile.id.to_string())
             .unwrap_or_else(|| match key_name {
-                crate::subscription_catalog::CARPAI_API_KEY_ENV => "jcode".to_string(),
+                crate::subscription_catalog::CARPAI_API_KEY_ENV => "carpai".to_string(),
                 "OPENROUTER_API_KEY" => "openrouter".to_string(),
                 _ => provider.to_ascii_lowercase().replace(' ', "-"),
             });
@@ -960,7 +960,7 @@ impl App {
             "**Cursor API Key**\n\n\
              Get your API key from: https://cursor.com/settings\n\
              (Dashboard > Integrations > User API Keys)\n\n\
-             jcode will save it securely and use the native Cursor HTTPS transport.\n\n\
+             carpai will save it securely and use the native Cursor HTTPS transport.\n\n\
              **Paste your API key below**, or type `/cancel` to abort."
                 .to_string(),
         ));
@@ -1698,7 +1698,7 @@ impl App {
                             success: true,
                             message: "**Cursor API key saved.**\n\n\
                              Stored at `~/.config/jcode/cursor.env`.\n\
-                             jcode will use it with the native Cursor HTTPS transport."
+                             carpai will use it with the native Cursor HTTPS transport."
                                 .to_string(),
                         }));
                     }
@@ -1888,7 +1888,7 @@ impl App {
                                             provider: provider_label.clone(),
                                             success: false,
                                             message: format!(
-                                                "Fetched the model catalog, but it contained no selectable {} models and failed to switch to the documented default `{}`: {}\n\nRun `/refresh-model-list` to retry model discovery, then `jcode auth status` and `jcode auth doctor` for a structured diagnosis.",
+                                                "Fetched the model catalog, but it contained no selectable {} models and failed to switch to the documented default `{}`: {}\n\nRun `/refresh-model-list` to retry model discovery, then `carpai auth status` and `carpai auth doctor` for a structured diagnosis.",
                                                 provider_label,
                                                 default_model,
                                                 error
@@ -1904,7 +1904,7 @@ impl App {
                                     success: false,
                                     message:
                                         format!(
-                                            "Fetched the model catalog, but it contained no selectable {} models. Run `/refresh-model-list` to retry model discovery, then `jcode auth status` and `jcode auth doctor` for a structured diagnosis.",
+                                            "Fetched the model catalog, but it contained no selectable {} models. Run `/refresh-model-list` to retry model discovery, then `carpai auth status` and `carpai auth doctor` for a structured diagnosis.",
                                             provider_label
                                         ),
                                 },

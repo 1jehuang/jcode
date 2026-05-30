@@ -120,7 +120,7 @@ struct LoadCodeAssistResponse {
 }
 
 pub fn tokens_path() -> Result<std::path::PathBuf> {
-    Ok(crate::storage::jcode_dir()?.join("antigravity_oauth.json"))
+    Ok(crate::storage::carpai_dir()?.join("antigravity_oauth.json"))
 }
 
 pub fn load_tokens() -> Result<AntigravityTokens> {
@@ -129,7 +129,7 @@ pub fn load_tokens() -> Result<AntigravityTokens> {
         crate::storage::harden_secret_file_permissions(&path);
         return crate::storage::read_json(&path).map_err(|_| {
             anyhow::anyhow!(
-                "No Antigravity tokens found. Run `jcode login --provider antigravity`."
+                "No Antigravity tokens found. Run `carpai login --provider antigravity`."
             )
         });
     }
@@ -144,7 +144,7 @@ pub fn load_tokens() -> Result<AntigravityTokens> {
         });
     }
 
-    anyhow::bail!("No Antigravity tokens found. Run `jcode login --provider antigravity`.");
+    anyhow::bail!("No Antigravity tokens found. Run `carpai login --provider antigravity`.");
 }
 
 pub fn save_tokens(tokens: &AntigravityTokens) -> Result<()> {
@@ -312,7 +312,7 @@ async fn manual_login(
         let _ = open::that(auth_url);
     }
     eprintln!(
-        "After approving access, paste the full callback URL (or query string) here so jcode can verify the login state.\n"
+        "After approving access, paste the full callback URL (or query string) here so carpai can verify the login state.\n"
     );
     eprintln!(
         "If the browser shows a local callback error, copy the full URL from the address bar before closing the tab.\n"

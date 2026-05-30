@@ -25,9 +25,9 @@ use tracing::{error, info, warn};
 pub struct EnterpriseServerState {
     /// 配置
     pub config: Arc<EnterpriseConfig>,
-    /// JWT 管理器（来自 crates/jcode-auth）
+    /// JWT 管理器（来自 crates/carpai-auth）
     pub jwt_manager: Arc<RwLock<JwtManager>>,
-    /// RBAC 权限引擎（来自 crates/jcode-auth）
+    /// RBAC 权限引擎（来自 crates/carpai-auth）
     pub rbac_engine: Arc<RwLock<RbacEngine>>,
     /// 用户存储
     pub users: Arc<RwLock<HashMap<String, User>>>,

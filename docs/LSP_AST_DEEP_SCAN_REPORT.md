@@ -1,4 +1,4 @@
-# jcode LSP/AST 深度扫描分析报告 & 实施计划
+# carpai LSP/AST 深度扫描分析报告 & 实施计划
 
 > **版本**: v1.0  
 > **日期**: 2026-05-11  
@@ -40,7 +40,7 @@
 | **gRPC 集成层** | 32.5% | 🔄 进行中 | +1200+ 行 |
 
 **总计**: **~6,470 行工业级 Rust 代码**  
-**编译状态**: ✅ **0 errors, 30 warnings** (jcode-lsp crate)
+**编译状态**: ✅ **0 errors, 30 warnings** (carpai-lsp crate)
 
 ---
 
@@ -109,7 +109,7 @@ graph TD
 
 ### 1️⃣ Transport Layer (transport.rs)
 
-**文件位置**: `crates/jcode-lsp/src/transport.rs`  
+**文件位置**: `crates/carpai-lsp/src/transport.rs`  
 **代码量**: ~450 行  
 **状态**: ✅ **生产就绪**
 
@@ -159,7 +159,7 @@ pub struct JsonRpcResponse {
 
 ### 2️⃣ LSP Client Core (client.rs)
 
-**文件位置**: `crates/jcode-lsp/src/client.rs`  
+**文件位置**: `crates/carpai-lsp/src/client.rs`  
 **代码量**: ~890 行  
 **状态**: ✅ **生产就绪**
 
@@ -264,7 +264,7 @@ impl LspClient {
 
 ### 3️⃣ Server Manager (server_manager.rs)
 
-**文件位置**: `crates/jcode-lsp/src/server_manager.rs`  
+**文件位置**: `crates/carpai-lsp/src/server_manager.rs`  
 **代码量**: ~760 行  
 **状态**: ✅ **生产就绪**
 
@@ -350,7 +350,7 @@ impl LspServerManager {
 
 ### 4️⃣ Cache System (cache.rs)
 
-**文件位置**: `crates/jcode-lsp/src/cache.rs`  
+**文件位置**: `crates/carpai-lsp/src/cache.rs`  
 **代码量**: ~340 行  
 **状态**: ⚠️ **需优化 (95%)**
 
@@ -419,7 +419,7 @@ fn generate_cache_key(operation: &str, params: &Value) -> String {
 
 ### 5️⃣ Document Sync (document_sync.rs)
 
-**文件位置**: `crates/jcode-lsp/src/document_sync.rs`  
+**文件位置**: `crates/carpai-lsp/src/document_sync.rs`  
 **代码量**: ~520 行  
 **状态**: ⚠️ **兼容性问题 (85%)**
 
@@ -516,7 +516,7 @@ TextDocumentSyncKind::INCREMENTAL  // 公共常量
 
 ### 6️⃣ Diagnostics Stream (diagnostics.rs)
 
-**文件位置**: `crates/jcode-lsp/src/diagnostics.rs`  
+**文件位置**: `crates/carpai-lsp/src/diagnostics.rs`  
 **代码量**: ~480 行  
 **状态**: ⚠️ **兼容性问题 (80%)**
 
@@ -609,7 +609,7 @@ let severity_value = match *severity {
 
 ### 7️⃣ Completion Engine (completion.rs)
 
-**文件位置**: `crates/jcode-lsp/src/completion.rs`  
+**文件位置**: `crates/carpai-lsp/src/completion.rs`  
 **代码量**: ~650 行  
 **状态**: ⚠️ **兼容性问题 (75%)**
 
@@ -716,7 +716,7 @@ item.item.label.clone()
 
 ### 8️⃣ Performance Monitor (performance.rs)
 
-**文件位置**: `crates/jcode-lsp/src/performance.rs`  
+**文件位置**: `crates/carpai-lsp/src/performance.rs`  
 **代码量**: ~420 行  
 **状态**: ⚠️ **借用问题 (70%)**
 
@@ -825,7 +825,7 @@ if current_len > max_size {
 
 ### 9️⃣ AST Operations (ast_operations.rs)
 
-**文件位置**: `crates/jcode-lsp/src/ast_operations.rs`  
+**文件位置**: `crates/carpai-lsp/src/ast_operations.rs`  
 **代码量**: ~760 行  
 **状态**: 🔧 **基础实现 (60%)**
 
@@ -856,7 +856,7 @@ if current_len > max_size {
 
 ### vs Cursor
 
-| 能力维度 | Cursor | jcode (当前) | 差距 | 优先级 |
+| 能力维度 | Cursor | carpai (当前) | 差距 | 优先级 |
 |----------|--------|--------------|------|--------|
 | **代码导航** | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐ | 小 | P0 |
 | - Go to Definition | ✅ | ✅ | - | - |
@@ -884,7 +884,7 @@ if current_len > max_size {
 
 ### vs Claude Code
 
-| 能力维度 | Claude Code | jcode (当前) | 差距 | 优先级 |
+| 能力维度 | Claude Code | carpai (当前) | 差距 | 优先级 |
 |----------|-------------|--------------|------|--------|
 | **LSP Integration** | ⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ | **超越** | - |
 | - Multi-server support | ⚠️ 单服务器 | ✅ 多语言 | **优势** | - |
@@ -901,12 +901,12 @@ if current_len > max_size {
 
 ### 总结
 
-**jcode 的优势**:
+**carpai 的优势**:
 - ✅ 更强的 LSP 架构（多语言、多服务器、三层降级）
 - ✅ 更好的工程化（Rust 类型安全、async/await、错误处理）
 - ✅ 更灵活的扩展性（trait 抽象、插件化设计）
 
-**jcode 的劣势**:
+**carpai 的劣势**:
 - ❌ 缺乏 AI 辅助（无语义理解）
 - ❌ AST 操作基于 Regex（不够精确）
 - ❌ 性能优化不足（无后台索引）
@@ -996,7 +996,7 @@ root_uri: root_uri.or_else(|| ...),  // InitializeParams.root_uri 已废弃
 // ✅ 替代方案: 使用 workspace_folders
 workspace_folders: Some(vec![WorkspaceFolder {
     uri: Url::from_file_path(workspace_path).ok()?,
-    name: "jcode-workspace".to_string(),
+    name: "carpai-workspace".to_string(),
 }]),
 ```
 
@@ -1330,7 +1330,7 @@ async fn xxx_rpc(&self, req: tonic::Request<proto::XxxRequest>)
 
 ### Phase 4: rust-analyzer 集成测试 (预计 2-3 小时)
 
-**目标**: 验证 jcode LSP 引擎与 rust-analyzer 的互操作性
+**目标**: 验证 carpai LSP 引擎与 rust-analyzer 的互操作性
 
 #### 测试环境准备
 
@@ -1735,7 +1735,7 @@ async fn test_graceful_degradation() {
 
 ### B. 依赖清单
 
-#### crates/jcode-lsp/Cargo.toml
+#### crates/carpai-lsp/Cargo.toml
 
 ```toml
 [dependencies]
@@ -1762,7 +1762,7 @@ criterion = "0.5"
 
 ### C. 配置示例
 
-#### jcode-lsp 配置 (config.toml)
+#### carpai-lsp 配置 (config.toml)
 
 ```toml
 [lsp]

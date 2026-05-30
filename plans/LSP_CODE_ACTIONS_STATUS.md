@@ -11,7 +11,7 @@
 
 #### 1. LSP客户端实现 (60%完成)
 
-**文件**: `crates/jcode-lsp/src/client.rs` (Line 951-981)
+**文件**: `crates/carpai-lsp/src/client.rs` (Line 951-981)
 
 ```rust
 ✅ code_action() 方法已实现
@@ -155,7 +155,7 @@
 
 #### Day 1-2: 创建Code Action Handler
 
-**实现位置**: `crates/jcode-lsp/src/code_action_handler.rs` (新建)
+**实现位置**: `crates/carpai-lsp/src/code_action_handler.rs` (新建)
 
 ```rust
 use lsp_types::{CodeAction, CodeActionKind, CodeActionParams, WorkspaceEdit};
@@ -268,7 +268,7 @@ impl CodeActionHandler {
 
 #### Day 3-4: 集成到LSP消息循环
 
-**修改位置**: `crates/jcode-lsp/src/client.rs` 或新建server模块
+**修改位置**: `crates/carpai-lsp/src/client.rs` 或新建server模块
 
 ```rust
 // 在LSP消息处理循环中添加

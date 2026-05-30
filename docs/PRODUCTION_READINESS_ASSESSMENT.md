@@ -126,7 +126,7 @@
 
 | 检查项 | 状态 | 说明 |
 |--------|------|------|
-| 错误恢复机制 | ✅ | 指数退避重试 (`jcode-agent-advanced/src/error_recovery.rs`) |
+| 错误恢复机制 | ✅ | 指数退避重试 (`carpai-agent-advanced/src/error_recovery.rs`) |
 | 熔断降级 | 🟡 | 部分实现 (Provider fallback) |
 | 健康检查 | 🔴 | `/healthz`和`/readyz`未实现，仅静态`/health` |
 | 优雅关闭 | ✅ | 信号传播、超时终止、状态持久化 (`src/server/reload.rs`) |
@@ -142,7 +142,7 @@
 | Prometheus指标 | ✅ | 标准化暴露 (`src/prometheus.rs`) |
 | 结构化日志 | ✅ | tracing crate广泛使用 (601个文件) |
 | 分布式追踪 | 🔴 | OTel Collector仅配置Metrics，Traces/Logs管道缺失 |
-| 成本追踪 | ✅ | Token预算、用量统计 (`jcode-telemetry/src/cost_tracker.rs`) |
+| 成本追踪 | ✅ | Token预算、用量统计 (`carpai-telemetry/src/cost_tracker.rs`) |
 | 告警规则 | 🟡 | Prometheus规则存在但未验证 |
 
 **关键问题**: 缺少Trace Context Propagation，无法追踪跨服务请求链路。
@@ -153,8 +153,8 @@
 |--------|------|------|
 | 认证机制 | 🟡 | JWT/OAuth2/SAML实现但验证不完整 |
 | 传输加密 | 🔴 | Ingress禁用SSL重定向，WebSocket明文传输 |
-| 存储加密 | ✅ | AES-256实现 (`jcode-auth/src/encryption.rs`) |
-| RBAC授权 | ✅ | 6角色30+权限 (`jcode-enterprise-server/src/auth/rbac.rs`) |
+| 存储加密 | ✅ | AES-256实现 (`carpai-auth/src/encryption.rs`) |
+| RBAC授权 | ✅ | 6角色30+权限 (`carpai-enterprise-server/src/auth/rbac.rs`) |
 | 输入验证 | 🔴 | 无统一验证框架，路径遍历风险 |
 | 速率限制 | 🟡 | Redis限流存在但未启用 |
 | 密钥管理 | 🔴 | JWT Secret硬编码在YAML中 |
@@ -215,8 +215,8 @@
 |------|--------|--------|---------|
 | **P1-1**: 集成Yrs CRDT库 | 5周×2工程师 | Collaboration团队 | 并发用户从<10提升至100+ |
 | **P1-2**: **集成**调用图感知上下文 (已实现) | 2周×2工程师 | AI团队 | `AstParser::get_call_graph`接入主流程 |
-| **P1-3**: **集成**跨文件修复引擎 (已实现) | 2周×2工程师 | AI团队 | `jcode-cross-file-repair`接入Agent工作流 |
-| **P1-4**: **集成**多文件编辑引擎 (已实现) | 2周×2工程师 | AI团队 | `jcode-multi-file-edit`接入Plan执行 |
+| **P1-3**: **集成**跨文件修复引擎 (已实现) | 2周×2工程师 | AI团队 | `carpai-cross-file-repair`接入Agent工作流 |
+| **P1-4**: **集成**多文件编辑引擎 (已实现) | 2周×2工程师 | AI团队 | `carpai-multi-file-edit`接入Plan执行 |
 | **P1-5**: Git深度集成 | 4周×1工程师 | AI团队 | branch/status/commits查询 |
 | **P1-6**: 完善OpenTelemetry Traces | 2周×1工程师 | Observability团队 | Jaeger/Tempo集成 |
 | **P1-7**: 实现JWT过期验证+刷新 | 1周×1工程师 | Security团队 | Token自动刷新，撤销机制 |
@@ -374,7 +374,7 @@ impl AstParser {
 
 ### 4.2 跨文件修复引擎 (Cross-File Repair) ✅ 已实现
 
-**位置**: `crates/jcode-cross-file-repair/src/lib.rs`
+**位置**: `crates/carpai-cross-file-repair/src/lib.rs`
 
 **实现状态**:
 ```rust
@@ -421,7 +421,7 @@ impl<A: AstAdapter> CrossFileRepairEngine<A> {
 
 ### 4.3 多文件原子编辑引擎 (Multi-File Edit) ✅ 已实现
 
-**位置**: `crates/jcode-multi-file-edit/src/lib.rs`
+**位置**: `crates/carpai-multi-file-edit/src/lib.rs`
 
 **实现状态**:
 ```rust
@@ -531,8 +531,8 @@ pub fn get_or_create_indexer(config: IncrementalIndexConfig) -> GlobalIndexer {
 |------|--------|--------|---------|
 | **P1-1**: 集成Yrs CRDT库 | 5周×2工程师 | Collaboration团队 | 并发用户从<10提升至100+ |
 | **P1-2**: **集成**调用图感知上下文 (已实现) | 2周×2工程师 | AI团队 | `AstParser::get_call_graph`接入主流程 |
-| **P1-3**: **集成**跨文件修复引擎 (已实现) | 2周×2工程师 | AI团队 | `jcode-cross-file-repair`接入Agent工作流 |
-| **P1-4**: **集成**多文件编辑引擎 (已实现) | 2周×2工程师 | AI团队 | `jcode-multi-file-edit`接入Plan执行 |
+| **P1-3**: **集成**跨文件修复引擎 (已实现) | 2周×2工程师 | AI团队 | `carpai-cross-file-repair`接入Agent工作流 |
+| **P1-4**: **集成**多文件编辑引擎 (已实现) | 2周×2工程师 | AI团队 | `carpai-multi-file-edit`接入Plan执行 |
 | **P1-5**: Git深度集成 | 4周×1工程师 | AI团队 | branch/status/commits查询 |
 | **P1-6**: 完善OpenTelemetry Traces | 2周×1工程师 | Observability团队 | Jaeger/Tempo集成 |
 | **P1-7**: 实现JWT过期验证+刷新 | 1周×1工程师 | Security团队 | Token自动刷新，撤销机制 |

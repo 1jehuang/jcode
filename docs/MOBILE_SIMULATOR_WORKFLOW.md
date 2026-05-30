@@ -1,6 +1,6 @@
 # Mobile Simulator Agent Workflow
 
-This is the day-to-day workflow for humans and AI agents iterating on the jcode mobile application without a MacBook, Xcode, Apple iOS Simulator, or a physical iPhone.
+This is the day-to-day workflow for humans and AI agents iterating on the carpai mobile application without a MacBook, Xcode, Apple iOS Simulator, or a physical iPhone.
 
 The simulator is intentionally semantic-first. Prefer node IDs and assertions over screenshot/OCR-style automation until the visual shell lands.
 
@@ -149,7 +149,7 @@ cargo run -p jcode-mobile-sim -- assert-screen onboarding
 cargo run -p jcode-mobile-sim -- assert-node pair.submit --enabled true --role button
 cargo run -p jcode-mobile-sim -- tap pair.submit
 cargo run -p jcode-mobile-sim -- assert-screen chat
-cargo run -p jcode-mobile-sim -- assert-text "Connected to simulated jcode server."
+cargo run -p jcode-mobile-sim -- assert-text "Connected to simulated carpai server."
 cargo run -p jcode-mobile-sim -- set-field draft "hello simulator"
 cargo run -p jcode-mobile-sim -- tap chat.send
 cargo run -p jcode-mobile-sim -- assert-text "Simulated response to: hello simulator"
@@ -215,5 +215,5 @@ Future scenarios should be deterministic and named for the product behavior bein
 - Keep simulator runs deterministic by loading scenarios before tests.
 - Use `log` for reducer/effect bugs.
 - Do not require Apple tooling for this workflow.
-- Add a regression test in `jcode-mobile-sim` for each new automation method.
+- Add a regression test in `carpai-mobile-sim` for each new automation method.
 - Once screenshots and layout export exist, pair visual assertions with semantic assertions instead of replacing them.

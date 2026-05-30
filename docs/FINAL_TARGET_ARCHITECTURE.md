@@ -564,7 +564,7 @@ service HealthService {
 | `carpai-cli` | ~3,500 | TUI/Bridge/Commands/Ambient/Notifications |
 | `carpai-sdk` | ~2,500 | Client/Cache/Streaming/Protocol/WASM |
 | **合计 (不含 jcode-*)** | **~15,000** | **完整的三产品系统** |
-| `jcode-*` (辅助) | ~50,000+ | 保持不变,按需被引用 |
+| `carpai-*` (辅助) | ~50,000+ | 保持不变,按需被引用 |
 
 对比当前 `src/` 的 **170+ 模块 ~80,000+ 行**，拆分后各 crate 职责清晰，边界明确。
 

@@ -11,7 +11,7 @@ pip install jcode-sdk
 ## Quick Start
 
 ```python
-from jcode import JCodeClient
+from carpai import JCodeClient
 
 # Initialize client
 client = JCodeClient(base_url="http://localhost:8080")
@@ -33,7 +33,7 @@ for completion in completions:
 ### Code Completion
 
 ```python
-from jcode import CompletionClient
+from carpai import CompletionClient
 
 client = CompletionClient(base_url="http://localhost:8080")
 
@@ -56,7 +56,7 @@ for candidate in client.complete_stream(
 ### CRDT Collaboration
 
 ```python
-from jcode import CrdtClient
+from carpai import CrdtClient
 
 client = CrdtClient(base_url="http://localhost:8080")
 
@@ -78,7 +78,7 @@ print(doc.content)  # "Initial content edited"
 ### SSO Authentication
 
 ```python
-from jcode import SsoClient
+from carpai import SsoClient
 
 client = SsoClient(base_url="http://localhost:8080")
 

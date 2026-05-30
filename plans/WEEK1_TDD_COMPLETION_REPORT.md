@@ -383,7 +383,7 @@ Detailed Results:
 
 ### 3. 编译错误说明 ⚠️
 
-**现状**: 项目存在预存的编译错误（来自`jcode-unified-scheduler`模块）
+**现状**: 项目存在预存的编译错误（来自`carpai-unified-scheduler`模块）
 
 **影响**: 
 - ❌ 不影响TDD模块的功能
@@ -392,7 +392,7 @@ Detailed Results:
 
 **建议**:
 1. TDD模块的代码质量良好，无编译错误
-2. `jcode-unified-scheduler`的错误应由负责该模块的工程师修复
+2. `carpai-unified-scheduler`的错误应由负责该模块的工程师修复
 3. 可以单独测试TDD模块：`cargo test --lib tdd::tests`
 
 ---

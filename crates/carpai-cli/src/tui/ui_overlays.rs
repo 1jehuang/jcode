@@ -273,7 +273,7 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
     ));
     lines.push(help_entry(
         "/subscription",
-        "Inspect jcode subscription scaffold",
+        "Inspect carpai subscription scaffold",
     ));
 
     lines.push(Line::from(""));

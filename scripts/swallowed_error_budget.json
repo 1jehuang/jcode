@@ -6,47 +6,47 @@
     "unwrap_or_default": 464
   },
   "tracked_files": {
-    "crates/jcode-desktop/build.rs": {
+    "crates/carpai-desktop/build.rs": {
       "dot_ok": 2,
       "let_underscore": 0,
       "unwrap_or_default": 0
     },
-    "crates/jcode-desktop/src/desktop_prefs.rs": {
+    "crates/carpai-desktop/src/desktop_prefs.rs": {
       "dot_ok": 1,
       "let_underscore": 0,
       "unwrap_or_default": 1
     },
-    "crates/jcode-desktop/src/main.rs": {
+    "crates/carpai-desktop/src/main.rs": {
       "dot_ok": 0,
       "let_underscore": 0,
       "unwrap_or_default": 1
     },
-    "crates/jcode-desktop/src/render_helpers.rs": {
+    "crates/carpai-desktop/src/render_helpers.rs": {
       "dot_ok": 0,
       "let_underscore": 0,
       "unwrap_or_default": 1
     },
-    "crates/jcode-desktop/src/session_data.rs": {
+    "crates/carpai-desktop/src/session_data.rs": {
       "dot_ok": 1,
       "let_underscore": 0,
       "unwrap_or_default": 1
     },
-    "crates/jcode-desktop/src/session_launch.rs": {
+    "crates/carpai-desktop/src/session_launch.rs": {
       "dot_ok": 3,
       "let_underscore": 7,
       "unwrap_or_default": 0
     },
-    "crates/jcode-desktop/src/single_session.rs": {
+    "crates/carpai-desktop/src/single_session.rs": {
       "dot_ok": 0,
       "let_underscore": 0,
       "unwrap_or_default": 13
     },
-    "crates/jcode-desktop/src/single_session_render.rs": {
+    "crates/carpai-desktop/src/single_session_render.rs": {
       "dot_ok": 1,
       "let_underscore": 0,
       "unwrap_or_default": 0
     },
-    "crates/jcode-desktop/src/workspace.rs": {
+    "crates/carpai-desktop/src/workspace.rs": {
       "dot_ok": 0,
       "let_underscore": 0,
       "unwrap_or_default": 2

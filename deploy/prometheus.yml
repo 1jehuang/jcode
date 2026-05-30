@@ -6,14 +6,14 @@ global:
   evaluation_interval: 15s
 
 scrape_configs:
-  - job_name: 'jcode-otel-collector'
+  - job_name: 'carpai-otel-collector'
     static_configs:
       - targets: ['otel-collector:8889']
         labels:
           service: jcode-server
 
-  - job_name: 'jcode-direct'
+  - job_name: 'carpai-direct'
     static_configs:
-      - targets: ['jcode-server:9090']
+      - targets: ['carpai-server:9090']
         labels:
           service: jcode-server

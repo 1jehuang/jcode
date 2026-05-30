@@ -13,7 +13,7 @@ fn default_model_direction() -> i8 {
     1
 }
 
-/// Requests sent by the mobile app to the jcode gateway.
+/// Requests sent by the mobile app to the carpai gateway.
 /// Mirrors the current Swift `Request` enum in `ios/Sources/JCodeKit/Protocol.swift`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -244,7 +244,7 @@ fn normalize_gateway_host(input: &str) -> anyhow::Result<String> {
     Ok(host.to_string())
 }
 
-/// Events received by the mobile app from the jcode gateway.
+/// Events received by the mobile app from the carpai gateway.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MobileServerEvent {
@@ -574,7 +574,7 @@ mod tests {
     #[test]
     fn history_payload_decodes_server_metadata() {
         let event: Result<MobileServerEvent, _> = serde_json::from_value(
-            json!({"type":"history","session_id":"s1","server_name":"jcode","provider_model":"gpt-5","available_models":["gpt-5","claude-sonnet-4"],"all_sessions":["s1","s2"],"messages":[{"role":"assistant","content":"hi"}]}),
+            json!({"type":"history","session_id":"s1","server_name":"carpai","provider_model":"gpt-5","available_models":["gpt-5","claude-sonnet-4"],"all_sessions":["s1","s2"],"messages":[{"role":"assistant","content":"hi"}]}),
         );
         assert!(event.is_ok(), "history event should decode");
         let Ok(event) = event else {

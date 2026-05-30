@@ -766,13 +766,13 @@ slash_command.rs  → tools/slash_command.rs
 #### 模块清单 (4 个)
 ```
 completion.rs           → completion/mod.rs
-completion_engine.rs    → completion/engine.rs  ← jcode-completion 包装层
+completion_engine.rs    → completion/engine.rs  ← carpai-completion 包装层
 completion_quality.rs   → completion/quality.rs
 auto_fallback.rs        → completion/fallback.rs
 ```
 
 **关键**:
-- [ ] completion_engine 是对 `jcode-completion` crate 的包装/集成
+- [ ] completion_engine 是对 `carpai-completion` crate 的包装/集成
 - [ ] 不重复实现补全逻辑，只做桥接
 - [ ] quality 和 fallback 是增强功能
 
@@ -860,7 +860,7 @@ allowlist.rs       → error/allowlist.rs
 mkdir -p crates/jcode-experimental/src
 mv src/crdt.rs crates/jcode-experimental/src/
 mv src/dictation.rs crates/jcode-experimental/src/
-# dap, debugger → crates/jcode-debug/
+# dap, debugger → crates/carpai-debug/
 ```
 
 #### B. 直接删除 (12 个)

@@ -207,7 +207,7 @@ impl IdeLockFile {
         {
             let path = format!("/proc/{}/comm", pid);
             std::fs::read_to_string(&path)
-                .map(|c| c.contains("carpai") || c.contains("jcode"))
+                .map(|c| c.contains("carpai") || c.contains("carpai"))
                 .unwrap_or(false)
         }
         #[cfg(windows)]
@@ -218,7 +218,7 @@ impl IdeLockFile {
                 .output()
                 .map(|o| {
                     let out = String::from_utf8_lossy(&o.stdout);
-                    out.contains("carpai") || out.contains("jcode")
+                    out.contains("carpai") || out.contains("carpai")
                 })
                 .unwrap_or(false)
         }

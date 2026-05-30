@@ -114,7 +114,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let auth_provider: Arc<dyn carpai_internal::AuthProvider> =
         Arc::new(carpai::auth::JwtAuthProvider::new());
 
-    // Completion engine — wrap existing jcode-completion
+    // Completion engine — wrap existing carpai-completion
     let completion_engine: Option<Arc<dyn carpai_internal::CodeCompletion>> = {
         // TODO (Phase 2): Create ServerCompletionEngine wrapping CARPAI_completion::CompletionEngine
         // For now, we log that the engine is in bootstrap mode

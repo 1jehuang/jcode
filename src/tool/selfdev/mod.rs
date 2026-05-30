@@ -1,6 +1,6 @@
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 
-//! Self-development tool - manage canary builds when working on jcode itself
+//! Self-development tool - manage canary builds when working on carpai itself
 
 use crate::background::{self, TaskResult};
 use crate::build;
@@ -147,7 +147,7 @@ struct BuildRequest {
 
 impl BuildRequest {
     fn requests_dir() -> Result<PathBuf> {
-        let dir = storage::jcode_dir()?.join("selfdev-build-requests");
+        let dir = storage::carpai_dir()?.join("selfdev-build-requests");
         storage::ensure_dir(&dir)?;
         Ok(dir)
     }
@@ -261,7 +261,7 @@ impl BuildRequest {
         self.status_file.as_ref().map(PathBuf::from).or_else(|| {
             self.background_task_id.as_ref().map(|task_id| {
                 std::env::temp_dir()
-                    .join("jcode-bg-tasks")
+                    .join("carpai-bg-tasks")
                     .join(format!("{}.status.json", task_id))
             })
         })
@@ -401,7 +401,7 @@ impl Tool for SelfDevTool {
                 "target": {
                     "type": "string",
                     "enum": ["auto", "tui", "desktop", "all"],
-                    "description": "Build target for action=build. auto chooses from changed paths; tui builds jcode; desktop builds jcode-desktop; all builds both."
+                    "description": "Build target for action=build. auto chooses from changed paths; tui builds jcode; desktop builds carpai-desktop; all builds both."
                 },
                 "command": {
                     "type": "string",
@@ -512,7 +512,7 @@ impl SelfDevTool {
     fn resolve_repo_dir(working_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
         if let Some(dir) = working_dir {
             for ancestor in dir.ancestors() {
-                if build::is_jcode_repo(ancestor) {
+                if build::is_carpai_repo(ancestor) {
                     return Some(ancestor.to_path_buf());
                 }
             }
@@ -525,7 +525,7 @@ impl SelfDevTool {
         build::client_update_candidate(true)
             .map(|(path, _label)| path)
             .or_else(|| std::env::current_exe().ok())
-            .ok_or_else(|| anyhow::anyhow!("Could not resolve jcode executable to launch"))
+            .ok_or_else(|| anyhow::anyhow!("Could not resolve carpai executable to launch"))
     }
 
     fn build_command(repo_dir: &Path, target: build::SelfDevBuildTarget) -> SelfDevBuildCommand {
@@ -533,7 +533,7 @@ impl SelfDevTool {
     }
 
     fn build_lock_path(worktree_scope: &str) -> Result<PathBuf> {
-        let dir = storage::jcode_dir()?.join("selfdev-build-locks");
+        let dir = storage::carpai_dir()?.join("selfdev-build-locks");
         storage::ensure_dir(&dir)?;
         Ok(dir.join(format!("{}.lock", worktree_scope)))
     }

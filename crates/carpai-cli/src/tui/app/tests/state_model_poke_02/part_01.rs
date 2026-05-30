@@ -577,7 +577,7 @@ fn test_help_topic_suggestions_include_catchup_topics() {
 
 #[test]
 fn test_context_command_reports_session_context_snapshot() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         app.memory_enabled = true;
         app.swarm_enabled = true;
@@ -848,7 +848,7 @@ fn test_agents_command_suggestions_include_targets() {
 
 #[test]
 fn test_agents_picker_uses_provider_default_when_inherited_model_is_unknown() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         app.open_agents_picker();
 
@@ -873,7 +873,7 @@ fn test_agents_picker_uses_provider_default_when_inherited_model_is_unknown() {
 
 #[test]
 fn test_agent_model_picker_inherit_row_uses_provider_default_when_inherited_model_is_unknown() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         configure_test_remote_models(&mut app);
         app.open_agent_model_picker(crate::tui::AgentModelTarget::Swarm);

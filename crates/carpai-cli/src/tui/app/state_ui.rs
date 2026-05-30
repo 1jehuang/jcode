@@ -110,8 +110,8 @@ impl App {
         {
             return;
         }
-        if let Ok(jcode_dir) = crate::storage::jcode_dir() {
-            let path = jcode_dir.join(format!("client-input-{}", session_id));
+        if let Ok(carpai_dir) = crate::storage::carpai_dir() {
+            let path = carpai_dir.join(format!("client-input-{}", session_id));
             let rate_limit_reset_in_ms = if resume_prompt.is_some() {
                 None
             } else {
@@ -176,8 +176,8 @@ impl App {
         if message.trim().is_empty() {
             return;
         }
-        if let Ok(jcode_dir) = crate::storage::jcode_dir() {
-            let path = jcode_dir.join(format!("client-input-{}", session_id));
+        if let Ok(carpai_dir) = crate::storage::carpai_dir() {
+            let path = carpai_dir.join(format!("client-input-{}", session_id));
             let inferred_hints = infer_spawned_session_startup_hints(&message);
             let data = serde_json::json!({
                 "cursor": 0,
@@ -212,8 +212,8 @@ impl App {
         if input.trim().is_empty() && pending_images.is_empty() {
             return;
         }
-        if let Ok(jcode_dir) = crate::storage::jcode_dir() {
-            let path = jcode_dir.join(format!("client-input-{}", session_id));
+        if let Ok(carpai_dir) = crate::storage::carpai_dir() {
+            let path = carpai_dir.join(format!("client-input-{}", session_id));
             let data = serde_json::json!({
                 "cursor": input.len(),
                 "input": input,
@@ -243,8 +243,8 @@ impl App {
     }
 
     pub(super) fn restore_input_for_reload(session_id: &str) -> Option<RestoredReloadInput> {
-        let jcode_dir = crate::storage::jcode_dir().ok()?;
-        let path = jcode_dir.join(format!("client-input-{}", session_id));
+        let carpai_dir = crate::storage::carpai_dir().ok()?;
+        let path = carpai_dir.join(format!("client-input-{}", session_id));
         if !path.exists() {
             return None;
         }
@@ -786,7 +786,7 @@ impl App {
 
     /// Get the debug socket path
     pub fn debug_socket_path() -> std::path::PathBuf {
-        crate::storage::runtime_dir().join("jcode-debug.sock")
+        crate::storage::runtime_dir().join("carpai-debug.sock")
     }
 }
 
@@ -1186,7 +1186,7 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
         };
         app.push_display_message(DisplayMessage {
             role: "system".to_string(),
-            content: format!("jcode {}{}", version, is_canary),
+            content: format!("carpai {}{}", version, is_canary),
             tool_calls: vec![],
             duration_secs: None,
             title: None,

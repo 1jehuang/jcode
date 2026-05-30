@@ -48,7 +48,7 @@ fn matrix_profiles_have_unique_ids_and_safe_metadata() {
 fn matrix_login_provider_aliases_resolve_to_canonical_ids() {
     assert_eq!(
         resolve_login_provider("subscription").map(|provider| provider.id),
-        Some("jcode")
+        Some("carpai")
     );
     assert_eq!(
         resolve_login_provider("anthropic").map(|provider| provider.id),
@@ -182,7 +182,7 @@ fn matrix_cli_login_selection_preserves_existing_order() {
     );
     assert_eq!(
         resolve_login_selection("4", &providers).map(|provider| provider.id),
-        Some("jcode")
+        Some("carpai")
     );
     assert_eq!(
         resolve_login_selection("5", &providers).map(|provider| provider.id),
@@ -505,17 +505,17 @@ fn matrix_openai_compatible_profile_overrides_reject_invalid_values() {
 fn matrix_openai_compatible_profile_overrides_read_from_env_file() {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let config_root = temp.path().join("config").join("jcode");
+    let config_root = temp.path().join("config").join("carpai");
     std::fs::create_dir_all(&config_root).expect("config dir");
 
     let _guard = EnvGuard::save(&[
-        "JCODE_HOME",
+        "CARPAI_HOME",
         "JCODE_OPENAI_COMPAT_API_BASE",
         "JCODE_OPENAI_COMPAT_API_KEY_NAME",
         "JCODE_OPENAI_COMPAT_ENV_FILE",
         "JCODE_OPENAI_COMPAT_DEFAULT_MODEL",
     ]);
-    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::set_var("CARPAI_HOME", temp.path());
     crate::env::remove_var("JCODE_OPENAI_COMPAT_API_BASE");
     crate::env::remove_var("JCODE_OPENAI_COMPAT_API_KEY_NAME");
     crate::env::remove_var("JCODE_OPENAI_COMPAT_ENV_FILE");
@@ -565,11 +565,11 @@ fn matrix_openai_compatible_localhost_override_allows_no_auth() {
 fn matrix_load_api_key_from_env_or_config_prefers_env() {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let config_root = temp.path().join("config").join("jcode");
+    let config_root = temp.path().join("config").join("carpai");
     std::fs::create_dir_all(&config_root).expect("config dir");
 
-    let _guard = EnvGuard::save(&["JCODE_HOME", "OPENCODE_API_KEY"]);
-    crate::env::set_var("JCODE_HOME", temp.path());
+    let _guard = EnvGuard::save(&["CARPAI_HOME", "OPENCODE_API_KEY"]);
+    crate::env::set_var("CARPAI_HOME", temp.path());
     crate::env::set_var("OPENCODE_API_KEY", "env-secret");
     std::fs::write(
         config_root.join("opencode.env"),
@@ -587,11 +587,11 @@ fn matrix_load_api_key_from_env_or_config_prefers_env() {
 fn matrix_load_api_key_from_env_or_config_reads_config_file() {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let config_root = temp.path().join("config").join("jcode");
+    let config_root = temp.path().join("config").join("carpai");
     std::fs::create_dir_all(&config_root).expect("config dir");
 
-    let _guard = EnvGuard::save(&["JCODE_HOME", "OPENCODE_API_KEY"]);
-    crate::env::set_var("JCODE_HOME", temp.path());
+    let _guard = EnvGuard::save(&["CARPAI_HOME", "OPENCODE_API_KEY"]);
+    crate::env::set_var("CARPAI_HOME", temp.path());
     crate::env::remove_var("OPENCODE_API_KEY");
     std::fs::write(
         config_root.join("opencode.env"),
@@ -609,11 +609,11 @@ fn matrix_load_api_key_from_env_or_config_reads_config_file() {
 fn load_api_key_accepts_legacy_zai_key_name() {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let config_root = temp.path().join("config").join("jcode");
+    let config_root = temp.path().join("config").join("carpai");
     std::fs::create_dir_all(&config_root).expect("config dir");
 
-    let _guard = EnvGuard::save(&["JCODE_HOME", "ZHIPU_API_KEY", "ZAI_API_KEY"]);
-    crate::env::set_var("JCODE_HOME", temp.path());
+    let _guard = EnvGuard::save(&["CARPAI_HOME", "ZHIPU_API_KEY", "ZAI_API_KEY"]);
+    crate::env::set_var("CARPAI_HOME", temp.path());
     crate::env::remove_var("ZHIPU_API_KEY");
     crate::env::remove_var("ZAI_API_KEY");
     std::fs::write(config_root.join("zai.env"), "ZAI_API_KEY=legacy-secret\n").expect("env file");

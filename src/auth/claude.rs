@@ -44,7 +44,7 @@ pub struct ClaudeCredentials {
     pub subscription_type: Option<String>,
 }
 
-/// Represents a named Anthropic OAuth account stored in jcode's auth.json.
+/// Represents a named Anthropic OAuth account stored in carpai's auth.json.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnthropicAccount {
     pub label: String,
@@ -59,7 +59,7 @@ pub struct AnthropicAccount {
     pub scopes: Vec<String>,
 }
 
-/// Multi-account jcode auth.json format.
+/// Multi-account carpai auth.json format.
 /// Backwards-compatible: also reads the old single-account `{"anthropic": {...}}` layout.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct JcodeAuthFile {
@@ -179,12 +179,12 @@ fn opencode_path() -> Result<PathBuf> {
 }
 
 pub fn jcode_path() -> Result<PathBuf> {
-    Ok(crate::storage::jcode_dir()?.join("auth.json"))
+    Ok(crate::storage::carpai_dir()?.join("auth.json"))
 }
 
 // ---- Multi-account helpers ----
 
-/// Read the jcode auth file, auto-migrating from legacy format if needed.
+/// Read the carpai auth file, auto-migrating from legacy format if needed.
 pub fn load_auth_file() -> Result<JcodeAuthFile> {
     let path = jcode_path()?;
     if !path.exists() {
@@ -194,7 +194,7 @@ pub fn load_auth_file() -> Result<JcodeAuthFile> {
     crate::storage::harden_secret_file_permissions(&path);
 
     let mut auth: JcodeAuthFile = crate::storage::read_json(&path)
-        .with_context(|| format!("Could not read jcode credentials from {:?}", path))?;
+        .with_context(|| format!("Could not read carpai credentials from {:?}", path))?;
 
     if auth.anthropic_accounts.is_empty()
         && let Some(legacy) = auth.anthropic.take()
@@ -224,7 +224,7 @@ pub fn load_auth_file() -> Result<JcodeAuthFile> {
     Ok(auth)
 }
 
-/// Write the jcode auth file (multi-account format).
+/// Write the carpai auth file (multi-account format).
 pub fn save_auth_file(auth: &JcodeAuthFile) -> Result<()> {
     let auth_path = jcode_path()?;
 
@@ -411,7 +411,7 @@ pub fn is_max_subscription() -> bool {
 }
 
 /// Load credentials for the active Anthropic account.
-/// Falls through Claude Code -> jcode accounts -> OpenCode, preferring non-expired tokens.
+/// Falls through Claude Code -> carpai accounts -> OpenCode, preferring non-expired tokens.
 pub fn load_credentials() -> Result<ClaudeCredentials> {
     let now_ms = chrono::Utc::now().timestamp_millis();
 
@@ -438,7 +438,7 @@ pub fn load_credentials() -> Result<ClaudeCredentials> {
         if creds.expires_at > now_ms {
             return Ok(creds);
         }
-        expired_candidates.push(("jcode", creds));
+        expired_candidates.push(("carpai", creds));
     }
 
     if opencode_path()
@@ -468,7 +468,7 @@ pub fn load_credentials() -> Result<ClaudeCredentials> {
     anyhow::bail!("No Claude OAuth credentials found (checked Claude Code, jcode, OpenCode)")
 }
 
-/// Load credentials for a specific jcode account by label.
+/// Load credentials for a specific carpai account by label.
 pub fn load_credentials_for_account(label: &str) -> Result<ClaudeCredentials> {
     let auth = load_auth_file()?;
     let account = auth
@@ -486,11 +486,11 @@ pub fn load_credentials_for_account(label: &str) -> Result<ClaudeCredentials> {
     })
 }
 
-/// Load credentials from the active jcode account (multi-account aware).
+/// Load credentials from the active carpai account (multi-account aware).
 fn load_jcode_credentials() -> Result<ClaudeCredentials> {
     let auth = load_auth_file()?;
     if auth.anthropic_accounts.is_empty() {
-        anyhow::bail!("No anthropic accounts configured in jcode auth.json");
+        anyhow::bail!("No anthropic accounts configured in carpai auth.json");
     }
 
     let active_label = get_active_account_override()
@@ -502,7 +502,7 @@ fn load_jcode_credentials() -> Result<ClaudeCredentials> {
         .iter()
         .find(|a| a.label == active_label)
         .or_else(|| auth.anthropic_accounts.first())
-        .context("No anthropic accounts in jcode auth.json")?;
+        .context("No anthropic accounts in carpai auth.json")?;
 
     Ok(ClaudeCredentials {
         access_token: account.access.clone(),

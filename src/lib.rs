@@ -296,7 +296,7 @@ pub mod bus;
 //
 // ✅ HIGH-ACTIVITY MODULES (keep - heavily referenced):
 //   - process_memory: 19 refs | Core memory profiling with jemalloc support
-//   - plan:          19 refs | Plan types re-exported from jcode-plan crate
+//   - plan:          19 refs | Plan types re-exported from carpai-plan crate
 //   - runtime_memory_log: 16 refs | Server-side memory logging & attribution
 //   - safety:        15 refs | Action classification & permission checking
 //

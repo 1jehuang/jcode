@@ -293,13 +293,13 @@ fn test_parse_heuristic_progress_handles_percent_output() {
 
 #[test]
 fn test_parse_heuristic_progress_handles_phase_output() {
-    let progress = parse_heuristic_progress("Compiling jcode v0.10.2")
+    let progress = parse_heuristic_progress("Compiling carpai v0.10.2")
         .expect("heuristic parser should not fail")
         .expect("phase progress should parse");
 
     assert_eq!(progress.kind, BackgroundTaskProgressKind::Indeterminate);
     assert_eq!(progress.percent, None);
-    assert_eq!(progress.message.as_deref(), Some("Compiling jcode v0.10.2"));
+    assert_eq!(progress.message.as_deref(), Some("Compiling carpai v0.10.2"));
     assert_eq!(progress.source, BackgroundTaskProgressSource::ParsedOutput);
 }
 

@@ -2,7 +2,7 @@
 //!
 //! Copyright 2024 CarpAI Contributors
 //! 
-//! 声明: 本项目基于 jcode、opencode 和 Qwen-code 命令融合的基础上进行了深度重构
+//! 声明: 本项目基于 carpai、opencode 和 Qwen-code 命令融合的基础上进行了深度重构
 //! 
 //! Licensed under the Apache License, Version 2.0.
 //! 

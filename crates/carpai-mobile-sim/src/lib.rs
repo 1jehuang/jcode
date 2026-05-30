@@ -39,7 +39,7 @@ pub struct StatusSummary {
 }
 
 pub fn default_socket_path() -> PathBuf {
-    runtime_dir().join("jcode-mobile-sim.sock")
+    runtime_dir().join("carpai-mobile-sim.sock")
 }
 
 pub async fn request_status(socket_path: &Path) -> Result<StatusSummary> {
@@ -118,7 +118,7 @@ pub async fn run_server(socket_path: &Path, initial_scenario: ScenarioName) -> R
 
 #[cfg(not(unix))]
 pub async fn run_server(_socket_path: &Path, _initial_scenario: ScenarioName) -> Result<()> {
-    bail!("jcode-mobile-sim currently supports Unix socket automation only")
+    bail!("carpai-mobile-sim currently supports Unix socket automation only")
 }
 
 #[cfg(unix)]
@@ -152,7 +152,7 @@ pub async fn send_request(
     _socket_path: &Path,
     _request: AutomationRequest,
 ) -> Result<AutomationResponse> {
-    bail!("jcode-mobile-sim currently supports Unix socket automation only")
+    bail!("carpai-mobile-sim currently supports Unix socket automation only")
 }
 
 #[cfg(unix)]
@@ -874,7 +874,7 @@ fn runtime_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
         return PathBuf::from(dir);
     }
-    std::env::temp_dir().join(format!("jcode-mobile-sim-{}", user_discriminator()))
+    std::env::temp_dir().join(format!("carpai-mobile-sim-{}", user_discriminator()))
 }
 
 #[cfg(unix)]

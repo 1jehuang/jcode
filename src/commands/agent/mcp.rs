@@ -62,9 +62,9 @@ impl McpCommand {
 
         if config.servers.is_empty() {
             output.push_str("📭 未配置任何MCP服务器\n\n");
-            output.push_str("使用 jcode mcp discover 自动发现\n");
-            output.push_str("使用 jcode mcp add <name> <cmd> 手动添加\n");
-            output.push_str("使用 jcode mcp import-desktop 从Claude Desktop导入\n");
+            output.push_str("使用 carpai mcp discover 自动发现\n");
+            output.push_str("使用 carpai mcp add <name> <cmd> 手动添加\n");
+            output.push_str("使用 carpai mcp import-desktop 从Claude Desktop导入\n");
             return Ok(CommandResult::success(output));
         }
 
@@ -103,10 +103,10 @@ impl McpCommand {
 
         // 底部提示
         output.push_str("━━━━━━━━━━━━━━━━\n");
-        output.push_str("jcode mcp start <name>  — 启动服务器\n");
-        output.push_str("jcode mcp stop  <name>  — 停止服务器\n");
-        output.push_str("jcode mcp ping  <name>  — 测试连通性\n");
-        output.push_str("jcode mcp test          — 运行完整测试\n");
+        output.push_str("carpai mcp start <name>  — 启动服务器\n");
+        output.push_str("carpai mcp stop  <name>  — 停止服务器\n");
+        output.push_str("carpai mcp ping  <name>  — 测试连通性\n");
+        output.push_str("carpai mcp test          — 运行完整测试\n");
 
         Ok(CommandResult::success(output))
     }
@@ -144,7 +144,7 @@ impl McpCommand {
         }
 
         let cfg = config.servers.get(target)
-            .ok_or_else(|| anyhow::anyhow!("服务器 '{}' 未找到。使用 jcode mcp list 查看可用服务器。", target))?;
+            .ok_or_else(|| anyhow::anyhow!("服务器 '{}' 未找到。使用 carpai mcp list 查看可用服务器。", target))?;
 
         match self.spawn_server_process(target).await {
             Ok(()) => Ok(CommandResult::success(format!(
@@ -205,10 +205,10 @@ impl McpCommand {
         let mut output = String::from("🔍 正在扫描MCP服务器...\n\n");
         let mut found = 0usize;
 
-        // 1. 扫描 .jcode/mcp.json
-        let jcode_config = std::env::current_dir()?.join(".jcode").join("mcp.json");
-        if jcode_config.exists() {
-            output.push_str(&format!("📄 发现: {} (CarpAI原生配置)\n", jcode_config.display()));
+        // 1. 扫描 .carpai/mcp.json
+        let carpai_config = std::env::current_dir()?.join(".jcode").join("mcp.json");
+        if carpai_config.exists() {
+            output.push_str(&format!("📄 发现: {} (CarpAI原生配置)\n", carpai_config.display()));
             found += 1;
         }
 
@@ -255,12 +255,12 @@ impl McpCommand {
 
         if found == 0 {
             output.push_str("\n📭 未找到任何MCP配置。\n");
-            output.push_str("使用 jcode mcp add <name> <command> 手动添加\n");
+            output.push_str("使用 carpai mcp add <name> <command> 手动添加\n");
             output.push_str("或从 mcp-servers/ 目录启动Python MCP服务器\n");
         } else {
             output.push_str(&format!("\n🎯 共发现 {} 个配置项\n", found));
-            output.push_str("使用 jcode mcp status 查看详情\n");
-            output.push_str("使用 jcode mcp add <name> <command> 注册服务器\n");
+            output.push_str("使用 carpai mcp status 查看详情\n");
+            output.push_str("使用 carpai mcp add <name> <command> 注册服务器\n");
         }
 
         Ok(CommandResult::success(output))
@@ -275,7 +275,7 @@ impl McpCommand {
 
         if config.servers.is_empty() {
             output.push_str("📭 没有要测试的MCP服务器。\n");
-            output.push_str("使用 jcode mcp add 或 jcode mcp import-desktop 添加服务器。\n");
+            output.push_str("使用 carpai mcp add 或 carpai mcp import-desktop 添加服务器。\n");
             return Ok(CommandResult::success(output));
         }
 
@@ -325,7 +325,7 @@ impl McpCommand {
              VS Code (.vscode/mcp.json):\n\
              {{\n  \"servers\": {{\n    \"carpai\": {{\n      \
              \"type\": \"sse\",\n      \"url\": \"http://localhost:{}\"\n    }}\n  }}\n}}\n\n\
-             或使用: jcode mcp bridge 以双向模式启动",
+             或使用: carpai mcp bridge 以双向模式启动",
             port, port
         )))
     }
@@ -337,8 +337,8 @@ impl McpCommand {
              CarpAI 同时作为 MCP 服务器和客户端运行:\n\
              - 作为服务器: 暴露自身工具给外部 IDE/Agent\n\
              - 作为客户端: 连接外部 MCP 服务器获取工具\n\n\
-             启动命令: jcode mcp serve  (仅服务器模式)\n\
-             完整功能: 通过主入口 jcode --mcp-bridge"
+             启动命令: carpai mcp serve  (仅服务器模式)\n\
+             完整功能: 通过主入口 carpai --mcp-bridge"
         ))
     }
 
@@ -409,7 +409,7 @@ impl McpCommand {
             }
         }
         if removed { Ok(CommandResult::success(format!("🗑️  已删除 MCP 服务器 '{}'", name))) }
-        else { Ok(CommandResult::success(format!("服务器 '{}' 未找到。使用 jcode mcp list 查看已配置的服务器。", name))) }
+        else { Ok(CommandResult::success(format!("服务器 '{}' 未找到。使用 carpai mcp list 查看已配置的服务器。", name))) }
     }
 
     async fn list_servers(&self) -> Result<CommandResult> {
@@ -417,9 +417,9 @@ impl McpCommand {
         let mut output = String::new();
         if config.servers.is_empty() {
             output.push_str("📭 未配置MCP服务器\n\n");
-            output.push_str("  jcode mcp discover    — 自动扫描发现\n");
-            output.push_str("  jcode mcp add <name> <cmd> [args...]  — 手动添加\n");
-            output.push_str("  jcode mcp import-desktop  — 从Claude Desktop导入\n");
+            output.push_str("  carpai mcp discover    — 自动扫描发现\n");
+            output.push_str("  carpai mcp add <name> <cmd> [args...]  — 手动添加\n");
+            output.push_str("  carpai mcp import-desktop  — 从Claude Desktop导入\n");
             return Ok(CommandResult::success(output));
         }
         output.push_str(&format!("📋 已配置的MCP服务器 ({}):\n\n", config.servers.len()));

@@ -1,10 +1,10 @@
 # Agent-Native Mobile App Simulator
 
-This document defines the intended direction for the jcode mobile simulator.
+This document defines the intended direction for the carpai mobile simulator.
 
 ## Product definition
 
-The simulator is a **Linux-native simulator for the jcode mobile application itself**.
+The simulator is a **Linux-native simulator for the carpai mobile application itself**.
 
 It is not Apple iOS Simulator, not an iPhone mirror, and not a thin mock that only checks a few reducer states. Its purpose is to let humans and AI agents build, run, inspect, test, and iterate on the mobile application without a MacBook, Xcode, or a live iPhone.
 
@@ -27,7 +27,7 @@ The mobile application implementation should be **Rust-first**. The iOS app shou
 
 ## Terminology
 
-- **App simulator**: the Linux-native, agent-controllable simulator for the jcode mobile app.
+- **App simulator**: the Linux-native, agent-controllable simulator for the carpai mobile app.
 - **Apple iOS Simulator**: Apple's Xcode-hosted simulator, only for later platform validation.
 - **Mobile core**: shared Rust state, actions, effects, protocol adapters, business logic, and semantic UI.
 - **Platform shell**: thin iOS/Linux host that provides OS capabilities such as windowing, secure storage, notifications, microphone, camera, and haptics.
@@ -45,7 +45,7 @@ graph TB
         Actions["Typed actions"]
         Effects["Effects"]
         Reducer["Reducers/state machines"]
-        Protocol["jcode protocol adapters"]
+        Protocol["carpai protocol adapters"]
         SemUI["Semantic UI tree"]
         Layout["Layout/hit-test model"]
     end
@@ -53,7 +53,7 @@ graph TB
     subgraph Sim["Linux app simulator"]
         SimDaemon["Simulator daemon"]
         AutoAPI["Agent automation API"]
-        FakeServer["Fake jcode backend"]
+        FakeServer["Fake carpai backend"]
         Visual["Visual simulator shell"]
         Shots["Screenshot/layout export"]
         Replay["Replay/golden harness"]
@@ -61,7 +61,7 @@ graph TB
 
     subgraph Agents["AI agents and tests"]
         CLI["sim CLI"]
-        Debug["jcode debug/tester integration"]
+        Debug["carpai debug/tester integration"]
         CI["Linux CI"]
     end
 
@@ -139,7 +139,7 @@ Debug operations:
 
 ### M0: Product definition
 
-Lock the simulator definition as a Linux-native app simulator for jcode mobile, with Rust-first app implementation and AI-agent-first automation.
+Lock the simulator definition as a Linux-native app simulator for carpai mobile, with Rust-first app implementation and AI-agent-first automation.
 
 ### M1: Architecture documentation
 
@@ -169,9 +169,9 @@ Expand the simulator socket protocol from basic dispatch/state/tree to complete 
 
 Build deterministic fixtures for onboarding, pairing success/failure, reconnects, chat streaming, tool approvals, errors, offline queues, and long-running tasks.
 
-### M8: Fake jcode backend
+### M8: Fake carpai backend
 
-Implement a simulated jcode server backend for health, pairing, token auth, WebSocket lifecycle, sessions, streaming deltas, text replacement, tool calls, errors, and reconnects.
+Implement a simulated carpai server backend for health, pairing, token auth, WebSocket lifecycle, sessions, streaming deltas, text replacement, tool calls, errors, and reconnects.
 
 ### M9: Replay and golden tests
 
@@ -193,9 +193,9 @@ Expose bounds and `hit_test(x,y)` so agents can interact spatially like a human.
 
 Provide high-level assertions for screen, text, node state, message stream, transitions/effects, and absence of error banners.
 
-### M14: jcode debug/tester integration
+### M14: carpai debug/tester integration
 
-Expose simulator lifecycle through jcode tooling so agents can spawn, drive, inspect, capture, and clean up simulator instances.
+Expose simulator lifecycle through carpai tooling so agents can spawn, drive, inspect, capture, and clean up simulator instances.
 
 ### M15: Rust networking/protocol ownership
 

@@ -8,7 +8,7 @@ const MAX_ERROR_CHARS: usize = 240;
 pub use jcode_auth_types::ProviderRefreshRecord;
 
 pub fn status_path() -> Result<PathBuf> {
-    Ok(crate::storage::jcode_dir()?.join(REFRESH_STATUS_FILE))
+    Ok(crate::storage::carpai_dir()?.join(REFRESH_STATUS_FILE))
 }
 
 pub fn load_all() -> BTreeMap<String, ProviderRefreshRecord> {

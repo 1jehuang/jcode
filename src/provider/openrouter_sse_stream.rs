@@ -121,7 +121,7 @@ async fn stream_response(
     if send_openrouter_headers {
         req = req
             .header("HTTP-Referer", "https://github.com/jcode")
-            .header("X-Title", "jcode");
+            .header("X-Title", "carpai");
     }
 
     let response = req

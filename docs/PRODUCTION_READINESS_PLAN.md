@@ -95,7 +95,7 @@ let x = map.get(&key).ok_or_else(|| anyhow!("key {} not found", key))?;
 | 3 | `crates/jcode-batch-types` | 继续保留，但验证是否被使用 |
 | 4 | `crates/jcode-azure-auth` | **合并** 到 `src/auth/azure.rs` |
 | 5 | `crates/jcode-code-value` | **合并** 到主 crate（~146B 只有 re-export） |
-| 6 | `jcode-tui-*` (12 crates) | **评估** 是否可合并为 3-4 个较大 crate（可选） |
+| 6 | `carpai-tui-*` (12 crates) | **评估** 是否可合并为 3-4 个较大 crate（可选） |
 
 ### P2.3 实现 WS 处理器（WebSocket 核心功能）
 
@@ -114,8 +114,8 @@ let x = map.get(&key).ok_or_else(|| anyhow!("key {} not found", key))?;
 
 | # | 动作 | 影响 |
 |---|------|------|
-| 1 | 合并 `jcode-core-types` + `jcode-runtime-types` + `jcode-ui-types` → `jcode-types` | 减少 3 个 crate |
-| 2 | 合并 12 个 `jcode-tui-*` crates → 3-4 个 | 减少 8-9 个 crate |
+| 1 | 合并 `carpai-core-types` + `carpai-runtime-types` + `carpai-ui-types` → `carpai-types` | 减少 3 个 crate |
+| 2 | 合并 12 个 `carpai-tui-*` crates → 3-4 个 | 减少 8-9 个 crate |
 | 3 | 移除 `src/lib_minimal.rs` 中注释掉的 ~35 个模块（或不作为编译目标） | 减少编译时间 |
 | 4 | 将条件编译 `#[cfg(feature = "...")]` 改为 Cargo feature 分组 | 简化 feature 管理 |
 

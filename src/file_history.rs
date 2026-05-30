@@ -23,7 +23,7 @@ pub struct FileSnapshot {
 pub struct FileHistory {
     /// 快照序列
     snapshots: Vec<FileSnapshot>,
-    /// 历史根目录 (~/.jcode/file-history/)
+    /// 历史根目录 (~/.carpai/file-history/)
     history_root: PathBuf,
     /// 当前会话ID
     session_id: String,

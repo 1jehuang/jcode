@@ -312,7 +312,7 @@ fn save_state(session_id: &str, state: &PersistedSidePanelState) -> Result<()> {
 }
 
 fn session_dir(session_id: &str) -> Result<PathBuf> {
-    let base = crate::storage::jcode_dir()?.join("side_panel");
+    let base = crate::storage::carpai_dir()?.join("side_panel");
     Ok(base.join(session_id))
 }
 

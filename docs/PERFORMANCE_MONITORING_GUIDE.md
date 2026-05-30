@@ -6,7 +6,7 @@
 
 ## ✅ 已完成的监控基础设施
 
-1. **`crates/jcode-completion/src/metrics.rs`** - 完整的指标收集器
+1. **`crates/carpai-completion/src/metrics.rs`** - 完整的指标收集器
 2. **集成到 `CompletionEngine::complete()`** - 自动记录所有关键指标
 3. **Prometheus 格式输出** - 可直接对接监控系统
 4. **Server 启动时激活 LSP Bridge** - `src/cli/dispatch.rs` 已修改
@@ -19,24 +19,24 @@
 
 | 指标名称 | 类型 | 说明 |
 |----------|------|------|
-| `jcode_completion_requests_total` | counter | 总补全请求数 |
-| `jcode_completion_cache_hits_total` | counter | 预取缓存命中数 |
-| `jcode_completion_cache_misses_total` | counter | 预取缓存未命中数 |
-| `jcode_completion_acceptances_total` | counter | 用户接受的补全数 |
-| `jcode_completion_rejections_total` | counter | 用户拒绝的补全数 |
-| `jcode_completion_prefetch_requests_total` | counter | 后台预取请求数 |
-| `jcode_completion_errors_total` | counter | 补全错误数 |
+| `carpai_completion_requests_total` | counter | 总补全请求数 |
+| `carpai_completion_cache_hits_total` | counter | 预取缓存命中数 |
+| `carpai_completion_cache_misses_total` | counter | 预取缓存未命中数 |
+| `carpai_completion_acceptances_total` | counter | 用户接受的补全数 |
+| `carpai_completion_rejections_total` | counter | 用户拒绝的补全数 |
+| `carpai_completion_prefetch_requests_total` | counter | 后台预取请求数 |
+| `carpai_completion_errors_total` | counter | 补全错误数 |
 
 ### Gauge 指标（瞬时值）
 
 | 指标名称 | 类型 | 说明 |
 |----------|------|------|
-| `jcode_completion_cache_size` | gauge | 当前缓存大小 |
-| `jcode_completion_learned_patterns` | gauge | 已学习的行为模式数 |
-| `jcode_completion_latency_ms_avg` | gauge | 平均延迟（毫秒） |
-| `jcode_completion_latency_ms_p95` | gauge | P95 延迟（毫秒） |
-| `jcode_completion_cache_hit_rate` | gauge | 缓存命中率 (0-1) |
-| `jcode_completion_acceptance_rate` | gauge | 接受率 (0-1) |
+| `carpai_completion_cache_size` | gauge | 当前缓存大小 |
+| `carpai_completion_learned_patterns` | gauge | 已学习的行为模式数 |
+| `carpai_completion_latency_ms_avg` | gauge | 平均延迟（毫秒） |
+| `carpai_completion_latency_ms_p95` | gauge | P95 延迟（毫秒） |
+| `carpai_completion_cache_hit_rate` | gauge | 缓存命中率 (0-1) |
+| `carpai_completion_acceptance_rate` | gauge | 接受率 (0-1) |
 
 ---
 
@@ -75,20 +75,20 @@ println!("{}", prometheus_output);
 
 **输出示例**:
 ```prometheus
-# HELP jcode_completion_requests_total Total completion requests
-# TYPE jcode_completion_requests_total counter
+# HELP carpai_completion_requests_total Total completion requests
+# TYPE carpai_completion_requests_total counter
 jcode_completion_requests_total 1523
 
-# HELP jcode_completion_cache_hits_total Cache hits
-# TYPE jcode_completion_cache_hits_total counter
+# HELP carpai_completion_cache_hits_total Cache hits
+# TYPE carpai_completion_cache_hits_total counter
 jcode_completion_cache_hits_total 912
 
-# HELP jcode_completion_cache_hit_rate Cache hit rate
-# TYPE jcode_completion_cache_hit_rate gauge
+# HELP carpai_completion_cache_hit_rate Cache hit rate
+# TYPE carpai_completion_cache_hit_rate gauge
 jcode_completion_cache_hit_rate 0.5987
 
-# HELP jcode_completion_latency_ms_avg Average completion latency
-# TYPE jcode_completion_latency_ms_avg gauge
+# HELP carpai_completion_latency_ms_avg Average completion latency
+# TYPE carpai_completion_latency_ms_avg gauge
 jcode_completion_latency_ms_avg 78.42
 ```
 
@@ -143,7 +143,7 @@ pub async fn api_completion_metrics() -> Response {
         "type": "gauge",
         "targets": [
           {
-            "expr": "jcode_completion_cache_hit_rate",
+            "expr": "carpai_completion_cache_hit_rate",
             "legendFormat": "Hit Rate"
           }
         ],
@@ -158,7 +158,7 @@ pub async fn api_completion_metrics() -> Response {
         "type": "graph",
         "targets": [
           {
-            "expr": "jcode_completion_latency_ms_p95",
+            "expr": "carpai_completion_latency_ms_p95",
             "legendFormat": "P95 Latency"
           }
         ]
@@ -168,7 +168,7 @@ pub async fn api_completion_metrics() -> Response {
         "type": "stat",
         "targets": [
           {
-            "expr": "jcode_completion_acceptance_rate",
+            "expr": "carpai_completion_acceptance_rate",
             "legendFormat": "Acceptance Rate"
           }
         ]

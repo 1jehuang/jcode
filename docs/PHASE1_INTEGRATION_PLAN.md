@@ -273,7 +273,7 @@ impl AgentWorkflow {
 
 #### Task 2.2: 实现Rust AST适配器
 
-**文件**: `crates/jcode-cross-file-repair/src/rust_adapter.rs` (可能需要补充)
+**文件**: `crates/carpai-cross-file-repair/src/rust_adapter.rs` (可能需要补充)
 
 **功能**: 实现 `AstAdapter` trait for Rust
 

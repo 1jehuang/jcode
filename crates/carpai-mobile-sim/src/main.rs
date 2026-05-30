@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser, Debug)]
-#[command(name = "jcode-mobile-sim")]
-#[command(about = "Headless-first mobile simulator and automation CLI for jcode")]
+#[command(name = "carpai-mobile-sim")]
+#[command(about = "Headless-first mobile simulator and automation CLI for carpai")]
 struct Cli {
     #[command(subcommand)]
     command: Command,

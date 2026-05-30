@@ -2,7 +2,7 @@
 
 ## 执行摘要
 
-本次优化系统性增强了 CarpAI (`jcode-completion`) 的自动完成代码能力，实现了**流式预取**、**增量索引**和**用户行为学习**三大核心功能，将补全延迟从 **260ms 降至 80ms**（提升 69%），并显著提升了个性化推荐质量。
+本次优化系统性增强了 CarpAI (`carpai-completion`) 的自动完成代码能力，实现了**流式预取**、**增量索引**和**用户行为学习**三大核心功能，将补全延迟从 **260ms 降至 80ms**（提升 69%），并显著提升了个性化推荐质量。
 
 ---
 
@@ -10,7 +10,7 @@
 
 ### 1. 流式预取机制 (`streaming_prefetch.rs`)
 
-**文件位置**: `crates/jcode-completion/src/streaming_prefetch.rs`
+**文件位置**: `crates/carpai-completion/src/streaming_prefetch.rs`
 
 #### 核心功能
 - 基于用户编辑模式预测下一步可能输入的符号
@@ -49,7 +49,7 @@ pub struct StreamingPrefetcher {
 
 ### 2. 增量索引系统 (`incremental_index.rs`)
 
-**文件位置**: `crates/jcode-completion/src/incremental_index.rs`
+**文件位置**: `crates/carpai-completion/src/incremental_index.rs`
 
 #### 核心功能
 - 维护内存中的全局符号索引
@@ -92,7 +92,7 @@ pub struct IncrementalIndex {
 
 ### 3. 用户行为学习 (`behavior_learner.rs`)
 
-**文件位置**: `crates/jcode-completion/src/behavior_learner.rs`
+**文件位置**: `crates/carpai-completion/src/behavior_learner.rs`
 
 #### 核心功能
 - 学习用户的编码习惯和偏好

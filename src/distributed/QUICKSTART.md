@@ -78,16 +78,16 @@ curl http://127.0.0.1:9090/api/nodes
 
 ```bash
 # 所有集群日志
-RUST_LOG=cluster=info jcode serve
+RUST_LOG=cluster=info carpai serve
 
 # 只看选举
-RUST_LOG=cluster.election=debug jcode serve
+RUST_LOG=cluster.election=debug carpai serve
 
 # 只看心跳
-RUST_LOG=cluster.heartbeat=debug jcode serve
+RUST_LOG=cluster.heartbeat=debug carpai serve
 
 # 完整调试
-RUST_LOG=debug jcode serve
+RUST_LOG=debug carpai serve
 ```
 
 ---
@@ -177,7 +177,7 @@ telnet 127.0.0.1 9001
 
 ```bash
 # 查看详细选举日志
-RUST_LOG=cluster.election=debug jcode serve
+RUST_LOG=cluster.election=debug carpai serve
 ```
 
 ---

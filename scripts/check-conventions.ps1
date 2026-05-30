@@ -4,7 +4,7 @@
     CarpAI Convention Check -- CONVENTIONS.md v2.1
 .DESCRIPTION
     Checks:
-      1. Crate naming: carpai-{layer} / jcode-{domain}
+      1. Crate naming: carpai-{layer} / carpai-{domain}
       2. No *_impl.rs files
       3. Module file naming snake_case
       4. Dependency direction: core must not depend on cli/server
@@ -29,14 +29,14 @@ Write-Host "  CarpAI Convention Check -- v2.1" -ForegroundColor Cyan
 Write-Host "================================================" -ForegroundColor Cyan
 
 # --- Rule 1: Crate naming check ---
-Write-Host "`n[Rule 1] Crate naming (carpai-* / jcode-*)..." -ForegroundColor Yellow
+Write-Host "`n[Rule 1] Crate naming (carpai-* / carpai-*)..." -ForegroundColor Yellow
 $workspaceMembers = & cargo metadata --format-version 1 --no-deps 2>$null | ConvertFrom-Json | Select-Object -ExpandProperty packages
 if ($workspaceMembers) {
     $violations = 0
     foreach ($pkg in $workspaceMembers) {
         $name = $pkg.name
-        if ($name -notmatch '^(carpai-|jcode-)' -and $name -ne 'carpai') {
-            Write-Fail "$name -- should use carpai-* or jcode-* prefix"
+        if ($name -notmatch '^(carpai-|carpai-)' -and $name -ne 'carpai') {
+            Write-Fail "$name -- should use carpai-* or carpai-* prefix"
             $violations++
         }
     }

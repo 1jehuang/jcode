@@ -1,12 +1,12 @@
-# jcode Figma assets
+# carpai Figma assets
 
-This directory contains a practical workflow for getting the current jcode mobile app concept into Figma.
+This directory contains a practical workflow for getting the current carpai mobile app concept into Figma.
 
 ## What’s here
 
-- `jcode-mobile-plugin/` — a Figma plugin that generates **editable** mobile screens
-- `jcode-mobile-mockup.svg` — a drag-and-drop SVG mockup you can import directly into Figma
-- `jcode-mobile-design-spec.md` — the visual system and screen notes used to build the concept
+- `carpai-mobile-plugin/` — a Figma plugin that generates **editable** mobile screens
+- `carpai-mobile-mockup.svg` — a drag-and-drop SVG mockup you can import directly into Figma
+- `carpai-mobile-design-spec.md` — the visual system and screen notes used to build the concept
 
 ## Fastest path
 
@@ -14,8 +14,8 @@ This directory contains a practical workflow for getting the current jcode mobil
 1. Open **Figma Desktop**
 2. Create or open a design file
 3. Go to **Plugins → Development → Import plugin from manifest...**
-4. Select `jcode-mobile-plugin/manifest.json`
-5. Run the plugin from **Plugins → Development → jcode Mobile Screens**
+4. Select `carpai-mobile-plugin/manifest.json`
+5. Run the plugin from **Plugins → Development → carpai Mobile Screens**
 6. The plugin creates three screens:
    - Onboarding
    - Chat
@@ -23,7 +23,7 @@ This directory contains a practical workflow for getting the current jcode mobil
 
 ### Option B — immediate visual mockup
 1. Open a Figma file
-2. Drag `jcode-mobile-mockup.svg` into the canvas
+2. Drag `carpai-mobile-mockup.svg` into the canvas
 3. Ungroup / edit as needed
 
 ## Why there isn’t a pure CLI write flow

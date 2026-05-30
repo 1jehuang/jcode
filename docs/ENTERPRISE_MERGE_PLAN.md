@@ -1,6 +1,6 @@
 # CarpAI 企业版代码融合方案（含精确代码改动）
 
-## 改动 1：企业版 auth.rs → 复用 crates/jcode-auth
+## 改动 1：企业版 auth.rs → 复用 crates/carpai-auth
 
 ### 删除
 删除 `crates/jcode-enterprise-server/src/auth.rs` 中的以下手工实现（~120 行）：
@@ -97,7 +97,7 @@ pub fn generate_api_key(user_id: &str) -> String {
 
 ---
 
-## 改动 2：openai_routes.rs → 引用 jcode_llm 类型 + 添加 SSE
+## 改动 2：openai_routes.rs → 引用 carpai_llm 类型 + 添加 SSE
 
 ### 删除重复类型定义
 ```
@@ -110,7 +110,7 @@ pub fn generate_api_key(user_id: &str) -> String {
 
 ### 在 chat_completions_handler 中添加 SSE 流式支持
 
-从 `jcode_llm/rest_api.rs:168-227` 移植以下代码到企业版的 handler：
+从 `carpai_llm/rest_api.rs:168-227` 移植以下代码到企业版的 handler：
 
 ```rust
 // 在 chat_completions_handler 中，找到 ~line 295 附近，添加：
@@ -126,7 +126,7 @@ async fn handle_streaming_chat(
     route_info: Option<RouteInfo>,
     local_sufficient: bool,
 ) -> impl IntoResponse {
-    // ... 从 jcode_llm/rest_api.rs:168-227 移植 SSE 实现 ...
+    // ... 从 carpai_llm/rest_api.rs:168-227 移植 SSE 实现 ...
 }
 ```
 
@@ -150,7 +150,7 @@ jcode-auth = { path = "../jcode-auth" }
 
 ## 改动 4：删除重复的 rest API 入口
 
-确保 `admin_api/mod.rs` 不重写 `jcode_llm::rest_api::create_router` 的功能。
+确保 `admin_api/mod.rs` 不重写 `carpai_llm::rest_api::create_router` 的功能。
 企业版应在自己的 router 中**组合**而非**重写**：
 
 ```rust

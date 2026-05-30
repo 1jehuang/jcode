@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow};
 #[test]
 fn test_session_exists_roundtrip() -> Result<()> {
     let tmp_dir = std::env::temp_dir().join(format!(
-        "jcode-session-test-{}",
+        "carpai-session-test-{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|e| anyhow!(e))?
@@ -166,11 +166,11 @@ fn initial_session_context_uses_current_cwd_when_inserted() -> Result<()> {
     let _env_lock = lock_env();
     let original_cwd = std::env::current_dir().map_err(|e| anyhow!(e))?;
     let first_dir = tempfile::Builder::new()
-        .prefix("jcode-session-context-first-")
+        .prefix("carpai-session-context-first-")
         .tempdir()
         .map_err(|e| anyhow!(e))?;
     let second_dir = tempfile::Builder::new()
-        .prefix("jcode-session-context-second-")
+        .prefix("carpai-session-context-second-")
         .tempdir()
         .map_err(|e| anyhow!(e))?;
 
@@ -213,11 +213,11 @@ fn initial_session_context_can_refresh_before_real_conversation() -> Result<()> 
     let _env_lock = lock_env();
     let original_cwd = std::env::current_dir().map_err(|e| anyhow!(e))?;
     let first_dir = tempfile::Builder::new()
-        .prefix("jcode-session-context-stale-")
+        .prefix("carpai-session-context-stale-")
         .tempdir()
         .map_err(|e| anyhow!(e))?;
     let second_dir = tempfile::Builder::new()
-        .prefix("jcode-session-context-real-")
+        .prefix("carpai-session-context-real-")
         .tempdir()
         .map_err(|e| anyhow!(e))?;
 
@@ -261,11 +261,11 @@ fn initial_session_context_does_not_refresh_after_real_conversation() -> Result<
     let _env_lock = lock_env();
     let original_cwd = std::env::current_dir().map_err(|e| anyhow!(e))?;
     let first_dir = tempfile::Builder::new()
-        .prefix("jcode-session-context-original-")
+        .prefix("carpai-session-context-original-")
         .tempdir()
         .map_err(|e| anyhow!(e))?;
     let second_dir = tempfile::Builder::new()
-        .prefix("jcode-session-context-late-")
+        .prefix("carpai-session-context-late-")
         .tempdir()
         .map_err(|e| anyhow!(e))?;
 
@@ -332,10 +332,10 @@ fn existing_non_empty_session_does_not_get_retroactive_session_context() {
 fn load_startup_stub_preserves_metadata_but_skips_heavy_vectors() -> Result<()> {
     let _env_lock = lock_env();
     let temp_home = tempfile::Builder::new()
-        .prefix("jcode-startup-stub-test-")
+        .prefix("carpai-startup-stub-test-")
         .tempdir()
         .map_err(|e| anyhow!(e))?;
-    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+    let _home = EnvVarGuard::set("CARPAI_HOME", temp_home.path().as_os_str());
 
     let session_id = "session_startup_stub_roundtrip";
     let mut session = Session::create_with_id(
@@ -366,7 +366,7 @@ fn load_startup_stub_preserves_metadata_but_skips_heavy_vectors() -> Result<()> 
         working_dir: Some(temp_home.path().to_string_lossy().to_string()),
         provider: "openai".to_string(),
         model: "gpt-5.4".to_string(),
-        jcode_version: "test".to_string(),
+        carpai_version: "test".to_string(),
         jcode_git_hash: Some("abc123".to_string()),
         jcode_git_dirty: Some(false),
         os: "linux".to_string(),
@@ -407,10 +407,10 @@ fn load_startup_stub_preserves_metadata_but_skips_heavy_vectors() -> Result<()> 
 fn load_for_remote_startup_preserves_messages_and_replay_but_skips_heavy_vectors() -> Result<()> {
     let _env_lock = lock_env();
     let temp_home = tempfile::Builder::new()
-        .prefix("jcode-remote-startup-test-")
+        .prefix("carpai-remote-startup-test-")
         .tempdir()
         .map_err(|e| anyhow!(e))?;
-    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+    let _home = EnvVarGuard::set("CARPAI_HOME", temp_home.path().as_os_str());
 
     let session_id = "session_remote_startup_roundtrip";
     let mut session = Session::create_with_id(
@@ -439,7 +439,7 @@ fn load_for_remote_startup_preserves_messages_and_replay_but_skips_heavy_vectors
         working_dir: Some(temp_home.path().to_string_lossy().to_string()),
         provider: "openai".to_string(),
         model: "gpt-5.4".to_string(),
-        jcode_version: "test".to_string(),
+        carpai_version: "test".to_string(),
         jcode_git_hash: Some("abc123".to_string()),
         jcode_git_dirty: Some(false),
         os: "linux".to_string(),
@@ -498,10 +498,10 @@ fn test_create_not_debug_when_test_session_env_disabled() {
 fn test_recover_crashed_sessions_preserves_debug_flag() -> Result<()> {
     let _env_lock = lock_env();
     let temp_home = tempfile::Builder::new()
-        .prefix("jcode-recover-debug-test-")
+        .prefix("carpai-recover-debug-test-")
         .tempdir()
         .map_err(|e| anyhow!(e))?;
-    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+    let _home = EnvVarGuard::set("CARPAI_HOME", temp_home.path().as_os_str());
     let _test_flag = EnvVarGuard::set("JCODE_TEST_SESSION", "0");
 
     let mut crashed = Session::create_with_id(
@@ -532,10 +532,10 @@ fn test_recover_crashed_sessions_preserves_debug_flag() -> Result<()> {
 fn test_save_persists_full_session_content() -> Result<()> {
     let _env_lock = lock_env();
     let temp_home = tempfile::Builder::new()
-        .prefix("jcode-session-save-test-")
+        .prefix("carpai-session-save-test-")
         .tempdir()
         .map_err(|e| anyhow!(e))?;
-    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+    let _home = EnvVarGuard::set("CARPAI_HOME", temp_home.path().as_os_str());
 
     let mut session = Session::create_with_id(
         "session_save_persist_test".to_string(),
@@ -586,10 +586,10 @@ fn test_save_persists_full_session_content() -> Result<()> {
 fn test_save_persists_compaction_state() -> Result<()> {
     let _env_lock = lock_env();
     let temp_home = tempfile::Builder::new()
-        .prefix("jcode-session-compaction-save-test-")
+        .prefix("carpai-session-compaction-save-test-")
         .tempdir()
         .map_err(|e| anyhow!(e))?;
-    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+    let _home = EnvVarGuard::set("CARPAI_HOME", temp_home.path().as_os_str());
 
     let mut session = Session::create_with_id(
         "session_compaction_persist_test".to_string(),
@@ -615,10 +615,10 @@ fn test_save_persists_compaction_state() -> Result<()> {
 fn test_save_persists_provider_key() -> Result<()> {
     let _env_lock = lock_env();
     let temp_home = tempfile::Builder::new()
-        .prefix("jcode-session-provider-key-save-test-")
+        .prefix("carpai-session-provider-key-save-test-")
         .tempdir()
         .map_err(|e| anyhow!(e))?;
-    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+    let _home = EnvVarGuard::set("CARPAI_HOME", temp_home.path().as_os_str());
 
     let mut session = Session::create_with_id(
         "session_provider_key_persist_test".to_string(),
@@ -640,10 +640,10 @@ fn test_save_persists_provider_key() -> Result<()> {
 fn test_save_persists_reasoning_effort() -> Result<()> {
     let _env_lock = lock_env();
     let temp_home = tempfile::Builder::new()
-        .prefix("jcode-session-reasoning-effort-save-test-")
+        .prefix("carpai-session-reasoning-effort-save-test-")
         .tempdir()
         .map_err(|e| anyhow!(e))?;
-    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+    let _home = EnvVarGuard::set("CARPAI_HOME", temp_home.path().as_os_str());
 
     let mut session = Session::create_with_id(
         "session_reasoning_effort_persist_test".to_string(),
@@ -665,10 +665,10 @@ fn test_save_persists_reasoning_effort() -> Result<()> {
 fn test_save_appends_journal_and_load_replays_it() -> Result<()> {
     let _env_lock = lock_env();
     let temp_home = tempfile::Builder::new()
-        .prefix("jcode-session-journal-test-")
+        .prefix("carpai-session-journal-test-")
         .tempdir()
         .map_err(|e| anyhow!(e))?;
-    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+    let _home = EnvVarGuard::set("CARPAI_HOME", temp_home.path().as_os_str());
 
     let mut session = Session::create_with_id(
         "session_journal_append_test".to_string(),
@@ -712,10 +712,10 @@ fn test_save_appends_journal_and_load_replays_it() -> Result<()> {
 fn test_save_checkpoints_after_full_mutation_and_clears_journal() -> Result<()> {
     let _env_lock = lock_env();
     let temp_home = tempfile::Builder::new()
-        .prefix("jcode-session-checkpoint-test-")
+        .prefix("carpai-session-checkpoint-test-")
         .tempdir()
         .map_err(|e| anyhow!(e))?;
-    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+    let _home = EnvVarGuard::set("CARPAI_HOME", temp_home.path().as_os_str());
 
     let mut session = Session::create_with_id(
         "session_journal_checkpoint_test".to_string(),

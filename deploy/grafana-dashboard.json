@@ -2,7 +2,7 @@
   "__inputs": [],
   "__requires": [],
   "title": "JCode Server Dashboard",
-  "uid": "jcode-server",
+  "uid": "carpai-server",
   "version": 1,
   "timezone": "browser",
   "schemaVersion": 38,
@@ -48,9 +48,9 @@
       "type": "graph",
       "gridPos": {"h": 8, "w": 8, "x": 8, "y": 8},
       "targets": [
-        {"expr": "jcode_memory_used_mb", "legendFormat": "used"},
-        {"expr": "jcode_memory_warning_threshold_mb", "legendFormat": "warning"},
-        {"expr": "jcode_memory_critical_threshold_mb", "legendFormat": "critical"}
+        {"expr": "carpai_memory_used_mb", "legendFormat": "used"},
+        {"expr": "carpai_memory_warning_threshold_mb", "legendFormat": "warning"},
+        {"expr": "carpai_memory_critical_threshold_mb", "legendFormat": "critical"}
       ]
     },
     {
@@ -58,7 +58,7 @@
       "type": "singlestat",
       "gridPos": {"h": 4, "w": 4, "x": 16, "y": 8},
       "targets": [
-        {"expr": "jcode_sessions_active"}
+        {"expr": "carpai_sessions_active"}
       ]
     },
     {

@@ -24,4 +24,4 @@
 //!   root: `crate::id::{extract_session_name, new_id, new_memorable_session_id}`
 //!   root: `crate::message::{ContentBlock, Message, Role}`
 //!   root: `crate::storage`
-//!   ext:  `jcode_session_types`
+//!   ext:  `carpai_session_types`

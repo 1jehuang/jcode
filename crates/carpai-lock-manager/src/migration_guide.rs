@@ -8,7 +8,7 @@
 //!
 //! 在 Cargo.toml 中添加：
 //! ```toml
-//! jcode-lock-manager = { path = "crates/jcode-lock-manager" }
+//! carpai-lock-manager = { path = "crates/carpai-lock-manager" }
 //! ```
 //!
 //! ### 步骤 2：替换类型定义
@@ -26,7 +26,7 @@
 //!
 //! #### 新代码：
 //! ```rust
-//! use jcode_lock_manager::Shared;
+//! use carpai_lock_manager::Shared;
 //!
 //! struct Registry {
 //!     tools: Shared<HashMap<String, Arc<dyn Tool>>>,
@@ -102,7 +102,7 @@
 //!
 //! ## 迁移检查清单
 //!
-//! - [ ] 添加 jcode-lock-manager 依赖
+//! - [ ] 添加 carpai-lock-manager 依赖
 //! - [ ] 替换 Arc<RwLock<T>> 为 Shared<T>
 //! - [ ] 更新初始化代码使用 Shared::new() 或 Shared::with_name()
 //! - [ ] 更新方法返回类型

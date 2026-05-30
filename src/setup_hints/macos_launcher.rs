@@ -33,7 +33,7 @@ pub(super) fn install_macos_app_launcher() -> Result<(PathBuf, MacTerminalKind)>
     let exe = std::env::current_exe()?;
     let exe_path = exe.to_string_lossy().into_owned();
     let terminal = effective_macos_terminal();
-    let launcher_path = macos_dir.join("jcode-launcher");
+    let launcher_path = macos_dir.join("carpai-launcher");
     let launcher_script = macos_launcher_script(terminal, &exe_path, &app_dir);
     std::fs::write(&launcher_path, launcher_script)?;
 
@@ -90,7 +90,7 @@ fn macos_app_launcher_dir() -> Result<PathBuf> {
 
 fn legacy_macos_app_launcher_dir() -> Result<PathBuf> {
     let home = dirs::home_dir().context("Could not find home directory")?;
-    Ok(home.join("Applications").join("jcode.app"))
+    Ok(home.join("Applications").join("carpai.app"))
 }
 
 fn macos_app_launcher_info_plist_path(app_dir: &Path) -> PathBuf {
@@ -101,7 +101,7 @@ fn macos_app_launcher_executable_path(app_dir: &Path) -> PathBuf {
     app_dir
         .join("Contents")
         .join("MacOS")
-        .join("jcode-launcher")
+        .join("carpai-launcher")
 }
 
 fn macos_app_launcher_is_valid(app_dir: &Path) -> bool {
@@ -158,7 +158,7 @@ fn macos_launcher_script(terminal: MacTerminalKind, exe_path: &str, app_dir: &Pa
     let shell_command = paused_jcode_shell_command(exe_path);
     let launch_command = launch_command_for_macos_terminal(terminal, &shell_command);
     let missing_message = escape_applescript_text(&format!(
-        "Jcode could not launch because the executable was not found.\n\nExpected path:\n{}\n\nTry reinstalling jcode or rerun:\njcode setup-launcher",
+        "Jcode could not launch because the executable was not found.\n\nExpected path:\n{}\n\nTry reinstalling carpai or rerun:\njcode setup-launcher",
         exe_path
     ));
     let terminal_failure_message = escape_applescript_text(&format!(

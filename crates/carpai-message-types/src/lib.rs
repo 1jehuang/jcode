@@ -158,7 +158,7 @@ pub enum ContentBlock {
         data: String,
     },
     /// Hidden OpenAI Responses compaction item used to preserve native
-    /// compaction state across turns/saves when jcode explicitly triggers it.
+    /// compaction state across turns/saves when carpai explicitly triggers it.
     OpenAICompaction {
         encrypted_content: String,
     },
@@ -633,7 +633,7 @@ pub enum StreamEvent {
     },
     /// Upstream provider info (e.g., which provider OpenRouter routed to)
     UpstreamProvider { provider: String },
-    /// Native tool call from a provider bridge that needs execution by jcode
+    /// Native tool call from a provider bridge that needs execution by carpai
     NativeToolCall {
         request_id: String,
         tool_name: String,

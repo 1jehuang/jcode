@@ -11,8 +11,8 @@
 //!
 //! ## Reused Components
 //!
-//! - `crates/jcode-cpu-inference` CpuEngine (local)
-//! - `crates/jcode-llm` DeepseekProvider (cloud)
+//! - `crates/carpai-cpu-inference` CpuEngine (local)
+//! - `crates/carpai-llm` DeepseekProvider (cloud)
 //! - Health check via HTTP ping on llama.cpp ports
 
 use std::sync::Arc;

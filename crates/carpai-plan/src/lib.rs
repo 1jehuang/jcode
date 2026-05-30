@@ -1,4 +1,4 @@
-// jcode-plan
+// carpai-plan
 // ════════════════════════════════════════════════════════════════
 // 计划模式 (Plan Mode) — 移植自 Claude Code EnterPlanModeTool/ExitPlanModeV2Tool
 //
@@ -480,7 +480,7 @@ impl Plan {
 }
 
 // ════════════════════════════════════════════════════════════════
-// Protocol compatibility layer — types/functions used by jcode-protocol
+// Protocol compatibility layer — types/functions used by carpai-protocol
 // ════════════════════════════════════════════════════════════════
 
 /// Alias for protocol layer (carpai-protocol uses PlanItem internally)
@@ -503,7 +503,7 @@ pub struct SwarmTaskProgress {
     pub completed_at_unix_ms: Option<u64>,
 }
 
-/// Versioned plan for swarm coordination (used by jcode-protocol)
+/// Versioned plan for swarm coordination (used by carpai-protocol)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VersionedPlan {
     pub version: u64,
@@ -576,7 +576,7 @@ pub struct PlanGraphSummary {
 }
 
 /// Summarize plan items into a graph status structure.
-/// Compatible with jcode-protocol's PlanGraphStatus::from_versioned_plan.
+/// Compatible with carpai-protocol's PlanGraphStatus::from_versioned_plan.
 pub fn summarize_plan_graph(items: &[PlanStep]) -> PlanGraphSummary {
     let mut ready = Vec::new();
     let mut blocked = Vec::new();

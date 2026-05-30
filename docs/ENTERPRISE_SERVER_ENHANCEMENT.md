@@ -58,7 +58,7 @@
 
 **实现清单**:
 ```rust
-// crates/jcode-enterprise-server/src/auth/rbac.rs
+// crates/carpai-enterprise-server/src/auth/rbac.rs
 
 pub enum Permission {
     // 组织级别
@@ -139,7 +139,7 @@ impl PolicyEngine {
 
 **实现**:
 ```rust
-// crates/jcode-enterprise-server/src/audit/mod.rs
+// crates/carpai-enterprise-server/src/audit/mod.rs
 
 pub enum AuditAction {
     // 认证相关
@@ -227,7 +227,7 @@ POST /admin/audit/export  # 导出为CSV/JSON
 
 **实现**:
 ```rust
-// crates/jcode-enterprise-server/src/quota/mod.rs
+// crates/carpai-enterprise-server/src/quota/mod.rs
 
 pub struct QuotaPolicy {
     pub tier: UsageTier,  // free/pro/enterprise
@@ -283,7 +283,7 @@ POST /admin/quota/update       # 更新配额
 
 **实现**:
 ```rust
-// crates/jcode-enterprise-server/src/auth/sso.rs
+// crates/carpai-enterprise-server/src/auth/sso.rs
 
 pub trait SSOProvider {
     fn name(&self) -> &str;
@@ -357,7 +357,7 @@ POST /api/v1/api-keys/:id/rotate  # 轮换密钥
 
 **关键指标**:
 ```rust
-// crates/jcode-enterprise-server/src/metrics/mod.rs
+// crates/carpai-enterprise-server/src/metrics/mod.rs
 
 pub struct MetricsCollector {
     registry: prometheus::Registry,
@@ -397,7 +397,7 @@ GET /metrics  # Prometheus格式
 **使用 OpenTelemetry**
 
 ```rust
-// crates/jcode-enterprise-server/src/tracing/otel.rs
+// crates/carpai-enterprise-server/src/tracing/otel.rs
 
 use opentelemetry::{global, trace::Tracer};
 
@@ -460,7 +460,7 @@ tracing_subscriber::fmt()
 #### 4.2 备份和恢复
 
 ```rust
-// crates/jcode-enterprise-server/src/backup/mod.rs
+// crates/carpai-enterprise-server/src/backup/mod.rs
 
 pub struct BackupManager {
     config: BackupConfig,

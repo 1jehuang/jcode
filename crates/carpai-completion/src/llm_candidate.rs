@@ -24,13 +24,13 @@ pub enum CandidateKind {
     Type,
 }
 
-/// LLM 候选生成器 trait — 供 jcode-completion 内部使用
+/// LLM 候选生成器 trait — 供 carpai-completion 内部使用
 #[async_trait]
 pub trait CandidateGenerator: Send + Sync {
     async fn generate(&self, context: &CompletionContext) -> Vec<CompletionCandidate>;
 }
 
-/// Provider 补全接口 — 宿主 jcode 应用实现此 trait 来接入 Qwen 3.6
+/// Provider 补全接口 — 宿主 carpai 应用实现此 trait 来接入 Qwen 3.6
 #[async_trait]
 pub trait CompletionProvider: Send + Sync {
     /// 简单文本补全，无工具调用、无流式

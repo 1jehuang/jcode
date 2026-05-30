@@ -1,4 +1,4 @@
-// jcode-session-persist
+// carpai-session-persist
 // ════════════════════════════════════════════════════════════════
 // 会话管理与持久化 - 移植自 Claude Code
 //

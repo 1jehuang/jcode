@@ -1,6 +1,6 @@
-//! Multi-project workspace management for jcode.
+//! Multi-project workspace management for carpai.
 //!
-//! This module provides workspace-aware project management, allowing jcode to
+//! This module provides workspace-aware project management, allowing carpai to
 //! work with multiple projects simultaneously within a unified workspace context.
 //! It supports:
 //! - Project registration and discovery

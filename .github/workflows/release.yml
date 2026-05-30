@@ -93,7 +93,7 @@ jobs:
           cargo build --release --target ${{ matrix.target }}
         env:
           JCODE_RELEASE_BUILD: "1"
-          JCODE_BUILD_SEMVER: ${{ github.ref_name }}
+          CARPAI_BUILD_SEMVER: ${{ github.ref_name }}
 
       - name: Build portable Linux x86_64 release binary
         if: matrix.compat_container == true
@@ -101,7 +101,7 @@ jobs:
         run: scripts/build_linux_compat.sh dist
         env:
           JCODE_RELEASE_BUILD: "1"
-          JCODE_BUILD_SEMVER: ${{ github.ref_name }}
+          CARPAI_BUILD_SEMVER: ${{ github.ref_name }}
           JCODE_COMPAT_ARTIFACT: ${{ matrix.artifact }}
 
       - name: Package binary
@@ -187,7 +187,7 @@ jobs:
           & cargo @cargoArgs
         env:
           JCODE_RELEASE_BUILD: "1"
-          JCODE_BUILD_SEMVER: ${{ github.ref_name }}
+          CARPAI_BUILD_SEMVER: ${{ github.ref_name }}
 
       - name: Run Windows runtime smoke tests (x64)
         if: matrix.target == 'x86_64-pc-windows-msvc'
@@ -317,7 +317,7 @@ jobs:
                 sha256 "${MACOS_ARM_SHA}"
 
                 def install
-                  bin.install "jcode-macos-aarch64" => "jcode"
+                  bin.install "carpai-macos-aarch64" => "carpai"
                 end
               end
 
@@ -326,7 +326,7 @@ jobs:
                 sha256 "${MACOS_INTEL_SHA}"
 
                 def install
-                  bin.install "jcode-macos-x86_64" => "jcode"
+                  bin.install "carpai-macos-x86_64" => "carpai"
                 end
               end
             end
@@ -337,9 +337,9 @@ jobs:
                 sha256 "${LINUX_SHA}"
 
                 def install
-                  libexec.install "jcode-linux-x86_64", "jcode-linux-x86_64.bin"
+                  libexec.install "carpai-linux-x86_64", "carpai-linux-x86_64.bin"
                   libexec.install Dir["libssl.so*"], Dir["libcrypto.so*"]
-                  (bin/"jcode").write <<~SH
+                  (bin/"carpai").write <<~SH
                     #!/bin/sh
                     exec "#{libexec}/jcode-linux-x86_64" "$@"
                   SH
@@ -351,13 +351,13 @@ jobs:
                 sha256 "${LINUX_ARM_SHA}"
 
                 def install
-                  bin.install "jcode-linux-aarch64" => "jcode"
+                  bin.install "carpai-linux-aarch64" => "carpai"
                 end
               end
             end
 
             test do
-              assert_match "jcode", shell_output("#{bin}/jcode --version")
+              assert_match "carpai", shell_output("#{bin}/jcode --version")
             end
           end
           FORMULA
@@ -365,7 +365,7 @@ jobs:
           sed -i 's/^          //' /tmp/homebrew-jcode/Formula/jcode.rb
 
           cd /tmp/homebrew-jcode
-          git config user.name "jcode-release-bot"
+          git config user.name "carpai-release-bot"
           git config user.email "release@jcode.dev"
           git add Formula/jcode.rb
           git commit -m "Update to ${VERSION}" || echo "No changes"
@@ -424,8 +424,8 @@ jobs:
           arch=('x86_64')
           url="https://github.com/1jehuang/jcode"
           license=('MIT')
-          provides=('jcode')
-          conflicts=('jcode')
+          provides=('carpai')
+          conflicts=('carpai')
           source=("URL_PLACEHOLDER")
           sha256sums=('SHA_PLACEHOLDER')
 

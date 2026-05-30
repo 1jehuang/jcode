@@ -7,10 +7,10 @@
 //!
 //! ### 复用已集成的 Parallax 能力
 //!
-//! - `jcode-unified-scheduler::layer_allocator`: 层分配器（水填+贪心/DP）
-//! - `jcode-unified-scheduler::request_router`: 请求路由（DP动态规划）
-//! - `jcode-unified-scheduler::resource_node`: 节点管理
-//! - `jcode-unified-scheduler::water_filling`: 水填负载均衡
+//! - `carpai-unified-scheduler::layer_allocator`: 层分配器（水填+贪心/DP）
+//! - `carpai-unified-scheduler::request_router`: 请求路由（DP动态规划）
+//! - `carpai-unified-scheduler::resource_node`: 节点管理
+//! - `carpai-unified-scheduler::water_filling`: 水填负载均衡
 
 use crate::enterprise::config::EnterpriseConfig;
 use carpai_unified_scheduler::{

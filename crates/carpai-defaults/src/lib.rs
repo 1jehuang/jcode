@@ -1,7 +1,7 @@
-//! jcode-defaults: Zero-Configuration Startup System
+//! carpai-defaults: Zero-Configuration Startup System
 //!
 //! This crate provides intelligent defaults and auto-discovery mechanisms
-//! for jcode, enabling true "out-of-the-box" experience like Cursor.
+//! for carpai, enabling true "out-of-the-box" experience like Cursor.
 //!
 //! ## Design Philosophy
 //!
@@ -11,7 +11,7 @@
 //! - Smart defaults that work for 80% of users
 //! - Progressive disclosure of advanced options
 //!
-//! **jcode's Approach**:
+//! **carpai's Approach**:
 //! - Same zero-config startup
 //! - Auto-detect environment (API keys, models, paths)
 //! - Sensible defaults from industry best practices

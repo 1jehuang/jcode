@@ -12,7 +12,7 @@ fn main() {
         "status",
         "--porcelain",
         "--",
-        "crates/jcode-desktop",
+        "crates/carpai-desktop",
         "Cargo.toml",
         "Cargo.lock",
     ])

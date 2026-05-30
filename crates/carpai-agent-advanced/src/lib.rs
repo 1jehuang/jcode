@@ -1,4 +1,4 @@
-// jcode-agent-advanced
+// carpai-agent-advanced
 // ════════════════════════════════════════════════════════════════
 // 高级 Agent 循环引擎 - 移植自 Claude Code query.ts (1700+行)
 //

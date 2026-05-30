@@ -141,7 +141,7 @@ cargo check 获取当前状态
 | 3 | `src/tui/app/tui_lifecycle.rs` | `CompletionPrefetchState::new`→`::Idle` | ✅ 已完成 |
 | 4 | `src/tui/app/tui_lifecycle.rs` | ProviderAdapter 桩 | ✅ 已完成 |
 | 5 | `src/server/file_activity.rs` | `unwrap_or(start)` → `unwrap_or(start)` | 检查是否类型匹配 |
-| 6 | `crates/jcode-unified-scheduler/src/gpu_discovery.rs` | GPU 估计函数 pub | ✅ 已完成 |
+| 6 | `crates/carpai-unified-scheduler/src/gpu_discovery.rs` | GPU 估计函数 pub | ✅ 已完成 |
 
 ### Layer 3 — 子 crate 验证顺序
 

@@ -32,7 +32,7 @@ export BACKPRESSURE_MAX_CONCURRENT=200
 
 ### 2. 调度器锁优化 - 减少竞争 ✅
 
-**文件**: `crates/jcode-unified-scheduler/src/lib.rs`
+**文件**: `crates/carpai-unified-scheduler/src/lib.rs`
 
 **改进**:
 - `SchedulerMetrics`: RwLock → AtomicU64/AtomicU32
@@ -188,7 +188,7 @@ export CARPAI_CGROUPS_ENABLED=true
 
 ### 11. GPU推理负载均衡 ✅
 
-**文件**: `crates/jcode-unified-scheduler/src/gpu_load_balancer.rs` (520行)
+**文件**: `crates/carpai-unified-scheduler/src/gpu_load_balancer.rs` (520行)
 
 **功能**:
 - GPU拓扑感知 (NVLink/NUMA/PCIe)
@@ -212,7 +212,7 @@ let decision = balancer.schedule(&request)?;
 
 ### 12. 跨区域多活部署 ⏸️
 
-**状态**: 基础架构已就绪 (见`crates/jcode-unified-scheduler/src/cross_region.rs`)
+**状态**: 基础架构已就绪 (见`crates/carpai-unified-scheduler/src/cross_region.rs`)
 
 **待实施**:
 - 全局负载均衡器 (GSLB)
@@ -227,7 +227,7 @@ let decision = balancer.schedule(&request)?;
 **状态**: GOAP规划器和动态阈值已提供基础
 
 **现有能力**:
-- `jcode-unified-scheduler/src/goap_planner.rs` - 目标导向动作规划
+- `carpai-unified-scheduler/src/goap_planner.rs` - 目标导向动作规划
 - 动态背压阈值调整
 - Roofline性能模型
 

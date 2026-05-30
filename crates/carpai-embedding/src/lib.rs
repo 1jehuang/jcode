@@ -8,7 +8,7 @@
 //!
 //! 使用示例:
 //! ```rust
-//! use jcode_embedding::{
+//! use carpai_embedding::{
 //!     EnhancedEmbeddingEngine, FileActivityTracker,
 //!     SymbolIndex, SemanticIndex
 //! };

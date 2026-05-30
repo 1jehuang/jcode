@@ -3,7 +3,7 @@
 //! ## Integration Sources (unified from 4 overlapping implementations)
 //! - **IDE Integration**: Process lifecycle management, Handler lazy queue, crash recovery
 //! - **Completion LSP Provider**: Real JSON-RPC read/write logic
-//! - **jcode-lsp**: Type system, LspOperations trait
+//! - **carpai-lsp**: Type system, LspOperations trait
 //! - **src/lsp_enhanced.rs** (:scissors: merged): Notification handlers, Metrics, CodeAction, Document sync lifecycle
 //!
 //! ## Capabilities (matching Claude Code LSPClient.ts)
@@ -383,7 +383,7 @@ impl LspClient {
             trace: None,
             workspace_folders: None,
             client_info: Some(ClientInfo {
-                name: "jcode".into(),
+                name: "carpai".into(),
                 version: Some(env!("CARGO_PKG_VERSION").into()),
             }),
             locale: Some("zh-CN".into()),

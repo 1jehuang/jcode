@@ -5,8 +5,8 @@
 > This document is preserved as a historical design/rollout plan. The current
 > architecture uses a single shared server, with self-dev handled as a
 > session-local canary capability rather than a separate dedicated daemon/socket.
-> Any references below to `/tmp/jcode-selfdev.sock`, `canary-wrapper`, or
-> `JCODE_SELFDEV_MODE` describe the pre-merge architecture or transition steps,
+> Any references below to `/tmp/carpai-selfdev.sock`, `canary-wrapper`, or
+> `CARPAI_SELFDEV_MODE` describe the pre-merge architecture or transition steps,
 > not the current runtime design.
 
 ## Goal
@@ -25,15 +25,15 @@ Today, normal sessions and self-dev sessions can end up with separate long-lived
 ## Current Architecture
 
 ### Normal mode
-- Main socket: runtime `jcode.sock`
-- Debug socket: runtime `jcode-debug.sock`
-- Startup path: `jcode` -> default client flow -> spawn `jcode serve` if needed
+- Main socket: runtime `carpai.sock`
+- Debug socket: runtime `carpai-debug.sock`
+- Startup path: `carpai` -> default client flow -> spawn `carpai serve` if needed
 
 ### Self-dev mode
 - Main socket: `/tmp/jcode-selfdev.sock`
 - Debug socket: `/tmp/jcode-selfdev-debug.sock`
 - Startup path:
-  - repo auto-detection or `jcode self-dev`
+  - repo auto-detection or `carpai self-dev`
   - `cli/selfdev.rs::run_self_dev()`
   - exec into `canary-wrapper`
   - wrapper ensures self-dev server exists on dedicated socket
@@ -54,14 +54,14 @@ This means the main remaining split is not the session model, but the **startup 
 ## Target Architecture
 
 ### One shared server
-- Main socket: runtime `jcode.sock`
-- Debug socket: runtime `jcode-debug.sock`
+- Main socket: runtime `carpai.sock`
+- Debug socket: runtime `carpai-debug.sock`
 - Self-dev sessions connect to the same server as normal sessions
 
 ### Self-dev becomes session-local
 A client is self-dev if any of the following are true:
-- explicit `jcode self-dev`
-- current working directory is the jcode repo (auto-detected)
+- explicit `carpai self-dev`
+- current working directory is the carpai repo (auto-detected)
 - resumed session is already canary
 
 That client connects to the shared server and sends:
@@ -107,11 +107,11 @@ Changes:
 - stop server self-dev detection from inferring self-dev based on current working directory
 
 Expected result:
-- opening jcode inside the repo uses the shared server path by default
+- opening carpai inside the repo uses the shared server path by default
 - session still becomes canary/self-dev
-- explicit `jcode self-dev` command may still use legacy wrapper temporarily
+- explicit `carpai self-dev` command may still use legacy wrapper temporarily
 
-### Phase 2 - Move explicit `jcode self-dev` onto shared server path
+### Phase 2 - Move explicit `carpai self-dev` onto shared server path
 **Goal:** make explicit self-dev command use the same shared-server flow.
 
 Changes:
@@ -122,7 +122,7 @@ Changes:
 - remove need for `canary-wrapper` in standard usage
 
 Expected result:
-- both auto-detected self-dev and explicit `jcode self-dev` share one server
+- both auto-detected self-dev and explicit `carpai self-dev` share one server
 
 ### Phase 3 - Session-targeted reload selection
 **Goal:** remove server-global self-dev assumptions from reload/update behavior.
@@ -174,6 +174,6 @@ There are multiple `JCODE_SELFDEV_MODE` checks across startup, hot reload, and s
 ## Recommended Order
 
 1. Land Phase 1 foundations and shared-path client self-dev
-2. Land explicit `jcode self-dev` shared-path behavior
+2. Land explicit `carpai self-dev` shared-path behavior
 3. Refactor reload/update selection to be session-targeted
 4. Remove legacy wrapper/socket assumptions and update tests/docs

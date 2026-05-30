@@ -118,7 +118,7 @@ impl ChromeNativeHost {
             PathBuf::from(format!("\\\\.\\pipe\\jcode-chrome-bridge-{}", username))
         } else {
             let tmp = std::env::temp_dir();
-            tmp.join(format!("jcode-chrome-bridge-{}/host.sock", username))
+            tmp.join(format!("carpai-chrome-bridge-{}/host.sock", username))
         };
 
         Self {
@@ -151,14 +151,14 @@ impl ChromeNativeHost {
 
         // 生成 MCP 配置 JSON 文件（供 Chrome 扩展读取）
         let mcp_config = serde_json::json!({
-            "serverName": "jcode-browser-bridge",
+            "serverName": "carpai-browser-bridge",
             "socketPath": self.socket_path.to_string_lossy(),
             "protocol": "mcp"
         });
 
         let config_dir = dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("jcode")
+            .join("carpai")
             .join("chrome-bridge");
         std::fs::create_dir_all(&config_dir).map_err(|e| format!("Failed to create config dir: {}", e))?;
         let config_path = config_dir.join("bridge-config.json");

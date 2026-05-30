@@ -172,7 +172,7 @@ async fn run_burst_resume_attach_stress(burst_size: usize) -> Result<()> {
     let _env = setup_test_env()?;
 
     let runtime_dir = short_runtime_dir(format!(
-        "jcode-burst-spawn-test-{}",
+        "carpai-burst-spawn-test-{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -183,8 +183,8 @@ async fn run_burst_resume_attach_stress(burst_size: usize) -> Result<()> {
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("burst");
-    let socket_path = runtime_dir.join("jcode.sock");
-    let debug_socket_path = runtime_dir.join("jcode-debug.sock");
+    let socket_path = runtime_dir.join("carpai.sock");
+    let debug_socket_path = runtime_dir.join("carpai-debug.sock");
 
     let mut expected_session_ids = Vec::with_capacity(burst_size);
     for idx in 0..burst_size {
@@ -362,7 +362,7 @@ async fn burst_retry_takeover_without_local_history_keeps_existing_live_clients_
     let _env = setup_test_env()?;
 
     let runtime_dir = short_runtime_dir(format!(
-        "jcode-burst-spawn-live-clients-{}",
+        "carpai-burst-spawn-live-clients-{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -373,8 +373,8 @@ async fn burst_retry_takeover_without_local_history_keeps_existing_live_clients_
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("burst-live");
-    let socket_path = runtime_dir.join("jcode.sock");
-    let debug_socket_path = runtime_dir.join("jcode-debug.sock");
+    let socket_path = runtime_dir.join("carpai.sock");
+    let debug_socket_path = runtime_dir.join("carpai-debug.sock");
 
     let live_session_count = 10usize;
     let mut live_session_ids = Vec::with_capacity(live_session_count);
@@ -477,7 +477,7 @@ async fn burst_attach_detach_reattach_restores_live_clients_cleanly() -> Result<
     let _env = setup_test_env()?;
 
     let runtime_dir = short_runtime_dir(format!(
-        "jcode-burst-spawn-reattach-{}",
+        "carpai-burst-spawn-reattach-{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -488,8 +488,8 @@ async fn burst_attach_detach_reattach_restores_live_clients_cleanly() -> Result<
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("burst-reattach");
-    let socket_path = runtime_dir.join("jcode.sock");
-    let debug_socket_path = runtime_dir.join("jcode-debug.sock");
+    let socket_path = runtime_dir.join("carpai.sock");
+    let debug_socket_path = runtime_dir.join("carpai-debug.sock");
 
     let burst_size = 6usize;
     let mut session_ids = Vec::with_capacity(burst_size);

@@ -1,4 +1,4 @@
-# jcode-experimental
+# carpai-experimental
 
 此目录包含 CarpAI 的**实验性/归档模块**。这些代码曾经是项目的一部分，
 但因未被引入主流程、缺少外部引用、或被新实现替代而归档于此。

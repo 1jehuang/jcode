@@ -7,7 +7,7 @@
 //! - Provider routing: Ranks providers using OpenRouter's endpoint API data (throughput, uptime, cost, cache support)
 //! - Provider pinning: Pins to a provider per-session for cache locality; refreshes pin on cache hits
 //! - Cache support: Automatically injects cache breakpoints when provider supports caching
-//! - Manual pinning: Set JCODE_OPENROUTER_PROVIDER or use model@Provider syntax
+//! - Manual pinning: Set CARPAI_OPENROUTER_PROVIDER or use model@Provider syntax
 
 use super::{EventStream, Provider};
 use crate::message::{
@@ -1316,7 +1316,7 @@ impl OpenRouterProvider {
                         })
                     } else {
                         anyhow::bail!(
-                            "Azure OpenAI is configured for Entra ID, but Azure settings are incomplete. Run `jcode login --provider azure`."
+                            "Azure OpenAI is configured for Entra ID, but Azure settings are incomplete. Run `carpai login --provider azure`."
                         )
                     }
                 }

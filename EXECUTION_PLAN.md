@@ -8,8 +8,8 @@
 
 - [x] `crates/carpai-core/src/id.rs` — ID生成 (extract_session_name, new_id, new_memorable_session_id)
 - [x] `crates/carpai-core/src/message_stub.rs` — 消息类型桥接 (ContentBlock, Message, Role)
-- [x] `crates/carpai-core/src/storage_stub.rs` — 存储工具桥接 (read_json, jcode_dir)
-- [x] `crates/carpai-core/cargo.toml` — 添加 `jcode-storage` 依赖
+- [x] `crates/carpai-core/src/storage_stub.rs` — 存储工具桥接 (read_json, carpai_dir)
+- [x] `crates/carpai-core/cargo.toml` — 添加 `carpai-storage` 依赖
 - [x] `session/session_main_full.rs` — 54KB 完整 session.rs import 已重写并注册
 - [x] `session/compat.rs` — Session / SessionId / SessionStatus 等 6 个类型
 

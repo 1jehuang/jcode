@@ -81,7 +81,7 @@ fn preferences_path() -> Result<PathBuf> {
     }
 
     if let Ok(path) = std::env::var("XDG_CONFIG_HOME") {
-        return Ok(PathBuf::from(path).join("jcode/desktop-state.json"));
+        return Ok(PathBuf::from(path).join("carpai/desktop-state.json"));
     }
 
     let home = std::env::var_os("HOME")
@@ -106,7 +106,7 @@ mod tests {
             anyhow::bail!("desktop prefs test env lock poisoned");
         };
         let dir =
-            std::env::temp_dir().join(format!("jcode-desktop-prefs-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("carpai-desktop-prefs-test-{}", std::process::id()));
         let path = dir.join("state.json");
         unsafe {
             std::env::set_var("CARPAI_DESKTOP_STATE", &path);

@@ -38,7 +38,7 @@ fn test_ambient_state_lifecycle() {
 fn test_ambient_scheduled_queue() {
     use jcode::ambient::{Priority, ScheduledItem, ScheduledQueue};
 
-    let tmp = std::env::temp_dir().join("jcode-test-queue.json");
+    let tmp = std::env::temp_dir().join("carpai-test-queue.json");
     let _ = std::fs::remove_file(&tmp); // Clean up from previous runs
     let mut queue = ScheduledQueue::load(tmp);
     assert!(queue.is_empty());
@@ -519,7 +519,7 @@ fn test_ambient_config_defaults() {
 #[test]
 fn test_ambient_lock() {
     use jcode::ambient::AmbientLock;
-    let _env = setup_test_env().expect("failed to setup isolated JCODE_HOME");
+    let _env = setup_test_env().expect("failed to setup isolated CARPAI_HOME");
 
     // First acquisition should succeed
     let lock1 = AmbientLock::try_acquire();
@@ -589,7 +589,7 @@ async fn test_full_ambient_cycle_simulation() -> Result<()> {
     registry.register_ambient_tools().await;
 
     let mut agent = Agent::new(provider.clone(), registry);
-    agent.set_system_prompt("You are the jcode ambient maintenance agent.");
+    agent.set_system_prompt("You are the carpai ambient maintenance agent.");
 
     let response = agent.run_once_capture("Begin your ambient cycle.").await?;
 

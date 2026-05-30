@@ -350,7 +350,7 @@ impl GitWorkflow {
             }
             CommitStyle::Descriptive => {
                 format!(
-                    "jcode auto-commit: {} ({} files: {})",
+                    "carpai auto-commit: {} ({} files: {})",
                     description,
                     files.len(),
                     file_list
@@ -363,7 +363,7 @@ impl GitWorkflow {
         PrDescription {
             title: title.to_string(),
             description: format!(
-                "## 变更说明\n{}\n\n## 注入上下文\n此 PR 由 jcode Agent 自动生成（Git-aware workflow）。",
+                "## 变更说明\n{}\n\n## 注入上下文\n此 PR 由 carpai Agent 自动生成（Git-aware workflow）。",
                 changes
             ),
             changes_section: changes.to_string(),

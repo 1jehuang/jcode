@@ -1,4 +1,4 @@
-//! Client-server protocol for jcode
+//! Client-server protocol for carpai
 //!
 //! Uses newline-delimited JSON over Unix socket.
 //! Server streams events back to clients during message processing.
@@ -344,7 +344,7 @@ pub enum Request {
         async_: bool,
     },
 
-    /// Query jcode agent's capabilities
+    /// Query carpai agent's capabilities
     #[serde(rename = "agent_capabilities")]
     AgentCapabilities { id: u64 },
 

@@ -390,7 +390,7 @@ mod tests {
 
     #[test]
     fn test_error_sink_queue() {
-        let temp_dir = std::env::temp_dir().join("jcode-test-errors");
+        let temp_dir = std::env::temp_dir().join("carpai-test-errors");
         let error_file = temp_dir.join("errors.log");
 
         let mgr = DebugLogManager::new(Some(temp_dir.clone()), "test-session", None);

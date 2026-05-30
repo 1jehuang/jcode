@@ -33,8 +33,8 @@ fn cleanup_socket_pair_removes_main_and_debug_files() {
             .as_nanos()
     );
     let dir = std::env::temp_dir();
-    let main = dir.join(format!("jcode-test-{}.sock", stamp));
-    let debug = dir.join(format!("jcode-test-{}-debug.sock", stamp));
+    let main = dir.join(format!("carpai-test-{}.sock", stamp));
+    let debug = dir.join(format!("carpai-test-{}-debug.sock", stamp));
 
     std::fs::write(&main, b"").expect("create main socket placeholder");
     std::fs::write(&debug, b"").expect("create debug socket placeholder");
@@ -49,7 +49,7 @@ fn cleanup_socket_pair_removes_main_and_debug_files() {
 #[tokio::test]
 async fn connect_socket_preserves_refused_socket_path() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let socket_path = temp.path().join("jcode.sock");
+    let socket_path = temp.path().join("carpai.sock");
 
     {
         let _listener = Listener::bind(&socket_path).expect("bind listener");
@@ -105,7 +105,7 @@ fn daemon_lock_serializes_server_processes() {
 #[test]
 fn existing_server_start_errors_are_detected() {
     assert!(server_start_matches_existing_server(
-        "Error: Another jcode server process is already running for runtime dir /run/user/1000"
+        "Error: Another carpai server process is already running for runtime dir /run/user/1000"
     ));
     assert!(server_start_matches_existing_server(
         "Error: Refusing to replace active server socket at /run/user/1000/jcode.sock"
@@ -256,7 +256,7 @@ async fn inspect_reload_wait_status_keeps_waiting_while_starting_marker_is_activ
     }
     .write();
 
-    let socket_path = temp.path().join("jcode.sock");
+    let socket_path = temp.path().join("carpai.sock");
     let _listener = Listener::bind(&socket_path).expect("bind listener");
 
     let status = inspect_reload_wait_status(&socket_path, Duration::from_secs(30), None).await;

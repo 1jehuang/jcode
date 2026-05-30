@@ -133,7 +133,7 @@ pub trait ToolRegistry { ... }
 - 管理资源和连接池
 
 **主要引擎**:
-- **Completion Engine**: `crates/jcode-completion/`
+- **Completion Engine**: `crates/carpai-completion/`
 - **Auth Provider**: `src/auth/` (JWT/OAuth/SAML)
 - **LLM Providers**: `crates/jcode-llm/` (OpenAI/Qwen/Gemini)
 - **Memory Store**: `src/memory/` (Tantivy/SQLite/PgVector)
@@ -273,7 +273,7 @@ app.layer(GovernorLayer::new(
 
 1. **Layer 3**: 实现Provider trait
    ```rust
-   // crates/jcode-llm/src/providers/mistral.rs
+   // crates/carpai-llm/src/providers/mistral.rs
    impl Provider for MistralProvider { ... }
    ```
 

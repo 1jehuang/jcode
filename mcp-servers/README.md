@@ -135,7 +135,7 @@ MCP_DB_PATH=./carpai_mcp.db  # SQLite 数据库文件路径
 
 ## 配置格式
 
-### CarpAI MCP 配置 (`~/.jcode/mcp.json`)
+### CarpAI MCP 配置 (`~/.carpai/mcp.json`)
 
 ```json
 {

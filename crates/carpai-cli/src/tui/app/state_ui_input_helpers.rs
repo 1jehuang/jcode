@@ -85,12 +85,12 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/info", "Show session info and tokens"),
     RegisteredCommand::public("/usage", "Show connected provider usage limits"),
     RegisteredCommand::public("/feedback", "Send feedback about jcode"),
-    RegisteredCommand::public("/subscription", "Show jcode subscription status"),
+    RegisteredCommand::public("/subscription", "Show carpai subscription status"),
     RegisteredCommand::public("/config", "Show or edit configuration"),
     RegisteredCommand::public("/reload", "Reload into newest available binary"),
     RegisteredCommand::public("/restart", "Restart with current binary"),
     RegisteredCommand::public("/rebuild", "Background rebuild and auto reload"),
-    RegisteredCommand::public("/selfdev", "Open a new self-dev jcode session"),
+    RegisteredCommand::public("/selfdev", "Open a new self-dev carpai session"),
     RegisteredCommand::public("/update", "Background update and auto reload"),
     RegisteredCommand::public("/resume", "Open session picker"),
     RegisteredCommand::public("/sessions", "Alias for /resume"),
@@ -1031,7 +1031,7 @@ impl App {
             return Vec::new();
         }
 
-        let is_new_user = crate::storage::jcode_dir()
+        let is_new_user = crate::storage::carpai_dir()
             .ok()
             .and_then(|dir| {
                 let path = dir.join("setup_hints.json");

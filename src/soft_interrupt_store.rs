@@ -59,7 +59,7 @@ impl From<PersistedSoftInterrupt> for SoftInterruptMessage {
 }
 
 fn dir_path() -> Result<PathBuf> {
-    Ok(crate::storage::jcode_dir()?.join("pending-soft-interrupts"))
+    Ok(crate::storage::carpai_dir()?.join("pending-soft-interrupts"))
 }
 
 fn path_for_session(session_id: &str) -> Result<PathBuf> {

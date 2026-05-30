@@ -1,4 +1,4 @@
-//! 企业级认证 — 底层复用 crates/jcode-auth 的 JWT + RBAC
+//! 企业级认证 — 底层复用 crates/carpai-auth 的 JWT + RBAC
 //! 企业独有：多租户、API Key、密码认证
 //!
 //! ## 安全说明

@@ -1,4 +1,4 @@
-# jcode Telemetry
+# carpai Telemetry
 
 jcode collects **anonymous, minimal usage statistics** to help understand how many people use jcode, what providers/models are popular, whether onboarding works, which feature families are used, how often sessions succeed, and whether performance/regressions are improving. This data helps prioritize development without collecting prompts or code.
 
@@ -12,7 +12,7 @@ Recent telemetry additions also include: coarse onboarding steps, explicit thumb
 |-------|---------|----------|
 | `id` | `a1b2c3d4-...` | Random UUID, not tied to your identity |
 | `event` | `"install"` | Event type |
-| `version` | `"0.6.0"` | jcode version |
+| `version` | `"0.6.0"` | carpai version |
 | `os` | `"linux"` | Operating system |
 | `arch` | `"x86_64"` | CPU architecture |
 
@@ -22,8 +22,8 @@ Recent telemetry additions also include: coarse onboarding steps, explicit thumb
 |-------|---------|----------|
 | `id` | `a1b2c3d4-...` | Same random UUID |
 | `event` | `"upgrade"` | Event type |
-| `version` | `"0.9.1"` | Current jcode version |
-| `from_version` | `"0.8.1"` | Previously recorded jcode version |
+| `version` | `"0.9.1"` | Current carpai version |
+| `from_version` | `"0.8.1"` | Previously recorded carpai version |
 | `os` / `arch` | `"linux"` / `"x86_64"` | Environment breakdown |
 
 ### Auth Success Event
@@ -61,7 +61,7 @@ Recent telemetry additions also include: coarse onboarding steps, explicit thumb
 |-------|---------|----------|
 | `id` | `a1b2c3d4-...` | Same random UUID |
 | `event` | `"session_start"` | Event type |
-| `version` | `"0.6.0"` | jcode version |
+| `version` | `"0.6.0"` | carpai version |
 | `os` | `"linux"` | Operating system |
 | `arch` | `"x86_64"` | CPU architecture |
 | `provider_start` | `"OpenAI"` | Provider when session started |
@@ -80,7 +80,7 @@ Recent telemetry additions also include: coarse onboarding steps, explicit thumb
 |-------|---------|----------|
 | `id` | `a1b2c3d4-...` | Same random UUID |
 | `event` | `"session_end"` / `"session_crash"` | Event type |
-| `version` | `"0.6.0"` | jcode version |
+| `version` | `"0.6.0"` | carpai version |
 | `os` | `"linux"` | Operating system |
 | `arch` | `"x86_64"` | CPU architecture |
 | `provider_start` | `"OpenAI"` | Provider when session started |
@@ -212,15 +212,15 @@ The UUID is randomly generated on first run and stored at `~/.jcode/telemetry_id
 
 ## How It Works
 
-1. On first launch, jcode generates a random UUID and sends an `install` event
-2. When a session begins, jcode sends a `session_start` event
-3. When a session ends normally, jcode sends a `session_end` event with coarse session metrics
-4. When auth succeeds, jcode sends a coarse `auth_success` event for activation-funnel analysis
-5. When jcode detects a version change, it sends an `upgrade` event
-6. On best-effort crash/signal handling, jcode sends a `session_crash` event
-7. jcode may also send one-off onboarding milestone events and explicit feedback events when triggered
+1. On first launch, carpai generates a random UUID and sends an `install` event
+2. When a session begins, carpai sends a `session_start` event
+3. When a session ends normally, carpai sends a `session_end` event with coarse session metrics
+4. When auth succeeds, carpai sends a coarse `auth_success` event for activation-funnel analysis
+5. When carpai detects a version change, it sends an `upgrade` event
+6. On best-effort crash/signal handling, carpai sends a `session_crash` event
+7. carpai may also send one-off onboarding milestone events and explicit feedback events when triggered
 8. Requests are fire-and-forget HTTP POSTs that don't block normal usage (install/session shutdown have short bounded blocking timeouts)
-9. If a request fails (offline, firewall, etc.), jcode silently continues - no retries, no queuing
+9. If a request fails (offline, firewall, etc.), carpai silently continues - no retries, no queuing
 
 The telemetry endpoint is a Cloudflare Worker that stores events in a D1 database. The source code for the worker is in [`telemetry-worker/`](./telemetry-worker/).
 

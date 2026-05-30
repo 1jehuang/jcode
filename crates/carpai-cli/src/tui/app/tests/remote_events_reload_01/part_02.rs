@@ -72,7 +72,7 @@ fn test_remote_done_shows_footer_after_final_tool_result_without_trailing_text()
 
 #[test]
 fn test_remote_auto_poke_followup_preserves_visible_timer_and_stays_hidden() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
@@ -123,7 +123,7 @@ fn test_remote_auto_poke_followup_preserves_visible_timer_and_stays_hidden() {
 
 #[test]
 fn test_remote_poke_status_and_off_update_state() {
-    with_temp_jcode_home(|| {
+    with_temp_carpai_home(|| {
         let mut app = create_test_app();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();

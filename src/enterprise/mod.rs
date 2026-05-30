@@ -2,7 +2,7 @@
 //!
 //! This module contains enterprise-grade features: multi-tenant, RBAC,
 //! distributed inference, audit logging, usage tracking, etc.
-//! Enterprise server code was migrated here from `crates/jcode-enterprise-server/`.
+//! Enterprise server code was migrated here from `crates/carpai-enterprise-server/`.
 //!
 //! Gate: `#[cfg(feature = "enterprise")]`
 

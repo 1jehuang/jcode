@@ -10,18 +10,18 @@ use tokio::sync::Mutex;
 
 /// Convert a filesystem path to a Windows named pipe path.
 ///
-/// e.g. `/run/user/1000/jcode.sock` -> `\\.\pipe\jcode`
-/// e.g. `/run/user/1000/jcode/myserver.sock` -> `\\.\pipe\jcode-myserver`
+/// e.g. `/run/user/1000/carpai.sock` -> `\\.\pipe\carpai`
+/// e.g. `/run/user/1000/carpai/myserver.sock` -> `\\.\pipe\carpai-myserver`
 fn path_to_pipe_name(path: &Path) -> String {
     let stem: String = path
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or("jcode")
+        .unwrap_or("carpai")
         .chars()
         .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
         .take(32)
         .collect();
-    let stem = if stem.is_empty() { "jcode" } else { &stem };
+    let stem = if stem.is_empty() { "carpai" } else { &stem };
     let normalized = path
         .to_string_lossy()
         .replace('\\', "/")

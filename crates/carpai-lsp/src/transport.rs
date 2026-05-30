@@ -1,6 +1,6 @@
 //! JSON-RPC 2.0 Transport Layer — LSP 通信的核心基础设施
 //!
-//! 移植自 `crates/jcode-completion/src/lsp_provider.rs` 的真实通信代码，
+//! 移植自 `crates/carpai-completion/src/lsp_provider.rs` 的真实通信代码，
 //! 并升级为异步版本（tokio）以支持高并发。
 //!
 //! ## 核心能力

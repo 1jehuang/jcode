@@ -12,7 +12,7 @@
 //! ## Relationship to existing code
 //!
 //! ```
-//! jcode-ui-types::MemoryEntry (existing)     MemoryBackend (this module)
+//! carpai-ui-types::MemoryEntry (existing)     MemoryBackend (this module)
 //! ┌──────────────────────────────┐           ┌──────────────────────────┐
 //! │ id, category, content, tags  │  maps to  │ store() / search()       │
 //! │ embedding, confidence, ...   │ ───────>  │ vector_search()          │

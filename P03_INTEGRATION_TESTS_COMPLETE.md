@@ -460,7 +460,7 @@ cargo build --tests
 ## Integration with Existing Code
 
 The tests integrate with:
-- ✅ `jcode-unified-scheduler` - For scheduler operations
+- ✅ `carpai-unified-scheduler` - For scheduler operations
 - ✅ `carpai::distributed` - For cluster service and fault tolerance
 - ✅ Standard tokio async runtime
 - ✅ tracing for structured logging

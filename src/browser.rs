@@ -33,8 +33,8 @@ const REQUIRED_BRIDGE_ACTION_PROBES: &[(&str, &str)] = &[
     ),
 ];
 
-fn jcode_dir() -> PathBuf {
-    storage::jcode_dir().unwrap_or_else(|_| {
+fn carpai_dir() -> PathBuf {
+    storage::carpai_dir().unwrap_or_else(|_| {
         dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".jcode")
@@ -42,7 +42,7 @@ fn jcode_dir() -> PathBuf {
 }
 
 fn browser_dir() -> PathBuf {
-    jcode_dir().join("browser")
+    carpai_dir().join("browser")
 }
 
 pub fn browser_binary_path() -> PathBuf {
@@ -205,7 +205,7 @@ pub async fn ensure_browser_setup() -> Result<String> {
     }
 
     if initial_status.responding && !initial_status.compatible {
-        log.push_str("Browser bridge is connected, but the live Firefox extension is out of date for this jcode build. Attempting repair steps...\n");
+        log.push_str("Browser bridge is connected, but the live Firefox extension is out of date for this carpai build. Attempting repair steps...\n");
         if !initial_status.missing_actions.is_empty() {
             log.push_str(&format!(
                 "Missing actions: {}\n",
@@ -301,7 +301,7 @@ pub async fn ensure_browser_setup() -> Result<String> {
                             Ok(false) => {
                                 log.push_str("timed out\n");
                                 log.push_str(
-                                    "       Extension not detected. You can retry with: jcode browser setup\n",
+                                    "       Extension not detected. You can retry with: carpai browser setup\n",
                                 );
                                 log.push_str(
                                     "       Or manually install: Firefox > about:addons > Install from file > ",
@@ -328,7 +328,7 @@ pub async fn ensure_browser_setup() -> Result<String> {
                     "       Existing browser setup was already completed, so setup will not reopen the extension installer.\n",
                 );
                 log.push_str(
-                    "       Make sure Firefox is running with the Browser Agent Bridge extension enabled, then re-run `jcode browser status`.\n",
+                    "       Make sure Firefox is running with the Browser Agent Bridge extension enabled, then re-run `carpai browser status`.\n",
                 );
             }
         }
@@ -342,18 +342,18 @@ pub async fn ensure_browser_setup() -> Result<String> {
     if final_status.ready {
         log.push_str("\nSetup complete. Browser bridge is ready.\n");
     } else if final_status.responding && !final_status.compatible {
-        log.push_str("\nSetup is not complete yet. The Firefox extension is connected, but it is still missing required actions for this jcode build.\n");
+        log.push_str("\nSetup is not complete yet. The Firefox extension is connected, but it is still missing required actions for this carpai build.\n");
         if !final_status.missing_actions.is_empty() {
             log.push_str(&format!(
                 "Missing actions: {}\n",
                 final_status.missing_actions.join(", ")
             ));
         }
-        log.push_str("Use `jcode browser status` to verify readiness after updating the extension in Firefox.\n");
+        log.push_str("Use `carpai browser status` to verify readiness after updating the extension in Firefox.\n");
     } else if final_status.binary_installed {
         log.push_str("\nSetup is not complete yet. Browser bridge binaries are installed, but the Firefox extension/bridge is not responding.\n");
         log.push_str(
-            "Use `jcode browser status` to re-check readiness after any manual Firefox step.\n",
+            "Use `carpai browser status` to re-check readiness after any manual Firefox step.\n",
         );
     } else {
         log.push_str("\nSetup is not complete yet. Browser bridge binary is still missing.\n");
@@ -367,7 +367,7 @@ async fn download_browser_binary() -> Result<()> {
 
     let release_info: serde_json::Value = reqwest::Client::new()
         .get(GITHUB_API_LATEST)
-        .header("User-Agent", "jcode")
+        .header("User-Agent", "carpai")
         .send()
         .await?
         .json()
@@ -412,7 +412,7 @@ async fn download_browser_binary() -> Result<()> {
     // Download browser CLI
     let browser_bytes = reqwest::Client::new()
         .get(download_url)
-        .header("User-Agent", "jcode")
+        .header("User-Agent", "carpai")
         .send()
         .await?
         .bytes()
@@ -425,7 +425,7 @@ async fn download_browser_binary() -> Result<()> {
     // Download XPI
     let xpi_bytes = reqwest::Client::new()
         .get(xpi_url)
-        .header("User-Agent", "jcode")
+        .header("User-Agent", "carpai")
         .send()
         .await?
         .bytes()
@@ -440,7 +440,7 @@ async fn download_browser_binary() -> Result<()> {
     {
         let host_bytes = reqwest::Client::new()
             .get(host_url)
-            .header("User-Agent", "jcode")
+            .header("User-Agent", "carpai")
             .send()
             .await?
             .bytes()

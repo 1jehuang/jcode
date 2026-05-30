@@ -276,7 +276,7 @@ impl GslbCommand {
 
         // TODO: Fetch actual stats
         println!("Sync Status: Not running");
-        println!("  To start: jcode admin gslb sync-start --local-region <region> --local-node <node>\n");
+        println!("  To start: carpai admin gslb sync-start --local-region <region> --local-node <node>\n");
 
         println!("Available CRDT types:");
         println!("  - LWW-Map: Last-Writer-Wins key-value store");

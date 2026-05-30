@@ -16,7 +16,7 @@
   "effects": [
     {
       "effect": {
-        "device_name": "jcode simulator",
+        "device_name": "carpai simulator",
         "host": "devbox.tailnet.ts.net",
         "pair_code": "123456",
         "port": "7643",
@@ -63,7 +63,7 @@
     ],
     "model_name": "gpt-5",
     "pairing": {
-      "device_name": "jcode simulator",
+      "device_name": "carpai simulator",
       "host": "devbox.tailnet.ts.net",
       "pair_code": "123456",
       "port": "7643"
@@ -72,7 +72,7 @@
       {
         "host": "devbox.tailnet.ts.net",
         "port": "7643",
-        "server_name": "jcode",
+        "server_name": "carpai",
         "server_version": "0.1.0"
       }
     ],
@@ -80,7 +80,7 @@
     "selected_server": {
       "host": "devbox.tailnet.ts.net",
       "port": "7643",
-      "server_name": "jcode",
+      "server_name": "carpai",
       "server_version": "0.1.0"
     },
     "sessions": [
@@ -98,7 +98,7 @@
     "messages": [],
     "model_name": null,
     "pairing": {
-      "device_name": "jcode simulator",
+      "device_name": "carpai simulator",
       "host": "devbox.tailnet.ts.net",
       "pair_code": "123456",
       "port": "7643"
@@ -127,7 +127,7 @@
         "messages": [],
         "model_name": null,
         "pairing": {
-          "device_name": "jcode simulator",
+          "device_name": "carpai simulator",
           "host": "devbox.tailnet.ts.net",
           "pair_code": "123456",
           "port": "7643"
@@ -148,7 +148,7 @@
         "messages": [],
         "model_name": null,
         "pairing": {
-          "device_name": "jcode simulator",
+          "device_name": "carpai simulator",
           "host": "devbox.tailnet.ts.net",
           "pair_code": "123456",
           "port": "7643"
@@ -161,7 +161,7 @@
       },
       "effects": [
         {
-          "device_name": "jcode simulator",
+          "device_name": "carpai simulator",
           "host": "devbox.tailnet.ts.net",
           "pair_code": "123456",
           "port": "7643",
@@ -173,7 +173,7 @@
     },
     {
       "action": {
-        "server_name": "jcode",
+        "server_name": "carpai",
         "server_version": "0.1.0",
         "type": "pairing_succeeded"
       },
@@ -187,7 +187,7 @@
         "messages": [],
         "model_name": null,
         "pairing": {
-          "device_name": "jcode simulator",
+          "device_name": "carpai simulator",
           "host": "devbox.tailnet.ts.net",
           "pair_code": "123456",
           "port": "7643"
@@ -196,7 +196,7 @@
           {
             "host": "devbox.tailnet.ts.net",
             "port": "7643",
-            "server_name": "jcode",
+            "server_name": "carpai",
             "server_version": "0.1.0"
           }
         ],
@@ -204,7 +204,7 @@
         "selected_server": {
           "host": "devbox.tailnet.ts.net",
           "port": "7643",
-          "server_name": "jcode",
+          "server_name": "carpai",
           "server_version": "0.1.0"
         },
         "sessions": [],
@@ -220,7 +220,7 @@
         "messages": [],
         "model_name": null,
         "pairing": {
-          "device_name": "jcode simulator",
+          "device_name": "carpai simulator",
           "host": "devbox.tailnet.ts.net",
           "pair_code": "123456",
           "port": "7643"
@@ -259,7 +259,7 @@
         ],
         "model_name": "gpt-5",
         "pairing": {
-          "device_name": "jcode simulator",
+          "device_name": "carpai simulator",
           "host": "devbox.tailnet.ts.net",
           "pair_code": "123456",
           "port": "7643"
@@ -268,7 +268,7 @@
           {
             "host": "devbox.tailnet.ts.net",
             "port": "7643",
-            "server_name": "jcode",
+            "server_name": "carpai",
             "server_version": "0.1.0"
           }
         ],
@@ -276,13 +276,13 @@
         "selected_server": {
           "host": "devbox.tailnet.ts.net",
           "port": "7643",
-          "server_name": "jcode",
+          "server_name": "carpai",
           "server_version": "0.1.0"
         },
         "sessions": [
           "session_sim_1"
         ],
-        "status_message": "Connected to simulated jcode server."
+        "status_message": "Connected to simulated carpai server."
       },
       "before": {
         "active_session_id": null,
@@ -294,7 +294,7 @@
         "messages": [],
         "model_name": null,
         "pairing": {
-          "device_name": "jcode simulator",
+          "device_name": "carpai simulator",
           "host": "devbox.tailnet.ts.net",
           "pair_code": "123456",
           "port": "7643"
@@ -303,7 +303,7 @@
           {
             "host": "devbox.tailnet.ts.net",
             "port": "7643",
-            "server_name": "jcode",
+            "server_name": "carpai",
             "server_version": "0.1.0"
           }
         ],
@@ -311,7 +311,7 @@
         "selected_server": {
           "host": "devbox.tailnet.ts.net",
           "port": "7643",
-          "server_name": "jcode",
+          "server_name": "carpai",
           "server_version": "0.1.0"
         },
         "sessions": [],
@@ -345,7 +345,7 @@
         ],
         "model_name": "gpt-5",
         "pairing": {
-          "device_name": "jcode simulator",
+          "device_name": "carpai simulator",
           "host": "devbox.tailnet.ts.net",
           "pair_code": "123456",
           "port": "7643"
@@ -354,7 +354,7 @@
           {
             "host": "devbox.tailnet.ts.net",
             "port": "7643",
-            "server_name": "jcode",
+            "server_name": "carpai",
             "server_version": "0.1.0"
           }
         ],
@@ -362,13 +362,13 @@
         "selected_server": {
           "host": "devbox.tailnet.ts.net",
           "port": "7643",
-          "server_name": "jcode",
+          "server_name": "carpai",
           "server_version": "0.1.0"
         },
         "sessions": [
           "session_sim_1"
         ],
-        "status_message": "Connected to simulated jcode server."
+        "status_message": "Connected to simulated carpai server."
       },
       "before": {
         "active_session_id": "session_sim_1",
@@ -389,7 +389,7 @@
         ],
         "model_name": "gpt-5",
         "pairing": {
-          "device_name": "jcode simulator",
+          "device_name": "carpai simulator",
           "host": "devbox.tailnet.ts.net",
           "pair_code": "123456",
           "port": "7643"
@@ -398,7 +398,7 @@
           {
             "host": "devbox.tailnet.ts.net",
             "port": "7643",
-            "server_name": "jcode",
+            "server_name": "carpai",
             "server_version": "0.1.0"
           }
         ],
@@ -406,13 +406,13 @@
         "selected_server": {
           "host": "devbox.tailnet.ts.net",
           "port": "7643",
-          "server_name": "jcode",
+          "server_name": "carpai",
           "server_version": "0.1.0"
         },
         "sessions": [
           "session_sim_1"
         ],
-        "status_message": "Connected to simulated jcode server."
+        "status_message": "Connected to simulated carpai server."
       },
       "effects": [],
       "seq": 4,
@@ -447,7 +447,7 @@
         ],
         "model_name": "gpt-5",
         "pairing": {
-          "device_name": "jcode simulator",
+          "device_name": "carpai simulator",
           "host": "devbox.tailnet.ts.net",
           "pair_code": "123456",
           "port": "7643"
@@ -456,7 +456,7 @@
           {
             "host": "devbox.tailnet.ts.net",
             "port": "7643",
-            "server_name": "jcode",
+            "server_name": "carpai",
             "server_version": "0.1.0"
           }
         ],
@@ -464,7 +464,7 @@
         "selected_server": {
           "host": "devbox.tailnet.ts.net",
           "port": "7643",
-          "server_name": "jcode",
+          "server_name": "carpai",
           "server_version": "0.1.0"
         },
         "sessions": [
@@ -491,7 +491,7 @@
         ],
         "model_name": "gpt-5",
         "pairing": {
-          "device_name": "jcode simulator",
+          "device_name": "carpai simulator",
           "host": "devbox.tailnet.ts.net",
           "pair_code": "123456",
           "port": "7643"
@@ -500,7 +500,7 @@
           {
             "host": "devbox.tailnet.ts.net",
             "port": "7643",
-            "server_name": "jcode",
+            "server_name": "carpai",
             "server_version": "0.1.0"
           }
         ],
@@ -508,13 +508,13 @@
         "selected_server": {
           "host": "devbox.tailnet.ts.net",
           "port": "7643",
-          "server_name": "jcode",
+          "server_name": "carpai",
           "server_version": "0.1.0"
         },
         "sessions": [
           "session_sim_1"
         ],
-        "status_message": "Connected to simulated jcode server."
+        "status_message": "Connected to simulated carpai server."
       },
       "effects": [
         {
@@ -559,7 +559,7 @@
         ],
         "model_name": "gpt-5",
         "pairing": {
-          "device_name": "jcode simulator",
+          "device_name": "carpai simulator",
           "host": "devbox.tailnet.ts.net",
           "pair_code": "123456",
           "port": "7643"
@@ -568,7 +568,7 @@
           {
             "host": "devbox.tailnet.ts.net",
             "port": "7643",
-            "server_name": "jcode",
+            "server_name": "carpai",
             "server_version": "0.1.0"
           }
         ],
@@ -576,7 +576,7 @@
         "selected_server": {
           "host": "devbox.tailnet.ts.net",
           "port": "7643",
-          "server_name": "jcode",
+          "server_name": "carpai",
           "server_version": "0.1.0"
         },
         "sessions": [
@@ -608,7 +608,7 @@
         ],
         "model_name": "gpt-5",
         "pairing": {
-          "device_name": "jcode simulator",
+          "device_name": "carpai simulator",
           "host": "devbox.tailnet.ts.net",
           "pair_code": "123456",
           "port": "7643"
@@ -617,7 +617,7 @@
           {
             "host": "devbox.tailnet.ts.net",
             "port": "7643",
-            "server_name": "jcode",
+            "server_name": "carpai",
             "server_version": "0.1.0"
           }
         ],
@@ -625,7 +625,7 @@
         "selected_server": {
           "host": "devbox.tailnet.ts.net",
           "port": "7643",
-          "server_name": "jcode",
+          "server_name": "carpai",
           "server_version": "0.1.0"
         },
         "sessions": [
@@ -670,7 +670,7 @@
         ],
         "model_name": "gpt-5",
         "pairing": {
-          "device_name": "jcode simulator",
+          "device_name": "carpai simulator",
           "host": "devbox.tailnet.ts.net",
           "pair_code": "123456",
           "port": "7643"
@@ -679,7 +679,7 @@
           {
             "host": "devbox.tailnet.ts.net",
             "port": "7643",
-            "server_name": "jcode",
+            "server_name": "carpai",
             "server_version": "0.1.0"
           }
         ],
@@ -687,7 +687,7 @@
         "selected_server": {
           "host": "devbox.tailnet.ts.net",
           "port": "7643",
-          "server_name": "jcode",
+          "server_name": "carpai",
           "server_version": "0.1.0"
         },
         "sessions": [
@@ -724,7 +724,7 @@
         ],
         "model_name": "gpt-5",
         "pairing": {
-          "device_name": "jcode simulator",
+          "device_name": "carpai simulator",
           "host": "devbox.tailnet.ts.net",
           "pair_code": "123456",
           "port": "7643"
@@ -733,7 +733,7 @@
           {
             "host": "devbox.tailnet.ts.net",
             "port": "7643",
-            "server_name": "jcode",
+            "server_name": "carpai",
             "server_version": "0.1.0"
           }
         ],
@@ -741,7 +741,7 @@
         "selected_server": {
           "host": "devbox.tailnet.ts.net",
           "port": "7643",
-          "server_name": "jcode",
+          "server_name": "carpai",
           "server_version": "0.1.0"
         },
         "sessions": [

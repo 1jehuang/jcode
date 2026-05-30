@@ -56,7 +56,7 @@ fn create_repo_fixture() -> tempfile::TempDir {
     std::fs::create_dir_all(temp.path().join(".git")).expect("git dir");
     std::fs::write(
         temp.path().join("Cargo.toml"),
-        "[package]\nname = \"jcode\"\nversion = \"0.1.0\"\n",
+        "[package]\nname = \"carpai\"\nversion = \"0.1.0\"\n",
     )
     .expect("cargo toml");
     temp
@@ -132,7 +132,7 @@ fn test_reload_context_save_and_load_for_session_uses_session_scoped_file() {
     let _storage_guard = crate::storage::lock_test_env();
     let _lock = lock_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
+    let _home_guard = EnvVarGuard::set("CARPAI_HOME", temp_home.path());
 
     let ctx = ReloadContext {
         task_context: Some("Testing scoped reload context".to_string()),
@@ -274,7 +274,7 @@ async fn test_action_queues_command_in_test_mode() {
     let _storage_guard = crate::storage::lock_test_env();
     let _lock = lock_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
+    let _home_guard = EnvVarGuard::set("CARPAI_HOME", temp_home.path());
     let _test_guard = EnvVarGuard::set("JCODE_TEST_SESSION", "1");
     let repo = create_repo_fixture();
 
@@ -287,7 +287,7 @@ async fn test_action_queues_command_in_test_mode() {
         .execute(
             json!({
                 "action": "test",
-                "command": "cargo test -p jcode selfdev_build_command",
+                "command": "cargo test -p carpai selfdev_build_command",
                 "reason": "verify selfdev test queue"
             }),
             ctx,
@@ -299,7 +299,7 @@ async fn test_action_queues_command_in_test_mode() {
     assert!(
         output
             .output
-            .contains("cargo test -p jcode selfdev_build_command")
+            .contains("cargo test -p carpai selfdev_build_command")
     );
 }
 
@@ -339,7 +339,7 @@ async fn enter_creates_selfdev_session_in_test_mode() {
     let _storage_guard = crate::storage::lock_test_env();
     let _lock = lock_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
+    let _home_guard = EnvVarGuard::set("CARPAI_HOME", temp_home.path());
     let _test_guard = EnvVarGuard::set("JCODE_TEST_SESSION", "1");
     let repo = create_repo_fixture();
 
@@ -369,7 +369,7 @@ async fn enter_creates_selfdev_session_in_test_mode() {
     let ctx = create_test_context(&parent.id, Some(repo.path().to_path_buf()));
     let output = tool
         .execute(
-            json!({"action": "enter", "prompt": "Work on jcode itself"}),
+            json!({"action": "enter", "prompt": "Work on carpai itself"}),
             ctx,
         )
         .await
@@ -416,7 +416,7 @@ async fn enter_falls_back_to_fresh_session_when_parent_missing() {
     let _storage_guard = crate::storage::lock_test_env();
     let _lock = lock_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
+    let _home_guard = EnvVarGuard::set("CARPAI_HOME", temp_home.path());
     let _test_guard = EnvVarGuard::set("JCODE_TEST_SESSION", "1");
     let repo = create_repo_fixture();
 
@@ -447,7 +447,7 @@ async fn reload_requires_selfdev_session() {
     let _storage_guard = crate::storage::lock_test_env();
     let _lock = lock_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
+    let _home_guard = EnvVarGuard::set("CARPAI_HOME", temp_home.path());
 
     let mut session = session::Session::create(None, Some("Normal Session".to_string()));
     session.save().expect("save session");
@@ -472,7 +472,7 @@ async fn build_requires_reason() {
     let _storage_guard = crate::storage::lock_test_env();
     let _lock = lock_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
+    let _home_guard = EnvVarGuard::set("CARPAI_HOME", temp_home.path());
     let _test_guard = EnvVarGuard::set("JCODE_TEST_SESSION", "1");
     let repo = create_repo_fixture();
 
@@ -491,7 +491,7 @@ async fn build_queues_background_tasks_and_reports_queue_status() {
     let _storage_guard = crate::storage::lock_test_env();
     let _lock = lock_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
+    let _home_guard = EnvVarGuard::set("CARPAI_HOME", temp_home.path());
     let _test_guard = EnvVarGuard::set("JCODE_TEST_SESSION", "1");
     let repo = create_repo_fixture();
 
@@ -567,7 +567,7 @@ async fn build_dedupes_identical_reason_and_version_with_attached_watcher() {
     let _storage_guard = crate::storage::lock_test_env();
     let _lock = lock_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
+    let _home_guard = EnvVarGuard::set("CARPAI_HOME", temp_home.path());
     let _test_guard = EnvVarGuard::set("JCODE_TEST_SESSION", "1");
     let repo = create_repo_fixture();
 
@@ -628,7 +628,7 @@ async fn cancel_build_marks_request_cancelled_and_removes_it_from_queue() {
     let _storage_guard = crate::storage::lock_test_env();
     let _lock = lock_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
+    let _home_guard = EnvVarGuard::set("CARPAI_HOME", temp_home.path());
     let _test_guard = EnvVarGuard::set("JCODE_TEST_SESSION", "1");
     let repo = create_repo_fixture();
 
@@ -692,7 +692,7 @@ fn status_output_prunes_stale_pending_requests() {
     let _storage_guard = crate::storage::lock_test_env();
     let _lock = lock_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
+    let _home_guard = EnvVarGuard::set("CARPAI_HOME", temp_home.path());
 
     let mut session = session::Session::create(None, Some("Stale Build".to_string()));
     session.short_name = Some("ghost".to_string());
@@ -710,7 +710,7 @@ fn status_output_prunes_stale_pending_requests() {
         repo_dir: "/tmp/jcode".to_string(),
         repo_scope: source.repo_scope.clone(),
         worktree_scope: source.worktree_scope.clone(),
-        command: "scripts/dev_cargo.sh build --profile selfdev -p jcode --bin jcode".to_string(),
+        command: "scripts/dev_cargo.sh build --profile selfdev -p carpai --bin jcode".to_string(),
         requested_at: Utc::now().to_rfc3339(),
         started_at: Some(Utc::now().to_rfc3339()),
         completed_at: None,
@@ -754,7 +754,7 @@ async fn build_ignores_stale_pending_requests_when_computing_queue_position() {
     let _storage_guard = crate::storage::lock_test_env();
     let _lock = lock_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
+    let _home_guard = EnvVarGuard::set("CARPAI_HOME", temp_home.path());
     let _test_guard = EnvVarGuard::set("JCODE_TEST_SESSION", "1");
     let repo = create_repo_fixture();
 
@@ -797,7 +797,7 @@ async fn build_ignores_stale_pending_requests_when_computing_queue_position() {
         repo_dir: repo.path().display().to_string(),
         repo_scope: source.repo_scope.clone(),
         worktree_scope: source.worktree_scope.clone(),
-        command: "scripts/dev_cargo.sh build --profile selfdev -p jcode --bin jcode".to_string(),
+        command: "scripts/dev_cargo.sh build --profile selfdev -p carpai --bin jcode".to_string(),
         requested_at: Utc::now().to_rfc3339(),
         started_at: Some(Utc::now().to_rfc3339()),
         completed_at: None,
@@ -851,7 +851,7 @@ fn reconcile_pending_state_maps_superseded_background_status() {
     let _storage_guard = crate::storage::lock_test_env();
     let _lock = lock_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
+    let _home_guard = EnvVarGuard::set("CARPAI_HOME", temp_home.path());
 
     let mut session = session::Session::create(None, Some("Superseded Build".to_string()));
     session.short_name = Some("alpha".to_string());
@@ -892,7 +892,7 @@ fn reconcile_pending_state_maps_superseded_background_status() {
         repo_dir: "/tmp/jcode".to_string(),
         repo_scope: source.repo_scope.clone(),
         worktree_scope: source.worktree_scope.clone(),
-        command: "scripts/dev_cargo.sh build --profile selfdev -p jcode --bin jcode".to_string(),
+        command: "scripts/dev_cargo.sh build --profile selfdev -p carpai --bin jcode".to_string(),
         requested_at: Utc::now().to_rfc3339(),
         started_at: Some(Utc::now().to_rfc3339()),
         completed_at: None,

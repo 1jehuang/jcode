@@ -118,7 +118,7 @@ impl TokenBudgetTracker {
 
     /// Create a tracker from environment/config.
     ///
-    /// Checks `JCODE_TOKEN_BUDGET` env var, then falls back to config file.
+    /// Checks `CARPAI_TOKEN_BUDGET` env var, then falls back to config file.
     pub fn from_config() -> Self {
         let budget = std::env::var("JCODE_TOKEN_BUDGET")
             .ok()

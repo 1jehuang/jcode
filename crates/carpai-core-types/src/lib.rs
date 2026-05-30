@@ -1,6 +1,6 @@
 //! Core type definitions: config, workspace, ambient, auth, gateway
 //!
-//! Merged from: jcode-config-types, jcode-ambient-types, jcode-auth-types, jcode-gateway-types
+//! Merged from: carpai-config-types, carpai-ambient-types, carpai-auth-types, carpai-gateway-types
 
 pub mod ambient;
 pub mod auth;

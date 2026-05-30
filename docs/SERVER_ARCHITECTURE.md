@@ -16,7 +16,7 @@ can reconnect transparently after disconnects or server reloads.
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                              SERVER (🔥 blazing)                              │
 │                                                                             │
-│  jcode serve                                                                │
+│  carpai serve                                                                │
 │  ├── Unix socket:  /run/user/$UID/jcode.sock                                │
 │  ├── Debug socket: /run/user/$UID/jcode-debug.sock                          │
 │  ├── Registry:     ~/.jcode/servers.json                                    │
@@ -60,7 +60,7 @@ with a fresh name. Stale entries are cleaned up automatically.
 ```
   START                          CONNECT                     RELOAD
   ─────                          ───────                     ──────
-  jcode (first run)              jcode (subsequent)          /reload
+  carpai (first run)              carpai (subsequent)          /reload
        │                              │                          │
        ├─▶ No server? Spawn daemon    ├─▶ Server exists?         ├─▶ Server execs into
        ├─▶ Wait for socket            │   Connect directly       │   new binary (same PID)
@@ -70,10 +70,10 @@ with a fresh name. Stale entries are cleaned up automatically.
 
 ### Server Startup
 
-When you run `jcode`, it checks if a server is already running:
+When you run `carpai`, it checks if a server is already running:
 
 1. **Server exists**: connect directly as a client
-2. **No server**: spawn `jcode serve` as a detached daemon (with `setsid`),
+2. **No server**: spawn `carpai serve` as a detached daemon (with `setsid`),
    wait for the socket, then connect
 
 The server is fully detached from the spawning client via `setsid()`, so killing
@@ -116,10 +116,10 @@ reload, network issue, etc.):
 
 ## Self-Dev Mode
 
-When running `jcode` inside the jcode repository:
+When running `carpai` inside the carpai repository:
 
 1. Auto-detects the repo and enables self-dev mode
-2. Connects to the normal shared jcode server
+2. Connects to the normal shared carpai server
 3. Marks that session as canary/self-dev via subscribe metadata
 4. Enables selfdev prompt/tooling only for that session
 5. `/reload` still hot-reloads the shared server and clients reconnect
@@ -128,9 +128,9 @@ When running `jcode` inside the jcode repository:
 
 | Scenario | Behavior |
 |----------|----------|
-| First `jcode` run | Spawns server daemon, connects |
-| Subsequent `jcode` | Connects to existing server |
+| First `carpai` run | Spawns server daemon, connects |
+| Subsequent `carpai` | Connects to existing server |
 | Kill a client | Server + other clients unaffected |
 | `/reload` | Server execs new binary, clients reconnect |
 | All clients close | Server idle-timeout after 5 min |
-| Resume session | `jcode --resume fox` reconnects to existing session |
+| Resume session | `carpai --resume fox` reconnects to existing session |

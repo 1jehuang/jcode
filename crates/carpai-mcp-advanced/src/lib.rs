@@ -1,4 +1,4 @@
-// jcode-mcp-advanced
+// carpai-mcp-advanced
 // ════════════════════════════════════════════════════════════════
 // 高级 MCP 客户端 - 移植自 Claude Code src/services/mcp/
 //

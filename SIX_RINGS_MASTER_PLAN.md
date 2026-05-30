@@ -85,5 +85,5 @@ pipeline.deliver("添加用户认证模块").await?;
 2. cargo check --all     ← 验证
 3. cargo test --all      ← 验证测试环
 4. 端到端测试 DeliverPipeline  ← 验证全链路
-5. 接入主 CLI 命令       ← jcode deliver "goal"
+5. 接入主 CLI 命令       ← carpai deliver "goal"
 ```

@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document summarizes the successful integration of the distributed cluster service into the main jcode server lifecycle, completing Week 2's primary objective.
+This document summarizes the successful integration of the distributed cluster service into the main carpai server lifecycle, completing Week 2's primary objective.
 
 ## Completed Tasks
 
@@ -430,7 +430,7 @@ Recommend running cluster nodes on isolated networks:
 
 Enable verbose logging:
 ```bash
-RUST_LOG=debug jcode serve
+RUST_LOG=debug carpai serve
 ```
 
 Look for log lines:

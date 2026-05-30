@@ -1,9 +1,9 @@
 {
   "threshold_loc": 1200,
   "tracked_files": {
-    "crates/jcode-desktop/src/main.rs": 1898,
-    "crates/jcode-desktop/src/session_launch.rs": 1558,
-    "crates/jcode-desktop/src/single_session.rs": 2517,
+    "crates/carpai-desktop/src/main.rs": 1898,
+    "crates/carpai-desktop/src/session_launch.rs": 1558,
+    "crates/carpai-desktop/src/single_session.rs": 2517,
     "crates/jcode-provider-metadata/src/lib.rs": 1384,
     "src/auth/mod.rs": 1240,
     "src/auth/oauth.rs": 1308,

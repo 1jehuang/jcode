@@ -1,4 +1,4 @@
-//! Multi-language build/compilation module for jcode.
+//! Multi-language build/compilation module for carpai.
 //!
 //! Provides a unified build system that supports multiple programming languages
 //! and integrates with the workspace manager for multi-project builds.

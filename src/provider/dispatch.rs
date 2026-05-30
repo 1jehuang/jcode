@@ -86,7 +86,7 @@ impl MultiProvider {
                         .await
                 } else {
                     Err(anyhow::anyhow!(
-                        "OpenAI credentials not available. Run `jcode login --provider openai` to log in."
+                        "OpenAI credentials not available. Run `carpai login --provider openai` to log in."
                     ))
                 }
             }
@@ -102,7 +102,7 @@ impl MultiProvider {
                         .await
                 } else {
                     Err(anyhow::anyhow!(
-                        "GitHub Copilot is not available. Run `jcode login --provider copilot`."
+                        "GitHub Copilot is not available. Run `carpai login --provider copilot`."
                     ))
                 }
             }
@@ -114,7 +114,7 @@ impl MultiProvider {
                         .await
                 } else {
                     Err(anyhow::anyhow!(
-                        "Antigravity is not available. Run `jcode login --provider antigravity`."
+                        "Antigravity is not available. Run `carpai login --provider antigravity`."
                     ))
                 }
             }
@@ -130,7 +130,7 @@ impl MultiProvider {
                         .await
                 } else {
                     Err(anyhow::anyhow!(
-                        "Gemini is not available. Run `jcode login --provider gemini`."
+                        "Gemini is not available. Run `carpai login --provider gemini`."
                     ))
                 }
             }
@@ -146,7 +146,7 @@ impl MultiProvider {
                         .await
                 } else {
                     Err(anyhow::anyhow!(
-                        "Cursor is not available. Run `jcode login --provider cursor`."
+                        "Cursor is not available. Run `carpai login --provider cursor`."
                     ))
                 }
             }
@@ -231,7 +231,7 @@ impl MultiProvider {
                         .await
                 } else {
                     Err(anyhow::anyhow!(
-                        "OpenAI credentials not available. Run `jcode login --provider openai` to log in."
+                        "OpenAI credentials not available. Run `carpai login --provider openai` to log in."
                     ))
                 }
             }
@@ -253,7 +253,7 @@ impl MultiProvider {
                         .await
                 } else {
                     Err(anyhow::anyhow!(
-                        "GitHub Copilot is not available. Run `jcode login --provider copilot`."
+                        "GitHub Copilot is not available. Run `carpai login --provider copilot`."
                     ))
                 }
             }
@@ -271,7 +271,7 @@ impl MultiProvider {
                         .await
                 } else {
                     Err(anyhow::anyhow!(
-                        "Antigravity is not available. Run `jcode login --provider antigravity`."
+                        "Antigravity is not available. Run `carpai login --provider antigravity`."
                     ))
                 }
             }
@@ -293,7 +293,7 @@ impl MultiProvider {
                         .await
                 } else {
                     Err(anyhow::anyhow!(
-                        "Gemini is not available. Run `jcode login --provider gemini`."
+                        "Gemini is not available. Run `carpai login --provider gemini`."
                     ))
                 }
             }
@@ -315,7 +315,7 @@ impl MultiProvider {
                         .await
                 } else {
                     Err(anyhow::anyhow!(
-                        "Cursor is not available. Run `jcode login --provider cursor`."
+                        "Cursor is not available. Run `carpai login --provider cursor`."
                     ))
                 }
             }

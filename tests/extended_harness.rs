@@ -7,7 +7,7 @@
 //! 4. Knowledge Agents — 7-Agent 流水线
 //! 5. LSP Code Actions — QuickFix + Extract + Rename
 //!
-//! 运行: cargo run --bin jcode-harness -- --extended
+//! 运行: cargo run --bin carpai-harness -- --extended
 //! 或:   cargo test --test extended_harness -- --nocapture
 //! 或:   bash scripts/run_harness.sh
 

@@ -7,7 +7,7 @@
 > **变更摘要 (v4.1 → v4.1.1)**:
 >   - 🔴 P0: **范围缩小** — 仅 Batch 1→5 (Batch 6a/6b/7 后续再做)
 >   - 🔴 P0: 编译修复 Phase 0.5 — 必须先清零 ~65 errors 再搬迁
->   - 🔴 P0: 修正 Qwen3.x Streaming 为 API 占位 (需验证 jcode-cpu-inference 实际接口)
+>   - 🔴 P0: 修正 Qwen3.x Streaming 为 API 占位 (需验证 carpai-cpu-inference 实际接口)
 >   - 🟡 P1: 修正行/小时估算 (250→180, 更现实)
 >   - 🟡 P1: 统一 analysis/ 模块搬迁到 Batch 4
 >   - 🟢 P2: 增强验收标准 + 回滚检查点机制保留
@@ -766,7 +766,7 @@ carpai-core/src/inference/         ← Batch 5 新建
 
 ### 4.2 QwenLocalEngine 概要设计
 
-> ⚠️ **注意**: 以下代码为设计占位，`jcode-cpu-inference` crate 的实际 API（是否支持 `generate_stream` 等方法）需要在 Batch 5 实施时验证。验证后根据实际 API 调整实现。
+> ⚠️ **注意**: 以下代码为设计占位，`carpai-cpu-inference` crate 的实际 API（是否支持 `generate_stream` 等方法）需要在 Batch 5 实施时验证。验证后根据实际 API 调整实现。
 
 ```rust
 // crates/carpai-core/src/inference/qwen_local.rs
@@ -775,8 +775,8 @@ use std::sync::Arc;
 use carpai_internal::inference_backend::*;
 
 /// 本地 Qwen3.x 推理引擎
-/// 基于 jcode-cpu-inference (llama.cpp Rust 绑定)
-/// ⚠️ 实际 API 需验证 jcode-cpu-inference 后确定
+/// 基于 carpai-cpu-inference (llama.cpp Rust 绑定)
+/// ⚠️ 实际 API 需验证 carpai-cpu-inference 后确定
 pub struct QwenLocalEngine {
     config: QwenLocalConfig,
 }
@@ -795,7 +795,7 @@ pub struct QwenLocalConfig {
 impl InferenceBackend for QwenLocalEngine {
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse> {
         // TODO: Batch 5 时实现
-        // 需参考 jcode-cpu-inference 实际 API
+        // 需参考 carpai-cpu-inference 实际 API
         unimplemented!("QwenLocalEngine::complete - implement in Batch 5")
     }
 
@@ -809,7 +809,7 @@ impl InferenceBackend for QwenLocalEngine {
 ```
 
 **Batch 5 实施步骤**:
-1. 读取 `jcode-cpu-inference` 的 `ModelLifecycleManager`/`GracefulManager` API
+1. 读取 `carpai-cpu-inference` 的 `ModelLifecycleManager`/`GracefulManager` API
 2. 确认是否支持 `generate_stream` 流式方法
 3. 根据实际 API 写完整实现
 4. 编写单元测试验证 complete + stream_complete

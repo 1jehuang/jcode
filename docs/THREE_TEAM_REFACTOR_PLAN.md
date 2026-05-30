@@ -29,7 +29,7 @@ CarpAI Monorepo
 │   │   - Agent 运行时 (agent_runtime, agent loop)
 │   │   - 记忆系统 (memory*, knowledge*)
 │   │   - 工具系统 (tool, mcp, tools)
-│   │   - 补全引擎代理 (completion → jcode-completion)
+│   │   - 补全引擎代理 (completion → carpai-completion)
 │   │   - 重构引擎 (refactor*, diff_engine, compilation_engine)
 │   │   - AST/语义分析 (ast, semantic, context)
 │   │   - 会话管理 (session, session_export, runtime_manager)
@@ -250,7 +250,7 @@ pub fn build_local_agent_context(config: &AppConfig) -> AgentContext {
 
 迁移到 crates/carpai-core/src/completion/:
   completion.rs, completion_engine.rs, completion_quality.rs, auto_fallback.rs
-注意: completion_engine 是对 jcode-completion crate 的包装/集成层
+注意: completion_engine 是对 carpai-completion crate 的包装/集成层
 ```
 
 **Batch D (Week 3, Day 3): 重构 + AST + Git + 错误处理**

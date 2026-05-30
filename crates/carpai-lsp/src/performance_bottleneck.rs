@@ -19,7 +19,7 @@
 //!
 //! ## 使用示例
 //! ```rust
-//! use jcode_lsp::performance_bottleneck::BottleneckDetector;
+//! use carpai_lsp::performance_bottleneck::BottleneckDetector;
 //!
 //! let detector = BottleneckDetector::new();
 //! 

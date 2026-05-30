@@ -35,7 +35,7 @@ CarpAI 代码库的六项质量加固与整合重构，涵盖运行时安全性�
 
 1. **消除 Mutex/RwLock 中毒崩溃风险**：将 196+ 处 `.lock().unwrap()` / `.write().unwrap()` / `.read().unwrap()` 替换为 `.unwrap_or_else(|e| e.into_inner())` 或等效安全处理，防止持有锁的线程 panic 导致整个进程崩溃
 2. **统一 Web 框架为 axum**：将 Dashboard 和 Marketplace 从 actix-web 4 迁移至 axum，同时统一 axum 版本(0.7→0.8)，减少编译时间和二进制体积
-3. **合并 14 个 *-types crate 为 3 个**：jcode-core-types(配置/工作区/认证/环境/网关)、jcode-runtime-types(消息/协议/会话/工具/批量/后台)、jcode-ui-types(TUI/技能/记忆)，降低碎片化和依赖复杂度
+3. **合并 14 个 *-types crate 为 3 个**：jcode-core-types(配置/工作区/认证/环境/网关)、carpai-runtime-types(消息/协议/会话/工具/批量/后台)、jcode-ui-types(TUI/技能/记忆)，降低碎片化和依赖复杂度
 4. **清理备份文件与死代码**：删除 56 个根目录构建日志 .txt、1 个备份 .rs、~11 个临时 MD 报告、死依赖(lazy_static)、修复 lib.rs 重复模块声明
 5. **统一 once_cell → std::sync::LazyLock/OnceLock**：迁移仅剩的 2 处 once_cell 用法，移除 once_cell 和 lazy_static 依赖
 6. **全链路集成测试**：为 jcode-cross-file-repair、jcode-multi-file-edit、jcode-lsp 编写 LSP→重构→跨文件修复的端到端集成测试，验证功能链路可用
@@ -70,7 +70,7 @@ CarpAI 代码库的六项质量加固与整合重构，涵盖运行时安全性�
 - `src/dashboard/server.rs`：`actix_web::HttpServer` → `axum::serve` + `tokio::net::TcpListener`
 - `src/dashboard/routes.rs`：`actix_web::web` 提取器 → `axum::extract` 系 + `axum::Json`/`axum::response::Json`
 - `src/marketplace/api.rs`：同上
-- 统一所有 axum 版本至 0.8（jcode-llm 已是 0.8，根 crate 和 jcode-build-engine 从 0.7 升级）
+- 统一所有 axum 版本至 0.8（jcode-llm 已是 0.8，根 crate 和 carpai-build-engine 从 0.7 升级）
 - 移除 `Cargo.toml` 中 `actix-web` 和 `actix-files` 依赖
 
 **关键决策**：
@@ -88,15 +88,15 @@ CarpAI 代码库的六项质量加固与整合重构，涵盖运行时安全性�
 
 | 新 crate | 包含原 crate | 估计大小 |
 | --- | --- | --- |
-| `jcode-core-types` | config-types(29.6KB) + workspace-types + ambient-types(806B) + auth-types(4KB) + gateway-types(501B) | ~35KB |
-| `jcode-runtime-types` | message-types + protocol-types + session-types + tool-types + batch-types(1.2KB) + background-types(2KB) | ~15KB |
-| `jcode-ui-types` | tui-types + skill-types + memory-types(60KB) | ~65KB |
+| `carpai-core-types` | config-types(29.6KB) + workspace-types + ambient-types(806B) + auth-types(4KB) + gateway-types(501B) | ~35KB |
+| `carpai-runtime-types` | message-types + protocol-types + session-types + tool-types + batch-types(1.2KB) + background-types(2KB) | ~15KB |
+| `carpai-ui-types` | tui-types + skill-types + memory-types(60KB) | ~65KB |
 
 
 **实施要点**：
 
-- 每个新 crate 内用 `pub mod {原名去掉前缀}` 暴露子模块（如 `pub mod config` 对应原 `jcode-config-types`）
-- 原 crate 的 `pub use` 项全部重新导出，保持 `jcode-{name}-types::Foo` 的导入路径兼容（通过 `pub use` 别名或废弃的 re-export crate）
+- 每个新 crate 内用 `pub mod {原名去掉前缀}` 暴露子模块（如 `pub mod config` 对应原 `carpai-config-types`）
+- 原 crate 的 `pub use` 项全部重新导出，保持 `carpai-{name}-types::Foo` 的导入路径兼容（通过 `pub use` 别名或废弃的 re-export crate）
 - 批量更新所有 `Cargo.toml` 依赖和 `use` 语句
 - jcode-memory-types 有内部依赖（jcode-core）和测试，需保留其 `pub mod graph` 结构
 
@@ -172,7 +172,7 @@ graph TD
         CT7[jcode-memory-types]
         CT8[jcode-message-types]
         CT9[jcode-protocol-types]
-        CT10[jcode-session-types]
+        CT10[carpai-session-types]
         CT11[jcode-skill-types]
         CT12[jcode-tool-types]
         CT13[jcode-tui-types]
@@ -181,7 +181,7 @@ graph TD
 
     subgraph 合并后
         NC[jcode-core-types<br>config/workspace/ambient/auth/gateway]
-        NR[jcode-runtime-types<br>message/protocol/session/tool/batch/background]
+        NR[carpai-runtime-types<br>message/protocol/session/tool/batch/background]
         NU[jcode-ui-types<br>tui/skill/memory]
     end
 
@@ -235,13 +235,13 @@ CarpAI/
 │   │       ├── ambient.rs                         # 从 jcode-ambient-types 迁移
 │   │       ├── auth.rs                            # 从 jcode-auth-types 迁移
 │   │       └── gateway.rs                         # 从 jcode-gateway-types 迁移
-│   ├── jcode-runtime-types/                       # [NEW] 合并 message/protocol/session/tool/batch/background types
+│   ├── carpai-runtime-types/                       # [NEW] 合并 message/protocol/session/tool/batch/background types
 │   │   ├── Cargo.toml
 │   │   └── src/
 │   │       ├── lib.rs
 │   │       ├── message.rs                         # 从 jcode-message-types 迁移
 │   │       ├── protocol.rs                        # 从 jcode-protocol-types 迁移
-│   │       ├── session.rs                         # 从 jcode-session-types 迁移
+│   │       ├── session.rs                         # 从 carpai-session-types 迁移
 │   │       ├── tool.rs                            # 从 jcode-tool-types 迁移
 │   │       ├── batch.rs                           # 从 jcode-batch-types 迁移
 │   │       └── background.rs                      # 从 jcode-background-types 迁移
@@ -258,25 +258,25 @@ CarpAI/
 │   │   └── src/lib.rs                             # [MODIFY] once_cell::sync::Lazy → std::sync::LazyLock
 │   ├── jcode-llm/
 │   │   └── src/rest_api.rs                        # [MODIFY] axum 0.8 API 无需改动，验证兼容性
-│   ├── jcode-build-engine/
+│   ├── carpai-build-engine/
 │   │   ├── Cargo.toml                             # [MODIFY] axum 0.7 → 0.8, tower-http 版本升级
 │   │   └── src/api.rs                             # [MODIFY] 适配 axum 0.8 API 变更
 │   ├── jcode-mcp-advanced/src/auth.rs             # [MODIFY] 10处 .lock().unwrap() → .unwrap_or_else()
 │   ├── jcode-tool-core/src/tool_discovery.rs      # [MODIFY] 10处 .write().unwrap()/.read().unwrap()
-│   ├── jcode-session-persist/src/                 # [MODIFY] session_manager.rs, metadata.rs 中 RwLock unwrap
+│   ├── carpai-session-persist/src/                 # [MODIFY] session_manager.rs, metadata.rs 中 RwLock unwrap
 │   ├── jcode-cross-file-repair/                   # 已修改的文件，无需额外改动
 │   ├── jcode-ambient-types/                       # [DELETE] 合并至 jcode-core-types
 │   ├── jcode-auth-types/                          # [DELETE] 合并至 jcode-core-types
-│   ├── jcode-background-types/                    # [DELETE] 合并至 jcode-runtime-types
-│   ├── jcode-batch-types/                         # [DELETE] 合并至 jcode-runtime-types
+│   ├── jcode-background-types/                    # [DELETE] 合并至 carpai-runtime-types
+│   ├── jcode-batch-types/                         # [DELETE] 合并至 carpai-runtime-types
 │   ├── jcode-config-types/                        # [DELETE] 合并至 jcode-core-types
 │   ├── jcode-gateway-types/                       # [DELETE] 合并至 jcode-gateway-types
 │   ├── jcode-memory-types/                        # [DELETE] 合并至 jcode-ui-types
-│   ├── jcode-message-types/                       # [DELETE] 合并至 jcode-runtime-types
-│   ├── jcode-protocol-types/                      # [DELETE] 合并至 jcode-runtime-types
-│   ├── jcode-session-types/                       # [DELETE] 合并至 jcode-runtime-types
+│   ├── jcode-message-types/                       # [DELETE] 合并至 carpai-runtime-types
+│   ├── jcode-protocol-types/                      # [DELETE] 合并至 carpai-runtime-types
+│   ├── carpai-session-types/                       # [DELETE] 合并至 carpai-runtime-types
 │   ├── jcode-skill-types/                         # [DELETE] 合并至 jcode-ui-types
-│   ├── jcode-tool-types/                          # [DELETE] 合并至 jcode-runtime-types
+│   ├── jcode-tool-types/                          # [DELETE] 合并至 carpai-runtime-types
 │   ├── jcode-tui-types/                           # [DELETE] 合并至 jcode-ui-types
 │   └── jcode-workspace-types/                     # [DELETE] 合并至 jcode-core-types
 ├── tests/
