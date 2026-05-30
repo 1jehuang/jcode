@@ -9,6 +9,7 @@
 //! - Task planning, decomposition, scheduling, and verification
 
 // --- Core Agent Types ---
+pub mod async_engine;
 pub mod concurrency_integration;
 pub mod cross_file_repair;
 pub mod issue_driven;
