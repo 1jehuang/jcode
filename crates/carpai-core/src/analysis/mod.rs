@@ -28,7 +28,12 @@ pub mod design_verify;
 pub mod execution_flow;
 pub mod tool_profile;
 
+// --- Unified Engine ---
+pub mod engine;
+
 // Re-export key types
+pub use engine::AnalysisEngine;
+pub use tool_profile::{AgentRole, ToolProfileRegistry};
 pub use classifier::{
     ClassificationRequest, ClassificationResponse, ClassificationResult,
     LlmClassifier as CodeClassifier,

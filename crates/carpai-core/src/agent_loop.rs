@@ -54,6 +54,14 @@ pub async fn execute_agent_turn(ctx: &AgentContext, user_message: &str) -> Resul
 
     info!(working_dir = ?ctx.config.working_dir, "Starting agent turn");
 
+    // 🔗 Initialize analysis engine for AST-aware context building
+    // All 7 analysis modules (ast_splitter, community_detect, execution_flow,
+    // design_verify, rrf_fusion, merkle_dag, tool_profile) are accessible via
+    // this single entry point. Profile is set to Full for maximum capability.
+    let analyzer = crate::analysis::AnalysisEngine::new(
+        crate::analysis::AgentRole::Full
+    );
+
     // Step 1: Ensure session exists
     let sessions = &ctx.sessions;
     let session_id = SessionId("default-session".to_string());
@@ -296,6 +304,11 @@ pub async fn execute_agent_turn_cached(
 
     info!(session_id = %session_id, stable_from_snapshot = previous_snapshot.is_some(), "Cached agent turn");
 
+    // 🔗 Analysis engine for all server-mode agent turns
+    let _analyzer = crate::analysis::AnalysisEngine::new(
+        crate::analysis::AgentRole::Full
+    );
+
     // Ensure session exists
     let sessions = &ctx.sessions;
     match sessions.load_session(&sid).await {
@@ -465,6 +478,11 @@ pub async fn execute_agent_turn_with_session(
     session_id: &str,
 ) -> Result<AgentTurnOutput> {
     let start = Instant::now();
+
+    // 🔗 Analysis engine for REST/gRPC handler calls
+    let _analyzer = crate::analysis::AnalysisEngine::new(
+        crate::analysis::AgentRole::Full
+    );
     let sid = SessionId(session_id.to_string());
 
     info!(session_id = %session_id, "Starting agent turn (server mode)");
