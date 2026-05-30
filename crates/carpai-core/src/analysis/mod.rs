@@ -8,6 +8,7 @@
 //! - Proactive context gathering
 
 // --- AST & Classification ---
+pub mod ast_splitter;
 pub mod classifier;
 
 // --- Context Management ---
@@ -16,6 +17,10 @@ pub mod proactive_context;
 
 // --- Indexing ---
 pub mod incremental_index;
+pub mod merkle_dag;
+
+// --- Search & Fusion ---
+pub mod rrf_fusion;
 
 // Re-export key types
 pub use classifier::{
