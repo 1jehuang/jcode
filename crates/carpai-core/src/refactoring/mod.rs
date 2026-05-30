@@ -27,6 +27,7 @@ pub mod verify_pipeline;
 
 // --- Delivery ---
 pub mod delivery_pipeline;
+pub mod hash_anchor;
 pub mod spec_tracker;
 
 // Re-export key types
