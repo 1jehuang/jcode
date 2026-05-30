@@ -553,7 +553,7 @@ pub fn init_logging(level: &str, json: bool) {
     use tracing_subscriber::EnvFilter;
 
     let filter = EnvFilter::builder()
-        .parse(format!("carpai_enterprise_server={},jcode_llm={},{}",
+        .parse(format!("carpai_enterprise_server={},carpai_llm={},{}",
             level, level,
             if level == "debug" { "debug" } else { "warn" }
         ))

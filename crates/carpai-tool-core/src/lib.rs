@@ -211,7 +211,7 @@ pub use tool_discovery::{ToolDiscoveryEngine, ToolEmbeddingIndex, ToolSearchResu
 // Re-exports from Claude Code ported modules
 pub use debug_log::{BufferedWriter, DebugLogManager, LogEntry, LogLevel};
 pub use error_types::{
-    AbortError, BudgetError, ConfigError, JcodeError, NetworkError, PermissionError, ShellError,
+    AbortError, BudgetError, ConfigError, CarpaiError, NetworkError, PermissionError, ShellError,
     ToolError, error_message, is_abort_error, is_fs_not_found, is_timeout_error, short_error_stack,
 };
 pub use file_history::{FileHistory, FileSnapshot, MessageSnapshot, RestoredFile, RewindResult};

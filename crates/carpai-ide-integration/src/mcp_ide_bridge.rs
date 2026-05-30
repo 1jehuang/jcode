@@ -218,7 +218,7 @@ pub struct TextEditOperation {
 ///
 ///          ↕ MCP Protocol over HTTP/SSE
 /// +--------------------------------------+
-/// |     AI Agent (JCode Agent)          |
+/// |     AI Agent (CarpAI Agent)          |
 /// |   -> 通过 MCP Tool 调用 IDE 功能      |
 /// +--------------------------------------+
 /// ```
@@ -477,7 +477,7 @@ impl McpIdeBridge {
 
     /// 将 IDE 功能导出为 MCP Tool 定义
     ///
-    /// 这些工具可以被 JCode Agent 直接使用:
+    /// 这些工具可以被 CarpAI Agent 直接使用:
     /// - `ide_get_open_files` -> 获取打开的文件
     /// - `ide_apply_edit` -> 应用代码修改
     /// - `ide_find_references` -> 查找引用

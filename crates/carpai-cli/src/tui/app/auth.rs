@@ -73,7 +73,7 @@ impl App {
             if configured_key {
                 "configured"
             } else {
-                "not configured (`/login jcode`)"
+                "not configured (`/login carpai`)"
             }
         ));
         message.push_str(&format!(
@@ -158,7 +158,7 @@ impl App {
             ));
         }
         message.push_str(
-            "\nUse `/login <provider>` to authenticate. `/login jcode` is for curated carpai subscription access; `/account` opens the provider/account management center, `/account <provider> settings` shows provider-specific controls, and `/auth doctor` or `/account <provider> doctor` shows recovery steps.",
+            "\nUse `/login <provider>` to authenticate. `/login carpai` is for curated carpai subscription access; `/account` opens the provider/account management center, `/account <provider> settings` shows provider-specific controls, and `/auth doctor` or `/account <provider> doctor` shows recovery steps.",
         );
         self.push_display_message(DisplayMessage::system(message));
     }
@@ -201,7 +201,7 @@ impl App {
                     }
                 }
             }
-            crate::provider_catalog::LoginProviderTarget::Jcode => self.start_carpai_login(),
+            crate::provider_catalog::LoginProviderTarget::Carpai => self.start_carpai_login(),
             crate::provider_catalog::LoginProviderTarget::Claude => self.start_claude_login(),
             crate::provider_catalog::LoginProviderTarget::OpenAi => self.start_openai_login(),
             crate::provider_catalog::LoginProviderTarget::OpenAiApiKey => {
@@ -260,7 +260,7 @@ impl App {
         self.push_display_message(DisplayMessage::system(
             "**Carpai Subscription Login**\n\n\
              This doesn't exist yet.\n\n\
-             This would be a carpai subscription for a curated list of models chosen for good compatibility with jcode. It would work similarly to OpenRouter, but carpai would pick the best model/provider routes by balancing price, performance, KV cache support, latency, and throughput. Right now, the model of choice would be DeepSeek V4 Pro.\n\n\
+             This would be a carpai subscription for a curated list of models chosen for good compatibility with carpai. It would work similarly to OpenRouter, but carpai would pick the best model/provider routes by balancing price, performance, KV cache support, latency, and throughput. Right now, the model of choice would be DeepSeek V4 Pro.\n\n\
              The goal would be to maximize the amount of token usage you get for your subscription. The plan is to stay around zero profit until carpai can beat raw API prices while providing some level of competitive subsidization. This subscription would be required for the mobile app version.\n\n\
              If you are interested in this, please send feedback letting me know."
                 .to_string(),
@@ -1578,15 +1578,15 @@ impl App {
                         let guidance = if key_name == crate::subscription_catalog::CARPAI_API_KEY_ENV
                         {
                             format!(
-                                "Use `/login jcode` to access curated models via your router. If the model list looks stale, run `/refresh-model-list`.\nDocs: {}",
+                                "Use `/login carpai` to access curated models via your router. If the model list looks stale, run `/refresh-model-list`.\nDocs: {}",
                                 docs_url
                             )
                         } else if let Some(resolved) = resolved_openai_compatible.as_ref() {
                             if resolved.requires_api_key {
-                                "Fetching models now. Jcode will switch to an accessible model and open `/model` when the catalog is ready. If the model list looks stale, run `/refresh-model-list`.".to_string()
+                                "Fetching models now. Carpai will switch to an accessible model and open `/model` when the catalog is ready. If the model list looks stale, run `/refresh-model-list`.".to_string()
                             } else {
                                 format!(
-                                    "Local endpoint configured at `{}`. Fetching models now; Jcode will switch to an accessible model and open `/model` when the catalog is ready. If the model list looks stale, run `/refresh-model-list`.",
+                                    "Local endpoint configured at `{}`. Fetching models now; Carpai will switch to an accessible model and open `/model` when the catalog is ready. If the model list looks stale, run `/refresh-model-list`.",
                                     endpoint.as_deref().unwrap_or(resolved.api_base.as_str()),
                                 )
                             }
@@ -1615,7 +1615,7 @@ impl App {
                             success: true,
                             message: format!(
                                 "**{}.**\n\n\
-                                 Stored at `~/.config/jcode/{}`.\n\
+                                 Stored at `~/.config/carpai/{}`.\n\
                                  {}{}",
                                 saved_label, env_file, guidance, model_hint
                             ),
@@ -1697,7 +1697,7 @@ impl App {
                             provider: "cursor".to_string(),
                             success: true,
                             message: "**Cursor API key saved.**\n\n\
-                             Stored at `~/.config/jcode/cursor.env`.\n\
+                             Stored at `~/.config/carpai/cursor.env`.\n\
                              carpai will use it with the native Cursor HTTPS transport."
                                 .to_string(),
                         }));
@@ -1874,7 +1874,7 @@ impl App {
                                             session_id,
                                             model: default_model.clone(),
                                             message: format!(
-                                                "**{} is ready.**\n\nThe live model catalog did not produce a selectable route yet, so Jcode selected the documented default `{}`. Run `/refresh-model-list` later to retry live discovery.",
+                                                "**{} is ready.**\n\nThe live model catalog did not produce a selectable route yet, so Carpai selected the documented default `{}`. Run `/refresh-model-list` later to retry live discovery.",
                                                 provider_label,
                                                 default_model
                                             ),

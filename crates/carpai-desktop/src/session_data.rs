@@ -23,7 +23,7 @@ pub fn load_crashed_session_cards() -> Result<Vec<SessionCard>> {
 }
 
 fn load_recent_session_cards_with_limit(limit: usize) -> Result<Vec<SessionCard>> {
-    let sessions_dir = jcode_sessions_dir()?;
+    let sessions_dir = carpai_sessions_dir()?;
     if !sessions_dir.exists() {
         return Ok(Vec::new());
     }
@@ -125,7 +125,7 @@ fn load_session_card(path: &Path) -> Result<Option<SessionCard>> {
     }))
 }
 
-fn jcode_sessions_dir() -> Result<PathBuf> {
+fn carpai_sessions_dir() -> Result<PathBuf> {
     let carpai_home = match std::env::var_os("CARPAI_HOME") {
         Some(path) => PathBuf::from(path),
         None => std::env::var_os("HOME")

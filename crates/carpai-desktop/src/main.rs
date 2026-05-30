@@ -191,7 +191,7 @@ async fn run() -> Result<()> {
     let event_loop = EventLoop::new().context("failed to create event loop")?;
     startup_trace.mark("event loop created");
     let mut window_builder = WindowBuilder::new()
-        .with_title("Jcode Desktop")
+        .with_title("Carpai Desktop")
         .with_inner_size(LogicalSize::new(
             DEFAULT_WINDOW_WIDTH,
             DEFAULT_WINDOW_HEIGHT,
@@ -724,7 +724,7 @@ fn headless_chat_smoke_message(args: &[String]) -> Option<String> {
 }
 
 const DESKTOP_HELP_LINES: &[&str] = &[
-    "Jcode Desktop",
+    "Carpai Desktop",
     "",
     "Usage:",
     "  carpai-desktop [OPTIONS]",

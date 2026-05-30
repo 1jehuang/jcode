@@ -211,7 +211,7 @@ fn test_render_swarm_message_centered_mode_keeps_file_activity_preview_centered_
 
     let msg = DisplayMessage::swarm(
         "File activity · rose",
-        "`…/jcode/src/server/comm_sync.rs`
+        "`…/carpai/src/server/comm_sync.rs`
 
 Modified via apply_patch
 

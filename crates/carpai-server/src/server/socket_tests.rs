@@ -15,8 +15,8 @@ use std::time::Duration;
 
 #[test]
 fn sibling_socket_path_roundtrip() {
-    let main = std::path::PathBuf::from("/tmp/jcode.sock");
-    let debug = std::path::PathBuf::from("/tmp/jcode-debug.sock");
+    let main = std::path::PathBuf::from("/tmp/carpai.sock");
+    let debug = std::path::PathBuf::from("/tmp/carpai-debug.sock");
 
     assert_eq!(sibling_socket_path(&main), Some(debug.clone()));
     assert_eq!(sibling_socket_path(&debug), Some(main));
@@ -108,7 +108,7 @@ fn existing_server_start_errors_are_detected() {
         "Error: Another carpai server process is already running for runtime dir /run/user/1000"
     ));
     assert!(server_start_matches_existing_server(
-        "Error: Refusing to replace active server socket at /run/user/1000/jcode.sock"
+        "Error: Refusing to replace active server socket at /run/user/1000/carpai.sock"
     ));
     assert!(!server_start_matches_existing_server(
         "Error: failed to bind socket: permission denied"

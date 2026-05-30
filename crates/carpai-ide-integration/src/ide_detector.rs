@@ -466,7 +466,7 @@ impl IdeConnectionManager {
         match ide_type {
             // VSCode 系列: 使用 --install-extension 命令
             IdeType::VsCode | IdeType::Cursor | IdeType::Windsurf => {
-                let extension_id = "anthropic.carpai-integration"; // JCode 扩展 ID
+                let extension_id = "anthropic.carpai-integration"; // CarpAI 扩展 ID
 
                 // 查找 code/cursor/windsurf 可执行文件
                 let cmd = match ide_type {

@@ -110,7 +110,7 @@ pub struct VscodeScripts {
 
 impl VscodeExtensionManifest {
     /// Generate carpai VS Code extension manifest
-    pub fn generate_jcode_manifest() -> Self {
+    pub fn generate_carpai_manifest() -> Self {
         Self {
             name: "carpai".to_string(),
             display_name: "carpai".to_string(),
@@ -128,9 +128,9 @@ impl VscodeExtensionManifest {
             ],
             activation_events: vec![
                 "onLanguage:*".to_string(),
-                "onCommand:jcode.start".to_string(),
-                "onCommand:jcode.openChat".to_string(),
-                "onCommand:jcode.inlineCompletion".to_string(),
+                "onCommand:carpai.start".to_string(),
+                "onCommand:carpai.openChat".to_string(),
+                "onCommand:carpai.inlineCompletion".to_string(),
                 "workspaceContains:**/*.{rs,py,js,ts,go,java,cpp,c,h}".to_string(),
             ],
             main: "./out/extension.js".to_string(),
@@ -254,7 +254,7 @@ impl VscodeExtensionManifest {
                 VscodeKeybinding {
                     command: "carpai.acceptInlineCompletion".to_string(),
                     key: "tab".to_string(),
-                    when: Some("editorTextFocus && !editorReadonly && jcode.hasInlineCompletion".to_string()),
+                    when: Some("editorTextFocus && !editorReadonly && carpai.hasInlineCompletion".to_string()),
                     ..Default::default()
                 },
                 VscodeKeybinding {
@@ -330,7 +330,7 @@ impl VscodeExtensionManifest {
             languages: Some(vec![VscodeLanguage {
                 id: "carpai-chat".to_string(),
                 extensions: vec![".jchat".to_string()],
-                aliases: vec!["Jcode Chat".to_string(), "AI Chat".to_string()],
+                aliases: vec!["Carpai Chat".to_string(), "AI Chat".to_string()],
                 configuration: "languageId".to_string(),
             }]),
             
@@ -559,7 +559,7 @@ pub fn generate_vscode_extension_project(output_dir: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(output_dir.join("out"))?;
     
     // 1. Generate package.json
-    let manifest = VscodeExtensionManifest::generate_jcode_manifest();
+    let manifest = VscodeExtensionManifest::generate_carpai_manifest();
     manifest.save_to_file(&output_dir.join("package.json"))?;
     
     // 2. Generate tsconfig.json
@@ -585,14 +585,14 @@ pub fn generate_vscode_extension_project(output_dir: &Path) -> Result<PathBuf> {
     // 3. Generate main entry point (src/extension.ts)
     let extension_code = r#"
 import * as vscode from 'vscode';
-import { JcodeClient } from './client';
+import { CarpaiClient } from './client';
 
-let client: JcodeClient;
+let client: CarpaiClient;
 
 export function activate(context: vscode.ExtensionContext) {
     console.log('carpai is now active!');
     
-    client = new JcodeClient();
+    client = new CarpaiClient();
     
     // Register all commands
     registerCommands(context);
@@ -671,14 +671,14 @@ function showWelcomeMessage(context: vscode.ExtensionContext) {
     const hasShownWelcome = context.globalState.get<boolean>('carpai.welcomeShown');
     if (!hasShownWelcome) {
         vscode.window.showInformationMessage(
-            '🎉 Welcome to jcode! Your open-source AI coding assistant.',
+            '🎉 Welcome to carpai! Your open-source AI coding assistant.',
             'Get Started', 
             'Learn More'
         ).then(choice => {
             if (choice === 'Get Started') {
                 vscode.commands.executeCommand('carpai.openChat');
             } else if (choice === 'Learn More') {
-                vscode.env.openExternal(vscode.Uri.parse('https://github.com/jcode-dev/jcode'));
+                vscode.env.openExternal(vscode.Uri.parse('https://github.com/carpai-dev/jcode'));
             }
         });
         
@@ -693,7 +693,7 @@ function showWelcomeMessage(context: vscode.ExtensionContext) {
 import * as vscode from 'vscode';
 import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } from 'vscode-languageclient';
 
-export class JcodeClient {
+export class CarpaiClient {
     private client: LanguageClient | undefined;
     private outputChannel: vscode.OutputChannel;
     
@@ -871,7 +871,7 @@ export class JcodeClient {
   ],
   "activationEvents": [
     "onLanguage:*",
-    "onCommand:jcode.start"
+    "onCommand:carpai.start"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -924,7 +924,7 @@ export class JcodeClient {
 
 ```bash
 # From VS Code marketplace (when published)
-ext install jcode.jcode
+ext install carpai.jcode
 
 # Or build from source
 cd vscode-extension
@@ -950,7 +950,7 @@ export OPENAI_API_KEY=your-api-key-here
 
 - Press `Alt+\` to trigger inline completion
 - Press `Ctrl+Shift+J` to open chat panel
-- Select code and right-click -> "Explain with jcode"
+- Select code and right-click -> "Explain with carpai"
 
 ## Keyboard Shortcuts
 

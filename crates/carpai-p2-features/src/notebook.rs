@@ -94,7 +94,7 @@ impl Notebook {
                     name: language.to_string(),
                     version: Some("3.12.0".into()),
                 }),
-                author: Some("JCode".into()),
+                author: Some("CarpAI".into()),
                 created_at: Some(chrono::Utc::now().to_rfc3339()),
             },
             cells: vec![],

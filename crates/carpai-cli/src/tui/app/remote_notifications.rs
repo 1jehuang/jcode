@@ -367,7 +367,7 @@ mod tests {
         assert!(
             presentation
                 .message
-                .contains("`…/jcode/src/tool/communicate.rs`")
+                .contains("`…/carpai/src/tool/communicate.rs`")
         );
         assert!(
             presentation
@@ -381,7 +381,7 @@ mod tests {
         );
         assert_eq!(
             presentation.status_notice,
-            "File activity · …/jcode/src/tool/communicate.rs"
+            "File activity · …/carpai/src/tool/communicate.rs"
         );
     }
 }

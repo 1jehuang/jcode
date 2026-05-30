@@ -118,7 +118,7 @@ fn resume_invocation_args_omits_blank_socket() {
 }
 
 #[test]
-fn build_resume_command_uses_imported_jcode_session_for_claude_code() {
+fn build_resume_command_uses_imported_carpai_session_for_claude_code() {
     let (program, args, title) = build_resume_command(
         &ResumeTarget::ClaudeCodeSession {
             session_id: "claude-session-123".to_string(),
@@ -144,7 +144,7 @@ fn build_resume_command_uses_imported_jcode_session_for_claude_code() {
 }
 
 #[test]
-fn build_resume_command_uses_imported_jcode_session_for_codex() {
+fn build_resume_command_uses_imported_carpai_session_for_codex() {
     let (program, args, title) = build_resume_command(
         &ResumeTarget::CodexSession {
             session_id: "codex-session-123".to_string(),

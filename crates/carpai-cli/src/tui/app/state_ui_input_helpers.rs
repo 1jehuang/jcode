@@ -84,7 +84,7 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/changelog", "Show recent changes in this build"),
     RegisteredCommand::public("/info", "Show session info and tokens"),
     RegisteredCommand::public("/usage", "Show connected provider usage limits"),
-    RegisteredCommand::public("/feedback", "Send feedback about jcode"),
+    RegisteredCommand::public("/feedback", "Send feedback about carpai"),
     RegisteredCommand::public("/subscription", "Show carpai subscription status"),
     RegisteredCommand::public("/config", "Show or edit configuration"),
     RegisteredCommand::public("/reload", "Reload into newest available binary"),

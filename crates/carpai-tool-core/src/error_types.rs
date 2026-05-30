@@ -147,7 +147,7 @@ pub enum BudgetError {
 
 /// 统一错误类型（所有 carpai 错误的包装）
 #[derive(Error, Debug, Clone)]
-pub enum JcodeError {
+pub enum CarpaiError {
     #[error(transparent)]
     Tool(#[from] ToolError),
 
@@ -173,15 +173,15 @@ pub enum JcodeError {
     Other(String),
 }
 
-impl From<String> for JcodeError {
+impl From<String> for CarpaiError {
     fn from(s: String) -> Self {
-        JcodeError::Other(s)
+        CarpaiError::Other(s)
     }
 }
 
-impl From<&str> for JcodeError {
+impl From<&str> for CarpaiError {
     fn from(s: &str) -> Self {
-        JcodeError::Other(s.to_string())
+        CarpaiError::Other(s.to_string())
     }
 }
 
@@ -251,10 +251,10 @@ mod tests {
     }
 
     #[test]
-    fn test_jcode_error_conversion() {
+    fn test_carpai_error_conversion() {
         let tool_err = ToolError::UnknownTool("x".into());
-        let jcode_err: JcodeError = tool_err.into();
-        assert!(matches!(jcode_err, JcodeError::Tool(_)));
+        let carpai_err: CarpaiError = tool_err.into();
+        assert!(matches!(carpai_err, CarpaiError::Tool(_)));
     }
 
     #[test]

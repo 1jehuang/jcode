@@ -24,7 +24,7 @@ impl LoginProviderAuthKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginProviderTarget {
     AutoImport,
-    Jcode,
+    Carpai,
     Claude,
     OpenAi,
     OpenAiApiKey,
@@ -42,7 +42,7 @@ pub enum LoginProviderTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginProviderAuthStateKey {
     ExternalImport,
-    Jcode,
+    Carpai,
     Anthropic,
     OpenAi,
     Azure,

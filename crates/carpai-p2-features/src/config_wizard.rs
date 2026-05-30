@@ -119,7 +119,7 @@ impl Default for ConfigWizard {
 }
 
 impl ConfigWizard {
-    /// 创建标准的 JCode 初始化向导
+    /// 创建标准的 CarpAI 初始化向导
     pub fn new() -> Self {
         let mut wizard = Self {
             steps: vec![],

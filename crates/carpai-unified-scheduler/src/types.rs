@@ -1,4 +1,4 @@
-//! **统一类型系统** — Ruflo + Parallax + JCode 三源融合的类型定义
+//! **统一类型系统** — Ruflo + Parallax + CarpAI 三源融合的类型定义
 //!
 //! 包含:
 //! - 任务相关类型 (来自 Ruflo GOAP)

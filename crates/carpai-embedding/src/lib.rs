@@ -1,4 +1,4 @@
-//! JCode Embedding - 代码语义向量化与上下文感知
+//! CarpAI Embedding - 代码语义向量化与上下文感知
 //!
 //! 提供核心的代码理解能力：
 //! - Enhanced Embedding Engine: 多模型高质量代码向量生成

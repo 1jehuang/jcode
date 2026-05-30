@@ -114,7 +114,7 @@ pub struct EnvSnapshot {
     pub model: String,
     pub carpai_version: String,
     pub carpai_git_hash: Option<String>,
-    pub jcode_git_dirty: Option<bool>,
+    pub carpai_git_dirty: Option<bool>,
     pub os: String,
     pub arch: String,
     pub pid: u32,
@@ -592,8 +592,8 @@ pub struct SessionSearchResult {
 #[derive(Debug, Clone, Default)]
 pub struct SessionSearchReport {
     pub results: Vec<SessionSearchResult>,
-    pub scanned_jcode_sessions: usize,
-    pub candidate_jcode_sessions: usize,
+    pub scanned_carpai_sessions: usize,
+    pub candidate_carpai_sessions: usize,
     pub scanned_external_sessions: usize,
     pub external_sources: Vec<&'static str>,
     pub read_errors: usize,
@@ -633,9 +633,9 @@ pub fn format_session_search_results(
     ));
 
     output.push_str(&format!(
-        "_Scanned: {} Jcode sessions ({} candidates), {} external sessions{}{}._\n\n",
-        report.scanned_jcode_sessions,
-        report.candidate_jcode_sessions,
+        "_Scanned: {} Carpai sessions ({} candidates), {} external sessions{}{}._\n\n",
+        report.scanned_carpai_sessions,
+        report.candidate_carpai_sessions,
         report.scanned_external_sessions,
         if report.external_sources.is_empty() {
             String::new()

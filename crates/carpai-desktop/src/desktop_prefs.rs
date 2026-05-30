@@ -77,7 +77,7 @@ fn preferences_path() -> Result<PathBuf> {
     }
 
     if let Ok(path) = std::env::var("CARPAI_HOME") {
-        return Ok(PathBuf::from(path).join("config/jcode/desktop-state.json"));
+        return Ok(PathBuf::from(path).join("config/carpai/desktop-state.json"));
     }
 
     if let Ok(path) = std::env::var("XDG_CONFIG_HOME") {
@@ -87,7 +87,7 @@ fn preferences_path() -> Result<PathBuf> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .context("HOME is not set")?;
-    Ok(home.join(".config/jcode/desktop-state.json"))
+    Ok(home.join(".config/carpai/desktop-state.json"))
 }
 
 #[cfg(test)]

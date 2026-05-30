@@ -244,7 +244,7 @@ pub trait Provider: Send + Sync {
     }
 
     /// Returns true if carpai should proactively run its own summary-based compaction.
-    fn uses_jcode_compaction(&self) -> bool {
+    fn uses_carpai_compaction(&self) -> bool {
         self.supports_compaction()
     }
 

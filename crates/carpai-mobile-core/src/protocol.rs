@@ -14,7 +14,7 @@ fn default_model_direction() -> i8 {
 }
 
 /// Requests sent by the mobile app to the carpai gateway.
-/// Mirrors the current Swift `Request` enum in `ios/Sources/JCodeKit/Protocol.swift`.
+/// Mirrors the current Swift `Request` enum in `ios/Sources/CarpAIKit/Protocol.swift`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MobileRequest {

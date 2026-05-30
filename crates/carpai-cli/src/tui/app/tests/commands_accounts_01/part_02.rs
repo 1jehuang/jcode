@@ -131,7 +131,7 @@ fn test_mask_email_censors_local_part() {
 }
 
 #[test]
-fn test_subscription_command_shows_jcode_status_scaffold() {
+fn test_subscription_command_shows_carpai_status_scaffold() {
     let _guard = crate::storage::lock_test_env();
     crate::subscription_catalog::clear_runtime_env();
     crate::env::remove_var(crate::subscription_catalog::CARPAI_API_KEY_ENV);
@@ -147,7 +147,7 @@ fn test_subscription_command_shows_jcode_status_scaffold() {
         .expect("missing /subscription response");
     assert_eq!(msg.role, "system");
     assert!(msg.content.contains("Carpai Subscription Status"));
-    assert!(msg.content.contains("/login jcode"));
+    assert!(msg.content.contains("/login carpai"));
     assert!(msg.content.contains("Healer Alpha"));
     assert!(msg.content.contains("Kimi K2.5"));
     assert!(msg.content.contains("$20 Starter"));

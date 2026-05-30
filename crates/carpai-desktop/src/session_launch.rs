@@ -105,7 +105,7 @@ pub fn send_message_to_session(session_id: &str, _title: &str, message: &str) ->
         anyhow::bail!("empty draft message");
     }
 
-    Command::new(jcode_bin())
+    Command::new(carpai_bin())
         .arg("--resume")
         .arg(session_id)
         .arg("run")
@@ -498,7 +498,7 @@ fn ensure_server_running() -> Result<()> {
         return Ok(());
     }
 
-    Command::new(jcode_bin())
+    Command::new(carpai_bin())
         .arg("serve")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1200,30 +1200,30 @@ fn launch_first_available_terminal(candidates: Vec<Command>, description: &str) 
     )
 }
 
-fn terminal_candidates(title: &str, jcode_args: &[&str]) -> Vec<Command> {
+fn terminal_candidates(title: &str, carpai_args: &[&str]) -> Vec<Command> {
     let mut candidates = Vec::new();
 
     if let Ok(program) = std::env::var("CARPAI_DESKTOP_TERMINAL") {
-        candidates.push(terminal_command(program, &[], jcode_args));
+        candidates.push(terminal_command(program, &[], carpai_args));
     }
 
     candidates.push(terminal_command(
         "footclient",
         &["-T", title, "--"],
-        jcode_args,
+        carpai_args,
     ));
-    candidates.push(terminal_command("foot", &["-T", title, "--"], jcode_args));
-    candidates.push(terminal_command("kitty", &["--title", title], jcode_args));
+    candidates.push(terminal_command("foot", &["-T", title, "--"], carpai_args));
+    candidates.push(terminal_command("kitty", &["--title", title], carpai_args));
     candidates.push(terminal_command(
         "alacritty",
         &["-t", title, "-e"],
-        jcode_args,
+        carpai_args,
     ));
-    candidates.push(terminal_command("wezterm", &["start", "--"], jcode_args));
+    candidates.push(terminal_command("wezterm", &["start", "--"], carpai_args));
     candidates.push(terminal_command(
         "x-terminal-emulator",
         &["-T", title, "-e"],
-        jcode_args,
+        carpai_args,
     ));
 
     candidates
@@ -1232,20 +1232,20 @@ fn terminal_candidates(title: &str, jcode_args: &[&str]) -> Vec<Command> {
 fn terminal_command(
     program: impl AsRef<str>,
     prefix_args: &[&str],
-    jcode_args: &[&str],
+    carpai_args: &[&str],
 ) -> Command {
     let mut command = Command::new(program.as_ref());
     command
         .args(prefix_args)
-        .arg(jcode_bin())
-        .args(jcode_args)
+        .arg(carpai_bin())
+        .args(carpai_args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     command
 }
 
-fn jcode_bin() -> String {
+fn carpai_bin() -> String {
     std::env::var("CARPAI_BIN").unwrap_or_else(|_| "carpai".to_string())
 }
 
@@ -1337,10 +1337,10 @@ mod tests {
         assert_eq!(
             desktop_event_from_server_value(&json!({
                 "type": "reloading",
-                "new_socket": "/tmp/jcode-new.sock"
+                "new_socket": "/tmp/carpai-new.sock"
             })),
             Some(DesktopSessionEvent::Reloading {
-                new_socket: Some("/tmp/jcode-new.sock".to_string())
+                new_socket: Some("/tmp/carpai-new.sock".to_string())
             })
         );
         assert_eq!(

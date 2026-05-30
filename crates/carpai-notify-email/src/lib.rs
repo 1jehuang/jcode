@@ -72,7 +72,7 @@ pub fn poll_imap_once(host: &str, port: u16, user: &str, pass: &str) -> Result<V
     session.select("INBOX")?;
 
     let reply_search = session.search("UNSEEN HEADER In-Reply-To \"@jcode>\"")?;
-    let button_search = session.search("UNSEEN SUBJECT \"[jcode-perm:\"")?;
+    let button_search = session.search("UNSEEN SUBJECT \"[carpai-perm:\"")?;
 
     let mut all_seqs: Vec<_> = reply_search.into_iter().chain(button_search).collect();
     all_seqs.sort_unstable();
@@ -103,8 +103,8 @@ pub fn poll_imap_once(host: &str, port: u16, user: &str, pass: &str) -> Result<V
                     .trim_start_matches("<ambient-")
                     .trim_end_matches("@jcode>")
                     .to_string()
-            } else if let Some(start) = subject.find("[jcode-perm:") {
-                let rest = &subject[start + "[jcode-perm:".len()..];
+            } else if let Some(start) = subject.find("[carpai-perm:") {
+                let rest = &subject[start + "[carpai-perm:".len()..];
                 rest.split(']').next().unwrap_or("").to_string()
             } else {
                 continue;
@@ -187,8 +187,8 @@ pub fn build_permission_email_html(
     let now = chrono::Utc::now();
     let timestamp = now.format("%Y-%m-%d %H:%M:%S UTC").to_string();
 
-    let approve_subj_raw = format!("[jcode-perm:{}] Approved", request_id);
-    let deny_subj_raw = format!("[jcode-perm:{}] Denied", request_id);
+    let approve_subj_raw = format!("[carpai-perm:{}] Approved", request_id);
+    let deny_subj_raw = format!("[carpai-perm:{}] Denied", request_id);
     let approve_subject = urlencoding::encode(&approve_subj_raw);
     let deny_subject = urlencoding::encode(&deny_subj_raw);
     let approve_body = urlencoding::encode("Approved");

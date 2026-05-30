@@ -221,9 +221,9 @@ impl FeatureFlagService {
         self.flags.read().await.len()
     }
 
-    /// 预定义的 JCode Feature Flags
+    /// 预定义的 CarpAI Feature Flags
     ///
-    /// 这些是 JCode 内置的功能开关, 可以在运行时动态控制
+    /// 这些是 CarpAI 内置的功能开关, 可以在运行时动态控制
     pub fn builtin_flags() -> HashMap<String, FeatureFlagValue> {
         let mut flags = HashMap::new();
 

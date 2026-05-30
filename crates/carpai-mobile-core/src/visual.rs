@@ -198,7 +198,7 @@ pub fn visual_scene(tree: &UiTree) -> VisualScene {
         id: "chrome.title".to_string(),
         semantic_node_id: Some(tree.root.id.clone()),
         text: match tree.screen {
-            Screen::Onboarding | Screen::Pairing => "Pair jcode".to_string(),
+            Screen::Onboarding | Screen::Pairing => "Pair carpai".to_string(),
             Screen::Chat => "carpai".to_string(),
         },
         x: 154,

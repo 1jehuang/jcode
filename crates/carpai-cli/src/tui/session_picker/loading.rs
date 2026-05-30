@@ -325,7 +325,7 @@ fn classify_session_source(
         return SessionSource::Codex;
     }
 
-    SessionSource::Jcode
+    SessionSource::Carpai
 }
 
 fn collect_files_recursive(root: &Path, extension: &str) -> Vec<PathBuf> {

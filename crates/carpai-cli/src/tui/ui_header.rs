@@ -430,7 +430,7 @@ pub(super) fn build_persistent_header(app: &dyn TuiState, width: u16) -> Vec<Lin
     } else if server_name.is_none() {
         lines.push(
             Line::from(Span::styled(
-                "JCode".to_string(),
+                "CarpAI".to_string(),
                 Style::default().fg(header_name_color()),
             ))
             .alignment(align),
@@ -817,7 +817,7 @@ mod tests {
     #[test]
     fn configured_auth_count_includes_non_model_auth_surfaces() {
         let auth = AuthStatus {
-            jcode: AuthState::Available,
+            carpai: AuthState::Available,
             anthropic: ProviderAuth {
                 state: AuthState::Expired,
                 has_oauth: true,

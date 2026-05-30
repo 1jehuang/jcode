@@ -36,7 +36,7 @@
 //!
 //! ## Comparison with Claude Code Original
 //!
-//! | Feature | Claude Code (TS) | JCode (Rust) |
+//! | Feature | Claude Code (TS) | CarpAI (Rust) |
 //!---------|------------------|-------------|
 //! | Concurrency model | Generator + Promise.race | tokio::spawn + JoinHandle |
 //! | Abort mechanism | AbortController chain | tokio_util::sync::CancellationToken |

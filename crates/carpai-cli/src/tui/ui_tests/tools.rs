@@ -470,7 +470,7 @@ fn test_render_batch_subcall_line_keeps_full_bash_summary_when_row_fits() {
     let rendered = extract_line_text(&line);
 
     assert!(
-        rendered.contains("bash $ cargo test --package jcode"),
+        rendered.contains("bash $ cargo test --package carpai"),
         "rendered={rendered:?}"
     );
     assert!(rendered.contains("-- --nocapture"), "rendered={rendered:?}");

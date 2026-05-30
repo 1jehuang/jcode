@@ -269,7 +269,7 @@ fn load_sessions_prefers_custom_title_over_generated_title() {
 }
 
 #[test]
-fn session_matches_query_searches_jcode_transcript_contents() {
+fn session_matches_query_searches_carpai_transcript_contents() {
     let _env_lock = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("temp dir");
     let _home = EnvVarGuard::set_path("CARPAI_HOME", temp.path());

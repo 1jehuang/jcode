@@ -1,4 +1,4 @@
-//! JCode IDE Deep Integration Module
+//! CarpAI IDE Deep Integration Module
 //!
 //! ## 来源
 //! 移植自 Claude Code (Anthropic) 的优秀功能:

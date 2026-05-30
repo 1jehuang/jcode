@@ -1665,7 +1665,7 @@ fn desktop_startup_flags_enable_logging_and_benchmark_mode() {
 fn single_session_reload_event_keeps_worker_state_processing() {
     let mut app = SingleSessionApp::new(None);
     app.apply_session_event(session_launch::DesktopSessionEvent::Reloading {
-        new_socket: Some("/tmp/jcode-reload.sock".to_string()),
+        new_socket: Some("/tmp/carpai-reload.sock".to_string()),
     });
 
     assert!(app.has_background_work());

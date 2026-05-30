@@ -293,7 +293,7 @@ impl LockManager {
         report
             .push_str("═══════════════════════════════════════════════════════════════════════\n");
         report
-            .push_str("                    JCODE LOCK MANAGER REPORT                           \n");
+            .push_str("                    CARPAI LOCK MANAGER REPORT                           \n");
         report.push_str(
             "═══════════════════════════════════════════════════════════════════════\n\n",
         );

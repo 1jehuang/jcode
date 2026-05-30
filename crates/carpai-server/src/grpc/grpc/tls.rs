@@ -224,7 +224,7 @@ pub fn self_signed_help() -> String {
     r#"自签名证书生成指南（开发环境）:
 
 # 生成 CA 私钥和证书
-openssl req -x509 -newkey rsa:4096 -keyout ca-key.pem -out ca-cert.pem -days 365 -nodes -subj "/CN=JCodeDevCA"
+openssl req -x509 -newkey rsa:4096 -keyout ca-key.pem -out ca-cert.pem -days 365 -nodes -subj "/CN=CarpAIDevCA"
 
 # 生成服务器私钥和 CSR
 openssl req -newkey rsa:4096 -keyout server-key.pem -out server.csr -nodes -subj "/CN=localhost"

@@ -5,7 +5,7 @@ use carpai_session_types::SessionStatus;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SessionSource {
-    Jcode,
+    Carpai,
     ClaudeCode,
     Codex,
     Pi,
@@ -15,7 +15,7 @@ pub enum SessionSource {
 impl SessionSource {
     pub fn badge(self) -> Option<&'static str> {
         match self {
-            Self::Jcode => None,
+            Self::Carpai => None,
             Self::ClaudeCode => Some("🧵 Claude Code"),
             Self::Codex => Some("🧠 Codex"),
             Self::Pi => Some("π Pi"),

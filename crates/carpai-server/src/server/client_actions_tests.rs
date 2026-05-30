@@ -95,7 +95,7 @@ fn clone_split_session_uses_persisted_session_state() {
         None,
         None,
     );
-    parent.working_dir = Some("/tmp/jcode-split-test".to_string());
+    parent.working_dir = Some("/tmp/carpai-split-test".to_string());
     parent.model = Some("gpt-test".to_string());
     parent.add_message(
         Role::User,
@@ -149,7 +149,7 @@ async fn enabling_swarm_does_not_auto_elect_coordinator() {
             session_id: session_id.to_string(),
             event_tx: member_event_tx,
             event_txs: HashMap::new(),
-            working_dir: Some(PathBuf::from("/tmp/jcode-passive-swarm")),
+            working_dir: Some(PathBuf::from("/tmp/carpai-passive-swarm")),
             swarm_id: None,
             swarm_enabled: false,
             status: "ready".to_string(),
@@ -204,7 +204,7 @@ async fn enabling_swarm_does_not_auto_elect_coordinator() {
             .get(session_id)
             .and_then(|member| member.swarm_id.clone())
             .as_deref(),
-        Some("/tmp/jcode-passive-swarm")
+        Some("/tmp/carpai-passive-swarm")
     );
     assert_eq!(
         swarm_members

@@ -585,7 +585,7 @@ impl SimulatorStore {
                 };
                 self.effect_log.push(effect_record.clone());
                 effect_records.push(effect_record);
-                let follow_ups = FakeJcodeBackend::default().handle_effect(effect);
+                let follow_ups = FakeCarpaiBackend::default().handle_effect(effect);
                 for next in follow_ups.into_iter().rev() {
                     pending.push(next);
                 }
@@ -749,9 +749,9 @@ fn reduce(mut state: SimulatorState, action: SimulatorAction) -> Reduction {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct FakeJcodeBackend;
+pub struct FakeCarpaiBackend;
 
-impl FakeJcodeBackend {
+impl FakeCarpaiBackend {
     pub fn handle_effect(&self, effect: SimulatorEffect) -> Vec<SimulatorAction> {
         match effect {
             SimulatorEffect::PairAndConnect {

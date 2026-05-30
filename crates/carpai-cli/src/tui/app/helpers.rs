@@ -469,7 +469,7 @@ fn resumed_window_title(session_id: &str) -> String {
     if let Some(server_info) =
         crate::registry::find_server_by_socket_sync(&crate::server::socket_path())
     {
-        format!("{} jcode/{} {}", icon, server_info.name, session_label)
+        format!("{} carpai/{} {}", icon, server_info.name, session_label)
     } else {
         format!("{} carpai {}", icon, session_label)
     }

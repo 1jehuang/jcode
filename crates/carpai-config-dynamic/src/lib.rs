@@ -66,7 +66,7 @@ pub struct MergedConfig {
 
 /// 全局配置 (~/.carpai/config.json)
 ///
-/// 移植自 Claude Code GlobalConfig 类型, 保留 JCode 特有字段
+/// 移植自 Claude Code GlobalConfig 类型, 保留 CarpAI 特有字段
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GlobalConfig {

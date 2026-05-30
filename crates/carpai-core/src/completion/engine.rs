@@ -284,12 +284,12 @@ impl CompletionProvider for LocalCompletionProvider {
 ///
 /// In production, this would wrap `carpai_completion::CodeCompletionEngine`
 /// and delegate to its multi-provider pipeline (Ollama → OpenAI → Anthropic).
-pub struct JcodeCompletionProvider {
+pub struct CarpaiCompletionProvider {
     _endpoint: String,
     _model: String,
 }
 
-impl JcodeCompletionProvider {
+impl CarpaiCompletionProvider {
     pub fn new(endpoint: &str, model: &str) -> Self {
         Self {
             _endpoint: endpoint.to_string(),
@@ -299,14 +299,14 @@ impl JcodeCompletionProvider {
 }
 
 #[async_trait]
-impl CompletionProvider for JcodeCompletionProvider {
+impl CompletionProvider for CarpaiCompletionProvider {
     async fn complete(
         &self,
         _req: &CompletionRequestInternal,
     ) -> Result<CompletionResponseInternal, CompletionEngineError> {
         Err(CompletionEngineError::ProviderError {
             provider: self.name().to_string(),
-            message: "JcodeCompletionProvider is a stub — integrate carpai-completion crate for production use".to_string(),
+            message: "CarpaiCompletionProvider is a stub — integrate carpai-completion crate for production use".to_string(),
         })
     }
 
@@ -354,7 +354,7 @@ impl CompletionEngine {
                 )));
             }
             "carpai" => {
-                info!("Creating JcodeCompletionProvider (stub)");
+                info!("Creating CarpaiCompletionProvider (stub)");
                 let endpoint = config
                     .completion_provider
                     .endpoint
@@ -365,7 +365,7 @@ impl CompletionEngine {
                     .model
                     .as_deref()
                     .unwrap_or("default");
-                providers.push(Arc::new(JcodeCompletionProvider::new(endpoint, model)));
+                providers.push(Arc::new(CarpaiCompletionProvider::new(endpoint, model)));
             }
             other => {
                 warn!(
@@ -664,8 +664,8 @@ mod tests {
     }
 
     #[test]
-    fn test_jcode_stub_name() {
-        let provider = JcodeCompletionProvider::new("http://localhost:8080", "model");
+    fn test_carpai_stub_name() {
+        let provider = CarpaiCompletionProvider::new("http://localhost:8080", "model");
         assert_eq!(provider.name(), "carpai-completion");
     }
 }

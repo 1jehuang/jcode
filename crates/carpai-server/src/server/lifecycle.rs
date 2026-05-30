@@ -308,8 +308,8 @@ mod tests {
     #[test]
     fn temporary_metadata_path_is_socket_scoped() {
         assert_eq!(
-            metadata_path(Path::new("/tmp/example/jcode.sock")),
-            PathBuf::from("/tmp/example/jcode.sock.server.json")
+            metadata_path(Path::new("/tmp/example/carpai.sock")),
+            PathBuf::from("/tmp/example/carpai.sock.server.json")
         );
     }
 
