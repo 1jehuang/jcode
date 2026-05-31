@@ -2195,15 +2195,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "carpai-llm"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 1.0.69",
-]
-
-[[package]]
 name = "carpai-lock-manager"
 version = "0.1.0"
 dependencies = [
@@ -2599,7 +2590,6 @@ dependencies = [
  "axum 0.8.9",
  "carpai-core",
  "carpai-internal",
- "carpai-llm",
  "carpai-unified-scheduler",
  "chrono",
  "dirs 5.0.1",

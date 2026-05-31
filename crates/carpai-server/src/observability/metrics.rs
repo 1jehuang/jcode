@@ -91,12 +91,12 @@ impl Default for MetricsCollector {
 pub fn register_metrics() -> Arc<MetricsCollector> {
     MetricsCollector::new().into_arc()
 }
-//!
-//! This module provides metrics for monitoring:
-//! - Request counts and latencies
-//! - Token usage
-//! - Error rates
-//! - Active sessions and connections
+//
+// This module provides metrics for monitoring:
+// - Request counts and latencies
+// - Token usage
+// - Error rates
+// - Active sessions and connections
 
 use prometheus_client::metrics::{counter::Counter, gauge::Gauge, histogram::Histogram};
 use prometheus_client::registry::Registry;
@@ -181,11 +181,7 @@ impl MetricsCollector {
             http_requests_total.clone(),
         );
 
-<<<<<<< Updated upstream
         let http_request_duration_seconds = Histogram::new([0.001, 0.01, 0.1, 1.0, 10.0, 60.0].into_iter());
-=======
-        let http_request_duration_seconds = Histogram::default();
->>>>>>> Stashed changes
         registry.register(
             "http_request_duration_seconds",
             "HTTP request duration",

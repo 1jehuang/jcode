@@ -1,0 +1,487 @@
+﻿cargo : warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+所在位置 行:1 字符: 197
++ ... Codecargo\CarpAI; cargo build --release -p carpai-server 2>&1 | Out-F ...
++                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (warning: profil...workspace root::String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+package:   D:\studying\Codecargo\CarpAI\crates\carpai-enterprise\Cargo.toml
+workspace: D:\studying\Codecargo\CarpAI\Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   D:\studying\Codecargo\CarpAI\crates\parallax-worker\Cargo.toml
+workspace: D:\studying\Codecargo\CarpAI\Cargo.toml
+   Compiling proc-macro2 v1.0.106
+   Compiling serde_core v1.0.228
+   Compiling memchr v2.8.0
+   Compiling bytes v1.11.1
+   Compiling windows-sys v0.61.2
+   Compiling futures-core v0.3.32
+   Compiling parking_lot_core v0.9.12
+   Compiling scopeguard v1.2.0
+   Compiling quote v1.0.45
+   Compiling syn v2.0.117
+   Compiling lock_api v0.4.14
+   Compiling autocfg v1.5.0
+   Compiling once_cell v1.21.4
+   Compiling getrandom v0.3.4
+   Compiling log v0.4.29
+   Compiling tracing-core v0.1.36
+   Compiling find-msvc-tools v0.1.9
+   Compiling jobserver v0.1.34
+   Compiling shlex v1.3.0
+   Compiling futures-sink v0.3.32
+   Compiling cc v1.2.62
+   Compiling futures-channel v0.3.32
+   Compiling futures-task v0.3.32
+   Compiling slab v0.4.12
+   Compiling futures-io v0.3.32
+   Compiling version_check v0.9.5
+   Compiling serde v1.0.228
+   Compiling equivalent v1.0.2
+   Compiling zmij v1.0.21
+   Compiling generic-array v0.14.7
+   Compiling serde_json v1.0.149
+   Compiling zerocopy v0.8.48
+   Compiling synstructure v0.13.2
+   Compiling hashbrown v0.17.1
+   Compiling anyhow v1.0.102
+   Compiling indexmap v2.14.0
+   Compiling num-traits v0.2.19
+   Compiling percent-encoding v2.3.2
+   Compiling icu_properties_data v2.2.0
+   Compiling icu_normalizer_data v2.2.0
+   Compiling tower-service v0.3.3
+   Compiling getrandom v0.2.17
+   Compiling fnv v1.0.7
+   Compiling serde_derive v1.0.228
+   Compiling tracing-attributes v0.1.31
+   Compiling mio v1.2.0
+   Compiling socket2 v0.6.3
+   Compiling tokio-macros v2.7.0
+   Compiling zerofrom-derive v0.1.7
+   Compiling futures-macro v0.3.32
+   Compiling yoke-derive v0.8.2
+   Compiling tracing v0.1.44
+   Compiling zerovec-derive v0.11.3
+   Compiling futures-util v0.3.32
+   Compiling displaydoc v0.2.5
+   Compiling smallvec v1.15.1
+   Compiling either v1.15.0
+   Compiling http v1.4.0
+   Compiling typenum v1.20.0
+   Compiling windows-link v0.2.1
+   Compiling parking_lot v0.12.5
+   Compiling httparse v1.10.1
+   Compiling getrandom v0.4.2
+   Compiling tokio v1.52.3
+   Compiling zerofrom v0.1.8
+   Compiling stable_deref_trait v1.2.1
+   Compiling subtle v2.6.1
+   Compiling yoke v0.8.2
+   Compiling windows_x86_64_msvc v0.48.5
+   Compiling libc v0.2.186
+   Compiling thiserror v2.0.18
+   Compiling try-lock v0.2.5
+   Compiling zerovec v0.11.6
+   Compiling want v0.3.1
+   Compiling crypto-common v0.1.7
+   Compiling http-body v1.0.1
+   Compiling windows_x86_64_msvc v0.52.6
+   Compiling tower-layer v0.3.3
+   Compiling httpdate v1.0.3
+   Compiling ppv-lite86 v0.2.21
+   Compiling thiserror-impl v2.0.18
+   Compiling base64 v0.22.1
+   Compiling tokio-util v0.7.18
+   Compiling block-buffer v0.10.4
+   Compiling chrono v0.4.44
+   Compiling async-trait v0.1.89
+   Compiling rustversion v1.0.22
+   Compiling pkg-config v0.3.33
+   Compiling digest v0.10.7
+   Compiling windows-targets v0.52.6
+   Compiling tinystr v0.8.3
+   Compiling crossbeam-utils v0.8.21
+   Compiling mime v0.3.17
+   Compiling litemap v0.8.2
+   Compiling thiserror v1.0.69
+   Compiling writeable v0.6.3
+   Compiling icu_locale_core v2.2.0
+   Compiling potential_utf v0.1.5
+   Compiling zerotrie v0.2.4
+   Compiling rand_core v0.6.4
+   Compiling thiserror-impl v1.0.69
+   Compiling atomic-waker v1.1.2
+   Compiling utf8_iter v1.0.4
+   Compiling icu_collections v2.2.0
+   Compiling h2 v0.4.14
+   Compiling rand_chacha v0.3.1
+   Compiling icu_provider v2.2.0
+   Compiling sync_wrapper v1.0.2
+   Compiling windows-strings v0.5.1
+   Compiling windows-result v0.4.1
+   Compiling windows-registry v0.6.1
+   Compiling hyper v1.9.0
+   Compiling uuid v1.23.1
+   Compiling rand v0.8.6
+   Compiling http-body-util v0.1.3
+   Compiling itertools v0.12.1
+   Compiling zeroize_derive v1.4.3
+   Compiling ring v0.17.14
+   Compiling cpufeatures v0.2.17
+   Compiling ipnet v2.12.0
+   Compiling prost-derive v0.12.6
+   Compiling hyper-util v0.1.20
+   Compiling zeroize v1.8.2
+   Compiling icu_properties v2.2.0
+   Compiling icu_normalizer v2.2.0
+   Compiling tokio-stream v0.1.18
+   Compiling form_urlencoded v1.2.2
+   Compiling pin-project-lite v0.2.17
+   Compiling idna_adapter v1.2.2
+   Compiling tower v0.5.3
+   Compiling windows-sys v0.52.0
+   Compiling futures-executor v0.3.32
+   Compiling indexmap v1.9.3
+   Compiling untrusted v0.9.0
+   Compiling socket2 v0.5.10
+   Compiling idna v1.1.0
+   Compiling windows-targets v0.48.5
+   Compiling rustls-pki-types v1.14.1
+   Compiling http v0.2.12
+   Compiling pin-project-internal v1.1.13
+   Compiling tree-sitter-language v0.1.7
+   Compiling hashbrown v0.12.3
+   Compiling pin-project v1.1.13
+   Compiling url v2.5.8
+   Compiling windows-sys v0.48.0
+   Compiling rand_core v0.9.5
+   Compiling aho-corasick v1.1.4
+   Compiling heck v0.5.0
+   Compiling rustls v0.23.40
+   Compiling allocator-api2 v0.2.21
+   Compiling native-tls v0.2.18
+   Compiling foldhash v0.1.5
+   Compiling matchit v0.7.3
+   Compiling regex-syntax v0.8.10
+   Compiling tinyvec_macros v0.1.1
+   Compiling hashbrown v0.15.5
+   Compiling tinyvec v1.11.0
+   Compiling rand_chacha v0.9.0
+   Compiling tower v0.4.13
+   Compiling regex-automata v0.4.14
+   Compiling http-body v0.4.6
+   Compiling rustls-webpki v0.103.13
+   Compiling concurrent-queue v2.5.0
+   Compiling zstd-sys v2.0.16+zstd.1.5.7
+   Compiling schannel v0.1.29
+   Compiling async-stream-impl v0.3.6
+   Compiling crc-catalog v2.5.0
+   Compiling prettyplease v0.2.37
+   Compiling bitflags v2.11.1
+   Compiling itoa v1.0.18
+   Compiling parking v2.2.1
+   Compiling event-listener v5.4.1
+   Compiling crc v3.4.0
+   Compiling async-stream v0.3.6
+   Compiling sha2 v0.10.9
+   Compiling futures-intrusive v0.5.0
+   Compiling rand v0.9.4
+   Compiling hashlink v0.10.0
+   Compiling unicode-normalization v0.1.25
+   Compiling h2 v0.3.27
+   Compiling crossbeam-queue v0.3.12
+   Compiling futures v0.3.32
+   Compiling hmac v0.12.1
+   Compiling prost v0.12.6
+   Compiling crossbeam-epoch v0.9.18
+   Compiling axum-core v0.3.4
+   Compiling home v0.5.12
+   Compiling carpai-message-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-message-types)
+   Compiling itertools v0.14.0
+   Compiling crc32fast v1.5.0
+   Compiling powerfmt v0.2.0
+   Compiling unicode-bidi v0.3.18
+   Compiling fastrand v2.4.1
+   Compiling ryu v1.0.23
+   Compiling rayon-core v1.13.0
+   Compiling winapi v0.3.9
+   Compiling num-conv v0.2.2
+   Compiling time-core v0.1.8
+   Compiling unicode-properties v0.1.4
+   Compiling fixedbitset v0.4.2
+   Compiling sqlx-core v0.8.6
+   Compiling petgraph v0.6.5
+   Compiling stringprep v0.1.5
+   Compiling time-macros v0.2.27
+   Compiling serde_urlencoded v0.7.1
+   Compiling tempfile v3.27.0
+   Compiling deranged v0.5.8
+   Compiling hyper v0.14.32
+   Compiling prost-derive v0.13.5
+   Compiling etcetera v0.8.0
+   Compiling crossbeam-deque v0.8.6
+   Compiling prost-types v0.12.6
+   Compiling tokio-rustls v0.26.4
+   Compiling hkdf v0.12.4
+   Compiling regex v1.12.3
+   Compiling tokio-native-tls v0.3.1
+   Compiling atoi v2.0.0
+   Compiling webpki-roots v1.0.7
+   Compiling carpai-plan v0.12.0 (D:\studying\Codecargo\CarpAI\crates\carpai-plan)
+   Compiling md-5 v0.10.6
+   Compiling sha1 v0.10.6
+   Compiling axum-core v0.4.5
+   Compiling axum v0.6.20
+   Compiling bzip2-sys v0.1.13+1.0.8
+   Compiling lzma-sys v0.1.20
+   Compiling tree-sitter-rust v0.23.3
+   Compiling tree-sitter v0.24.7
+   Compiling ntapi v0.4.3
+   Compiling hex v0.4.3
+   Compiling zstd-safe v7.2.4
+   Compiling option-ext v0.2.0
+   Compiling glob v0.3.3
+   Compiling byteorder v1.5.0
+   Compiling whoami v1.6.1
+   Compiling dotenvy v0.15.7
+   Compiling simd-adler32 v0.3.9
+   Compiling multimap v0.10.1
+   Compiling prost-build v0.12.6
+   Compiling sqlx-postgres v0.8.6
+   Compiling time v0.3.47
+   Compiling dirs-sys v0.4.1
+   Compiling axum v0.7.9
+   Compiling carpai-swarm-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-swarm-core)
+   Compiling hyper-rustls v0.27.9
+   Compiling hyper-tls v0.6.0
+   Compiling prost v0.13.5
+   Compiling tower-http v0.6.11
+   Compiling hyper-timeout v0.5.2
+   Compiling opentelemetry v0.27.1
+   Compiling windows-core v0.52.0
+   Compiling carpai-core-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core-types)
+   Compiling tokio-io-timeout v1.2.1
+   Compiling inout v0.1.4
+   Compiling num-integer v0.1.46
+   Compiling toml_datetime v0.6.11
+   Compiling serde_spanned v0.6.9
+   Compiling winapi-util v0.1.11
+   Compiling sys-info v0.9.1
+   Compiling encoding_rs v0.8.35
+   Compiling adler2 v2.0.1
+   Compiling bitflags v1.3.2
+   Compiling streaming-iterator v0.1.9
+   Compiling winnow v0.7.15
+   Compiling toml_write v0.1.2
+   Compiling sync_wrapper v0.1.2
+   Compiling similar v2.7.0
+   Compiling data-encoding v2.11.0
+   Compiling toml_edit v0.22.27
+   Compiling carpai-multi-file-edit v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-multi-file-edit)
+   Compiling tungstenite v0.29.0
+   Compiling reqwest v0.12.28
+   Compiling miniz_oxide v0.8.9
+   Compiling same-file v1.0.6
+   Compiling num-bigint v0.4.6
+   Compiling carpai-runtime-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-runtime-types)
+   Compiling cipher v0.4.4
+   Compiling hyper-timeout v0.4.1
+   Compiling windows v0.52.0
+   Compiling opentelemetry_sdk v0.27.1
+   Compiling tonic v0.12.3
+   Compiling rayon v1.12.0
+   Compiling sqlx-macros-core v0.8.6
+   Compiling dirs v5.0.1
+   Compiling tonic-build v0.11.0
+   Compiling carpai-agent-runtime v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-agent-runtime)
+   Compiling carpai-tool-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-tool-types)
+   Compiling bumpalo v3.20.2
+   Compiling zip v2.4.2
+   Compiling prometheus-client v0.22.3
+   Compiling base64 v0.21.7
+   Compiling lazy_static v1.5.0
+   Compiling sharded-slab v0.1.7
+   Compiling tonic v0.11.0
+   Compiling zopfli v0.8.3
+   Compiling carpai-server v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-server)
+   Compiling carpai-tool-core v0.12.0 (D:\studying\Codecargo\CarpAI\crates\carpai-tool-core)
+   Compiling carpai-storage v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-storage)
+   Compiling sqlx-macros v0.8.6
+   Compiling carpai-cross-file-repair v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-cross-file-repair)
+   Compiling bzip2 v0.5.2
+   Compiling zstd v0.13.3
+   Compiling opentelemetry-proto v0.27.0
+   Compiling sysinfo v0.30.13
+   Compiling carpai-internal v0.12.0 (D:\studying\Codecargo\CarpAI\crates\carpai-internal)
+   Compiling aes v0.8.4
+   Compiling xz2 v0.1.7
+   Compiling simple_asn1 v0.6.4
+   Compiling walkdir v2.5.0
+   Compiling flate2 v1.1.9
+   Compiling carpai-provider-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-provider-core)
+   Compiling tokio-tungstenite v0.29.0
+   Compiling toml v0.8.23
+   Compiling lzma-rs v0.3.0
+   Compiling pbkdf2 v0.12.2
+   Compiling matchers v0.2.0
+   Compiling lru v0.12.5
+   Compiling axum-core v0.5.6
+   Compiling carpai-memory-types v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-memory-types)
+   Compiling pem v3.0.6
+   Compiling tracing-serde v0.2.0
+   Compiling nu-ansi-term v0.50.3
+   Compiling prometheus-client-derive-encode v0.4.2
+   Compiling serde_path_to_error v0.1.20
+   Compiling tracing-log v0.2.0
+   Compiling thread_local v1.1.9
+   Compiling deflate64 v0.1.12
+   Compiling dtoa v1.0.11
+   Compiling matchit v0.8.4
+   Compiling constant_time_eq v0.3.1
+   Compiling axum v0.8.9
+   Compiling tracing-subscriber v0.3.23
+   Compiling jsonwebtoken v9.3.1
+   Compiling carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)
+   Compiling opentelemetry-otlp v0.27.0
+   Compiling sqlx v0.8.6
+warning: carpai-server@0.1.0: carpai-server: protoc not found — skipping proto compilation
+   Compiling tonic-health v0.11.0
+   Compiling num_cpus v1.17.0
+warning: field `timeout` is never read
+   --> crates\carpai-core\src\completion\engine.rs:132:5
+    |
+128 | pub struct LocalCompletionProvider {
+    |            ----------------------- field in this struct
+...
+132 |     timeout: Duration,
+    |     ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `complete` is never used
+   --> crates\carpai-core\src\performance\concurrency.rs:105:14
+    |
+ 85 | impl RequestMerger {
+    | ------------------ method in this implementation
+...
+105 |     async fn complete(&mut self, key: u64, result: String) {
+    |              ^^^^^^^^
+
+error[E0761]: file for module `audit` found at both "crates\carpai-server\src\enterprise\audit.rs" and "crates\carpai-s
+erver\src\enterprise\audit\mod.rs"
+  --> crates\carpai-server\src\enterprise\mod.rs:10:1
+   |
+10 | pub mod audit;
+   | ^^^^^^^^^^^^^^
+   |
+   = help: delete or rename one of them to remove the ambiguity
+
+error[E0753]: expected outer doc comment
+  --> crates\carpai-server\src\observability\metrics.rs:94:1
+   |
+94 | //!
+   | ^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+94 - //!
+94 + //
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates\carpai-server\src\observability\metrics.rs:95:1
+   |
+95 | //! This module provides metrics for monitoring:
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+95 - //! This module provides metrics for monitoring:
+95 + // This module provides metrics for monitoring:
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates\carpai-server\src\observability\metrics.rs:96:1
+   |
+96 | //! - Request counts and latencies
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+96 - //! - Request counts and latencies
+96 + // - Request counts and latencies
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates\carpai-server\src\observability\metrics.rs:97:1
+   |
+97 | //! - Token usage
+   | ^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+97 - //! - Token usage
+97 + // - Token usage
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates\carpai-server\src\observability\metrics.rs:98:1
+   |
+98 | //! - Error rates
+   | ^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+98 - //! - Error rates
+98 + // - Error rates
+   |
+
+error[E0753]: expected outer doc comment
+   --> crates\carpai-server\src\observability\metrics.rs:99:1
+    |
+ 99 | //! - Active sessions and connections
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+100 |
+101 | use prometheus_client::metrics::{counter::Counter, gauge::Gauge, histogram::Histogram};
+    | --------------------------------------------------------------------------------------- the inner doc comment doe
+sn't annotate this `use` import
+    |
+help: to annotate the `use` import, change the doc comment from inner to outer style
+    |
+ 99 - //! - Active sessions and connections
+ 99 + /// - Active sessions and connections
+    |
+
+error: encountered diff marker
+   --> crates\carpai-server\src\observability\metrics.rs:184:1
+    |
+184 | <<<<<<< Updated upstream
+    | ^^^^^^^ between this marker and `=======` is the code that you are merging into
+185 |         let http_request_duration_seconds = Histogram::new([0.001, 0.01, 0.1, 1.0, 10.0, 60.0].into_iter());
+186 | =======
+    | ------- between this marker and `>>>>>>>` is the incoming code
+187 |         let http_request_duration_seconds = Histogram::default();
+188 | >>>>>>> Stashed changes
+    | ^^^^^^^ this marker concludes the conflict region
+    |
+    = note: conflict markers indicate that a merge was started but could not be completed due to merge conflicts
+            to resolve a conflict, keep only the code you want and then delete the lines containing conflict markers
+    = help: if you are in a merge, the top section is the code you already had checked out and the bottom section is th
+e new code
+            if you are in a rebase, the top section is the code being rebased onto and the bottom section is the code y
+ou had checked out which is being rebased
+    = note: for an explanation on these markers from the `git` documentation, visit <https://git-scm.com/book/en/v2/Git
+-Tools-Advanced-Merging#_checking_out_conflicts>
+
+Some errors have detailed explanations: E0753, E0761.
+For more information about an error, try `rustc --explain E0753`.
+warning: carpai-server@0.1.0: carpai-server: protoc not found — skipping proto compilation
+error: could not compile `carpai-server` (lib) due to 8 previous errors
+warning: build failed, waiting for other jobs to finish...
+warning: `carpai-core` (lib) generated 2 warnings
