@@ -15,8 +15,7 @@ pub mod service;
 pub mod health;
 pub mod metrics;
 pub mod grpc_bench;
-pub mod parallax_worker;
-pub mod parallax_pipeline;
+pub mod adapters;
 
 pub use config::ServerConfig;
 pub use app::Application;

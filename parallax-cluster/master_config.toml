@@ -1,0 +1,27 @@
+# Parallax Master 配置 — 部署在办公室 GPU 主机
+# 启动: cd parallax-cluster && parallax master --config master_config.toml
+
+[master]
+host = "0.0.0.0"
+port = 9090
+model_path = "/models/qwen3-coder-7b-q4_k_m.gguf"
+
+[pipeline]
+# 流水线并行配置
+pipeline_parallel_size = 1       # 本机 GPU 数（办公室是 1 张）
+tensor_parallel_size = 1
+max_num_seqs = 32
+
+[cluster]
+# 集群发现模式: p2p（去中心化）
+discovery = "p2p"
+# 局域网广播端口
+broadcast_port = 9091
+
+[scheduler]
+# 调度策略: p2p_load_balance（自动分配层到 Worker）
+strategy = "p2p_load_balance"
+max_batch_size = 8
+
+[logging]
+level = "info"

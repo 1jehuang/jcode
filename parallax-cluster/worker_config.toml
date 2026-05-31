@@ -1,0 +1,21 @@
+# Parallax Worker 配置 — 部署在网吧 8 台机器
+# 启动: cd parallax-cluster && parallax worker --config worker_config.toml
+
+[worker]
+# 连接到 Master（通过 Tailscale IP 或局域网 IP）
+master_host = "100.74.123.45"      # Tailscale IP（或局域网 192.168.x.x）
+master_port = 9090
+listen_port = 9090
+
+[resources]
+# 本机可用资源上限
+max_memory_gb = 6                   # 8GB 机器留 2GB 给系统
+max_cpu_cores = 4
+gpu_enabled = false                 # 网吧机器无 GPU
+
+[pipeline]
+# 接收 Master 分配的层数上限
+max_layers = 16
+
+[logging]
+level = "info"

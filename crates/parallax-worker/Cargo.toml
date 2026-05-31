@@ -1,0 +1,37 @@
+[package]
+name = "parallax-worker"
+version = "0.1.0"
+edition = "2024"
+description = "Parallax Worker — 静默算力节点。开机自启，任务管理器可见，无窗口无图标。"
+
+[[bin]]
+name = "parallax_worker"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tonic = "0.12"
+prost = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+chrono = "0.4"
+log = "0.4"
+simple_logger = "5"
+anyhow = "1"
+num_cpus = "1"
+dirs = "5"
+
+[build-dependencies]
+tonic-build = "0.12"
+
+[target.'cfg(windows)'.dependencies]
+winapi = { version = "0.3", features = ["wincon", "winuser", "processthreadsapi", "handleapi"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

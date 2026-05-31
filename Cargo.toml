@@ -32,7 +32,7 @@ members = [
     "crates/carpai-compaction-core",
     "crates/carpai-config-types",
     "crates/carpai-engine-core",
-    "crates/carpai-worker",
+    "crates/parallax-worker",
     "crates/carpai-memory-types",
     "crates/carpai-message-types",
     "crates/carpai-overnight-core",
