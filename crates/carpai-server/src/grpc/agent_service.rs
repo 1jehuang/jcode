@@ -18,7 +18,7 @@ use carpai_core::completion::cache_aware::PrefixSnapshot;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use tonic::{Request, Response, Status, Streaming};
+use tonic::{Request, Response, Status};
 use tracing::info;
 
 /// Session-level cache state registry — one PrefixSnapshot per session.
@@ -123,7 +123,7 @@ impl AgentService for AgentServiceImpl {
     async fn chat_completion_stream(
         &self,
         request: Request<ChatCompletionRequest>,
-    ) -> Result<Response<Streaming<ChatCompletionChunk>>, Status> {
+    ) -> Result<Response<Self::ChatCompletionStreamStream>, Status> {
         let req = request.into_inner();
         let session_id = req.session_id.unwrap_or_else(|| "stream-default".to_string());
         let user_message = req.messages.iter()
@@ -150,14 +150,13 @@ impl AgentService for AgentServiceImpl {
                 delta: Some(crate::grpc::carpai::agent::DeltaContent {
                     role: Some("assistant".to_string()),
                     content: Some(output.text),
-                    tool_calls: vec![],
+                    tool_calls: None,
                 }),
                 finish_reason: Some("stop".to_string()),
             }],
         };
         let stream = tokio_stream::iter(vec![Ok(chunk)]);
-        let boxed = Box::pin(stream) as crate::grpc::carpai::agent::agent_service_server::AgentServiceChatCompletionStreamStream;
-        Ok(Response::new(boxed))
+        Ok(Response::new(Box::pin(stream)))
     }
 
     async fn append_message(
