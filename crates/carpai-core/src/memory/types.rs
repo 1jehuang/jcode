@@ -1,8 +1,7 @@
-// TODO: This module is scaffolding — types will be aligned with carpai-internal in Phase 1C
-// NOTE: This file is NOT declared in mod.rs and is currently orphaned.
-//! Memory Types - Additional type definitions for memory system
-
-#[allow(dead_code)]
+// Phase 1C: superseded by carpai_internal::memory types.
+// MemorySource, AccessPattern, MemoryMetadataBuilder retained as utility types.
+// MemoryCategory here is independent from carpai_internal::memory::MemoryType.
+//! Memory Types - Utility types for memory system (retained for hierarchical/knowledge graph use)
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

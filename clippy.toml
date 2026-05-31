@@ -34,9 +34,3 @@ disallowed-types = [
 # 测试代码允许
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
-
-# 函数内允许的 unsafe 操作数
-allowed-unsafe-count = 0
-
-# 标准数组大小阈值（超过此值建议用 vec）
-standard-macro-braces = "always"

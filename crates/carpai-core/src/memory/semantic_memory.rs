@@ -5,11 +5,11 @@
 //! for cosine-similarity retrieval. The model never needs to call memory
 //! tools — CarpAI passively injects relevant memories into context.
 //!
-//! ## jcode's insight
+//! ## Dual-mode extraction
 //!
-//! "Memories are automatically vectorized each turn, merged periodically,
-//! and injected transparently. The agent doesn't have to explicitly ask
-//! for memory — it's just there."
+//! - **Rule-based** (fast, no LLM call): `extract_from_turn` — regex/pattern matching
+//! - **LLM-driven** (accurate, async): `extract_from_turn_async` — calls model for
+//!   structured JSON memory extraction, falls back to rule-based on error
 
 use std::collections::HashMap;
 use sha2::{Digest, Sha256};
@@ -28,7 +28,7 @@ pub struct SemanticMemory {
     pub vector_hash: String,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum MemoryCategory {
     Fact,
     Decision,
@@ -42,7 +42,7 @@ pub enum MemoryCategory {
 pub struct SemanticMemoryExtractor {
     memories: Vec<SemanticMemory>,
     /// Maximum memories before triggering consolidation
-    max_memories: usize,
+    pub max_memories: usize,
 }
 
 impl SemanticMemoryExtractor {
@@ -121,6 +121,48 @@ impl SemanticMemoryExtractor {
         new_memories
     }
 
+    /// Async LLM-driven extraction — calls a model backend for structured
+    /// JSON memory extraction, falling back to rule-based on any error.
+    ///
+    /// The LLM is expected to return a JSON array of {content, category, importance}
+    /// objects. On failure, the caller's turn proceeds with rule-based extraction.
+    pub async fn extract_from_turn_async(
+        &mut self,
+        user_message: &str,
+        assistant_response: &str,
+        was_successful: bool,
+        llm_backend: Option<&dyn MemoryExtractionBackend>,
+    ) -> Vec<SemanticMemory> {
+        // Try LLM-driven extraction if backend available
+        if let Some(backend) = llm_backend {
+            match backend.extract_memories(user_message, assistant_response).await {
+                Ok(llm_memories) if !llm_memories.is_empty() => {
+                    // Convert LLM results to SemanticMemory entries
+                    let new_memories: Vec<SemanticMemory> = llm_memories
+                        .into_iter()
+                        .map(|raw| self.create_memory(
+                            &raw.content,
+                            raw.category,
+                            raw.importance.clamp(0.0, 1.0),
+                        ))
+                        .collect();
+                    self.memories.extend(new_memories.clone());
+                    self.consolidate_if_needed();
+                    return new_memories;
+                }
+                Ok(_) => {
+                    tracing::warn!("LLM memory extraction returned empty, falling back to rules");
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "LLM memory extraction failed, falling back to rules");
+                }
+            }
+        }
+
+        // Fallback: rule-based extraction (sync, zero-latency)
+        self.extract_from_turn(user_message, assistant_response, was_successful)
+    }
+
     /// Find relevant memories via hash-based similarity
     pub fn find_relevant(&self, query: &str, limit: usize) -> Vec<&SemanticMemory> {
         let query_hash = self.compute_hash(&query.to_lowercase());
@@ -149,6 +191,16 @@ impl SemanticMemoryExtractor {
         // Deduplicate by content hash
         let mut seen = std::collections::HashSet::new();
         self.memories.retain(|m| seen.insert(m.vector_hash.clone()));
+    }
+
+    /// Get number of stored memories
+    pub fn len(&self) -> usize {
+        self.memories.len()
+    }
+
+    /// Check if memory store is empty
+    pub fn is_empty(&self) -> bool {
+        self.memories.is_empty()
     }
 
     /// Get memory statistics
@@ -214,6 +266,43 @@ pub struct MemoryStats {
     pub preferences: usize,
     pub warnings: usize,
     pub code_refs: usize,
+}
+
+// ── Async LLM extraction backend trait ────────────────────────────
+
+/// Raw memory extracted by LLM before conversion to SemanticMemory
+#[derive(Debug, Clone)]
+pub struct RawExtractedMemory {
+    pub content: String,
+    pub category: MemoryCategory,
+    pub importance: f64,
+}
+
+/// Abstraction for LLM-driven memory extraction.
+/// Implementations can call any model backend (OpenAI, local, etc.)
+#[async_trait::async_trait]
+pub trait MemoryExtractionBackend: Send + Sync {
+    /// Extract structured memories from a user+assistant turn.
+    /// Returns raw memories that will be converted to SemanticMemory.
+    async fn extract_memories(
+        &self,
+        user_message: &str,
+        assistant_response: &str,
+    ) -> Result<Vec<RawExtractedMemory>, String>;
+}
+
+/// A no-op test backend that returns empty (triggers rule-based fallback)
+pub struct NoopMemoryBackend;
+
+#[async_trait::async_trait]
+impl MemoryExtractionBackend for NoopMemoryBackend {
+    async fn extract_memories(
+        &self,
+        _user_message: &str,
+        _assistant_response: &str,
+    ) -> Result<Vec<RawExtractedMemory>, String> {
+        Ok(Vec::new())
+    }
 }
 
 #[cfg(test)]

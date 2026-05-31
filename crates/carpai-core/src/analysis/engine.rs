@@ -15,10 +15,14 @@
 
 use crate::analysis::{
     ast_splitter::{AstSplitter, CodeChunk},
+    classifier::{ClassificationRequest, ClassificationResponse, LlmClassifier},
     community_detect::{ArchitectureSummary, CommunityDetector, SymbolEdge},
+    context_pruner::{ContextPruner, PruneResult},
     design_verify::{DesignVerifier, VerificationResult},
     execution_flow::{ExecutionFlowGraph, ExecutionFlowTracer},
-    merkle_dag::{ChangeSet, MerkleDag, MerkleSnapshot},
+    merkle_dag::{ChangeSet, MerkleDag},
+    rrf_fusion::RrfFusion,
+    security_scanner::SecurityScanner,
     tool_profile::{AgentRole, ProfileSummary, ToolMeta, ToolProfileRegistry},
 };
 
@@ -129,6 +133,105 @@ impl AnalysisEngine {
     pub fn profile_summary(&self) -> ProfileSummary {
         self.profiles.profile_summary(self.role)
     }
+
+    // ── Phase 2/5: Integrated analysis pipeline ───────────────────
+
+    /// Deep-classify a code change using LLM classifier.
+    /// This is the production classifier — calls the model backend for
+    /// tool-call-level safety classification (Approve/Deny/Pending).
+    pub async fn deep_classify(
+        &self,
+        tool_name: &str,
+        tool_args: &serde_json::Value,
+        user_prompt: Option<&str>,
+    ) -> ClassificationResponse {
+        let classifier = LlmClassifier::new();
+        let request = ClassificationRequest {
+            tool_name: tool_name.to_string(),
+            tool_args: tool_args.clone(),
+            context: serde_json::json!({"role": format!("{:?}", self.role)}),
+            user_prompt: user_prompt.map(|s| s.to_string()),
+        };
+        classifier.classify(request).await
+            .unwrap_or(ClassificationResponse {
+                result: crate::analysis::classifier::ClassificationResult::Pending,
+                confidence: 0.0,
+                reason: "Classifier unavailable".into(),
+                rule_matched: None,
+            })
+    }
+
+    /// Prune context messages to fit token budget
+    pub fn prune_context(
+        &self,
+        messages: Vec<crate::analysis::context_pruner::ContextMessage>,
+        max_tokens: usize,
+    ) -> PruneResult {
+        let pruner = ContextPruner::new(max_tokens);
+        pruner.prune(messages)
+    }
+
+    /// Scan source code for security issues
+    pub fn scan_security(&self, file_path: &str, source: &str) -> Vec<String> {
+        let scanner = SecurityScanner::new();
+        scanner.scan_file(file_path, source)
+            .into_iter()
+            .map(|f| format!("[{}:{}] {}", f.file, f.line, f.description))
+            .collect()
+    }
+
+    /// Fuse dense + sparse search results with RRF ranking
+    pub fn fuse_search(
+        &self,
+        dense: &[crate::analysis::rrf_fusion::SearchResult],
+        sparse: &[crate::analysis::rrf_fusion::SearchResult],
+        top_k: usize,
+    ) -> Vec<String> {
+        let fusion = RrfFusion::new();
+        fusion.fuse(dense, sparse, top_k)
+            .into_iter()
+            .map(|r| format!("{} (score: {:.2})", r.file_path, r.rrf_score))
+            .collect()
+    }
+
+    /// Full analysis pipeline for a code change (classify + prune + security)
+    pub async fn full_pipeline(
+        &self,
+        file_path: &str,
+        source: &str,
+        tool_name: &str,
+        context_messages: Vec<crate::analysis::context_pruner::ContextMessage>,
+        max_tokens: usize,
+    ) -> FullAnalysisResult {
+        // 1. Deep classify the code change
+        let classification = self.deep_classify(
+            tool_name,
+            &serde_json::json!({"file": file_path}),
+            Some("Classify this code change for safety"),
+        ).await;
+
+        // 2. Prune context
+        let pruned = self.prune_context(context_messages, max_tokens);
+
+        // 3. Security scan
+        let security_issues = self.scan_security(file_path, source);
+
+        FullAnalysisResult {
+            category: format!("{:?}", classification.result),
+            confidence: classification.confidence,
+            pruned_tokens: pruned.remaining_tokens,
+            security_issues,
+        }
+    }
+}
+
+/// Result of a full analysis pipeline run
+#[derive(Debug, Clone)]
+pub struct FullAnalysisResult {
+    pub category: String,
+    pub confidence: f64,
+    pub pruned_tokens: usize,
+    pub security_issues: Vec<String>,
 }
 
 #[cfg(test)]

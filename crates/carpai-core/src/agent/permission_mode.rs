@@ -71,8 +71,8 @@ impl PermissionGate {
                     | ProtectedOperation::ShellCommand
                     | ProtectedOperation::GitPush => {
                         PermissionResult::RequiresApproval {
-                            operation: op,
                             reason: format!("{:?} requires user approval in Agent mode", op),
+                            operation: op,
                         }
                     }
                     ProtectedOperation::DatabaseWrite

@@ -7,7 +7,6 @@ publish = false
 [dependencies]
 anyhow = "1"
 dirs = "5"
-carpai-core = { path = "../carpai-core" }
 libc = "0.2"
 rand = "0.9.3"
 serde = { version = "1", features = ["derive"] }

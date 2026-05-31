@@ -1,45 +1,123 @@
 # CarpAI NOTICE
 
-## Third-Party Code Acknowledgments
+## 项目定位
 
-This project incorporates code from multiple open-source projects:
+CarpAI 定位于企业级分布式算力开发工具，fork 自 jcode 项目，
+在充分借鉴和集成 opencode、deepseek-tui、qwen-code 等优秀开源项目源码的基础上，
+进行了大量独立开发和系统集成，形成了当前的多 crate 架构体系。
 
-### 1. Qwencode (QwenLM/qwen-code)
-- Source: https://github.com/QwenLM/qwen-code
-- License: Apache License, Version 2.0
-- Copyright (c) 2024 Alibaba Cloud (www.alibabacloud.com)
-- Used in: crates/qwen-llm/
-
-### 2. carpai
-- Source: https://github.com/<carpai-owner>/carpai
-- License: MIT License
-- Copyright (c) [Year] [Author/Organization]
-- Used in: crates/carpai-agent/
-
-### 3. opencode
-- Source: https://github.com/<opencode-owner>/opencode (archived)
-- License: MIT License
-- Copyright (c) [Year] [Author/Organization]
-- Used in: crates/opencode-commands/
+CarpAI 严格遵从所有上游开源代码的开源协议，以下逐一列明。
 
 ---
 
-## Trademark Notice
+## 上游开源代码声明
 
-"Qwen" is a trademark of Alibaba Cloud.
-This project is a third-party integration and is NOT affiliated with or endorsed by Alibaba Group.
+### 1. jcode（CarpAI 原始 fork 源）
+- 原始仓库: https://github.com/jcode-org/jcode
+- 协议: Apache License, Version 2.0
+- 使用说明: CarpAI 从 jcode fork 衍生，jcode 核心代码经重构后分布于
+  carpai-core、carpai-cli、carpai-server 等 crate 中，所有修改均保留原始版权声明。
+
+### 2. opencode（已归档）
+- 原始仓库: https://github.com/sst/opencode (archived)
+- 协议: MIT License
+- 使用说明: 吸收了 opencode 的终端交互设计理念和部分命令模式，
+  相关代码分布于 carpai-tui-* 系列 crate 中。
+
+### 3. deepseek-tui
+- 原始仓库: https://github.com/deepseek-ai/deepseek-tui
+- 协议: MIT License
+- 使用说明: 借鉴了 deepseek-tui 的 TUI 交互模式、权限模式（Plan/Agent/YOLO）
+  和异步引擎设计，实现于 crates/carpai-core/src/agent/permission_mode.rs、
+  async_engine.rs 等模块中。
+
+### 4. qwen-code（QwenLM）
+- 原始仓库: https://github.com/QwenLM/qwen-code
+- 协议: Apache License, Version 2.0
+- 版权: Copyright (c) 2024 Alibaba Cloud (www.alibabacloud.com)
+- 使用说明: 集成了 qwen-code 的 Qwen 模型适配层和部分 provider 逻辑，
+  相关代码分布于 carpai-provider-qwen、carpai-llm 等 crate 中。
+
+### 5. Claude Context（Anthropic）
+- 原始仓库: https://github.com/anthropics/claude-context
+- 协议: MIT License
+- 使用说明: 吸收了 AST 拆分、RRF 融合、Merkle DAG 增量索引等算法设计，
+  实现于 crates/carpai-core/src/analysis/ 中的 ast_splitter.rs、rrf_fusion.rs、merkle_dag.rs。
+
+### 6. 其他借鉴的开源项目
+
+CarpAI 还借鉴了以下项目的设计思想和算法，相关代码均分布于 carpai-core 各模块中：
+
+| 项目 | 借鉴内容 | 对应模块 |
+|------|---------|---------|
+| GitNexus | 执行流分析、社区检测、工具画像 | analysis/execution_flow.rs, community_detect.rs, tool_profile.rs |
+| OpenSpec / Spec-Kit | SDD 规约驱动开发管道 | refactoring/spec_tracker.rs |
+| Karpathy Skills | 4 条 AI 编程原则注入 system prompt | agent/karpathy_principles.rs |
+| oh-my-pi | SHA256 内容寻址编辑 | refactoring/hash_anchor.rs |
+| AutoDream | 5 门记忆巩固管道 | memory/auto_dream.rs |
+| SkillOpt | 文本空间技能优化器 | agent/skill_optimizer.rs |
+| ECC AgentShield | 三级等保安全扫描 | analysis/security_scanner.rs |
+| Symphony | Issue-Driven 自主模式 | agent/issue_driven.rs |
+
+以上所有借鉴均**只吸收设计思想和算法模型**，未直接复制粘贴完整系统代码，
+CarpAI 在工程层面进行了统一的架构集成和 Rust 重写，保留上游项目的原始协议声明。
 
 ---
 
-## Copyright
+## 开源与闭源声明
 
-Copyright (c) 2026 CarpAI Team
-All rights reserved.
+### 开源部分（Apache License 2.0）
 
-## Contact
+以下 crate 和代码在 Apache License 2.0 下开源：
+
+- **carpai-cli**: 命令行终端 Agent（TUI 交互、本地推理、工具调用）
+- **carpai-server**: 服务端（REST API、gRPC、WebSocket、多会话管理）
+- **carpai-core**: 核心业务逻辑层（Agent、Memory、Refactoring、Analysis）
+- **辅助 crate**: carpai-storage, carpai-memory-types, carpai-message-types,
+  carpai-provider-core, carpai-cross-file-repair, carpai-tool-core,
+  carpai-internal, 及所有 carpai-tui-* 系列 crate
+
+> 以上 crate 的完整列表见仓库根目录 `crates/` 下的各子目录和各自的 `Cargo.toml`。
+
+### 企业版（闭源二进制分发）
+
+CarpAI 企业版（包括但不限于多租户管理、组织管理、用量计费、
+节点发现、Admin API、审计系统、CPU 推理集群调度等功能模块）
+为闭源商业软件，源代码不公开。
+
+企业版**预编译安装包**在本仓库 [Releases](https://github.com/1jehuang/carpai/releases)
+页面提供下载，版本号格式为 `carpai-enterprise-vX.Y.Z-{platform}.{ext}`。
+
+该模式借鉴了 openEuler（开源社区版）/ 麒麟（商业发行版）的运营方式：
+- **社区版**（本仓库源码）：Apache 2.0 开源，社区驱动，crates/ 下全部 crate
+- **企业版**（Releases 安装包）：闭源二进制，商业许可，在社区版基础上叠加企业特性
+
+企业版安装包为自包含二进制文件，安装后即可运行，无需从源码编译。
+
+---
+
+## 商标声明
+
+- "Qwen" 是阿里巴巴集团的商标，CarpAI 是独立的第三方集成项目，与阿里巴巴集团无关。
+- "Claude" 是 Anthropic 的商标。
+- "DeepSeek" 是深度求索（DeepSeek）的商标。
+- CarpAI 是 CarpAI Team 的独立项目，与上述任何组织无关。
+
+---
+
+## 版权
+
+```
+Copyright 2026 CarpAI Team
+
+CarpAI CLI/Server/Core (开源部分):
+  Licensed under the Apache License, Version 2.0
+  http://www.apache.org/licenses/LICENSE-2.0
+
+CarpAI Enterprise (企业版):
+  Proprietary. All rights reserved.
+```
+
+## 联系方式
 
 Email: 294400617@qq.com
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0

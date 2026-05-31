@@ -57,6 +57,7 @@ pub enum RuleAction {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub struct LlmClassifier {
     rules: Arc<RwLock<Vec<ClassifierRule>>>,
     allowlisted_tools: Arc<RwLock<HashSet<String>>>,

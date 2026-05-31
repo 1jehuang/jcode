@@ -156,6 +156,7 @@ pub struct OrchestrationResult {
 }
 
 /// Parallel task scheduler with full lifecycle management
+#[allow(dead_code)]
 pub struct ParallelTaskScheduler {
     config: SubAgentConfig,
     semaphore: Arc<Semaphore>,

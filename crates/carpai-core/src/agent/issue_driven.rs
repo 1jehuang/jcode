@@ -70,6 +70,7 @@ pub struct IssueIntent {
 }
 
 /// Issue-driven agent orchestrator
+#[allow(dead_code)]
 pub struct IssueDrivenOrchestrator {
     /// Tracked repositories
     repos: HashMap<String, RepoConfig>,
@@ -214,7 +215,7 @@ assignee: auto
     /// Parse a raw issue (from any tracker) into structured intent
     pub fn parse_issue(&self, issue: &ParsedIssue) -> IssueIntent {
         let lower_title = issue.title.to_lowercase();
-        let lower_body = issue.body.to_lowercase();
+        let _lower_body = issue.body.to_lowercase();
 
         // Detect action
         let action = if lower_title.contains("refactor") || lower_title.contains("migrate") {
@@ -300,7 +301,7 @@ assignee: auto
         "unknown".to_string()
     }
 
-    fn detect_migration(&self, title: &str, body: &str) -> Option<(String, String)> {
+    fn detect_migration(&self, title: &str, _body: &str) -> Option<(String, String)> {
         let pairs = [
             ("rocket", "axum"), ("express", "fastify"), ("django", "fastapi"),
             ("flask", "fastapi"), ("session", "jwt"), ("rest", "grpc"),

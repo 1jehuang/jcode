@@ -15,7 +15,7 @@
 //! 6. FixStrategy: track per-error-code fix effectiveness
 
 use std::time::{Duration, Instant};
-use tracing::{info, warn};
+use tracing::info;
 
 /// Overall learning health score (0.0-1.0)
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

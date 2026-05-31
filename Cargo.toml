@@ -2,6 +2,7 @@
 name = "carpai"
 version = "1.0.0"
 description = "CarpAI — Enterprise-grade AI Programming Server (Cursor Enterprise / Claude Code Server replacement)"
+license = "Apache-2.0"
 edition = "2024"
 autobins = false
 

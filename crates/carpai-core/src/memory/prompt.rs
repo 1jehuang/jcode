@@ -1,8 +1,7 @@
-// TODO: This module is scaffolding — types will be aligned with carpai-internal in Phase 1C
+// Phase 1C: Types aligned with carpai-internal::memory_backend
 //! Memory Prompt - Memory-aware prompt construction
 
-#[allow(dead_code)]
-use crate::memory::core_types::{EnhancedMemoryEntry, MemoryScope};
+use carpai_internal::memory_backend::{EnhancedMemoryEntry, MemoryScope};
 
 /// Inject memory context into prompts
 pub struct MemoryPromptBuilder {
@@ -14,7 +13,7 @@ impl MemoryPromptBuilder {
     pub fn new() -> Self {
         Self {
             max_memories: 5,
-            include_scope: vec![MemoryScope::Global, MemoryScope::User, MemoryScope::Session],
+            include_scope: vec![MemoryScope::Global, MemoryScope::Project, MemoryScope::All],
         }
     }
 
@@ -28,7 +27,7 @@ impl MemoryPromptBuilder {
         self
     }
 
-    /// Build prompt with memory context
+    /// Build prompt with memory context (uses standard EnhancedMemoryEntry)
     pub fn build_with_memories(
         &self,
         base_prompt: &str,
@@ -47,10 +46,10 @@ impl MemoryPromptBuilder {
 
             for (i, memory) in relevant.iter().enumerate() {
                 prompt.push_str(&format!(
-                    "{}. [{}] {}\n",
+                    "{}. [{:?}] {}\n",
                     i + 1,
-                    format!("{:?}", memory.trust_level),
-                    memory.content
+                    memory.trust,
+                    memory.base.content
                 ));
             }
         }
@@ -60,34 +59,44 @@ impl MemoryPromptBuilder {
 }
 
 impl Default for MemoryPromptBuilder {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use carpai_internal::memory::{MemoryEntry, MemoryType};
     use chrono::Utc;
-    use std::collections::HashMap;
+
+    fn make_entry(content: &str, scope: MemoryScope) -> EnhancedMemoryEntry {
+        EnhancedMemoryEntry {
+            base: MemoryEntry {
+                id: "test".into(),
+                content: content.into(),
+                embedding: None,
+                memory_type: MemoryType::Fact,
+                metadata: std::collections::HashMap::new(),
+                created_at: Utc::now(),
+                expires_at: None,
+                access_count: 0,
+                scope,
+                importance: 1.0,
+            },
+            confidence: 1.0,
+            strength: 1,
+            active: true,
+            superseded_by: None,
+            reinforcements: vec![],
+            scope,
+            trust: carpai_internal::memory_backend::TrustLevel::High,
+            source_session: None,
+        }
+    }
 
     #[test]
     fn test_build_prompt_with_memories() {
         let builder = MemoryPromptBuilder::new();
-
-        let memories = vec![EnhancedMemoryEntry {
-            id: "mem1".to_string(),
-            content: "Important fact 1".to_string(),
-            embedding: None,
-            metadata: HashMap::new(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-            scope: MemoryScope::Global,
-            trust_level: crate::memory::core_types::TrustLevel::High,
-            access_count: 0,
-            last_accessed: None,
-        }];
-
+        let memories = vec![make_entry("Important fact 1", MemoryScope::Global)];
         let prompt = builder.build_with_memories("Base question", &memories);
         assert!(prompt.contains("Base question"));
         assert!(prompt.contains("Important fact 1"));

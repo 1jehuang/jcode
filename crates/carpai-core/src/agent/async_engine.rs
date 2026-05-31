@@ -15,12 +15,11 @@
 use std::collections::BinaryHeap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::{Mutex, Semaphore};
 use tracing::{info, warn};
 
 /// A background task
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BackgroundTask {
     pub id: String,
     pub description: String,
@@ -41,7 +40,7 @@ pub enum TaskPriority {
     Critical = 3,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TaskStatus {
     Pending,
     Running,
@@ -63,7 +62,8 @@ pub struct AsyncAgentEngine {
     total_completed: std::sync::atomic::AtomicU64,
 }
 
-#[derive(Eq)]
+#[derive(PartialEq, Eq)]
+#[allow(clippy::non_canonical_partial_ord_impl)]
 struct PrioritizedTask {
     task: BackgroundTask,
 }
@@ -78,12 +78,6 @@ impl Ord for PrioritizedTask {
 impl PartialOrd for PrioritizedTask {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
-    }
-}
-
-impl PartialEq for PrioritizedTask {
-    fn eq(&self, other: &Self) -> bool {
-        self.task.id == other.task.id
     }
 }
 

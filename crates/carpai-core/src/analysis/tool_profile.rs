@@ -54,6 +54,7 @@ pub struct ToolMeta {
 }
 
 /// Profile-based tool gate — controls which tools each agent role can access
+#[allow(dead_code)]
 pub struct ToolProfile {
     name: String,
     roles: HashSet<AgentRole>,

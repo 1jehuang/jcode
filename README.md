@@ -738,4 +738,34 @@ scripts/install_release.sh
 | **macOS** Apple Silicon & Intel | Supported |
 | **Windows** x86_64 | Supported (native + WSL2) |
 
+---
+
+## License
+
+CarpAI adopts an **openEuler-style dual-track model**:
+
+| Track | License | Distribution |
+|-------|---------|--------------|
+| **Community** (carpai-cli/server/core) | Apache 2.0 | Source code in this repo |
+| **Enterprise** (多租户/审计/集群调度) | Proprietary | Binary installer in [Releases](https://github.com/1jehuang/carpai/releases) |
+
+> Enterprise binary installers are available as `carpai-enterprise-vX.Y.Z-{platform}.{ext}`
+> on the Releases page. Install and run directly, no source compilation required.
+
+---
+
+### Upstream Acknowledgments
+
+CarpAI is forked from **jcode** and integrates design ideas and algorithms from:
+
+| Project | License | Usage |
+|---------|---------|-------|
+| [jcode](https://github.com/jcode-org/jcode) | Apache 2.0 | Fork source, core architecture |
+| [opencode](https://github.com/sst/opencode) | MIT | Terminal interaction patterns |
+| [deepseek-tui](https://github.com/deepseek-ai/deepseek-tui) | MIT | Permission modes, async engine |
+| [qwen-code](https://github.com/QwenLM/qwen-code) | Apache 2.0 | Qwen model adapters |
+
+CarpAI complies with all upstream open-source licenses.
+See [NOTICE](NOTICE) for full attributions.
+
 </div>

@@ -85,14 +85,10 @@ impl SkillOptimizer {
         });
     }
 
-    /// Propose a bounded edit to a skill's text.
-    ///
-    /// Uses the failure mini-batch patterns to identify what to fix,
-    /// and success mini-batch to identify what to keep.
-    /// Edits are bounded by max_edits_per_epoch (textual learning rate).
+    /// Propose a bounded edit to a skill's text (no self borrow needed)
     pub fn propose_edit(
-        &self,
-        skill: &OptimizableSkill,
+        current_text: &str,
+        max_edits: usize,
         failure_patterns: &[String],
         success_patterns: &[String],
     ) -> Option<String> {
@@ -100,12 +96,12 @@ impl SkillOptimizer {
             return None;
         }
 
-        let mut proposed = skill.current_text.clone();
+        let mut proposed = current_text.to_string();
         let mut edits = 0;
 
         // Add guidance from failures (max 2 additions)
         for pattern in failure_patterns.iter().take(2) {
-            if edits >= self.config.max_edits_per_epoch { break; }
+            if edits >= max_edits { break; }
             let rule = format!("\n- {} (learned from failures)", pattern);
             if !proposed.contains(pattern) {
                 proposed.push_str(&rule);
@@ -115,33 +111,32 @@ impl SkillOptimizer {
 
         // Remove contradictory rules (delete operations)
         for pattern in success_patterns.iter().take(1) {
-            if edits >= self.config.max_edits_per_epoch { break; }
-            // If success pattern contradicts a failure rule, remove the failure rule
+            if edits >= max_edits { break; }
             let to_remove = format!("- {} (learned from failures)", pattern);
             proposed = proposed.replace(&to_remove, "");
             edits += 1;
         }
 
-        if proposed != skill.current_text {
+        if proposed != current_text {
             Some(proposed)
         } else {
             None
         }
     }
 
-    /// Validation gate: test candidate skill, accept only if better
+    /// Validation gate: test candidate skill, accept only if better (no self borrow needed)
     pub fn validation_gate(
-        &self,
         skill: &mut OptimizableSkill,
+        min_improvement: f64,
         candidate_text: &str,
         candidate_score: f64,
     ) -> bool {
         let improvement = candidate_score - skill.best_score;
 
-        if improvement >= self.config.min_improvement {
+        if improvement >= min_improvement {
             // Accept: candidate is better
             skill.version += 1;
-            let old_text = skill.current_text.clone();
+            let _old_text = skill.current_text.clone();
             skill.current_text = candidate_text.to_string();
             skill.best_score = candidate_score;
 
@@ -183,15 +178,23 @@ impl SkillOptimizer {
         success_patterns: &[String],
         candidate_score: f64,
     ) -> Option<f64> {
-        let skill = self.skills.get_mut(name)?;
-
-        // Propose edit from mini-batch analysis
-        let candidate = self.propose_edit(skill, failure_patterns, success_patterns)?;
+        // Propose edit from mini-batch analysis (extract data first, then call free fn)
+        let candidate = {
+            let skill = self.skills.get_mut(name)?;
+            let current_text = skill.current_text.clone();
+            let max_edits = self.config.max_edits_per_epoch;
+            Self::propose_edit(&current_text, max_edits, failure_patterns, success_patterns)
+        }?;
 
         // Validation gate
-        let accepted = self.validation_gate(skill, &candidate, candidate_score);
+        let accepted = {
+            let skill = self.skills.get_mut(name)?;
+            let min_improvement = self.config.min_improvement;
+            Self::validation_gate(skill, min_improvement, &candidate, candidate_score)
+        };
 
         if accepted {
+            let skill = self.skills.get_mut(name)?;
             Some(skill.best_score)
         } else {
             None

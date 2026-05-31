@@ -170,7 +170,7 @@ impl E2eAcceptanceEngine {
     // === Layer 2: API Endpoint Verification ===
 
     fn verify_api_endpoints(&self, checkpoints: &mut Vec<E2eCheckpoint>) -> bool {
-        let endpoints = [
+        let endpoints: [(&str, &str, Option<&str>); 2] = [
             ("GET", "/api/health", None),
             ("GET", "/api/version", None),
         ];
@@ -224,7 +224,7 @@ impl E2eAcceptanceEngine {
         ];
         let mut any_reachable = false;
 
-        for (name, host, port) in &db_hosts {
+        for (_name, host, port) in &db_hosts {
             let output = Command::new("nc")
                 .args(["-z", "-w", "2", host, &port.to_string()])
                 .output();
@@ -310,7 +310,7 @@ impl E2eAcceptanceEngine {
         for scenario in scenarios {
             if !scenario.passed { continue; }
             let all_touched = scenario.modules_verified.iter()
-                .all(|m| scenario.steps_passed > 0);
+                .all(|_m| scenario.steps_passed > 0);
             if !all_touched {
                 return false; // A module was expected but not verified
             }

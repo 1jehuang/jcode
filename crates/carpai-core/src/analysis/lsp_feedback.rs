@@ -41,6 +41,7 @@ pub enum DiagnosticSeverity {
 }
 
 /// LSP diagnostic feedback engine
+#[allow(dead_code)]
 pub struct LspFeedbackEngine {
     /// File → latest diagnostics (cleared after injection)
     pending_diagnostics: HashMap<String, LspContextInjection>,

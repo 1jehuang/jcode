@@ -160,7 +160,7 @@ impl ExecutionFlowTracer {
             queue.push_back(entry.symbol.clone());
         }
 
-        let mut depth = 0;
+        let mut _depth = 0;
         while let Some(current) = queue.pop_front() {
             if let Some(callees) = call_graph.get(&current) {
                 for (callee, file, line, is_cond, is_async) in callees {
@@ -191,7 +191,7 @@ impl ExecutionFlowTracer {
                     }
                 }
             }
-            depth += 1;
+            _depth += 1;
         }
 
         let business_flows = self.identify_business_flows(&nodes, &edges);
@@ -211,7 +211,7 @@ impl ExecutionFlowTracer {
     fn identify_business_flows(
         &self,
         nodes: &[FlowNode],
-        edges: &[FlowEdge],
+        _edges: &[FlowEdge],
     ) -> Vec<BusinessFlow> {
         let mut flows = Vec::new();
 

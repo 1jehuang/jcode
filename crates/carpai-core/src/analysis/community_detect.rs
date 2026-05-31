@@ -187,7 +187,7 @@ impl CommunityDetector {
         node_to_idx: &HashMap<&str, usize>,
         node_weight: &[f64],
         total_weight: f64,
-        n: usize,
+        _n: usize,
     ) -> f64 {
         if total_weight == 0.0 { return 0.0; }
 

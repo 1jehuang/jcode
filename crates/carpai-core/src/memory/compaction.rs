@@ -1,11 +1,26 @@
-// TODO: This module is scaffolding — types will be aligned with carpai-internal in Phase 1C
-// NOTE: This file is NOT declared in mod.rs and is currently orphaned.
+// Phase 1C: Types aligned with carpai-internal::memory_backend
 //! Memory Compaction - Efficient memory storage optimization
 
-#[allow(dead_code)]
-use crate::memory::core_types::{CleanupOptions, CleanupResult, EnhancedMemoryEntry};
+use carpai_internal::memory_backend::EnhancedMemoryEntry;
 use chrono::{Duration, Utc};
 use std::collections::HashMap;
+
+/// Options for memory cleanup
+#[derive(Debug, Clone)]
+pub struct CleanupOptions {
+    pub older_than_days: Option<i64>,
+    pub min_access_count: Option<u64>,
+    pub min_trust_level: Option<u32>,
+    pub scopes_to_clean: Vec<carpai_internal::memory_backend::MemoryScope>,
+}
+
+/// Result of a cleanup operation
+#[derive(Debug, Clone)]
+pub struct CleanupResult {
+    pub entries_removed: usize,
+    pub entries_archived: usize,
+    pub space_freed_bytes: u64,
+}
 
 /// Memory compactor for optimizing storage
 pub struct MemoryCompactor;
@@ -15,7 +30,8 @@ impl MemoryCompactor {
         Self
     }
 
-    /// Compact memories based on cleanup options
+    /// Compact memories based on cleanup options.
+    /// Uses Phase 1C aligned types from carpai_internal::memory_backend.
     pub fn compact(
         &self,
         memories: &mut Vec<EnhancedMemoryEntry>,
@@ -23,39 +39,41 @@ impl MemoryCompactor {
     ) -> CleanupResult {
         let now = Utc::now();
         let mut removed = 0usize;
-        let _archived = 0usize;
         let mut space_freed = 0u64;
 
-        // Filter memories to remove
-        let _initial_len = memories.len();
-
         memories.retain(|memory| {
-            let should_remove = if let Some(older_than) = options.older_than_days {
-                let age = now.signed_duration_since(memory.updated_at);
-                age > Duration::days(older_than as i64)
-            } else {
-                false
-            };
+            let mut should_remove = false;
 
-            let should_remove = should_remove
-                || if let Some(min_access) = options.min_access_count {
-                    memory.access_count < min_access
-                } else {
-                    false
-                };
+            // Age-based cleanup (uses created_at since updated_at not on standard MemoryEntry)
+            if let Some(older_than) = options.older_than_days {
+                let age = now.signed_duration_since(memory.base.created_at);
+                if age > Duration::days(older_than) {
+                    should_remove = true;
+                }
+            }
 
-            let should_remove = should_remove
-                || if let Some(min_trust) = options.min_trust_level {
-                    memory.trust_level < min_trust
-                } else {
-                    false
-                };
+            // Access count (use strength as proxy for access frequency)
+            if let Some(min_access) = options.min_access_count {
+                let access_proxy = memory.strength as u64;
+                if access_proxy < min_access {
+                    should_remove = true;
+                }
+            }
 
+            // Trust level (use confidence as proxy)
+            if let Some(min_trust) = options.min_trust_level {
+                let trust_score = (memory.confidence * 100.0) as u32;
+                if trust_score < min_trust {
+                    should_remove = true;
+                }
+            }
+
+            // Scope filter
             let in_scope = options.scopes_to_clean.is_empty()
                 || options.scopes_to_clean.contains(&memory.scope);
 
             if should_remove && in_scope {
-                space_freed += memory.content.len() as u64;
+                space_freed += memory.base.content.len() as u64;
                 removed += 1;
                 false
             } else {
@@ -63,30 +81,25 @@ impl MemoryCompactor {
             }
         });
 
-        // Note: archived is not yet implemented — compaction currently only removes.
-        // When archive storage is added, track entries moved to archive here.
-        let archived = 0usize;
-
         CleanupResult {
             entries_removed: removed,
-            entries_archived: archived,
+            entries_archived: 0,
             space_freed_bytes: space_freed,
         }
     }
 
     /// Merge similar memories to reduce redundancy
     pub fn merge_similar(&self, memories: &mut Vec<EnhancedMemoryEntry>) -> usize {
-        // Simple deduplication based on content similarity
         let mut seen_contents = HashMap::new();
         let mut merged = 0usize;
 
         memories.retain(|memory| {
-            let key = memory.content.chars().take(50).collect::<String>();
+            let key: String = memory.base.content.chars().take(50).collect();
             if seen_contents.contains_key(&key) {
                 merged += 1;
                 false
             } else {
-                seen_contents.insert(key, memory.id.clone());
+                seen_contents.insert(key, memory.base.id.clone());
                 true
             }
         });
@@ -104,44 +117,47 @@ impl Default for MemoryCompactor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::core_types::{MemoryScope, TrustLevel};
-    use std::collections::HashMap;
+    use carpai_internal::memory::{MemoryEntry, MemoryType};
+    use carpai_internal::memory_backend::{MemoryScope, TrustLevel};
+
+    fn make_memory(id: &str, content: &str, days_old: i64, strength: u32, scope: MemoryScope) -> EnhancedMemoryEntry {
+        EnhancedMemoryEntry {
+            base: MemoryEntry {
+                id: id.to_string(),
+                content: content.to_string(),
+                embedding: None,
+                memory_type: MemoryType::Fact,
+                metadata: std::collections::HashMap::new(),
+                created_at: Utc::now() - Duration::days(days_old),
+                expires_at: None,
+                access_count: 0,
+                scope: MemoryScope::Project,
+                importance: 1.0,
+            },
+            confidence: 1.0,
+            strength,
+            active: true,
+            superseded_by: None,
+            reinforcements: vec![],
+            scope,
+            trust: TrustLevel::Medium,
+            source_session: None,
+        }
+    }
 
     #[test]
     fn test_compact_old_memories() {
         let compactor = MemoryCompactor::new();
         let mut memories = vec![
-            EnhancedMemoryEntry {
-                id: "old".to_string(),
-                content: "Old memory".to_string(),
-                embedding: None,
-                metadata: HashMap::new(),
-                created_at: Utc::now() - Duration::days(100),
-                updated_at: Utc::now() - Duration::days(100),
-                scope: MemoryScope::Session,
-                trust_level: TrustLevel::Low,
-                access_count: 0,
-                last_accessed: None,
-            },
-            EnhancedMemoryEntry {
-                id: "new".to_string(),
-                content: "New memory".to_string(),
-                embedding: None,
-                metadata: HashMap::new(),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
-                scope: MemoryScope::Session,
-                trust_level: TrustLevel::High,
-                access_count: 10,
-                last_accessed: Some(Utc::now()),
-            },
+            make_memory("old", "Old memory", 100, 0, MemoryScope::Project),
+            make_memory("new", "New memory", 0, 10, MemoryScope::Project),
         ];
 
         let options = CleanupOptions {
             older_than_days: Some(30),
             min_access_count: None,
             min_trust_level: None,
-            scopes_to_clean: vec![MemoryScope::Session],
+            scopes_to_clean: vec![MemoryScope::Project],
         };
 
         let result = compactor.compact(&mut memories, &options);

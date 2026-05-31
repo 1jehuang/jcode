@@ -471,6 +471,9 @@ impl UnifiedScheduler {
                 }
                 RoutingStrategy::Randomized => request_router::RoutingStrategyEnum::Randomized,
                 RoutingStrategy::RoundRobin => request_router::RoutingStrategyEnum::RoundRobin,
+                RoutingStrategy::SessionAffinity => {
+                    request_router::RoutingStrategyEnum::SessionAffinity
+                }
             };
             *router = Some(request_router::RequestRouter::new(
                 routing_enum,

@@ -1497,9 +1497,67 @@ dependencies = [
  "axum 0.8.9",
  "base64 0.22.1",
  "bytes",
+ "carpai-agent-runtime",
+ "carpai-ambient-types",
+ "carpai-auth-types",
+ "carpai-azure-auth",
+ "carpai-background-types",
+ "carpai-batch-types",
+ "carpai-build-support",
+ "carpai-code-value",
+ "carpai-compaction-core",
+ "carpai-completion",
+ "carpai-config-types",
+ "carpai-cpu-inference",
+ "carpai-cross-file-repair",
+ "carpai-embedding",
+ "carpai-engine-core",
+ "carpai-gateway-types",
+ "carpai-import-core",
  "carpai-internal",
+ "carpai-lock-manager",
+ "carpai-lsp",
+ "carpai-mcp-advanced",
+ "carpai-memory-types",
+ "carpai-message-types",
+ "carpai-micro-ci",
+ "carpai-multi-file-edit",
+ "carpai-notify-email",
+ "carpai-overnight-core",
+ "carpai-pdf",
+ "carpai-plan",
+ "carpai-protocol",
+ "carpai-provider-core",
+ "carpai-provider-gemini",
+ "carpai-provider-metadata",
+ "carpai-provider-openai",
+ "carpai-provider-openrouter",
  "carpai-sdk",
+ "carpai-selfdev-types",
  "carpai-server",
+ "carpai-session-types",
+ "carpai-side-panel-types",
+ "carpai-skills",
+ "carpai-storage",
+ "carpai-swarm-core",
+ "carpai-task-types",
+ "carpai-terminal-launch",
+ "carpai-tool-core",
+ "carpai-tool-types",
+ "carpai-tui-account-picker",
+ "carpai-tui-core",
+ "carpai-tui-markdown",
+ "carpai-tui-mermaid",
+ "carpai-tui-messages",
+ "carpai-tui-render",
+ "carpai-tui-session-picker",
+ "carpai-tui-style",
+ "carpai-tui-tool-display",
+ "carpai-tui-usage-overlay",
+ "carpai-tui-workspace",
+ "carpai-unified-scheduler",
+ "carpai-update-core",
+ "carpai-usage-types",
  "chrono",
  "clap",
  "cron",
@@ -1517,64 +1575,6 @@ dependencies = [
  "hyper 1.9.0",
  "ignore",
  "image",
- "jcode-agent-runtime",
- "jcode-ambient-types",
- "jcode-auth-types",
- "jcode-azure-auth",
- "jcode-background-types",
- "jcode-batch-types",
- "jcode-build-support",
- "jcode-code-value",
- "jcode-compaction-core",
- "jcode-completion",
- "jcode-config-types",
- "jcode-core",
- "jcode-cpu-inference",
- "jcode-cross-file-repair",
- "jcode-embedding",
- "jcode-gateway-types",
- "jcode-import-core",
- "jcode-lock-manager",
- "jcode-lsp",
- "jcode-mcp-advanced",
- "jcode-memory-types",
- "jcode-message-types",
- "jcode-micro-ci",
- "jcode-multi-file-edit",
- "jcode-notify-email",
- "jcode-overnight-core",
- "jcode-pdf",
- "jcode-plan",
- "jcode-protocol",
- "jcode-provider-core",
- "jcode-provider-gemini",
- "jcode-provider-metadata",
- "jcode-provider-openai",
- "jcode-provider-openrouter",
- "jcode-selfdev-types",
- "jcode-session-types",
- "jcode-side-panel-types",
- "jcode-skills",
- "jcode-storage",
- "jcode-swarm-core",
- "jcode-task-types",
- "jcode-terminal-launch",
- "jcode-tool-core",
- "jcode-tool-types",
- "jcode-tui-account-picker",
- "jcode-tui-core",
- "jcode-tui-markdown",
- "jcode-tui-mermaid",
- "jcode-tui-messages",
- "jcode-tui-render",
- "jcode-tui-session-picker",
- "jcode-tui-style",
- "jcode-tui-tool-display",
- "jcode-tui-usage-overlay",
- "jcode-tui-workspace",
- "jcode-unified-scheduler",
- "jcode-update-core",
- "jcode-usage-types",
  "jsonwebtoken",
  "lazy_static",
  "libc",
@@ -1644,19 +1644,151 @@ dependencies = [
 ]
 
 [[package]]
+name = "carpai-agent-advanced"
+version = "0.12.0"
+dependencies = [
+ "anyhow",
+ "async-stream",
+ "carpai-config-types",
+ "carpai-provider-core",
+ "carpai-types",
+ "chrono",
+ "criterion",
+ "futures",
+ "humantime",
+ "pin-project-lite",
+ "rand 0.8.6",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-stream",
+ "tokio-test",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "carpai-agent-runtime"
+version = "0.1.0"
+dependencies = [
+ "thiserror 1.0.69",
+ "tokio",
+]
+
+[[package]]
+name = "carpai-ambient-types"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+]
+
+[[package]]
+name = "carpai-auth-types"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "carpai-azure-auth"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "azure_core",
+ "azure_identity",
+]
+
+[[package]]
+name = "carpai-background-types"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "carpai-batch-types"
+version = "0.1.0"
+dependencies = [
+ "carpai-message-types",
+ "serde",
+]
+
+[[package]]
+name = "carpai-build-engine"
+version = "0.1.0"
+dependencies = [
+ "async-nats",
+ "async-stream",
+ "async-trait",
+ "axum 0.8.9",
+ "bytes",
+ "chrono",
+ "futures",
+ "futures-util",
+ "hyper 1.9.0",
+ "md5",
+ "metrics",
+ "parking_lot",
+ "pin-project-lite",
+ "prometheus",
+ "redis",
+ "regex",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tower 0.5.3",
+ "tower-http",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "carpai-build-support"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "carpai-core",
+ "carpai-selfdev-types",
+ "carpai-storage",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "carpai-ci-generator"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "carpai-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "carpai-code-value",
  "carpai-core",
  "carpai-internal",
+ "carpai-lsp",
  "chrono",
  "clap",
  "crossterm 0.28.1",
  "fastrand",
- "jcode-code-value",
- "jcode-lsp",
  "lsp-types 0.95.1",
  "prost 0.13.5",
  "ratatui 0.29.0",
@@ -1674,6 +1806,19 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "carpai-code-value"
+version = "0.12.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tracing",
 ]
 
 [[package]]
@@ -1697,23 +1842,106 @@ dependencies = [
 ]
 
 [[package]]
+name = "carpai-compaction-core"
+version = "0.1.0"
+dependencies = [
+ "carpai-message-types",
+ "chrono",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "carpai-completion"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "candle-core",
+ "candle-transformers",
+ "chrono",
+ "lru 0.12.5",
+ "lsp-types 0.95.1",
+ "once_cell",
+ "parking_lot",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokenizers",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tree-sitter",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
+]
+
+[[package]]
+name = "carpai-config-dynamic"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "carpai-config-types",
+ "chrono",
+ "dirs 5.0.1",
+ "futures",
+ "notify",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "toml",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "carpai-config-types"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "carpai-context-management"
+version = "0.12.0"
+dependencies = [
+ "async-trait",
+ "carpai-provider-core",
+ "carpai-types",
+ "indexmap 2.14.0",
+ "parking_lot",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-test",
+ "tracing",
+ "twox-hash",
+]
+
+[[package]]
 name = "carpai-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "bytes",
+ "carpai-cross-file-repair",
  "carpai-internal",
+ "carpai-memory-types",
+ "carpai-message-types",
+ "carpai-provider-core",
+ "carpai-storage",
+ "carpai-tool-core",
  "chrono",
  "dirs 5.0.1",
  "futures",
  "glob",
- "jcode-cross-file-repair",
- "jcode-memory-types",
- "jcode-message-types",
- "jcode-provider-core",
- "jcode-storage",
- "jcode-tool-core",
  "lru 0.12.5",
  "once_cell",
  "rand 0.8.6",
@@ -1736,14 +1964,190 @@ dependencies = [
 ]
 
 [[package]]
-name = "carpai-internal"
+name = "carpai-core-types"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+]
+
+[[package]]
+name = "carpai-cpu-inference"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "num_cpus",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sys-info",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "carpai-cross-file-repair"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "carpai-lsp",
+ "carpai-multi-file-edit",
+ "carpai-plan",
+ "futures",
+ "lsp-types 0.95.1",
+ "parking_lot",
+ "regex",
+ "serde",
+ "serde_json",
+ "similar",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tree-sitter",
+ "tree-sitter-go",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
+ "uuid",
+]
+
+[[package]]
+name = "carpai-defaults"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "carpai-core",
+ "dirs 5.0.1",
+ "glob",
+ "serde",
+ "serde_json",
+ "sys-info",
+ "thiserror 1.0.69",
+ "tokio",
+ "toml",
+ "tracing",
+ "uuid",
+ "walkdir",
+ "whoami",
+]
+
+[[package]]
+name = "carpai-desktop"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "base64 0.22.1",
+ "bytemuck",
+ "glyphon",
+ "image",
+ "libc",
+ "pollster",
+ "pulldown-cmark",
+ "serde_json",
+ "wgpu",
+ "whoami",
+ "winit",
+]
+
+[[package]]
+name = "carpai-embedding"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "lru 0.12.5",
+ "parking_lot",
+ "rand 0.8.6",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-test",
+ "tracing",
+]
+
+[[package]]
+name = "carpai-engine-core"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "libc",
+ "rand 0.9.4",
+ "serde",
+]
+
+[[package]]
+name = "carpai-gateway-types"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "carpai-hooks"
 version = "0.12.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "jcode-core-types",
- "jcode-runtime-types",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-test",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "carpai-ide-integration"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "dirs 5.0.1",
+ "futures",
+ "libc",
+ "lsp-types 0.95.1",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-tungstenite 0.24.0",
+ "tower-lsp",
+ "tracing",
+ "uuid",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "carpai-import-core"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "carpai-internal"
+version = "0.12.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "carpai-core-types",
+ "carpai-runtime-types",
+ "chrono",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
@@ -1752,6 +2156,346 @@ dependencies = [
  "tokio-test",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "carpai-lock-manager"
+version = "0.1.0"
+dependencies = [
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "carpai-lsp"
+version = "0.12.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "futures",
+ "lsp-types 0.95.1",
+ "parking_lot",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-stream",
+ "tokio-test",
+ "tokio-tungstenite 0.24.0",
+ "tracing",
+ "tree-sitter",
+ "tree-sitter-rust",
+ "tungstenite 0.24.0",
+ "uuid",
+]
+
+[[package]]
+name = "carpai-mcp-advanced"
+version = "0.12.0"
+dependencies = [
+ "anyhow",
+ "async-stream",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "pin-project-lite",
+ "rand 0.9.4",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-stream",
+ "tokio-test",
+ "tokio-tungstenite 0.24.0",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
+name = "carpai-memory-types"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "carpai-message-types"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "carpai-micro-ci"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "carpai-cross-file-repair",
+ "chrono",
+ "parking_lot",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "carpai-mobile-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "carpai-mobile-sim"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "carpai-mobile-core",
+ "clap",
+ "libc",
+ "pollster",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
+name = "carpai-multi-file-edit"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "carpai-plan",
+ "carpai-swarm-core",
+ "futures",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "similar",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "carpai-notify-email"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "imap",
+ "lettre",
+ "mail-parser",
+ "native-tls",
+ "pulldown-cmark",
+ "urlencoding",
+]
+
+[[package]]
+name = "carpai-overnight-core"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "carpai-p2-features"
+version = "0.12.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-test",
+ "toml",
+ "tracing",
+ "uuid",
+ "which 7.0.3",
+]
+
+[[package]]
+name = "carpai-pdf"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "pdf-extract",
+]
+
+[[package]]
+name = "carpai-plan"
+version = "0.12.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "indexmap 2.14.0",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "carpai-project-builder"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "carpai-ci-generator",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "carpai-protocol"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "carpai-batch-types",
+ "carpai-config-types",
+ "carpai-message-types",
+ "carpai-plan",
+ "carpai-provider-core",
+ "carpai-selfdev-types",
+ "carpai-session-types",
+ "carpai-side-panel-types",
+ "rand 0.9.4",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "carpai-provider-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "carpai-message-types",
+ "futures",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "carpai-provider-gemini"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "carpai-provider-metadata"
+version = "0.1.0"
+dependencies = [
+ "url",
+]
+
+[[package]]
+name = "carpai-provider-openai"
+version = "0.1.0"
+dependencies = [
+ "carpai-message-types",
+ "carpai-provider-core",
+ "serde_json",
+]
+
+[[package]]
+name = "carpai-provider-openrouter"
+version = "0.1.0"
+dependencies = [
+ "dirs 5.0.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "carpai-rag"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "futures",
+ "lru 0.12.5",
+ "parking_lot",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "similar",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-test",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "carpai-runtime-types"
+version = "0.1.0"
+dependencies = [
+ "carpai-core-types",
+ "carpai-message-types",
+ "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "carpai-sandbox"
+version = "0.12.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "dirs 5.0.1",
+ "glob",
+ "path-clean",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-test",
+ "tracing",
+ "wildmatch",
 ]
 
 [[package]]
@@ -1793,6 +2537,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "carpai-selfdev-types"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "serde",
+]
+
+[[package]]
 name = "carpai-server"
 version = "0.1.0"
 dependencies = [
@@ -1826,6 +2579,324 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "carpai-session-persist"
+version = "0.12.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "criterion",
+ "fs2",
+ "indexmap 2.14.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-test",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "carpai-session-types"
+version = "0.1.0"
+dependencies = [
+ "carpai-message-types",
+ "chrono",
+ "serde",
+]
+
+[[package]]
+name = "carpai-side-panel-types"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "carpai-skills"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "carpai-ci-generator",
+ "carpai-project-builder",
+ "chrono",
+ "futures",
+ "parking_lot",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "tracing",
+]
+
+[[package]]
+name = "carpai-storage"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs 5.0.1",
+ "libc",
+ "rand 0.9.4",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "carpai-swarm-core"
+version = "0.1.0"
+dependencies = [
+ "carpai-plan",
+ "serde",
+]
+
+[[package]]
+name = "carpai-task-types"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+]
+
+[[package]]
+name = "carpai-telemetry"
+version = "0.12.0"
+dependencies = [
+ "anyhow",
+ "carpai-config-types",
+ "carpai-types",
+ "chrono",
+ "criterion",
+ "metrics",
+ "metrics-exporter-prometheus",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sysinfo 0.32.1",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-test",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "carpai-terminal-launch"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs 5.0.1",
+]
+
+[[package]]
+name = "carpai-tool-core"
+version = "0.12.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "carpai-agent-runtime",
+ "carpai-message-types",
+ "carpai-tool-types",
+ "chrono",
+ "futures",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "carpai-tool-types"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "carpai-tui-account-picker"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "carpai-tui-core"
+version = "0.1.0"
+dependencies = [
+ "carpai-memory-types",
+ "crossterm 0.29.0",
+ "serde",
+]
+
+[[package]]
+name = "carpai-tui-markdown"
+version = "0.1.0"
+dependencies = [
+ "carpai-tui-mermaid",
+ "carpai-tui-workspace",
+ "pulldown-cmark",
+ "ratatui 0.30.0",
+ "serde",
+ "serde_json",
+ "syntect",
+ "unicode-width 0.2.0",
+]
+
+[[package]]
+name = "carpai-tui-mermaid"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "carpai-tui-workspace",
+ "crossterm 0.29.0",
+ "dirs 5.0.1",
+ "image",
+ "mermaid-rs-renderer",
+ "ratatui 0.30.0",
+ "ratatui-image",
+ "resvg",
+ "serde",
+ "serde_json",
+ "usvg",
+]
+
+[[package]]
+name = "carpai-tui-messages"
+version = "0.1.0"
+dependencies = [
+ "carpai-config-types",
+ "carpai-message-types",
+ "carpai-tui-markdown",
+ "ratatui 0.30.0",
+ "serde_json",
+]
+
+[[package]]
+name = "carpai-tui-render"
+version = "0.1.0"
+dependencies = [
+ "ratatui 0.30.0",
+ "unicode-width 0.2.0",
+]
+
+[[package]]
+name = "carpai-tui-session-picker"
+version = "0.1.0"
+dependencies = [
+ "carpai-message-types",
+ "carpai-session-types",
+ "chrono",
+ "serde",
+]
+
+[[package]]
+name = "carpai-tui-style"
+version = "0.1.0"
+dependencies = [
+ "ratatui 0.30.0",
+]
+
+[[package]]
+name = "carpai-tui-tool-display"
+version = "0.1.0"
+dependencies = [
+ "unicode-width 0.2.0",
+]
+
+[[package]]
+name = "carpai-tui-usage-overlay"
+version = "0.1.0"
+dependencies = [
+ "ratatui 0.30.0",
+ "serde",
+]
+
+[[package]]
+name = "carpai-tui-workspace"
+version = "0.1.0"
+dependencies = [
+ "ratatui 0.30.0",
+]
+
+[[package]]
+name = "carpai-types"
+version = "0.12.0"
+dependencies = [
+ "carpai-config-types",
+ "carpai-memory-types",
+ "carpai-message-types",
+ "carpai-provider-core",
+ "carpai-tool-types",
+]
+
+[[package]]
+name = "carpai-ui-types"
+version = "0.1.0"
+dependencies = [
+ "carpai-core",
+ "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "carpai-unified-scheduler"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "criterion",
+ "dashmap 6.2.1",
+ "fxhash",
+ "indexmap 2.14.0",
+ "num-traits",
+ "nvml-wrapper",
+ "ordered-float 4.6.0",
+ "priority-queue",
+ "rand 0.8.6",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-test",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "carpai-update-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "carpai-usage-types"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4919,1078 +5990,6 @@ name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
-
-[[package]]
-name = "jcode-agent-advanced"
-version = "0.12.0"
-dependencies = [
- "anyhow",
- "async-stream",
- "chrono",
- "criterion",
- "futures",
- "humantime",
- "jcode-config-types",
- "jcode-provider-core",
- "jcode-types",
- "pin-project-lite",
- "rand 0.8.6",
- "regex",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
- "tokio",
- "tokio-stream",
- "tokio-test",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "jcode-agent-runtime"
-version = "0.1.0"
-dependencies = [
- "thiserror 1.0.69",
- "tokio",
-]
-
-[[package]]
-name = "jcode-ambient-types"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde",
-]
-
-[[package]]
-name = "jcode-auth-types"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "jcode-azure-auth"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "azure_core",
- "azure_identity",
-]
-
-[[package]]
-name = "jcode-background-types"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "jcode-batch-types"
-version = "0.1.0"
-dependencies = [
- "jcode-message-types",
- "serde",
-]
-
-[[package]]
-name = "jcode-build-engine"
-version = "0.1.0"
-dependencies = [
- "async-nats",
- "async-stream",
- "async-trait",
- "axum 0.8.9",
- "bytes",
- "chrono",
- "futures",
- "futures-util",
- "hyper 1.9.0",
- "md5",
- "metrics",
- "parking_lot",
- "pin-project-lite",
- "prometheus",
- "redis",
- "regex",
- "serde",
- "serde_json",
- "sqlx",
- "thiserror 1.0.69",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "tower 0.5.3",
- "tower-http",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "jcode-build-support"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "jcode-core",
- "jcode-selfdev-types",
- "jcode-storage",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "jcode-ci-generator"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "regex",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "jcode-code-value"
-version = "0.12.0"
-dependencies = [
- "anyhow",
- "chrono",
- "regex",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
- "tracing",
-]
-
-[[package]]
-name = "jcode-compaction-core"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "jcode-message-types",
- "serde_json",
- "tracing",
-]
-
-[[package]]
-name = "jcode-completion"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "candle-core",
- "candle-transformers",
- "chrono",
- "lru 0.12.5",
- "lsp-types 0.95.1",
- "once_cell",
- "parking_lot",
- "regex",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "tokenizers",
- "tokio",
- "tokio-util",
- "tracing",
- "tree-sitter",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
-]
-
-[[package]]
-name = "jcode-config-dynamic"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "dirs 5.0.1",
- "futures",
- "jcode-config-types",
- "notify",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
- "tokio",
- "toml",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "jcode-config-types"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "jcode-context-management"
-version = "0.12.0"
-dependencies = [
- "async-trait",
- "indexmap 2.14.0",
- "jcode-provider-core",
- "jcode-types",
- "parking_lot",
- "proptest",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 1.0.69",
- "tokio",
- "tokio-test",
- "tracing",
- "twox-hash",
-]
-
-[[package]]
-name = "jcode-core"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "libc",
- "rand 0.9.4",
- "serde",
-]
-
-[[package]]
-name = "jcode-core-types"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde",
-]
-
-[[package]]
-name = "jcode-cpu-inference"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "num_cpus",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sys-info",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "jcode-cross-file-repair"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "futures",
- "jcode-lsp",
- "jcode-multi-file-edit",
- "jcode-plan",
- "lsp-types 0.95.1",
- "parking_lot",
- "regex",
- "serde",
- "serde_json",
- "similar",
- "tempfile",
- "tokio",
- "tracing",
- "tree-sitter",
- "tree-sitter-go",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
- "uuid",
-]
-
-[[package]]
-name = "jcode-defaults"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "dirs 5.0.1",
- "glob",
- "jcode-core",
- "serde",
- "serde_json",
- "sys-info",
- "thiserror 1.0.69",
- "tokio",
- "toml",
- "tracing",
- "uuid",
- "walkdir",
- "whoami",
-]
-
-[[package]]
-name = "jcode-desktop"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "arboard",
- "base64 0.22.1",
- "bytemuck",
- "glyphon",
- "image",
- "libc",
- "pollster",
- "pulldown-cmark",
- "serde_json",
- "wgpu",
- "whoami",
- "winit",
-]
-
-[[package]]
-name = "jcode-embedding"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "lru 0.12.5",
- "parking_lot",
- "rand 0.8.6",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 1.0.69",
- "tokio",
- "tokio-test",
- "tracing",
-]
-
-[[package]]
-name = "jcode-gateway-types"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "jcode-hooks"
-version = "0.12.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
- "tokio",
- "tokio-test",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "jcode-ide-integration"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "dirs 5.0.1",
- "futures",
- "libc",
- "lsp-types 0.95.1",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
- "tokio",
- "tokio-tungstenite 0.24.0",
- "tower-lsp",
- "tracing",
- "uuid",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "jcode-import-core"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "hex",
- "serde",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "jcode-lock-manager"
-version = "0.1.0"
-dependencies = [
- "thiserror 1.0.69",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "jcode-lsp"
-version = "0.12.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "futures",
- "lsp-types 0.95.1",
- "parking_lot",
- "regex",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
- "tokio",
- "tokio-stream",
- "tokio-test",
- "tokio-tungstenite 0.24.0",
- "tracing",
- "tree-sitter",
- "tree-sitter-rust",
- "tungstenite 0.24.0",
- "uuid",
-]
-
-[[package]]
-name = "jcode-mcp-advanced"
-version = "0.12.0"
-dependencies = [
- "anyhow",
- "async-stream",
- "async-trait",
- "base64 0.22.1",
- "chrono",
- "futures",
- "pin-project-lite",
- "rand 0.9.4",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 1.0.69",
- "tokio",
- "tokio-stream",
- "tokio-test",
- "tokio-tungstenite 0.24.0",
- "tokio-util",
- "tracing",
- "url",
- "uuid",
- "wiremock",
-]
-
-[[package]]
-name = "jcode-memory-types"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "jcode-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "jcode-message-types"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "jcode-micro-ci"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "jcode-cross-file-repair",
- "parking_lot",
- "regex",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "jcode-mobile-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "jcode-mobile-sim"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "clap",
- "jcode-mobile-core",
- "libc",
- "pollster",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "wgpu",
- "winit",
-]
-
-[[package]]
-name = "jcode-multi-file-edit"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "futures",
- "jcode-plan",
- "jcode-swarm-core",
- "parking_lot",
- "serde",
- "serde_json",
- "similar",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "jcode-notify-email"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "imap",
- "lettre",
- "mail-parser",
- "native-tls",
- "pulldown-cmark",
- "urlencoding",
-]
-
-[[package]]
-name = "jcode-overnight-core"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "jcode-p2-features"
-version = "0.12.0"
-dependencies = [
- "anyhow",
- "chrono",
- "regex",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 1.0.69",
- "tokio",
- "tokio-test",
- "toml",
- "tracing",
- "uuid",
- "which 7.0.3",
-]
-
-[[package]]
-name = "jcode-pdf"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "pdf-extract",
-]
-
-[[package]]
-name = "jcode-plan"
-version = "0.12.0"
-dependencies = [
- "anyhow",
- "chrono",
- "indexmap 2.14.0",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "jcode-project-builder"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "jcode-ci-generator",
- "regex",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "jcode-protocol"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "jcode-batch-types",
- "jcode-config-types",
- "jcode-message-types",
- "jcode-plan",
- "jcode-provider-core",
- "jcode-selfdev-types",
- "jcode-session-types",
- "jcode-side-panel-types",
- "rand 0.9.4",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "jcode-provider-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "futures",
- "jcode-message-types",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "jcode-provider-gemini"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "jcode-provider-metadata"
-version = "0.1.0"
-dependencies = [
- "url",
-]
-
-[[package]]
-name = "jcode-provider-openai"
-version = "0.1.0"
-dependencies = [
- "jcode-message-types",
- "jcode-provider-core",
- "serde_json",
-]
-
-[[package]]
-name = "jcode-provider-openrouter"
-version = "0.1.0"
-dependencies = [
- "dirs 5.0.1",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "jcode-rag"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "futures",
- "lru 0.12.5",
- "parking_lot",
- "regex",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "similar",
- "thiserror 1.0.69",
- "tokio",
- "tokio-test",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "jcode-runtime-types"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "jcode-core-types",
- "jcode-message-types",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "jcode-sandbox"
-version = "0.12.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "dirs 5.0.1",
- "glob",
- "path-clean",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 1.0.69",
- "tokio",
- "tokio-test",
- "tracing",
- "wildmatch",
-]
-
-[[package]]
-name = "jcode-selfdev-types"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "serde",
-]
-
-[[package]]
-name = "jcode-session-persist"
-version = "0.12.0"
-dependencies = [
- "anyhow",
- "chrono",
- "criterion",
- "fs2",
- "indexmap 2.14.0",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 1.0.69",
- "tokio",
- "tokio-test",
- "tokio-util",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "jcode-session-types"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "jcode-message-types",
- "serde",
-]
-
-[[package]]
-name = "jcode-side-panel-types"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "jcode-skills"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "futures",
- "jcode-ci-generator",
- "jcode-project-builder",
- "parking_lot",
- "regex",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "tokio",
- "tokio-stream",
- "tracing",
-]
-
-[[package]]
-name = "jcode-storage"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "dirs 5.0.1",
- "jcode-core",
- "libc",
- "rand 0.9.4",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "jcode-swarm-core"
-version = "0.1.0"
-dependencies = [
- "jcode-plan",
- "serde",
-]
-
-[[package]]
-name = "jcode-task-types"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde",
-]
-
-[[package]]
-name = "jcode-telemetry"
-version = "0.12.0"
-dependencies = [
- "anyhow",
- "chrono",
- "criterion",
- "jcode-config-types",
- "jcode-types",
- "metrics",
- "metrics-exporter-prometheus",
- "opentelemetry",
- "opentelemetry_sdk",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sysinfo 0.32.1",
- "thiserror 1.0.69",
- "tokio",
- "tokio-test",
- "tracing",
- "tracing-opentelemetry",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "jcode-terminal-launch"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "dirs 5.0.1",
-]
-
-[[package]]
-name = "jcode-tool-core"
-version = "0.12.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "futures",
- "jcode-agent-runtime",
- "jcode-message-types",
- "jcode-tool-types",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
- "tokio",
- "tokio-util",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "jcode-tool-types"
-version = "0.1.0"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
-name = "jcode-tui-account-picker"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "jcode-tui-core"
-version = "0.1.0"
-dependencies = [
- "crossterm 0.29.0",
- "jcode-memory-types",
- "serde",
-]
-
-[[package]]
-name = "jcode-tui-markdown"
-version = "0.1.0"
-dependencies = [
- "jcode-tui-mermaid",
- "jcode-tui-workspace",
- "pulldown-cmark",
- "ratatui 0.30.0",
- "serde",
- "serde_json",
- "syntect",
- "unicode-width 0.2.0",
-]
-
-[[package]]
-name = "jcode-tui-mermaid"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "crossterm 0.29.0",
- "dirs 5.0.1",
- "image",
- "jcode-tui-workspace",
- "mermaid-rs-renderer",
- "ratatui 0.30.0",
- "ratatui-image",
- "resvg",
- "serde",
- "serde_json",
- "usvg",
-]
-
-[[package]]
-name = "jcode-tui-messages"
-version = "0.1.0"
-dependencies = [
- "jcode-config-types",
- "jcode-message-types",
- "jcode-tui-markdown",
- "ratatui 0.30.0",
- "serde_json",
-]
-
-[[package]]
-name = "jcode-tui-render"
-version = "0.1.0"
-dependencies = [
- "ratatui 0.30.0",
- "unicode-width 0.2.0",
-]
-
-[[package]]
-name = "jcode-tui-session-picker"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "jcode-message-types",
- "jcode-session-types",
- "serde",
-]
-
-[[package]]
-name = "jcode-tui-style"
-version = "0.1.0"
-dependencies = [
- "ratatui 0.30.0",
-]
-
-[[package]]
-name = "jcode-tui-tool-display"
-version = "0.1.0"
-dependencies = [
- "unicode-width 0.2.0",
-]
-
-[[package]]
-name = "jcode-tui-usage-overlay"
-version = "0.1.0"
-dependencies = [
- "ratatui 0.30.0",
- "serde",
-]
-
-[[package]]
-name = "jcode-tui-workspace"
-version = "0.1.0"
-dependencies = [
- "ratatui 0.30.0",
-]
-
-[[package]]
-name = "jcode-types"
-version = "0.12.0"
-dependencies = [
- "jcode-config-types",
- "jcode-memory-types",
- "jcode-message-types",
- "jcode-provider-core",
- "jcode-tool-types",
-]
-
-[[package]]
-name = "jcode-ui-types"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "jcode-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "jcode-unified-scheduler"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "criterion",
- "dashmap 6.2.1",
- "fxhash",
- "indexmap 2.14.0",
- "num-traits",
- "nvml-wrapper",
- "ordered-float 4.6.0",
- "priority-queue",
- "rand 0.8.6",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
- "tokio-test",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "jcode-update-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "jcode-usage-types"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "jni"

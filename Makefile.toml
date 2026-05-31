@@ -29,8 +29,13 @@ command = "cargo"
 args = ["bench", "--bench", "performance_baseline"]
 
 [tasks.verify]
-dependencies = ["check-core", "test-core"]
-description = "Full verification: check + test"
+dependencies = ["check-all", "test-core", "test-integration"]
+description = "Full CI verification: check server+core + unit tests + integration tests"
+
+[tasks.test-integration]
+command = "cargo"
+args = ["nextest", "run", "-p", "carpai-core", "--test", "integration_tests"]
+description = "Run integration tests (nextest)"
 
 [tasks.setup]
 script = { file = "scripts/dev_setup.sh" }

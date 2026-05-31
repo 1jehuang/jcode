@@ -10,7 +10,7 @@
 //! 4. Authentication Flaws (三级等保 8.1.3.2 - 访问控制)
 //! 5. Unsafe Operations (三级等保 8.1.4.1 - 入侵防范)
 
-use std::collections::HashMap;
+
 use std::path::Path;
 
 /// Severity of a security finding

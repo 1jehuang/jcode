@@ -20,8 +20,8 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime};
-use tracing::{debug, info, warn};
+use std::time::{Duration, Instant};
+use tracing::{debug, info};
 
 /// Dream consolidation state — persisted between runs
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -38,7 +38,8 @@ pub struct DreamState {
     pub total_pruned: u64,
     /// Total duplicates resolved
     pub duplicates_resolved: u64,
-    /// Last scan throttle (prevent rapid re-scanning)
+    /// Last scan throttle (prevent rapid re-scanning), not serialized
+    #[serde(skip)]
     pub last_scan_at: Option<Instant>,
 }
 
@@ -155,7 +156,7 @@ impl AutoDream {
         let signals = self.gather_signals(memories);
 
         // Phase 3: Consolidate — merge signals into themes
-        let (consolidated, merged) = self.consolidate(memories, &themes, &signals);
+        let (_consolidated, merged) = self.consolidate(memories, &themes, &signals);
 
         // Phase 4: Prune & Index — remove stale, resolve contradictions
         let pruned = self.prune(memories);
@@ -256,7 +257,7 @@ impl AutoDream {
 
     fn prune(&self, memories: &mut Vec<String>) -> usize {
         let before = memories.len();
-        let now = chrono::Utc::now();
+        let _now = chrono::Utc::now();
 
         // Prune old memories (keep last 1000, remove duplicates)
         if memories.len() > 1000 {
@@ -272,12 +273,14 @@ impl AutoDream {
         // Check if lock exists and is stale (>1 hour)
         if self.lock_file.exists() {
             if let Ok(meta) = std::fs::metadata(&self.lock_file) {
-                if let Ok(elapsed) = meta.modified()?.elapsed() {
-                    if elapsed.as_secs() > 3600 {
-                        // Stale lock — reclaim it
-                        let _ = std::fs::remove_file(&self.lock_file);
-                    } else {
-                        return false; // Active lock
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(elapsed) = modified.elapsed() {
+                        if elapsed.as_secs() > 3600 {
+                            // Stale lock — reclaim it
+                            let _ = std::fs::remove_file(&self.lock_file);
+                        } else {
+                            return false; // Active lock
+                        }
                     }
                 }
             }

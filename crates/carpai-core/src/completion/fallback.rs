@@ -82,6 +82,7 @@ impl Default for ModelPerformance {
 }
 
 /// Automatic fallback router — manages Local ↔ Cloud switching
+#[allow(dead_code)]
 pub struct AutoFallbackRouter {
     local_models: Vec<String>,
     cloud_model: String,

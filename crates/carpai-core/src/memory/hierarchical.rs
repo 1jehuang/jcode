@@ -69,6 +69,7 @@ pub enum MermaidNodeType {
 }
 
 /// 分层记忆管理器
+#[allow(dead_code)]
 pub struct HierarchicalMemory {
     base_dir: PathBuf,
     short_term: Vec<MemoryEntry>,

@@ -4,6 +4,36 @@ use serde::de::DeserializeOwned;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+// ── File permission helpers (self-contained, no carpai-core dependency) ──
+
+/// Set directory permissions to owner-only (0700 on Unix).
+/// No-op on non-Unix platforms.
+pub fn set_directory_permissions_owner_only(_path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::metadata(_path)?;
+        let mut perm = meta.permissions();
+        perm.set_mode(0o700);
+        std::fs::set_permissions(_path, perm)?;
+    }
+    Ok(())
+}
+
+/// Set file permissions to owner-only (0600 on Unix).
+/// No-op on non-Unix platforms.
+pub fn set_permissions_owner_only(_path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::metadata(_path)?;
+        let mut perm = meta.permissions();
+        perm.set_mode(0o600);
+        std::fs::set_permissions(_path, perm)?;
+    }
+    Ok(())
+}
+
 /// Platform-aware runtime directory for sockets and ephemeral state.
 ///
 /// - Linux: `$XDG_RUNTIME_DIR` (typically `/run/user/<uid>`)
@@ -60,7 +90,7 @@ fn ensure_private_runtime_dir(path: &Path) {
     let _ = std::fs::create_dir_all(path);
     #[cfg(unix)]
     {
-        let _ = carpai_core::fs::set_directory_permissions_owner_only(path);
+        let _ = set_directory_permissions_owner_only(path);
     }
 }
 
@@ -123,14 +153,14 @@ pub fn harden_user_config_permissions() {
     if let Some(config_dir) = dirs::config_dir() {
         let carpai_config_dir = config_dir.join("carpai");
         if carpai_config_dir.exists() {
-            let _ = carpai_core::fs::set_directory_permissions_owner_only(&carpai_config_dir);
+            let _ = set_directory_permissions_owner_only(&carpai_config_dir);
         }
     }
 
     if let Ok(carpai_home) = carpai_dir()
         && carpai_home.exists()
     {
-        let _ = carpai_core::fs::set_directory_permissions_owner_only(&carpai_home);
+        let _ = set_directory_permissions_owner_only(&carpai_home);
     }
 }
 
@@ -140,10 +170,10 @@ pub fn harden_user_config_permissions() {
 /// be tightened opportunistically.
 pub fn harden_secret_file_permissions(path: &Path) {
     if let Some(parent) = path.parent() {
-        let _ = carpai_core::fs::set_directory_permissions_owner_only(parent);
+        let _ = set_directory_permissions_owner_only(parent);
     }
     if path.exists() {
-        let _ = carpai_core::fs::set_permissions_owner_only(path);
+        let _ = set_permissions_owner_only(path);
     }
 }
 
@@ -184,7 +214,7 @@ pub fn validate_external_auth_file(path: &Path) -> Result<PathBuf> {
 pub fn ensure_dir(path: &Path) -> Result<()> {
     if !path.exists() {
         std::fs::create_dir_all(path)?;
-        carpai_core::fs::set_directory_permissions_owner_only(path)?;
+        set_directory_permissions_owner_only(path)?;
     }
     Ok(())
 }
@@ -192,9 +222,9 @@ pub fn ensure_dir(path: &Path) -> Result<()> {
 pub fn write_text_secret(path: &Path, content: &str) -> Result<()> {
     write_bytes_inner(path, content.as_bytes(), true)?;
     if let Some(parent) = path.parent() {
-        carpai_core::fs::set_directory_permissions_owner_only(parent)?;
+        set_directory_permissions_owner_only(parent)?;
     }
-    carpai_core::fs::set_permissions_owner_only(path)?;
+    set_permissions_owner_only(path)?;
     Ok(())
 }
 
@@ -233,9 +263,9 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
 pub fn write_json_secret<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
     write_json_inner(path, value, true)?;
     if let Some(parent) = path.parent() {
-        carpai_core::fs::set_directory_permissions_owner_only(parent)?;
+        set_directory_permissions_owner_only(parent)?;
     }
-    carpai_core::fs::set_permissions_owner_only(path)?;
+    set_permissions_owner_only(path)?;
     Ok(())
 }
 

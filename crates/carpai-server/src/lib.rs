@@ -11,6 +11,9 @@ pub mod auth;
 pub mod enterprise;
 pub mod observability;
 pub mod service;
+pub mod health;
+pub mod metrics;
+pub mod grpc_bench;
 
 pub use config::ServerConfig;
 pub use app::Application;

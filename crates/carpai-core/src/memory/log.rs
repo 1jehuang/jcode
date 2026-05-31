@@ -1,7 +1,5 @@
-// TODO: This module is scaffolding — types will be aligned with carpai-internal in Phase 1C
 //! Memory Log - Logging and audit trail for memory operations
-
-#[allow(dead_code)]
+// Phase 1C: Self-contained, no external type dependencies needed
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 

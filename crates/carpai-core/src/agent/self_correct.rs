@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::time::Instant;
-use tracing::{info, warn};
+use tracing::info;
 
 /// A single compilation error
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

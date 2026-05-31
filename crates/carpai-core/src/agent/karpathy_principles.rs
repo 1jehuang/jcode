@@ -60,11 +60,11 @@ impl KarpathyPrinciples {
 
     /// Validate a proposed change against the principles
     pub fn validate_change(change_description: &str, files_touched: &[String]) -> ValidationResult {
-        let mut warnings = Vec::new();
+        let mut warnings: Vec<String> = Vec::new();
 
         // Principle 2: Simplicity
         if change_description.len() < 20 {
-            warnings.push("PRINCIPLE 2: Change description too brief — explain the reasoning");
+            warnings.push("PRINCIPLE 2: Change description too brief — explain the reasoning".to_string());
         }
 
         // Principle 3: Surgical Changes
@@ -77,7 +77,7 @@ impl KarpathyPrinciples {
 
         // Principle 4: Goal-Driven
         if !change_description.contains("test") && !change_description.contains("verify") {
-            warnings.push("PRINCIPLE 4: No test/verify criteria mentioned — define success criteria");
+            warnings.push("PRINCIPLE 4: No test/verify criteria mentioned — define success criteria".to_string());
         }
 
         ValidationResult {

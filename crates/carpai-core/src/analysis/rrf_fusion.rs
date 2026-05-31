@@ -166,7 +166,7 @@ impl Bm25Searcher {
 
                 for (chunk_id, doc_len) in postings {
                     let tf = 1.0f64; // simplified: count presence, not exact frequency
-                    let score = idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * doc_len as f64 / avgdl));
+                    let score = idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * *doc_len as f64 / avgdl));
                     *scores.entry(chunk_id).or_insert(0.0) += score;
                 }
             }

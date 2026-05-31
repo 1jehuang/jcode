@@ -20,7 +20,7 @@ pub fn symlink_or_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
                     let sp = e.path();
                     let dp = dst.join(e.file_name());
                     if sp.is_dir() {
-                        Box::into_raw(Box::new(()));
+                        let _ = Box::into_raw(Box::new(()));
                     } else {
                         std::fs::copy(&sp, &dp)?;
                     }

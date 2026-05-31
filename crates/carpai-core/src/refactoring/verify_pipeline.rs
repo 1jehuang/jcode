@@ -56,6 +56,7 @@ mod file_analyzer {
     }
 }
 
+#[allow(dead_code)]
 struct AstRenamer {
     workspace: PathBuf,
 }

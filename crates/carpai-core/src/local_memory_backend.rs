@@ -225,11 +225,8 @@ impl MemoryBackend for LocalMemoryBackend {
         merge_ids: &[String],
     ) -> Result<EnhancedMemoryEntry, MemoryError> {
         let mut store = self.store.write().await;
-        let primary = store
-            .get_mut(primary_id)
-            .ok_or_else(|| MemoryError::NotFound(primary_id.to_string()))?;
 
-        // Collect merge data first to avoid simultaneous mutable borrows
+        // Phase 1: Collect merge data from secondary entries (temporary mutable borrow)
         let mut add_reinforcements = Vec::new();
         let mut add_strength = 0u32;
         for merge_id in merge_ids {
@@ -238,7 +235,11 @@ impl MemoryBackend for LocalMemoryBackend {
                 add_strength += merged.strength;
             }
         }
-        // Apply collected data
+
+        // Phase 2: Mutate primary (separate borrow, no conflict)
+        let primary = store
+            .get_mut(primary_id)
+            .ok_or_else(|| MemoryError::NotFound(primary_id.to_string()))?;
         primary.reinforcements.extend(add_reinforcements);
         primary.strength += add_strength;
         primary.base.access_count += 1;

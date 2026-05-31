@@ -6,6 +6,7 @@ pub mod advanced;
 pub mod auto_dream;
 pub mod agent;
 pub mod semantic_memory;
+pub mod llm_backend;
 pub mod compaction;
 pub mod core_types;
 pub mod graph;

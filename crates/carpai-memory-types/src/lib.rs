@@ -278,7 +278,7 @@ impl MemoryEntry {
         let now = Utc::now();
         let content = content.into();
         Self {
-            id: carpai_core::id::new_id("mem"),
+            id: format!("mem_{}", uuid::Uuid::new_v4()),
             category,
             search_text: normalize_memory_search_text(&content, &[]),
             content,

@@ -1,0 +1,131 @@
+# CarpAI Logging Configuration
+# 
+# Rotation: daily files in ~/.carpai/logs/
+# Retention: 30 days for agent logs, 7 days for access logs
+# Levels: info (default), debug (dev), warn (production)
+#
+# Override: set CARPAI_LOG_LEVEL env var
+#   CARPAI_LOG_LEVEL=debug carpai serve
+
+# ── Scanners ──────────────────────────────────────────────────────
+
+appenders:
+  # Agent turn logs — daily rotation, 30-day retention
+  agent_log:
+    kind: rolling_file
+    path: "{{ carpai_log_dir }}/agent.log"
+    encoder:
+      kind: pattern
+      pattern: "{d(%Y-%m-%d %H:%M:%S%.3f)} {l:5} [{t}] {m}{n}"
+    policy:
+      kind: compound
+      trigger:
+        kind: time
+        interval: day
+      roller:
+        kind: fixed_window
+        pattern: "{{ carpai_log_dir }}/archive/agent-{}.log.gz"
+        count: 30
+        base: 1
+
+  # HTTP/gRPC access logs — daily rotation, 7-day retention
+  access_log:
+    kind: rolling_file
+    path: "{{ carpai_log_dir }}/access.log"
+    encoder:
+      kind: pattern
+      pattern: "{d(%Y-%m-%d %H:%M:%S%.3f)} {m}{n}"
+    policy:
+      kind: compound
+      trigger:
+        kind: time
+        interval: day
+      roller:
+        kind: fixed_window
+        pattern: "{{ carpai_log_dir }}/archive/access-{}.log.gz"
+        count: 7
+        base: 1
+
+  # Error/Warning-only log — 90-day retention for auditing
+  error_log:
+    kind: rolling_file
+    path: "{{ carpai_log_dir }}/error.log"
+    encoder:
+      kind: pattern
+      pattern: "{d(%Y-%m-%d %H:%M:%S%.3f)} {l:5} [{t}] {f}:{L} {m}{n}"
+    policy:
+      kind: compound
+      trigger:
+        kind: time
+        interval: day
+      roller:
+        kind: fixed_window
+        pattern: "{{ carpai_log_dir }}/archive/error-{}.log.gz"
+        count: 90
+        base: 1
+    filters:
+      - kind: threshold
+        level: warn
+
+  # Console output (production: warning+, dev: info+)
+  stdout:
+    kind: console
+    encoder:
+      kind: pattern
+      pattern: "{l:5} {m}{n}"
+    filters:
+      - kind: threshold
+        level: "{{ carpai_console_level }}"
+
+# ── Root Logger ───────────────────────────────────────────────────
+
+root:
+  level: "{{ carpai_log_level }}"
+  appenders:
+    - agent_log
+    - access_log
+    - error_log
+    - stdout
+
+# ── Module-specific log levels ────────────────────────────────────
+
+loggers:
+  # Agent loop — verbose in debug
+  carpai_core::agent_loop:
+    level: "{{ carpai_log_level }}"
+    appenders:
+      - agent_log
+      - stdout
+
+  # HTTP/gRPC server — access log only (no stdout spam)
+  carpai_server::rest:
+    level: info
+    appenders:
+      - access_log
+
+  carpai_server::grpc:
+    level: info
+    appenders:
+      - access_log
+
+  # External deps — suppress noise
+  hyper:
+    level: warn
+  h2:
+    level: warn
+  tower:
+    level: warn
+  sqlx:
+    level: warn
+  reqwest:
+    level: warn
+  tokio_tungstenite:
+    level: warn
+
+  # Memory / Cache — debug only in verbose mode
+  carpai_core::memory:
+    level: "{{ carpai_log_level }}"
+
+  # Analysis pipeline
+  carpai_core::analysis:
+    level: "{{ carpai_log_level }}"

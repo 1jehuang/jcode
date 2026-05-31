@@ -1,0 +1,18 @@
+{
+  "name": "carpai-prod-readiness",
+  "leadAgentId": "c54f86f7617e45c6b746e486117090a2",
+  "workspacePath": "d:/studying/Codecargo/CarpAI",
+  "createdAt": "2026-05-31T01:04:54.673Z",
+  "options": {
+    "workspacePath": "d:/studying/Codecargo/CarpAI",
+    "isAutoTeam": false
+  },
+  "members": [
+    {
+      "memberId": "team-lead@carpai-prod-readiness",
+      "name": "team-lead",
+      "role": "Team Lead - coordinates the team and interacts with the user"
+    }
+  ],
+  "isAutoTeam": false
+}

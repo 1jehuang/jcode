@@ -1156,6 +1156,7 @@ pub struct McpServerConfigEntry {
 }
 
 /// Manages connections to multiple MCP servers
+#[allow(dead_code)]
 pub struct McpManager {
     config: McpManagerConfig,
     clients: RwLock<HashMap<String, Arc<dyn McpClientTrait>>>,

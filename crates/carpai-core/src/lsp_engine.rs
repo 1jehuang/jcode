@@ -89,6 +89,7 @@ struct LsConfig {
 }
 
 /// LSP diagnostic engine — spawns and manages language servers
+#[allow(dead_code)]
 pub struct LspEngine {
     workspace_root: PathBuf,
     servers: Arc<RwLock<HashMap<String, LsInstance>>>,
@@ -162,6 +163,7 @@ impl LspEngine {
 
     /// Send initialize request to a language server
     /// Send JSON-RPC message and read one response
+    #[allow(dead_code)]
     async fn send_rpc_and_read_response(
         stdin: &mut tokio::process::ChildStdin,
         stdout: &mut tokio::process::ChildStdout,
@@ -194,6 +196,7 @@ impl LspEngine {
     }
 
     /// Read one JSON-RPC notification/message from stdout (non-blocking with timeout)
+    #[allow(dead_code)]
     async fn read_next_message(stdout: &mut tokio::process::ChildStdout) -> Result<serde_json::Value, String> {
         let mut reader = BufReader::new(stdout);
         let mut header_line = String::new();
@@ -218,6 +221,7 @@ impl LspEngine {
         serde_json::from_slice(&body_buf).map_err(|e| e.to_string())
     }
 
+    #[allow(dead_code)]
     async fn send_initialize(&self, instance: &LsInstance) -> Result<(), String> {
         let mut child = instance.child.lock().await;
         // Take ownership of stdin/stdout to avoid MutexGuard lifetime issue
@@ -244,7 +248,7 @@ impl LspEngine {
         stdin.write_all(body.as_bytes()).await.map_err(|e| e.to_string())?;
 
         // Read initialize response
-        if let Ok(resp) = Self::read_next_message(&mut stdout).await {
+        if let Ok(_resp) = Self::read_next_message(&mut stdout).await {
             // Send initialized notification (no response needed)
             let notif = serde_json::json!({
                 "jsonrpc": "2.0",

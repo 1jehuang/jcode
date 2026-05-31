@@ -294,9 +294,9 @@ impl SpecTracker {
         scenarios.push(SpecScenario {
             name: "backward_compatible".to_string(),
             given: vec!["Existing callers are using the old interface".to_string()],
-            when: vec!["Callers invoke the refactored code"],
-            then: vec!["No breaking changes occur",
-                       "Deprecation warnings are emitted where appropriate"],
+            when: vec!["Callers invoke the refactored code".to_string()],
+            then: vec!["No breaking changes occur".to_string(),
+                       "Deprecation warnings are emitted where appropriate".to_string()],
             estimated_complexity: ScenarioComplexity::Simple,
         });
 
@@ -304,9 +304,9 @@ impl SpecTracker {
         scenarios.push(SpecScenario {
             name: "error_handling".to_string(),
             given: vec![format!("The system is processing {}", from)],
-            when: vec!["An unexpected error occurs during refactoring"],
-            then: vec!["The system recovers gracefully",
-                       "Rollback to previous state is possible"],
+            when: vec!["An unexpected error occurs during refactoring".to_string()],
+            then: vec!["The system recovers gracefully".to_string(),
+                       "Rollback to previous state is possible".to_string()],
             estimated_complexity: ScenarioComplexity::Complex,
         });
 
@@ -314,7 +314,7 @@ impl SpecTracker {
     }
 
     /// Generate task breakdown for implementation
-    fn generate_task_breakdown(&self, title: &str, files: &[String]) -> Vec<SpecTask> {
+    fn generate_task_breakdown(&self, _title: &str, files: &[String]) -> Vec<SpecTask> {
         let mut tasks = Vec::new();
 
         if !files.is_empty() {
@@ -459,7 +459,7 @@ impl ProjectConstitution {
 
         if lower_rule.contains("unwrap") && lower_to.contains("unwrap") {
             return Some(ConstitutionViolation {
-                rule: rule.clone(),
+                rule: rule.to_string(),
                 severity: ViolationSeverity::Error,
                 message: "Proposal may introduce unwrap() — use proper error handling".into(),
             });
@@ -469,7 +469,7 @@ impl ProjectConstitution {
                 .any(|d| d.to_lowercase().contains("doc"));
             if !has_docs {
                 return Some(ConstitutionViolation {
-                    rule: rule.clone(),
+                    rule: rule.to_string(),
                     severity: ViolationSeverity::Warning,
                     message: "Proposal should include documentation plan".into(),
                 });

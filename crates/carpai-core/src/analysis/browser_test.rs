@@ -13,7 +13,7 @@
 //! 4. Take screenshots for visual regression
 //! 5. Report: did the refactoring break the frontend?
 
-use std::collections::HashMap;
+
 use std::path::PathBuf;
 use std::process::Command;
 

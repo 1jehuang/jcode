@@ -23,7 +23,7 @@ fn main() {
             .build_server(true)
             .build_client(true)
             .compile(
-                &["proto/jcode.proto", "proto/distributed.proto"],
+                &["proto/carpai.proto", "proto/distributed.proto"],
                 &["proto/"],
             )
             .expect("Failed to compile proto files.");
