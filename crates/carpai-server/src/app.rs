@@ -77,11 +77,10 @@ impl Application {
             .merge(health_router)
             .merge(metrics_router)
             .nest("/v1", rest_router)
-            .merge(grpc_router)
             .merge(ws_router)
             .layer(tower_http::cors::CorsLayer::permissive())
-            .layer(tower_http::trace::TraceLayer::new_for_http())
-            .with_state(Arc::clone(&ctx));
+            .layer(tower_http::trace::TraceLayer::new_for_http());
+        // gRPC runs on separate port (tonic server)
 
         // ── JWT auth middleware (applied to /v1 routes) ──
         if !config.jwt_secret.is_empty() && config.jwt_secret != "changeme" {
@@ -107,7 +106,7 @@ impl Application {
         let addr = self.config.full_listen_addr();
 
         // TLS or plain HTTP
-        if let Some(ref tls) = self.config.tls {
+        if let Some(ref _tls) = self.config.tls {
             info!("Starting CarpAI server on {} (TLS enabled)", addr);
             let listener = TcpListener::bind(&addr).await?;
             axum::serve(listener, self.router).await?;

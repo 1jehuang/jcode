@@ -104,8 +104,10 @@ impl AgentService for AgentServiceImpl {
                     role: "assistant".to_string(),
                     content: output.text,
                     name: None,
+                    tool_call: None,
+                    tool_call_id: None,
                 }),
-                finish_reason: "stop".to_string(),
+                finish_reason: Some("stop".to_string()),
             }],
             usage: Some(crate::grpc::carpai::agent::UsageInfo {
                 prompt_tokens: output.usage.prompt_tokens as i32,
@@ -136,23 +138,25 @@ impl AgentService for AgentServiceImpl {
             Status::internal(format!("Stream agent execution failed: {}", e))
         })?;
 
-        // Stream response as single chunk (simplified)
+        // Stream response as single chunk
         let chunk = ChatCompletionChunk {
             id: output.session_id.to_string(),
             object: "chat.completion.chunk".to_string(),
             created: chrono::Utc::now().timestamp() as i64,
             model: "carpai".to_string(),
-            choices: vec![crate::grpc::carpai::agent::ChatChoice {
+            choices: vec![crate::grpc::carpai::agent::ChunkChoice {
                 index: 0,
-                message: Some(crate::grpc::carpai::agent::ChatMessage {
+                delta: Some(crate::grpc::carpai::agent::ChatMessage {
                     role: "assistant".to_string(),
                     content: output.text,
                     name: None,
+                    tool_call: None,
+                    tool_call_id: None,
                 }),
-                finish_reason: "stop".to_string(),
+                finish_reason: Some("stop".to_string()),
             }],
         };
-        Ok(Response::new(chunk))
+        Ok(Response::new(tonic::Streaming::from(vec![chunk])))
     }
 
     async fn append_message(
@@ -184,7 +188,7 @@ impl AgentService for AgentServiceImpl {
 
         Ok(Response::new(AppendMessageResponse {
             success: true,
-            session_id: sid.0,
+            message_id: sid.0,
         }))
     }
 
@@ -199,8 +203,7 @@ impl AgentService for AgentServiceImpl {
             .map_err(|e| Status::internal(e.to_string()))?;
 
         Ok(Response::new(GetSessionMessagesResponse {
-            session_id: sid.0,
-            messages: loaded.map(|l| l.messages.len() as i32).unwrap_or(0),
+            total: loaded.map(|l| l.messages.len() as i32).unwrap_or(0),
         }))
     }
 }

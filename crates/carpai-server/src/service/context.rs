@@ -4,14 +4,12 @@
 //! point for all gRPC/REST/WS handlers in server mode.
 
 use std::sync::Arc;
-use carpai_core::{AgentContext, AppConfig, AppMode};
+use carpai_core::AgentContext;
 use carpai_core::config::CoreConfig;
 use tracing::info;
 
 /// Server context holding all backend services
-///
-/// This is created once at startup and cloned (cheaply via Arc) per request.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ServerContext {
     /// The core agent context with all trait objects
     pub agent_ctx: Arc<AgentContext>,

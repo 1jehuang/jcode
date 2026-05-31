@@ -3,6 +3,7 @@
 use crate::grpc::carpai::health::{
     health_server::{Health, HealthServer},
     HealthCheckRequest, HealthCheckResponse,
+    health_check_response::ServingStatus,
 };
 use tonic::{Request, Response, Status};
 use tracing::info;
@@ -18,7 +19,7 @@ impl Health for HealthServiceImpl {
     ) -> Result<Response<HealthCheckResponse>, Status> {
         info!("Received health check request for service: {}", request.get_ref().service);
         Ok(Response::new(HealthCheckResponse {
-            status: HealthCheckResponse::ServingStatus::Serving as i32,
+            status: ServingStatus::Serving as i32,
         }))
     }
 

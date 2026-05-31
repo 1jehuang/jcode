@@ -28,11 +28,9 @@ pub struct WsState {
     pub cache_registry: Arc<RwLock<HashMap<String, PrefixSnapshot>>>,
 }
 
-pub fn router() -> Router { crate::ws::create_router() }
-pub fn router_with_ctx(_ctx: Arc<ServerContext>) -> Router { crate::ws::create_router() }
-fn create_router() -> Router {
+pub fn router() -> Router {
     let state = WsState {
-        ctx,
+        ctx: Arc::new(ServerContext::default_for_test()),
         cache_registry: Arc::new(RwLock::new(HashMap::new())),
     };
     Router::new()
