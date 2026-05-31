@@ -17,7 +17,6 @@ pub mod carpai {
 }
 
 pub mod server;
-#[cfg(feature = "enterprise")]
 pub mod agent_service;
 pub mod session_service;
 pub mod tool_service;

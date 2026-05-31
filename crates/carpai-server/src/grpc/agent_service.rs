@@ -73,12 +73,10 @@ impl AgentService for AgentServiceImpl {
             .map(|msg| msg.content.as_str())
             .ok_or_else(|| Status::invalid_argument("No user message found"))?;
 
-        // Execute agent turn with persistent cache state
-        let output = carpai_core::execute_agent_turn_cached(
+        // Execute agent turn (community: 2-arg version)
+        let output = carpai_core::execute_agent_turn(
             &self.ctx.agent_ctx,
             user_message,
-            &session_id,
-            previous_snapshot.as_ref(),
         ).await.map_err(|e| {
             Status::internal(format!("Agent execution failed: {}", e))
         })?;
@@ -100,16 +98,16 @@ impl AgentService for AgentServiceImpl {
             object: "chat.completion".to_string(),
             created: chrono::Utc::now().timestamp() as i64,
             model: req.model,
-            choices: vec![carpai::agent::ChatChoice {
+            choices: vec![crate::grpc::carpai::agent::ChatChoice {
                 index: 0,
-                message: Some(carpai::agent::ChatMessage {
+                message: Some(crate::grpc::carpai::agent::ChatMessage {
                     role: "assistant".to_string(),
                     content: output.text,
                     name: None,
                 }),
                 finish_reason: "stop".to_string(),
             }],
-            usage: Some(carpai::agent::UsageInfo {
+            usage: Some(crate::grpc::carpai::agent::UsageInfo {
                 prompt_tokens: output.usage.prompt_tokens as i32,
                 completion_tokens: output.usage.completion_tokens as i32,
                 total_tokens: output.usage.total_tokens as i32,
@@ -131,10 +129,9 @@ impl AgentService for AgentServiceImpl {
             .map(|msg| msg.content.as_str())
             .ok_or_else(|| Status::invalid_argument("No user message found"))?;
 
-        let output = carpai_core::execute_agent_turn_with_session(
+        let output = carpai_core::execute_agent_turn(
             &self.ctx.agent_ctx,
             user_message,
-            &session_id,
         ).await.map_err(|e| {
             Status::internal(format!("Stream agent execution failed: {}", e))
         })?;
@@ -145,15 +142,15 @@ impl AgentService for AgentServiceImpl {
             object: "chat.completion.chunk".to_string(),
             created: chrono::Utc::now().timestamp() as i64,
             model: "carpai".to_string(),
-            choices: vec![tonic::Streaming::from(vec![carpai::agent::ChatChoice {
+            choices: vec![crate::grpc::carpai::agent::ChatChoice {
                 index: 0,
-                message: Some(carpai::agent::ChatMessage {
+                message: Some(crate::grpc::carpai::agent::ChatMessage {
                     role: "assistant".to_string(),
                     content: output.text,
                     name: None,
                 }),
                 finish_reason: "stop".to_string(),
-            }])],
+            }],
         };
         Ok(Response::new(chunk))
     }
@@ -165,11 +162,13 @@ impl AgentService for AgentServiceImpl {
         let req = request.into_inner();
         let session_id = req.session_id;
 
+        let now = chrono::Utc::now();
         let meta = carpai_internal::SessionMeta {
             id: carpai_internal::SessionId(session_id.clone()),
             title: Some("gRPC Session".into()),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: now,
+            updated_at: now,
+            last_active_at: Some(now),
             state: carpai_internal::SessionState::Active,
             parent_id: None,
             owner_id: None,
@@ -204,4 +203,9 @@ impl AgentService for AgentServiceImpl {
             messages: loaded.map(|l| l.messages.len() as i32).unwrap_or(0),
         }))
     }
+}
+
+/// Create the AgentService gRPC service
+pub fn create_agent_service(ctx: Arc<ServerContext>) -> AgentServiceServer<AgentServiceImpl> {
+    AgentServiceServer::new(AgentServiceImpl::new(ctx))
 }

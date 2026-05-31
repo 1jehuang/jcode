@@ -2,7 +2,6 @@
 //!
 //! This module assembles all gRPC services and returns a tonic Server router.
 
-#[cfg(feature = "enterprise")]
 use crate::grpc::agent_service::create_agent_service;
 use crate::grpc::{
     session_service::create_session_service,
@@ -17,10 +16,8 @@ use tracing::info;
 /// Create gRPC server without context (legacy, for testing)
 pub fn grpc_server() -> tonic::transport::server::Router {
     info!("Initializing gRPC server with default services");
-    let mut builder = Server::builder();
-    #[cfg(feature = "enterprise")]
-    { builder = builder.add_service(create_agent_service(Arc::new(ServerContext::default_for_test()))); }
-    builder
+    Server::builder()
+        .add_service(create_agent_service(Arc::new(ServerContext::default_for_test())))
         .add_service(create_session_service())
         .add_service(create_tool_service())
         .add_service(create_health_service())
@@ -34,10 +31,8 @@ pub fn grpc_server() -> tonic::transport::server::Router {
 /// - ServerAppConfig (JWT secrets, API keys, etc.)
 pub fn grpc_server_with_ctx(ctx: Arc<ServerContext>) -> tonic::transport::server::Router {
     info!("Initializing gRPC server with ServerContext");
-    let mut builder = Server::builder();
-    #[cfg(feature = "enterprise")]
-    { builder = builder.add_service(create_agent_service(Arc::clone(&ctx))); }
-    builder
+    Server::builder()
+        .add_service(create_agent_service(Arc::clone(&ctx)))
         .add_service(create_session_service())
         .add_service(create_tool_service())
         .add_service(create_health_service())
