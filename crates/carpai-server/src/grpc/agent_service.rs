@@ -46,6 +46,7 @@ impl AgentServiceImpl {
 
 #[tonic::async_trait]
 impl AgentService for AgentServiceImpl {
+    type ChatCompletionStreamStream = std::pin::Pin<Box<dyn tokio_stream::Stream<Item = Result<ChatCompletionChunk, Status>> + Send>>;
     async fn chat_completion(
         &self,
         request: Request<ChatCompletionRequest>,
@@ -146,17 +147,15 @@ impl AgentService for AgentServiceImpl {
             model: "carpai".to_string(),
             choices: vec![crate::grpc::carpai::agent::ChunkChoice {
                 index: 0,
-                delta: Some(crate::grpc::carpai::agent::ChatMessage {
-                    role: "assistant".to_string(),
-                    content: output.text,
-                    name: None,
-                    tool_call: None,
-                    tool_call_id: None,
+                delta: Some(crate::grpc::carpai::agent::DeltaContent {
+                    role: Some("assistant".to_string()),
+                    content: Some(output.text),
                 }),
                 finish_reason: Some("stop".to_string()),
             }],
         };
-        Ok(Response::new(tonic::Streaming::from(vec![chunk])))
+        let stream = tokio_stream::iter(vec![Ok(chunk)]);
+        Ok(Response::new(Box::pin(stream)))
     }
 
     async fn append_message(
@@ -202,7 +201,9 @@ impl AgentService for AgentServiceImpl {
         let loaded = self.ctx.agent_ctx.sessions.load_session(&sid).await
             .map_err(|e| Status::internal(e.to_string()))?;
 
+        let msgs: Vec<crate::grpc::carpai::agent::ChatMessage> = vec![];
         Ok(Response::new(GetSessionMessagesResponse {
+            messages: msgs,
             total: loaded.map(|l| l.messages.len() as i32).unwrap_or(0),
         }))
     }

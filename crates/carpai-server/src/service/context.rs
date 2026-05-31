@@ -9,7 +9,7 @@ use carpai_core::config::CoreConfig;
 use tracing::info;
 
 /// Server context holding all backend services
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ServerContext {
     /// The core agent context with all trait objects
     pub agent_ctx: Arc<AgentContext>,
