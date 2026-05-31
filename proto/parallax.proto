@@ -1,0 +1,152 @@
+// Parallax — 分布式推理协议
+// Master ↔ Worker gRPC 通信标准
+// 一份 proto，两端编译，保证协议一致
+
+syntax = "proto3";
+
+package parallax;
+
+// ── Master Service（Worker 调 Master）─────────────────────────────
+
+service ParallaxMaster {
+    // 注册：Worker 启动时调用，上报硬件信息
+    rpc RegisterWorker(RegisterRequest) returns (RegisterResponse);
+
+    // 心跳：Worker 每 30s 调用，超时未收到则 Master 移除该节点
+    rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+
+    // 获取层分配：Worker 请求 Master 分配模型层
+    rpc GetLayerAssignment(LayerRequest) returns (LayerAssignment);
+
+    // 上报任务完成：Worker 完成推理后通知 Master
+    rpc ReportTaskComplete(TaskCompleteRequest) returns (TaskCompleteResponse);
+}
+
+// ── Worker Service（Master 调 Worker / Worker 调 Worker）───────────
+
+service ParallaxWorker {
+    // 加载模型层：Master 下发层权重分片给 Worker
+    rpc LoadLayers(stream LayerChunk) returns (LoadLayersResponse);
+
+    // 层推理：上一个 Worker 发送激活到当前 Worker
+    rpc ForwardLayer(ForwardRequest) returns (ForwardResponse);
+
+    // 卸载层：Master 命令 Worker 释放已加载的层
+    rpc UnloadLayers(UnloadRequest) returns (UnloadResponse);
+}
+
+// ── 消息定义 ──────────────────────────────────────────────────────
+
+// --- 注册 ---
+
+message RegisterRequest {
+    string worker_id = 1;
+    double memory_gb = 2;       // 可用内存 (GB)
+    uint32 cpu_cores = 3;       // CPU 核心数
+    uint32 port = 4;            // Worker gRPC 端口
+    string os = 5;              // windows / linux
+    string mode = 6;            // always_on / opportunistic
+}
+
+message RegisterResponse {
+    bool accepted = 1;
+    string message = 2;
+}
+
+// --- 心跳 ---
+
+message HeartbeatRequest {
+    string worker_id = 1;
+    uint64 layers_loaded = 2;   // 当前加载的层数
+    uint64 tasks_completed = 3; // 已完成任务数
+    double memory_used_gb = 4;  // 已用内存
+}
+
+message HeartbeatResponse {
+    bool alive = 1;
+}
+
+// --- 层分配 ---
+
+message LayerRequest {
+    string worker_id = 1;
+    string model_name = 2;      // 模型名（如 qwen-72b）
+}
+
+message LayerAssignment {
+    string model_name = 1;
+    uint32 total_layers = 2;    // 模型总层数
+    repeated LayerRange assigned_layers = 3;  // 分配给此 Worker 的层范围
+    repeated WorkerEndpoint pipeline = 4;     // 完整流水线（所有 Worker）
+}
+
+message LayerRange {
+    uint32 start_layer = 1;     // 起始层（0-based）
+    uint32 end_layer = 2;       // 结束层（不含）
+    string layer_type = 3;      // attention / ffn / norm / all
+    uint64 estimated_size_mb = 4;  // 预估大小
+}
+
+message WorkerEndpoint {
+    string worker_id = 1;
+    string grpc_addr = 2;       // 此 Worker 的 gRPC 地址
+    uint32 start_layer = 3;
+    uint32 end_layer = 4;
+}
+
+// --- 层分片传输 ---
+
+message LayerChunk {
+    string model_name = 1;
+    uint32 layer_index = 2;     // 第几层
+    bytes weights = 3;          // GGUF 层权重二进制
+    uint64 total_size = 4;      // 该层总大小
+    uint64 offset = 5;          // 当前分片偏移
+    bool is_last = 6;           // 是否最后一个分片
+}
+
+message LoadLayersResponse {
+    bool success = 1;
+    uint32 layers_loaded = 2;
+    string error = 3;
+}
+
+// --- 层推理 ---
+
+message ForwardRequest {
+    string session_id = 1;      // 会话 ID
+    uint64 token_index = 2;     // 第几个 token
+    repeated float activation = 3;  // 输入激活向量
+    uint32 layer_start = 4;     // 本 Worker 负责的起始层
+    uint32 layer_end = 5;       // 本 Worker 负责的结束层
+}
+
+message ForwardResponse {
+    repeated float activation = 1;  // 输出激活向量
+    uint64 compute_ms = 2;          // 本 Worker 计算耗时
+}
+
+// --- 任务完成 ---
+
+message TaskCompleteRequest {
+    string worker_id = 1;
+    string session_id = 2;
+    uint64 tokens_generated = 3;
+    uint64 total_latency_ms = 4;
+}
+
+message TaskCompleteResponse {
+    bool ack = 1;
+}
+
+// --- 卸载 ---
+
+message UnloadRequest {
+    string worker_id = 1;
+    string model_name = 2;
+}
+
+message UnloadResponse {
+    bool success = 1;
+    uint64 memory_freed_mb = 2;
+}
