@@ -1,6 +1,4 @@
 //! Prometheus metrics collection for CarpAI Server
-<<<<<<< Updated upstream
-=======
 
 use prometheus_client::metrics::{counter::Counter, gauge::Gauge, histogram::Histogram};
 use prometheus_client::registry::Registry;
@@ -93,8 +91,6 @@ impl Default for MetricsCollector {
 pub fn register_metrics() -> Arc<MetricsCollector> {
     MetricsCollector::new().into_arc()
 }
-//! Prometheus metrics collection for CarpAI Server
->>>>>>> Stashed changes
 //!
 //! This module provides metrics for monitoring:
 //! - Request counts and latencies

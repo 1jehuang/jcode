@@ -13,6 +13,7 @@ use crate::enterprise::{
     virtual_memory::VirtualMemoryManager,
     quota::{UsageTracker, SharedUsageTracker, QuotaPolicy, UsageTier},
 };
+use crate::adapters::{ParallaxAdapter, RufloAdapter};
 use carpai_core::completion::cache_aware::PrefixSnapshot;
 use carpai_llm::{LlmProvider, LlmProviderFactory, OpenAiCompatibleProvider, config::LlmConfig};
 use carpai_unified_scheduler::{UnifiedScheduler, SchedulerConfig, NodeHardwareInfo};
@@ -58,6 +59,10 @@ pub struct EnterpriseServerState {
     pub codebase_engine: Arc<tokio::sync::Mutex<Option<carpai_codebase::CodebaseEngine>>>,
     #[cfg(not(feature = "codebase"))]
     pub codebase_engine: Arc<tokio::sync::Mutex<Option<String>>>,
+    /// 原生 Parallax 适配器（分布式推理）
+    pub parallax_adapter: ParallaxAdapter,
+    /// 原生 Ruflo 适配器（任务规划）
+    pub ruflo_adapter: RufloAdapter,
     /// 启动时间
     pub started_at: chrono::DateTime<chrono::Utc>,
 }
@@ -154,6 +159,16 @@ impl EnterpriseServer {
             None
         };
 
+        // 初始化原生适配器
+        let parallax_adapter = ParallaxAdapter::new(
+            std::env::var("PARALLAX_MASTER_URL")
+                .unwrap_or_else(|_| "http://localhost:9090".to_string())
+        );
+        let ruflo_adapter = RufloAdapter::new(
+            std::env::var("RUFLO_MCP_ENDPOINT")
+                .unwrap_or_else(|_| "http://localhost:3456".to_string())
+        );
+
         let state = Arc::new(EnterpriseServerState {
             config: config.clone(),
             jwt_manager,
@@ -171,6 +186,8 @@ impl EnterpriseServer {
             db,
             codebase_engine: Arc::new(tokio::sync::Mutex::new(None)),
             cache_registry: Arc::new(RwLock::new(HashMap::new())),
+            parallax_adapter,
+            ruflo_adapter,
             started_at: chrono::Utc::now(),
         });
 

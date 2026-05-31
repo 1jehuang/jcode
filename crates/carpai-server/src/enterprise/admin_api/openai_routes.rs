@@ -124,6 +124,9 @@ async fn chat_completions_handler(
     let previous_snapshot = state.cache_registry.read().await
         .get(&session_id).cloned();
 
+    // 本地 fallback provider
+    let provider = state.find_provider(&request.model).await;
+
     let prompt = request.messages.iter()
         .filter_map(|m| m.content.as_ref())
         .cloned()
@@ -171,70 +174,62 @@ async fn chat_completions_handler(
         "Parallax: capacity evaluation"
     );
 
-    // 统一路径：所有推理都走 ParallaxPipeline
-    // 本地只是"所有层分配到本机"的特例
-    if let Some(ref ds) = state.distributed_scheduler {
-        match crate::parallax_pipeline::ParallaxPipeline::execute(
-            ds,
-            &request.model,
-            &prompt,
-            request.max_tokens.unwrap_or(256),
-        ).await {
-            Ok(dist_result) => {
-                let latency_ms = start.elapsed().as_millis() as u64;
-                info!(
-                    tokens = dist_result.tokens.len(),
-                    latency_ms = dist_result.total_latency_ms,
-                    workers = dist_result.per_worker_latency.len(),
-                    local = is_local,
-                    "Parallax: {} inference complete",
-                    if is_local { "local (all layers on this machine)" } else { "distributed" }
-                );
-
-                let response_text = dist_result.tokens.join("");
-                return (
-                    StatusCode::OK,
-                    Json(json!({
-                        "id": format!("chatcmpl-{}", uuid::Uuid::new_v4()),
-                        "object": "chat.completion",
-                        "created": chrono::Utc::now().timestamp(),
-                        "model": request.model,
-                        "choices": [{
-                            "index": 0,
-                            "message": {
-                                "role": "assistant",
-                                "content": response_text
-                            },
-                            "finish_reason": "stop"
-                        }],
-                        "usage": {
-                            "prompt_tokens": dist_result.prompt_tokens,
-                            "completion_tokens": dist_result.completion_tokens,
-                            "total_tokens": dist_result.prompt_tokens + dist_result.completion_tokens
-                        },
-                        "_meta": {
-                            "parallax": true,
-                            "local": is_local,
-                            "latency_ms": latency_ms,
-                            "workers": dist_result.per_worker_latency.len()
-                        }
-                    })),
-                );
-            }
-            Err(e) => {
-                error!("Parallax pipeline failed: {}", e);
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": {"message": format!("Inference failed: {}", e), "type": "parallax_error"}})),
-                );
+    // 统一路径：优先原生 Parallax，失败回退本地
+    let text = match state.parallax_adapter.infer(
+        &request.model,
+        &prompt,
+        request.max_tokens.unwrap_or(256),
+        request.temperature.unwrap_or(0.7),
+    ).await {
+        Ok(t) => t,
+        Err(e) => {
+            warn!("原生 Parallax 不可用 ({}), 回退本地", e);
+            // 回退：本地 llama.cpp
+            let internal = CompletionRequest {
+                prompt: prompt.clone(),
+                session_id: Some(session_id.clone()),
+                model: Some(request.model.clone()),
+                max_tokens: request.max_tokens.or(Some(4096)),
+                temperature: request.temperature,
+                stop_sequences: request.stop.unwrap_or_default(),
+                top_p: request.top_p,
+                context: Default::default(),
+            };
+            match provider {
+                Some(p) => match p.complete(internal).await {
+                    Ok(r) => r.text.unwrap_or_default(),
+                    Err(e) => {
+                        error!("Local inference failed: {}", e);
+                        return (StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"error":{"message":e.to_string(),"type":"inference_error"}})));
+                    }
+                },
+                None => {
+                    error!("No inference backend available");
+                    return (StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":{"message":"No backend","type":"no_backend"}})));
+                }
             }
         }
-    }
+    };
+    let latency_ms = start.elapsed().as_millis() as u64;
+    info!(latency_ms, model = %request.model, "Inference complete");
 
-    // 回退：无可用的分布式调度器（不应到达这里）
     return (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({"error": {"message": "No inference backend available", "type": "no_backend"}})),
+        StatusCode::OK,
+        Json(json!({
+            "id": format!("chatcmpl-{}", uuid::Uuid::new_v4()),
+            "object": "chat.completion",
+            "created": chrono::Utc::now().timestamp(),
+            "model": request.model,
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": text},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            "_meta": {"latency_ms": latency_ms}
+        })),
     );
 }
 
