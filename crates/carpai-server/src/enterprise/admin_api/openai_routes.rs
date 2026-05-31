@@ -23,8 +23,21 @@ use tracing::{info, warn, error};
 
 use crate::enterprise::enterprise::EnterpriseServerState;
 use crate::enterprise::usage::{QuotaResult, UsageRecord, UsageManager};
+use crate::enterprise::priority::{EnterprisePriority, UserRole};
 use carpai_core::completion::cache_aware::PrefixSnapshot;
 use serde::{Deserialize, Serialize};
+
+/// Estimate model layers from model name (heuristic)
+fn estimate_model_layers(model: &str) -> u32 {
+    let lower = model.to_lowercase();
+    if lower.contains("72b") || lower.contains("70b") { 80 }
+    else if lower.contains("32b") || lower.contains("35b") { 64 }
+    else if lower.contains("27b") { 48 }
+    else if lower.contains("14b") || lower.contains("13b") { 40 }
+    else if lower.contains("7b") || lower.contains("8b") { 32 }
+    else if lower.contains("3b") || lower.contains("1.5b") { 24 }
+    else { 32 } // default: assume 7B-class
+}
 
 /// OpenAI 兼容的 Chat Completion 请求
 #[derive(Debug, Deserialize)]
@@ -138,6 +151,67 @@ async fn chat_completions_handler(
 
     // 🔗 Reasonix cache optimization: persist prefix snapshot per session
     let is_deepseek = request.model.starts_with("deepseek");
+
+    // ── Step 2: Ruflo-Parallax priority → scheduler → routing ──
+    // Evaluate enterprise priority (role-based)
+    let priority = state.priority_engine.evaluate(
+        crate::enterprise::priority::UserRole::Developer,
+        &request.model,
+        None,
+    );
+
+    // Submit task to UnifiedScheduler for global resource awareness
+    let scheduled_task = carpai_unified_scheduler::ScheduledTask {
+        id: uuid::Uuid::new_v4(),
+        description: format!("chat:{}", &request.model),
+        role: carpai_unified_scheduler::AgentRole::General,
+        priority: match priority {
+            EnterprisePriority::Realtime | EnterprisePriority::Emergency => carpai_unified_scheduler::TaskPriority::Critical,
+            EnterprisePriority::High => carpai_unified_scheduler::TaskPriority::High,
+            EnterprisePriority::Medium => carpai_unified_scheduler::TaskPriority::Medium,
+            EnterprisePriority::Low | EnterprisePriority::Background => carpai_unified_scheduler::TaskPriority::Low,
+        },
+        required_model: request.model.clone(),
+        dependencies: vec![],
+        created_at: chrono::Utc::now(),
+        deadline: None,
+        estimated_cost_ms: 5000,
+        metadata: serde_json::json!({"session_id": session_id}),
+    };
+    let _ = state.scheduler.submit_task(scheduled_task).await;
+
+    // ── Step 3: Parallax — evaluate local vs distributed capacity ──
+    let (is_local, reason) = state.evaluate_local_capacity(&request.model).await;
+    info!(
+        model = %request.model,
+        local = is_local,
+        reason = %reason,
+        session = %session_id,
+        "Parallax: capacity evaluation"
+    );
+
+    // If distributed: allocate model layers across cluster nodes
+    if !is_local {
+        if let Some(ref ds) = state.distributed_scheduler {
+            let model_layers = estimate_model_layers(&request.model);
+            match ds.allocate_model_layers(&request.model, model_layers).await {
+                Ok(layer_plan) => {
+                    info!(
+                        model = %request.model,
+                        layers = model_layers,
+                        nodes = layer_plan.len(),
+                        "Parallax: layer allocation across cluster"
+                    );
+                    for (node_id, count) in &layer_plan {
+                        info!(node = %node_id, layers = count, "  ↳ allocated");
+                    }
+                }
+                Err(e) => {
+                    warn!("Parallax: layer allocation failed, falling back to local: {}", e);
+                }
+            }
+        }
+    }
 
     let internal_request = CompletionRequest {
         prompt,
@@ -266,6 +340,17 @@ async fn list_models_handler(
             "data": models
         })),
     )
+}
+
+/// Estimate model layers from model name (used by Parallax layer allocation)
+fn estimate_model_layers(model_name: &str) -> u32 {
+    let lower = model_name.to_lowercase();
+    if lower.contains("72b") || lower.contains("70b") { 80 }
+    else if lower.contains("32b") || lower.contains("35b") || lower.contains("27b") { 64 }
+    else if lower.contains("14b") || lower.contains("13b") { 40 }
+    else if lower.contains("7b") || lower.contains("8b") { 32 }
+    else if lower.contains("3b") { 28 }
+    else { 32 } // default
 }
 
 /// GET /health

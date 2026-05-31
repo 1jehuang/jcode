@@ -11,8 +11,4 @@ pub mod audit;
 
 pub use multi_tenant::{TenantContext, TenantExtractor};
 pub use quota::{UsageQuota, QuotaTracker, QuotaEnforcer};
-<<<<<<< Updated upstream
-pub use audit::{AuditEvent, AuditWriter};
-=======
 pub use audit::{AuditLog, AuditEvent, AuditWriter};
->>>>>>> Stashed changes

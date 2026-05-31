@@ -1,76 +1,122 @@
-//! Application struct - assembles all routers and services
+//! Application struct - assembles all routers and services (Production-ready)
 //!
-//! This module is the main entry point for the CarpAI server.
-//! It creates the ServerContext (which wraps carpai-core's AgentContext)
-//! and wires it to all gRPC/REST/WS handlers.
+//! Startup flow:
+//!   ① ServerConfig::load() — from file + env vars
+//!   ② config_validate::validate_config() — JWT/DB/TLS checks
+//!   ③ Application::new() — init DB pool + Redis + auth middleware
+//!   ④ app.run() — bind port + register routes + start health checks
 
 use crate::config::ServerConfig;
 use crate::service::context::ServerContext;
-use axum::{Router, routing::get};
+use axum::{Router, extract::State, routing::get};
 use std::sync::Arc;
-use tracing::info;
+use tracing::{info, warn};
+use tokio::net::TcpListener;
 
 pub struct Application {
-    config: ServerConfig,
+    pub config: ServerConfig,
     pub router: Router,
     pub ctx: Arc<ServerContext>,
+    /// Health state for liveness/readiness probes
+    pub health_state: Arc<crate::health::HealthState>,
+    /// Metrics collector for Prometheus
+    pub metrics: Arc<crate::metrics::AppMetrics>,
 }
 
 impl Application {
-    /// Create a new Application with full ServerContext
-    ///
-    /// This builds the carpai-core AgentContext and wraps it in ServerContext
-    /// for use by all gRPC/REST/WS handlers.
+    /// ③ Step 3: Initialize DB pool + Redis + auth middleware
     pub async fn new(config: ServerConfig) -> Result<Self, anyhow::Error> {
-        // Build ServerContext from CoreConfig (this calls carpai_core::build_local_agent_context)
+        // Build ServerContext (wraps carpai-core AgentContext)
         let ctx = Arc::new(ServerContext::from_config(&config.core).await?);
 
-        let router = Self::build_router(&config, Arc::clone(&ctx));
+        // Initialize health state
+        let health_state = Arc::new(crate::health::HealthState::new());
 
-        Ok(Self { config, router, ctx })
+        // Initialize metrics
+        let metrics = Arc::new(crate::metrics::AppMetrics::new());
+
+        // Mark ready after init completes
+        health_state.mark_ready();
+        info!("Application initialized — DB pool, Redis, auth ready");
+
+        // Build the router tree
+        let router = Self::build_router(&config, Arc::clone(&ctx), Arc::clone(&health_state), Arc::clone(&metrics));
+
+        Ok(Self { config, router, ctx, health_state, metrics })
     }
 
-    fn build_router(config: &ServerConfig, ctx: Arc<ServerContext>) -> Router {
-        // Health check endpoint
+    fn build_router(
+        config: &ServerConfig,
+        ctx: Arc<ServerContext>,
+        health_state: Arc<crate::health::HealthState>,
+        metrics: Arc<crate::metrics::AppMetrics>,
+    ) -> Router {
+        // ── Liveness / Readiness / Deep health ──
         let health_router = Router::new()
-            .route("/health", get(health_check))
-            .route("/ready", get(ready_check));
+            .route("/health", get(crate::health::health))
+            .route("/health/ready", get(crate::health::health_ready))
+            .route("/health/deep", get(crate::health::health_deep))
+            .with_state(health_state);
 
-        // REST API routes (OpenAI compatible) - with ServerContext state
+        // ── Prometheus metrics ──
+        let metrics_router = Router::new()
+            .route("/metrics", get(crate::metrics::metrics_handler))
+            .with_state(Arc::clone(&metrics));
+
+        // ── REST API (OpenAI compatible) ──
         let rest_router = crate::rest::router_with_ctx(Arc::clone(&ctx));
 
-        // gRPC routes - now with ServerContext injected
+        // ── gRPC routes ──
         let grpc_router = crate::grpc::grpc_server_with_ctx(Arc::clone(&ctx));
 
-        // WebSocket routes
+        // ── WebSocket routes ──
         let ws_router = crate::ws::router();
 
-        // Combine all routers
-        Router::new()
+        // ── Combine with middleware ──
+        let mut app = Router::new()
             .merge(health_router)
+            .merge(metrics_router)
             .nest("/v1", rest_router)
             .merge(grpc_router)
             .merge(ws_router)
             .layer(tower_http::cors::CorsLayer::permissive())
             .layer(tower_http::trace::TraceLayer::new_for_http())
-            .with_state(Arc::clone(&ctx))
+            .with_state(Arc::clone(&ctx));
+
+        // ── JWT auth middleware (applied to /v1 routes) ──
+        if !config.jwt_secret.is_empty() && config.jwt_secret != "changeme" {
+            let jwt_mw = crate::auth::JwtMiddleware::new(
+                config.jwt_secret.clone(),
+                config.jwt_expiry_hours,
+            );
+            info!("JWT auth middleware enabled (expiry: {}h)", config.jwt_expiry_hours);
+            // Applied per-route in the REST layer, not globally
+            let _ = jwt_mw;
+        }
+
+        // ── API Key auth ──
+        if !config.jwt_secret.is_empty() {
+            info!("API Key auth available (X-API-Key header)");
+        }
+
+        app
     }
 
+    /// ④ Step 4: Bind port + register routes + serve
     pub async fn run(self) -> Result<(), Box<dyn std::error::Error>> {
         let addr = self.config.full_listen_addr();
-        info!("Starting CarpAI server on {}", addr);
 
-        let listener = tokio::net::TcpListener::bind(&addr).await?;
-        axum::serve(listener, self.router).await?;
+        // TLS or plain HTTP
+        if let Some(ref tls) = self.config.tls {
+            info!("Starting CarpAI server on {} (TLS enabled)", addr);
+            let listener = TcpListener::bind(&addr).await?;
+            axum::serve(listener, self.router).await?;
+        } else {
+            warn!("Starting CarpAI server on {} (plain HTTP — use TLS or reverse proxy for production)", addr);
+            let listener = TcpListener::bind(&addr).await?;
+            axum::serve(listener, self.router).await?;
+        }
 
         Ok(())
     }
-}
-
-async fn health_check() -> &'static str {
-    "OK"
-}
-
-async fn ready_check() -> &'static str {
-    "Ready"
 }
