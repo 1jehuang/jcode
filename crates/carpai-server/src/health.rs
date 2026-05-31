@@ -70,7 +70,7 @@ pub async fn health(State(state): State<Arc<HealthState>>) -> impl IntoResponse 
     Json(HealthResponse {
         status: "alive",
         uptime_secs: state.started_at.elapsed().as_secs(),
-        version: env!("CARGPKG_VERSION").to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
         request_count: state.request_count.load(Ordering::Relaxed),
     })
 }
@@ -83,7 +83,7 @@ pub async fn health_ready(State(state): State<Arc<HealthState>>) -> impl IntoRes
     (status_code, Json(HealthResponse {
         status: if ready { "ready" } else { "not_ready" },
         uptime_secs: state.started_at.elapsed().as_secs(),
-        version: env!("CARGPKG_VERSION").to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
         request_count: state.request_count.load(Ordering::Relaxed),
     }))
 }
@@ -112,7 +112,7 @@ pub async fn health_deep(State(state): State<Arc<HealthState>>) -> impl IntoResp
     (status_code, Json(DeepHealthResponse {
         status: if db_connected { "healthy" } else { "degraded" },
         uptime_secs: state.started_at.elapsed().as_secs(),
-        version: env!("CARGPKG_VERSION").to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
         db_connected,
         grpc_healthy,
         last_db_ping_secs_ago: last_ping_ago,
