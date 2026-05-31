@@ -1,0 +1,42 @@
+# CarpAI Server — Production Configuration Template
+# Copy to /etc/carpai/server.toml and customize
+
+# === Core Settings ===
+working_dir = "/var/lib/carpai"
+default_model = "qwen-coder"
+
+# === Network ===
+listen_addr = "0.0.0.0"
+port = 8080
+
+# === TLS (Required for production) ===
+# Generate certs: openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem -days 365 -nodes
+[tls]
+cert_path = "/etc/carpai/cert.pem"
+key_path = "/etc/carpai/key.pem"
+
+# === Database ===
+[database]
+url = "postgres://carpai:CHANGE_ME@localhost:5432/carpai"
+max_connections = 20
+
+# === Redis (Strongly recommended) ===
+[redis]
+url = "redis://localhost:6379"
+pool_size = 10
+
+# === Authentication ===
+# Generate: openssl rand -base64 32
+jwt_secret = "CHANGE_ME_GENERATE_RANDOM_32_CHAR_MINIMUM"
+jwt_expiry_hours = 24
+
+# === Multi-tenant ===
+multi_tenant = false
+default_tenant_id = "org-default"
+
+# === Rate Limiting ===
+rate_limit_enabled = true
+rate_limit_rpm = 60
+
+# === Enterprise ===
+audit_log_enabled = true

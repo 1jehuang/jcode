@@ -1,7 +1,8 @@
 //! CarpAI Server binary entry point
 
 use carpai_server::{Application, ServerConfig};
-use tracing::info;
+use carpai_server::config_validate;
+use tracing::{info, warn, error};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -15,6 +16,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     info!("CarpAI Server v{}", env!("CARGO_PKG_VERSION"));
     info!("Configuration loaded from {}", config_path);
+
+    // 🔴 P0: Validate configuration before starting
+    let validation = config_validate::validate_config(&config);
+    for warning in &validation.warnings {
+        warn!("Config warning: {}", warning);
+    }
+    for err in &validation.errors {
+        error!("Config error: {}", err);
+    }
+    if !validation.is_valid() {
+        eprintln!();
+        eprintln!("FATAL: Configuration validation failed with {} error(s):", validation.errors.len());
+        for err in &validation.errors {
+            eprintln!("  - {}", err);
+        }
+        eprintln!();
+        eprintln!("Fix the above errors and restart. See docs for configuration reference.");
+        std::process::exit(1);
+    }
 
     // Create and run application (async initialization now required)
     let app = Application::new(config).await?;

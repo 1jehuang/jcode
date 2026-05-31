@@ -3,6 +3,7 @@
 //! Multi-tenant AI coding assistant server with gRPC, REST, and WebSocket APIs.
 
 pub mod config;
+pub mod config_validate;
 pub mod app;
 pub mod grpc;
 pub mod rest;
