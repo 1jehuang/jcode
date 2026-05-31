@@ -1,0 +1,32 @@
+[package]
+name = "carpai-enterprise"
+version = "1.0.0"
+edition = "2024"
+description = "CarpAI Enterprise — 企业版一体式安装包（200程序员 + 100网吧节点）"
+
+[[bin]]
+name = "carpai-enterprise"
+path = "src/main.rs"
+
+[dependencies]
+carpai-server = { path = "../carpai-server" }
+carpai-core = { path = "../carpai-core" }
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+flate2 = "1"          # 解压内嵌的 Ruflo/Parallax zip
+tar = "0.4"           # tar 解压支持
+reqwest = { version = "0.12", features = ["blocking"] }
+dirs = "5"
+
+[features]
+default = ["enterprise", "multi-tenant"]
+enterprise = []
+multi-tenant = []
+
+[profile.release]
+opt-level = 3
+lto = true
