@@ -17,9 +17,10 @@ pub mod carpai {
 }
 
 pub mod server;
+#[cfg(feature = "enterprise")]
 pub mod agent_service;
 pub mod session_service;
 pub mod tool_service;
 pub mod health_service;
 
-pub use server::grpc_server;
+pub use server::{grpc_server, grpc_server_with_ctx};

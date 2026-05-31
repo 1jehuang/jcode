@@ -10,12 +10,13 @@ use axum::{
         Path, Query,
     },
     response::IntoResponse,
+    routing::get,
 };
 use futures::{SinkExt, StreamExt};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use tracing::{error, info, warn};
+use tracing::info;
 
 use crate::service::context::ServerContext;
 use carpai_core::completion::cache_aware::PrefixSnapshot;
@@ -27,7 +28,9 @@ pub struct WsState {
     pub cache_registry: Arc<RwLock<HashMap<String, PrefixSnapshot>>>,
 }
 
-pub fn router_with_ctx(ctx: Arc<ServerContext>) -> Router {
+pub fn router() -> Router { crate::ws::create_router() }
+pub fn router_with_ctx(_ctx: Arc<ServerContext>) -> Router { crate::ws::create_router() }
+fn create_router() -> Router {
     let state = WsState {
         ctx,
         cache_registry: Arc::new(RwLock::new(HashMap::new())),
@@ -61,7 +64,7 @@ async fn handle_socket(socket: WebSocket, session_id: String, _token: Option<Str
             Message::Text(text) => {
                 // Handle chat request: execute agent turn with persistent cache
                 let response = handle_chat_message(&session_id, &text).await;
-                let _ = tx.send(Message::Text(response)).await;
+                let _ = tx.send(Message::Text(response.into())).await;
             }
             Message::Ping(data) => {
                 let _ = tx.send(Message::Pong(data)).await;

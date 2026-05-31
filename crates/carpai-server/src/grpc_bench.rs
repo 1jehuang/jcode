@@ -58,7 +58,7 @@ pub struct GrpcBenchResult {
 /// returning the latency in microseconds.
 pub async fn run_stress_test(
     config: GrpcBenchConfig,
-    runner: impl Fn(usize) -> Result<u64, String> + Send + Sync + 'static,
+    runner: impl Fn(usize) -> Result<u64, String> + Send + Sync + Clone + 'static,
 ) -> GrpcBenchResult {
     let total_requests = Arc::new(AtomicU64::new(0));
     let successful = Arc::new(AtomicU64::new(0));

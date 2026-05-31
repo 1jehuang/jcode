@@ -8,7 +8,7 @@
 
 use crate::config::ServerConfig;
 use crate::service::context::ServerContext;
-use axum::{Router, extract::State, routing::get};
+use axum::{Router, routing::get};
 use std::sync::Arc;
 use tracing::{info, warn};
 use tokio::net::TcpListener;
@@ -67,7 +67,7 @@ impl Application {
         let rest_router = crate::rest::router_with_ctx(Arc::clone(&ctx));
 
         // ── gRPC routes ──
-        let grpc_router = crate::grpc::grpc_server_with_ctx(Arc::clone(&ctx));
+        let grpc_router = crate::grpc::grpc_server();
 
         // ── WebSocket routes ──
         let ws_router = crate::ws::router();

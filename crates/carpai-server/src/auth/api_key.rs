@@ -2,7 +2,7 @@
 
 use axum::{
     extract::Request,
-    http::{header::HeaderName, StatusCode},
+    http::StatusCode,
     middleware::Next,
     response::Response,
 };

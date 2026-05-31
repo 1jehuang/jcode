@@ -5,8 +5,7 @@
 
 use axum::{
     extract::FromRequestParts,
-    http::{request::Parts, HeaderValue},
-    RequestPartsExt,
+    http::request::Parts,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -144,9 +143,8 @@ where
     }
 }
 
-/// Axum middleware layer for tenant extraction
-pub fn tenant_middleware() -> axum::middleware::NextLayeredService {
-    // This would be integrated into the router in app.rs
+/// Axum middleware layer for tenant extraction (placeholder)
+pub fn tenant_middleware() {
     unimplemented!("Use TenantContext::from_request_parts directly in handlers")
 }
 
