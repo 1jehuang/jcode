@@ -18,6 +18,12 @@ pub struct ServerContext {
     pub config: ServerAppConfig,
 }
 
+impl std::fmt::Debug for ServerContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerContext").finish()
+    }
+}
+
 /// Server-specific application configuration
 #[derive(Debug, Clone)]
 pub struct ServerAppConfig {

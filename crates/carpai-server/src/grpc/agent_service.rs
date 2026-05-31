@@ -150,12 +150,14 @@ impl AgentService for AgentServiceImpl {
                 delta: Some(crate::grpc::carpai::agent::DeltaContent {
                     role: Some("assistant".to_string()),
                     content: Some(output.text),
+                    tool_calls: vec![],
                 }),
                 finish_reason: Some("stop".to_string()),
             }],
         };
         let stream = tokio_stream::iter(vec![Ok(chunk)]);
-        Ok(Response::new(Box::pin(stream)))
+        let boxed = Box::pin(stream) as crate::grpc::carpai::agent::agent_service_server::AgentServiceChatCompletionStreamStream;
+        Ok(Response::new(boxed))
     }
 
     async fn append_message(
