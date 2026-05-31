@@ -180,7 +180,7 @@ async fn chat_completions_handler(
     };
     let _ = state.scheduler.submit_task(scheduled_task).await;
 
-    // ── Step 3: Parallax — evaluate local vs distributed capacity ──
+    // ── Step 3: Parallax Phase 1+2 — evaluate + distributed pipeline ──
     let (is_local, reason) = state.evaluate_local_capacity(&request.model).await;
     info!(
         model = %request.model,
@@ -190,29 +190,62 @@ async fn chat_completions_handler(
         "Parallax: capacity evaluation"
     );
 
-    // If distributed: allocate model layers across cluster nodes
+    // 🔴 分布式推理路径 — 真正的模型切片 + 流水线并行
     if !is_local {
         if let Some(ref ds) = state.distributed_scheduler {
-            let model_layers = estimate_model_layers(&request.model);
-            match ds.allocate_model_layers(&request.model, model_layers).await {
-                Ok(layer_plan) => {
+            match crate::parallax_pipeline::ParallaxPipeline::execute(
+                ds,
+                &request.model,
+                &prompt,
+                request.max_tokens.unwrap_or(256),
+            ).await {
+                Ok(dist_result) => {
+                    let latency_ms = start.elapsed().as_millis() as u64;
                     info!(
-                        model = %request.model,
-                        layers = model_layers,
-                        nodes = layer_plan.len(),
-                        "Parallax: layer allocation across cluster"
+                        tokens = dist_result.tokens.len(),
+                        latency_ms = dist_result.total_latency_ms,
+                        workers = dist_result.per_worker_latency.len(),
+                        "Parallax: distributed inference complete"
                     );
-                    for (node_id, count) in &layer_plan {
-                        info!(node = %node_id, layers = count, "  ↳ allocated");
-                    }
+
+                    let response_text = dist_result.tokens.join("");
+                    return (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": format!("chatcmpl-{}", uuid::Uuid::new_v4()),
+                            "object": "chat.completion",
+                            "created": chrono::Utc::now().timestamp(),
+                            "model": request.model,
+                            "choices": [{
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "content": response_text
+                                },
+                                "finish_reason": "stop"
+                            }],
+                            "usage": {
+                                "prompt_tokens": dist_result.prompt_tokens,
+                                "completion_tokens": dist_result.completion_tokens,
+                                "total_tokens": dist_result.prompt_tokens + dist_result.completion_tokens
+                            },
+                            "_meta": {
+                                "parallax": true,
+                                "latency_ms": latency_ms,
+                                "workers": dist_result.per_worker_latency.len()
+                            }
+                        })),
+                    );
                 }
                 Err(e) => {
-                    warn!("Parallax: layer allocation failed, falling back to local: {}", e);
+                    error!("Parallax pipeline failed, falling back to local: {}", e);
+                    // 回退到本地推理
                 }
             }
         }
     }
 
+    // ── 本地推理路径（7B-14B，单机足够）──
     let internal_request = CompletionRequest {
         prompt,
         session_id: Some(session_id.clone()),

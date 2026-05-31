@@ -1,0 +1,112 @@
+﻿cargo :     Blocking waiting for file lock on build directory
+所在位置 行:1 字符: 197
++ ... ing]::UTF8; cd d:\studying\Codecargo\CarpAI; cargo check 2>&1 | Out-F ...
++                                                  ~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Blocking wa...build directory:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Checking carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)
+warning: field `affinity_map` is never read
+   --> crates\carpai-unified-scheduler\src\request_router.rs:352:5
+    |
+350 | struct SessionAffinityRouting {
+    |        ---------------------- field in this struct
+351 |     /// session_id → node_id 映射 (session 生命周期内不变)
+352 |     affinity_map: std::sync::RwLock<HashMap<String, NodeId>>,
+    |     ^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: methods `bind_session` and `unbind_session` are never used
+   --> crates\carpai-unified-scheduler\src\request_router.rs:363:8
+    |
+355 | impl SessionAffinityRouting {
+    | --------------------------- methods in this implementation
+...
+363 |     fn bind_session(&self, session_id: &str, node_id: NodeId) {
+    |        ^^^^^^^^^^^^
+...
+370 |     fn unbind_session(&self, session_id: &str) {
+    |        ^^^^^^^^^^^^^^
+
+warning: `carpai-unified-scheduler` (lib) generated 2 warnings
+warning: carpai@1.0.0: protoc found at: D:\studying\Codecargo\CarpAI\target\protoc-bin\bin\protoc.exe
+error: cannot find macro `warn` in this scope
+   --> crates\carpai-core\src\agent\async_engine.rs:154:21
+    |
+154 |                     warn!(task_id = %pt.task.id, error = %e, "Task failed");
+    |                     ^^^^
+    |
+    = note: `warn` is in scope, but it is an attribute: `#[warn]`
+
+error[E0425]: cannot find value `result_rx` in this scope
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:154:13
+    |
+154 |             result_rx,
+    |             ^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `skill` in this scope
+   --> crates\carpai-core\src\agent\skill_optimizer.rs:199:18
+    |
+199 |             Some(skill.best_score)
+    |                  ^^^^^
+    |
+help: the binding `skill` is available in a different scope in the same function
+   --> crates\carpai-core\src\agent\skill_optimizer.rs:194:17
+    |
+194 |             let skill = self.skills.get_mut(name)?;
+    |                 ^^^^^
+
+error[E0119]: conflicting implementations of trait `PartialEq` for type `PrioritizedTask`
+  --> crates\carpai-core\src\agent\async_engine.rs:65:10
+   |
+65 | #[derive(PartialEq, Eq)]
+   |          ^^^^^^^^^ conflicting implementation for `PrioritizedTask`
+...
+83 | impl PartialEq for PrioritizedTask {
+   | ---------------------------------- first implementation here
+
+error[E0369]: binary operation `==` cannot be applied to type `BackgroundTask`
+  --> crates\carpai-core\src\agent\async_engine.rs:67:5
+   |
+65 | #[derive(PartialEq, Eq)]
+   |          --------- in this derive macro expansion
+66 | struct PrioritizedTask {
+67 |     task: BackgroundTask,
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+note: an implementation of `PartialEq` might be missing for `BackgroundTask`
+  --> crates\carpai-core\src\agent\async_engine.rs:23:1
+   |
+23 | pub struct BackgroundTask {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ must implement `PartialEq`
+help: consider annotating `BackgroundTask` with `#[derive(PartialEq)]`
+   |
+23 + #[derive(PartialEq)]
+24 | pub struct BackgroundTask {
+   |
+
+error[E0277]: the trait bound `BackgroundTask: Eq` is not satisfied
+   --> crates\carpai-core\src\agent\async_engine.rs:67:5
+    |
+ 65 | #[derive(PartialEq, Eq)]
+    |                     -- in this derive macro expansion
+ 66 | struct PrioritizedTask {
+ 67 |     task: BackgroundTask,
+    |     ^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+    |
+help: the trait `Eq` is not implemented for `BackgroundTask`
+   --> crates\carpai-core\src\agent\async_engine.rs:23:1
+    |
+ 23 | pub struct BackgroundTask {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `std::cmp::AssertParamIsEq`
+   --> C:\Users\lenovo\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\core\src\cmp.rs:37
+9:31
+    |
+379 | pub struct AssertParamIsEq<T: Eq + PointeeSized> {
+    |                               ^^ required by this bound in `AssertParamIsEq`
+
+Some errors have detailed explanations: E0119, E0277, E0369, E0425.
+For more information about an error, try `rustc --explain E0119`.
+error: could not compile `carpai-core` (lib) due to 6 previous errors

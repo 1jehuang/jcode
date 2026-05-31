@@ -1,0 +1,92 @@
+﻿cargo :     Blocking waiting for file lock on build directory
+所在位置 行:1 字符: 197
++ ... ing]::UTF8; cd d:\studying\Codecargo\CarpAI; cargo check 2>&1 | Out-F ...
++                                                  ~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Blocking wa...build directory:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Checking carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)
+warning: field `affinity_map` is never read
+   --> crates\carpai-unified-scheduler\src\request_router.rs:352:5
+    |
+350 | struct SessionAffinityRouting {
+    |        ---------------------- field in this struct
+351 |     /// session_id → node_id 映射 (session 生命周期内不变)
+352 |     affinity_map: std::sync::RwLock<HashMap<String, NodeId>>,
+    |     ^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: methods `bind_session` and `unbind_session` are never used
+   --> crates\carpai-unified-scheduler\src\request_router.rs:363:8
+    |
+355 | impl SessionAffinityRouting {
+    | --------------------------- methods in this implementation
+...
+363 |     fn bind_session(&self, session_id: &str, node_id: NodeId) {
+    |        ^^^^^^^^^^^^
+...
+370 |     fn unbind_session(&self, session_id: &str) {
+    |        ^^^^^^^^^^^^^^
+
+warning: `carpai-unified-scheduler` (lib) generated 2 warnings
+warning: carpai@1.0.0: protoc found at: D:\studying\Codecargo\CarpAI\target\protoc-bin\bin\protoc.exe
+error[E0502]: cannot borrow `*self` as immutable because it is also borrowed as mutable
+   --> crates\carpai-core\src\agent\skill_optimizer.rs:189:13
+    |
+188 |             let skill = self.skills.get_mut(name)?;
+    |                         ----------- mutable borrow occurs here
+189 |             self.propose_edit(skill, failure_patterns, success_patterns)?
+    |             ^^^^              ----- mutable borrow later used here
+    |             |
+    |             immutable borrow occurs here
+
+error[E0502]: cannot borrow `*self` as immutable because it is also borrowed as mutable
+   --> crates\carpai-core\src\agent\skill_optimizer.rs:195:13
+    |
+194 |             let skill = self.skills.get_mut(name)?;
+    |                         ----------- mutable borrow occurs here
+195 |             self.validation_gate(skill, &candidate, candidate_score)
+    |             ^^^^                 ----- mutable borrow later used here
+    |             |
+    |             immutable borrow occurs here
+
+error[E0277]: the trait bound `async_engine::TaskStatus: Eq` is not satisfied
+   --> crates\carpai-core\src\agent\async_engine.rs:27:5
+    |
+ 22 | #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    |                                   -- in this derive macro expansion
+...
+ 27 |     pub status: TaskStatus,
+    |     ^^^^^^^^^^^^^^^^^^^^^^ the trait `Eq` is not implemented for `async_engine::TaskStatus`
+    |
+note: required by a bound in `std::cmp::AssertParamIsEq`
+   --> C:\Users\lenovo\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\core\src\cmp.rs:37
+9:31
+    |
+379 | pub struct AssertParamIsEq<T: Eq + PointeeSized> {
+    |                               ^^ required by this bound in `AssertParamIsEq`
+help: consider annotating `async_engine::TaskStatus` with `#[derive(Eq)]`
+    |
+ 44 + #[derive(Eq)]
+ 45 | pub enum TaskStatus {
+    |
+
+warning: unused variable: `sub_task`
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:137:13
+    |
+137 |         let sub_task = SubAgentTask {
+    |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_sub_task`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `result_tx`
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:151:14
+    |
+151 |         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+    |              ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_result_tx`
+
+Some errors have detailed explanations: E0277, E0502.
+For more information about an error, try `rustc --explain E0277`.
+warning: `carpai-core` (lib) generated 2 warnings
+error: could not compile `carpai-core` (lib) due to 3 previous errors; 2 warnings emitted

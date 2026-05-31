@@ -1,0 +1,171 @@
+﻿cargo :     Blocking waiting for file lock on build directory
+所在位置 行:1 字符: 164
++ ... [System.Text.Encoding]::UTF8; cargo check -p carpai-core 2>&1 | Out-F ...
++                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Blocking wa...build directory:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Checking carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)
+warning: field `max_concurrent` is never read
+  --> crates\carpai-core\src\local_tool_executor.rs:14:5
+   |
+13 | pub struct LocalToolExecutor {
+   |            ----------------- field in this struct
+14 |     max_concurrent: usize,
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `active_issues` is never read
+  --> crates\carpai-core\src\agent\issue_driven.rs:77:5
+   |
+73 | pub struct IssueDrivenOrchestrator {
+   |            ----------------------- field in this struct
+...
+77 |     active_issues: HashMap<String, String>, // issue_id → proposal_id
+   |     ^^^^^^^^^^^^^
+
+warning: fields `task`, `sub_agent_id`, and `started_at` are never read
+  --> crates\carpai-core\src\agent\parallel_coordinator.rs:87:5
+   |
+86 | struct RunningTask {
+   |        ----------- fields in this struct
+87 |     task: ParallelTask,
+   |     ^^^^
+88 |     sub_agent_id: SubAgentId,
+   |     ^^^^^^^^^^^^
+89 |     started_at: Instant,
+   |     ^^^^^^^^^^
+
+warning: field `progress_rx` is never read
+   --> crates\carpai-core\src\agent\sub_agents.rs:164:5
+    |
+159 | pub struct ParallelTaskScheduler {
+    |            --------------------- field in this struct
+...
+164 |     progress_rx: tokio::sync::Mutex<mpsc::Receiver<(String, SubAgentProgress)>>,
+    |     ^^^^^^^^^^^
+
+warning: field `long_term` is never read
+  --> crates\carpai-core\src\memory\hierarchical.rs:75:5
+   |
+72 | pub struct HierarchicalMemory {
+   |            ------------------ field in this struct
+...
+75 |     long_term: std::sync::RwLock<HashMap<String, Vec<MemoryEntry>>>,
+   |     ^^^^^^^^^
+
+warning: field `timeout` is never read
+   --> crates\carpai-core\src\completion\engine.rs:132:5
+    |
+128 | pub struct LocalCompletionProvider {
+    |            ----------------------- field in this struct
+...
+132 |     timeout: Duration,
+    |     ^^^^^^^
+
+warning: field `health_check_interval` is never read
+  --> crates\carpai-core\src\completion\fallback.rs:89:5
+   |
+85 | pub struct AutoFallbackRouter {
+   |            ------------------ field in this struct
+...
+89 |     health_check_interval: Duration,
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `session_id` is never read
+    --> crates\carpai-core\src\tools\mcp.rs:1163:5
+     |
+1159 | pub struct McpManager {
+     |            ---------- field in this struct
+...
+1163 |     session_id: String,
+     |     ^^^^^^^^^^
+
+warning: field `workspace` is never read
+  --> crates\carpai-core\src\refactoring\verify_pipeline.rs:60:5
+   |
+59 | struct AstRenamer {
+   |        ---------- field in this struct
+60 |     workspace: PathBuf,
+   |     ^^^^^^^^^
+
+warning: field `cache_ttl_seconds` is never read
+  --> crates\carpai-core\src\analysis\classifier.rs:65:5
+   |
+60 | pub struct LlmClassifier {
+   |            ------------- field in this struct
+...
+65 |     cache_ttl_seconds: u64,
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: `LlmClassifier` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code
+ analysis
+
+warning: field `auto_inject` is never read
+  --> crates\carpai-core\src\analysis\lsp_feedback.rs:48:5
+   |
+44 | pub struct LspFeedbackEngine {
+   |            ----------------- field in this struct
+...
+48 |     auto_inject: bool,
+   |     ^^^^^^^^^^^
+
+warning: fields `name` and `categories` are never read
+  --> crates\carpai-core\src\analysis\tool_profile.rs:58:5
+   |
+57 | pub struct ToolProfile {
+   |            ----------- fields in this struct
+58 |     name: String,
+   |     ^^^^
+59 |     roles: HashSet<AgentRole>,
+60 |     categories: HashSet<ToolCategory>,
+   |     ^^^^^^^^^^
+
+warning: method `complete` is never used
+   --> crates\carpai-core\src\performance\concurrency.rs:105:14
+    |
+ 85 | impl RequestMerger {
+    | ------------------ method in this implementation
+...
+105 |     async fn complete(&mut self, key: u64, result: String) {
+    |              ^^^^^^^^
+
+warning: field `workspace_root` is never read
+  --> crates\carpai-core\src\lsp_engine.rs:93:5
+   |
+92 | pub struct LspEngine {
+   |            --------- field in this struct
+93 |     workspace_root: PathBuf,
+   |     ^^^^^^^^^^^^^^
+
+warning: associated items `send_rpc_and_read_response`, `read_next_message`, and `send_initialize` are never used
+   --> crates\carpai-core\src\lsp_engine.rs:165:14
+    |
+103 | impl LspEngine {
+    | -------------- associated items in this implementation
+...
+165 |     async fn send_rpc_and_read_response(
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+197 |     async fn read_next_message(stdout: &mut tokio::process::ChildStdout) -> Result<serde_json::Value, String> {
+    |              ^^^^^^^^^^^^^^^^^
+...
+221 |     async fn send_initialize(&self, instance: &LsInstance) -> Result<(), String> {
+    |              ^^^^^^^^^^^^^^^
+
+warning: unused return value of `Box::<T>::into_raw` that must be used
+  --> crates\carpai-core\src\platform\platform_info.rs:23:25
+   |
+23 |                         Box::into_raw(Box::new(()));
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: losing the pointer will leak memory
+   = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+   |
+23 |                         let _ = Box::into_raw(Box::new(()));
+   |                         +++++++
+
+warning: `carpai-core` (lib) generated 16 warnings
+    Finished `dev` profile [unoptimized] target(s) in 5m 39s

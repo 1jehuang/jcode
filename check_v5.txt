@@ -1,0 +1,3180 @@
+﻿cargo :     Blocking waiting for file lock on build directory
+所在位置 行:1 字符: 197
++ ... ing]::UTF8; cd d:\studying\Codecargo\CarpAI; cargo check 2>&1 | Out-F ...
++                                                  ~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Blocking wa...build directory:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Checking carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)
+warning: field `affinity_map` is never read
+   --> crates\carpai-unified-scheduler\src\request_router.rs:352:5
+    |
+350 | struct SessionAffinityRouting {
+    |        ---------------------- field in this struct
+351 |     /// session_id → node_id 映射 (session 生命周期内不变)
+352 |     affinity_map: std::sync::RwLock<HashMap<String, NodeId>>,
+    |     ^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: methods `bind_session` and `unbind_session` are never used
+   --> crates\carpai-unified-scheduler\src\request_router.rs:363:8
+    |
+355 | impl SessionAffinityRouting {
+    | --------------------------- methods in this implementation
+...
+363 |     fn bind_session(&self, session_id: &str, node_id: NodeId) {
+    |        ^^^^^^^^^^^^
+...
+370 |     fn unbind_session(&self, session_id: &str) {
+    |        ^^^^^^^^^^^^^^
+
+warning: `carpai-unified-scheduler` (lib) generated 2 warnings
+warning: carpai@1.0.0: protoc found at: D:\studying\Codecargo\CarpAI\target\protoc-bin\bin\protoc.exe
+warning: field `max_concurrent` is never read
+  --> crates\carpai-core\src\local_tool_executor.rs:14:5
+   |
+13 | pub struct LocalToolExecutor {
+   |            ----------------- field in this struct
+14 |     max_concurrent: usize,
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `active_issues` is never read
+  --> crates\carpai-core\src\agent\issue_driven.rs:77:5
+   |
+73 | pub struct IssueDrivenOrchestrator {
+   |            ----------------------- field in this struct
+...
+77 |     active_issues: HashMap<String, String>, // issue_id → proposal_id
+   |     ^^^^^^^^^^^^^
+
+warning: fields `task`, `sub_agent_id`, `started_at`, and `result_rx` are never read
+  --> crates\carpai-core\src\agent\parallel_coordinator.rs:82:5
+   |
+81 | struct RunningTask {
+   |        ----------- fields in this struct
+82 |     task: ParallelTask,
+   |     ^^^^
+83 |     sub_agent_id: SubAgentId,
+   |     ^^^^^^^^^^^^
+84 |     started_at: Instant,
+   |     ^^^^^^^^^^
+85 |     result_rx: tokio::sync::oneshot::Receiver<SubAgentResult>,
+   |     ^^^^^^^^^
+
+warning: field `progress_rx` is never read
+   --> crates\carpai-core\src\agent\sub_agents.rs:164:5
+    |
+159 | pub struct ParallelTaskScheduler {
+    |            --------------------- field in this struct
+...
+164 |     progress_rx: tokio::sync::Mutex<mpsc::Receiver<(String, SubAgentProgress)>>,
+    |     ^^^^^^^^^^^
+
+warning: field `long_term` is never read
+  --> crates\carpai-core\src\memory\hierarchical.rs:75:5
+   |
+72 | pub struct HierarchicalMemory {
+   |            ------------------ field in this struct
+...
+75 |     long_term: std::sync::RwLock<HashMap<String, Vec<MemoryEntry>>>,
+   |     ^^^^^^^^^
+
+warning: field `timeout` is never read
+   --> crates\carpai-core\src\completion\engine.rs:132:5
+    |
+128 | pub struct LocalCompletionProvider {
+    |            ----------------------- field in this struct
+...
+132 |     timeout: Duration,
+    |     ^^^^^^^
+
+warning: field `health_check_interval` is never read
+  --> crates\carpai-core\src\completion\fallback.rs:89:5
+   |
+85 | pub struct AutoFallbackRouter {
+   |            ------------------ field in this struct
+...
+89 |     health_check_interval: Duration,
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `session_id` is never read
+    --> crates\carpai-core\src\tools\mcp.rs:1163:5
+     |
+1159 | pub struct McpManager {
+     |            ---------- field in this struct
+...
+1163 |     session_id: String,
+     |     ^^^^^^^^^^
+
+warning: field `workspace` is never read
+  --> crates\carpai-core\src\refactoring\verify_pipeline.rs:60:5
+   |
+59 | struct AstRenamer {
+   |        ---------- field in this struct
+60 |     workspace: PathBuf,
+   |     ^^^^^^^^^
+
+warning: field `cache_ttl_seconds` is never read
+  --> crates\carpai-core\src\analysis\classifier.rs:65:5
+   |
+60 | pub struct LlmClassifier {
+   |            ------------- field in this struct
+...
+65 |     cache_ttl_seconds: u64,
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: `LlmClassifier` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code
+ analysis
+
+warning: field `auto_inject` is never read
+  --> crates\carpai-core\src\analysis\lsp_feedback.rs:48:5
+   |
+44 | pub struct LspFeedbackEngine {
+   |            ----------------- field in this struct
+...
+48 |     auto_inject: bool,
+   |     ^^^^^^^^^^^
+
+warning: fields `name` and `categories` are never read
+  --> crates\carpai-core\src\analysis\tool_profile.rs:58:5
+   |
+57 | pub struct ToolProfile {
+   |            ----------- fields in this struct
+58 |     name: String,
+   |     ^^^^
+59 |     roles: HashSet<AgentRole>,
+60 |     categories: HashSet<ToolCategory>,
+   |     ^^^^^^^^^^
+
+warning: method `complete` is never used
+   --> crates\carpai-core\src\performance\concurrency.rs:105:14
+    |
+ 85 | impl RequestMerger {
+    | ------------------ method in this implementation
+...
+105 |     async fn complete(&mut self, key: u64, result: String) {
+    |              ^^^^^^^^
+
+warning: field `workspace_root` is never read
+  --> crates\carpai-core\src\lsp_engine.rs:93:5
+   |
+92 | pub struct LspEngine {
+   |            --------- field in this struct
+93 |     workspace_root: PathBuf,
+   |     ^^^^^^^^^^^^^^
+
+warning: associated items `send_rpc_and_read_response`, `read_next_message`, and `send_initialize` are never used
+   --> crates\carpai-core\src\lsp_engine.rs:165:14
+    |
+103 | impl LspEngine {
+    | -------------- associated items in this implementation
+...
+165 |     async fn send_rpc_and_read_response(
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+197 |     async fn read_next_message(stdout: &mut tokio::process::ChildStdout) -> Result<serde_json::Value, String> {
+    |              ^^^^^^^^^^^^^^^^^
+...
+221 |     async fn send_initialize(&self, instance: &LsInstance) -> Result<(), String> {
+    |              ^^^^^^^^^^^^^^^
+
+warning: unused return value of `Box::<T>::into_raw` that must be used
+  --> crates\carpai-core\src\platform\platform_info.rs:23:25
+   |
+23 |                         Box::into_raw(Box::new(()));
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: losing the pointer will leak memory
+   = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+   |
+23 |                         let _ = Box::into_raw(Box::new(()));
+   |                         +++++++
+
+warning: `carpai-core` (lib) generated 16 warnings
+    Checking carpai-build-support v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-build-support)
+    Checking carpai v1.0.0 (D:\studying\Codecargo\CarpAI)
+error[E0583]: file not found for module `update`
+  --> src\lib.rs:18:1
+   |
+18 | pub mod update;
+   | ^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `update`, create file "src\update.rs" or "src\update\mod.rs"
+   = note: if there is a `mod update` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0761]: file for module `transport` found at both "src\transport.rs" and "src\transport\mod.rs"
+  --> src\lib.rs:48:1
+   |
+48 | pub mod transport;
+   | ^^^^^^^^^^^^^^^^^^
+   |
+   = help: delete or rename one of them to remove the ambiguity
+
+error[E0583]: file not found for module `args`
+ --> src\cli\mod.rs:1:1
+  |
+1 | pub mod args;
+  | ^^^^^^^^^^^^^
+  |
+  = help: to create the module `args`, create file "src\cli\args.rs" or "src\cli\args\mod.rs"
+  = note: if there is a `mod args` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `commands`
+ --> src\cli\mod.rs:3:1
+  |
+3 | pub mod commands;
+  | ^^^^^^^^^^^^^^^^^
+  |
+  = help: to create the module `commands`, create file "src\cli\commands.rs" or "src\cli\commands\mod.rs"
+  = note: if there is a `mod commands` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `dispatch`
+ --> src\cli\mod.rs:5:1
+  |
+5 | pub mod dispatch;
+  | ^^^^^^^^^^^^^^^^^
+  |
+  = help: to create the module `dispatch`, create file "src\cli\dispatch.rs" or "src\cli\dispatch\mod.rs"
+  = note: if there is a `mod dispatch` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `scriptable`
+  --> src\cli\login.rs:14:1
+   |
+14 | mod scriptable;
+   | ^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `scriptable`, create file "src\cli\login\scriptable.rs" or "src\cli\login\scriptable\mo
+d.rs"
+   = note: if there is a `mod scriptable` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `output`
+ --> src\cli\mod.rs:9:1
+  |
+9 | pub mod output;
+  | ^^^^^^^^^^^^^^^
+  |
+  = help: to create the module `output`, create file "src\cli\output.rs" or "src\cli\output\mod.rs"
+  = note: if there is a `mod output` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `external_auth`
+  --> src\cli\provider_init.rs:18:1
+   |
+18 | mod external_auth;
+   | ^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `external_auth`, create file "src\cli\provider_init\external_auth.rs" or "src\cli\provi
+der_init\external_auth\mod.rs"
+   = note: if there is a `mod external_auth` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `startup`
+  --> src\cli\mod.rs:12:1
+   |
+12 | pub mod startup;
+   | ^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `startup`, create file "src\cli\startup.rs" or "src\cli\startup\mod.rs"
+   = note: if there is a `mod startup` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `terminal`
+  --> src\cli\mod.rs:13:1
+   |
+13 | pub mod terminal;
+   | ^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `terminal`, create file "src\cli\terminal.rs" or "src\cli\terminal\mod.rs"
+   = note: if there is a `mod terminal` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `tui_launch`
+  --> src\cli\mod.rs:14:1
+   |
+14 | pub mod tui_launch;
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `tui_launch`, create file "src\cli\tui_launch.rs" or "src\cli\tui_launch\mod.rs"
+   = note: if there is a `mod tui_launch` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `cli_flags`
+  --> src\cli\mod.rs:33:1
+   |
+33 | pub mod cli_flags;
+   | ^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `cli_flags`, create file "src\cli\cli_flags.rs" or "src\cli\cli_flags\mod.rs"
+   = note: if there is a `mod cli_flags` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `account_picker`
+ --> src\tui\mod.rs:1:1
+  |
+1 | pub mod account_picker;
+  | ^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: to create the module `account_picker`, create file "src\tui\account_picker.rs" or "src\tui\account_picker\mod
+.rs"
+  = note: if there is a `mod account_picker` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `auth`
+  --> src\tui\app.rs:52:1
+   |
+52 | mod auth;
+   | ^^^^^^^^^
+   |
+   = help: to create the module `auth`, create file "src\tui\app\auth.rs" or "src\tui\app\auth\mod.rs"
+   = note: if there is a `mod auth` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `auth_account_picker_saved_accounts`
+  --> src\tui\app.rs:53:1
+   |
+53 | mod auth_account_picker_saved_accounts;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `auth_account_picker_saved_accounts`, create file "src\tui\app\auth_account_picker_save
+d_accounts.rs" or "src\tui\app\auth_account_picker_saved_accounts\mod.rs"
+   = note: if there is a `mod auth_account_picker_saved_accounts` elsewhere in the crate already, import it with `use c
+rate::...` instead
+
+error[E0583]: file not found for module `catchup`
+  --> src\tui\app.rs:54:1
+   |
+54 | mod catchup;
+   | ^^^^^^^^^^^^
+   |
+   = help: to create the module `catchup`, create file "src\tui\app\catchup.rs" or "src\tui\app\catchup\mod.rs"
+   = note: if there is a `mod catchup` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `commands`
+  --> src\tui\app.rs:55:1
+   |
+55 | mod commands;
+   | ^^^^^^^^^^^^^
+   |
+   = help: to create the module `commands`, create file "src\tui\app\commands.rs" or "src\tui\app\commands\mod.rs"
+   = note: if there is a `mod commands` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `commands_improve`
+  --> src\tui\app.rs:56:1
+   |
+56 | mod commands_improve;
+   | ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `commands_improve`, create file "src\tui\app\commands_improve.rs" or "src\tui\app\comma
+nds_improve\mod.rs"
+   = note: if there is a `mod commands_improve` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `commands_overnight`
+  --> src\tui\app.rs:57:1
+   |
+57 | mod commands_overnight;
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `commands_overnight`, create file "src\tui\app\commands_overnight.rs" or "src\tui\app\c
+ommands_overnight\mod.rs"
+   = note: if there is a `mod commands_overnight` elsewhere in the crate already, import it with `use crate::...` inste
+ad
+
+error[E0583]: file not found for module `commands_review`
+  --> src\tui\app.rs:58:1
+   |
+58 | mod commands_review;
+   | ^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `commands_review`, create file "src\tui\app\commands_review.rs" or "src\tui\app\command
+s_review\mod.rs"
+   = note: if there is a `mod commands_review` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `conversation_state`
+  --> src\tui\app.rs:59:1
+   |
+59 | mod conversation_state;
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `conversation_state`, create file "src\tui\app\conversation_state.rs" or "src\tui\app\c
+onversation_state\mod.rs"
+   = note: if there is a `mod conversation_state` elsewhere in the crate already, import it with `use crate::...` inste
+ad
+
+error[E0583]: file not found for module `copy_selection`
+  --> src\tui\app.rs:60:1
+   |
+60 | mod copy_selection;
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `copy_selection`, create file "src\tui\app\copy_selection.rs" or "src\tui\app\copy_sele
+ction\mod.rs"
+   = note: if there is a `mod copy_selection` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `debug`
+  --> src\tui\app.rs:61:1
+   |
+61 | mod debug;
+   | ^^^^^^^^^^
+   |
+   = help: to create the module `debug`, create file "src\tui\app\debug.rs" or "src\tui\app\debug\mod.rs"
+   = note: if there is a `mod debug` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `dictation`
+  --> src\tui\app.rs:62:1
+   |
+62 | mod dictation;
+   | ^^^^^^^^^^^^^^
+   |
+   = help: to create the module `dictation`, create file "src\tui\app\dictation.rs" or "src\tui\app\dictation\mod.rs"
+   = note: if there is a `mod dictation` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `event_wrappers`
+  --> src\tui\app.rs:63:1
+   |
+63 | mod event_wrappers;
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `event_wrappers`, create file "src\tui\app\event_wrappers.rs" or "src\tui\app\event_wra
+ppers\mod.rs"
+   = note: if there is a `mod event_wrappers` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `handterm_native_scroll`
+  --> src\tui\app.rs:64:1
+   |
+64 | mod handterm_native_scroll;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `handterm_native_scroll`, create file "src\tui\app\handterm_native_scroll.rs" or "src\t
+ui\app\handterm_native_scroll\mod.rs"
+   = note: if there is a `mod handterm_native_scroll` elsewhere in the crate already, import it with `use crate::...` i
+nstead
+
+error[E0583]: file not found for module `helpers`
+  --> src\tui\app.rs:65:1
+   |
+65 | mod helpers;
+   | ^^^^^^^^^^^^
+   |
+   = help: to create the module `helpers`, create file "src\tui\app\helpers.rs" or "src\tui\app\helpers\mod.rs"
+   = note: if there is a `mod helpers` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `inline_interactive`
+  --> src\tui\app.rs:66:1
+   |
+66 | mod inline_interactive;
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `inline_interactive`, create file "src\tui\app\inline_interactive.rs" or "src\tui\app\i
+nline_interactive\mod.rs"
+   = note: if there is a `mod inline_interactive` elsewhere in the crate already, import it with `use crate::...` inste
+ad
+
+error[E0583]: file not found for module `input`
+  --> src\tui\app.rs:67:1
+   |
+67 | mod input;
+   | ^^^^^^^^^^
+   |
+   = help: to create the module `input`, create file "src\tui\app\input.rs" or "src\tui\app\input\mod.rs"
+   = note: if there is a `mod input` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `input_help`
+  --> src\tui\app.rs:68:1
+   |
+68 | mod input_help;
+   | ^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `input_help`, create file "src\tui\app\input_help.rs" or "src\tui\app\input_help\mod.rs
+"
+   = note: if there is a `mod input_help` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `local`
+  --> src\tui\app.rs:69:1
+   |
+69 | mod local;
+   | ^^^^^^^^^^
+   |
+   = help: to create the module `local`, create file "src\tui\app\local.rs" or "src\tui\app\local\mod.rs"
+   = note: if there is a `mod local` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `misc_ui`
+  --> src\tui\app.rs:70:1
+   |
+70 | mod misc_ui;
+   | ^^^^^^^^^^^^
+   |
+   = help: to create the module `misc_ui`, create file "src\tui\app\misc_ui.rs" or "src\tui\app\misc_ui\mod.rs"
+   = note: if there is a `mod misc_ui` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `model_context`
+  --> src\tui\app.rs:71:1
+   |
+71 | mod model_context;
+   | ^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `model_context`, create file "src\tui\app\model_context.rs" or "src\tui\app\model_conte
+xt\mod.rs"
+   = note: if there is a `mod model_context` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `navigation`
+  --> src\tui\app.rs:72:1
+   |
+72 | mod navigation;
+   | ^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `navigation`, create file "src\tui\app\navigation.rs" or "src\tui\app\navigation\mod.rs
+"
+   = note: if there is a `mod navigation` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `observe`
+  --> src\tui\app.rs:73:1
+   |
+73 | mod observe;
+   | ^^^^^^^^^^^^
+   |
+   = help: to create the module `observe`, create file "src\tui\app\observe.rs" or "src\tui\app\observe\mod.rs"
+   = note: if there is a `mod observe` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `remote`
+  --> src\tui\app.rs:74:1
+   |
+74 | mod remote;
+   | ^^^^^^^^^^^
+   |
+   = help: to create the module `remote`, create file "src\tui\app\remote.rs" or "src\tui\app\remote\mod.rs"
+   = note: if there is a `mod remote` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `remote_notifications`
+  --> src\tui\app.rs:75:1
+   |
+75 | mod remote_notifications;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `remote_notifications`, create file "src\tui\app\remote_notifications.rs" or "src\tui\a
+pp\remote_notifications\mod.rs"
+   = note: if there is a `mod remote_notifications` elsewhere in the crate already, import it with `use crate::...` ins
+tead
+
+error[E0583]: file not found for module `replay`
+  --> src\tui\app.rs:76:1
+   |
+76 | mod replay;
+   | ^^^^^^^^^^^
+   |
+   = help: to create the module `replay`, create file "src\tui\app\replay.rs" or "src\tui\app\replay\mod.rs"
+   = note: if there is a `mod replay` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `run_shell`
+  --> src\tui\app.rs:77:1
+   |
+77 | mod run_shell;
+   | ^^^^^^^^^^^^^^
+   |
+   = help: to create the module `run_shell`, create file "src\tui\app\run_shell.rs" or "src\tui\app\run_shell\mod.rs"
+   = note: if there is a `mod run_shell` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `runtime_memory`
+  --> src\tui\app.rs:78:1
+   |
+78 | mod runtime_memory;
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `runtime_memory`, create file "src\tui\app\runtime_memory.rs" or "src\tui\app\runtime_m
+emory\mod.rs"
+   = note: if there is a `mod runtime_memory` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `split_view`
+  --> src\tui\app.rs:79:1
+   |
+79 | mod split_view;
+   | ^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `split_view`, create file "src\tui\app\split_view.rs" or "src\tui\app\split_view\mod.rs
+"
+   = note: if there is a `mod split_view` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `state_ui`
+  --> src\tui\app.rs:80:1
+   |
+80 | mod state_ui;
+   | ^^^^^^^^^^^^^
+   |
+   = help: to create the module `state_ui`, create file "src\tui\app\state_ui.rs" or "src\tui\app\state_ui\mod.rs"
+   = note: if there is a `mod state_ui` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `state_ui_input_helpers`
+  --> src\tui\app.rs:81:1
+   |
+81 | mod state_ui_input_helpers;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `state_ui_input_helpers`, create file "src\tui\app\state_ui_input_helpers.rs" or "src\t
+ui\app\state_ui_input_helpers\mod.rs"
+   = note: if there is a `mod state_ui_input_helpers` elsewhere in the crate already, import it with `use crate::...` i
+nstead
+
+error[E0583]: file not found for module `state_ui_maintenance`
+  --> src\tui\app.rs:82:1
+   |
+82 | mod state_ui_maintenance;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `state_ui_maintenance`, create file "src\tui\app\state_ui_maintenance.rs" or "src\tui\a
+pp\state_ui_maintenance\mod.rs"
+   = note: if there is a `mod state_ui_maintenance` elsewhere in the crate already, import it with `use crate::...` ins
+tead
+
+error[E0583]: file not found for module `state_ui_messages`
+  --> src\tui\app.rs:83:1
+   |
+83 | mod state_ui_messages;
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `state_ui_messages`, create file "src\tui\app\state_ui_messages.rs" or "src\tui\app\sta
+te_ui_messages\mod.rs"
+   = note: if there is a `mod state_ui_messages` elsewhere in the crate already, import it with `use crate::...` instea
+d
+
+error[E0583]: file not found for module `state_ui_runtime`
+  --> src\tui\app.rs:84:1
+   |
+84 | mod state_ui_runtime;
+   | ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `state_ui_runtime`, create file "src\tui\app\state_ui_runtime.rs" or "src\tui\app\state
+_ui_runtime\mod.rs"
+   = note: if there is a `mod state_ui_runtime` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `state_ui_storage`
+  --> src\tui\app.rs:85:1
+   |
+85 | mod state_ui_storage;
+   | ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `state_ui_storage`, create file "src\tui\app\state_ui_storage.rs" or "src\tui\app\state
+_ui_storage\mod.rs"
+   = note: if there is a `mod state_ui_storage` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `todos_view`
+  --> src\tui\app.rs:86:1
+   |
+86 | mod todos_view;
+   | ^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `todos_view`, create file "src\tui\app\todos_view.rs" or "src\tui\app\todos_view\mod.rs
+"
+   = note: if there is a `mod todos_view` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `tui_lifecycle`
+  --> src\tui\app.rs:87:1
+   |
+87 | mod tui_lifecycle;
+   | ^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `tui_lifecycle`, create file "src\tui\app\tui_lifecycle.rs" or "src\tui\app\tui_lifecyc
+le\mod.rs"
+   = note: if there is a `mod tui_lifecycle` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `tui_lifecycle_runtime`
+  --> src\tui\app.rs:88:1
+   |
+88 | mod tui_lifecycle_runtime;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `tui_lifecycle_runtime`, create file "src\tui\app\tui_lifecycle_runtime.rs" or "src\tui
+\app\tui_lifecycle_runtime\mod.rs"
+   = note: if there is a `mod tui_lifecycle_runtime` elsewhere in the crate already, import it with `use crate::...` in
+stead
+
+error[E0583]: file not found for module `tui_state`
+  --> src\tui\app.rs:89:1
+   |
+89 | mod tui_state;
+   | ^^^^^^^^^^^^^^
+   |
+   = help: to create the module `tui_state`, create file "src\tui\app\tui_state.rs" or "src\tui\app\tui_state\mod.rs"
+   = note: if there is a `mod tui_state` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `turn`
+  --> src\tui\app.rs:90:1
+   |
+90 | mod turn;
+   | ^^^^^^^^^
+   |
+   = help: to create the module `turn`, create file "src\tui\app\turn.rs" or "src\tui\app\turn\mod.rs"
+   = note: if there is a `mod turn` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `turn_memory`
+  --> src\tui\app.rs:91:1
+   |
+91 | mod turn_memory;
+   | ^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `turn_memory`, create file "src\tui\app\turn_memory.rs" or "src\tui\app\turn_memory\mod
+.rs"
+   = note: if there is a `mod turn_memory` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `ui_blocks`
+ --> src\tui\mod.rs:3:1
+  |
+3 | pub mod ui_blocks;
+  | ^^^^^^^^^^^^^^^^^^
+  |
+  = help: to create the module `ui_blocks`, create file "src\tui\ui_blocks.rs" or "src\tui\ui_blocks\mod.rs"
+  = note: if there is a `mod ui_blocks` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `ui_context_actions`
+ --> src\tui\mod.rs:4:1
+  |
+4 | pub mod ui_context_actions;
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: to create the module `ui_context_actions`, create file "src\tui\ui_context_actions.rs" or "src\tui\ui_context
+_actions\mod.rs"
+  = note: if there is a `mod ui_context_actions` elsewhere in the crate already, import it with `use crate::...` instea
+d
+
+error[E0583]: file not found for module `ui_actions`
+ --> src\tui\mod.rs:5:1
+  |
+5 | pub mod ui_actions;
+  | ^^^^^^^^^^^^^^^^^^^
+  |
+  = help: to create the module `ui_actions`, create file "src\tui\ui_actions.rs" or "src\tui\ui_actions\mod.rs"
+  = note: if there is a `mod ui_actions` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `ui_streaming`
+ --> src\tui\mod.rs:6:1
+  |
+6 | pub mod ui_streaming;
+  | ^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: to create the module `ui_streaming`, create file "src\tui\ui_streaming.rs" or "src\tui\ui_streaming\mod.rs"
+  = note: if there is a `mod ui_streaming` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `ui_blocks_integration`
+ --> src\tui\mod.rs:7:1
+  |
+7 | pub mod ui_blocks_integration;
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: to create the module `ui_blocks_integration`, create file "src\tui\ui_blocks_integration.rs" or "src\tui\ui_b
+locks_integration\mod.rs"
+  = note: if there is a `mod ui_blocks_integration` elsewhere in the crate already, import it with `use crate::...` ins
+tead
+
+error[E0583]: file not found for module `ui_actions_integration`
+ --> src\tui\mod.rs:8:1
+  |
+8 | pub mod ui_actions_integration;
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: to create the module `ui_actions_integration`, create file "src\tui\ui_actions_integration.rs" or "src\tui\ui
+_actions_integration\mod.rs"
+  = note: if there is a `mod ui_actions_integration` elsewhere in the crate already, import it with `use crate::...` in
+stead
+
+error[E0583]: file not found for module `completion_helper`
+ --> src\tui\mod.rs:9:1
+  |
+9 | pub mod completion_helper;
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: to create the module `completion_helper`, create file "src\tui\completion_helper.rs" or "src\tui\completion_h
+elper\mod.rs"
+  = note: if there is a `mod completion_helper` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `ui_timeline`
+  --> src\tui\mod.rs:16:1
+   |
+16 | mod ui_timeline;
+   | ^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `ui_timeline`, create file "src\tui\ui_timeline.rs" or "src\tui\ui_timeline\mod.rs"
+   = note: if there is a `mod ui_timeline` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `backend`
+  --> src\tui\mod.rs:17:1
+   |
+17 | pub mod backend;
+   | ^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `backend`, create file "src\tui\backend.rs" or "src\tui\backend\mod.rs"
+   = note: if there is a `mod backend` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `color_support`
+  --> src\tui\mod.rs:18:1
+   |
+18 | pub(crate) mod color_support;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `color_support`, create file "src\tui\color_support.rs" or "src\tui\color_support\mod.r
+s"
+   = note: if there is a `mod color_support` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `core`
+  --> src\tui\mod.rs:19:1
+   |
+19 | mod core;
+   | ^^^^^^^^^
+   |
+   = help: to create the module `core`, create file "src\tui\core.rs" or "src\tui\core\mod.rs"
+   = note: if there is a `mod core` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `generated_image`
+  --> src\tui\mod.rs:20:1
+   |
+20 | mod generated_image;
+   | ^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `generated_image`, create file "src\tui\generated_image.rs" or "src\tui\generated_image
+\mod.rs"
+   = note: if there is a `mod generated_image` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `image`
+  --> src\tui\mod.rs:21:1
+   |
+21 | pub mod image;
+   | ^^^^^^^^^^^^^^
+   |
+   = help: to create the module `image`, create file "src\tui\image.rs" or "src\tui\image\mod.rs"
+   = note: if there is a `mod image` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `info_widget`
+  --> src\tui\mod.rs:22:1
+   |
+22 | pub mod info_widget;
+   | ^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `info_widget`, create file "src\tui\info_widget.rs" or "src\tui\info_widget\mod.rs"
+   = note: if there is a `mod info_widget` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `info_widget_layout`
+  --> src\tui\mod.rs:23:1
+   |
+23 | mod info_widget_layout;
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `info_widget_layout`, create file "src\tui\info_widget_layout.rs" or "src\tui\info_widg
+et_layout\mod.rs"
+   = note: if there is a `mod info_widget_layout` elsewhere in the crate already, import it with `use crate::...` inste
+ad
+
+error[E0583]: file not found for module `info_widget_overview`
+  --> src\tui\mod.rs:24:1
+   |
+24 | mod info_widget_overview;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `info_widget_overview`, create file "src\tui\info_widget_overview.rs" or "src\tui\info_
+widget_overview\mod.rs"
+   = note: if there is a `mod info_widget_overview` elsewhere in the crate already, import it with `use crate::...` ins
+tead
+
+error[E0583]: file not found for module `keybind`
+  --> src\tui\mod.rs:25:1
+   |
+25 | mod keybind;
+   | ^^^^^^^^^^^^
+   |
+   = help: to create the module `keybind`, create file "src\tui\keybind.rs" or "src\tui\keybind\mod.rs"
+   = note: if there is a `mod keybind` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `layout_utils`
+  --> src\tui\mod.rs:26:1
+   |
+26 | mod layout_utils;
+   | ^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `layout_utils`, create file "src\tui\layout_utils.rs" or "src\tui\layout_utils\mod.rs"
+   = note: if there is a `mod layout_utils` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `login_picker`
+  --> src\tui\mod.rs:27:1
+   |
+27 | pub mod login_picker;
+   | ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `login_picker`, create file "src\tui\login_picker.rs" or "src\tui\login_picker\mod.rs"
+   = note: if there is a `mod login_picker` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `markdown`
+  --> src\tui\mod.rs:28:1
+   |
+28 | pub mod markdown;
+   | ^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `markdown`, create file "src\tui\markdown.rs" or "src\tui\markdown\mod.rs"
+   = note: if there is a `mod markdown` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `memory_profile`
+  --> src\tui\mod.rs:29:1
+   |
+29 | mod memory_profile;
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `memory_profile`, create file "src\tui\memory_profile.rs" or "src\tui\memory_profile\mo
+d.rs"
+   = note: if there is a `mod memory_profile` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `mermaid`
+  --> src\tui\mod.rs:30:1
+   |
+30 | pub mod mermaid;
+   | ^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `mermaid`, create file "src\tui\mermaid.rs" or "src\tui\mermaid\mod.rs"
+   = note: if there is a `mod mermaid` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `permissions`
+  --> src\tui\mod.rs:31:1
+   |
+31 | pub mod permissions;
+   | ^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `permissions`, create file "src\tui\permissions.rs" or "src\tui\permissions\mod.rs"
+   = note: if there is a `mod permissions` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `render_integration`
+  --> src\tui\mod.rs:32:1
+   |
+32 | pub mod render_integration;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `render_integration`, create file "src\tui\render_integration.rs" or "src\tui\render_in
+tegration\mod.rs"
+   = note: if there is a `mod render_integration` elsewhere in the crate already, import it with `use crate::...` inste
+ad
+
+error[E0583]: file not found for module `remote_diff`
+  --> src\tui\mod.rs:33:1
+   |
+33 | mod remote_diff;
+   | ^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `remote_diff`, create file "src\tui\remote_diff.rs" or "src\tui\remote_diff\mod.rs"
+   = note: if there is a `mod remote_diff` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `screenshot`
+  --> src\tui\mod.rs:34:1
+   |
+34 | pub mod screenshot;
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `screenshot`, create file "src\tui\screenshot.rs" or "src\tui\screenshot\mod.rs"
+   = note: if there is a `mod screenshot` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `session_picker`
+  --> src\tui\mod.rs:35:1
+   |
+35 | pub mod session_picker;
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `session_picker`, create file "src\tui\session_picker.rs" or "src\tui\session_picker\mo
+d.rs"
+   = note: if there is a `mod session_picker` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `stream_buffer`
+  --> src\tui\mod.rs:36:1
+   |
+36 | mod stream_buffer;
+   | ^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `stream_buffer`, create file "src\tui\stream_buffer.rs" or "src\tui\stream_buffer\mod.r
+s"
+   = note: if there is a `mod stream_buffer` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `test_harness`
+  --> src\tui\mod.rs:37:1
+   |
+37 | pub mod test_harness;
+   | ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `test_harness`, create file "src\tui\test_harness.rs" or "src\tui\test_harness\mod.rs"
+   = note: if there is a `mod test_harness` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `ui`
+  --> src\tui\mod.rs:38:1
+   |
+38 | mod ui;
+   | ^^^^^^^
+   |
+   = help: to create the module `ui`, create file "src\tui\ui.rs" or "src\tui\ui\mod.rs"
+   = note: if there is a `mod ui` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `ui_diff`
+  --> src\tui\mod.rs:39:1
+   |
+39 | mod ui_diff;
+   | ^^^^^^^^^^^^
+   |
+   = help: to create the module `ui_diff`, create file "src\tui\ui_diff.rs" or "src\tui\ui_diff\mod.rs"
+   = note: if there is a `mod ui_diff` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `ui_json`
+  --> src\tui\mod.rs:40:1
+   |
+40 | pub mod ui_json;
+   | ^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `ui_json`, create file "src\tui\ui_json.rs" or "src\tui\ui_json\mod.rs"
+   = note: if there is a `mod ui_json` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `usage_overlay`
+  --> src\tui\mod.rs:41:1
+   |
+41 | pub mod usage_overlay;
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `usage_overlay`, create file "src\tui\usage_overlay.rs" or "src\tui\usage_overlay\mod.r
+s"
+   = note: if there is a `mod usage_overlay` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `visual_debug`
+  --> src\tui\mod.rs:42:1
+   |
+42 | pub mod visual_debug;
+   | ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `visual_debug`, create file "src\tui\visual_debug.rs" or "src\tui\visual_debug\mod.rs"
+   = note: if there is a `mod visual_debug` elsewhere in the crate already, import it with `use crate::...` instead
+
+error[E0583]: file not found for module `workspace_client`
+  --> src\tui\mod.rs:43:1
+   |
+43 | pub mod workspace_client;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: to create the module `workspace_client`, create file "src\tui\workspace_client.rs" or "src\tui\workspace_cli
+ent\mod.rs"
+   = note: if there is a `mod workspace_client` elsewhere in the crate already, import it with `use crate::...` instead
+
+error: environment variable `JCODE_VERSION` not defined at compile time
+  --> src\agent\environment.rs:85:29
+   |
+85 |             carpai_version: env!("JCODE_VERSION").to_string(),
+   |                             ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `std::env::var("JCODE_VERSION")` to read the variable at run time
+
+error: environment variable `JCODE_VERSION` not defined at compile time
+   --> src\tool\selfdev\reload.rs:259:30
+    |
+259 |         let version_before = env!("JCODE_VERSION").to_string();
+    |                              ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: use `std::env::var("JCODE_VERSION")` to read the variable at run time
+
+error: environment variable `JCODE_VERSION` not defined at compile time
+ --> src\tool\selfdev\status.rs:9:58
+  |
+9 |     status.push_str(&format!("**Running:** carpai {}\n", env!("JCODE_VERSION")));
+  |                                                          ^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: use `std::env::var("JCODE_VERSION")` to read the variable at run time
+
+error: environment variable `JCODE_VERSION` not defined at compile time
+  --> src\slash_command\utils.rs:57:70
+   |
+57 |                 eprintln!("\n🏥 Diagnostics\n  Ver: {}\n  CWD: {}\n", env!("JCODE_VERSION"), cwd.display());
+   |                                                                       ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `std::env::var("JCODE_VERSION")` to read the variable at run time
+
+error: environment variable `JCODE_VERSION` not defined at compile time
+   --> src\cli\hot_exec.rs:339:27
+    |
+339 |             let current = env!("JCODE_VERSION");
+    |                           ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: use `std::env::var("JCODE_VERSION")` to read the variable at run time
+
+error: environment variable `JCODE_VERSION` not defined at compile time
+   --> src\cli\hot_exec.rs:383:72
+    |
+383 |             update::print_centered(&format!("Already up to date ({})", env!("JCODE_VERSION")));
+    |                                                                        ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: use `std::env::var("JCODE_VERSION")` to read the variable at run time
+
+error: environment variable `JCODE_VERSION` not defined at compile time
+   --> src\cli\hot_exec.rs:490:21
+    |
+490 |                     env!("JCODE_VERSION"),
+    |                     ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: use `std::env::var("JCODE_VERSION")` to read the variable at run time
+
+error: environment variable `JCODE_VERSION` not defined at compile time
+   --> src\cli\hot_exec.rs:505:76
+    |
+505 |                 update::print_centered(&format!("Already up to date ({})", env!("JCODE_VERSION")));
+    |                                                                            ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: use `std::env::var("JCODE_VERSION")` to read the variable at run time
+
+error: environment variable `JCODE_VERSION` not defined at compile time
+   --> src\cli\slash_commands.rs:613:20
+    |
+613 |         "version": env!("JCODE_VERSION"),
+    |                    ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: use `std::env::var("JCODE_VERSION")` to read the variable at run time
+
+error: environment variable `JCODE_VERSION` not defined at compile time
+  --> src\cli\management_commands.rs:25:27
+   |
+25 |     let current_version = env!("JCODE_VERSION");
+   |                           ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `std::env::var("JCODE_VERSION")` to read the variable at run time
+
+error: environment variable `JCODE_VERSION` not defined at compile time
+  --> src\cli\management_commands.rs:53:27
+   |
+53 |     let current_version = env!("JCODE_VERSION");
+   |                           ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `std::env::var("JCODE_VERSION")` to read the variable at run time
+
+error: environment variable `JCODE_VERSION` not defined at compile time
+  --> src\cli\management_commands.rs:71:8
+   |
+71 |     Ok(env!("JCODE_VERSION").to_string())
+   |        ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `std::env::var("JCODE_VERSION")` to read the variable at run time
+
+error: environment variable `JCODE_VERSION` not defined at compile time
+   --> src\gateway.rs:366:28
+    |
+366 |                 "version": env!("JCODE_VERSION"),
+    |                            ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: use `std::env::var("JCODE_VERSION")` to read the variable at run time
+
+error: environment variable `JCODE_VERSION` not defined at compile time
+   --> src\gateway.rs:459:27
+    |
+459 |         "server_version": env!("JCODE_VERSION"),
+    |                           ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: use `std::env::var("JCODE_VERSION")` to read the variable at run time
+
+error: environment variable `JCODE_VERSION` not defined at compile time
+   --> src\prototype\mod.rs:838:32
+    |
+838 |             generator_version: env!("JCODE_VERSION").to_string(),
+    |                                ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: use `std::env::var("JCODE_VERSION")` to read the variable at run time
+
+error: environment variable `JCODE_VERSION` not defined at compile time
+   --> src\prompt.rs:409:9
+    |
+409 |         env!("JCODE_VERSION"),
+    |         ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: use `std::env::var("JCODE_VERSION")` to read the variable at run time
+
+error: environment variable `JCODE_GIT_HASH` not defined at compile time
+   --> src\prompt.rs:410:9
+    |
+410 |         env!("JCODE_GIT_HASH")
+    |         ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: use `std::env::var("JCODE_GIT_HASH")` to read the variable at run time
+
+error[E0432]: unresolved import `carpai_core`
+  --> src\lib.rs:16:9
+   |
+16 | pub use carpai_core::platform as core;
+   |         ^^^^^^^^^^^ use of unresolved module or unlinked crate `carpai_core`
+   |
+   = help: if you wanted to use a crate named `carpai_core`, use `cargo add carpai_core` to add it to your `Cargo.toml`
+
+error[E0432]: unresolved import `carpai_core`
+  --> src\lib.rs:17:9
+   |
+17 | pub use carpai_core::id;
+   |         ^^^^^^^^^^^ use of unresolved module or unlinked crate `carpai_core`
+   |
+   = help: if you wanted to use a crate named `carpai_core`, use `cargo add carpai_core` to add it to your `Cargo.toml`
+
+error[E0432]: unresolved import `carpai_core`
+  --> src\lib.rs:19:9
+   |
+19 | pub use carpai_core::utils;
+   |         ^^^^^^^^^^^ use of unresolved module or unlinked crate `carpai_core`
+   |
+   = help: if you wanted to use a crate named `carpai_core`, use `cargo add carpai_core` to add it to your `Cargo.toml`
+
+error[E0432]: unresolved import `crate::logging`
+   --> src\agent\environment.rs:2:5
+    |
+  2 | use crate::logging;
+    |     ^^^^^^^^^^^^^^ no `logging` in the root
+    |
+note: found an item that was configured out
+   --> src\lib.rs:109:9
+    |
+108 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+109 | pub mod logging;
+    |         ^^^^^^^
+
+error[E0432]: unresolved import `crate::logging`
+   --> src\agent\interrupts.rs:2:5
+    |
+  2 | use crate::logging;
+    |     ^^^^^^^^^^^^^^ no `logging` in the root
+    |
+note: found an item that was configured out
+   --> src\lib.rs:109:9
+    |
+108 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+109 | pub mod logging;
+    |         ^^^^^^^
+
+error[E0432]: unresolved import `crate::protocol`
+  --> src\agent\interrupts.rs:4:12
+   |
+ 4 | use crate::protocol::ServerEvent;
+   |            ^^^^^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:50:9
+   |
+49 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+50 | pub mod protocol;
+   |         ^^^^^^^^
+help: a similar path exists
+   |
+ 4 | use crate::dap::protocol::ServerEvent;
+   |            +++++
+
+error[E0432]: unresolved import `crate::logging`
+   --> src\agent\prompting.rs:2:5
+    |
+  2 | use crate::logging;
+    |     ^^^^^^^^^^^^^^ no `logging` in the root
+    |
+note: found an item that was configured out
+   --> src\lib.rs:109:9
+    |
+108 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+109 | pub mod logging;
+    |         ^^^^^^^
+
+error[E0432]: unresolved import `crate::protocol`
+  --> src\agent\streaming.rs:2:12
+   |
+ 2 | use crate::protocol::ServerEvent;
+   |            ^^^^^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:50:9
+   |
+49 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+50 | pub mod protocol;
+   |         ^^^^^^^^
+help: a similar path exists
+   |
+ 2 | use crate::dap::protocol::ServerEvent;
+   |            +++++
+
+error[E0432]: unresolved import `crate::logging`
+   --> src\agent\turn_strategy.rs:3:5
+    |
+  3 | use crate::logging;
+    |     ^^^^^^^^^^^^^^ no `logging` in the root
+    |
+note: found an item that was configured out
+   --> src\lib.rs:109:9
+    |
+108 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+109 | pub mod logging;
+    |         ^^^^^^^
+
+error[E0433]: cannot find module or crate `jcode_compaction_core` in this scope
+  --> src\agent\turn_strategy.rs:54:13
+   |
+54 |         use jcode_compaction_core::micro_compact::MicroCompactor;
+   |             ^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_compaction_core`
+   |
+help: there is a crate or module with a similar name
+   |
+54 -         use jcode_compaction_core::micro_compact::MicroCompactor;
+54 +         use carpai_compaction_core::micro_compact::MicroCompactor;
+   |
+
+error[E0432]: unresolved import `jcode_message_types`
+ --> src\agent\turn_strategy.rs:5:5
+  |
+5 | use jcode_message_types::{Message, ToolDefinition};
+  |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_message_types`
+  |
+help: there is a crate or module with a similar name
+  |
+5 - use jcode_message_types::{Message, ToolDefinition};
+5 + use carpai_message_types::{Message, ToolDefinition};
+  |
+
+error[E0432]: unresolved import `crate::logging`
+   --> src\agent.rs:33:5
+    |
+ 33 | use crate::logging;
+    |     ^^^^^^^^^^^^^^ no `logging` in the root
+    |
+note: found an item that was configured out
+   --> src\lib.rs:109:9
+    |
+108 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+109 | pub mod logging;
+    |         ^^^^^^^
+
+error[E0432]: unresolved import `crate::protocol`
+  --> src\agent.rs:37:12
+   |
+37 | use crate::protocol::{HistoryMessage, ServerEvent};
+   |            ^^^^^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:50:9
+   |
+49 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+50 | pub mod protocol;
+   |         ^^^^^^^^
+help: a similar path exists
+   |
+37 | use crate::dap::protocol::{HistoryMessage, ServerEvent};
+   |            +++++
+
+error[E0432]: unresolved import `carpai_core`
+  --> src\lib.rs:71:9
+   |
+71 | pub use carpai_core::completion as code_completion;
+   |         ^^^^^^^^^^^ use of unresolved module or unlinked crate `carpai_core`
+   |
+   = help: if you wanted to use a crate named `carpai_core`, use `cargo add carpai_core` to add it to your `Cargo.toml`
+
+error[E0432]: unresolved import `jcode_memory_types`
+ --> src\memory_types.rs:1:9
+  |
+1 | pub use jcode_memory_types::*;
+  |         ^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_memory_types`
+  |
+help: there is a crate or module with a similar name
+  |
+1 - pub use jcode_memory_types::*;
+1 + pub use carpai_memory_types::*;
+  |
+
+error[E0432]: unresolved import `crate::logging`
+   --> src\tool\agentgrep.rs:5:13
+    |
+  5 | use crate::{logging, util};
+    |             ^^^^^^^ no `logging` in the root
+    |
+note: found an item that was configured out
+   --> src\lib.rs:109:9
+    |
+108 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+109 | pub mod logging;
+    |         ^^^^^^^
+
+error[E0432]: unresolved import `crate::protocol`
+  --> src\tool\communicate.rs:5:12
+   |
+ 5 | use crate::protocol::{
+   |            ^^^^^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:50:9
+   |
+49 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+50 | pub mod protocol;
+   |         ^^^^^^^^
+help: a similar path exists
+   |
+ 5 | use crate::dap::protocol::{
+   |            +++++
+
+error[E0432]: unresolved import `crate::protocol`
+  --> src\tool\communicate\transport.rs:1:12
+   |
+ 1 | use crate::protocol::{Request, ServerEvent};
+   |            ^^^^^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:50:9
+   |
+49 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+50 | pub mod protocol;
+   |         ^^^^^^^^
+help: a similar path exists
+   |
+ 1 | use crate::dap::protocol::{Request, ServerEvent};
+   |            +++++
+
+error[E0432]: unresolved import `crate::protocol`
+  --> src\tool\debug_socket.rs:6:12
+   |
+ 6 | use crate::protocol::{Request, ServerEvent};
+   |            ^^^^^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:50:9
+   |
+49 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+50 | pub mod protocol;
+   |         ^^^^^^^^
+help: a similar path exists
+   |
+ 6 | use crate::dap::protocol::{Request, ServerEvent};
+   |            +++++
+
+error[E0432]: unresolved import `crate::server`
+   --> src\tool\debug_socket.rs:7:5
+    |
+  7 | use crate::server;
+    |     ^^^^^^^^^^^^^ no `server` in the root
+    |
+note: found an item that was configured out
+   --> src\lib.rs:336:24
+    |
+335 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+336 | pub use carpai_server::server;
+    |                        ^^^^^^
+help: consider importing one of these modules instead
+    |
+  7 | use crate::dashboard::server;
+    |            +++++++++++
+  7 | use crate::mcp::server;
+    |            +++++
+
+error[E0432]: unresolved import `crate::auth`
+  --> src\tool\gmail.rs:7:12
+   |
+ 7 | use crate::auth::google;
+   |            ^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+help: a similar path exists
+   |
+ 7 | use crate::gateway::auth::google;
+   |            +++++++++
+
+error[E0432]: unresolved import `crate::protocol`
+  --> src\tool\selfdev\mod.rs:9:12
+   |
+ 9 | use crate::protocol::{ServerEvent, TranscriptMode};
+   |            ^^^^^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:50:9
+   |
+49 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+50 | pub mod protocol;
+   |         ^^^^^^^^
+help: a similar path exists
+   |
+ 9 | use crate::dap::protocol::{ServerEvent, TranscriptMode};
+   |            +++++
+
+error[E0432]: unresolved import `crate::server`
+   --> src\tool\selfdev\mod.rs:10:5
+    |
+ 10 | use crate::server;
+    |     ^^^^^^^^^^^^^ no `server` in the root
+    |
+note: found an item that was configured out
+   --> src\lib.rs:336:24
+    |
+335 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+336 | pub use carpai_server::server;
+    |                        ^^^^^^
+help: consider importing one of these modules instead
+    |
+ 10 | use crate::dashboard::server;
+    |            +++++++++++
+ 10 | use crate::mcp::server;
+    |            +++++
+
+error[E0432]: unresolved import `crate::logging`
+   --> src\tool\task.rs:4:5
+    |
+  4 | use crate::logging;
+    |     ^^^^^^^^^^^^^^ no `logging` in the root
+    |
+note: found an item that was configured out
+   --> src\lib.rs:109:9
+    |
+108 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+109 | pub mod logging;
+    |         ^^^^^^^
+
+error[E0432]: unresolved import `crate::protocol`
+  --> src\tool\task.rs:5:12
+   |
+ 5 | use crate::protocol::HistoryMessage;
+   |            ^^^^^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:50:9
+   |
+49 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+50 | pub mod protocol;
+   |         ^^^^^^^^
+help: a similar path exists
+   |
+ 5 | use crate::dap::protocol::HistoryMessage;
+   |            +++++
+
+error[E0432]: unresolved import `jcode_lock_manager`
+  --> src\tool\mod.rs:80:5
+   |
+80 | use jcode_lock_manager::Shared;
+   |     ^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_lock_manager`
+   |
+help: there is a crate or module with a similar name
+   |
+80 - use jcode_lock_manager::Shared;
+80 + use carpai_lock_manager::Shared;
+   |
+
+error[E0432]: unresolved import `jcode_message_types`
+  --> src\tool\mod.rs:81:5
+   |
+81 | use jcode_message_types::ToolDefinition;
+   |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_message_types`
+   |
+help: there is a crate or module with a similar name
+   |
+81 - use jcode_message_types::ToolDefinition;
+81 + use carpai_message_types::ToolDefinition;
+   |
+
+error[E0433]: cannot find module or crate `jcode_tool_core` in this scope
+  --> src\tool\mod.rs:87:9
+   |
+87 | pub use jcode_tool_core::permissions::{
+   |         ^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_tool_core`
+   |
+   = help: if you wanted to use a crate named `jcode_tool_core`, use `cargo add jcode_tool_core` to add it to your `Car
+go.toml`
+
+error[E0432]: unresolved import `jcode_tool_core`
+  --> src\tool\mod.rs:86:16
+   |
+86 | pub(crate) use jcode_tool_core::intent_schema_property;
+   |                ^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_tool_core`
+   |
+   = help: if you wanted to use a crate named `jcode_tool_core`, use `cargo add jcode_tool_core` to add it to your `Car
+go.toml`
+
+error[E0432]: unresolved import `jcode_tool_core`
+  --> src\tool\mod.rs:91:9
+   |
+91 | pub use jcode_tool_core::{
+   |         ^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_tool_core`
+   |
+   = help: if you wanted to use a crate named `jcode_tool_core`, use `cargo add jcode_tool_core` to add it to your `Car
+go.toml`
+
+error[E0432]: unresolved import `jcode_tool_types`
+  --> src\tool\mod.rs:95:9
+   |
+95 | pub use jcode_tool_types::{ToolImage, ToolOutput};
+   |         ^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_tool_types`
+   |
+   = help: if you wanted to use a crate named `jcode_tool_types`, use `cargo add jcode_tool_types` to add it to your `C
+argo.toml`
+
+error[E0432]: unresolved import `carpai_core`
+  --> src\lib.rs:93:9
+   |
+93 | pub use carpai_core::tools as core_tools;
+   |         ^^^^^^^^^^^ use of unresolved module or unlinked crate `carpai_core`
+   |
+   = help: if you wanted to use a crate named `carpai_core`, use `cargo add carpai_core` to add it to your `Cargo.toml`
+
+error[E0432]: unresolved import `jcode_session_types`
+ --> src\session\render.rs:3:9
+  |
+3 | pub use jcode_session_types::{
+  |         ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_session_types`
+  |
+help: there is a crate or module with a similar name
+  |
+3 - pub use jcode_session_types::{
+3 + pub use carpai_session_types::{
+  |
+
+error[E0432]: unresolved import `jcode_storage`
+ --> src\storage.rs:3:9
+  |
+3 | pub use jcode_storage::*;
+  |         ^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_storage`
+  |
+  = help: if you wanted to use a crate named `jcode_storage`, use `cargo add jcode_storage` to add it to your `Cargo.to
+ml`
+
+error[E0432]: unresolved import `crate::server`
+   --> src\cli\debug.rs:4:5
+    |
+  4 | use crate::server;
+    |     ^^^^^^^^^^^^^ no `server` in the root
+    |
+note: found an item that was configured out
+   --> src\lib.rs:336:24
+    |
+335 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+336 | pub use carpai_server::server;
+    |                        ^^^^^^
+help: consider importing one of these modules instead
+    |
+  4 | use crate::dashboard::server;
+    |            +++++++++++
+  4 | use crate::mcp::server;
+    |            +++++
+
+error[E0432]: unresolved import `crate::auth`
+  --> src\cli\login.rs:6:5
+   |
+ 6 | use crate::auth;
+   |     ^^^^^^^^^^^ no `auth` in the root
+   |
+note: these modules exist but are inaccessible
+  --> src\tui\app.rs:52:1
+   |
+52 | mod auth;
+   | ^^^^^^^^^ `crate::tui::app::auth`: not accessible
+   |
+  ::: src\gateway.rs:26:1
+   |
+26 | mod auth;
+   | ^^^^^^^^^ `crate::gateway::auth`: not accessible
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+
+error[E0432]: unresolved import `crate::auth`
+   --> src\cli\login.rs:587:16
+    |
+587 |     use crate::auth::azure;
+    |                ^^^^ unresolved import
+    |
+note: found an item that was configured out
+   --> src\lib.rs:56:9
+    |
+ 55 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+ 56 | pub mod auth;
+    |         ^^^^
+help: a similar path exists
+    |
+587 |     use crate::gateway::auth::azure;
+    |                +++++++++
+
+error[E0432]: unresolved import `crate::auth`
+  --> src\cli\provider_init.rs:5:5
+   |
+ 5 | use crate::auth;
+   |     ^^^^^^^^^^^ no `auth` in the root
+   |
+note: these modules exist but are inaccessible
+  --> src\tui\app.rs:52:1
+   |
+52 | mod auth;
+   | ^^^^^^^^^ `crate::tui::app::auth`: not accessible
+   |
+  ::: src\gateway.rs:26:1
+   |
+26 | mod auth;
+   | ^^^^^^^^^ `crate::gateway::auth`: not accessible
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+
+error[E0432]: unresolved import `crate::logging`
+   --> src\cli\selfdev.rs:5:20
+    |
+  5 | use crate::{build, logging, session, startup_profile};
+    |                    ^^^^^^^ no `logging` in the root
+    |
+note: found an item that was configured out
+   --> src\lib.rs:109:9
+    |
+108 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+109 | pub mod logging;
+    |         ^^^^^^^
+
+error[E0433]: cannot find module or crate `jcode_core` in this scope
+ --> src\stdin_detect.rs:1:9
+  |
+1 | pub use jcode_core::stdin_detect::*;
+  |         ^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_core`
+  |
+  = help: if you wanted to use a crate named `jcode_core`, use `cargo add jcode_core` to add it to your `Cargo.toml`
+
+error[E0432]: unresolved import `jcode_terminal_launch`
+ --> src\terminal_launch.rs:2:9
+  |
+2 | pub use jcode_terminal_launch::{
+  |         ^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_terminal_launch`
+  |
+help: there is a crate or module with a similar name
+  |
+2 - pub use jcode_terminal_launch::{
+2 + pub use carpai_terminal_launch::{
+  |
+
+error[E0432]: unresolved import `crate::auth`
+  --> src\provider\anthropic.rs:7:5
+   |
+ 7 | use crate::auth;
+   |     ^^^^^^^^^^^ no `auth` in the root
+   |
+note: these modules exist but are inaccessible
+  --> src\tui\app.rs:52:1
+   |
+52 | mod auth;
+   | ^^^^^^^^^ `crate::tui::app::auth`: not accessible
+   |
+  ::: src\gateway.rs:26:1
+   |
+26 | mod auth;
+   | ^^^^^^^^^ `crate::gateway::auth`: not accessible
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+
+error[E0432]: unresolved import `crate::auth`
+  --> src\provider\anthropic.rs:8:12
+   |
+ 8 | use crate::auth::oauth;
+   |            ^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+help: a similar path exists
+   |
+ 8 | use crate::gateway::auth::oauth;
+   |            +++++++++
+
+error[E0432]: unresolved import `crate::auth`
+  --> src\provider\antigravity.rs:2:12
+   |
+ 2 | use crate::auth::antigravity as antigravity_auth;
+   |            ^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+help: a similar path exists
+   |
+ 2 | use crate::gateway::auth::antigravity as antigravity_auth;
+   |            +++++++++
+
+error[E0432]: unresolved import `crate::auth`
+  --> src\provider\claude.rs:2:12
+   |
+ 2 | use crate::auth::{claude as claude_auth, oauth};
+   |            ^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+help: a similar path exists
+   |
+ 2 | use crate::gateway::auth::{claude as claude_auth, oauth};
+   |            +++++++++
+
+error[E0432]: unresolved import `crate::auth`
+  --> src\provider\copilot.rs:2:12
+   |
+ 2 | use crate::auth::copilot as copilot_auth;
+   |            ^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+help: a similar path exists
+   |
+ 2 | use crate::gateway::auth::copilot as copilot_auth;
+   |            +++++++++
+
+error[E0432]: unresolved import `crate::auth`
+  --> src\provider\cursor.rs:2:12
+   |
+ 2 | use crate::auth::cursor as cursor_auth;
+   |            ^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+help: a similar path exists
+   |
+ 2 | use crate::gateway::auth::cursor as cursor_auth;
+   |            +++++++++
+
+error[E0432]: unresolved import `crate::auth`
+  --> src\provider\gemini.rs:2:12
+   |
+ 2 | use crate::auth::gemini as gemini_auth;
+   |            ^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+help: a similar path exists
+   |
+ 2 | use crate::gateway::auth::gemini as gemini_auth;
+   |            +++++++++
+
+error[E0433]: cannot find `auth` in `crate`
+  --> src\provider\openai.rs:3:12
+   |
+ 3 | use crate::auth::codex::CodexCredentials;
+   |            ^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+help: a similar path exists
+   |
+ 3 | use crate::gateway::auth::codex::CodexCredentials;
+   |            +++++++++
+
+error[E0432]: unresolved import `crate::auth`
+  --> src\provider\models.rs:1:5
+   |
+ 1 | use crate::auth;
+   |     ^^^^^^^^^^^ no `auth` in the root
+   |
+note: these modules exist but are inaccessible
+  --> src\tui\app.rs:52:1
+   |
+52 | mod auth;
+   | ^^^^^^^^^ `crate::tui::app::auth`: not accessible
+   |
+  ::: src\gateway.rs:26:1
+   |
+26 | mod auth;
+   | ^^^^^^^^^ `crate::gateway::auth`: not accessible
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+
+error[E0432]: unresolved import `jcode_provider_openai`
+ --> src\provider\openai_request.rs:1:16
+  |
+1 | pub(crate) use jcode_provider_openai::{
+  |                ^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_openai`
+  |
+help: there is a crate or module with a similar name
+  |
+1 - pub(crate) use jcode_provider_openai::{
+1 + pub(crate) use carpai_provider_openai::{
+  |
+
+error[E0432]: unresolved import `jcode_provider_openai`
+ --> src\provider\openai_request.rs:8:5
+  |
+8 | use jcode_provider_openai::OpenAiRequestLogLevel;
+  |     ^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_openai`
+  |
+help: there is a crate or module with a similar name
+  |
+8 - use jcode_provider_openai::OpenAiRequestLogLevel;
+8 + use carpai_provider_openai::OpenAiRequestLogLevel;
+  |
+
+error[E0432]: unresolved import `crate::auth`
+  --> src\provider\pricing.rs:2:5
+   |
+ 2 | use crate::auth;
+   |     ^^^^^^^^^^^ no `auth` in the root
+   |
+note: these modules exist but are inaccessible
+  --> src\tui\app.rs:52:1
+   |
+52 | mod auth;
+   | ^^^^^^^^^ `crate::tui::app::auth`: not accessible
+   |
+  ::: src\gateway.rs:26:1
+   |
+26 | mod auth;
+   | ^^^^^^^^^ `crate::gateway::auth`: not accessible
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+
+error[E0432]: unresolved import `jcode_provider_core`
+ --> src\provider\pricing.rs:4:5
+  |
+4 | use jcode_provider_core::pricing as core_pricing;
+  |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_core`
+  |
+help: there is a crate or module with a similar name
+  |
+4 - use jcode_provider_core::pricing as core_pricing;
+4 + use carpai_provider_core::pricing as core_pricing;
+  |
+
+error[E0432]: unresolved import `jcode_provider_core`
+ --> src\provider\pricing.rs:5:5
+  |
+5 | use jcode_provider_core::{RouteCheapnessEstimate, RouteCostConfidence, RouteCostSource};
+  |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_core`
+  |
+help: there is a crate or module with a similar name
+  |
+5 - use jcode_provider_core::{RouteCheapnessEstimate, RouteCostConfidence, RouteCostSource};
+5 + use carpai_provider_core::{RouteCheapnessEstimate, RouteCostConfidence, RouteCostSource};
+  |
+
+error[E0432]: unresolved import `crate::auth`
+  --> src\provider\mod.rs:25:5
+   |
+25 | use crate::auth;
+   |     ^^^^^^^^^^^ no `auth` in the root
+   |
+note: these modules exist but are inaccessible
+  --> src\tui\app.rs:52:1
+   |
+52 | mod auth;
+   | ^^^^^^^^^ `crate::tui::app::auth`: not accessible
+   |
+  ::: src\gateway.rs:26:1
+   |
+26 | mod auth;
+   | ^^^^^^^^^ `crate::gateway::auth`: not accessible
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+
+error[E0432]: unresolved import `jcode_provider_metadata`
+ --> src\provider_catalog.rs:1:9
+  |
+1 | pub use jcode_provider_metadata::*;
+  |         ^^^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_metadata`
+  |
+help: there is a crate or module with a similar name
+  |
+1 - pub use jcode_provider_metadata::*;
+1 + pub use carpai_provider_metadata::*;
+  |
+
+error[E0432]: unresolved import `crate::logging`
+   --> src\gateway.rs:25:5
+    |
+ 25 | use crate::logging;
+    |     ^^^^^^^^^^^^^^ no `logging` in the root
+    |
+note: found an item that was configured out
+   --> src\lib.rs:109:9
+    |
+108 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+109 | pub mod logging;
+    |         ^^^^^^^
+
+error[E0432]: unresolved import `crate::logging`
+   --> src\ambient\runner.rs:16:5
+    |
+ 16 | use crate::logging;
+    |     ^^^^^^^^^^^^^^ no `logging` in the root
+    |
+note: found an item that was configured out
+   --> src\lib.rs:109:9
+    |
+108 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+109 | pub mod logging;
+    |         ^^^^^^^
+
+error[E0432]: unresolved import `jcode_task_types`
+ --> src\catchup.rs:7:9
+  |
+7 | pub use jcode_task_types::{CatchupBrief, PersistedCatchupState};
+  |         ^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_task_types`
+  |
+  = help: if you wanted to use a crate named `jcode_task_types`, use `cargo add jcode_task_types` to add it to your `Ca
+rgo.toml`
+
+error[E0432]: unresolved import `crate::protocol`
+  --> src\replay.rs:2:12
+   |
+ 2 | use crate::protocol::ServerEvent;
+   |            ^^^^^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:50:9
+   |
+49 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+50 | pub mod protocol;
+   |         ^^^^^^^^
+help: a similar path exists
+   |
+ 2 | use crate::dap::protocol::ServerEvent;
+   |            +++++
+
+error[E0432]: unresolved import `crate::logging`
+   --> src\notifications.rs:11:5
+    |
+ 11 | use crate::logging;
+    |     ^^^^^^^^^^^^^^ no `logging` in the root
+    |
+note: found an item that was configured out
+   --> src\lib.rs:109:9
+    |
+108 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+109 | pub mod logging;
+    |         ^^^^^^^
+
+error[E0432]: unresolved import `crate::logging`
+   --> src\telegram.rs:1:5
+    |
+  1 | use crate::logging;
+    |     ^^^^^^^^^^^^^^ no `logging` in the root
+    |
+note: found an item that was configured out
+   --> src\lib.rs:109:9
+    |
+108 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+109 | pub mod logging;
+    |         ^^^^^^^
+
+error[E0432]: unresolved import `crate::auth`
+  --> src\gmail.rs:4:12
+   |
+ 4 | use crate::auth::google;
+   |            ^^^^ unresolved import
+   |
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+help: a similar path exists
+   |
+ 4 | use crate::gateway::auth::google;
+   |            +++++++++
+
+error[E0432]: unresolved import `jcode_usage_types`
+  --> src\copilot_usage.rs:18:9
+   |
+18 | pub use jcode_usage_types::{AllTimeUsage, CopilotUsageTracker, DayUsage, MonthUsage};
+   |         ^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_usage_types`
+   |
+   = help: if you wanted to use a crate named `jcode_usage_types`, use `cargo add jcode_usage_types` to add it to your 
+`Cargo.toml`
+
+error[E0432]: unresolved import `jcode_side_panel_types`
+ --> src\side_panel.rs:2:9
+  |
+2 | pub use jcode_side_panel_types::{
+  |         ^^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_side_panel_types`
+  |
+help: there is a crate or module with a similar name
+  |
+2 - pub use jcode_side_panel_types::{
+2 + pub use carpai_side_panel_types::{
+  |
+
+error[E0432]: unresolved import `jcode_message_types`
+ --> src\message.rs:8:9
+  |
+8 | pub use jcode_message_types::{
+  |         ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_message_types`
+  |
+help: there is a crate or module with a similar name
+  |
+8 - pub use jcode_message_types::{
+8 + pub use carpai_message_types::{
+  |
+
+error[E0433]: cannot find module or crate `jcode_core` in this scope
+ --> src\env.rs:1:9
+  |
+1 | pub use jcode_core::env::*;
+  |         ^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_core`
+  |
+  = help: if you wanted to use a crate named `jcode_core`, use `cargo add jcode_core` to add it to your `Cargo.toml`
+
+error[E0432]: unresolved import `crate::logging`
+   --> src\channel.rs:3:5
+    |
+  3 | use crate::logging;
+    |     ^^^^^^^^^^^^^^ no `logging` in the root
+    |
+note: found an item that was configured out
+   --> src\lib.rs:109:9
+    |
+108 | #[cfg(feature = "server")]
+    |       ------------------ the item is gated behind the `server` feature
+109 | pub mod logging;
+    |         ^^^^^^^
+
+error[E0432]: unresolved import `crate::auth`
+  --> src\sidecar.rs:11:5
+   |
+11 | use crate::auth;
+   |     ^^^^^^^^^^^ no `auth` in the root
+   |
+note: these modules exist but are inaccessible
+  --> src\tui\app.rs:52:1
+   |
+52 | mod auth;
+   | ^^^^^^^^^ `crate::tui::app::auth`: not accessible
+   |
+  ::: src\gateway.rs:26:1
+   |
+26 | mod auth;
+   | ^^^^^^^^^ `crate::gateway::auth`: not accessible
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+
+error[E0432]: unresolved import `jcode_task_types`
+ --> src\todo.rs:5:9
+  |
+5 | pub use jcode_task_types::TodoItem;
+  |         ^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_task_types`
+  |
+  = help: if you wanted to use a crate named `jcode_task_types`, use `cargo add jcode_task_types` to add it to your `Ca
+rgo.toml`
+
+error[E0432]: unresolved import `crate::auth`
+  --> src\usage.rs:5:5
+   |
+ 5 | use crate::auth;
+   |     ^^^^^^^^^^^ no `auth` in the root
+   |
+note: these modules exist but are inaccessible
+  --> src\tui\app.rs:52:1
+   |
+52 | mod auth;
+   | ^^^^^^^^^ `crate::tui::app::auth`: not accessible
+   |
+  ::: src\gateway.rs:26:1
+   |
+26 | mod auth;
+   | ^^^^^^^^^ `crate::gateway::auth`: not accessible
+note: found an item that was configured out
+  --> src\lib.rs:56:9
+   |
+55 | #[cfg(feature = "server")]
+   |       ------------------ the item is gated behind the `server` feature
+56 | pub mod auth;
+   |         ^^^^
+
+error[E0432]: unresolved import `jcode_compaction_core`
+  --> src\compaction\mod.rs:29:9
+   |
+29 | pub use jcode_compaction_core::{
+   |         ^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_compaction_core`
+   |
+help: there is a crate or module with a similar name
+   |
+29 - pub use jcode_compaction_core::{
+29 + pub use carpai_compaction_core::{
+   |
+
+error[E0432]: unresolved import `jcode_plan`
+ --> src\plan.rs:1:9
+  |
+1 | pub use jcode_plan::*;
+  |         ^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_plan`
+  |
+  = help: if you wanted to use a crate named `jcode_plan`, use `cargo add jcode_plan` to add it to your `Cargo.toml`
+
+error[E0432]: unresolved import `jcode_cross_file_repair`
+ --> src\agent\cross_file_repair.rs:9:5
+  |
+9 | use jcode_cross_file_repair::{
+  |     ^^^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_cross_file_repair`
+  |
+help: there is a crate or module with a similar name
+  |
+9 - use jcode_cross_file_repair::{
+9 + use carpai_cross_file_repair::{
+  |
+
+error[E0432]: unresolved import `jcode_agent_runtime`
+ --> src\agent\interrupts.rs:7:5
+  |
+7 | use jcode_agent_runtime::{
+  |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_agent_runtime`
+  |
+help: there is a crate or module with a similar name
+  |
+7 - use jcode_agent_runtime::{
+7 + use carpai_agent_runtime::{
+  |
+
+error[E0432]: unresolved import `jcode_agent_runtime`
+  --> src\agent.rs:52:9
+   |
+52 | pub use jcode_agent_runtime::{
+   |         ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_agent_runtime`
+   |
+help: there is a crate or module with a similar name
+   |
+52 - pub use jcode_agent_runtime::{
+52 + pub use carpai_agent_runtime::{
+   |
+
+error[E0432]: unresolved import `jcode_tool_core`
+  --> src\agent_runtime.rs:29:5
+   |
+29 | use jcode_tool_core::{
+   |     ^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_tool_core`
+   |
+   = help: if you wanted to use a crate named `jcode_tool_core`, use `cargo add jcode_tool_core` to add it to your `Car
+go.toml`
+
+error[E0432]: unresolved import `jcode_completion`
+  --> src\completion\integration.rs:15:5
+   |
+15 | use jcode_completion::{
+   |     ^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_completion`
+   |
+   = help: if you wanted to use a crate named `jcode_completion`, use `cargo add jcode_completion` to add it to your `C
+argo.toml`
+
+error[E0432]: unresolved import `jcode_lsp`
+  --> src\tool\lsp.rs:21:5
+   |
+21 | use jcode_lsp::{LspServerManager, LspOperations, AstOperations, RenameSymbolParams};
+   |     ^^^^^^^^^ use of unresolved module or unlinked crate `jcode_lsp`
+   |
+   = help: if you wanted to use a crate named `jcode_lsp`, use `cargo add jcode_lsp` to add it to your `Cargo.toml`
+
+error[E0432]: unresolved import `jcode_selfdev_types`
+ --> src\tool\selfdev\reload.rs:2:9
+  |
+2 | pub use jcode_selfdev_types::ReloadRecoveryDirective;
+  |         ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_selfdev_types`
+  |
+help: there is a crate or module with a similar name
+  |
+2 - pub use jcode_selfdev_types::ReloadRecoveryDirective;
+2 + pub use carpai_selfdev_types::ReloadRecoveryDirective;
+  |
+
+error[E0432]: unresolved import `jcode_import_core`
+  --> src\tool\session_search.rs:16:5
+   |
+16 | use jcode_import_core::{
+   |     ^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_import_core`
+   |
+   = help: if you wanted to use a crate named `jcode_import_core`, use `cargo add jcode_import_core` to add it to your 
+`Cargo.toml`
+
+error[E0432]: unresolved import `jcode_session_types`
+  --> src\tool\session_search.rs:21:5
+   |
+21 | use jcode_session_types::{
+   |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_session_types`
+   |
+help: there is a crate or module with a similar name
+   |
+21 - use jcode_session_types::{
+21 + use carpai_session_types::{
+   |
+
+error[E0432]: unresolved import `jcode_session_types`
+  --> src\session.rs:25:9
+   |
+25 | pub use jcode_session_types::{
+   |         ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_session_types`
+   |
+help: there is a crate or module with a similar name
+   |
+25 - pub use jcode_session_types::{
+25 + pub use carpai_session_types::{
+   |
+
+error[E0432]: unresolved import `jcode_cross_file_repair`
+  --> src\refactor\semantic.rs:13:5
+   |
+13 | use jcode_cross_file_repair::{TreeSitterAstAdapter, AstNode, AstAdapter};
+   |     ^^^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_cross_file_repair`
+   |
+help: there is a crate or module with a similar name
+   |
+13 - use jcode_cross_file_repair::{TreeSitterAstAdapter, AstNode, AstAdapter};
+13 + use carpai_cross_file_repair::{TreeSitterAstAdapter, AstNode, AstAdapter};
+   |
+
+error[E0432]: unresolved import `jcode_message_types`
+ --> src\classifier.rs:3:5
+  |
+3 | use jcode_message_types::Message;
+  |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_message_types`
+  |
+help: there is a crate or module with a similar name
+  |
+3 - use jcode_message_types::Message;
+3 + use carpai_message_types::Message;
+  |
+
+error[E0432]: unresolved import `jcode_provider_core`
+ --> src\classifier.rs:4:5
+  |
+4 | use jcode_provider_core::{EventStream, Provider};
+  |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_core`
+  |
+help: there is a crate or module with a similar name
+  |
+4 - use jcode_provider_core::{EventStream, Provider};
+4 + use carpai_provider_core::{EventStream, Provider};
+  |
+
+error[E0432]: unresolved import `jcode_message_types`
+   --> src\classifier.rs:223:13
+    |
+223 |         use jcode_message_types::StreamEvent;
+    |             ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_message_types`
+    |
+help: there is a crate or module with a similar name
+    |
+223 -         use jcode_message_types::StreamEvent;
+223 +         use carpai_message_types::StreamEvent;
+    |
+
+error[E0432]: unresolved import `jcode_provider_core`
+  --> src\provider\anthropic.rs:13:5
+   |
+13 | use jcode_provider_core::{
+   |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_core`
+   |
+help: there is a crate or module with a similar name
+   |
+13 - use jcode_provider_core::{
+13 + use carpai_provider_core::{
+   |
+
+error[E0432]: unresolved import `jcode_provider_gemini`
+ --> src\provider\antigravity.rs:7:5
+  |
+7 | use jcode_provider_gemini::{
+  |     ^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_gemini`
+  |
+help: there is a crate or module with a similar name
+  |
+7 - use jcode_provider_gemini::{
+7 + use carpai_provider_gemini::{
+  |
+
+error[E0432]: unresolved import `jcode_provider_core`
+ --> src\provider\claude.rs:6:5
+  |
+6 | use jcode_provider_core::NativeToolResultSender;
+  |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_core`
+  |
+help: there is a crate or module with a similar name
+  |
+6 - use jcode_provider_core::NativeToolResultSender;
+6 + use carpai_provider_core::NativeToolResultSender;
+  |
+
+error[E0432]: unresolved import `jcode_provider_core`
+  --> src\provider\copilot.rs:10:9
+   |
+10 | pub use jcode_provider_core::PremiumMode;
+   |         ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_core`
+   |
+help: there is a crate or module with a similar name
+   |
+10 - pub use jcode_provider_core::PremiumMode;
+10 + pub use carpai_provider_core::PremiumMode;
+   |
+
+error[E0432]: unresolved import `jcode_provider_core`
+ --> src\provider\failover.rs:2:5
+  |
+2 | use jcode_provider_core::{FailoverDecision, ProviderFailoverPrompt};
+  |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_core`
+  |
+help: there is a crate or module with a similar name
+  |
+2 - use jcode_provider_core::{FailoverDecision, ProviderFailoverPrompt};
+2 + use carpai_provider_core::{FailoverDecision, ProviderFailoverPrompt};
+  |
+
+error[E0432]: unresolved import `jcode_provider_gemini`
+ --> src\provider\gemini.rs:7:9
+  |
+7 | pub use jcode_provider_gemini::{
+  |         ^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_gemini`
+  |
+help: there is a crate or module with a similar name
+  |
+7 - pub use jcode_provider_gemini::{
+7 + pub use carpai_provider_gemini::{
+  |
+
+error[E0432]: unresolved import `jcode_provider_core`
+  --> src\provider\models.rs:14:5
+   |
+14 | use jcode_provider_core::{
+   |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_core`
+   |
+help: there is a crate or module with a similar name
+   |
+14 - use jcode_provider_core::{
+14 + use carpai_provider_core::{
+   |
+
+error[E0432]: unresolved import `jcode_provider_openrouter`
+  --> src\provider\openrouter.rs:28:9
+   |
+28 | pub use jcode_provider_openrouter::{
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_openrouter`
+   |
+help: there is a crate or module with a similar name
+   |
+28 - pub use jcode_provider_openrouter::{
+28 + pub use carpai_provider_openrouter::{
+   |
+
+error[E0432]: unresolved import `jcode_provider_openrouter`
+  --> src\provider\openrouter.rs:33:5
+   |
+33 | use jcode_provider_openrouter::{
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_openrouter`
+   |
+help: there is a crate or module with a similar name
+   |
+33 - use jcode_provider_openrouter::{
+33 + use carpai_provider_openrouter::{
+   |
+
+error[E0432]: unresolved import `jcode_provider_core`
+ --> src\provider\selection.rs:2:16
+  |
+2 | pub(super) use jcode_provider_core::{ActiveProvider, ProviderAvailability};
+  |                ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_core`
+  |
+help: there is a crate or module with a similar name
+  |
+2 - pub(super) use jcode_provider_core::{ActiveProvider, ProviderAvailability};
+2 + pub(super) use carpai_provider_core::{ActiveProvider, ProviderAvailability};
+  |
+
+error[E0432]: unresolved import `jcode_provider_core`
+  --> src\provider\mod.rs:36:9
+   |
+36 | pub use jcode_provider_core::{ProviderFailoverPrompt, parse_failover_prompt_message};
+   |         ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_core`
+   |
+help: there is a crate or module with a similar name
+   |
+36 - pub use jcode_provider_core::{ProviderFailoverPrompt, parse_failover_prompt_message};
+36 + pub use carpai_provider_core::{ProviderFailoverPrompt, parse_failover_prompt_message};
+   |
+
+error[E0432]: unresolved import `jcode_provider_core`
+  --> src\provider\mod.rs:39:9
+   |
+39 | pub use jcode_provider_core::{
+   |         ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_core`
+   |
+help: there is a crate or module with a similar name
+   |
+39 - pub use jcode_provider_core::{
+39 + pub use carpai_provider_core::{
+   |
+
+error[E0432]: unresolved import `jcode_gateway_types`
+ --> src\gateway\registry.rs:5:5
+  |
+5 | use jcode_gateway_types::{PairedDevice, PairingCode};
+  |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_gateway_types`
+  |
+help: there is a crate or module with a similar name
+  |
+5 - use jcode_gateway_types::{PairedDevice, PairingCode};
+5 + use carpai_gateway_types::{PairedDevice, PairingCode};
+  |
+
+error[E0432]: unresolved import `jcode_gateway_types`
+  --> src\gateway.rs:31:9
+   |
+31 | pub use jcode_gateway_types::{PairedDevice, PairingCode};
+   |         ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_gateway_types`
+   |
+help: there is a crate or module with a similar name
+   |
+31 - pub use jcode_gateway_types::{PairedDevice, PairingCode};
+31 + pub use carpai_gateway_types::{PairedDevice, PairingCode};
+   |
+
+error[E0432]: unresolved import `jcode_tool_core`
+  --> src\auto_mode\enhanced_confidence.rs:26:5
+   |
+26 | use jcode_tool_core::ToolContext;
+   |     ^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_tool_core`
+   |
+   = help: if you wanted to use a crate named `jcode_tool_core`, use `cargo add jcode_tool_core` to add it to your `Car
+go.toml`
+
+error[E0432]: unresolved import `jcode_agent_runtime`
+  --> src\ambient\runner.rs:25:5
+   |
+25 | use jcode_agent_runtime::{SoftInterruptMessage, SoftInterruptQueue, SoftInterruptSource};
+   |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_agent_runtime`
+   |
+help: there is a crate or module with a similar name
+   |
+25 - use jcode_agent_runtime::{SoftInterruptMessage, SoftInterruptQueue, SoftInterruptSource};
+25 + use carpai_agent_runtime::{SoftInterruptMessage, SoftInterruptQueue, SoftInterruptSource};
+   |
+
+error[E0432]: unresolved import `jcode_ambient_types`
+  --> src\ambient\scheduler.rs:14:9
+   |
+14 | pub use jcode_ambient_types::{RateLimitInfo, UsageRecord, UsageSource};
+   |         ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_ambient_types`
+   |
+help: there is a crate or module with a similar name
+   |
+14 - pub use jcode_ambient_types::{RateLimitInfo, UsageRecord, UsageSource};
+14 + pub use carpai_ambient_types::{RateLimitInfo, UsageRecord, UsageSource};
+   |
+
+error[E0432]: unresolved import `jcode_overnight_core`
+  --> src\overnight\mod.rs:14:9
+   |
+14 | pub use jcode_overnight_core::{
+   |         ^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_overnight_core`
+   |
+help: there is a crate or module with a similar name
+   |
+14 - pub use jcode_overnight_core::{
+14 + pub use carpai_overnight_core::{
+   |
+
+error[E0432]: unresolved import `jcode_notify_email`
+  --> src\notifications.rs:14:5
+   |
+14 | use jcode_notify_email::{
+   |     ^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_notify_email`
+   |
+help: there is a crate or module with a similar name
+   |
+14 - use jcode_notify_email::{
+14 + use carpai_notify_email::{
+   |
+
+error[E0432]: unresolved import `jcode_notify_email`
+  --> src\notifications.rs:17:9
+   |
+17 | pub use jcode_notify_email::{extract_permission_id, parse_permission_reply};
+   |         ^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_notify_email`
+   |
+help: there is a crate or module with a similar name
+   |
+17 - pub use jcode_notify_email::{extract_permission_id, parse_permission_reply};
+17 + pub use carpai_notify_email::{extract_permission_id, parse_permission_reply};
+   |
+
+error[E0432]: unresolved import `jcode_background_types`
+ --> src\message_notifications.rs:5:5
+  |
+5 | use jcode_background_types::BackgroundTaskStatus;
+  |     ^^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_background_types`
+  |
+help: there is a crate or module with a similar name
+  |
+5 - use jcode_background_types::BackgroundTaskStatus;
+5 + use carpai_background_types::BackgroundTaskStatus;
+  |
+
+error[E0432]: unresolved import `jcode_build_support`
+  --> src\build.rs:10:9
+   |
+10 | pub use jcode_build_support::{
+   |         ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_build_support`
+   |
+help: there is a crate or module with a similar name
+   |
+10 - pub use jcode_build_support::{
+10 + pub use carpai_build_support::{
+   |
+
+error[E0432]: unresolved import `jcode_selfdev_types`
+  --> src\build.rs:33:9
+   |
+33 | pub use jcode_selfdev_types::SourceState;
+   |         ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_selfdev_types`
+   |
+help: there is a crate or module with a similar name
+   |
+33 - pub use jcode_selfdev_types::SourceState;
+33 + pub use carpai_selfdev_types::SourceState;
+   |
+
+error[E0432]: unresolved import `jcode_provider_core`
+  --> src\tdd\mod.rs:74:5
+   |
+74 | use jcode_provider_core::Provider;
+   |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_provider_core`
+   |
+help: there is a crate or module with a similar name
+   |
+74 - use jcode_provider_core::Provider;
+74 + use carpai_provider_core::Provider;
+   |
+
+error[E0432]: unresolved import `jcode_message_types`
+  --> src\tdd\mod.rs:75:5
+   |
+75 | use jcode_message_types::{ContentBlock, Message, Role, StreamEvent};
+   |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_message_types`
+   |
+help: there is a crate or module with a similar name
+   |
+75 - use jcode_message_types::{ContentBlock, Message, Role, StreamEvent};
+75 + use carpai_message_types::{ContentBlock, Message, Role, StreamEvent};
+   |
+
+error[E0432]: unresolved import `jcode_background_types`
+ --> src\bus.rs:4:9
+  |
+4 | pub use jcode_background_types::{
+  |         ^^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_background_types`
+  |
+help: there is a crate or module with a similar name
+  |
+4 - pub use jcode_background_types::{
+4 + pub use carpai_background_types::{
+  |
+
+error[E0432]: unresolved import `jcode_batch_types`
+ --> src\bus.rs:8:9
+  |
+8 | pub use jcode_batch_types::{BatchProgress, BatchSubcallProgress, BatchSubcallState};
+  |         ^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_batch_types`
+  |
+  = help: if you wanted to use a crate named `jcode_batch_types`, use `cargo add jcode_batch_types` to add it to your `
+Cargo.toml`
+
+error[E0432]: unresolved import `jcode_task_types`
+ --> src\goal.rs:7:9
+  |
+7 | pub use jcode_task_types::{Goal, GoalMilestone, GoalScope, GoalStatus, GoalStep, GoalUpdate};
+  |         ^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_task_types`
+  |
+  = help: if you wanted to use a crate named `jcode_task_types`, use `cargo add jcode_task_types` to add it to your `Ca
+rgo.toml`
+
+error[E0432]: unresolved import `jcode_agent_runtime`
+ --> src\soft_interrupt_store.rs:2:5
+  |
+2 | use jcode_agent_runtime::{SoftInterruptMessage, SoftInterruptSource};
+  |     ^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_agent_runtime`
+  |
+help: there is a crate or module with a similar name
+  |
+2 - use jcode_agent_runtime::{SoftInterruptMessage, SoftInterruptSource};
+2 + use carpai_agent_runtime::{SoftInterruptMessage, SoftInterruptSource};
+  |
+
+error[E0432]: unresolved import `jcode_usage_types`
+  --> src\usage.rs:14:9
+   |
+14 | pub use jcode_usage_types::{ProviderUsage, ProviderUsageProgress, UsageLimit};
+   |         ^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `jcode_usage_types`
+   |
+   = help: if you wanted to use a crate named `jcode_usage_types`, use `cargo add jcode_usage_types` to add it to your 
+`Cargo.toml`
+
+error[E0432]: unresolved imports `crate::memory_graph::GRAPH_VERSION`, `crate::memory_graph::MemoryGraph`
+ --> src\memory\mod.rs:9:27
+  |
+9 | use crate::memory_graph::{GRAPH_VERSION, MemoryGraph};
+  |                           ^^^^^^^^^^^^^  ^^^^^^^^^^^ no `MemoryGraph` in `memory_graph`
+  |                           |
+  |                           no `GRAPH_VERSION` in `memory_graph`
+  |
+  = help: consider importing one of these items instead:
+          crate::debug_panel::DebugPanelType::MemoryGraph
+          crate::debug_panel::PanelId::MemoryGraph
+          crate::semantic_memory::MemoryGraph
+
+error[E0432]: unresolved imports `crate::memory_types::InjectedMemoryItem`, `crate::memory_types::MemoryActivity`, `cra
+te::memory_types::MemoryEvent`, `crate::memory_types::MemoryEventKind`, `crate::memory_types::MemoryState`, `crate::mem
+ory_types::StepResult`, `crate::memory_types::StepStatus`, `crate::memory_types::ranking`
+  --> src\memory\mod.rs:11:5
+   |
+11 |     InjectedMemoryItem, MemoryActivity, MemoryEvent, MemoryEventKind, MemoryState, StepResult,
+   |     ^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^ no `StepResult` in `
+memory_types`
+   |     |                   |               |            |                |
+   |     |                   |               |            |                no `MemoryState` in `memory_types`
+   |     |                   |               |            no `MemoryEventKind` in `memory_types`
+   |     |                   |               no `MemoryEvent` in `memory_types`
+   |     |                   no `MemoryActivity` in `memory_types`
+   |     no `InjectedMemoryItem` in `memory_types`
+12 |     StepStatus,
+   |     ^^^^^^^^^^ no `StepStatus` in `memory_types`
+13 |     ranking::{top_k_by_ord, top_k_by_score},
+   |     ^^^^^^^ could not find `ranking` in `memory_types`
+   |
+   = help: consider importing this struct through its public re-export instead:
+           crate::dap::MemoryEvent
+   = help: consider importing one of these structs instead:
+           crate::mcp::StepResult
+           crate::workflow::workflow::StepResult
+   = help: consider importing one of these enums instead:
+           crate::plan_mode::StepStatus
+           crate::workflow::StepStatus
+
+error[E0432]: unresolved import `crate::memory_types::PipelineState`
+ --> src\memory\activity.rs:2:5
+  |
+2 | use crate::memory_types::PipelineState;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `PipelineState` in `memory_types`
+
+error[E0432]: unresolved import `crate::memory_graph::MemoryGraph`
+  --> src\memory\cache.rs:10:5
+   |
+10 | use crate::memory_graph::MemoryGraph;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `MemoryGraph` in `memory_graph`
+   |
+help: consider importing one of these items instead
+   |
+10 - use crate::memory_graph::MemoryGraph;
+10 + use crate::debug_panel::DebugPanelType::MemoryGraph;
+   |
+10 - use crate::memory_graph::MemoryGraph;
+10 + use crate::debug_panel::PanelId::MemoryGraph;
+   |
+10 - use crate::memory_graph::MemoryGraph;
+10 + use crate::semantic_memory::MemoryGraph;
+   |
+
+error[E0432]: unresolved imports `crate::memory_types::MemoryCategory`, `crate::memory_types::MemoryEntry`, `crate::mem
+ory_types::MemoryScope`, `crate::memory_types::MemoryStore`, `crate::memory_types::Reinforcement`, `crate::memory_types
+::TrustLevel`, `crate::memory_types::format_relevant_display_prompt`, `crate::memory_types::format_relevant_prompt`
+  --> src\memory\mod.rs:37:5
+   |
+37 |     MemoryCategory, MemoryEntry, MemoryScope, MemoryStore, Reinforcement, TrustLevel,
+   |     ^^^^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^^^^  ^^^^^^^^^^ no `TrustLevel` in `memory_ty
+pes`
+   |     |               |            |            |            |
+   |     |               |            |            |            no `Reinforcement` in `memory_types`
+   |     |               |            |            no `MemoryStore` in `memory_types`
+   |     |               |            no `MemoryScope` in `memory_types`
+   |     |               no `MemoryEntry` in `memory_types`
+   |     no `MemoryCategory` in `memory_types`
+38 |     format_relevant_display_prompt, format_relevant_prompt,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^ no `format_relevant_prompt` in `memory_types`
+   |     |
+   |     no `format_relevant_display_prompt` in `memory_types`
+   |
+   = help: consider importing this enum instead:
+           crate::memory_advanced::MemoryCategory
+   = help: consider importing this struct instead:
+           crate::hierarchical_memory::MemoryEntry
+
+error[E0432]: unresolved imports `crate::memory_types::collect_skill_query_terms`, `crate::memory_types::format_entries
+_for_prompt`, `crate::memory_types::memory_matches_search`, `crate::memory_types::memory_score`, `crate::memory_types::
+normalize_memory_search_text`, `crate::memory_types::normalize_search_text`, `crate::memory_types::skill_retrieval_bonu
+s`
+  --> src\memory\mod.rs:41:5
+   |
+41 |     collect_skill_query_terms, format_entries_for_prompt, memory_matches_search, memory_score,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^ no `memory_score` in
+ `memory_types`
+   |     |                          |                          |
+   |     |                          |                          no `memory_matches_search` in `memory_types`
+   |     |                          no `format_entries_for_prompt` in `memory_types`
+   |     no `collect_skill_query_terms` in `memory_types`
+42 |     normalize_memory_search_text, normalize_search_text, skill_retrieval_bonus,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^ no `skill_retrieval_bonus` in `memo
+ry_types`
+   |     |                             |
+   |     |                             no `normalize_search_text` in `memory_types`
+   |     no `normalize_memory_search_text` in `memory_types`
+
+error[E0432]: unresolved imports `crate::memory_graph::ClusterEntry`, `crate::memory_graph::EdgeKind`, `crate::memory_g
+raph::MemoryGraph`
+  --> src\memory_agent\mod.rs:23:27
+   |
+23 | use crate::memory_graph::{ClusterEntry, EdgeKind, MemoryGraph};
+   |                           ^^^^^^^^^^^^  ^^^^^^^^  ^^^^^^^^^^^ no `MemoryGraph` in `memory_graph`
+   |                           |             |
+   |                           |             no `EdgeKind` in `memory_graph`
+   |                           no `ClusterEntry` in `memory_graph`
+   |
+   = help: consider importing one of these items instead:
+           crate::debug_panel::DebugPanelType::MemoryGraph
+           crate::debug_panel::PanelId::MemoryGraph
+           crate::semantic_memory::MemoryGraph
+
+error[E0432]: unresolved imports `crate::memory_types::MemoryEventKind`, `crate::memory_types::MemoryState`, `crate::me
+mory_types::StepResult`, `crate::memory_types::StepStatus`
+  --> src\memory_agent\mod.rs:24:27
+   |
+24 | use crate::memory_types::{MemoryEventKind, MemoryState, StepResult, StepStatus};
+   |                           ^^^^^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^^ no `StepStatus` in `memory_types`
+   |                           |                |            |
+   |                           |                |            no `StepResult` in `memory_types`
+   |                           |                no `MemoryState` in `memory_types`
+   |                           no `MemoryEventKind` in `memory_types`
+   |
+   = help: consider importing one of these structs instead:
+           crate::mcp::StepResult
+           crate::workflow::workflow::StepResult
+   = help: consider importing one of these enums instead:
+           crate::plan_mode::StepStatus
+           crate::workflow::StepStatus
+
+error[E0432]: unresolved imports `crate::memory_types::ClusterEntry`, `crate::memory_types::Edge`, `crate::memory_types
+::EdgeKind`, `crate::memory_types::GRAPH_VERSION`, `crate::memory_types::GraphMetadata`, `crate::memory_types::MemoryGr
+aph`, `crate::memory_types::TagEntry`
+ --> src\memory_graph.rs:4:5
+  |
+4 |     ClusterEntry, Edge, EdgeKind, GRAPH_VERSION, GraphMetadata, MemoryGraph, TagEntry,
+  |     ^^^^^^^^^^^^  ^^^^  ^^^^^^^^  ^^^^^^^^^^^^^  ^^^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^ no `TagEntry` in `memory_type
+s`
+  |     |             |     |         |              |              |
+  |     |             |     |         |              |              no `MemoryGraph` in `memory_types`
+  |     |             |     |         |              no `GraphMetadata` in `memory_types`
+  |     |             |     |         no `GRAPH_VERSION` in `memory_types`
+  |     |             |     no `EdgeKind` in `memory_types`
+  |     |             no `Edge` in `memory_types`
+  |     no `ClusterEntry` in `memory_types`
+  |
+  = help: consider importing this variant instead:
+          crate::browser_bridge::ChromiumBrowser::Edge
+  = help: consider importing this struct instead:
+          crate::knowledge_agents::GraphMetadata
+  = help: consider importing one of these items instead:
+          crate::debug_panel::DebugPanelType::MemoryGraph
+          crate::debug_panel::PanelId::MemoryGraph
+          crate::semantic_memory::MemoryGraph
+
+error[E0432]: unresolved import `crate::memory_types::MemoryEventKind`
+  --> src\memory_log.rs:12:5
+   |
+12 | use crate::memory_types::MemoryEventKind;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `MemoryEventKind` in `memory_types`
+
+error[E0432]: unresolved import `crate::stdin_detect::StdinState`
+ --> src\tool\bash.rs:6:33
+  |
+6 | use crate::stdin_detect::{self, StdinState};
+  |                                 ^^^^^^^^^^ no `StdinState` in `stdin_detect`
+
+error[E0432]: unresolved import `crate::plan::PlanItem`
+ --> src\tool\communicate.rs:4:5
+  |
+4 | use crate::plan::PlanItem;
+  |     ^^^^^^^^^^^^^^^^^^^^^ no `PlanItem` in `plan`
+
+error[E0432]: unresolved import `crate::storage::carpai_dir`
+ --> src\config\config_file.rs:2:5
+  |
+2 | use crate::storage::carpai_dir;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^ no `carpai_dir` in `storage`
+
+error[E0432]: unresolved imports `crate::provider_catalog::LoginProviderDescriptor`, `crate::provider_catalog::LoginPro
+viderTarget`, `crate::provider_catalog::OpenAiCompatibleProfile`
+ --> src\cli\login.rs:8:5
+  |
+8 |     LoginProviderDescriptor, LoginProviderTarget, OPENAI_COMPAT_LOCAL_ENABLED_ENV,
+  |     ^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^ no `LoginProviderTarget` in `provider_catalog`
+  |     |
+  |     no `LoginProviderDescriptor` in `provider_catalog`
+9 |     OpenAiCompatibleProfile, resolve_openai_compatible_profile,
+  |     ^^^^^^^^^^^^^^^^^^^^^^^ no `OpenAiCompatibleProfile` in `provider_catalog`
+
+error[E0432]: unresolved imports `crate::provider_catalog::LoginProviderDescriptor`, `crate::provider_catalog::LoginPro
+viderTarget`, `crate::provider_catalog::OpenAiCompatibleProfile`, `crate::provider_catalog::is_safe_env_file_name`, `cr
+ate::provider_catalog::is_safe_env_key_name`, `crate::provider_catalog::resolve_login_selection`
+  --> src\cli\provider_init.rs:9:5
+   |
+ 9 |     LoginProviderDescriptor, LoginProviderTarget, OpenAiCompatibleProfile,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^ no `OpenAiCompatibleProfile` in `provide
+r_catalog`
+   |     |                        |
+   |     |                        no `LoginProviderTarget` in `provider_catalog`
+   |     no `LoginProviderDescriptor` in `provider_catalog`
+10 |     apply_openai_compatible_profile_env, is_safe_env_file_name, is_safe_env_key_name,
+   |                                          ^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^ no `is_safe_env_key_name` in 
+`provider_catalog`
+   |                                          |
+   |                                          no `is_safe_env_file_name` in `provider_catalog`
+11 |     resolve_login_selection, resolve_openai_compatible_profile,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^ no `resolve_login_selection` in `provider_catalog`
+
+error[E0432]: unresolved import `super::ActiveProvider`
+ --> src\provider\account_failover.rs:1:5
+  |
+1 | use super::ActiveProvider;
+  |     ^^^^^^^^^^^^^^^^^^^^^ no `ActiveProvider` in `provider`
+
+error[E0432]: unresolved imports `crate::provider_catalog::OPENAI_COMPAT_PROFILE`, `crate::provider_catalog::is_safe_en
+v_file_name`, `crate::provider_catalog::is_safe_env_key_name`, `crate::provider_catalog::normalize_api_base`, `crate::p
+rovider_catalog::openai_compatible_profiles`
+  --> src\provider\openrouter.rs:18:5
+   |
+18 |     OPENAI_COMPAT_PROFILE, is_safe_env_file_name, is_safe_env_key_name,
+   |     ^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^ no `is_safe_env_key_name` in `provider_cata
+log`
+   |     |                      |
+   |     |                      no `is_safe_env_file_name` in `provider_catalog`
+   |     no `OPENAI_COMPAT_PROFILE` in `provider_catalog`
+19 |     load_api_key_from_env_or_config, normalize_api_base, openai_compatible_profile_by_id,
+   |                                      ^^^^^^^^^^^^^^^^^^ no `normalize_api_base` in `provider_catalog`
+20 |     openai_compatible_profile_id_for_api_base, openai_compatible_profile_static_context_limits,
+21 |     openai_compatible_profile_static_models, openai_compatible_profiles,
+   |                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^ no `openai_compatible_profiles` in `provid
+er_catalog`
+   |
+help: a similar name exists in the module
+   |
+21 -     openai_compatible_profile_static_models, openai_compatible_profiles,
+21 +     openai_compatible_profile_static_models, openai_compatible_profile_by_id,
+   |
+
+error[E0432]: unresolved import `crate::storage::carpai_dir`
+  --> src\embedding.rs:20:5
+   |
+20 | use crate::storage::carpai_dir;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^ no `carpai_dir` in `storage`
+
+error[E0432]: unresolved import `crate::storage::carpai_dir`
+  --> src\registry.rs:13:5
+   |
+13 | use crate::storage::carpai_dir;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^ no `carpai_dir` in `storage`
+
+error[E0432]: unresolved imports `crate::memory_types::MemoryEventKind`, `crate::memory_types::MemoryState`
+   --> src\tool\memory.rs:119:35
+    |
+119 |         use crate::memory_types::{MemoryEventKind, MemoryState};
+    |                                   ^^^^^^^^^^^^^^^  ^^^^^^^^^^^ no `MemoryState` in `memory_types`
+    |                                   |
+    |                                   no `MemoryEventKind` in `memory_types`
+
+warning: unused import: `std::collections::HashMap`
+  --> src\ultraplan.rs:10:5
+   |
+10 | use std::collections::HashMap;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `std::fmt`
+  --> src\tool\lifecycle.rs:14:5
+   |
+14 | use std::fmt;
+   |     ^^^^^^^^
+
+warning: unused import: `std::path::Path`
+  --> src\tool\diff_edit.rs:10:5
+   |
+10 | use std::path::Path;
+   |     ^^^^^^^^^^^^^^^
+
+warning: unused import: `tracing::info`
+  --> src\tool\mod.rs:52:5
+   |
+52 | use tracing::info;
+   |     ^^^^^^^^^^^^^
+
+warning: unexpected `cfg` condition value: `claude-code-validate`
+   --> src\tool\mod.rs:458:15
+    |
+458 |         #[cfg(feature = "claude-code-validate")]
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: expected values for `feature` are: `audit`, `claude-code-enhanced`, `cli`, `default`, `dev-bins`, `embeddin
+gs`, `enterprise`, `gpu-discovery`, `jemalloc`, `jemalloc-prof`, `pdf`, `redis`, and `server`
+    = help: consider adding `claude-code-validate` as a feature in `Cargo.toml`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about che
+cking conditional configuration
+    = note: `#[warn(unexpected_cfgs)]` on by default
+
+warning: unused import: `std::collections::HashMap`
+ --> src\diff_integration.rs:9:5
+  |
+9 | use std::collections::HashMap;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `Path`
+ --> src\cli\login.rs:4:17
+  |
+4 | use std::path::{Path, PathBuf};
+  |                 ^^^^
+
+warning: unused import: `scriptable::*`
+  --> src\cli\login.rs:15:5
+   |
+15 | use scriptable::*;
+   |     ^^^^^^^^^^^^^
+
+warning: unused import: `IsTerminal`
+ --> src\cli\provider_init.rs:2:21
+  |
+2 | use std::io::{self, IsTerminal, Write};
+  |                     ^^^^^^^^^^
+
+warning: unused import: `external_auth::*`
+  --> src\cli\provider_init.rs:19:16
+   |
+19 | pub(crate) use external_auth::*;
+   |                ^^^^^^^^^^^^^^^^
+
+warning: unused imports: `BusEvent`, `Bus`, `LoginCompleted`, `ToolEvent`, and `ToolStatus`
+ --> src\tui\app.rs:7:18
+  |
+7 | use crate::bus::{Bus, BusEvent, LoginCompleted, ToolEvent, ToolStatus};
+  |                  ^^^  ^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^^^
+
+warning: unused import: `crate::config::config`
+ --> src\tui\app.rs:9:5
+  |
+9 | use crate::config::config;
+  |     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::tool::selfdev::ReloadContext`
+  --> src\tui\app.rs:19:5
+   |
+19 | use crate::tool::selfdev::ReloadContext;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `EventStream`, `Event`, `KeyCode`, `KeyEventKind`, `KeyModifiers`, `MouseButton`, `MouseEventK
+ind`, and `MouseEvent`
+  --> src\tui\app.rs:24:5
+   |
+24 |     Event, EventStream, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+   |     ^^^^^  ^^^^^^^^^^^  ^^^^^^^  ^^^^^^^^^^^^  ^^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^
+25 |     MouseEventKind,
+   |     ^^^^^^^^^^^^^^
+
+warning: unused import: `helpers::*`
+  --> src\tui\app.rs:29:5
+   |
+29 | use helpers::*;
+   |     ^^^^^^^^^^
+
+warning: unused import: `ratatui::DefaultTerminal`
+  --> src\tui\app.rs:31:5
+   |
+31 | use ratatui::DefaultTerminal;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::path::PathBuf`
+  --> src\tui\app.rs:35:5
+   |
+35 | use std::path::PathBuf;
+   |     ^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `tokio::time::interval`
+  --> src\tui\app.rs:40:5
+   |
+40 | use tokio::time::interval;
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::path::PathBuf`
+  --> src\embedding.rs:13:5
+   |
+13 | use std::path::PathBuf;
+   |     ^^^^^^^^^^^^^^^^^^
+
+Some errors have detailed explanations: E0432, E0433, E0583, E0761.
+For more information about an error, try `rustc --explain E0432`.
+warning: `carpai` (lib) generated 19 warnings
+warning: carpai@1.0.0: protoc found at: D:\studying\Codecargo\CarpAI\target\protoc-bin\bin\protoc.exe
+error: could not compile `carpai` (lib) due to 243 previous errors; 19 warnings emitted

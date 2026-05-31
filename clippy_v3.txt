@@ -1,0 +1,4336 @@
+﻿cargo :     Blocking waiting for file lock on build directory
+所在位置 行:1 字符: 164
++ ... System.Text.Encoding]::UTF8; cargo clippy -p carpai-core 2>&1 | Out-F ...
++                                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Blocking wa...build directory:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+warning: you should consider adding a `Default` implementation for `FileEditPlanner`
+  --> crates\carpai-multi-file-edit\src\edit_planner.rs:15:5
+   |
+15 | /     pub fn new() -> Self {
+16 | |         Self
+17 | |     }
+   | |_____^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_def
+ault
+   = note: `#[warn(clippy::new_without_default)]` on by default
+help: try adding this
+   |
+14 + impl Default for FileEditPlanner {
+15 +     fn default() -> Self {
+16 +         Self::new()
+17 +     }
+18 + }
+   |
+
+warning: match can be simplified with `.unwrap_or_default()`
+  --> crates\carpai-multi-file-edit\src\parallel_processor.rs:41:35
+   |
+41 |                       let content = match tokio::fs::read_to_string(&path).await {
+   |  ___________________________________^
+42 | |                         Ok(c) => c,
+43 | |                         Err(_) => String::new(),
+44 | |                     };
+   | |_____________________^ help: ascribe the type std::string::String and replace your expression with: `tokio::fs::r
+ead_to_string(&path).await.unwrap_or_default()`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#manual_unwrap_o
+r_default
+   = note: `#[warn(clippy::manual_unwrap_or_default)]` on by default
+
+warning: `carpai-multi-file-edit` (lib) generated 2 warnings (run `cargo clippy --fix --lib -p carpai-multi-file-edit -
+- ` to apply 1 suggestion)
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-agent-runtime\src\lib.rs:20:35
+   |
+20 | pub type SoftInterruptQueue = Arc<std::sync::Mutex<Vec<SoftInterruptMessage>>>;
+   |                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+   = note: `#[warn(clippy::disallowed_types)]` on by default
+
+warning: `carpai-agent-runtime` (lib) generated 1 warning
+warning: use of a disallowed method `std::env::var`
+  --> crates\carpai-storage\src\lib.rs:45:22
+   |
+45 |     if let Ok(dir) = std::env::var("CARPAI_RUNTIME_DIR") {
+   |                      ^^^^^^^^^^^^^
+   |
+   = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_meth
+ods
+   = note: `#[warn(clippy::disallowed_methods)]` on by default
+
+warning: use of a disallowed method `std::env::var`
+  --> crates\carpai-storage\src\lib.rs:48:22
+   |
+48 |     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+   |                      ^^^^^^^^^^^^^
+   |
+   = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_meth
+ods
+
+warning: use of a disallowed method `std::env::var`
+  --> crates\carpai-storage\src\lib.rs:74:15
+   |
+74 |     let raw = std::env::var("USERNAME")
+   |               ^^^^^^^^^^^^^
+   |
+   = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_meth
+ods
+
+warning: use of a disallowed method `std::env::var`
+  --> crates\carpai-storage\src\lib.rs:75:22
+   |
+75 |         .or_else(|_| std::env::var("USER"))
+   |                      ^^^^^^^^^^^^^
+   |
+   = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_meth
+ods
+
+warning: use of a disallowed method `std::env::var`
+  --> crates\carpai-storage\src\lib.rs:98:23
+   |
+98 |     if let Ok(path) = std::env::var("CARPAI_HOME") {
+   |                       ^^^^^^^^^^^^^
+   |
+   = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_meth
+ods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-storage\src\lib.rs:117:23
+    |
+117 |     if let Ok(path) = std::env::var("CARPAI_HOME") {
+    |                       ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-storage\src\lib.rs:140:23
+    |
+140 |     if let Ok(path) = std::env::var("CARPAI_HOME") {
+    |                       ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-tool-core\src\debug_log.rs:16:1
+   |
+16 | use std::sync::Mutex;
+   | ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+   = note: `#[warn(clippy::disallowed_types)]` on by default
+
+warning: method `from_str` can be confused for the standard trait method `std::str::FromStr::from_str`
+  --> crates\carpai-tool-core\src\debug_log.rs:40:5
+   |
+40 | /     pub fn from_str(s: &str) -> Self {
+41 | |         match s.to_lowercase().as_str() {
+42 | |             "verbose" | "v" => LogLevel::Verbose,
+43 | |             "debug" | "d" => LogLevel::Debug,
+...  |
+49 | |     }
+   | |_____^
+   |
+   = help: consider implementing the trait `std::str::FromStr` or choosing a less ambiguous method name
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#should_implemen
+t_trait
+   = note: `#[warn(clippy::should_implement_trait)]` on by default
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-tool-core\src\debug_log.rs:134:13
+    |
+134 |     writer: Mutex<BufferedWriter>,
+    |             ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-tool-core\src\debug_log.rs:140:19
+    |
+140 |     error_buffer: Mutex<VecDeque<LogEntry>>,
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-tool-core\src\debug_log.rs:144:23
+    |
+144 |     error_sink_queue: Mutex<VecDeque<String>>,
+    |                       ^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-tool-core\src\debug_log.rs:146:26
+    |
+146 |     error_sink_attached: Mutex<bool>,
+    |                          ^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-tool-core\src\debug_log.rs:161:9
+    |
+161 | /         if let Some(ref file) = debug_file {
+162 | |             if let Some(parent) = file.parent() {
+163 | |                 let _ = fs::create_dir_all(parent);
+164 | |                 let _latest = parent.join("latest");
+...   |
+170 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+    = note: `#[warn(clippy::collapsible_if)]` on by default
+help: collapse nested if block
+    |
+161 ~         if let Some(ref file) = debug_file
+162 ~             && let Some(parent) = file.parent() {
+163 |                 let _ = fs::create_dir_all(parent);
+...
+168 |                 }
+169 ~             }
+    |
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-tool-core\src\debug_log.rs:173:21
+    |
+173 |             writer: Mutex::new(BufferedWriter::new(debug_file)),
+    |                     ^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-tool-core\src\debug_log.rs:176:27
+    |
+176 |             error_buffer: Mutex::new(VecDeque::with_capacity(100)),
+    |                           ^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-tool-core\src\debug_log.rs:178:31
+    |
+178 |             error_sink_queue: Mutex::new(VecDeque::new()),
+    |                               ^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-tool-core\src\debug_log.rs:179:34
+    |
+179 |             error_sink_attached: Mutex::new(false),
+    |                                  ^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-tool-core\src\debug_log.rs:212:9
+    |
+212 | /         if let Some(ref pattern) = self.filter_pattern {
+213 | |             if !msg.contains(pattern) {
+214 | |                 return;
+215 | |             }
+216 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+212 ~         if let Some(ref pattern) = self.filter_pattern
+213 ~             && !msg.contains(pattern) {
+214 |                 return;
+215 ~             }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-tool-core\src\debug_log.rs:271:9
+    |
+271 | /         if let Ok(attached) = self.error_sink_attached.lock() {
+272 | |             if *attached {
+273 | |                 if let Some(ref error_file) = self.error_file {
+274 | |                     if let Some(parent) = error_file.parent() {
+...   |
+286 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+271 ~         if let Ok(attached) = self.error_sink_attached.lock()
+272 ~             && *attached {
+273 |                 if let Some(ref error_file) = self.error_file {
+...
+284 |                 }
+285 ~             }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-tool-core\src\debug_log.rs:272:13
+    |
+272 | /             if *attached {
+273 | |                 if let Some(ref error_file) = self.error_file {
+274 | |                     if let Some(parent) = error_file.parent() {
+275 | |                         let _ = fs::create_dir_all(parent);
+...   |
+285 | |             }
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+272 ~             if *attached
+273 ~                 && let Some(ref error_file) = self.error_file {
+274 |                     if let Some(parent) = error_file.parent() {
+...
+283 |                     }
+284 ~                 }
+    |
+
+warning: the borrowed expression implements the required traits
+   --> crates\carpai-tool-core\src\file_history.rs:115:23
+    |
+115 |                 .join(&message_id)
+    |                       ^^^^^^^^^^^ help: change this to: `message_id`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#needless_borro
+ws_for_generic_args
+    = note: `#[warn(clippy::needless_borrows_for_generic_args)]` on by default
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-tool-core\src\file_history.rs:205:17
+    |
+205 | /                 if target_backup.exists() {
+206 | |                     if let Ok(content) = std::fs::read_to_string(&target_backup) {
+207 | |                         std::fs::write(path, &content)?;
+208 | |                         restored_files.push(RestoredFile {
+...   |
+215 | |                 }
+    | |_________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+205 ~                 if target_backup.exists()
+206 ~                     && let Ok(content) = std::fs::read_to_string(&target_backup) {
+207 |                         std::fs::write(path, &content)?;
+...
+213 |                         continue;
+214 ~                     }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-tool-core\src\file_history.rs:248:9
+    |
+248 | /         if let Some(ref source_dir) = self.backup_dir {
+249 | |             if source_dir.exists() {
+250 | |                 let _ = std::fs::create_dir_all(target_dir);
+...   |
+254 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+248 ~         if let Some(ref source_dir) = self.backup_dir
+249 ~             && source_dir.exists() {
+250 |                 let _ = std::fs::create_dir_all(target_dir);
+251 |                 // 递归复制备份
+252 |                 copy_dir_recursive(source_dir, target_dir)?;
+253 ~             }
+    |
+
+warning: this `impl` can be derived
+  --> crates\carpai-tool-core\src\permissions.rs:24:1
+   |
+24 | / impl Default for PermissionMode {
+25 | |     fn default() -> Self {
+26 | |         Self::Default
+27 | |     }
+28 | | }
+   | |_^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#derivable_impls
+   = note: `#[warn(clippy::derivable_impls)]` on by default
+help: replace the manual implementation with a derive attribute and mark the default variant
+   |
+15 + #[derive(Default)]
+16 | pub enum PermissionMode {
+17 |     /// 默认模式：每次工具调用都询问用户
+18 ~     #[default]
+19 ~     Default,
+   |
+
+warning: method `from_str` can be confused for the standard trait method `std::str::FromStr::from_str`
+  --> crates\carpai-tool-core\src\settings_priority.rs:42:5
+   |
+42 | /     pub fn from_str(s: &str) -> Option<Self> {
+43 | |         match s.to_lowercase().as_str() {
+44 | |             "local" | "env" | "environment" => Some(SettingSource::LocalSettings),
+45 | |             "user" | "user_settings" => Some(SettingSource::UserSettings),
+...  |
+51 | |     }
+   | |_____^
+   |
+   = help: consider implementing the trait `std::str::FromStr` or choosing a less ambiguous method name
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#should_implemen
+t_trait
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-tool-core\src\settings_priority.rs:126:13
+    |
+126 | /             if let Some(settings) = self.settings.get(&source) {
+127 | |                 if let Some(value) = settings.get(key) {
+128 | |                     return Some(SettingValue {
+129 | |                         value: value.clone(),
+...   |
+133 | |             }
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+126 ~             if let Some(settings) = self.settings.get(&source)
+127 ~                 && let Some(value) = settings.get(key) {
+128 |                     return Some(SettingValue {
+...
+131 |                     });
+132 ~                 }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-tool-core\src\settings_priority.rs:156:13
+    |
+156 | /             if let Some(settings) = self.settings.get(&source) {
+157 | |                 if let Some(value) = settings.get(key) {
+158 | |                     return Some((value.as_str(), source));
+159 | |                 }
+160 | |             }
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+156 ~             if let Some(settings) = self.settings.get(&source)
+157 ~                 && let Some(value) = settings.get(key) {
+158 |                     return Some((value.as_str(), source));
+159 ~                 }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-tool-core\src\streaming_executor.rs:332:21
+    |
+332 | /                     if let Some(ref handle) = self.tools[i].handle {
+333 | |                         if handle.is_finished() {
+334 | |                             // Will be collected on next iteration
+335 | |                             made_progress = true;
+336 | |                         }
+337 | |                     }
+    | |_____________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+332 ~                     if let Some(ref handle) = self.tools[i].handle
+333 ~                         && handle.is_finished() {
+334 |                             // Will be collected on next iteration
+335 |                             made_progress = true;
+336 ~                         }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-tool-core\src\streaming_executor.rs:473:13
+    |
+473 | /             if let Some(handle) = &tool.handle {
+474 | |                 if handle.is_finished() {
+...   |
+492 | |             }
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+473 ~             if let Some(handle) = &tool.handle
+474 ~                 && handle.is_finished() {
+475 |                     // Task is done - try to collect result
+...
+490 |                     }]);
+491 ~                 }
+    |
+
+warning: this `impl` can be derived
+  --> crates\carpai-tool-core\src\sub_agent.rs:81:1
+   |
+81 | / impl Default for OutputFormat {
+82 | |     fn default() -> Self {
+83 | |         Self::Text
+84 | |     }
+85 | | }
+   | |_^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#derivable_impls
+help: replace the manual implementation with a derive attribute and mark the default variant
+   |
+70 + #[derive(Default)]
+71 | pub enum OutputFormat {
+72 |     /// 自由文本
+73 ~     #[default]
+74 ~     Text,
+   |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-tool-core\src\sub_agent.rs:408:9
+    |
+408 | /         if let Some(agent) = agents.get_mut(&agent_id) {
+409 | |             if matches!(agent.status, SubAgentStatus::Running) {
+410 | |                 agent.status = SubAgentStatus::Cancelled;
+411 | |                 *self.running_count.write().await -= 1;
+...   |
+418 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+408 ~         if let Some(agent) = agents.get_mut(&agent_id)
+409 ~             && matches!(agent.status, SubAgentStatus::Running) {
+410 |                 agent.status = SubAgentStatus::Cancelled;
+...
+416 |                 return Ok(true);
+417 ~             }
+    |
+
+warning: this `map_or` can be simplified
+   --> crates\carpai-tool-core\src\sub_agent.rs:431:21
+    |
+431 | /                     agent
+432 | |                         .current_task
+433 | |                         .as_ref()
+434 | |                         .map_or(false, |t| t.task_id == task_id)
+    | |________________________________________________________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#unnecessary_ma
+p_or
+    = note: `#[warn(clippy::unnecessary_map_or)]` on by default
+help: use `is_some_and` instead
+    |
+434 -                         .map_or(false, |t| t.task_id == task_id)
+434 +                         .is_some_and(|t| t.task_id == task_id)
+    |
+
+warning: use of a disallowed type `std::sync::RwLock`
+  --> crates\carpai-tool-core\src\tool_discovery.rs:17:22
+   |
+17 | use std::sync::{Arc, RwLock};
+   |                      ^^^^^^
+   |
+   = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::RwLock`
+   --> crates\carpai-tool-core\src\tool_discovery.rs:156:12
+    |
+156 |     index: std::sync::RwLock<ToolEmbeddingIndex>,
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::RwLock`
+   --> crates\carpai-tool-core\src\tool_discovery.rs:157:15
+    |
+157 |     registry: std::sync::RwLock<HashMap<String, Arc<dyn Tool>>>,
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: very complex type used. Consider factoring parts into `type` definitions
+   --> crates\carpai-tool-core\src\tool_discovery.rs:158:14
+    |
+158 |     loaders: std::sync::RwLock<HashMap<String, Box<dyn Fn() -> Arc<dyn Tool> + Send + Sync>>>,
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#type_complexit
+y
+    = note: `#[warn(clippy::type_complexity)]` on by default
+
+warning: use of a disallowed type `std::sync::RwLock`
+   --> crates\carpai-tool-core\src\tool_discovery.rs:158:14
+    |
+158 |     loaders: std::sync::RwLock<HashMap<String, Box<dyn Fn() -> Arc<dyn Tool> + Send + Sync>>>,
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::RwLock`
+   --> crates\carpai-tool-core\src\tool_discovery.rs:170:20
+    |
+170 |             index: RwLock::new(ToolEmbeddingIndex::new()),
+    |                    ^^^^^^
+    |
+    = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::RwLock`
+   --> crates\carpai-tool-core\src\tool_discovery.rs:171:23
+    |
+171 |             registry: RwLock::new(HashMap::new()),
+    |                       ^^^^^^
+    |
+    = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::RwLock`
+   --> crates\carpai-tool-core\src\tool_discovery.rs:172:22
+    |
+172 |             loaders: RwLock::new(HashMap::new()),
+    |                      ^^^^^^
+    |
+    = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: `carpai-storage` (lib) generated 7 warnings
+warning: `carpai-tool-core` (lib) generated 34 warnings (run `cargo clippy --fix --lib -p carpai-tool-core -- ` to appl
+y 15 suggestions)
+warning: consider using `sort_by_key`
+   --> crates\carpai-cross-file-repair\src\ast.rs:331:9
+    |
+331 |         edits.sort_by(|a, b| b.0.cmp(&a.0));
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#unnecessary_so
+rt_by
+    = note: `#[warn(clippy::unnecessary_sort_by)]` on by default
+help: try
+    |
+331 -         edits.sort_by(|a, b| b.0.cmp(&a.0));
+331 +         edits.sort_by_key(|b| std::cmp::Reverse(b.0));
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-cross-file-repair\src\bridge.rs:209:5
+    |
+209 | /     if node.kind == "function_item"
+210 | |         || node.kind == "function_declaration"
+211 | |         || node.kind == "function_definition"
+212 | |         || node.kind == "method_definition"
+...   |
+217 | |     }
+    | |_____^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+    = note: `#[warn(clippy::collapsible_if)]` on by default
+help: collapse nested if block
+    |
+209 ~     if (node.kind == "function_item"
+210 |         || node.kind == "function_declaration"
+211 |         || node.kind == "function_definition"
+212 ~         || node.kind == "method_definition"
+213 ~         || node.kind == "method_definition")
+214 |     {
+215 ~         && node.name.as_deref() == Some(name) {
+216 |             return Some(node);
+217 ~         }
+    |
+
+warning: you should consider adding a `Default` implementation for `DependencyAnalyzer`
+  --> crates\carpai-cross-file-repair\src\dependency.rs:76:5
+   |
+76 | /     pub fn new() -> Self {
+77 | |         Self
+78 | |     }
+   | |_____^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_def
+ault
+   = note: `#[warn(clippy::new_without_default)]` on by default
+help: try adding this
+   |
+75 + impl Default for DependencyAnalyzer {
+76 +     fn default() -> Self {
+77 +         Self::new()
+78 +     }
+79 + }
+   |
+
+warning: you should consider adding a `Default` implementation for `ErrorDetector`
+   --> crates\carpai-cross-file-repair\src\error_detector.rs:110:5
+    |
+110 | /     pub fn new() -> Self {
+111 | |         Self
+112 | |     }
+    | |_____^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_de
+fault
+help: try adding this
+    |
+109 + impl Default for ErrorDetector {
+110 +     fn default() -> Self {
+111 +         Self::new()
+112 +     }
+113 + }
+    |
+
+warning: `to_string` applied to a type that implements `Display` in `format!` args
+   --> crates\carpai-cross-file-repair\src\error_detector.rs:187:33
+    |
+187 | ...                   cap[1].to_string(),
+    |                       ^^^^^^^^^^^^^^^^^^ help: use this: `&cap[1]`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#to_string_in_f
+ormat_args
+    = note: `#[warn(clippy::to_string_in_format_args)]` on by default
+
+warning: compiling a regex in a loop
+   --> crates\carpai-cross-file-repair\src\error_detector.rs:262:17
+    |
+262 |                 Regex::new(r"(?:pub\s+)?(?:struct|type)\s+(\w+)\s*\{([^}]*)\}").unwrap();
+    |                 ^^^^^^^^^^
+    |
+help: move the regex construction outside this loop
+   --> crates\carpai-cross-file-repair\src\error_detector.rs:253:9
+    |
+253 |         for (file, content) in files {
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#regex_creation
+_in_loops
+    = note: `#[warn(clippy::regex_creation_in_loops)]` on by default
+
+warning: this expression creates a reference which is immediately dereferenced by the compiler
+   --> crates\carpai-cross-file-repair\src\error_detector.rs:391:35
+    |
+391 |                         .captures(&content)
+    |                                   ^^^^^^^^ help: change this to: `content`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#needless_borro
+w
+    = note: `#[warn(clippy::needless_borrow)]` on by default
+
+warning: this expression creates a reference which is immediately dereferenced by the compiler
+   --> crates\carpai-cross-file-repair\src\error_detector.rs:403:44
+    |
+403 | ...                   .captures_iter(&content)
+    |                                      ^^^^^^^^ help: change this to: `content`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#needless_borro
+w
+
+warning: `carpai-cross-file-repair` (lib) generated 8 warnings (run `cargo clippy --fix --lib -p carpai-cross-file-repa
+ir -- ` to apply 6 suggestions)
+warning: use of a disallowed type `std::sync::RwLock`
+  --> crates\carpai-provider-core\src\feature_flags.rs:13:22
+   |
+13 | use std::sync::{Arc, RwLock};
+   |                      ^^^^^^
+   |
+   = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+   = note: `#[warn(clippy::disallowed_types)]` on by default
+
+warning: use of a disallowed type `std::sync::RwLock`
+   --> crates\carpai-provider-core\src\feature_flags.rs:138:16
+    |
+138 |     cache: Arc<RwLock<HashMap<String, FlagValue>>>,
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::RwLock`
+   --> crates\carpai-provider-core\src\feature_flags.rs:140:20
+    |
+140 |     overrides: Arc<RwLock<FlagOverrides>>,
+    |                    ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::RwLock`
+   --> crates\carpai-provider-core\src\feature_flags.rs:146:23
+    |
+146 |     last_refresh: Arc<RwLock<Instant>>,
+    |                       ^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::RwLock`
+   --> crates\carpai-provider-core\src\feature_flags.rs:158:29
+    |
+158 |             cache: Arc::new(RwLock::new(HashMap::new())),
+    |                             ^^^^^^
+    |
+    = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::RwLock`
+   --> crates\carpai-provider-core\src\feature_flags.rs:159:33
+    |
+159 |             overrides: Arc::new(RwLock::new(FlagOverrides::default())),
+    |                                 ^^^^^^
+    |
+    = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::RwLock`
+   --> crates\carpai-provider-core\src\feature_flags.rs:162:36
+    |
+162 |             last_refresh: Arc::new(RwLock::new(Instant::now())),
+    |                                    ^^^^^^
+    |
+    = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-provider-core\src\feature_flags.rs:223:9
+    |
+223 | /         if let Ok(overrides) = self.overrides.read() {
+224 | |             if let Some(value) = overrides.values.get(name) {
+225 | |                 return value.clone();
+226 | |             }
+227 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+    = note: `#[warn(clippy::collapsible_if)]` on by default
+help: collapse nested if block
+    |
+223 ~         if let Ok(overrides) = self.overrides.read()
+224 ~             && let Some(value) = overrides.values.get(name) {
+225 |                 return value.clone();
+226 ~             }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-provider-core\src\feature_flags.rs:230:9
+    |
+230 | /         if let Ok(cache) = self.cache.read() {
+231 | |             if let Some(value) = cache.get(name) {
+232 | |                 return value.clone();
+233 | |             }
+234 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+230 ~         if let Ok(cache) = self.cache.read()
+231 ~             && let Some(value) = cache.get(name) {
+232 |                 return value.clone();
+233 ~             }
+    |
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-provider-core\src\thinking.rs:130:5
+    |
+130 |     std::env::var("CARPAI_THINKING_ENABLED")
+    |     ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+    = note: `#[warn(clippy::disallowed_methods)]` on by default
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-provider-core\src\thinking.rs:140:17
+    |
+140 |                 std::env::var("CARPAI_THINKING_DISABLED")
+    |                 ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: `carpai-provider-core` (lib) generated 11 warnings (run `cargo clippy --fix --lib -p carpai-provider-core -- `
+ to apply 2 suggestions)
+    Checking carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)
+warning: empty line after outer attribute
+ --> crates\carpai-core\src\memory\knowledge.rs:5:1
+  |
+5 | / #[allow(dead_code)]
+6 | |
+  | |_^
+7 |   use crate::memory::graph::KnowledgeGraph;
+  |   - the attribute applies to this `use` import
+  |
+  = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#empty_line_after
+_outer_attr
+  = note: `#[warn(clippy::empty_line_after_outer_attr)]` on by default
+  = help: if the empty line is unintentional, remove it
+help: if the attribute should apply to the parent module use an inner attribute
+  |
+5 | #![allow(dead_code)]
+  |  +
+
+warning: empty line after outer attribute
+ --> crates\carpai-core\src\memory\knowledge_agents.rs:5:1
+  |
+5 | / #[allow(dead_code)]
+6 | |
+  | |_^
+7 |   use crate::memory::knowledge::KnowledgeBase;
+  |   - the attribute applies to this `use` import
+  |
+  = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#empty_line_after
+_outer_attr
+  = help: if the empty line is unintentional, remove it
+help: if the attribute should apply to the parent module use an inner attribute
+  |
+5 | #![allow(dead_code)]
+  |  +
+
+warning: field `timeout` is never read
+   --> crates\carpai-core\src\completion\engine.rs:132:5
+    |
+128 | pub struct LocalCompletionProvider {
+    |            ----------------------- field in this struct
+...
+132 |     timeout: Duration,
+    |     ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `complete` is never used
+   --> crates\carpai-core\src\performance\concurrency.rs:105:14
+    |
+ 85 | impl RequestMerger {
+    | ------------------ method in this implementation
+...
+105 |     async fn complete(&mut self, key: u64, result: String) {
+    |              ^^^^^^^^
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\config.rs:105:24
+    |
+105 |         if let Ok(v) = std::env::var("CARPAI_DATA_DIR") {
+    |                        ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+    = note: `#[warn(clippy::disallowed_methods)]` on by default
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\config.rs:108:24
+    |
+108 |         if let Ok(v) = std::env::var("CARPAI_CORE__DATA_DIR") {
+    |                        ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\config.rs:111:24
+    |
+111 |         if let Ok(v) = std::env::var("CARPAI_DEFAULT_MODEL") {
+    |                        ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\config.rs:114:25
+    |
+114 |         if let Ok(_v) = std::env::var("CARPAI_LOG_LEVEL") {
+    |                         ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\config.rs:117:24
+    |
+117 |         if let Ok(v) = std::env::var("CARPAI_CORE__MAX_CONCURRENT_TOOLS") {
+    |                        ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\config.rs:122:24
+    |
+122 |         if let Ok(v) = std::env::var("CARPAI_CORE__MAX_AGENT_ITERATIONS") {
+    |                        ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\local_file_session_store.rs:112:9
+    |
+112 | /         if hard {
+113 | |             if path.exists() {
+114 | |                 tokio::fs::remove_file(&path)
+115 | |                     .await
+...   |
+118 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+    = note: `#[warn(clippy::collapsible_if)]` on by default
+help: collapse nested if block
+    |
+112 ~         if hard
+113 ~             && path.exists() {
+114 |                 tokio::fs::remove_file(&path)
+115 |                     .await
+116 |                     .map_err(|e| SessionError::Storage(e.to_string()))?;
+117 ~             }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\local_file_session_store.rs:210:13
+    |
+210 | /             if path.extension().map(|e| e == "jsonl").unwrap_or(false)
+211 | |                 && !path.file_stem().map(|s| s.to_string_lossy().contains("_compacted")).unwrap_or(false)
+212 | |             {
+213 | |                 if let Ok(content) = tokio::fs::read_to_string(&path).await {
+...   |
+222 | |             }
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+211 ~                 && !path.file_stem().map(|s| s.to_string_lossy().contains("_compacted")).unwrap_or(false)
+212 ~                 && let Ok(content) = tokio::fs::read_to_string(&path).await {
+213 |                     if let Some(first_line) = content.lines().next() {
+...
+219 |                     }
+220 ~                 }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\local_file_session_store.rs:213:17
+    |
+213 | /                 if let Ok(content) = tokio::fs::read_to_string(&path).await {
+214 | |                     if let Some(first_line) = content.lines().next() {
+215 | |                         if !first_line.starts_with('#') {
+216 | |                             if let Ok(meta) = serde_json::from_str::<SessionMeta>(first_line) {
+...   |
+221 | |                 }
+    | |_________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+213 ~                 if let Ok(content) = tokio::fs::read_to_string(&path).await
+214 ~                     && let Some(first_line) = content.lines().next() {
+215 |                         if !first_line.starts_with('#') {
+...
+219 |                         }
+220 ~                     }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\local_file_session_store.rs:214:21
+    |
+214 | /                     if let Some(first_line) = content.lines().next() {
+215 | |                         if !first_line.starts_with('#') {
+216 | |                             if let Ok(meta) = serde_json::from_str::<SessionMeta>(first_line) {
+217 | |                                 sessions.push(meta);
+...   |
+220 | |                     }
+    | |_____________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+214 ~                     if let Some(first_line) = content.lines().next()
+215 ~                         && !first_line.starts_with('#') {
+216 |                             if let Ok(meta) = serde_json::from_str::<SessionMeta>(first_line) {
+217 |                                 sessions.push(meta);
+218 |                             }
+219 ~                         }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\local_file_session_store.rs:215:25
+    |
+215 | /                         if !first_line.starts_with('#') {
+216 | |                             if let Ok(meta) = serde_json::from_str::<SessionMeta>(first_line) {
+217 | |                                 sessions.push(meta);
+218 | |                             }
+219 | |                         }
+    | |_________________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+215 ~                         if !first_line.starts_with('#')
+216 ~                             && let Ok(meta) = serde_json::from_str::<SessionMeta>(first_line) {
+217 |                                 sessions.push(meta);
+218 ~                             }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\local_file_system.rs:213:13
+    |
+213 | /             if let Ok(path) = entry {
+214 | |                 if let Ok(meta) = tokio::fs::metadata(&path).await {
+215 | |                     results.push(SearchResult {
+216 | |                         path: path.clone(),
+...   |
+230 | |             }
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+213 ~             if let Ok(path) = entry
+214 ~                 && let Ok(meta) = tokio::fs::metadata(&path).await {
+215 |                     results.push(SearchResult {
+...
+228 |                     });
+229 ~                 }
+    |
+
+warning: this `if` statement can be collapsed
+  --> crates\carpai-core\src\local_memory_backend.rs:93:17
+   |
+93 | /                 if let Some(ref text) = query.text_query {
+94 | |                     if !entry.base.content.to_lowercase().contains(&text.to_lowercase()) {
+95 | |                         return false;
+96 | |                     }
+97 | |                 }
+   | |_________________^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+   |
+93 ~                 if let Some(ref text) = query.text_query
+94 ~                     && !entry.base.content.to_lowercase().contains(&text.to_lowercase()) {
+95 |                         return false;
+96 ~                     }
+   |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\local_memory_backend.rs:99:17
+    |
+ 99 | /                 if let Some(scope) = query.scope {
+100 | |                     if entry.scope != scope {
+101 | |                         return false;
+102 | |                     }
+103 | |                 }
+    | |_________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+ 99 ~                 if let Some(scope) = query.scope
+100 ~                     && entry.scope != scope {
+101 |                         return false;
+102 ~                     }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\local_memory_backend.rs:105:17
+    |
+105 | /                 if let Some(mtype) = query.memory_type {
+106 | |                     if entry.base.memory_type != mtype {
+107 | |                         return false;
+108 | |                     }
+109 | |                 }
+    | |_________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+105 ~                 if let Some(mtype) = query.memory_type
+106 ~                     && entry.base.memory_type != mtype {
+107 |                         return false;
+108 ~                     }
+    |
+
+warning: consider using `sort_by_key`
+   --> crates\carpai-core\src\local_memory_backend.rs:120:9
+    |
+120 |         results.sort_by(|a, b| b.base.access_count.cmp(&a.base.access_count));
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#unnecessary_so
+rt_by
+    = note: `#[warn(clippy::unnecessary_sort_by)]` on by default
+help: try
+    |
+120 -         results.sort_by(|a, b| b.base.access_count.cmp(&a.base.access_count));
+120 +         results.sort_by_key(|b| std::cmp::Reverse(b.base.access_count));
+    |
+
+warning: consider using `sort_by_key`
+   --> crates\carpai-core\src\local_memory_backend.rs:269:9
+    |
+269 |         results.sort_by(|a, b| b.base.access_count.cmp(&a.base.access_count));
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#unnecessary_so
+rt_by
+help: try
+    |
+269 -         results.sort_by(|a, b| b.base.access_count.cmp(&a.base.access_count));
+269 +         results.sort_by_key(|b| std::cmp::Reverse(b.base.access_count));
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\local_memory_backend.rs:311:17
+    |
+311 | /                 if let Some(ref older_than) = options.older_than {
+312 | |                     if entry.base.created_at < *older_than {
+313 | |                         pruned_count += 1;
+314 | |                         freed_bytes += entry.base.content.len() as u64;
+...   |
+317 | |                 }
+    | |_________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+311 ~                 if let Some(ref older_than) = options.older_than
+312 ~                     && entry.base.created_at < *older_than {
+313 |                         pruned_count += 1;
+314 |                         freed_bytes += entry.base.content.len() as u64;
+315 |                         return false;
+316 ~                     }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\local_memory_backend.rs:319:17
+    |
+319 | /                 if let Some(min_confidence) = options.below_confidence {
+320 | |                     if entry.confidence < min_confidence {
+321 | |                         pruned_count += 1;
+322 | |                         freed_bytes += entry.base.content.len() as u64;
+...   |
+325 | |                 }
+    | |_________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+319 ~                 if let Some(min_confidence) = options.below_confidence
+320 ~                     && entry.confidence < min_confidence {
+321 |                         pruned_count += 1;
+322 |                         freed_bytes += entry.base.content.len() as u64;
+323 |                         return false;
+324 ~                     }
+    |
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\agent_loop.rs:32:42
+   |
+32 | pub static GLOBAL_MEMORY_EXTRACTOR: Lazy<std::sync::Mutex<crate::memory::semantic_memory::SemanticMemoryExtractor>
+> = Lazy::new(
+   |                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+   = note: `#[warn(clippy::disallowed_types)]` on by default
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\agent_loop.rs:33:8
+   |
+33 |     || std::sync::Mutex::new(crate::memory::semantic_memory::SemanticMemoryExtractor::new())
+   |        ^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\agent_loop.rs:37:33
+   |
+37 | pub static GLOBAL_LEARNER: Lazy<std::sync::Mutex<crate::agent::self_learn::SelfLearningEngine>> = Lazy::new(
+   |                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\agent_loop.rs:38:8
+   |
+38 |     || std::sync::Mutex::new(crate::agent::self_learn::SelfLearningEngine::new())
+   |        ^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\agent_loop.rs:43:33
+   |
+43 | pub static GLOBAL_AUDITOR: Lazy<std::sync::Mutex<crate::agent::self_audit::SelfAuditEngine>> = Lazy::new(
+   |                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\agent_loop.rs:44:8
+   |
+44 |     || std::sync::Mutex::new(crate::agent::self_audit::SelfAuditEngine::new(
+   |        ^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\agent_loop.rs:65:45
+   |
+65 | pub static GLOBAL_HIERARCHICAL_MEMORY: Lazy<std::sync::Mutex<crate::memory::hierarchical::HierarchicalMemory>> = L
+azy::new(
+   |                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\agent_loop.rs:66:8
+   |
+66 |     || std::sync::Mutex::new(crate::memory::hierarchical::HierarchicalMemory::new(
+   |        ^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\agent_loop.rs:72:41
+   |
+72 | pub static GLOBAL_KNOWLEDGE_GRAPH: Lazy<std::sync::Mutex<crate::memory::knowledge_graph::KnowledgeGraph>> = Lazy::
+new(
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\agent_loop.rs:73:8
+   |
+73 |     || std::sync::Mutex::new(crate::memory::knowledge_graph::KnowledgeGraph::new("carpai"))
+   |        ^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\agent_loop.rs:77:41
+   |
+77 | pub static GLOBAL_KNOWLEDGE_AGENT: Lazy<std::sync::Mutex<crate::memory::knowledge_agents::KnowledgeAgent>> = Lazy:
+:new(
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\agent_loop.rs:78:8
+   |
+78 |     || std::sync::Mutex::new(crate::memory::knowledge_agents::KnowledgeAgent::new())
+   |        ^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\agent_loop.rs:82:41
+   |
+82 | pub static GLOBAL_ADVANCED_MEMORY: Lazy<std::sync::Mutex<crate::memory::advanced::AdvancedMemoryOps>> = Lazy::new(
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\agent_loop.rs:83:8
+   |
+83 |     || std::sync::Mutex::new(crate::memory::advanced::AdvancedMemoryOps::new())
+   |        ^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: non-binding `let` on a future
+   --> crates\carpai-core\src\agent_loop.rs:387:13
+    |
+387 | /             let _ = ka.process_knowledge(
+388 | |                 &format!("turn-{}", chrono::Utc::now().timestamp()),
+389 | |                 &response_text[..200.min(response_text.len())],
+390 | |                 tags,
+391 | |             );
+    | |______________^
+    |
+    = help: consider awaiting the future or dropping explicitly with `std::mem::drop`
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#let_underscore
+_future
+    = note: `#[warn(clippy::let_underscore_future)]` on by default
+
+warning: manual implementation of `.is_multiple_of()`
+   --> crates\carpai-core\src\agent_loop.rs:445:12
+    |
+445 |         if turn % 5 == 0 {
+    |            ^^^^^^^^^^^^^ help: replace with: `turn.is_multiple_of(5)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#manual_is_mult
+iple_of
+    = note: `#[warn(clippy::manual_is_multiple_of)]` on by default
+
+warning: manual implementation of `.is_multiple_of()`
+   --> crates\carpai-core\src\agent_loop.rs:640:12
+    |
+640 |         if turn % 5 == 0 {
+    |            ^^^^^^^^^^^^^ help: replace with: `turn.is_multiple_of(5)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#manual_is_mult
+iple_of
+
+warning: manual implementation of `.is_multiple_of()`
+   --> crates\carpai-core\src\agent_loop.rs:846:12
+    |
+846 |         if turn % 5 == 0 {
+    |            ^^^^^^^^^^^^^ help: replace with: `turn.is_multiple_of(5)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#manual_is_mult
+iple_of
+
+warning: deref which would be done by auto-deref
+   --> crates\carpai-core\src\agent\async_engine.rs:117:35
+    |
+117 |         let _ = self.save_to_disk(&*queue);
+    |                                   ^^^^^^^ help: try: `&queue`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#explicit_auto_
+deref
+    = note: `#[warn(clippy::explicit_auto_deref)]` on by default
+
+warning: deref which would be done by auto-deref
+   --> crates\carpai-core\src\agent\async_engine.rs:159:39
+    |
+159 |             let _ = self.save_to_disk(&*queue);
+    |                                       ^^^^^^^ help: try: `&queue`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#explicit_auto_
+deref
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\agent\async_engine.rs:184:9
+    |
+184 | /         if let Ok(data) = std::fs::read_to_string(path) {
+185 | |             if let Ok(tasks) = serde_json::from_str::<Vec<BackgroundTask>>(&data) {
+186 | |                 for task in tasks {
+187 | |                     heap.push(PrioritizedTask { task });
+...   |
+190 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+184 ~         if let Ok(data) = std::fs::read_to_string(path)
+185 ~             && let Ok(tasks) = serde_json::from_str::<Vec<BackgroundTask>>(&data) {
+186 |                 for task in tasks {
+187 |                     heap.push(PrioritizedTask { task });
+188 |                 }
+189 ~             }
+    |
+
+warning: you should consider adding a `Default` implementation for `IssueDrivenOrchestrator`
+   --> crates\carpai-core\src\agent\issue_driven.rs:110:5
+    |
+110 | /     pub fn new() -> Self {
+111 | |         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+112 | |         Self {
+113 | |             repos: HashMap::new(),
+...   |
+123 | |     }
+    | |_____^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_de
+fault
+    = note: `#[warn(clippy::new_without_default)]` on by default
+help: try adding this
+    |
+109 + impl Default for IssueDrivenOrchestrator {
+110 +     fn default() -> Self {
+111 +         Self::new()
+112 +     }
+113 + }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\agent\issue_driven.rs:149:17
+    |
+149 | /                 if path.extension().map_or(false, |e| e == "md")
+150 | |                     && path.file_name().map_or(false, |n| n.to_string_lossy().contains("issue")) {
+151 | |                     if let Ok(content) = std::fs::read_to_string(&path) {
+152 | |                         let issue = self.parse_file_issue(&path, &content);
+...   |
+160 | |                 }
+    | |_________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+150 ~                     && path.file_name().map_or(false, |n| n.to_string_lossy().contains("issue"))
+151 ~                     && let Ok(content) = std::fs::read_to_string(&path) {
+152 |                         let issue = self.parse_file_issue(&path, &content);
+...
+158 |                         issues.push(issue);
+159 ~                     }
+    |
+
+warning: this `map_or` can be simplified
+   --> crates\carpai-core\src\agent\issue_driven.rs:149:20
+    |
+149 |                 if path.extension().map_or(false, |e| e == "md")
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#unnecessary_ma
+p_or
+    = note: `#[warn(clippy::unnecessary_map_or)]` on by default
+help: use `is_some_and` instead
+    |
+149 -                 if path.extension().map_or(false, |e| e == "md")
+149 +                 if path.extension().is_some_and(|e| e == "md")
+    |
+
+warning: this `map_or` can be simplified
+   --> crates\carpai-core\src\agent\issue_driven.rs:150:24
+    |
+150 |                     && path.file_name().map_or(false, |n| n.to_string_lossy().contains("issue")) {
+    |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#unnecessary_ma
+p_or
+help: use `is_some_and` instead
+    |
+150 -                     && path.file_name().map_or(false, |n| n.to_string_lossy().contains("issue")) {
+150 +                     && path.file_name().is_some_and(|n| n.to_string_lossy().contains("issue")) {
+    |
+
+warning: writing `&PathBuf` instead of `&Path` involves a new object where a slice will do
+   --> crates\carpai-core\src\agent\issue_driven.rs:167:38
+    |
+167 |     fn parse_file_issue(&self, path: &PathBuf, content: &str) -> ParsedIssue {
+    |                                      ^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#ptr_arg
+    = note: `#[warn(clippy::ptr_arg)]` on by default
+help: change this to
+    |
+167 -     fn parse_file_issue(&self, path: &PathBuf, content: &str) -> ParsedIssue {
+167 +     fn parse_file_issue(&self, path: &Path, content: &str) -> ParsedIssue {
+    |
+
+warning: this manual char comparison can be written more succinctly
+   --> crates\carpai-core\src\agent\issue_driven.rs:324:43
+    |
+324 |                 let end = l[start..].find(|c: char| c == ' ' || c == ',' || c == ')').unwrap_or(l.len() - start);
+    |                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using an arra
+y of `char`: `[' ', ',', ')']`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#manual_pattern
+_char_comparison
+    = note: `#[warn(clippy::manual_pattern_char_comparison)]` on by default
+
+warning: this `if` has identical blocks
+  --> crates\carpai-core\src\agent\permission_mode.rs:91:82
+   |
+91 |                   if self.trusted_workspaces.iter().any(|w| workspace.contains(w)) {
+   |  __________________________________________________________________________________^
+92 | |                     PermissionResult::Allowed // Auto-approved in trusted workspace
+93 | |                 } else {
+   | |_________________^
+   |
+note: same as this
+  --> crates\carpai-core\src\agent\permission_mode.rs:93:24
+   |
+93 |                   } else {
+   |  ________________________^
+94 | |                     PermissionResult::Allowed // YOLO allows everything
+95 | |                 }
+   | |_________________^
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#if_same_then_el
+se
+   = note: `#[warn(clippy::if_same_then_else)]` on by default
+
+warning: this `impl` can be derived
+   --> crates\carpai-core\src\agent\plan_mode.rs:131:1
+    |
+131 | / impl Default for PlanModeState {
+132 | |     fn default() -> Self {
+133 | |         Self {
+134 | |             is_active: false,
+...   |
+139 | | }
+    | |_^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#derivable_impl
+s
+    = note: `#[warn(clippy::derivable_impls)]` on by default
+help: replace the manual implementation with a derive attribute
+    |
+125 + #[derive(Default)]
+126 | pub struct PlanModeState {
+    |
+
+warning: you should consider adding a `Default` implementation for `ReasoningEngine`
+   --> crates\carpai-core\src\agent\reasoning_rules.rs:66:5
+    |
+ 66 | /     pub fn new() -> Self {
+ 67 | |         let mut tech_aliases = HashMap::new();
+ 68 | |         tech_aliases.insert("jwt".into(), "JWT".into());
+ 69 | |         tech_aliases.insert("token".into(), "JWT".into());
+...   |
+129 | |         Self { rules, tech_aliases, framework_aliases }
+130 | |     }
+    | |_____^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_de
+fault
+help: try adding this
+    |
+ 64 + impl Default for ReasoningEngine {
+ 65 +     fn default() -> Self {
+ 66 +         Self::new()
+ 67 +     }
+ 68 + }
+    |
+
+warning: use of `default` to create a unit struct
+  --> crates\carpai-core\src\agent\runtime.rs:79:26
+   |
+79 |         let fix_config = FixLoopConfig::default();
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#default_constru
+cted_unit_structs
+   = note: `#[warn(clippy::default_constructed_unit_structs)]` on by default
+help: remove this call to `default`
+   |
+79 -         let fix_config = FixLoopConfig::default();
+79 +         let fix_config = FixLoopConfig;
+   |
+
+warning: this expression creates a reference which is immediately dereferenced by the compiler
+   --> crates\carpai-core\src\agent\runtime.rs:189:50
+    |
+189 |         self.plan_manager.read().await.save_plan(&slug, &plan_content, None).await.ok();
+    |                                                  ^^^^^ help: change this to: `slug`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#needless_borro
+w
+    = note: `#[warn(clippy::needless_borrow)]` on by default
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\agent\runtime.rs:255:21
+    |
+255 | /                     if block.starts_with(ext) || block.contains(&format!(".{}", ext)) {
+256 | |                         if let Some(content) = block.splitn(2, '\n').nth(1) {
+257 | |                             let guess_path = format!("src/main.{}", ext);
+258 | |                             let full_path = self.workspace.join(&guess_path);
+...   |
+263 | |                     }
+    | |_____________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+255 ~                     if (block.starts_with(ext) || block.contains(&format!(".{}", ext))) {
+256 ~                         && let Some(content) = block.splitn(2, '\n').nth(1) {
+257 |                             let guess_path = format!("src/main.{}", ext);
+...
+261 |                             break;
+262 ~                         }
+    |
+
+warning: manual implementation of `split_once`
+   --> crates\carpai-core\src\agent\runtime.rs:256:48
+    |
+256 |                         if let Some(content) = block.splitn(2, '\n').nth(1) {
+    |                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: try: `block.split_once('\n').ma
+p(|x| x.1)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#manual_split_o
+nce
+    = note: `#[warn(clippy::manual_split_once)]` on by default
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\agent\runtime.rs:294:24
+    |
+294 |                   } else if let Ok(metadata) = entry.metadata().await {
+    |  ________________________^
+295 | |                     if metadata.len() < 50000 {
+296 | |                         if let Some(rel) = path.strip_prefix(&self.workspace).ok() {
+297 | |                             files.push(rel.to_string_lossy().to_string());
+...   |
+300 | |                 }
+    | |_________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+294 ~                 } else if let Ok(metadata) = entry.metadata().await
+295 ~                     && metadata.len() < 50000 {
+296 |                         if let Some(rel) = path.strip_prefix(&self.workspace).ok() {
+297 |                             files.push(rel.to_string_lossy().to_string());
+298 |                         }
+299 ~                     }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\agent\runtime.rs:295:21
+    |
+295 | /                     if metadata.len() < 50000 {
+296 | |                         if let Some(rel) = path.strip_prefix(&self.workspace).ok() {
+297 | |                             files.push(rel.to_string_lossy().to_string());
+298 | |                         }
+299 | |                     }
+    | |_____________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+295 ~                     if metadata.len() < 50000
+296 ~                         && let Some(rel) = path.strip_prefix(&self.workspace).ok() {
+297 |                             files.push(rel.to_string_lossy().to_string());
+298 ~                         }
+    |
+
+warning: matching on `Some` with `ok()` is redundant
+   --> crates\carpai-core\src\agent\runtime.rs:296:25
+    |
+296 |                         if let Some(rel) = path.strip_prefix(&self.workspace).ok() {
+    |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#match_result_o
+k
+    = note: `#[warn(clippy::match_result_ok)]` on by default
+help: consider matching on `Ok(rel)` and removing the call to `ok` instead
+    |
+296 -                         if let Some(rel) = path.strip_prefix(&self.workspace).ok() {
+296 +                         if let Ok(rel) = path.strip_prefix(&self.workspace) {
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\agent\runtime.rs:604:17
+    |
+604 | /                 if let Some(parent) = f.parent() {
+605 | |                     if parent.file_name().and_then(|s| s.to_str()) == Some(module) {
+606 | |                         return Some(f.to_string_lossy().to_string());
+607 | |                     }
+608 | |                 }
+    | |_________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+604 ~                 if let Some(parent) = f.parent()
+605 ~                     && parent.file_name().and_then(|s| s.to_str()) == Some(module) {
+606 |                         return Some(f.to_string_lossy().to_string());
+607 ~                     }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\agent\self_audit.rs:251:9
+    |
+251 | /         if let Some(ref last) = self.last_good_state {
+252 | |             if last.cargo_errors == 0 { confidence += 0.1; }
+253 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+251 ~         if let Some(ref last) = self.last_good_state
+252 ~             && last.cargo_errors == 0 { confidence += 0.1; }
+    |
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-core\src\agent\self_audit.rs:385:1
+    |
+385 | use std::sync::Mutex;
+    | ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-core\src\agent\self_audit.rs:387:33
+    |
+387 | pub static GLOBAL_AUDITOR: Lazy<Mutex<SelfAuditEngine>> = Lazy::new(|| {
+    |                                 ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-core\src\agent\self_audit.rs:389:5
+    |
+389 |     Mutex::new(SelfAuditEngine::new(workspace))
+    |     ^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\agent\self_correct.rs:117:13
+    |
+117 | /             if let Some(rest) = line.strip_prefix("error[") {
+118 | |                 if let Some(code_end) = rest.find(']') {
+119 | |                     let error_code = rest[..code_end].to_string();
+...   |
+144 | |             }
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+117 ~             if let Some(rest) = line.strip_prefix("error[")
+118 ~                 && let Some(code_end) = rest.find(']') {
+119 |                     let error_code = rest[..code_end].to_string();
+...
+142 |                     count += 1;
+143 ~                 }
+    |
+
+warning: you should consider adding a `Default` implementation for `SelfLearningEngine`
+  --> crates\carpai-core\src\agent\self_learn.rs:64:5
+   |
+64 | /     pub fn new() -> Self {
+65 | |         Self {
+66 | |             total_turns: 0,
+67 | |             successful_turns: 0,
+...  |
+76 | |     }
+   | |_____^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_def
+ault
+help: try adding this
+   |
+63 + impl Default for SelfLearningEngine {
+64 +     fn default() -> Self {
+65 +         Self::new()
+66 +     }
+67 + }
+   |
+
+warning: very complex type used. Consider factoring parts into `type` definitions
+   --> crates\carpai-core\src\agent\sub_agents.rs:188:22
+    |
+188 |         on_progress: Option<Box<dyn Fn(usize, &SubAgentProgress) + Send + Sync>>,
+    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#type_complexit
+y
+    = note: `#[warn(clippy::type_complexity)]` on by default
+
+warning: consider using `sort_by_key`
+   --> crates\carpai-core\src\agent\task\decomposer.rs:227:9
+    |
+227 |         path.sort_by(|a, b| b.1.cmp(&a.1));
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#unnecessary_so
+rt_by
+help: try
+    |
+227 -         path.sort_by(|a, b| b.1.cmp(&a.1));
+227 +         path.sort_by_key(|b| std::cmp::Reverse(b.1));
+    |
+
+warning: method `from_str` can be confused for the standard trait method `std::str::FromStr::from_str`
+  --> crates\carpai-core\src\agent\task\manager.rs:26:5
+   |
+26 | /     pub fn from_str(s: &str) -> Self {
+27 | |         match s.to_lowercase().as_str() {
+28 | |             "low" => Self::Low,
+29 | |             "medium" => Self::Medium,
+...  |
+34 | |     }
+   | |_____^
+   |
+   = help: consider implementing the trait `std::str::FromStr` or choosing a less ambiguous method name
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#should_implemen
+t_trait
+   = note: `#[warn(clippy::should_implement_trait)]` on by default
+
+warning: method `from_str` can be confused for the standard trait method `std::str::FromStr::from_str`
+  --> crates\carpai-core\src\agent\task\manager.rs:55:5
+   |
+55 | /     pub fn from_str(s: &str) -> Self {
+56 | |         match s.to_lowercase().as_str() {
+57 | |             "todo" => Self::Todo,
+58 | |             "inprogress" | "in_progress" => Self::InProgress,
+...  |
+63 | |     }
+   | |_____^
+   |
+   = help: consider implementing the trait `std::str::FromStr` or choosing a less ambiguous method name
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#should_implemen
+t_trait
+
+warning: consider using `sort_by_key`
+   --> crates\carpai-core\src\agent\task\manager.rs:168:9
+    |
+168 |         tasks.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#unnecessary_so
+rt_by
+help: try
+    |
+168 -         tasks.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+168 +         tasks.sort_by_key(|b| std::cmp::Reverse(b.updated_at));
+    |
+
+warning: method `from_str` can be confused for the standard trait method `std::str::FromStr::from_str`
+  --> crates\carpai-core\src\agent\task\scheduler.rs:23:5
+   |
+23 | /     pub fn from_str(s: &str) -> Self {
+24 | |         match s.to_lowercase().as_str() {
+25 | |             "critical" => Self::Critical,
+26 | |             "high" => Self::High,
+...  |
+30 | |     }
+   | |_____^
+   |
+   = help: consider implementing the trait `std::str::FromStr` or choosing a less ambiguous method name
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#should_implemen
+t_trait
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\agent\task\scheduler.rs:157:13
+    |
+157 | /             if let Some(task) = self.tasks.get(&entry.task_id) {
+158 | |                 if task.status == TaskScheduleStatus::Ready {
+159 | |                     // Mark as running
+160 | |                     let mut task_clone = task.clone();
+...   |
+169 | |             }
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+157 ~             if let Some(task) = self.tasks.get(&entry.task_id)
+158 ~                 && task.status == TaskScheduleStatus::Ready {
+159 |                     // Mark as running
+...
+167 |                     return Some(task_clone);
+168 ~                 }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\agent\task\ultraplan.rs:216:17
+    |
+216 | /                 if let Some(task) = self.tasks.get(task_id) {
+217 | |                     if task.parent_task.is_none() {
+218 | |                         self.format_task_tree(task, &mut output, 0);
+219 | |                     }
+220 | |                 }
+    | |_________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+216 ~                 if let Some(task) = self.tasks.get(task_id)
+217 ~                     && task.parent_task.is_none() {
+218 |                         self.format_task_tree(task, &mut output, 0);
+219 ~                     }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\agent\task\verifier.rs:177:9
+    |
+177 | /         if let Some(budget) = self.token_budget {
+178 | |             if total_tokens > budget {
+179 | |                 issues.push(VerificationIssue {
+180 | |                     step_id: "plan_total".into(),
+...   |
+190 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+177 ~         if let Some(budget) = self.token_budget
+178 ~             && total_tokens > budget {
+179 |                 issues.push(VerificationIssue {
+...
+188 |                 });
+189 ~             }
+    |
+
+warning: struct `AdvancedMemoryOps` has a public `len` method, but no `is_empty` method
+   --> crates\carpai-core\src\memory\advanced.rs:101:5
+    |
+101 |     pub fn len(&self) -> usize {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#len_without_is
+_empty
+    = note: `#[warn(clippy::len_without_is_empty)]` on by default
+
+warning: you should consider adding a `Default` implementation for `DreamState`
+  --> crates\carpai-core\src\memory\auto_dream.rs:47:5
+   |
+47 | /     pub fn new() -> Self {
+48 | |         Self {
+49 | |             enabled: true,
+50 | |             last_dream_at: None,
+...  |
+57 | |     }
+   | |_____^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_def
+ault
+help: try adding this
+   |
+46 + impl Default for DreamState {
+47 +     fn default() -> Self {
+48 +         Self::new()
+49 +     }
+50 + }
+   |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\memory\auto_dream.rs:111:9
+    |
+111 | /         if let Some(last_scan) = self.state.last_scan_at {
+112 | |             if last_scan.elapsed() < self.scan_throttle {
+113 | |                 return DreamGate::Blocked {
+114 | |                     reason: "Scan throttle active — wait 10 minutes".into()
+...   |
+117 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+111 ~         if let Some(last_scan) = self.state.last_scan_at
+112 ~             && last_scan.elapsed() < self.scan_throttle {
+113 |                 return DreamGate::Blocked {
+114 |                     reason: "Scan throttle active — wait 10 minutes".into()
+115 |                 };
+116 ~             }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\memory\auto_dream.rs:274:9
+    |
+274 | /         if self.lock_file.exists() {
+275 | |             if let Ok(meta) = std::fs::metadata(&self.lock_file) {
+276 | |                 if let Ok(modified) = meta.modified() {
+277 | |                     if let Ok(elapsed) = modified.elapsed() {
+...   |
+287 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+274 ~         if self.lock_file.exists()
+275 ~             && let Ok(meta) = std::fs::metadata(&self.lock_file) {
+276 |                 if let Ok(modified) = meta.modified() {
+...
+285 |                 }
+286 ~             }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\memory\auto_dream.rs:275:13
+    |
+275 | /             if let Ok(meta) = std::fs::metadata(&self.lock_file) {
+276 | |                 if let Ok(modified) = meta.modified() {
+277 | |                     if let Ok(elapsed) = modified.elapsed() {
+278 | |                         if elapsed.as_secs() > 3600 {
+...   |
+286 | |             }
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+275 ~             if let Ok(meta) = std::fs::metadata(&self.lock_file)
+276 ~                 && let Ok(modified) = meta.modified() {
+277 |                     if let Ok(elapsed) = modified.elapsed() {
+...
+284 |                     }
+285 ~                 }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\memory\auto_dream.rs:276:17
+    |
+276 | /                 if let Ok(modified) = meta.modified() {
+277 | |                     if let Ok(elapsed) = modified.elapsed() {
+278 | |                         if elapsed.as_secs() > 3600 {
+...   |
+285 | |                 }
+    | |_________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+276 ~                 if let Ok(modified) = meta.modified()
+277 ~                     && let Ok(elapsed) = modified.elapsed() {
+278 |                         if elapsed.as_secs() > 3600 {
+...
+283 |                         }
+284 ~                     }
+    |
+
+warning: this `if` statement can be collapsed
+  --> crates\carpai-core\src\memory\agent.rs:39:13
+   |
+39 | /             if let Some(ref scope) = query.scope {
+40 | |                 if entry.scope != *scope { continue; }
+41 | |             }
+   | |_____________^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+   |
+39 ~             if let Some(ref scope) = query.scope
+40 ~                 && entry.scope != *scope { continue; }
+   |
+
+warning: this `if` statement can be collapsed
+  --> crates\carpai-core\src\memory\agent.rs:42:13
+   |
+42 | /             if let Some(min_trust) = query.min_trust_level {
+43 | |                 if trust_ord(entry.trust) < trust_ord(min_trust) { continue; }
+44 | |             }
+   | |_____________^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+   |
+42 ~             if let Some(min_trust) = query.min_trust_level
+43 ~                 && trust_ord(entry.trust) < trust_ord(min_trust) { continue; }
+   |
+
+warning: this `if` statement can be collapsed
+  --> crates\carpai-core\src\memory\agent.rs:45:13
+   |
+45 | /             if let Some(ref filter) = query.content_filter {
+46 | |                 if !entry.base.content.contains(filter) { continue; }
+47 | |             }
+   | |_____________^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+   |
+45 ~             if let Some(ref filter) = query.content_filter
+46 ~                 && !entry.base.content.contains(filter) { continue; }
+   |
+
+warning: you should consider adding a `Default` implementation for `SemanticMemoryExtractor`
+  --> crates\carpai-core\src\memory\semantic_memory.rs:49:5
+   |
+49 | /     pub fn new() -> Self {
+50 | |         Self {
+51 | |             memories: Vec::new(),
+52 | |             max_memories: 1000,
+53 | |         }
+54 | |     }
+   | |_____^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_def
+ault
+help: try adding this
+   |
+48 + impl Default for SemanticMemoryExtractor {
+49 +     fn default() -> Self {
+50 +         Self::new()
+51 +     }
+52 + }
+   |
+
+warning: usage of `contains_key` followed by `insert` on a `HashMap`
+   --> crates\carpai-core\src\memory\compaction.rs:98:13
+    |
+ 98 | /             if seen_contents.contains_key(&key) {
+ 99 | |                 merged += 1;
+100 | |                 false
+101 | |             } else {
+102 | |                 seen_contents.insert(key, memory.base.id.clone());
+103 | |                 true
+104 | |             }
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#map_entry
+    = note: `#[warn(clippy::map_entry)]` on by default
+help: try
+    |
+ 98 ~             if let std::collections::hash_map::Entry::Vacant(e) = seen_contents.entry(key) {
+ 99 +                 e.insert(memory.base.id.clone());
+100 +                 true
+101 +             } else {
+102 +                 merged += 1;
+103 +                 false
+104 +             }
+    |
+
+warning: this `impl` can be derived
+  --> crates\carpai-core\src\memory\core_types.rs:95:1
+   |
+95 | / impl Default for TrustLevel {
+96 | |     fn default() -> Self {
+97 | |         Self::Unverified
+98 | |     }
+99 | | }
+   | |_^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#derivable_impls
+help: replace the manual implementation with a derive attribute and mark the default variant
+   |
+87 + #[derive(Default)]
+88 | pub enum TrustLevel {
+89 ~     #[default]
+90 ~     Unverified = 0,
+   |
+
+warning: this `if` statement can be collapsed
+  --> crates\carpai-core\src\memory\graph.rs:64:20
+   |
+64 |               } else if edge.to == node_id {
+   |  ____________________^
+65 | |                 if let Some(node) = self.nodes.get(&edge.from) {
+66 | |                     neighbors.push(node);
+67 | |                 }
+68 | |             }
+   | |_____________^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+   |
+64 ~             } else if edge.to == node_id
+65 ~                 && let Some(node) = self.nodes.get(&edge.from) {
+66 |                     neighbors.push(node);
+67 ~                 }
+   |
+
+warning: use of a disallowed type `std::sync::RwLock`
+  --> crates\carpai-core\src\memory\hierarchical.rs:76:16
+   |
+76 |     long_term: std::sync::RwLock<HashMap<String, Vec<MemoryEntry>>>,
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::RwLock`
+  --> crates\carpai-core\src\memory\hierarchical.rs:91:24
+   |
+91 |             long_term: std::sync::RwLock::new(HashMap::new()),
+   |                        ^^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: struct `KnowledgeBase` has a public `len` method, but no `is_empty` method
+  --> crates\carpai-core\src\memory\knowledge.rs:55:5
+   |
+55 |     pub fn len(&self) -> usize {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#len_without_is_
+empty
+
+warning: calling `push_str()` using a single-character string literal
+   --> crates\carpai-core\src\memory\knowledge_graph.rs:162:9
+    |
+162 |         mermaid.push_str("\n");
+    |         ^^^^^^^^^^^^^^^^^^^^^^ help: consider using `push` with a character literal: `mermaid.push('\n')`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#single_char_ad
+d_str
+    = note: `#[warn(clippy::single_char_add_str)]` on by default
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\session\cost_tracker.rs:26:22
+   |
+26 | use std::sync::{Arc, Mutex};
+   |                      ^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-core\src\session\cost_tracker.rs:197:16
+    |
+197 |     state: Arc<Mutex<SessionCostState>>,
+    |                ^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-core\src\session\cost_tracker.rs:205:29
+    |
+205 |             state: Arc::new(Mutex::new(SessionCostState::default())),
+    |                             ^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of `extend` instead of `append` for adding the full range of a second vector
+   --> crates\carpai-core\src\completion\cache_aware.rs:211:9
+    |
+211 |         self.history.extend(self.draft.drain(..));
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: try: `self.history.append(&mut self.draft)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#extend_with_dr
+ain
+    = note: `#[warn(clippy::extend_with_drain)]` on by default
+
+warning: you should consider adding a `Default` implementation for `CacheHitTracker`
+  --> crates\carpai-core\src\completion\cache_tracker.rs:59:5
+   |
+59 | /     pub fn new() -> Self {
+60 | |         Self {
+61 | |             stats: Arc::new(RwLock::new(TrackerInner {
+62 | |                 by_model: HashMap::new(),
+...  |
+67 | |     }
+   | |_____^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_def
+ault
+help: try adding this
+   |
+58 + impl Default for CacheHitTracker {
+59 +     fn default() -> Self {
+60 +         Self::new()
+61 +     }
+62 + }
+   |
+
+warning: you should consider adding a `Default` implementation for `DeepSeekPrefixOptimizer`
+  --> crates\carpai-core\src\completion\deepseek_optimizer.rs:36:5
+   |
+36 | /     pub fn new() -> Self {
+37 | |         Self {
+38 | |             last_prefix_hash: None,
+39 | |             stable_count: 0,
+...  |
+42 | |     }
+   | |_____^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_def
+ault
+help: try adding this
+   |
+35 + impl Default for DeepSeekPrefixOptimizer {
+36 +     fn default() -> Self {
+37 +         Self::new()
+38 +     }
+39 + }
+   |
+
+warning: `to_string` applied to a type that implements `Display` in `format!` args
+   --> crates\carpai-core\src\completion\engine.rs:222:13
+    |
+222 |             req.content[..req.cursor_offset.min(req.content.len())].to_string(),
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: use this: `&req.content[..r
+eq.cursor_offset.min(req.content.len())]`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#to_string_in_f
+ormat_args
+    = note: `#[warn(clippy::to_string_in_format_args)]` on by default
+
+warning: this `impl` can be derived
+  --> crates\carpai-core\src\completion\fallback.rs:56:1
+   |
+56 | / impl Default for FallbackStrategy {
+57 | |     fn default() -> Self { Self::Simple }
+58 | | }
+   | |_^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#derivable_impls
+help: replace the manual implementation with a derive attribute and mark the default variant
+   |
+40 + #[derive(Default)]
+41 | pub enum FallbackStrategy {
+42 |     /// Simple: fail count → switch (default)
+43 ~     #[default]
+44 ~     Simple,
+   |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\completion\fallback.rs:151:9
+    |
+151 | /         if let Some(cooldown) = status.cooldown_until {
+152 | |             if Instant::now() < cooldown {
+153 | |                 return InferenceTarget::Cloud {
+154 | |                     provider: "deepseek".to_string(),
+...   |
+158 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+151 ~         if let Some(cooldown) = status.cooldown_until
+152 ~             && Instant::now() < cooldown {
+153 |                 return InferenceTarget::Cloud {
+...
+156 |                 };
+157 ~             }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\completion\fallback.rs:386:9
+    |
+386 | /         if let Some(cooldown) = status.cooldown_until {
+387 | |             if Instant::now() < cooldown {
+388 | |                 return false; // still in cooldown
+389 | |             }
+390 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+386 ~         if let Some(cooldown) = status.cooldown_until
+387 ~             && Instant::now() < cooldown {
+388 |                 return false; // still in cooldown
+389 ~             }
+    |
+
+warning: you should consider adding a `Default` implementation for `MoaWeightLearner`
+   --> crates\carpai-core\src\completion\moa_learner.rs:88:5
+    |
+ 88 | /     pub fn new() -> Self {
+ 89 | |         let mut cat_routing = HashMap::new();
+ 90 | |         // Default routing: best model for each task type
+ 91 | |         cat_routing.insert(TaskCategory::CodeGeneration, vec![
+...   |
+113 | |     }
+    | |_____^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_de
+fault
+help: try adding this
+    |
+ 87 + impl Default for MoaWeightLearner {
+ 88 +     fn default() -> Self {
+ 89 +         Self::new()
+ 90 +     }
+ 91 + }
+    |
+
+error: you are implementing `Ord` explicitly but have derived `PartialOrd`
+   --> crates\carpai-core\src\completion\moa_learner.rs:155:9
+    |
+155 | /         impl Ord for Score {
+156 | |             fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+157 | |                 self.0.partial_cmp(&other.0).unwrap_or(std::cmp::Ordering::Equal)
+158 | |             }
+159 | |         }
+    | |_________^
+    |
+note: `PartialOrd` implemented here
+   --> crates\carpai-core\src\completion\moa_learner.rs:152:29
+    |
+152 |         #[derive(PartialEq, PartialOrd)]
+    |                             ^^^^^^^^^^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#derive_ord_xor
+_partial_ord
+    = note: `#[deny(clippy::derive_ord_xor_partial_ord)]` on by default
+
+warning: consider using `sort_by_key`
+   --> crates\carpai-core\src\completion\quality.rs:256:9
+    |
+256 |         scored.sort_by(|a, b| b.1.cmp(&a.1));
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#unnecessary_so
+rt_by
+help: try
+    |
+256 -         scored.sort_by(|a, b| b.1.cmp(&a.1));
+256 +         scored.sort_by_key(|b| std::cmp::Reverse(b.1));
+    |
+
+warning: you should consider adding a `Default` implementation for `AcceptanceTracker`
+   --> crates\carpai-core\src\completion\quality.rs:454:5
+    |
+454 | /     pub fn new() -> Self {
+455 | |         Self {
+456 | |             feedbacks: Arc::new(RwLock::new(Vec::new())),
+457 | |             model_stats: Arc::new(RwLock::new(HashMap::new())),
+458 | |         }
+459 | |     }
+    | |_____^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_de
+fault
+help: try adding this
+    |
+453 + impl Default for AcceptanceTracker {
+454 +     fn default() -> Self {
+455 +         Self::new()
+456 +     }
+457 + }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\completion\quality.rs:551:9
+    |
+551 | /         if let Some(_hint) = &ctx.syntax_hint {
+552 | |             if let Some(first) = response.items.first_mut() {
+553 | |                 if first.syntax_valid {
+554 | |                     first.score += 0.1;
+...   |
+557 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+551 ~         if let Some(_hint) = &ctx.syntax_hint
+552 ~             && let Some(first) = response.items.first_mut() {
+553 |                 if first.syntax_valid {
+554 |                     first.score += 0.1;
+555 |                 }
+556 ~             }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\completion\quality.rs:552:13
+    |
+552 | /             if let Some(first) = response.items.first_mut() {
+553 | |                 if first.syntax_valid {
+554 | |                     first.score += 0.1;
+555 | |                 }
+556 | |             }
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+552 ~             if let Some(first) = response.items.first_mut()
+553 ~                 && first.syntax_valid {
+554 |                     first.score += 0.1;
+555 ~                 }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\tools\mcp.rs:732:9
+    |
+732 | /         if let Some(params) = params {
+733 | |             if let Ok(init_req) = serde_json::from_value::<InitializeRequest>(params) {
+734 | |                 info!(
+735 | |                     client = %init_req.client_info.name,
+...   |
+741 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+732 ~         if let Some(params) = params
+733 ~             && let Ok(init_req) = serde_json::from_value::<InitializeRequest>(params) {
+734 |                 info!(
+...
+739 |                 );
+740 ~             }
+    |
+
+warning: you should consider adding a `Default` implementation for `McpManager`
+    --> crates\carpai-core\src\tools\mcp.rs:1201:5
+     |
+1201 | /     pub fn new() -> Self {
+1202 | |         Self {
+1203 | |             config: McpManagerConfig::default(),
+1204 | |             clients: RwLock::new(HashMap::new()),
+...    |
+1208 | |     }
+     | |_____^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_d
+efault
+help: try adding this
+     |
+1200 + impl Default for McpManager {
+1201 +     fn default() -> Self {
+1202 +         Self::new()
+1203 +     }
+1204 + }
+     |
+
+warning: this `impl` can be derived
+    --> crates\carpai-core\src\tools\mcp.rs:1366:1
+     |
+1366 | / impl Default for McpBridgeConfig {
+1367 | |     fn default() -> Self {
+1368 | |         Self {
+1369 | |             server_config: None,
+...    |
+1374 | | }
+     | |_^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#derivable_imp
+ls
+help: replace the manual implementation with a derive attribute
+     |
+1360 + #[derive(Default)]
+1361 | pub struct McpBridgeConfig {
+     |
+
+warning: this function has too many arguments (9/7)
+    --> crates\carpai-core\src\tools\mcp.rs:1576:5
+     |
+1576 | /     pub async fn record_invocation(
+1577 | |         &self,
+1578 | |         user_id: Option<String>,
+1579 | |         session_id: Option<String>,
+...    |
+1585 | |         duration_ms: u64,
+1586 | |     ) -> Result<()> {
+     | |___________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#too_many_argu
+ments
+     = note: `#[warn(clippy::too_many_arguments)]` on by default
+
+warning: this `if` statement can be collapsed
+    --> crates\carpai-core\src\tools\mcp.rs:1609:17
+     |
+1609 | /                 if let Some(ref uid) = filter.user_id {
+1610 | |                     if e.user_id.as_ref() != Some(uid) {
+1611 | |                         return false;
+1612 | |                     }
+1613 | |                 }
+     | |_________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_i
+f
+help: collapse nested if block
+     |
+1609 ~                 if let Some(ref uid) = filter.user_id
+1610 ~                     && e.user_id.as_ref() != Some(uid) {
+1611 |                         return false;
+1612 ~                     }
+     |
+
+warning: this `if` statement can be collapsed
+    --> crates\carpai-core\src\tools\mcp.rs:1614:17
+     |
+1614 | /                 if let Some(ref sid) = filter.session_id {
+1615 | |                     if e.session_id.as_ref() != Some(sid) {
+1616 | |                         return false;
+1617 | |                     }
+1618 | |                 }
+     | |_________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_i
+f
+help: collapse nested if block
+     |
+1614 ~                 if let Some(ref sid) = filter.session_id
+1615 ~                     && e.session_id.as_ref() != Some(sid) {
+1616 |                         return false;
+1617 ~                     }
+     |
+
+warning: this `if` statement can be collapsed
+    --> crates\carpai-core\src\tools\mcp.rs:1619:17
+     |
+1619 | /                 if let Some(ref tn) = filter.tool_name {
+1620 | |                     if &e.tool_name != tn {
+1621 | |                         return false;
+1622 | |                     }
+1623 | |                 }
+     | |_________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_i
+f
+help: collapse nested if block
+     |
+1619 ~                 if let Some(ref tn) = filter.tool_name
+1620 ~                     && &e.tool_name != tn {
+1621 |                         return false;
+1622 ~                     }
+     |
+
+warning: this `if` statement can be collapsed
+    --> crates\carpai-core\src\tools\mcp.rs:1624:17
+     |
+1624 | /                 if let Some(s) = filter.success {
+1625 | |                     if e.success != s {
+1626 | |                         return false;
+1627 | |                     }
+1628 | |                 }
+     | |_________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_i
+f
+help: collapse nested if block
+     |
+1624 ~                 if let Some(s) = filter.success
+1625 ~                     && e.success != s {
+1626 |                         return false;
+1627 ~                     }
+     |
+
+warning: this `if` statement can be collapsed
+    --> crates\carpai-core\src\tools\mcp.rs:1629:17
+     |
+1629 | /                 if let Some(since) = filter.since {
+1630 | |                     if e.timestamp < since {
+1631 | |                         return false;
+1632 | |                     }
+1633 | |                 }
+     | |_________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_i
+f
+help: collapse nested if block
+     |
+1629 ~                 if let Some(since) = filter.since
+1630 ~                     && e.timestamp < since {
+1631 |                         return false;
+1632 ~                     }
+     |
+
+warning: this `if` statement can be collapsed
+    --> crates\carpai-core\src\tools\mcp.rs:1634:17
+     |
+1634 | /                 if let Some(until) = filter.until {
+1635 | |                     if e.timestamp > until {
+1636 | |                         return false;
+1637 | |                     }
+1638 | |                 }
+     | |_________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_i
+f
+help: collapse nested if block
+     |
+1634 ~                 if let Some(until) = filter.until
+1635 ~                     && e.timestamp > until {
+1636 |                         return false;
+1637 ~                     }
+     |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\tools\registry.rs:241:9
+    |
+241 | /         if params
+242 | |             .get("create_dirs")
+243 | |             .and_then(|v| v.as_bool())
+244 | |             .unwrap_or(false)
+...   |
+251 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+244 ~             .unwrap_or(false)
+245 ~             && let Some(parent) = std::path::Path::new(file_path).parent() {
+246 |                 tokio::fs::create_dir_all(parent).await.map_err(|e| {
+247 |                     ToolExecError::ExecutionFailed(format!("Failed to create dirs: {}", e))
+248 |                 })?;
+249 ~             }
+    |
+
+warning: this boolean expression can be simplified
+   --> crates\carpai-core\src\tools\registry.rs:994:28
+    |
+994 |                         if !params.get(field_name).is_some() {
+    |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: try: `params.get(field_name).is_none()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#nonminimal_boo
+l
+    = note: `#[warn(clippy::nonminimal_bool)]` on by default
+
+warning: this `if` statement can be collapsed
+    --> crates\carpai-core\src\tools\registry.rs:989:9
+     |
+ 989 | /         if let Some(required) = schema.parameters_json_schema.get("required") {
+ 990 | |             if let Some(required_arr) = required.as_array() {
+ 991 | |                 let required_vec: &Vec<Value> = required_arr;
+ 992 | |                 for field in required_vec {
+...    |
+1004 | |         }
+     | |_________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_i
+f
+help: collapse nested if block
+     |
+ 989 ~         if let Some(required) = schema.parameters_json_schema.get("required")
+ 990 ~             && let Some(required_arr) = required.as_array() {
+ 991 |                 let required_vec: &Vec<Value> = required_arr;
+ ...
+1002 |                 }
+1003 ~             }
+     |
+
+warning: this `if` statement can be collapsed
+    --> crates\carpai-core\src\tools\registry.rs:993:21
+     |
+ 993 | /                     if let Some(field_name) = field.as_str() {
+ 994 | |                         if !params.get(field_name).is_some() {
+ 995 | |                             return Ok(ValidationResult {
+ 996 | |                                 valid: false,
+...    |
+1001 | |                     }
+     | |_____________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_i
+f
+help: collapse nested if block
+     |
+ 993 ~                     if let Some(field_name) = field.as_str()
+ 994 ~                         && !params.get(field_name).is_some() {
+ 995 |                             return Ok(ValidationResult {
+ ...
+ 999 |                             });
+1000 ~                         }
+     |
+
+warning: this `map_or` can be simplified
+    --> crates\carpai-core\src\tools\registry.rs:1006:12
+     |
+1006 |         if params.as_object().map_or(false, |obj| obj.is_empty()) {
+     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#unnecessary_m
+ap_or
+help: use `is_some_and` instead
+     |
+1006 -         if params.as_object().map_or(false, |obj| obj.is_empty()) {
+1006 +         if params.as_object().is_some_and(|obj| obj.is_empty()) {
+     |
+
+warning: useless use of `format!`
+   --> crates\carpai-core\src\tools\slash_command.rs:114:23
+    |
+114 |               return Ok(format!(
+    |  _______________________^
+115 | |                 "Usage: /help [command]\nUse '/help' without arguments to see all available commands."
+116 | |             ));
+    | |_____________^ help: consider using `.to_string()`: `"Usage: /help [command]\nUse '/help' without arguments to s
+ee all available commands.".to_string()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#useless_format
+    = note: `#[warn(clippy::useless_format)]` on by default
+
+warning: useless use of `format!`
+   --> crates\carpai-core\src\tools\slash_command.rs:297:26
+    |
+297 |         output.push_str(&format!("| Property | Value |\n"));
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.to_string()`: `"| Property | Va
+lue |\n".to_string()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#useless_format
+
+warning: useless use of `format!`
+   --> crates\carpai-core\src\tools\slash_command.rs:298:26
+    |
+298 |         output.push_str(&format!("|----------|-------|\n"));
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.to_string()`: `"|----------|---
+----|\n".to_string()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#useless_format
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-core\src\tools\slash_command.rs:557:15
+    |
+557 |     commands: std::sync::Mutex<HashMap<String, SharedSlashCommand>>,
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-core\src\tools\slash_command.rs:558:14
+    |
+558 |     history: std::sync::Mutex<VecDeque<SlashCommandExecution>>,
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-core\src\tools\slash_command.rs:572:23
+    |
+572 |             commands: std::sync::Mutex::new(HashMap::new()),
+    |                       ^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::Mutex`
+   --> crates\carpai-core\src\tools\slash_command.rs:573:22
+    |
+573 |             history: std::sync::Mutex::new(VecDeque::new()),
+    |                      ^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: you should consider adding a `Default` implementation for `ToolCallRepair`
+  --> crates\carpai-core\src\tools\tool_call_repair.rs:56:5
+   |
+56 | /     pub fn new() -> Self {
+57 | |         Self {
+58 | |             executed_calls: Arc::new(RwLock::new(HashSet::new())),
+59 | |             calls_total: AtomicU64::new(0),
+...  |
+63 | |     }
+   | |_____^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_def
+ault
+help: try adding this
+   |
+55 + impl Default for ToolCallRepair {
+56 +     fn default() -> Self {
+57 +         Self::new()
+58 +     }
+59 + }
+   |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\tools\tool_call_repair.rs:217:17
+    |
+217 | /                 if tool_name.contains("read") || tool_name.contains("write") || tool_name.contains("edit") {
+218 | |                     if !map.contains_key("path") && !map.contains_key("file_path") {
+219 | |                         return (false, false); // file ops need a path
+220 | |                     }
+221 | |                 }
+    | |_________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+217 ~                 if (tool_name.contains("read") || tool_name.contains("write") || tool_name.contains("edit")) {
+218 ~                     && !map.contains_key("path") && !map.contains_key("file_path") {
+219 |                         return (false, false); // file ops need a path
+220 ~                     }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\tools\tool_call_repair.rs:222:17
+    |
+222 | /                 if tool_name.contains("search") {
+223 | |                     if !map.contains_key("query") && !map.contains_key("pattern") {
+224 | |                         return (false, false); // search needs a query
+225 | |                     }
+226 | |                 }
+    | |_________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+222 ~                 if tool_name.contains("search")
+223 ~                     && !map.contains_key("query") && !map.contains_key("pattern") {
+224 |                         return (false, false); // search needs a query
+225 ~                     }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\tools\tool_call_repair.rs:254:21
+    |
+254 | /                     if let serde_json::Value::String(s) = val {
+255 | |                         if s.ends_with('|') || s.ends_with("\\\n") || s.ends_with("...") {
+256 | |                             to_remove.push(key.clone());
+257 | |                         }
+258 | |                     }
+    | |_____________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+254 ~                     if let serde_json::Value::String(s) = val
+255 ~                         && (s.ends_with('|') || s.ends_with("\\\n") || s.ends_with("...")) {
+256 |                             to_remove.push(key.clone());
+257 ~                         }
+    |
+
+warning: returning the result of a `let` binding from a block
+   --> crates\carpai-core\src\refactoring\engine.rs:196:9
+    |
+150 | /         let result = match self.coordinator.commit(&tx_id).await {
+151 | |             Ok(coord_result) => {
+152 | |                 if coord_result.status == TransactionStatus::Committed {
+153 | |                     RefactorResult {
+...   |
+194 | |         };
+    | |__________- unnecessary `let` binding
+195 |
+196 |           result
+    |           ^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#let_and_return
+    = note: `#[warn(clippy::let_and_return)]` on by default
+help: return the expression directly
+    |
+150 ~         
+151 |
+152 ~         match self.coordinator.commit(&tx_id).await {
+153 +             Ok(coord_result) => {
+154 +                 if coord_result.status == TransactionStatus::Committed {
+155 +                     RefactorResult {
+156 +                         success: true,
+157 +                         files_modified: coord_result.files_modified,
+158 +                         edit_results: coord_result.results,
+159 +                         transaction_id: Some(tx_id),
+160 +                         snapshot_created,
+161 +                         duration_ms: start.elapsed().as_millis() as u64,
+162 +                         error: None,
+163 +                     }
+164 +                 } else {
+165 ~                     // Partial failure — auto rollback if configured
+166 +                     if self.config.auto_rollback {
+167 +                         if let Err(e) = self.coordinator.rollback(&tx_id).await {
+168 +                             warn!("Auto-rollback failed: {}", e);
+169 +                         }
+170 +                     }
+171 +                     RefactorResult {
+172 +                         success: false,
+173 +                         files_modified: 0,
+174 +                         edit_results: coord_result.results,
+175 +                         transaction_id: Some(tx_id),
+176 +                         snapshot_created,
+177 +                         duration_ms: start.elapsed().as_millis() as u64,
+178 +                         error: coord_result.error,
+179 +                     }
+180 +                 }
+181 +             }
+182 +             Err(e) => {
+183 +                 if self.config.auto_rollback {
+184 +                     let _ = self.coordinator.rollback(&tx_id).await;
+185 +                 }
+186 +                 RefactorResult {
+187 +                     success: false,
+188 +                     files_modified: 0,
+189 +                     edit_results: vec![],
+190 +                     transaction_id: Some(tx_id),
+191 +                     snapshot_created,
+192 +                     duration_ms: start.elapsed().as_millis() as u64,
+193 +                     error: Some(format!("Commit failed: {}", e)),
+194 +                 }
+195 +             }
+196 +         }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\refactoring\engine.rs:164:21
+    |
+164 | /                     if self.config.auto_rollback {
+165 | |                         if let Err(e) = self.coordinator.rollback(&tx_id).await {
+166 | |                             warn!("Auto-rollback failed: {}", e);
+167 | |                         }
+168 | |                     }
+    | |_____________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+164 ~                     if self.config.auto_rollback
+165 ~                         && let Err(e) = self.coordinator.rollback(&tx_id).await {
+166 |                             warn!("Auto-rollback failed: {}", e);
+167 ~                         }
+    |
+
+warning: you seem to want to iterate on a map's values
+   --> crates\carpai-core\src\refactoring\engine.rs:239:30
+    |
+239 |             for (_, temp) in &temp_files {
+    |                              ^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#for_kv_map
+    = note: `#[warn(clippy::for_kv_map)]` on by default
+help: use the corresponding method
+    |
+239 -             for (_, temp) in &temp_files {
+239 +             for temp in temp_files.values() {
+    |
+
+warning: you seem to want to iterate on a map's values
+   --> crates\carpai-core\src\refactoring\engine.rs:268:26
+    |
+268 |         for (_, temp) in &temp_files {
+    |                          ^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#for_kv_map
+help: use the corresponding method
+    |
+268 -         for (_, temp) in &temp_files {
+268 +         for temp in temp_files.values() {
+    |
+
+warning: field assignment outside of initializer for an instance created with Default::default()
+   --> crates\carpai-core\src\refactoring\diff_engine.rs:145:5
+    |
+145 |     stats.files_changed = 1;
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+note: consider initializing the variable with `refactoring::diff_engine::DiffStats { files_changed: 1, ..Default::defau
+lt() }` and removing relevant reassignments
+   --> crates\carpai-core\src\refactoring\diff_engine.rs:144:5
+    |
+144 |     let mut stats = DiffStats::default();
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#field_reassign
+_with_default
+    = note: `#[warn(clippy::field_reassign_with_default)]` on by default
+
+warning: used consecutive `str::replace` call
+   --> crates\carpai-core\src\refactoring\diff_integration.rs:211:10
+    |
+211 |           .replace('\u{201C}', "\"") // " → "
+    |  __________^
+212 | |         .replace('\u{201D}', "\"") // " → "
+    | |__________________________________^ help: replace with: `replace(['\u{201C}', '\u{201D}'], "\"")`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_st
+r_replace
+    = note: `#[warn(clippy::collapsible_str_replace)]` on by default
+
+warning: used consecutive `str::replace` call
+   --> crates\carpai-core\src\refactoring\diff_integration.rs:209:10
+    |
+209 |           .replace('\u{2018}', "'") // ' → '
+    |  __________^
+210 | |         .replace('\u{2019}', "'") // ' → '
+    | |_________________________________^ help: replace with: `replace(['\u{2018}', '\u{2019}'], "'")`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_st
+r_replace
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\refactoring\compilation.rs:174:13
+    |
+174 | /             if trimmed.contains("error[") {
+175 | |                 if let Some(last_error) = errors.last_mut() {
+176 | |                     let parts: Vec<&str> = trimmed.split(':').collect();
+177 | |                     if parts.len() >= 4 {
+...   |
+183 | |             }
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+174 ~             if trimmed.contains("error[")
+175 ~                 && let Some(last_error) = errors.last_mut() {
+176 |                     let parts: Vec<&str> = trimmed.split(':').collect();
+...
+181 |                     }
+182 ~                 }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\refactoring\compilation.rs:606:17
+    |
+606 | /                 if let Ok(metadata) = entry.metadata().await {
+607 | |                     if let Ok(modified) = metadata.modified() {
+608 | |                         if modified.elapsed().unwrap_or(Duration::ZERO) > max_age {
+609 | |                             let _ = tokio::fs::remove_file(entry.path()).await;
+...   |
+612 | |                 }
+    | |_________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+606 ~                 if let Ok(metadata) = entry.metadata().await
+607 ~                     && let Ok(modified) = metadata.modified() {
+608 |                         if modified.elapsed().unwrap_or(Duration::ZERO) > max_age {
+609 |                             let _ = tokio::fs::remove_file(entry.path()).await;
+610 |                         }
+611 ~                     }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\refactoring\compilation.rs:607:21
+    |
+607 | /                     if let Ok(modified) = metadata.modified() {
+608 | |                         if modified.elapsed().unwrap_or(Duration::ZERO) > max_age {
+609 | |                             let _ = tokio::fs::remove_file(entry.path()).await;
+610 | |                         }
+611 | |                     }
+    | |_____________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+607 ~                     if let Ok(modified) = metadata.modified()
+608 ~                         && modified.elapsed().unwrap_or(Duration::ZERO) > max_age {
+609 |                             let _ = tokio::fs::remove_file(entry.path()).await;
+610 ~                         }
+    |
+
+warning: use of `default` to create a unit struct
+   --> crates\carpai-core\src\refactoring\verify_pipeline.rs:132:22
+    |
+132 |         let config = PipelineConfig::default();
+    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#default_constr
+ucted_unit_structs
+help: remove this call to `default`
+    |
+132 -         let config = PipelineConfig::default();
+132 +         let config = PipelineConfig;
+    |
+
+warning: you seem to be trying to use `match` for destructuring a single pattern. Consider using `if let`
+   --> crates\carpai-core\src\refactoring\verify_pipeline.rs:172:21
+    |
+172 | /                     match renamer.rename_ast(&file_info.file, sym, short_name).await {
+173 | |                         Ok(msg) => {
+174 | |                             applied.push(format!("Renamed '{}' → '{}': {}", sym, short_name, msg))
+...   |
+177 | |                     }
+    | |_____________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#single_match
+    = note: `#[warn(clippy::single_match)]` on by default
+help: try
+    |
+172 ~                     if let Ok(msg) = renamer.rename_ast(&file_info.file, sym, short_name).await {
+173 ~                         applied.push(format!("Renamed '{}' → '{}': {}", sym, short_name, msg))
+174 +                     }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\refactoring\delivery_pipeline.rs:133:13
+    |
+133 | /             if b.starts_with("file:") {
+134 | |                 if let Some((path, content)) = b.trim_start_matches("file:").trim().split_once('\n')
+135 | |                 {
+136 | |                     let full = self.workspace.join(path.trim());
+...   |
+139 | |             }
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+133 ~             if b.starts_with("file:")
+134 ~                 && let Some((path, content)) = b.trim_start_matches("file:").trim().split_once('\n')
+135 |                 {
+136 |                     let full = self.workspace.join(path.trim());
+137 |                     tokio::fs::write(&full, content).await.ok();
+138 ~                 }
+    |
+
+warning: this expression creates a reference which is immediately dereferenced by the compiler
+   --> crates\carpai-core\src\refactoring\delivery_pipeline.rs:206:30
+    |
+206 |             self.check_style(&file, &content, &mut result);
+    |                              ^^^^^ help: change this to: `file`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#needless_borro
+w
+
+warning: this expression creates a reference which is immediately dereferenced by the compiler
+   --> crates\carpai-core\src\refactoring\delivery_pipeline.rs:209:33
+    |
+209 |             self.check_security(&file, &content, &mut result);
+    |                                 ^^^^^ help: change this to: `file`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#needless_borro
+w
+
+warning: this expression creates a reference which is immediately dereferenced by the compiler
+   --> crates\carpai-core\src\refactoring\delivery_pipeline.rs:213:39
+    |
+213 |                 self.check_complexity(&file, &content, &mut result);
+    |                                       ^^^^^ help: change this to: `file`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#needless_borro
+w
+
+warning: length comparison to zero
+   --> crates\carpai-core\src\refactoring\delivery_pipeline.rs:229:40
+    |
+229 |             if line.len() > t.len() && t.len() > 0 {
+    |                                        ^^^^^^^^^^^ help: using `!is_empty` is clearer and more explicit: `!t.is_e
+mpty()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#len_zero
+    = note: `#[warn(clippy::len_zero)]` on by default
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\refactoring\delivery_pipeline.rs:522:21
+    |
+522 |         let token = std::env::var("GITHUB_TOKEN")
+    |                     ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\refactoring\delivery_pipeline.rs:523:26
+    |
+523 |             .or_else(|_| std::env::var("GH_TOKEN"))
+    |                          ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: you should consider adding a `Default` implementation for `HashAnchoredEditor`
+  --> crates\carpai-core\src\refactoring\hash_anchor.rs:66:5
+   |
+66 | /     pub fn new() -> Self {
+67 | |         Self {
+68 | |             anchors: HashMap::new(),
+69 | |             file_index: HashMap::new(),
+70 | |         }
+71 | |     }
+   | |_____^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_def
+ault
+help: try adding this
+   |
+65 + impl Default for HashAnchoredEditor {
+66 +     fn default() -> Self {
+67 +         Self::new()
+68 +     }
+69 + }
+   |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\refactoring\hash_anchor.rs:136:9
+    |
+136 | /         if edit.verify_before_apply {
+137 | |             if !source.contains(&edit.anchor.content) {
+138 | |                 return Err(format!(
+139 | |                     "Anchor verification failed: block hash {} not found in source",
+...   |
+143 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+136 ~         if edit.verify_before_apply
+137 ~             && !source.contains(&edit.anchor.content) {
+138 |                 return Err(format!(
+...
+141 |                 ));
+142 ~             }
+    |
+
+warning: this `map_or` can be simplified
+   --> crates\carpai-core\src\refactoring\spec_tracker.rs:256:16
+    |
+256 |             if entry.path().extension().map_or(false, |e| e == "json") {
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#unnecessary_ma
+p_or
+help: use `is_some_and` instead
+    |
+256 -             if entry.path().extension().map_or(false, |e| e == "json") {
+256 +             if entry.path().extension().is_some_and(|e| e == "json") {
+    |
+
+warning: this `if` statement can be collapsed
+  --> crates\carpai-core\src\analysis\browser_test.rs:79:21
+   |
+79 | /                     if ["js", "jsx", "ts", "tsx", "vue", "svelte"].contains(&ext_str.as_ref()) {
+80 | |                         if let Ok(content) = std::fs::read_to_string(&path) {
+81 | |                             self.extract_routes_from_content(&content, &mut routes);
+82 | |                         }
+83 | |                     }
+   | |_____________________^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+   |
+79 ~                     if ["js", "jsx", "ts", "tsx", "vue", "svelte"].contains(&ext_str.as_ref())
+80 ~                         && let Ok(content) = std::fs::read_to_string(&path) {
+81 |                             self.extract_routes_from_content(&content, &mut routes);
+82 ~                         }
+   |
+
+warning: consider using `sort_by_key`
+   --> crates\carpai-core\src\analysis\classifier.rs:386:9
+    |
+386 |         rules.sort_by(|a, b| b.priority.cmp(&a.priority));
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#unnecessary_so
+rt_by
+help: try
+    |
+386 -         rules.sort_by(|a, b| b.priority.cmp(&a.priority));
+386 +         rules.sort_by_key(|b| std::cmp::Reverse(b.priority));
+    |
+
+warning: this `map_or` can be simplified
+   --> crates\carpai-core\src\analysis\e2e_acceptance.rs:231:16
+    |
+231 |             if output.map_or(false, |o| o.status.success()) {
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#unnecessary_ma
+p_or
+help: use `is_ok_and` instead
+    |
+231 -             if output.map_or(false, |o| o.status.success()) {
+231 +             if output.is_ok_and(|o| o.status.success()) {
+    |
+
+warning: explicit call to `.into_iter()` in function argument accepting `IntoIterator`
+   --> crates\carpai-core\src\analysis\context_pruner.rs:230:26
+    |
+230 |                     .zip(recencies.into_iter())
+    |                          ^^^^^^^^^^^^^^^^^^^^^
+    |
+note: this parameter accepts any `IntoIterator`, so you don't need to call `.into_iter()`
+   --> C:\Users\lenovo\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\core\src\iter\trai
+ts\iterator.rs:629:12
+    |
+629 |         U: IntoIterator,
+    |            ^^^^^^^^^^^^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#useless_conver
+sion
+    = note: `#[warn(clippy::useless_conversion)]` on by default
+help: consider removing the `.into_iter()`
+    |
+230 -                     .zip(recencies.into_iter())
+230 +                     .zip(recencies)
+    |
+
+warning: this let-binding has unit value
+   --> crates\carpai-core\src\analysis\incremental_index.rs:455:9
+    |
+455 |         let tree = self.parser.parse(&content, language, &path_str).await?;
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#let_unit_value
+    = note: `#[warn(clippy::let_unit_value)]` on by default
+help: omit the `let` binding and replace variable usages with `()`
+    |
+455 ~         self.parser.parse(&content, language, &path_str).await?;
+456 |
+...
+459 |             .parser
+460 ~             .extract_symbols(&(), &content, &path_str, language)
+    |
+
+warning: you should consider adding a `Default` implementation for `MerkleDag`
+  --> crates\carpai-core\src\analysis\merkle_dag.rs:60:5
+   |
+60 | /     pub fn new() -> Self {
+61 | |         Self { previous: None }
+62 | |     }
+   | |_____^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_def
+ault
+help: try adding this
+   |
+59 + impl Default for MerkleDag {
+60 +     fn default() -> Self {
+61 +         Self::new()
+62 +     }
+63 + }
+   |
+
+warning: the borrowed expression implements the required traits
+   --> crates\carpai-core\src\analysis\merkle_dag.rs:201:31
+    |
+201 |                 hasher.update(&meta.len().to_le_bytes());
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^ help: change this to: `meta.len().to_le_bytes()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#needless_borro
+ws_for_generic_args
+    = note: `#[warn(clippy::needless_borrows_for_generic_args)]` on by default
+
+warning: the borrowed expression implements the required traits
+   --> crates\carpai-core\src\analysis\merkle_dag.rs:202:31
+    |
+202 |                 hasher.update(&Self::mtime_to_u64(&meta).to_le_bytes());
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: change this to: `Self::mtime_to_u64(
+&meta).to_le_bytes()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#needless_borro
+ws_for_generic_args
+
+warning: you should consider adding a `Default` implementation for `RrfFusion`
+  --> crates\carpai-core\src\analysis\rrf_fusion.rs:42:5
+   |
+42 | /     pub fn new() -> Self {
+43 | |         Self { k: 60.0 }
+44 | |     }
+   | |_____^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_def
+ault
+help: try adding this
+   |
+41 + impl Default for RrfFusion {
+42 +     fn default() -> Self {
+43 +         Self::new()
+44 +     }
+45 + }
+   |
+
+warning: you should consider adding a `Default` implementation for `Bm25Searcher`
+   --> crates\carpai-core\src\analysis\rrf_fusion.rs:127:5
+    |
+127 | /     pub fn new() -> Self {
+128 | |         Self {
+129 | |             index: HashMap::new(),
+130 | |             doc_count: 0,
+...   |
+133 | |     }
+    | |_____^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_de
+fault
+help: try adding this
+    |
+126 + impl Default for Bm25Searcher {
+127 +     fn default() -> Self {
+128 +         Self::new()
+129 +     }
+130 + }
+    |
+
+warning: use of `or_insert_with` to construct default value
+   --> crates\carpai-core\src\analysis\rrf_fusion.rs:143:18
+    |
+143 |                 .or_insert_with(Vec::new)
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^ help: try: `or_default()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#unwrap_or_defa
+ult
+    = note: `#[warn(clippy::unwrap_or_default)]` on by default
+
+warning: you should consider adding a `Default` implementation for `CommunityDetector`
+  --> crates\carpai-core\src\analysis\community_detect.rs:49:5
+   |
+49 | /     pub fn new() -> Self {
+50 | |         Self {
+51 | |             resolution: 1.0,
+52 | |             max_iterations: 100,
+53 | |         }
+54 | |     }
+   | |_____^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_def
+ault
+help: try adding this
+   |
+48 + impl Default for CommunityDetector {
+49 +     fn default() -> Self {
+50 +         Self::new()
+51 +     }
+52 + }
+   |
+
+warning: called `iter().cloned().collect()` on a slice to create a `Vec`. Calling `to_vec()` is both faster and more re
+adable
+   --> crates\carpai-core\src\analysis\community_detect.rs:154:53
+    |
+154 |         let mut unique_comms: Vec<usize> = community.iter().cloned().collect();
+    |                                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^ help: try: `.to_vec()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#iter_cloned_co
+llect
+    = note: `#[warn(clippy::iter_cloned_collect)]` on by default
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\analysis\community_detect.rs:198:13
+    |
+198 | /             if let (Some(&fi), Some(&ti)) = (fi, ti) {
+199 | |                 if community[fi] == community[ti] {
+200 | |                     mod_val += edge.weight / total_weight
+201 | |                         - node_weight[fi] * node_weight[ti] / (2.0 * total_weight * total_weight);
+202 | |                 }
+203 | |             }
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+198 ~             if let (Some(&fi), Some(&ti)) = (fi, ti)
+199 ~                 && community[fi] == community[ti] {
+200 |                     mod_val += edge.weight / total_weight
+201 |                         - node_weight[fi] * node_weight[ti] / (2.0 * total_weight * total_weight);
+202 ~                 }
+    |
+
+warning: you seem to want to iterate on a map's values
+   --> crates\carpai-core\src\analysis\community_detect.rs:212:36
+    |
+212 |         for (_comm_id, members) in &result.communities {
+    |                                    ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#for_kv_map
+help: use the corresponding method
+    |
+212 -         for (_comm_id, members) in &result.communities {
+212 +         for members in result.communities.values() {
+    |
+
+warning: you should consider adding a `Default` implementation for `DesignVerifier`
+  --> crates\carpai-core\src\analysis\design_verify.rs:66:5
+   |
+66 | /     pub fn new() -> Self {
+67 | |         Self { designs: Vec::new() }
+68 | |     }
+   | |_____^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_def
+ault
+help: try adding this
+   |
+65 + impl Default for DesignVerifier {
+66 +     fn default() -> Self {
+67 +         Self::new()
+68 +     }
+69 + }
+   |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\analysis\design_verify.rs:95:17
+    |
+ 95 | /                 if !component.is_empty() && !component.contains("Introduction")
+ 96 | |                     && !component.contains("Overview") {
+ 97 | |                     if entry.component.is_empty() {
+ 98 | |                         entry.component = component.to_string();
+ 99 | |                     }
+100 | |                 }
+    | |_________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+ 96 ~                     && !component.contains("Overview")
+ 97 ~                     && entry.component.is_empty() {
+ 98 |                         entry.component = component.to_string();
+ 99 ~                     }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\analysis\design_verify.rs:252:5
+    |
+252 | /     if lower.contains("get ") || lower.contains("post ") || lower.contains("put ")
+253 | |         || lower.contains("delete ") || lower.contains("patch ") {
+254 | |         if let Some(path_start) = line.find('/') {
+255 | |             let path: String = line[path_start..]
+...   |
+263 | |     }
+    | |_____^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+252 ~     if (lower.contains("get ") || lower.contains("post ") || lower.contains("put ")
+253 ~         || lower.contains("delete ") || lower.contains("patch ")) {
+254 ~         && let Some(path_start) = line.find('/') {
+255 |             let path: String = line[path_start..]
+...
+261 |             }
+262 ~         }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\analysis\design_verify.rs:281:5
+    |
+281 | /     if lower.contains("must") || lower.contains("should") || lower.contains("shall")
+282 | |         || lower.contains("cannot") || lower.contains("must not") {
+283 | |         if line.len() < 300 {
+284 | |             return Some(line.trim().to_string());
+285 | |         }
+286 | |     }
+    | |_____^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+281 ~     if (lower.contains("must") || lower.contains("should") || lower.contains("shall")
+282 ~         || lower.contains("cannot") || lower.contains("must not")) {
+283 ~         && line.len() < 300 {
+284 |             return Some(line.trim().to_string());
+285 ~         }
+    |
+
+warning: you should consider adding a `Default` implementation for `ExecutionFlowTracer`
+   --> crates\carpai-core\src\analysis\execution_flow.rs:74:5
+    |
+ 74 | /     pub fn new() -> Self {
+ 75 | |         let mut entry_patterns = HashMap::new();
+ 76 | |
+ 77 | |         entry_patterns.insert("rust".to_string(), vec![
+...   |
+113 | |         Self { entry_patterns }
+114 | |     }
+    | |_____^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_de
+fault
+help: try adding this
+    |
+ 73 + impl Default for ExecutionFlowTracer {
+ 74 +     fn default() -> Self {
+ 75 +         Self::new()
+ 76 +     }
+ 77 + }
+    |
+
+warning: very complex type used. Consider factoring parts into `type` definitions
+   --> crates\carpai-core\src\analysis\execution_flow.rs:150:21
+    |
+150 |         call_graph: &HashMap<String, Vec<(String, String, usize, bool, bool)>>,
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#type_complexit
+y
+
+warning: you should consider adding a `Default` implementation for `LspFeedbackEngine`
+  --> crates\carpai-core\src\analysis\lsp_feedback.rs:53:5
+   |
+53 | /     pub fn new() -> Self {
+54 | |         Self {
+55 | |             pending_diagnostics: HashMap::new(),
+56 | |             auto_inject: true,
+57 | |         }
+58 | |     }
+   | |_____^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_def
+ault
+help: try adding this
+   |
+52 + impl Default for LspFeedbackEngine {
+53 +     fn default() -> Self {
+54 +         Self::new()
+55 +     }
+56 + }
+   |
+
+warning: you should consider adding a `Default` implementation for `SecurityScanner`
+  --> crates\carpai-core\src\analysis\security_scanner.rs:63:5
+   |
+63 | /     pub fn new() -> Self {
+64 | |         Self {
+65 | |             secret_patterns: vec![
+66 | |                 ("api_key", "API key hardcoded in source"),
+...  |
+90 | |     }
+   | |_____^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_def
+ault
+help: try adding this
+   |
+62 + impl Default for SecurityScanner {
+63 +     fn default() -> Self {
+64 +         Self::new()
+65 +     }
+66 + }
+   |
+
+warning: useless use of `format!`
+   --> crates\carpai-core\src\analysis\security_scanner.rs:111:41
+    |
+111 |                         recommendation: format!("将敏感信息移到环境变量或密钥管理服务中"),
+    |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.
+to_string()`: `"将敏感信息移到环境变量或密钥管理服务中".to_string()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#useless_format
+
+warning: you should consider adding a `Default` implementation for `ToolProfileRegistry`
+   --> crates\carpai-core\src\analysis\tool_profile.rs:72:5
+    |
+ 72 | /     pub fn new() -> Self {
+ 73 | |         let mut registry = Self { profiles: Vec::new() };
+...   |
+159 | |         registry
+160 | |     }
+    | |_____^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_de
+fault
+help: try adding this
+    |
+ 70 + impl Default for ToolProfileRegistry {
+ 71 +     fn default() -> Self {
+ 72 +         Self::new()
+ 73 +     }
+ 74 + }
+    |
+
+warning: very complex type used. Consider factoring parts into `type` definitions
+  --> crates\carpai-core\src\analysis\engine.rs:95:21
+   |
+95 |         call_graph: &std::collections::HashMap<String, Vec<(String, String, usize, bool, bool)>>,
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#type_complexity
+
+warning: method `default` can be confused for the standard trait method `std::default::Default::default`
+  --> crates\carpai-core\src\error\allowlist.rs:69:5
+   |
+69 | /     pub fn default() -> Self {
+70 | |         Self::new(AllowlistConfig::default())
+71 | |     }
+   | |_____^
+   |
+   = help: consider implementing the trait `std::default::Default` or choosing a less ambiguous method name
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#should_implemen
+t_trait
+
+warning: use of a disallowed type `std::sync::RwLock`
+  --> crates\carpai-core\src\performance\backpressure.rs:64:22
+   |
+64 |     last_activation: std::sync::RwLock<Option<Instant>>,
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::RwLock`
+  --> crates\carpai-core\src\performance\backpressure.rs:70:22
+   |
+70 |     last_adjustment: std::sync::RwLock<Option<Instant>>,
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::RwLock`
+   --> crates\carpai-core\src\performance\backpressure.rs:101:30
+    |
+101 |             last_activation: std::sync::RwLock::new(None),
+    |                              ^^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: use of a disallowed type `std::sync::RwLock`
+   --> crates\carpai-core\src\performance\backpressure.rs:104:30
+    |
+104 |             last_adjustment: std::sync::RwLock::new(None),
+    |                              ^^^^^^^^^^^^^^^^^
+    |
+    = note: §3.5: use tokio::sync::RwLock for async, parking_lot::RwLock for sync
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_typ
+es
+
+warning: casting to the same type is unnecessary (`u64` -> `u64`)
+   --> crates\carpai-core\src\performance\backpressure.rs:118:20
+    |
+118 |             .store(avg_latency_ms as u64, Ordering::Relaxed);
+    |                    ^^^^^^^^^^^^^^^^^^^^^ help: try: `avg_latency_ms`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#unnecessary_ca
+st
+    = note: `#[warn(clippy::unnecessary_cast)]` on by default
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\performance\backpressure.rs:259:13
+    |
+259 | /             if let Some(last_time) = *last {
+260 | |                 if now.duration_since(last_time).as_secs() < self.config.adjustment_interval_secs {
+261 | |                     return;
+262 | |                 }
+263 | |             }
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+259 ~             if let Some(last_time) = *last
+260 ~                 && now.duration_since(last_time).as_secs() < self.config.adjustment_interval_secs {
+261 |                     return;
+262 ~                 }
+    |
+
+warning: you should consider adding a `Default` implementation for `BugDetector`
+  --> crates\carpai-core\src\performance\bug_detector.rs:69:5
+   |
+69 | /     pub fn new() -> Self {
+70 | |         Self {
+71 | |             compile_errors: Arc::new(RwLock::new(HashMap::new())),
+72 | |             tool_costs: Arc::new(RwLock::new(HashMap::new())),
+...  |
+79 | |     }
+   | |_____^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#new_without_def
+ault
+help: try adding this
+   |
+68 + impl Default for BugDetector {
+69 +     fn default() -> Self {
+70 +         Self::new()
+71 +     }
+72 + }
+   |
+
+warning: method `default` can be confused for the standard trait method `std::default::Default::default`
+  --> crates\carpai-core\src\performance\circuit_breaker.rs:59:5
+   |
+59 | /     pub fn default() -> Self {
+60 | |         Self::new(CircuitBreakerConfig::default())
+61 | |     }
+   | |_____^
+   |
+   = help: consider implementing the trait `std::default::Default` or choosing a less ambiguous method name
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#should_implemen
+t_trait
+
+warning: method `default` can be confused for the standard trait method `std::default::Default::default`
+   --> crates\carpai-core\src\performance\circuit_breaker.rs:247:5
+    |
+247 | /     pub fn default() -> Self {
+248 | |         Self::new(CircuitBreakerConfig::default())
+249 | |     }
+    | |_____^
+    |
+    = help: consider implementing the trait `std::default::Default` or choosing a less ambiguous method name
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#should_impleme
+nt_trait
+
+warning: explicit call to `.into_iter()` in function argument accepting `IntoIterator`
+   --> crates\carpai-core\src\performance\compression.rs:179:53
+    |
+179 |         for (l, t) in length_result.into_iter().zip(time_result.into_iter()) {
+    |                                                     ^^^^^^^^^^^^^^^^^^^^^^^
+    |
+note: this parameter accepts any `IntoIterator`, so you don't need to call `.into_iter()`
+   --> C:\Users\lenovo\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\core\src\iter\trai
+ts\iterator.rs:629:12
+    |
+629 |         U: IntoIterator,
+    |            ^^^^^^^^^^^^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#useless_conver
+sion
+help: consider removing the `.into_iter()`
+    |
+179 -         for (l, t) in length_result.into_iter().zip(time_result.into_iter()) {
+179 +         for (l, t) in length_result.into_iter().zip(time_result) {
+    |
+
+warning: this `if` has identical blocks
+   --> crates\carpai-core\src\performance\compression.rs:180:51
+    |
+180 |               if l.is_compressed && t.is_compressed {
+    |  ___________________________________________________^
+181 | |                 result.push(l);
+182 | |             } else if l.is_compressed {
+    | |_____________^
+    |
+note: same as this
+   --> crates\carpai-core\src\performance\compression.rs:182:39
+    |
+182 |               } else if l.is_compressed {
+    |  _______________________________________^
+183 | |                 result.push(l);
+184 | |             } else if t.is_compressed {
+    | |_____________^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#if_same_then_e
+lse
+
+warning: usage of `contains_key` followed by `insert` on a `HashMap`
+   --> crates\carpai-core\src\performance\concurrency.rs:94:9
+    |
+ 94 | /         if self.pending.contains_key(&key) {
+ 95 | |             let (tx, rx) = tokio::sync::oneshot::channel();
+ 96 | |             self.pending.get_mut(&key).unwrap().push(tx);
+ 97 | |             Some(rx)
+...   |
+100 | |             None
+101 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#map_entry
+help: try
+    |
+ 94 ~         if let std::collections::hash_map::Entry::Vacant(e) = self.pending.entry(key) {
+ 95 +             e.insert(Vec::new());
+ 96 +             None
+ 97 +         } else {
+ 98 +             let (tx, rx) = tokio::sync::oneshot::channel();
+ 99 +             self.pending.get_mut(&key).unwrap().push(tx);
+100 +             Some(rx)
+101 +         }
+    |
+
+warning: you seem to be trying to use `match` for destructuring a single pattern. Consider using `if let`
+   --> crates\carpai-core\src\performance\concurrency.rs:299:17
+    |
+299 | /                 match timeout(Duration::from_secs(30), rx).await {
+300 | |                     Ok(Ok(result)) => {
+301 | |                         let mut stats = self.stats.write().await;
+302 | |                         stats.merged_requests += 1;
+...   |
+305 | |                     _ => {}
+306 | |                 }
+    | |_________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#single_match
+help: try
+    |
+299 ~                 if let Ok(Ok(result)) = timeout(Duration::from_secs(30), rx).await {
+300 +                     let mut stats = self.stats.write().await;
+301 +                     stats.merged_requests += 1;
+302 +                     let _ = result;
+303 +                 }
+    |
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\performance\perf.rs:290:18
+    |
+290 |     let is_ssh = std::env::var("SSH_CONNECTION").is_ok() || std::env::var("SSH_TTY").is_ok();
+    |                  ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\performance\perf.rs:290:61
+    |
+290 |     let is_ssh = std::env::var("SSH_CONNECTION").is_ok() || std::env::var("SSH_TTY").is_ok();
+    |                                                             ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\performance\perf.rs:306:22
+    |
+306 |     let tier = match std::env::var("CARPAI_PERFORMANCE_TIER").ok().as_deref() {
+    |                      ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\performance\perf.rs:378:8
+    |
+378 |     if std::env::var("WSL_DISTRO_NAME").is_ok() || std::env::var("WSLENV").is_ok() {
+    |        ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\performance\perf.rs:378:52
+    |
+378 |     if std::env::var("WSL_DISTRO_NAME").is_ok() || std::env::var("WSLENV").is_ok() {
+    |                                                    ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\performance\perf.rs:394:8
+    |
+394 |     if std::env::var("WT_SESSION").is_ok() {
+    |        ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\performance\perf.rs:397:8
+    |
+397 |     if std::env::var("WEZTERM_EXECUTABLE").is_ok() || std::env::var("WEZTERM_PANE").is_ok() {
+    |        ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\performance\perf.rs:397:55
+    |
+397 |     if std::env::var("WEZTERM_EXECUTABLE").is_ok() || std::env::var("WEZTERM_PANE").is_ok() {
+    |                                                       ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\performance\perf.rs:400:8
+    |
+400 |     if std::env::var("KITTY_PID").is_ok() {
+    |        ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\performance\perf.rs:403:8
+    |
+403 |     if std::env::var("GHOSTTY_RESOURCES_DIR").is_ok() {
+    |        ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\performance\perf.rs:406:8
+    |
+406 |     if std::env::var("ALACRITTY_WINDOW_ID").is_ok() {
+    |        ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+   --> crates\carpai-core\src\performance\perf.rs:409:21
+    |
+409 |     if let Ok(tp) = std::env::var("TERM_PROGRAM") {
+    |                     ^^^^^^^^^^^^^
+    |
+    = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_met
+hods
+
+warning: use of a disallowed method `std::env::var`
+  --> crates\carpai-core\src\performance\token_budget.rs:82:22
+   |
+82 |         let budget = std::env::var("CARPAI_TOKEN_BUDGET")
+   |                      ^^^^^^^^^^^^^
+   |
+   = note: §2.7: use carpai_core::config helpers (prefix: CARPAI_)
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_meth
+ods
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\lsp_engine.rs:334:9
+    |
+334 | /         if let Ok(Ok(n)) = read_result {
+335 | |             if n > 0 {
+336 | |                 let response = String::from_utf8_lossy(&buf[..n]);
+...   |
+369 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+334 ~         if let Ok(Ok(n)) = read_result
+335 ~             && n > 0 {
+336 |                 let response = String::from_utf8_lossy(&buf[..n]);
+...
+367 |                 }
+368 ~             }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\lsp_engine.rs:339:21
+    |
+339 | /                     if line.contains("publishDiagnostics") {
+340 | |                         if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(line) {
+341 | |                             if let Some(params) = parsed.get("params") {
+342 | |                                 if let Some(diagnostics) = params.get("diagnostics").and_then(|d| d.as_array())
+ {
+...   |
+366 | |                     }
+    | |_____________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+339 ~                     if line.contains("publishDiagnostics")
+340 ~                         && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(line) {
+341 |                             if let Some(params) = parsed.get("params") {
+...
+364 |                             }
+365 ~                         }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\lsp_engine.rs:340:25
+    |
+340 | /                         if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(line) {
+341 | |                             if let Some(params) = parsed.get("params") {
+342 | |                                 if let Some(diagnostics) = params.get("diagnostics").and_then(|d| d.as_array())
+ {
+343 | |                                     for diag in diagnostics {
+...   |
+365 | |                         }
+    | |_________________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+340 ~                         if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(line)
+341 ~                             && let Some(params) = parsed.get("params") {
+342 |                                 if let Some(diagnostics) = params.get("diagnostics").and_then(|d| d.as_array()) {
+...
+363 |                                 }
+364 ~                             }
+    |
+
+warning: this `if` statement can be collapsed
+   --> crates\carpai-core\src\lsp_engine.rs:341:29
+    |
+341 | / ...                   if let Some(params) = parsed.get("params") {
+342 | | ...                       if let Some(diagnostics) = params.get("diagnostics").and_then(|d| d.as_array()) {
+343 | | ...                           for diag in diagnostics {
+344 | | ...                               let message = diag.get("message").and_then(|m| m.as_str()).unwrap_or("").to_s
+tring();
+...   |
+364 | | ...                   }
+    | |_______________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+341 ~                             if let Some(params) = parsed.get("params")
+342 ~                                 && let Some(diagnostics) = params.get("diagnostics").and_then(|d| d.as_array()) {
+343 |                                     for diag in diagnostics {
+...
+362 |                                     }
+363 ~                                 }
+    |
+
+warning: use of a disallowed type `std::sync::Mutex`
+ --> crates\carpai-core\src\mock\filesystem.rs:7:1
+  |
+7 | use std::sync::Mutex;
+  | ^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+  = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_types
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\mock\filesystem.rs:10:12
+   |
+10 |     files: Mutex<HashMap<PathBuf, String>>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of a disallowed type `std::sync::Mutex`
+  --> crates\carpai-core\src\mock\filesystem.rs:17:20
+   |
+17 |             files: Mutex::new(HashMap::new()),
+   |                    ^^^^^
+   |
+   = note: §3.5: use tokio::sync::Mutex for async, parking_lot::Mutex for sync
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#disallowed_type
+s
+
+warning: use of `default` to create a unit struct
+  --> crates\carpai-core\src\mock\mod.rs:29:31
+   |
+29 |         .with_memory(Arc::new(memory::MockMemoryBackend::default()))
+   |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#default_constru
+cted_unit_structs
+help: remove this call to `default`
+   |
+29 -         .with_memory(Arc::new(memory::MockMemoryBackend::default()))
+29 +         .with_memory(Arc::new(memory::MockMemoryBackend))
+   |
+
+warning: `carpai-core` (lib) generated 217 warnings
+error: could not compile `carpai-core` (lib) due to 1 previous error; 217 warnings emitted

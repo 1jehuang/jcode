@@ -1,0 +1,20 @@
+﻿cargo :     Checking carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)
+所在位置 行:1 字符: 164
++ ... [System.Text.Encoding]::UTF8; cargo check -p carpai-core 2>&1 | Out-F ...
++                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Checking ca...es\carpai-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+error[E0425]: cannot find value `locked_files` in this scope
+   --> crates\carpai-core\src\agent\parallel_coordinator.rs:310:17
+    |
+310 |         let _ = locked_files; // Keep locked_files cleanup explicit
+    |                 ^^^^^^^^^^^^
+    |
+help: you might have meant to use the available field
+    |
+310 |         let _ = self.locked_files; // Keep locked_files cleanup explicit
+    |                 +++++
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `carpai-core` (lib) due to 1 previous error

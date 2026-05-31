@@ -1,0 +1,483 @@
+﻿cargo :     Checking carpai-core v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-core)
+所在位置 行:1 字符: 164
++ ... Text.Encoding]::UTF8; cargo check -p carpai-core --tests 2>&1 | Out-F ...
++                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Checking ca...es\carpai-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+error[E0433]: cannot find type `MemoryScope` in this scope
+   --> crates\carpai-core\src\memory\agent.rs:124:20
+    |
+124 |             scope: MemoryScope::Session,
+    |                    ^^^^^^^^^^^ use of undeclared type `MemoryScope`
+    |
+help: consider importing this enum through its public re-export
+    |
+110 +     use crate::memory::MemoryScope;
+    |
+
+error[E0425]: cannot find value `state` in this scope
+   --> crates\carpai-core\src\session\cost_tracker.rs:349:25
+    |
+347 |         let _state = SessionCostState::new("test");
+    |             ------ `_state` defined here
+348 |         // Use internal fields for testing
+349 |         let mut state = state;
+    |                         ^^^^^
+    |
+help: the leading underscore in `_state` marks it as unused, consider renaming it to `state`
+    |
+347 -         let _state = SessionCostState::new("test");
+347 +         let state = SessionCostState::new("test");
+    |
+
+warning: use of deprecated method `tempfile::TempDir::into_path`: use TempDir::keep()
+   --> crates\carpai-core\src\agent\issue_driven.rs:379:35
+    |
+379 |         orch.enable_polling(inbox.into_path(), archive.into_path());
+    |                                   ^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated method `tempfile::TempDir::into_path`: use TempDir::keep()
+   --> crates\carpai-core\src\agent\issue_driven.rs:379:56
+    |
+379 |         orch.enable_polling(inbox.into_path(), archive.into_path());
+    |                                                        ^^^^^^^^^
+
+error[E0599]: no method named `propose_edit` found for struct `skill_optimizer::SkillOptimizer` in the current scope
+   --> crates\carpai-core\src\agent\skill_optimizer.rs:233:29
+    |
+ 58 | pub struct SkillOptimizer {
+    | ------------------------- method `propose_edit` not found for this struct
+...
+233 |         let candidate = opt.propose_edit(&skill,
+    |                         ----^^^^^^^^^^^^ this is an associated function, not a method
+    |
+    = note: found the following associated functions; to be used as methods, functions must have a `self` parameter
+note: the candidate is defined in an impl for the type `skill_optimizer::SkillOptimizer`
+   --> crates\carpai-core\src\agent\skill_optimizer.rs:89:5
+    |
+ 89 | /     pub fn propose_edit(
+ 90 | |         current_text: &str,
+ 91 | |         max_edits: usize,
+ 92 | |         failure_patterns: &[String],
+ 93 | |         success_patterns: &[String],
+ 94 | |     ) -> Option<String> {
+    | |_______________________^
+help: use associated function syntax instead
+    |
+233 -         let candidate = opt.propose_edit(&skill,
+234 -             &["use error handling".into()],
+235 -             &[]
+236 -         );
+233 +         let candidate = skill_optimizer::SkillOptimizer::propose_edit(&skill, &["use error handling".into()], &[]
+);
+    |
+
+error[E0599]: no method named `validation_gate` found for struct `skill_optimizer::SkillOptimizer` in the current scope
+   --> crates\carpai-core\src\agent\skill_optimizer.rs:247:28
+    |
+ 58 | pub struct SkillOptimizer {
+    | ------------------------- method `validation_gate` not found for this struct
+...
+247 |         let accepted = opt.validation_gate(&mut skill, "new", 0.6);
+    |                            ^^^^^^^^^^^^^^^ this is an associated function, not a method
+    |
+    = note: found the following associated functions; to be used as methods, functions must have a `self` parameter
+note: the candidate is defined in an impl for the type `skill_optimizer::SkillOptimizer`
+   --> crates\carpai-core\src\agent\skill_optimizer.rs:128:5
+    |
+128 | /     pub fn validation_gate(
+129 | |         skill: &mut OptimizableSkill,
+130 | |         min_improvement: f64,
+131 | |         candidate_text: &str,
+132 | |         candidate_score: f64,
+133 | |     ) -> bool {
+    | |_____________^
+help: use associated function syntax instead
+    |
+247 -         let accepted = opt.validation_gate(&mut skill, "new", 0.6);
+247 +         let accepted = skill_optimizer::SkillOptimizer::validation_gate(&mut skill, "new", 0.6);
+    |
+
+error[E0599]: no method named `validation_gate` found for struct `skill_optimizer::SkillOptimizer` in the current scope
+   --> crates\carpai-core\src\agent\skill_optimizer.rs:259:28
+    |
+ 58 | pub struct SkillOptimizer {
+    | ------------------------- method `validation_gate` not found for this struct
+...
+259 |         let accepted = opt.validation_gate(&mut skill, "new", 0.6);
+    |                            ^^^^^^^^^^^^^^^ this is an associated function, not a method
+    |
+    = note: found the following associated functions; to be used as methods, functions must have a `self` parameter
+note: the candidate is defined in an impl for the type `skill_optimizer::SkillOptimizer`
+   --> crates\carpai-core\src\agent\skill_optimizer.rs:128:5
+    |
+128 | /     pub fn validation_gate(
+129 | |         skill: &mut OptimizableSkill,
+130 | |         min_improvement: f64,
+131 | |         candidate_text: &str,
+132 | |         candidate_score: f64,
+133 | |     ) -> bool {
+    | |_____________^
+help: use associated function syntax instead
+    |
+259 -         let accepted = opt.validation_gate(&mut skill, "new", 0.6);
+259 +         let accepted = skill_optimizer::SkillOptimizer::validation_gate(&mut skill, "new", 0.6);
+    |
+
+error[E0283]: type annotations needed
+   --> crates\carpai-core\src\refactoring\streaming_preview.rs:387:13
+    |
+384 |         preview.add_file_diff(
+    |                 ------------- required by a bound introduced by this call
+...
+387 |             None,
+    |             ^^^^ cannot infer type of the type parameter `T` declared on the enum `Option`
+    |
+    = note: cannot satisfy `_: Into<std::string::String>`
+note: required by a bound in `streaming_preview::StreamingDiffPreview::add_file_diff`
+   --> crates\carpai-core\src\refactoring\streaming_preview.rs:119:34
+    |
+115 |     pub fn add_file_diff(
+    |            ------------- required by a bound in this associated function
+...
+119 |         old_content: Option<impl Into<String>>,
+    |                                  ^^^^^^^^^^^^ required by this bound in `StreamingDiffPreview::add_file_diff`
+help: consider specifying the generic argument
+    |
+387 |             None::<T>,
+    |                 +++++
+
+error[E0609]: no field `rrrf_score` on type `FusedResult`
+   --> crates\carpai-core\src\analysis\rrf_fusion.rs:210:26
+    |
+210 |         assert!(fused[0].rrrf_score >= fused[1].rrf_score);
+    |                          ^^^^^^^^^^ unknown field
+    |
+help: a field with a similar name exists
+    |
+210 -         assert!(fused[0].rrrf_score >= fused[1].rrf_score);
+210 +         assert!(fused[0].rrf_score >= fused[1].rrf_score);
+    |
+
+error[E0596]: cannot borrow `plan` as mutable, as it is not declared as mutable
+   --> crates\carpai-core\src\agent\task\ultraplan.rs:310:13
+    |
+310 |         let plan = UltraPlan::new("Build Feature", "Implement new feature");
+    |             ^^^^ not mutable
+311 |
+312 |         let milestone_id = plan.add_milestone("Phase 1", "Initial implementation");
+    |                            ---- cannot borrow as mutable
+313 |         let task_id = plan
+    |                       ---- cannot borrow as mutable
+    |
+help: consider changing this to be mutable
+    |
+310 |         let mut plan = UltraPlan::new("Build Feature", "Implement new feature");
+    |             +++
+
+error[E0596]: cannot borrow `plan` as mutable, as it is not declared as mutable
+   --> crates\carpai-core\src\agent\task\ultraplan.rs:324:13
+    |
+324 |         let plan = UltraPlan::new("Goal", "Description");
+    |             ^^^^ not mutable
+325 |         let milestone_id = plan.add_milestone("M1", "First milestone");
+    |                            ---- cannot borrow as mutable
+326 |         let parent_id = plan
+    |                         ---- cannot borrow as mutable
+...
+329 |         let subtask_id = plan
+    |                          ---- cannot borrow as mutable
+    |
+help: consider changing this to be mutable
+    |
+324 |         let mut plan = UltraPlan::new("Goal", "Description");
+    |             +++
+
+error[E0596]: cannot borrow `plan` as mutable, as it is not declared as mutable
+   --> crates\carpai-core\src\agent\task\ultraplan.rs:340:13
+    |
+340 |         let plan = UltraPlan::new("My Goal", "Achieve greatness");
+    |             ^^^^ not mutable
+341 |         let mid = plan.add_milestone("Milestone 1", "First step");
+    |                   ---- cannot borrow as mutable
+342 |         plan.add_task(&mid, "Task A", "Do A", 7).unwrap();
+    |         ---- cannot borrow as mutable
+343 |         plan.add_task(&mid, "Task B", "Do B", 5).unwrap();
+    |         ---- cannot borrow as mutable
+    |
+help: consider changing this to be mutable
+    |
+340 |         let mut plan = UltraPlan::new("My Goal", "Achieve greatness");
+    |             +++
+
+error[E0596]: cannot borrow `plan` as mutable, as it is not declared as mutable
+   --> crates\carpai-core\src\agent\task\ultraplan.rs:353:13
+    |
+353 |         let plan = UltraPlan::new("Goal", "Desc");
+    |             ^^^^ not mutable
+354 |         let mid = plan.add_milestone("M1", "Milestone");
+    |                   ---- cannot borrow as mutable
+355 |         let tid1 = plan.add_task(&mid, "Task 1", "First", 5).unwrap();
+    |                    ---- cannot borrow as mutable
+356 |         let tid2 = plan.add_task(&mid, "Task 2", "Second", 5).unwrap();
+    |                    ---- cannot borrow as mutable
+...
+362 |         plan.tasks.get_mut(&tid1).unwrap().status = UltraTaskStatus::Completed;
+    |         ---------- cannot borrow as mutable
+...
+366 |         plan.tasks.get_mut(&tid2).unwrap().status = UltraTaskStatus::Completed;
+    |         ---------- cannot borrow as mutable
+    |
+help: consider changing this to be mutable
+    |
+353 |         let mut plan = UltraPlan::new("Goal", "Desc");
+    |             +++
+
+error[E0596]: cannot borrow `plan` as mutable, as it is not declared as mutable
+   --> crates\carpai-core\src\agent\task\ultraplan.rs:372:13
+    |
+372 |         let plan = UltraPlan::new("Goal", "Desc");
+    |             ^^^^ not mutable
+373 |         let mid = plan.add_milestone("M1", "Milestone");
+    |                   ---- cannot borrow as mutable
+374 |         plan.add_task(&mid, "Task 1", "First", 5).unwrap();
+    |         ---- cannot borrow as mutable
+375 |         plan.add_task(&mid, "Task 2", "Second", 7).unwrap();
+    |         ---- cannot borrow as mutable
+    |
+help: consider changing this to be mutable
+    |
+372 |         let mut plan = UltraPlan::new("Goal", "Desc");
+    |             +++
+
+warning: variable does not need to be mutable
+   --> crates\carpai-core\src\memory\auto_dream.rs:324:13
+    |
+324 |         let mut dream = AutoDream::new(PathBuf::from("/tmp/carpai_dream"));
+    |             ----^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `max_concurrent` is never read
+  --> crates\carpai-core\src\local_tool_executor.rs:14:5
+   |
+13 | pub struct LocalToolExecutor {
+   |            ----------------- field in this struct
+14 |     max_concurrent: usize,
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `active_issues` is never read
+  --> crates\carpai-core\src\agent\issue_driven.rs:77:5
+   |
+73 | pub struct IssueDrivenOrchestrator {
+   |            ----------------------- field in this struct
+...
+77 |     active_issues: HashMap<String, String>, // issue_id → proposal_id
+   |     ^^^^^^^^^^^^^
+
+warning: fields `task`, `sub_agent_id`, and `started_at` are never read
+  --> crates\carpai-core\src\agent\parallel_coordinator.rs:87:5
+   |
+86 | struct RunningTask {
+   |        ----------- fields in this struct
+87 |     task: ParallelTask,
+   |     ^^^^
+88 |     sub_agent_id: SubAgentId,
+   |     ^^^^^^^^^^^^
+89 |     started_at: Instant,
+   |     ^^^^^^^^^^
+
+warning: field `progress_rx` is never read
+   --> crates\carpai-core\src\agent\sub_agents.rs:164:5
+    |
+159 | pub struct ParallelTaskScheduler {
+    |            --------------------- field in this struct
+...
+164 |     progress_rx: tokio::sync::Mutex<mpsc::Receiver<(String, SubAgentProgress)>>,
+    |     ^^^^^^^^^^^
+
+warning: field `long_term` is never read
+  --> crates\carpai-core\src\memory\hierarchical.rs:75:5
+   |
+72 | pub struct HierarchicalMemory {
+   |            ------------------ field in this struct
+...
+75 |     long_term: std::sync::RwLock<HashMap<String, Vec<MemoryEntry>>>,
+   |     ^^^^^^^^^
+
+warning: field `timeout` is never read
+   --> crates\carpai-core\src\completion\engine.rs:132:5
+    |
+128 | pub struct LocalCompletionProvider {
+    |            ----------------------- field in this struct
+...
+132 |     timeout: Duration,
+    |     ^^^^^^^
+
+warning: field `health_check_interval` is never read
+  --> crates\carpai-core\src\completion\fallback.rs:89:5
+   |
+85 | pub struct AutoFallbackRouter {
+   |            ------------------ field in this struct
+...
+89 |     health_check_interval: Duration,
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `session_id` is never read
+    --> crates\carpai-core\src\tools\mcp.rs:1163:5
+     |
+1159 | pub struct McpManager {
+     |            ---------- field in this struct
+...
+1163 |     session_id: String,
+     |     ^^^^^^^^^^
+
+warning: field `workspace` is never read
+  --> crates\carpai-core\src\refactoring\verify_pipeline.rs:60:5
+   |
+59 | struct AstRenamer {
+   |        ---------- field in this struct
+60 |     workspace: PathBuf,
+   |     ^^^^^^^^^
+
+warning: field `cache_ttl_seconds` is never read
+  --> crates\carpai-core\src\analysis\classifier.rs:65:5
+   |
+60 | pub struct LlmClassifier {
+   |            ------------- field in this struct
+...
+65 |     cache_ttl_seconds: u64,
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: `LlmClassifier` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code
+ analysis
+
+warning: field `auto_inject` is never read
+  --> crates\carpai-core\src\analysis\lsp_feedback.rs:48:5
+   |
+44 | pub struct LspFeedbackEngine {
+   |            ----------------- field in this struct
+...
+48 |     auto_inject: bool,
+   |     ^^^^^^^^^^^
+
+warning: fields `name` and `categories` are never read
+  --> crates\carpai-core\src\analysis\tool_profile.rs:58:5
+   |
+57 | pub struct ToolProfile {
+   |            ----------- fields in this struct
+58 |     name: String,
+   |     ^^^^
+59 |     roles: HashSet<AgentRole>,
+60 |     categories: HashSet<ToolCategory>,
+   |     ^^^^^^^^^^
+
+warning: method `complete` is never used
+   --> crates\carpai-core\src\performance\concurrency.rs:105:14
+    |
+ 85 | impl RequestMerger {
+    | ------------------ method in this implementation
+...
+105 |     async fn complete(&mut self, key: u64, result: String) {
+    |              ^^^^^^^^
+
+warning: field `workspace_root` is never read
+  --> crates\carpai-core\src\lsp_engine.rs:93:5
+   |
+92 | pub struct LspEngine {
+   |            --------- field in this struct
+93 |     workspace_root: PathBuf,
+   |     ^^^^^^^^^^^^^^
+
+warning: associated items `send_rpc_and_read_response`, `read_next_message`, and `send_initialize` are never used
+   --> crates\carpai-core\src\lsp_engine.rs:165:14
+    |
+103 | impl LspEngine {
+    | -------------- associated items in this implementation
+...
+165 |     async fn send_rpc_and_read_response(
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+197 |     async fn read_next_message(stdout: &mut tokio::process::ChildStdout) -> Result<serde_json::Value, String> {
+    |              ^^^^^^^^^^^^^^^^^
+...
+221 |     async fn send_initialize(&self, instance: &LsInstance) -> Result<(), String> {
+    |              ^^^^^^^^^^^^^^^
+
+warning: unused return value of `Box::<T>::into_raw` that must be used
+  --> crates\carpai-core\src\platform\platform_info.rs:23:25
+   |
+23 |                         Box::into_raw(Box::new(()));
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: losing the pointer will leak memory
+   = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+   |
+23 |                         let _ = Box::into_raw(Box::new(()));
+   |                         +++++++
+
+error[E0716]: temporary value dropped while borrowed
+   --> crates\carpai-core\src\refactoring\hash_anchor.rs:220:27
+    |
+220 |         let main_anchor = editor.file_anchors("test.rs")
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ creates a temporary value which is freed while still in 
+use
+...
+223 |             .unwrap();
+    |                      - temporary value is freed at the end of this statement
+...
+227 |             anchor: main_anchor.clone().clone(),
+    |                     ----------- borrow later used here
+    |
+help: consider consuming the `Vec<&hash_anchor::HashAnchor>` when turning it into an `Iterator`
+    |
+221 |             .into_iter()
+    |              +++++
+help: consider using a `let` binding to create a longer lived value
+    |
+220 ~         let binding = editor.file_anchors("test.rs");
+221 ~         let main_anchor = binding
+    |
+
+error[E0502]: cannot borrow `tracker` as immutable because it is also borrowed as mutable
+   --> crates\carpai-core\src\refactoring\spec_tracker.rs:528:28
+    |
+510 |         let proposal = tracker.create_proposal(
+    |                        ------- mutable borrow occurs here
+...
+528 |         let verification = tracker.verify(&proposal.id, &results);
+    |                            ^^^^^^^        ------------ mutable borrow later used here
+    |                            |
+    |                            immutable borrow occurs here
+
+warning: variable does not need to be mutable
+   --> crates\carpai-core\src\analysis\merkle_dag.rs:242:13
+    |
+242 |         let mut dag = MerkleDag::new();
+    |             ----^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: `carpai-core` (lib) generated 16 warnings
+warning: unused import: `carpai_core::agent_loop`
+ --> crates\carpai-core\tests\integration_tests.rs:6:5
+  |
+6 | use carpai_core::agent_loop;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `carpai-core` (test "integration_tests") generated 1 warning (run `cargo fix --test "integration_tests" -p car
+pai-core` to apply 1 suggestion)
+Some errors have detailed explanations: E0283, E0425, E0433, E0502, E0596, E0599, E0609, E0716.
+For more information about an error, try `rustc --explain E0283`.
+warning: `carpai-core` (lib test) generated 4 warnings
+error: could not compile `carpai-core` (lib test) due to 14 previous errors; 4 warnings emitted
