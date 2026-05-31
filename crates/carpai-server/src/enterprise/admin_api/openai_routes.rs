@@ -14,18 +14,14 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use carpai_sdk::types::{CompletionRequest, CompletionResponse};
-use carpai_completion::CompletionProvider;
 use serde_json::json;
 use std::sync::Arc;
 use tower_http::cors::{Any, CorsLayer};
 use tracing::{info, warn, error};
 
 use crate::enterprise::enterprise::EnterpriseServerState;
-use crate::enterprise::usage::{QuotaResult, UsageRecord, UsageManager};
-use crate::enterprise::priority::{EnterprisePriority, UserRole};
-use carpai_core::completion::cache_aware::PrefixSnapshot;
-use serde::{Deserialize, Serialize};
+use crate::enterprise::priority::EnterprisePriority;
+use serde::Deserialize;
 
 /// Estimate model layers from model name (heuristic)
 fn estimate_model_layers(model: &str) -> u32 {
@@ -128,21 +124,6 @@ async fn chat_completions_handler(
     let previous_snapshot = state.cache_registry.read().await
         .get(&session_id).cloned();
 
-    let provider = state.find_provider(&request.model).await;
-
-    let provider = match provider {
-        Some(p) => p,
-        None => return (
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "error": {
-                    "message": format!("Model '{}' not available", request.model),
-                    "type": "model_not_found"
-                }
-            })),
-        ),
-    };
-
     let prompt = request.messages.iter()
         .filter_map(|m| m.content.as_ref())
         .cloned()
@@ -180,7 +161,7 @@ async fn chat_completions_handler(
     };
     let _ = state.scheduler.submit_task(scheduled_task).await;
 
-    // ── Step 3: Parallax Phase 1+2 — evaluate + distributed pipeline ──
+    // ── Step 3: Parallax — 统一分布式推理管道（本地=层全在本机）──
     let (is_local, reason) = state.evaluate_local_capacity(&request.model).await;
     info!(
         model = %request.model,
@@ -190,117 +171,71 @@ async fn chat_completions_handler(
         "Parallax: capacity evaluation"
     );
 
-    // 🔴 分布式推理路径 — 真正的模型切片 + 流水线并行
-    if !is_local {
-        if let Some(ref ds) = state.distributed_scheduler {
-            match crate::parallax_pipeline::ParallaxPipeline::execute(
-                ds,
-                &request.model,
-                &prompt,
-                request.max_tokens.unwrap_or(256),
-            ).await {
-                Ok(dist_result) => {
-                    let latency_ms = start.elapsed().as_millis() as u64;
-                    info!(
-                        tokens = dist_result.tokens.len(),
-                        latency_ms = dist_result.total_latency_ms,
-                        workers = dist_result.per_worker_latency.len(),
-                        "Parallax: distributed inference complete"
-                    );
+    // 统一路径：所有推理都走 ParallaxPipeline
+    // 本地只是"所有层分配到本机"的特例
+    if let Some(ref ds) = state.distributed_scheduler {
+        match crate::parallax_pipeline::ParallaxPipeline::execute(
+            ds,
+            &request.model,
+            &prompt,
+            request.max_tokens.unwrap_or(256),
+        ).await {
+            Ok(dist_result) => {
+                let latency_ms = start.elapsed().as_millis() as u64;
+                info!(
+                    tokens = dist_result.tokens.len(),
+                    latency_ms = dist_result.total_latency_ms,
+                    workers = dist_result.per_worker_latency.len(),
+                    local = is_local,
+                    "Parallax: {} inference complete",
+                    if is_local { "local (all layers on this machine)" } else { "distributed" }
+                );
 
-                    let response_text = dist_result.tokens.join("");
-                    return (
-                        StatusCode::OK,
-                        Json(json!({
-                            "id": format!("chatcmpl-{}", uuid::Uuid::new_v4()),
-                            "object": "chat.completion",
-                            "created": chrono::Utc::now().timestamp(),
-                            "model": request.model,
-                            "choices": [{
-                                "index": 0,
-                                "message": {
-                                    "role": "assistant",
-                                    "content": response_text
-                                },
-                                "finish_reason": "stop"
-                            }],
-                            "usage": {
-                                "prompt_tokens": dist_result.prompt_tokens,
-                                "completion_tokens": dist_result.completion_tokens,
-                                "total_tokens": dist_result.prompt_tokens + dist_result.completion_tokens
+                let response_text = dist_result.tokens.join("");
+                return (
+                    StatusCode::OK,
+                    Json(json!({
+                        "id": format!("chatcmpl-{}", uuid::Uuid::new_v4()),
+                        "object": "chat.completion",
+                        "created": chrono::Utc::now().timestamp(),
+                        "model": request.model,
+                        "choices": [{
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": response_text
                             },
-                            "_meta": {
-                                "parallax": true,
-                                "latency_ms": latency_ms,
-                                "workers": dist_result.per_worker_latency.len()
-                            }
-                        })),
-                    );
-                }
-                Err(e) => {
-                    error!("Parallax pipeline failed, falling back to local: {}", e);
-                    // 回退到本地推理
-                }
-            }
-        }
-    }
-
-    // ── 本地推理路径（7B-14B，单机足够）──
-    let internal_request = CompletionRequest {
-        prompt,
-        session_id: Some(session_id.clone()),
-        model: Some(request.model.clone()),
-        max_tokens: request.max_tokens.or(Some(4096)),
-        temperature: request.temperature,
-        stop_sequences: request.stop.unwrap_or_default(),
-        top_p: request.top_p,
-        context: Default::default(),
-    };
-
-    match provider.complete(internal_request).await {
-        Ok(response) => {
-            let latency_ms = start.elapsed().as_millis() as u64;
-
-            // 🔗 Store prefix snapshot for next turn (cache persistence)
-            if request.model.starts_with("deepseek") {
-                let mut hasher = sha2::Sha256::new();
-                sha2::Digest::update(&mut hasher, request.model.as_bytes());
-                sha2::Digest::update(&mut hasher, prompt.as_bytes());
-                let hash = format!("{:x}", sha2::Digest::finalize(&mut hasher));
-                let snapshot = PrefixSnapshot {
-                    prefix_hash: hash,
-                    system_prompt: "CarpAI Enterprise Assistant".into(),
-                    tool_definitions: String::new(),
-                    stable_prefix_count: previous_snapshot.map(|s| s.stable_prefix_count + 1).unwrap_or(1),
-                };
-                state.cache_registry.write().await.insert(session_id, snapshot);
-            }
-
-            (
+                            "finish_reason": "stop"
+                        }],
+                        "usage": {
+                            "prompt_tokens": dist_result.prompt_tokens,
+                            "completion_tokens": dist_result.completion_tokens,
+                            "total_tokens": dist_result.prompt_tokens + dist_result.completion_tokens
                         },
-                        finish_reason: Some("stop".into()),
-                    }],
-                    usage: UsageInfo {
-                        prompt_tokens: 0,
-                        completion_tokens: 0,
-                        total_tokens: 0,
-                    },
-                }),
-            )
-        }
-        Err(e) => {
-            error!("Chat completion failed: {:?}", e);
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "error": {
-                        "message": e.to_string(),
-                        "type": "inference_error"
-                    }
-                })),
-            )
+                        "_meta": {
+                            "parallax": true,
+                            "local": is_local,
+                            "latency_ms": latency_ms,
+                            "workers": dist_result.per_worker_latency.len()
+                        }
+                    })),
+                );
+            }
+            Err(e) => {
+                error!("Parallax pipeline failed: {}", e);
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": {"message": format!("Inference failed: {}", e), "type": "parallax_error"}})),
+                );
+            }
         }
     }
+
+    // 回退：无可用的分布式调度器（不应到达这里）
+    return (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error": {"message": "No inference backend available", "type": "no_backend"}})),
+    );
 }
 
 /// POST /v1/completions (FIM 补全)

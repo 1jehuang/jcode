@@ -1,0 +1,28 @@
+[package]
+name = "carpai-worker"
+version = "0.1.0"
+edition = "2024"
+description = "CarpAI Worker — 极度轻量算力节点。Windows 网吧机器零配置部署。"
+
+[[bin]]
+name = "carpai-worker"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+chrono = "0.4"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+anyhow = "1"
+num_cpus = "1"
+
+[profile.release]
+opt-level = "z"      # 最小体积
+lto = true           # 链接时优化
+strip = true         # 去除符号
+codegen-units = 1    # 更好的优化
+panic = "abort"      # 更小体积
