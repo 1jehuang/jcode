@@ -2,15 +2,31 @@
 name = "carpai-server"
 version = "0.1.0"
 edition = "2024"
-description = "CarpAI Enterprise Server - Multi-tenant AI coding assistant server"
+description = "CarpAI Server — 小团队 AI 编程服务端 (10人, 单机, 无分布式)"
 license = "MIT"
+
+[features]
+default = []
+# 企业版功能：分布式推理 + 多租户 + 审计 + Admin API
+enterprise = ["carpai-unified-scheduler"]
+# 多租户隔离
+multi-tenant = []
+# 分布式推理（Parallax + Ruflo 适配器）
+distributed = ["enterprise"]
+# 代码库索引
+codebase = []
+# Milvus 向量库
+milvus = []
 
 [dependencies]
 # Internal crates
 carpai-core = { path = "../carpai-core" }
 carpai-internal = { path = "../carpai-internal" }
 
-# Async runtime (use workspace deps where possible)
+# Enterprise (optional — only in carpai-enterprise)
+carpai-unified-scheduler = { path = "../carpai-unified-scheduler", optional = true }
+
+# Async runtime
 tokio = { workspace = true }
 tokio-stream = { workspace = true }
 futures = { workspace = true }
@@ -25,6 +41,7 @@ tonic-health = "0.11"
 axum = { version = "0.8", features = ["ws"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["cors", "trace"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 # Serialization
 serde = { workspace = true }
@@ -52,6 +69,14 @@ chrono = { version = "0.4", features = ["serde"] }
 async-trait = "0.1"
 regex = "1"
 rand = "0.8"
+sha2 = "0.10"
+flate2 = "1"
+zip = "2"
+dirs = "5"
+
+# System info
+sys-info = "0.9"
+num_cpus = "1"
 
 [build-dependencies]
 tonic-build = "0.11"

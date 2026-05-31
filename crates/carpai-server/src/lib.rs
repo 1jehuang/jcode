@@ -15,8 +15,10 @@ pub mod service;
 pub mod health;
 pub mod metrics;
 pub mod grpc_bench;
+
+// Adaptes — only in enterprise (distributed inference)
+#[cfg(feature = "distributed")]
 pub mod adapters;
-// parallax_pipeline.rs + parallax_worker.rs removed — replaced by adapters/ + crates/parallax-worker
 
 pub use config::ServerConfig;
 pub use app::Application;

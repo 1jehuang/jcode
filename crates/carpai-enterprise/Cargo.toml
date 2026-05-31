@@ -9,7 +9,7 @@ name = "carpai-enterprise"
 path = "src/main.rs"
 
 [dependencies]
-carpai-server = { path = "../carpai-server" }
+carpai-server = { path = "../carpai-server", features = ["enterprise", "multi-tenant", "distributed"] }
 carpai-core = { path = "../carpai-core" }
 tokio = { version = "1", features = ["full"] }
 anyhow = "1"
