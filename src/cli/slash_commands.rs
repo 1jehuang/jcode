@@ -1,4 +1,4 @@
-//! Slash Commands (斜杠命令) 实现
+﻿//! Slash Commands (斜杠命令) 实现
 //!
 //! Claude Code兼容的完整斜杠命令集
 //!
@@ -610,9 +610,9 @@ fn generate_config_summary() -> String {
 /// 处理 /version 命令
 pub async fn handle_version_command(json_output: bool) -> Result<String> {
     let version_info = json!({
-        "version": env!("JCODE_VERSION"),
+        "version": env!("CARPAI_VERSION"),
         "build_date": option_env!("CARPAI_BUILD_DATE").unwrap_or("unknown"),
-        "commit_hash": option_env!("JCODE_COMMIT_HASH").unwrap_or("unknown"),
+        "commit_hash": option_env!("CARPAI_COMMIT_HASH").unwrap_or("unknown"),
         "rust_version": "1.84.0 (2025 edition)",
         "platform": std::env::consts::OS,
         "architecture": std::env::consts::ARCH,

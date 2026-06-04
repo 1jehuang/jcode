@@ -1,8 +1,8 @@
-use serde::{Serialize, Deserialize};
+﻿use serde::{Serialize, Deserialize};
 use crate::bus::BackgroundTaskCompleted;
 use crate::message::compile_static_regex;
 use crate::message::Message;
-use jcode_background_types::BackgroundTaskStatus;
+use carpai_background_types::BackgroundTaskStatus;
 use std::sync::OnceLock;
 use regex::Regex;
 

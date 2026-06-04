@@ -1,4 +1,4 @@
-//! 测试驱动开发引擎 (TDD)
+﻿//! 测试驱动开发引擎 (TDD)
 //!
 //! 对标 Claude Code 的测试能力 + 超越:
 //! - Auto Unit Test Generation: 基于函数签名自动生成测试
@@ -71,8 +71,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use regex::Regex;
-use jcode_provider_core::Provider;
-use jcode_message_types::{ContentBlock, Message, Role, StreamEvent};
+use carpai_provider_core::Provider;
+use carpai_message_types::{ContentBlock, Message, Role, StreamEvent};
 use futures::StreamExt;
 
 /// TDD配置

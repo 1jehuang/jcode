@@ -1,4 +1,4 @@
-//! LSP 语言服务处理器
+﻿//! LSP 语言服务处理器
 //!
 //! 通过 carpai-lsp crate 提供代码智能功能：
 //! - 代码补全 (textDocument/completion)
@@ -9,7 +9,7 @@
 use crate::ws::protocol::{WsRequest, WsResponse, CompletionItem, DiagnosticInfo, CursorPosition, MessageType};
 use crate::ws::session::SessionManager;
 use anyhow::Result;
-use jcode_lsp::{LspOperations, LspServerManager};
+use carpai_lsp::{LspOperations, LspServerManager};
 use std::sync::Arc;
 use tracing::{info, warn};
 

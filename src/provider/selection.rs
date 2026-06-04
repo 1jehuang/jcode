@@ -1,13 +1,13 @@
-use super::*;
-pub(super) use jcode_provider_core::{ActiveProvider, ProviderAvailability};
+﻿use super::*;
+pub(super) use carpai_provider_core::{ActiveProvider, ProviderAvailability};
 
 impl MultiProvider {
     pub(super) fn auto_default_provider(availability: ProviderAvailability) -> ActiveProvider {
-        jcode_provider_core::auto_default_provider(availability)
+        carpai_provider_core::auto_default_provider(availability)
     }
 
     pub(super) fn parse_provider_hint(value: &str) -> Option<ActiveProvider> {
-        jcode_provider_core::parse_provider_hint(value)
+        carpai_provider_core::parse_provider_hint(value)
     }
 
     pub(super) fn forced_provider_from_env() -> Option<ActiveProvider> {
@@ -25,11 +25,11 @@ impl MultiProvider {
     }
 
     pub(super) fn provider_label(provider: ActiveProvider) -> &'static str {
-        jcode_provider_core::provider_label(provider)
+        carpai_provider_core::provider_label(provider)
     }
 
     pub(super) fn provider_key(provider: ActiveProvider) -> &'static str {
-        jcode_provider_core::provider_key(provider)
+        carpai_provider_core::provider_key(provider)
     }
 
     pub(super) fn set_active_provider(&self, provider: ActiveProvider) {

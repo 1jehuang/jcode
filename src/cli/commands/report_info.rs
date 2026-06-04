@@ -1,4 +1,4 @@
-use anyhow::Result;
+﻿use anyhow::Result;
 use serde::Serialize;
 use std::time::Duration;
 
@@ -403,16 +403,16 @@ pub(super) async fn run_provider_current_command(
 
 pub(super) fn run_version_command(emit_json: bool) -> Result<()> {
     let report = VersionReport {
-        version: env!("JCODE_VERSION").to_string(),
-        semver: env!("JCODE_SEMVER").to_string(),
-        base_semver: env!("JCODE_BASE_SEMVER").to_string(),
-        update_semver: env!("JCODE_UPDATE_SEMVER").to_string(),
-        git_hash: env!("JCODE_GIT_HASH").to_string(),
-        git_tag: env!("JCODE_GIT_TAG").to_string(),
+        version: env!("CARPAI_VERSION").to_string(),
+        semver: env!("CARPAI_SEMVER").to_string(),
+        base_semver: env!("CARPAI_BASE_SEMVER").to_string(),
+        update_semver: env!("CARPAI_UPDATE_SEMVER").to_string(),
+        git_hash: env!("CARPAI_GIT_HASH").to_string(),
+        git_tag: env!("CARPAI_GIT_TAG").to_string(),
         build_time: crate::build::current_binary_build_time_string()
             .unwrap_or_else(|| "unknown".to_string()),
-        git_date: env!("JCODE_GIT_DATE").to_string(),
-        release_build: option_env!("JCODE_RELEASE_BUILD").is_some(),
+        git_date: env!("CARPAI_GIT_DATE").to_string(),
+        release_build: option_env!("CARPAI_RELEASE_BUILD").is_some(),
     };
 
     if emit_json {

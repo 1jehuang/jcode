@@ -1,4 +1,4 @@
-use std::path::Path;
+﻿use std::path::Path;
 
 pub fn desired_nofile_soft_limit(current: u64, hard: u64, minimum: u64) -> Option<u64> {
     let desired = current.max(minimum).min(hard);
@@ -41,7 +41,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub use jcode_core::fs::{set_directory_permissions_owner_only, set_permissions_owner_only};
+pub use carpai_core::fs::{set_directory_permissions_owner_only, set_permissions_owner_only};
 
 /// Set file permissions to owner read/write/execute (0o755).
 /// No-op on Windows (executability is determined by file extension).

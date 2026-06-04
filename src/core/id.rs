@@ -1,1 +1,1 @@
-pub use jcode_core::id::*;
+﻿pub use carpai_core::id::*;

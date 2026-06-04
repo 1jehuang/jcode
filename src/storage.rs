@@ -1,21 +1,21 @@
-#![cfg_attr(test, allow(clippy::items_after_test_module))]
+﻿#![cfg_attr(test, allow(clippy::items_after_test_module))]
 
-pub use jcode_storage::*;
+pub use carpai_storage::*;
 
 use anyhow::Result;
 use serde::de::DeserializeOwned;
 use std::path::Path;
 
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    jcode_storage::read_json_with_recovery_handler(path, |event| match event {
-        jcode_storage::StorageRecoveryEvent::CorruptPrimary { path, error } => {
+    carpai_storage::read_json_with_recovery_handler(path, |event| match event {
+        carpai_storage::StorageRecoveryEvent::CorruptPrimary { path, error } => {
             crate::logging::warn(&format!(
                 "Corrupt JSON at {}, trying backup: {}",
                 path.display(),
                 error
             ));
         }
-        jcode_storage::StorageRecoveryEvent::RecoveredFromBackup { backup_path } => {
+        carpai_storage::StorageRecoveryEvent::RecoveredFromBackup { backup_path } => {
             crate::logging::info(&format!("Recovered from backup: {}", backup_path.display()));
         }
     })

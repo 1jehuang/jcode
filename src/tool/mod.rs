@@ -1,4 +1,4 @@
-mod agentgrep;
+﻿mod agentgrep;
 pub mod ambient;
 mod apply_patch;
 mod bash;
@@ -77,22 +77,22 @@ pub async fn record_tool_audit(
         }
     }
 }
-use jcode_lock_manager::Shared;
-use jcode_message_types::ToolDefinition;
+use carpai_lock_manager::Shared;
+use carpai_message_types::ToolDefinition;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use tokio::sync::RwLock;
 
-pub(crate) use jcode_tool_core::intent_schema_property;
-pub use jcode_tool_core::permissions::{
+pub(crate) use carpai_tool_core::intent_schema_property;
+pub use carpai_tool_core::permissions::{
     PermissionBehavior, PermissionMode, PermissionResult, ToolFilterContext,
     ToolPermissionContext, ToolSafetyContext,
 };
-pub use jcode_tool_core::{
+pub use carpai_tool_core::{
     define_tool, tool_defaults, build_tool_adapter, tool_matcher,
     StdinInputRequest, Tool, ToolContext, ToolExecutionMode,
 };
-pub use jcode_tool_types::{ToolImage, ToolOutput};
+pub use carpai_tool_types::{ToolImage, ToolOutput};
 
 /// Registry of available tools (Shared-wrapped for lock monitoring)
 ///

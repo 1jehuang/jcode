@@ -1,4 +1,4 @@
-use super::{Agent, JCODE_REPO_SOURCE_STATE, WORKING_GIT_STATE_CACHE};
+﻿use super::{Agent, JCODE_REPO_SOURCE_STATE, WORKING_GIT_STATE_CACHE};
 use crate::logging;
 use crate::session::{EnvSnapshot, GitState};
 use chrono::Utc;
@@ -82,7 +82,7 @@ impl Agent {
             working_dir,
             provider: self.provider.name().to_string(),
             model: self.provider.model().to_string(),
-            carpai_version: env!("JCODE_VERSION").to_string(),
+            carpai_version: env!("CARPAI_VERSION").to_string(),
             jcode_git_hash,
             jcode_git_dirty,
             os: std::env::consts::OS.to_string(),

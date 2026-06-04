@@ -1,4 +1,4 @@
-//! 自主规划 + 跨文件 Agent — 整合运行时
+﻿//! 自主规划 + 跨文件 Agent — 整合运行时
 //!
 //! 解决: 所有模式都已移植, 但缺少"把它们串起来运行"的整合层
 //!
@@ -26,7 +26,7 @@ use crate::compilation_engine::{
 use crate::claude_agent_port::{
     PlanManager, RetryHook,
 };
-use jcode_tool_core::{
+use carpai_tool_core::{
     SubAgentPool, SubAgentConfig, SubAgentTask, SubAgentResult,
     SubAgentId, SubAgentProgress, AgentRunner,
 };

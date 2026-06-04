@@ -1,4 +1,4 @@
-#![cfg_attr(test, allow(clippy::await_holding_lock))]
+﻿#![cfg_attr(test, allow(clippy::await_holding_lock))]
 
 //! Background ambient mode runner.
 //!
@@ -22,7 +22,7 @@ use crate::session::Session;
 use crate::tool;
 use crate::tool::ambient as ambient_tools;
 use chrono::Utc;
-use jcode_agent_runtime::{SoftInterruptMessage, SoftInterruptQueue, SoftInterruptSource};
+use carpai_agent_runtime::{SoftInterruptMessage, SoftInterruptQueue, SoftInterruptSource};
 use std::sync::Arc;
 use tokio::sync::{Notify, RwLock};
 

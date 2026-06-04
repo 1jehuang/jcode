@@ -1,4 +1,4 @@
-//! LSP Tool — AI Agent 代码智能接口
+﻿//! LSP Tool — AI Agent 代码智能接口
 //!
 //! ## 支持的操作 (扩展版)
 //! - goToDefinition: 跳转到定义
@@ -18,7 +18,7 @@
 use super::{Tool, ToolContext, ToolOutput};
 use anyhow::Result;
 use async_trait::async_trait;
-use jcode_lsp::{LspServerManager, LspOperations, AstOperations, RenameSymbolParams};
+use carpai_lsp::{LspServerManager, LspOperations, AstOperations, RenameSymbolParams};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -301,7 +301,7 @@ impl Tool for LspTool {
                 }
 
                 // Use TreeSitterAstOperations for precise rename
-                let ast_ops = jcode_lsp::TreeSitterAstOperations::new();
+                let ast_ops = carpai_lsp::TreeSitterAstOperations::new();
                 let result = ast_ops.rename_symbol(RenameSymbolParams {
                     file_path: file_path_str.clone(),
                     line: params.line,
@@ -574,7 +574,7 @@ fn extract_filename(uri: &str) -> String {
         .to_string()
 }
 
-fn format_lsp_error(operation: &str, err: jcode_lsp::LspError) -> String {
+fn format_lsp_error(operation: &str, err: carpai_lsp::LspError) -> String {
     format!(
         "LSP operation '{}' failed: {}\n\n\
          Possible causes:\n\

@@ -1,4 +1,4 @@
-use anyhow::Result;
+﻿use anyhow::Result;
 use std::path::Path;
 use std::process::Command as ProcessCommand;
 
@@ -336,7 +336,7 @@ pub fn hot_update(session_id: &str) -> Result<()> {
 
     match update::check_for_update_blocking() {
         Ok(Some(release)) => {
-            let current = env!("JCODE_VERSION");
+            let current = env!("CARPAI_VERSION");
             update::print_centered(&format!(
                 "Update available: {} -> {}",
                 current, release.tag_name
@@ -380,7 +380,7 @@ pub fn hot_update(session_id: &str) -> Result<()> {
             }
         }
         Ok(None) => {
-            update::print_centered(&format!("Already up to date ({})", env!("JCODE_VERSION")));
+            update::print_centered(&format!("Already up to date ({})", env!("CARPAI_VERSION")));
         }
         Err(e) => {
             update::print_centered(&format!("-> Update check failed: {}", e));
@@ -487,7 +487,7 @@ pub fn run_update() -> Result<()> {
             Ok(Some(release)) => {
                 update::print_centered(&format!(
                     "Downloading {} \u{2192} {}...",
-                    env!("JCODE_VERSION"),
+                    env!("CARPAI_VERSION"),
                     release.tag_name
                 ));
                 let _path =
@@ -502,7 +502,7 @@ pub fn run_update() -> Result<()> {
                 update::print_centered("Restart carpai to use the new version.");
             }
             Ok(None) => {
-                update::print_centered(&format!("Already up to date ({})", env!("JCODE_VERSION")));
+                update::print_centered(&format!("Already up to date ({})", env!("CARPAI_VERSION")));
             }
             Err(e) => {
                 anyhow::bail!("Update check failed: {}", e);

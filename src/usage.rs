@@ -1,4 +1,4 @@
-//! Subscription usage tracking.
+﻿//! Subscription usage tracking.
 //!
 //! Fetches usage information from Anthropic's OAuth usage endpoint and OpenAI's ChatGPT wham/usage endpoint.
 
@@ -11,7 +11,7 @@ mod openai_helpers;
 mod provider_fetch;
 pub use accessors::*;
 use cache::*;
-pub use jcode_usage_types::{ProviderUsage, ProviderUsageProgress, UsageLimit};
+pub use carpai_usage_types::{ProviderUsage, ProviderUsageProgress, UsageLimit};
 pub use model::*;
 use provider_fetch::*;
 

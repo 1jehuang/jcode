@@ -1,10 +1,10 @@
-use super::{EventStream, Provider};
+﻿use super::{EventStream, Provider};
 use crate::auth::antigravity as antigravity_auth;
 use crate::message::{ConnectionPhase, Message, StreamEvent, ToolDefinition};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use jcode_provider_gemini::{
+use carpai_provider_gemini::{
     CodeAssistGenerateRequest, CodeAssistGenerateResponse, GeminiFunctionCallingConfig,
     GeminiToolConfig, VertexGenerateContentRequest,
 };

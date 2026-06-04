@@ -1,15 +1,27 @@
-#![allow(unknown_lints)]
+﻿#![allow(unknown_lints)]
 
 // ════════════════════════════════════════════════════════════════
-//  CarpAI — Enterprise-grade AI Programming Server
+//  CarpAI — AI Programming Platform
 //
-//  Feature Gates:
-//    - "server" : Headless server (gRPC + REST + WS) [default: ON]
-//    - "cli"    : Terminal TUI client (local + remote) [default: ON]
-//    - "enterprise": Multi-tenant, distributed, RBAC [opt-in]
+//  能力分层设计（不是全部互斥，而是累积叠加）：
+//    Always       = 操作审计 + 全五级隔离(Pooled→Sandbox) + 工具系统 + Agent
+//    server-team  = Always + gRPC/REST/WS + Remote GPU共享 + 增强Hook + 权限
+//    enterprise   = server-team + 多租户RBAC + 等保合规 + 媒体分析 + 联邦调度
+//    cli (default) = Always + TUI终端客户端
 //
-//  All modules below are conditionally compiled based on features.
-//  This allows building a pure server binary without TUI/terminal deps.
+//  设计原则（基于用户反馈修正）：
+//    ✅ 操作审计   → 个人/团队/企业都需要（排错和回溯）
+//    ✅ Worktree   → 所有版本（AgentIsolationEngine always-included）
+//    ✅ Sandbox    → 所有版本（Docker隔离保护，运行时决定是否启用）
+//    ✅ Remote GPU → server-team即可（5人团队共享1-2台GPU是最常见场景）
+//    ⬜ 等保合规   → 仅enterprise（合规审计链+180天留存+角色分离）
+//    ⬜ 媒体分析   → 仅enterprise（Whisper/OCR/视频/图表）
+//    ⬜ 联邦调度   → 仅enterprise（多控制面+跨云）
+//
+//  Build commands:
+//    - CLI默认:  cargo build  (default = cli + pdf)
+//    - 小团队版: cargo build --no-default-features --features server-team
+//    - 企业版:   cargo build --no-default-features --features server-enterprise
 // ════════════════════════════════════════════════════════════════
 
 // ===== Core Foundation (always included) =====
@@ -33,6 +45,19 @@ pub mod task_cli;
 pub mod task_decomposer;
 pub mod task_scheduler;
 pub mod plan_verifier;
+
+// Agent Isolation Engine (Phase 1-4: Pooled → Cache → Worktree → Sandbox → Remote)
+pub use carpai_core::agent::{
+    AgentIsolationEngine, AgentPool, AgentWorktree,
+    CacheInheritanceConfig, CacheInheritanceEngine, CacheSummary,
+    IsolationLevel, PooledAgentConfig, PoolStats,
+    SandboxConfig, SandboxManager, SandboxNetwork, SandboxResources,
+    SandboxResult, SandboxRuntime, SandboxSecurity, SandboxStats, VolumeMount,
+    RemoteAgentDispatcher, RemoteConfig, RemoteNode, RemoteStats,
+    RemoteTaskRequest, RemoteTaskResult, TaskPriority,
+    NodeRole, NodeSelectionStrategy, GpuDevice,
+    WorktreeConfig, WorktreeManager, WorktreeResult, WorktreeStats, WorktreeStatus,
+};
 pub mod ultraplan;
 
 // ===== API Layer (server feature) =====
@@ -46,20 +71,19 @@ pub use carpai_server::rest;
 pub use carpai_server::ws;
 #[cfg(any(feature = "server", feature = "cli"))]
 pub mod transport;
-#[cfg(feature = "server")]
 pub mod protocol;
 #[cfg(feature = "server")]
 pub mod bridge;
 
 // ===== Authentication & Authorization =====
-#[cfg(feature = "server")]
 pub mod auth;
 #[cfg(feature = "server")]
 pub mod security;
 #[cfg(feature = "server")]
 pub mod security_scanner;
-#[cfg(feature = "server")]
+#[cfg(any(feature = "server", feature = "server-team", feature = "server-enterprise"))]
 pub mod permission_rules;
+pub mod permissions;
 
 // ===== Code Completion =====
 pub mod completion; // bash/fish shell completions (NOT carpai-core code completion)
@@ -96,6 +120,20 @@ pub use carpai_core::tools as core_tools;
 #[cfg(feature = "enterprise")]
 pub use carpai_server::enterprise;
 
+// 等保2.0三级安全合规 (企业版)
+#[cfg(feature = "enterprise")]
+pub use carpai_security::{
+    l3_baseline::{L3Baseline, ComplianceLevel, ComplianceFinding, FindingSeverity},
+    waf, ddos, audit_chain, encryption,
+};
+
+// 多媒体分析引擎 (企业版)
+#[cfg(feature = "enterprise")]
+pub use carpai_media::{
+    MediaType, AnalysisTask, AnalysisResult, MediaMetadata,
+    image, audio, video, chart, webpage, pipeline,
+};
+
 // ===== Observability (server feature) =====
 #[cfg(feature = "server")]
 pub use carpai_server::observability;
@@ -105,12 +143,9 @@ pub mod telemetry;
 pub mod metrics;
 #[cfg(feature = "server")]
 pub mod prometheus;
-#[cfg(feature = "server")]
 pub mod logging;
-#[cfg(feature = "server")]
-pub mod audit_log;
-#[cfg(feature = "server")]
-pub mod deny_log;
+pub mod audit_log;   // 操作审计：团队/个人都需要（排错/回溯）
+pub mod deny_log;    // 拒绝日志：团队/个人都需要（排查权限问题）
 
 // ===== Configuration =====
 pub mod config;
@@ -219,6 +254,7 @@ pub mod build_module;
 pub mod ci;
 pub mod sandbox;
 pub mod hooks_system;
+pub mod hooks; // Enhanced Hook System (参考Claude Code 9类事件+5种Handler)
 
 // ===== Performance & Optimization =====
 pub mod perf;
@@ -332,7 +368,6 @@ pub mod prompt;
 pub mod restart_snapshot;
 pub mod runtime_memory_log;
 pub mod safety;
-#[cfg(feature = "server")]
 pub use carpai_server::server;
 pub mod sidecar;
 pub mod soft_interrupt_store;
@@ -347,7 +382,7 @@ pub mod todo;
 pub mod usage;
 pub mod dap;
 pub mod workspace_manager;
-pub mod compaction;
+pub mod compaction; // 含enhanced五级压缩引擎 (参考Claude Code Compaction Pipeline)
 pub mod plan;
 
 // ===== P2 Integration =====

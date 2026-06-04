@@ -1,4 +1,4 @@
-//! Local Copilot usage tracking
+﻿//! Local Copilot usage tracking
 //!
 //! Tracks request counts and token usage locally since GitHub Copilot
 //! doesn't expose a usage API. Data persists to ~/.carpai/copilot_usage.json.
@@ -15,7 +15,7 @@ fn usage_path() -> PathBuf {
         .join("copilot_usage.json")
 }
 
-pub use jcode_usage_types::{AllTimeUsage, CopilotUsageTracker, DayUsage, MonthUsage};
+pub use carpai_usage_types::{AllTimeUsage, CopilotUsageTracker, DayUsage, MonthUsage};
 
 fn roll_if_needed(tracker: &mut CopilotUsageTracker) {
     let now = Utc::now();

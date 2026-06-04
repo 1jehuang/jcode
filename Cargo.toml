@@ -138,6 +138,10 @@ members = [
     "crates/carpai-ide-integration",
     # 统一调度器
     "crates/carpai-unified-scheduler",
+    # 安全合规模块 (等保2.0三级 + WAF + DDoS)
+    "crates/carpai-security",
+    # 多媒体分析引擎 (图片/音频/视频/图表/网页)
+    "crates/carpai-media",
 ]
 
 # Workspace 包元数据 (供成员 crate 继承)
@@ -334,6 +338,7 @@ rand_distr = "0.5"
 hex = "0.4"
 url = "2"
 open = "5"               # Open URLs in browser
+carpai-core = { path = "crates/carpai-core" }
 carpai-auth-types = { path = "crates/carpai-auth-types" }
 carpai-azure-auth = { path = "crates/carpai-azure-auth" }
 carpai-agent-runtime = { path = "crates/carpai-agent-runtime" }
@@ -457,16 +462,18 @@ aes-gcm = { version = "0.10", optional = true }
 dashmap = { version = "6", optional = true }
 tower-http = { version = "0.6", features = ["cors", "trace"], optional = true }
 carpai-sdk = { path = "crates/carpai-sdk", optional = true }
+carpai-security = { path = "crates/carpai-security", optional = true }
+carpai-media = { path = "crates/carpai-media", optional = true }
 carpai-internal = { path = "crates/carpai-internal" }
 carpai-server = { path = "crates/carpai-server", optional = true }
 
 [features]
 # ═══════════════════════════════════════════════════════════════
-#  PRODUCT FEATURE GATES
+#  PRODUCT FEATURE GATES (互斥的产品形态)
 # ═══════════════════════════════════════════════════════════════
 
-# --- server: Headless enterprise AI programming server ---
-# Includes: gRPC, REST, WebSocket, auth, observability, distributed
+# --- server: Headless AI programming server (core) ---
+# Includes: gRPC, REST, WebSocket, auth, observability
 # Excludes: TUI, terminal, clipboard, desktop UI
 server = [
     "dep:tower-http",
@@ -474,7 +481,6 @@ server = [
 ]
 
 # --- cli: Terminal UI client (local + remote mode) ---
-# Includes: ratatui TUI, sidecar LLM, local tool execution, git integration
 cli = [
     "dep:ratatui",
     "dep:crossterm",
@@ -496,8 +502,36 @@ cli = [
     "dep:carpai-usage-types",
 ]
 
+# --- server-team: 小团队版 (Server + 全五级隔离 + 共享GPU) ---
+# 目标: 2-24人技术团队，GPU服务器共享
+# 包含: server + Pooled/Cache/Worktree/Sandbox/Remote隔离 + 五级压缩 + Hook系统 + 权限引擎 + 操作审计
+# 不含: 企业多租户, 分布式集群调度, 等保合规审计, TUI
+server-team = [
+    "server",
+    "dep:carpai-core",
+    "dep:carpai-tool-core",
+    "dep:carpai-compaction-core",
+    "gpu-discovery",
+    "redis",
+    "audit",
+]
+
+# --- server-enterprise: 企业版 (全功能) ---
+# 目标: 50-5000人企业，多机集群 + 等保合规
+# 包含: server-team + enterprise多租户 + 等保2.0安全 + 媒体分析 + 联邦调度
+# 不含: TUI
+server-enterprise = [
+    "server-team",
+    "enterprise",
+    "embeddings",
+]
+
 # Default: CLI only (client-only release)
 default = ["cli", "pdf"]
+
+# ═══════════════════════════════════════════════════════════════
+#  OPTIONAL FEATURE FLAGS
+# ═══════════════════════════════════════════════════════════════
 
 # ═══════════════════════════════════════════════════════════════
 #  OPTIONAL FEATURE FLAGS
@@ -532,12 +566,14 @@ gpu-discovery = []     # GPU discovery for distributed inference
 # Claude Code compatibility enhancements
 claude-code-enhanced = []
 
-# Enterprise features (multi-tenant, distributed inference, RBAC)
+# Enterprise features (multi-tenant, distributed, RBAC, security compliance, media)
 enterprise = [
     "dep:aes-gcm",
     "dep:dashmap",
     "dep:tower-http",
     "dep:carpai-sdk",
+    "dep:carpai-security",
+    "dep:carpai-media",
 ]
 
 [target.'cfg(windows)'.dependencies]

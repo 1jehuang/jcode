@@ -1,4 +1,4 @@
-//! 快速原型开发引擎 (Rapid Prototype Engine)
+﻿//! 快速原型开发引擎 (Rapid Prototype Engine)
 //!
 //! 从Claude Code深度借鉴的快速原型能力：
 //! 1. 从自然语言描述快速生成完整项目骨架
@@ -835,7 +835,7 @@ impl PrototypeEngine {
             version: "0.1.0".to_string(),
             description: prototype_config.description.clone(),
             generated_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-            generator_version: env!("JCODE_VERSION").to_string(),
+            generator_version: env!("CARPAI_VERSION").to_string(),
             total_files: file_tree.len(),
             total_lines_of_code: total_lines,
         };

@@ -1,4 +1,4 @@
-#![cfg_attr(test, allow(clippy::await_holding_lock))]
+﻿#![cfg_attr(test, allow(clippy::await_holding_lock))]
 
 mod compaction;
 pub mod concurrency_integration;
@@ -49,7 +49,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc};
 
 use interrupts::{NoToolCallOutcome, PostToolInterruptOutcome};
-pub use jcode_agent_runtime::{
+pub use carpai_agent_runtime::{
     BackgroundToolSignal, GracefulShutdownSignal, InterruptSignal, SoftInterruptMessage,
     SoftInterruptQueue, SoftInterruptSource, StreamError,
 };

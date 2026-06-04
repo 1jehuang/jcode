@@ -1,4 +1,4 @@
-use super::DisplayMessageRoleExt;
+﻿use super::DisplayMessageRoleExt;
 use super::keybind::{
     CenteredToggleKeys, ModelSwitchKeys, OptionalBinding, ScrollKeys, WorkspaceNavigationKeys,
 };
@@ -678,7 +678,7 @@ pub struct App {
     // Debug socket broadcast channel (if enabled)
     debug_tx: Option<tokio::sync::broadcast::Sender<super::backend::DebugEvent>>,
     // Inline Completion Engine for AI-powered code suggestions
-    completion_engine: Option<Arc<jcode_completion::CompletionEngine>>,
+    completion_engine: Option<Arc<carpai_completion::CompletionEngine>>,
     // Completion prefetch state for debouncing and caching
     completion_prefetch_state: Option<Arc<crate::tui::completion_helper::CompletionPrefetchState>>,
     shell_completer: Option<crate::completion::bash::completer::SmartCompleter>,

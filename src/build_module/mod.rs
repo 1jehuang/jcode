@@ -1,4 +1,4 @@
-//! Multi-language build/compilation module for carpai.
+﻿//! Multi-language build/compilation module for carpai.
 //!
 //! Provides a unified build system that supports multiple programming languages
 //! and integrates with the workspace manager for multi-project builds.
@@ -686,7 +686,7 @@ Detects and reports errors/warnings with structured output."#
         if let Some(ref pid) = request.project_id {
             // Set as active temporarily for the build
             if let Err(e) = self.executor.workspace.set_active_project(pid).await {
-                return Ok(jcode_tool_types::ToolOutput {
+                return Ok(carpai_tool_types::ToolOutput {
                     output: format!(
                         "Warning: Could not set active project '{}': {}. Building current project.\n",
                         pid, e
@@ -724,7 +724,7 @@ Detects and reports errors/warnings with structured output."#
             }
 
             let text = lines.join("");
-            return Ok(jcode_tool_types::ToolOutput {
+            return Ok(carpai_tool_types::ToolOutput {
                 output: text,
                 title: None,
                 metadata: None,
@@ -761,7 +761,7 @@ Detects and reports errors/warnings with structured output."#
             }
         }
 
-        Ok(jcode_tool_types::ToolOutput {
+        Ok(carpai_tool_types::ToolOutput {
             output,
             title: None,
             metadata: None,
@@ -909,7 +909,7 @@ impl Tool for TestTool {
             text.push('\n');
         }
 
-        Ok(jcode_tool_types::ToolOutput {
+        Ok(carpai_tool_types::ToolOutput {
             output: text,
             title: None,
             metadata: None,

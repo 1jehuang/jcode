@@ -1,5 +1,5 @@
-use super::*;
-pub use jcode_selfdev_types::ReloadRecoveryDirective;
+﻿use super::*;
+pub use carpai_selfdev_types::ReloadRecoveryDirective;
 
 impl ReloadContext {
     fn sanitize_session_id(session_id: &str) -> String {
@@ -256,7 +256,7 @@ impl SelfDevTool {
             build::current_source_state(&repo_dir)?
         };
         let hash = source.version_label.clone();
-        let version_before = env!("JCODE_VERSION").to_string();
+        let version_before = env!("CARPAI_VERSION").to_string();
         let published = if SelfDevTool::is_test_session() {
             None
         } else {

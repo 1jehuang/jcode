@@ -1,4 +1,4 @@
-//! 语义重构引擎 — Tree-sitter AST 感知的精确重构
+﻿//! 语义重构引擎 — Tree-sitter AST 感知的精确重构
 //!
 //! 升级路径:
 //!   之前: 正则匹配 → 猜作用域 → 猜类型
@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use jcode_cross_file_repair::{TreeSitterAstAdapter, AstNode, AstAdapter};
+use carpai_cross_file_repair::{TreeSitterAstAdapter, AstNode, AstAdapter};
 
 // ========================================================================
 // [1] AST 感知重命名 — 基于 Tree-sitter 的精确符号替换

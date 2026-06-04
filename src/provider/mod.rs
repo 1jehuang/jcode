@@ -1,4 +1,4 @@
-mod accessors;
+﻿mod accessors;
 mod account_failover;
 pub mod anthropic;
 pub mod antigravity;
@@ -32,11 +32,11 @@ use account_failover::{
 use anyhow::Result;
 use async_trait::async_trait;
 #[cfg(test)]
-use jcode_provider_core::FailoverDecision;
-pub use jcode_provider_core::{ProviderFailoverPrompt, parse_failover_prompt_message};
+use carpai_provider_core::FailoverDecision;
+pub use carpai_provider_core::{ProviderFailoverPrompt, parse_failover_prompt_message};
 use std::sync::{Arc, RwLock};
 
-pub use jcode_provider_core::{
+pub use carpai_provider_core::{
     ALL_CLAUDE_MODELS, ALL_OPENAI_MODELS, CHEAPNESS_REFERENCE_INPUT_TOKENS,
     CHEAPNESS_REFERENCE_OUTPUT_TOKENS, DEFAULT_CONTEXT_LIMIT, EventStream, ModelCapabilities,
     ModelCatalogRefreshSummary, ModelRoute, NativeCompactionResult, NativeToolResult,

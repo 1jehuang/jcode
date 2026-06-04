@@ -1,3 +1,4 @@
+pub mod agent_isolation;
 pub mod debug_log;
 pub mod error_types;
 pub mod file_history;
@@ -7,7 +8,7 @@ pub mod remote_session;
 pub mod result_budget;
 pub mod settings_priority;
 mod streaming_executor;
-mod sub_agent;
+pub mod sub_agent;
 mod tool_discovery;
 
 use anyhow::Result;

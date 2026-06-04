@@ -1,4 +1,4 @@
-use super::{EventStream, Provider};
+﻿use super::{EventStream, Provider};
 use crate::auth::copilot as copilot_auth;
 use crate::message::{
     ContentBlock, Message as ChatMessage, Role, StreamEvent, TOOL_OUTPUT_MISSING_TEXT,
@@ -7,7 +7,7 @@ use crate::message::{
 use anyhow::Result;
 use async_trait::async_trait;
 use chrono::Utc;
-pub use jcode_provider_core::PremiumMode;
+pub use carpai_provider_core::PremiumMode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::{Arc, RwLock};

@@ -1,4 +1,4 @@
-//! OpenRouter API provider
+﻿//! OpenRouter API provider
 //!
 //! Uses OpenRouter's OpenAI-compatible API to access 200+ models from various providers.
 //! Models are fetched dynamically from the API and cached to disk.
@@ -25,12 +25,12 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
-pub use jcode_provider_openrouter::{
+pub use carpai_provider_openrouter::{
     EndpointInfo, ModelInfo, ModelPricing, ModelTimestampIndex, ProviderRouting,
     all_model_timestamps, load_endpoints_disk_cache_public, load_model_pricing_disk_cache_public,
     load_model_timestamp_index, model_created_timestamp, model_created_timestamp_from_index,
 };
-use jcode_provider_openrouter::{
+use carpai_provider_openrouter::{
     KIMI_FALLBACK_PROVIDERS, ModelCatalogRefreshState, ModelsCache, ParsedProvider, PinSource,
     ProviderPin, current_unix_secs, known_providers, load_disk_cache, load_disk_cache_entry,
     load_endpoints_disk_cache, parse_model_spec, save_disk_cache, save_endpoints_disk_cache,
@@ -646,7 +646,7 @@ impl OpenRouterProvider {
 
     /// Return true if this model is a Kimi K2/K2.5 variant (Moonshot).
     fn is_kimi_model(model: &str) -> bool {
-        jcode_provider_openrouter::is_kimi_model(model)
+        carpai_provider_openrouter::is_kimi_model(model)
     }
 
     /// Parse thinking override from env. Values: "enabled"/"disabled"/"auto".
@@ -1004,7 +1004,7 @@ impl OpenRouterProvider {
 
     /// Parse provider routing configuration from environment variables
     fn parse_provider_routing() -> ProviderRouting {
-        jcode_provider_openrouter::parse_provider_routing_from_env()
+        carpai_provider_openrouter::parse_provider_routing_from_env()
     }
 
     fn set_explicit_pin(&self, model: &str, provider: ParsedProvider) {
@@ -1036,7 +1036,7 @@ impl OpenRouterProvider {
     }
 
     fn rank_providers_from_endpoints(endpoints: &[EndpointInfo]) -> Vec<String> {
-        jcode_provider_openrouter::rank_providers_from_endpoints(endpoints)
+        carpai_provider_openrouter::rank_providers_from_endpoints(endpoints)
     }
 
     async fn effective_routing(&self, model: &str) -> ProviderRouting {

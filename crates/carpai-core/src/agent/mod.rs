@@ -28,6 +28,19 @@ pub mod skill_system;
 pub mod streaming;
 pub mod sub_agents;
 
+// Phase 1+2+3+4: Agent Isolation — Pooled + Cache + Worktree + Remote + Sandbox
+pub use carpai_tool_core::agent_isolation::{
+    AgentIsolationEngine, AgentPool, AgentWorktree,
+    CacheInheritanceConfig, CacheInheritanceEngine, CacheSummary,
+    GpuDevice, IsolationLevel, NodeRole, NodeSelectionStrategy,
+    PooledAgentConfig, PoolStats,
+    RemoteAgentDispatcher, RemoteConfig, RemoteNode, RemoteStats,
+    RemoteTaskRequest, RemoteTaskResult, TaskPriority,
+    SandboxConfig, SandboxManager, SandboxNetwork, SandboxResources,
+    SandboxResult, SandboxRuntime, SandboxSecurity, SandboxStats, VolumeMount,
+    WorktreeConfig, WorktreeManager, WorktreeResult, WorktreeStats, WorktreeStatus,
+};
+
 // --- Task Planning System ---
 pub mod task {
     pub mod decomposer;

@@ -1,4 +1,4 @@
-//! Adaptive usage calculator for ambient mode scheduling.
+﻿//! Adaptive usage calculator for ambient mode scheduling.
 //!
 //! Tracks per-call token usage (user vs ambient), maintains a rolling usage log,
 //! and computes adaptive intervals for ambient cycles based on rate limit headroom.
@@ -11,7 +11,7 @@ use std::time::Duration;
 // Usage record types
 // ---------------------------------------------------------------------------
 
-pub use jcode_ambient_types::{RateLimitInfo, UsageRecord, UsageSource};
+pub use carpai_ambient_types::{RateLimitInfo, UsageRecord, UsageSource};
 
 // ---------------------------------------------------------------------------
 // Usage log — rolling, persisted to disk

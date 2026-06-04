@@ -1,4 +1,4 @@
-//! Build system entry point.
+﻿//! Build system entry point.
 //!
 //! This module bridges the `carpai_build_support` utilities (binary paths, versioning, etc.)
 //! with the multi-language `BuildExecutor` from `build_module` and the `carpai-build-engine` crate.
@@ -7,7 +7,7 @@
 //! to provide a unified CLI -> BuildExecutor -> MicroCi pipeline.
 
 // -- Re-export build-support utilities (binary management, selfdev, etc.) --
-pub use jcode_build_support::{
+pub use carpai_build_support::{
     binary_name, binary_stem, build_log_path, build_progress_path, builds_dir,
     canary_binary_path, clear_build_progress, client_update_candidate,
     complete_pending_activation_for_session,
@@ -30,7 +30,7 @@ pub use jcode_build_support::{
     BuildManifest, CanaryStatus,
 };
 
-pub use jcode_selfdev_types::SourceState;
+pub use carpai_selfdev_types::SourceState;
 
 // -- Re-export the real multi-language build executor from build_module --
 pub use crate::build_module::{

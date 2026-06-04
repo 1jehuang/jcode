@@ -1,4 +1,4 @@
-pub use jcode_auth_types::{
+﻿pub use carpai_auth_types::{
     AuthCredentialSource, AuthExpiryConfidence, AuthRefreshSupport, AuthState, AuthValidationMethod,
 };
 

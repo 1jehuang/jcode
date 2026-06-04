@@ -1,10 +1,10 @@
-use super::Agent;
+﻿use super::Agent;
 use crate::logging;
 use crate::message::{ContentBlock, Role};
 use crate::protocol::ServerEvent;
 use crate::session::StoredDisplayRole;
 use anyhow::Result;
-use jcode_agent_runtime::{
+use carpai_agent_runtime::{
     InterruptSignal, SoftInterruptMessage, SoftInterruptQueue, SoftInterruptSource,
 };
 use std::sync::Arc;

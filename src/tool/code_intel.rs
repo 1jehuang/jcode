@@ -1,4 +1,4 @@
-//! Code Intelligence Tool — unified LSP + AST + search for AI Agent
+﻿//! Code Intelligence Tool — unified LSP + AST + search for AI Agent
 //!
 //! Combines multiple code understanding capabilities in one tool:
 //! - Symbol navigation (go-to-def, find-refs, hover)
@@ -40,26 +40,26 @@ struct CodeIntelInput {
 }
 
 // Lazy global LSP server manager
-fn lsp_manager() -> &'static std::sync::Mutex<Option<Arc<jcode_lsp::LspServerManager>>> {
-    static MGR: std::sync::OnceLock<std::sync::Mutex<Option<Arc<jcode_lsp::LspServerManager>>>> =
+fn lsp_manager() -> &'static std::sync::Mutex<Option<Arc<carpai_lsp::LspServerManager>>> {
+    static MGR: std::sync::OnceLock<std::sync::Mutex<Option<Arc<carpai_lsp::LspServerManager>>>> =
         std::sync::OnceLock::new();
     MGR.get_or_init(|| std::sync::Mutex::new(None))
 }
 
-async fn ensure_lsp() -> Result<Arc<jcode_lsp::LspServerManager>> {
+async fn ensure_lsp() -> Result<Arc<carpai_lsp::LspServerManager>> {
     let cell = lsp_manager();
     let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mgr) = *guard {
         return Ok(mgr.clone());
     }
-    let mgr = Arc::new(jcode_lsp::LspServerManager::new());
+    let mgr = Arc::new(carpai_lsp::LspServerManager::new());
     *guard = Some(mgr.clone());
     Ok(mgr)
 }
 
 async fn with_client<F>(file: &str, f: F) -> Result<String>
 where
-    F: Fn(&jcode_lsp::LspClient) -> std::pin::Pin<Box<dyn std::future::Future<Output = jcode_lsp::LspResult<serde_json::Value>> + Send>>,
+    F: Fn(&carpai_lsp::LspClient) -> std::pin::Pin<Box<dyn std::future::Future<Output = carpai_lsp::LspResult<serde_json::Value>> + Send>>,
 {
     let mgr = ensure_lsp().await?;
     let client_lock = mgr.get_or_start_server_for_file(file).await

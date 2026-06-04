@@ -1,4 +1,4 @@
-use anyhow::Result;
+﻿use anyhow::Result;
 
 use crate::provider_catalog::{
     load_api_key_from_env_or_config, load_env_value_from_env_or_config, normalize_api_base,
@@ -94,7 +94,7 @@ pub fn apply_runtime_env() -> Result<()> {
 }
 
 pub async fn get_bearer_token() -> Result<String> {
-    jcode_azure_auth::get_bearer_token(COGNITIVE_SCOPE).await
+    carpai_azure_auth::get_bearer_token(COGNITIVE_SCOPE).await
 }
 
 #[cfg(test)]

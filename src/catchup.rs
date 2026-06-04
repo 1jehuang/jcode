@@ -1,10 +1,10 @@
-use crate::message::ContentBlock;
+﻿use crate::message::ContentBlock;
 use crate::session::{Session, SessionStatus};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, HashSet};
 
-pub use jcode_task_types::{CatchupBrief, PersistedCatchupState};
+pub use carpai_task_types::{CatchupBrief, PersistedCatchupState};
 
 const CATCHUP_STATE_FILE: &str = "catchup_seen.json";
 

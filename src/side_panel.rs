@@ -1,5 +1,5 @@
-use anyhow::{Context, Result};
-pub use jcode_side_panel_types::{
+﻿use anyhow::{Context, Result};
+pub use carpai_side_panel_types::{
     PersistedSidePanelPage, PersistedSidePanelState, SidePanelPage, SidePanelPageFormat,
     SidePanelPageSource, SidePanelSnapshot, snapshot_is_empty,
 };

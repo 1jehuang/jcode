@@ -1,8 +1,8 @@
-use crate::agent::Agent;
+﻿use crate::agent::Agent;
 use crate::compaction::CompactionEvent;
 use crate::logging;
 use crate::memory::PendingMemory;
-use jcode_message_types::{Message, ToolDefinition};
+use carpai_message_types::{Message, ToolDefinition};
 use std::sync::Arc;
 
 /// Turn phases that can be customized by different strategy implementations.
@@ -51,10 +51,10 @@ pub trait TurnStrategy: Send + Sync {
 
     /// 8. Run micro-compaction on messages.
     fn microcompact(&self, msgs: &mut Vec<Message>, print: bool) {
-        use jcode_compaction_core::micro_compact::MicroCompactor;
+        use carpai_compaction_core::micro_compact::MicroCompactor;
         static MC: std::sync::OnceLock<MicroCompactor> = std::sync::OnceLock::new();
         let mc = MC.get_or_init(MicroCompactor::new);
-        if let jcode_compaction_core::micro_compact::MicroCompactResult::Cleared { tools_cleared, tokens_saved, .. } = mc.run(msgs, None) {
+        if let carpai_compaction_core::micro_compact::MicroCompactResult::Cleared { tools_cleared, tokens_saved, .. } = mc.run(msgs, None) {
             logging::info(&format!("MicroCompact cleared {} tool results (~{} tokens)", tools_cleared, tokens_saved));
             if print { println!("\n[MicroCompact] Cleared {} old tool results (~{} tokens saved)\n", tools_cleared, tokens_saved); }
         }

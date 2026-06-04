@@ -1,4 +1,4 @@
-//! Cross-session search tool - RAG across all past sessions
+﻿//! Cross-session search tool - RAG across all past sessions
 //!
 //! The tool is optimized for agent recall rather than raw grep output:
 //! - current session, system reminders, and tool-only messages are hidden by default
@@ -13,12 +13,12 @@ use crate::storage;
 use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
-use jcode_import_core::{
+use carpai_import_core::{
     ExternalMessageRecord, ExternalSessionRecord, ImportCoreResult, collect_recent_files_recursive,
     load_claude_external_messages, load_codex_external_session, load_opencode_external_session,
     load_pi_external_session,
 };
-use jcode_session_types::{
+use carpai_session_types::{
     SessionSearchContextLine as ResultContextLine, SessionSearchQueryProfile as QueryProfile,
     SessionSearchRenderOptions, SessionSearchReport as SearchReport,
     SessionSearchResult as SearchResult, SessionSearchResultKind as SearchResultKind,

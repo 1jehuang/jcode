@@ -1,4 +1,4 @@
-#![cfg_attr(test, allow(clippy::await_holding_lock))]
+﻿#![cfg_attr(test, allow(clippy::await_holding_lock))]
 
 //! Conversation search tool - RAG for compacted conversation history
 
@@ -33,11 +33,11 @@ struct TurnRange {
 }
 
 pub struct ConversationSearchTool {
-    compaction: jcode_lock_manager::Shared<CompactionManager>,
+    compaction: carpai_lock_manager::Shared<CompactionManager>,
 }
 
 impl ConversationSearchTool {
-    pub fn new(compaction: jcode_lock_manager::Shared<CompactionManager>) -> Self {
+    pub fn new(compaction: carpai_lock_manager::Shared<CompactionManager>) -> Self {
         Self { compaction }
     }
 }

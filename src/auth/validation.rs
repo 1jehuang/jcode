@@ -1,10 +1,10 @@
-use anyhow::Result;
+﻿use anyhow::Result;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 const VALIDATION_STATUS_FILE: &str = "auth-validation.json";
 
-pub use jcode_auth_types::ProviderValidationRecord;
+pub use carpai_auth_types::ProviderValidationRecord;
 
 pub fn status_path() -> Result<PathBuf> {
     Ok(crate::storage::carpai_dir()?.join(VALIDATION_STATUS_FILE))

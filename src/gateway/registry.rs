@@ -1,8 +1,8 @@
-use anyhow::Result;
+﻿use anyhow::Result;
 use sha2::{Digest, Sha256};
 
 use crate::storage;
-use jcode_gateway_types::{PairedDevice, PairingCode};
+use carpai_gateway_types::{PairedDevice, PairingCode};
 
 // ---------------------------------------------------------------------------
 // Device registry (persisted to ~/.carpai/devices.json)

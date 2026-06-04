@@ -1,4 +1,4 @@
-//! Background compaction for conversation context management
+﻿//! Background compaction for conversation context management
 //!
 //! When context reaches 80% of the limit, kicks off background summarization.
 //! User continues chatting while summary is generated. When ready, seamlessly
@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::task::JoinHandle;
 
-pub use jcode_compaction_core::{
+pub use carpai_compaction_core::{
     CHARS_PER_TOKEN, COMPACTION_THRESHOLD, CRITICAL_THRESHOLD, CompactionAction, CompactionEvent,
     CompactionStats, DEFAULT_TOKEN_BUDGET, EMBED_MAX_CHARS_PER_MSG, EMBEDDING_HISTORY_WINDOW,
     EMERGENCY_TOOL_RESULT_MAX_CHARS, MANUAL_COMPACT_MIN_THRESHOLD, MIN_TURNS_TO_KEEP,
@@ -1424,6 +1424,8 @@ pub async fn build_transfer_compaction_state(
         compacted_count: 0,
     }))
 }
+
+pub mod enhanced;
 
 #[cfg(test)]
 #[path = "../compaction_tests.rs"]

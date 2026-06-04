@@ -1,4 +1,4 @@
-use super::{
+﻿use super::{
     MacTerminalKind, SetupHintsState, effective_macos_terminal, escape_applescript_text,
     escape_shell_single_quotes, launch_command_for_macos_terminal, paused_jcode_shell_command,
     save_preferred_macos_terminal,
@@ -67,7 +67,7 @@ pub(super) fn install_macos_app_launcher() -> Result<(PathBuf, MacTerminalKind)>
 </dict>
 </plist>
 "#,
-        version = env!("JCODE_VERSION")
+        version = env!("CARPAI_VERSION")
     );
     std::fs::write(contents_dir.join("Info.plist"), info_plist)?;
 

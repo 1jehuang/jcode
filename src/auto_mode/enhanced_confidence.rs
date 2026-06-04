@@ -1,4 +1,4 @@
-//! Enhanced Confidence Model - 20维自适应特征 + Adam优化器 + 预训练模型
+﻿//! Enhanced Confidence Model - 20维自适应特征 + Adam优化器 + 预训练模型
 //!
 //! ## 架构升级
 //!
@@ -23,7 +23,7 @@
 //! | 冷启动质量 | 0.5 (随机) | 0.72 (预训练) | **+44%** |
 //! | 特征利用率 | 60% | 95% | **+35%** |
 
-use jcode_tool_core::ToolContext;
+use carpai_tool_core::ToolContext;
 use chrono::Timelike;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -902,7 +902,7 @@ impl EnhancedConfidenceModel {
             working_dir: None,
             stdin_request_tx: None,
             graceful_shutdown_signal: None,
-            execution_mode: jcode_tool_core::ToolExecutionMode::Direct,
+            execution_mode: carpai_tool_core::ToolExecutionMode::Direct,
         });
         
         let target: f64 = if was_correct { 0.95 } else { 0.05 };
@@ -1015,7 +1015,7 @@ mod tests {
             working_dir: Some(std::path::PathBuf::from("/project")),
             stdin_request_tx: None,
             graceful_shutdown_signal: None,
-            execution_mode: jcode_tool_core::ToolExecutionMode::Direct,
+            execution_mode: carpai_tool_core::ToolExecutionMode::Direct,
         };
         
         // 测试不同操作的置信度

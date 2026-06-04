@@ -1,4 +1,4 @@
-use super::{register, SlashResult};
+﻿use super::{register, SlashResult};
 
 pub(crate) async fn register_clear() {
     register("clear", "Clear terminal screen", "/clear",
@@ -54,7 +54,7 @@ pub(crate) async fn register_doctor() {
             let h = match tokio::runtime::Handle::try_current() { Ok(h) => h, Err(_) => return SlashResult::Err("No runtime".into()) };
             h.spawn(async move {
                 let cwd = std::env::current_dir().unwrap_or_default();
-                eprintln!("\n🏥 Diagnostics\n  Ver: {}\n  CWD: {}\n", env!("JCODE_VERSION"), cwd.display());
+                eprintln!("\n🏥 Diagnostics\n  Ver: {}\n  CWD: {}\n", env!("CARPAI_VERSION"), cwd.display());
                 for (n,c) in [("git","--version"),("cargo","--version"),("node","--version")] {
                     let r = tokio::process::Command::new(n).arg(c).output().await;
                     eprintln!("  {}: {}", n, if r.is_ok(){"✅"}else{"❌"});

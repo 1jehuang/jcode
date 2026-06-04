@@ -1,9 +1,9 @@
-use super::{EventStream, Provider};
+﻿use super::{EventStream, Provider};
 use crate::auth::{claude as claude_auth, oauth};
 use crate::message::{ContentBlock, Message, Role, StreamEvent, ToolDefinition};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use jcode_provider_core::NativeToolResultSender;
+use carpai_provider_core::NativeToolResultSender;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashSet;

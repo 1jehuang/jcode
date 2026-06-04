@@ -1526,6 +1526,7 @@ dependencies = [
  "carpai-compaction-core",
  "carpai-completion",
  "carpai-config-types",
+ "carpai-core",
  "carpai-cpu-inference",
  "carpai-cross-file-repair",
  "carpai-embedding",

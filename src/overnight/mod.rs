@@ -1,4 +1,4 @@
-use crate::agent::Agent;
+﻿use crate::agent::Agent;
 use crate::provider::Provider;
 use crate::session::{Session, SessionStatus};
 use crate::storage;
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub use jcode_overnight_core::{
+pub use carpai_overnight_core::{
     GitSnapshot, OVERNIGHT_VERSION, OvernightCommand, OvernightDuration, OvernightEvent,
     OvernightManifest, OvernightPreflight, OvernightProgressCard, OvernightRunStatus,
     OvernightTaskCard, OvernightTaskCardAfter, OvernightTaskCardBefore, OvernightTaskCardSummary,

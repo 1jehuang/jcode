@@ -1,4 +1,4 @@
-//! System prompt management
+﻿//! System prompt management
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -406,8 +406,8 @@ pub fn build_session_context(working_dir: Option<&Path>) -> String {
     lines.push(format!("Architecture: {}", std::env::consts::ARCH));
     lines.push(format!(
         "Jcode version: {} ({})",
-        env!("JCODE_VERSION"),
-        env!("JCODE_GIT_HASH")
+        env!("CARPAI_VERSION"),
+        env!("CARPAI_GIT_HASH")
     ));
 
     if let Some(hardware) = hardware_context() {

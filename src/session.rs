@@ -1,4 +1,4 @@
-use crate::id::{extract_session_name, new_id, new_memorable_session_id};
+﻿use crate::id::{extract_session_name, new_id, new_memorable_session_id};
 use crate::message::{ContentBlock, Message, Role};
 use crate::storage;
 use chrono::{DateTime, Utc};
@@ -22,7 +22,7 @@ pub use crash::{
     CrashedSessionsInfo, detect_crashed_sessions, find_recent_crashed_sessions,
     find_session_by_name_or_id, recover_crashed_sessions,
 };
-pub use jcode_session_types::{
+pub use carpai_session_types::{
     EnvSnapshot, GitState, SessionImproveMode, SessionStatus, StoredCompactionState,
     StoredDisplayRole, StoredMemoryInjection, StoredMessage, StoredTokenUsage,
 };

@@ -1,10 +1,10 @@
-use super::{EventStream, Provider};
+﻿use super::{EventStream, Provider};
 use crate::auth::gemini as gemini_auth;
 use crate::message::{ConnectionPhase, Message, Role, StreamEvent, ToolDefinition};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use chrono::Utc;
-pub use jcode_provider_gemini::{
+pub use carpai_provider_gemini::{
     AVAILABLE_MODELS, CODE_ASSIST_API_VERSION, CODE_ASSIST_ENDPOINT, ClientMetadata,
     CodeAssistGenerateRequest, CodeAssistGenerateResponse, DEFAULT_MODEL, GeminiCandidate,
     GeminiContent, GeminiFunctionCall, GeminiFunctionCallingConfig, GeminiFunctionDeclaration,

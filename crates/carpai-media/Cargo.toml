@@ -1,0 +1,14 @@
+[package]
+name = "carpai-media"
+version = "0.1.0"
+edition = "2024"
+description = "CarpAI Media Analysis — 图片/音频/视频/图表/网页多模态分析引擎"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["process"] }
+tracing = "0.1"
+anyhow = "1"
+base64 = "0.22"
+futures = "0.3"

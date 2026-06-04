@@ -9,6 +9,7 @@
 //! - Session Hooks: 会话开始/结束
 //! - Git Hooks: 提交/推送/合并
 
+pub mod enhanced;
 pub mod file_hooks;
 pub mod editor_hooks;
 pub mod tool_hooks;

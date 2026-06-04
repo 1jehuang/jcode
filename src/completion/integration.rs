@@ -1,4 +1,4 @@
-//! 智能代码补全集成层
+﻿//! 智能代码补全集成层
 //!
 //! 将 carpai-completion crate 的 5 个子系统接入 Agent 主循环:
 //! - StreamingPrefetcher: 流式预取下一段代码
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use jcode_completion::{
+use carpai_completion::{
     StreamingPrefetcher as JcodeStreamingPrefetcher,
     BehaviorLearner as JcodeBehaviorLearner,
     MultilineCompleter as JcodeMultilineCompleter,
@@ -168,7 +168,7 @@ impl StreamingPrefetcher {
     }
 
     /// 获取预取统计信息
-    pub fn get_prefetch_stats(&self) -> jcode_completion::PrefetchStatistics {
+    pub fn get_prefetch_stats(&self) -> carpai_completion::PrefetchStatistics {
         self.inner.get_stats()
     }
 }
@@ -247,7 +247,7 @@ impl BehaviorLearner {
     }
 
     /// 获取学习统计信息
-    pub fn get_learning_stats(&self) -> jcode_completion::LearningStatistics {
+    pub fn get_learning_stats(&self) -> carpai_completion::LearningStatistics {
         self.inner.get_learning_stats()
     }
 

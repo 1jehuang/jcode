@@ -1,4 +1,4 @@
-//! 管理命令实现 (Management Commands)
+﻿//! 管理命令实现 (Management Commands)
 //!
 //! Claude Code兼容的管理级CLI命令:
 //! - `carpai update` : 更新到最新版本
@@ -22,7 +22,7 @@ pub async fn run_update_command(check_only: bool) -> Result<String> {
     // 执行实际更新
     eprintln!("🔄 正在检查更新...");
     
-    let current_version = env!("JCODE_VERSION");
+    let current_version = env!("CARPAI_VERSION");
     let latest_version = fetch_latest_version().await?;
     
     if latest_version == current_version {
@@ -50,7 +50,7 @@ pub async fn run_update_command(check_only: bool) -> Result<String> {
 }
 
 async fn check_for_updates() -> Result<String> {
-    let current_version = env!("JCODE_VERSION");
+    let current_version = env!("CARPAI_VERSION");
     let latest_version = fetch_latest_version().await?;
     
     if latest_version == current_version {
@@ -68,7 +68,7 @@ async fn check_for_updates() -> Result<String> {
 async fn fetch_latest_version() -> Result<String> {
     // TODO: 从GitHub API或自托管服务器获取最新版本
     // 模拟返回当前版本
-    Ok(env!("JCODE_VERSION").to_string())
+    Ok(env!("CARPAI_VERSION").to_string())
 }
 
 // --- Agents Command --------------------------

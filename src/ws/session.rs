@@ -1,4 +1,4 @@
-//! WebSocket 会话管理
+﻿//! WebSocket 会话管理
 //!
 //! 管理客户端连接、状态和生命周期：
 //! - 会话创建与销毁
@@ -79,7 +79,7 @@ pub struct SessionManager {
     heartbeat_timeout: u64,
 
     /// LSP 服务器管理器（可选，按需初始化）
-    lsp_manager: Arc<tokio::sync::RwLock<Option<Arc<jcode_lsp::LspServerManager>>>>,
+    lsp_manager: Arc<tokio::sync::RwLock<Option<Arc<carpai_lsp::LspServerManager>>>>,
 }
 
 impl SessionManager {
@@ -94,13 +94,13 @@ impl SessionManager {
     }
 
     /// 设置 LSP 服务器管理器
-    pub async fn set_lsp_manager(&self, manager: Arc<jcode_lsp::LspServerManager>) {
+    pub async fn set_lsp_manager(&self, manager: Arc<carpai_lsp::LspServerManager>) {
         let mut guard = self.lsp_manager.write().await;
         *guard = Some(manager);
     }
 
     /// 获取 LSP 服务器管理器
-    pub async fn lsp_manager(&self) -> Option<Arc<jcode_lsp::LspServerManager>> {
+    pub async fn lsp_manager(&self) -> Option<Arc<carpai_lsp::LspServerManager>> {
         self.lsp_manager.read().await.clone()
     }
 

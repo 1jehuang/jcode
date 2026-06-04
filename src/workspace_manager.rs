@@ -1,4 +1,4 @@
-//! Multi-project workspace management for carpai.
+﻿//! Multi-project workspace management for carpai.
 //!
 //! This module provides workspace-aware project management, allowing carpai to
 //! work with multiple projects simultaneously within a unified workspace context.
@@ -500,7 +500,7 @@ impl WorkspaceManager {
     pub async fn from_file(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
         let config = if path.exists() {
-            jcode_storage::read_json(&path)?
+            carpai_storage::read_json(&path)?
         } else {
             WorkspaceConfig {
                 workspace_root: path.parent().unwrap_or(Path::new(".")).to_path_buf(),
@@ -519,7 +519,7 @@ impl WorkspaceManager {
             return Ok(()); // In-memory only, no-op
         };
         let cfg = self.config.read().await;
-        jcode_storage::write_json(path, &*cfg)?;
+        carpai_storage::write_json(path, &*cfg)?;
         Ok(())
     }
 

@@ -1,4 +1,4 @@
-//! Import Claude Code sessions into carpai
+﻿//! Import Claude Code sessions into carpai
 //!
 //! This module handles discovering, parsing, and converting Claude Code sessions
 //! so they can be resumed within carpai.
@@ -7,7 +7,7 @@ use crate::message::{ContentBlock, Role};
 use crate::session::{Session, SessionStatus, StoredMessage};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use jcode_import_core::{
+use carpai_import_core::{
     ClaudeCodeContent, ClaudeCodeContentBlock, ClaudeCodeEntry, ClaudeCodeSessionInfo,
     SessionIndexEntry, SessionsIndex, claude_code_session_info_from_index,
     claude_text_from_content, clean_optional_text, codex_title_candidate, collect_files_recursive,
@@ -15,7 +15,7 @@ use jcode_import_core::{
     ordered_claude_code_message_entries, parse_rfc3339_json, parse_rfc3339_string,
     resolve_claude_session_path, truncate_title,
 };
-pub use jcode_import_core::{
+pub use carpai_import_core::{
     imported_claude_code_session_id, imported_codex_session_id, imported_opencode_session_id,
     imported_pi_session_id,
 };
