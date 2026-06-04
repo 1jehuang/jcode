@@ -508,9 +508,6 @@ cli = [
 # 不含: 企业多租户, 分布式集群调度, 等保合规审计, TUI
 server-team = [
     "server",
-    "dep:carpai-core",
-    "dep:carpai-tool-core",
-    "dep:carpai-compaction-core",
     "gpu-discovery",
     "redis",
     "audit",
