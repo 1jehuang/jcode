@@ -129,7 +129,7 @@ pub struct LocalCompletionProvider {
     client: Client,
     endpoint: String,
     model: String,
-    #[allow(dead_code)] // Reserved: per-request timeout control (future FIM completion optimizations)
+    /// Per-request timeout: applied via tokio::time::timeout for backpressure
     timeout: Duration,
     api_key: Option<String>,
 }
@@ -192,7 +192,13 @@ impl LocalCompletionProvider {
         }
 
         let start = Instant::now();
-        let resp = req_builder.send().await?;
+        // Apply per-request timeout from config
+        let resp = tokio::time::timeout(self.timeout, req_builder.send())
+            .await
+            .map_err(|_| CompletionEngineError::ProviderError {
+                provider: self.name().to_string(),
+                message: format!("FIM request timed out after {:?}", self.timeout),
+            })??;
         let latency = start.elapsed().as_millis() as u64;
 
         if !resp.status().is_success() {

@@ -89,8 +89,7 @@ enum PooledAgentState {
     Busy,
     /// 预热中
     Warming,
-        /// 已过期，待回收（预留：生产环境在gc前先标记Expired用于审计）
-    #[allow(dead_code)]
+        /// 已过期，待回收（gc()标记后移除，支持审计追踪）
     Expired,
 }
 
@@ -317,24 +316,29 @@ impl AgentPool {
         let now = Instant::now();
         let ttl = Duration::from_secs(self.config.idle_ttl_secs);
 
-        // 清理过期idle agent
+        // 第一阶段: 标记过期Agent为 Expired 状态（审计追踪）
         let before = self.idle.len();
-        self.idle.retain(|agent| {
-            let age = now.duration_since(agent.created_at);
-            let expired = agent.last_idle_since
+        for agent in &mut self.idle {
+            let is_expired = agent.last_idle_since
                 .map(|since| now.duration_since(since) > ttl)
                 .unwrap_or(false);
-            if expired {
-                // Record agent lifetime for stats
-                debug!("[AgentPool] Agent {} expired (lifetime: {:?}, idled: {:?})",
-                    agent.id, age, now.duration_since(agent.last_idle_since.unwrap_or(now)));
+            if is_expired {
+                agent.state = PooledAgentState::Expired;
+                debug!("[AgentPool] Agent {} marked Expired (lifetime: {:?}, reuse_count: {})",
+                    agent.id, now.duration_since(agent.created_at), agent.reuse_count);
+            }
+        }
+
+        // 第二阶段: 移除已标记Expired的Agent
+        self.idle.retain(|agent| {
+            if agent.state == PooledAgentState::Expired {
                 let mut stats = self.stats.blocking_write();
                 stats.total_destroyed += 1;
+                false // remove
+            } else {
+                true
             }
-            !expired
         });
-
-        {
             let mut stats = self.stats.write().await;
             stats.gc_runs += 1;
             stats.total_destroyed += (before - self.idle.len()) as u64;

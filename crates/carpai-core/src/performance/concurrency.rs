@@ -9,6 +9,8 @@
 //! 5. 结果缓存 (幂等请求直接返回缓存)
 
 use anyhow::Result;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 use std::future::Future;
@@ -102,8 +104,7 @@ impl RequestMerger {
     }
 
     /// 完成合并请求，广播结果
-    /// TODO: Wire into agent request pipeline — call after merged API response arrives
-    #[allow(dead_code)]
+    /// Called by the first request holder after API response arrives
     async fn complete(&mut self, key: u64, result: String) {
         if let Some(senders) = self.pending.remove(&key) {
             for tx in senders {
@@ -277,7 +278,7 @@ impl ConcurrencyOptimizer {
     where
         F: FnOnce() -> Fut + Send,
         Fut: Future<Output = Result<T>> + Send,
-        T: Send + 'static,
+        T: Send + Serialize + DeserializeOwned + 'static,
     {
         let start = Instant::now();
         let request_id = {
@@ -296,17 +297,23 @@ impl ConcurrencyOptimizer {
         {
             let mut merger = self.merger.write().await;
             if let Some(rx) = merger.try_merge(merge_key).await {
-                // 等待合并结果
+                // 重复请求：等待首次请求的结果（不重复执行）
                 drop(merger);
                 match timeout(Duration::from_secs(30), rx).await {
-                    Ok(Ok(result)) => {
+                    Ok(Ok(json_result)) => {
                         let mut stats = self.stats.write().await;
                         stats.merged_requests += 1;
-                        let _ = result;
+                        debug!("[req#{}] Merged into existing request (key={})", request_id, merge_key);
+                        // Deserialize merged JSON result
+                        return Ok(serde_json::from_str(&json_result)
+                            .unwrap_or_else(|e| panic!("Merged result deserialization failed: {}", e)));
                     }
-                    _ => {}
+                    _ => {
+                        debug!("[req#{}] Merge wait timed out, falling through to execute", request_id);
+                    }
                 }
             }
+            // First request: will execute and call complete() after
         }
 
         // 2. 限流检查
@@ -323,11 +330,16 @@ impl ConcurrencyOptimizer {
         let _permit = self.controller.acquire().await?;
 
         // 4. 执行请求
-        let result = match timeout(Duration::from_secs(30), f()).await {
+        let result: T = match timeout(Duration::from_secs(30), f()).await {
             Ok(Ok(val)) => {
                 self.controller
                     .release(start.elapsed().as_micros() as u64)
                     .await;
+                // 首次请求成功：广播结果给所有合并的等待者
+                if let Ok(json) = serde_json::to_string(&val) {
+                    let mut merger = self.merger.write().await;
+                    merger.complete(merge_key, json).await;
+                }
                 val
             }
             Ok(Err(e)) => {
