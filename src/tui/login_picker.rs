@@ -1,1 +1,3 @@
-﻿// stub: login_picker module (origin: crates/carpai-cli/src/tui/login_picker.rs)
+﻿//! Login picker stub
+pub struct LoginPicker;
+impl LoginPicker { pub fn new() -> Self { Self } }

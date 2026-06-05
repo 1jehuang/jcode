@@ -1,1 +1,2 @@
-﻿// stub: screenshot module (origin: crates/carpai-cli/src/tui/screenshot.rs)
+﻿//! Screenshot stub
+pub fn take_screenshot() -> Option<Vec<u8>> { None }

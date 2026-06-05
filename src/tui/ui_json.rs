@@ -1,1 +1,2 @@
-﻿// stub: ui_json module (origin: crates/carpai-cli/src/tui/ui_json.rs)
+﻿//! UI JSON stub
+pub fn render_json(_data: &serde_json::Value) -> String { String::new() }

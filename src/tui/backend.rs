@@ -1,1 +1,4 @@
-﻿// stub: backend module (origin: crates/carpai-cli/src/tui/backend.rs)
+﻿//! Backend stub
+pub struct TuiBackend;
+impl TuiBackend { pub fn new() -> Self { Self } }
+pub fn init_terminal() -> TuiBackend { TuiBackend }

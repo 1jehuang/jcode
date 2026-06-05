@@ -1,1 +1,3 @@
-﻿// stub: workspace_client module (origin: crates/carpai-cli/src/tui/workspace_client.rs)
+﻿//! Workspace client stub
+pub struct WorkspaceClient;
+impl WorkspaceClient { pub fn new() -> Self { Self } }
