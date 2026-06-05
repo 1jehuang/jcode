@@ -18,6 +18,7 @@ mod turn_strategy;
 mod turn_streaming_broadcast;
 mod turn_streaming_mpsc;
 mod utils;
+pub mod isolation_integration;
 
 use self::streaming::{
     send_stream_keepalive_broadcast, send_stream_keepalive_mpsc, stream_keepalive_ticker,
@@ -133,6 +134,8 @@ pub struct Agent {
     mcp_orchestrator: Option<Arc<crate::mcp::WorkflowOrchestrator>>,
     /// MCP审计日志记录器 (记录所有工具调用)
     mcp_audit_logger: Option<Arc<crate::mcp::AuditLogger>>,
+    /// Agent 隔离引擎 (Pooled/Cache/Worktree/Sandbox/Remote)
+    pub isolation_engine: Option<crate::carpai_tool_core::agent_isolation::AgentIsolationEngine>,
 }
 
 impl Agent {

@@ -316,6 +316,24 @@ impl Agent {
         tools
     }
 
+    /// 执行工具（含隔离引擎包装）
+    pub async fn execute_tool_isolated(
+        &self,
+        name: &str,
+        input: serde_json::Value,
+    ) -> Result<crate::tool::ToolOutput> {
+        // 隔离检查: 破坏性工具自动升级隔离级别
+        let is_destructive = crate::agent::isolation_integration::Agent::is_destructive_tool(name);
+        let isolation_ctx = self.prepare_isolation(name, is_destructive, self.working_dir().map(std::path::PathBuf::from).as_ref()).await;
+
+        let result = self.execute_tool(name, input).await;
+
+        // 清理隔离资源
+        crate::agent::isolation_integration::Agent::cleanup_isolation(self, isolation_ctx).await;
+
+        result
+    }
+
     pub async fn execute_tool(
         &self,
         name: &str,
