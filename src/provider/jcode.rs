@@ -201,7 +201,7 @@ impl Provider for CarpaiProvider {
         self.inner.supports_compaction()
     }
 
-    fn supports_compaction(&self) -> bool {
+    fn uses_jcode_compaction(&self) -> bool {
         self.inner.supports_compaction()
     }
 

@@ -9,7 +9,7 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub fn connect(path: &Path) -> std::io::Result<Self> {
+    pub async fn connect(path: &Path) -> std::io::Result<Self> {
         // Stub: in production connects to Unix socket or TCP
         let _ = path;
         Ok(Self { inner: None })

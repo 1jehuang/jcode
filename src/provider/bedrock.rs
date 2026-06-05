@@ -1244,7 +1244,7 @@ impl Provider for BedrockProvider {
         true
     }
 
-    fn supports_compaction(&self) -> bool {
+    fn uses_jcode_compaction(&self) -> bool {
         true
     }
 

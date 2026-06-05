@@ -1137,7 +1137,7 @@ impl WorktreeManager {
     }
 
     /// Slug 安全性验证（防路径穿越）
-    fn is_safe_slug(&self, slug: &str) -> bool {
+    pub fn is_safe_slug(&self, slug: &str) -> bool {
         if slug.is_empty() || slug.len() > 64 {
             return false;
         }
