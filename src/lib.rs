@@ -421,5 +421,56 @@ pub async fn run() -> Result<()> {
 pub async fn run() -> Result<()> {
     // Pure server mode — no TUI, no terminal interaction
     // Starts gRPC + REST + WebSocket servers
+
+    // 等保2.0三级启动检查 (enterprise feature)
+    run_l3_compliance_check();
+
     server::startup::run().await
+}
+
+/// 等保2.0三级合规检查 — 阻止生产环境启动
+fn run_l3_compliance_check() {
+    #[cfg(feature = "enterprise")]
+    {
+        use crate::security::startup::run_l3_assessment;
+        let findings = run_l3_assessment();
+        let critical: Vec<_> = findings.iter()
+            .filter(|f| matches!(f.severity, carpai_security::l3_baseline::FindingSeverity::Critical))
+            .collect();
+
+        if !critical.is_empty() {
+            eprintln!("\n========================================");
+            eprintln!("  SECURITY COMPLIANCE CHECK FAILED");
+            eprintln!("========================================");
+            eprintln!("  Critical findings: {}", critical.len());
+            for f in critical {
+                eprintln!("  [{}/{}] {} — {}", f.category, f.item, f.description);
+                eprintln!("    Remediation: {}", f.remediation);
+            }
+            eprintln!("========================================");
+            eprintln!("  Fix issues above and re-run, or set");
+            eprintln!("  CARPAI_SKIP_L3=1 to bypass (NOT for production)");
+            eprintln!("========================================\n");
+            std::process::exit(1);
+        }
+
+        let warnings: Vec<_> = findings.iter()
+            .filter(|f| matches!(f.severity, carpai_security::l3_baseline::FindingSeverity::Warning))
+            .collect();
+
+        if !warnings.is_empty() {
+            eprintln!("[Security/L3] {} warnings (non-blocking):", warnings.len());
+            for f in warnings {
+                eprintln!("  ⚠ [{}/{}] {} — {}", f.category, f.item, f.remediation);
+            }
+        }
+
+        eprintln!("[Security/L3] Compliance check passed. Starting server...");
+    }
+
+    #[cfg(not(feature = "enterprise"))]
+    {
+        eprintln!("[Security/L3] Enterprise feature not enabled, skipping compliance check.");
+        eprintln!("[Security/L3] Enable with: --features server-enterprise");
+    }
 }
