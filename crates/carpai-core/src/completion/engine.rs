@@ -129,6 +129,7 @@ pub struct LocalCompletionProvider {
     client: Client,
     endpoint: String,
     model: String,
+    #[allow(dead_code)] // Reserved: per-request timeout control (future FIM completion optimizations)
     timeout: Duration,
     api_key: Option<String>,
 }

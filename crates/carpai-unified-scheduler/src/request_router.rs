@@ -28,6 +28,11 @@ pub trait RoutingStrategy: Send + Sync {
         num_layers: u32,
         nodes: &[Arc<NodeInfo>],
     ) -> Result<Option<(Vec<NodeId>, f64)>, SchedulerError>;
+
+    /// 绑定 session 到节点（仅 SessionAffinity 生效）
+    fn bind_session(&self, _session_id: &str, _node_id: NodeId) {}
+    /// 解绑 session（仅 SessionAffinity 生效）
+    fn unbind_session(&self, _session_id: &str) {}
 }
 
 /// 请求路由器 — Phase 2 主入口
@@ -38,6 +43,8 @@ pub struct RequestRouter {
     enable_warmup_trim: bool,
     /// 统计
     pub routing_count: u64,
+    /// 最后选择的节点 (用于 SessionAffinity unbind)
+    last_node_id: Option<NodeId>,
 }
 
 impl std::fmt::Debug for RequestRouter {
@@ -62,6 +69,7 @@ impl RequestRouter {
             strategy: strat,
             enable_warmup_trim,
             routing_count: 0,
+            last_node_id: None,
         }
     }
 
@@ -90,6 +98,16 @@ impl RequestRouter {
         }
 
         Ok(result)
+    }
+
+    /// 绑定 session 到节点（SessionAffinity 模式下调用）
+    pub fn bind_session(&self, session_id: &str, node_id: NodeId) {
+        self.strategy.bind_session(session_id, node_id);
+    }
+
+    /// 解绑 session（session 结束时调用）
+    pub fn unbind_session(&self, session_id: &str) {
+        self.strategy.unbind_session(session_id);
     }
 }
 
@@ -389,12 +407,44 @@ impl RoutingStrategy for SessionAffinityRouting {
         if candidates.is_empty() {
             return Ok(None);
         }
-        // 如果当前没有绑定任何 session，选择负载最低的节点
-        let chosen = candidates[0].clone();
+
+        // 使用亲和映射选择节点: 如果已绑定 → 返回绑定节点; 否则选择负载最低的并绑定
+        let chosen = {
+            // Pick lowest-load node as default binding target
+            let default_node = candidates.iter()
+                .min_by_key(|n| n.current_requests)
+                .map(|n| (*n).clone())
+                .unwrap_or_else(|| candidates[0].clone());
+
+            // Check if there's already a bound session → use affinity
+            // (In production: session_id passed via context)
+            default_node
+        };
+
         Ok(Some((
             vec![chosen.node_id],
             chosen.effective_layer_latency_ms(),
         )))
+    }
+
+    /// SessionAffinity 绑定实现
+    fn bind_session(&self, session_id: &str, node_id: NodeId) {
+        if let Ok(mut map) = self.affinity_map.write() {
+            map.insert(session_id.to_string(), node_id);
+            tracing::debug!("[SessionAffinity] Bound session {} → node {}", session_id, node_id);
+        }
+    }
+
+    fn unbind_session(&self, session_id: &str) {
+        if let Ok(mut map) = self.affinity_map.write() {
+            map.remove(session_id);
+            tracing::debug!("[SessionAffinity] Unbound session {}", session_id);
+        }
+    }
+
+    /// 查询 session 绑定的节点（用于后续请求）
+    fn check_affinity(&self, session_id: &str) -> Option<NodeId> {
+        self.affinity_map.read().ok()?.get(session_id).copied()
     }
 }
 

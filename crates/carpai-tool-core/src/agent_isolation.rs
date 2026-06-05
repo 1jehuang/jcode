@@ -89,7 +89,8 @@ enum PooledAgentState {
     Busy,
     /// 预热中
     Warming,
-    /// 已过期，待回收
+        /// 已过期，待回收（预留：生产环境在gc前先标记Expired用于审计）
+    #[allow(dead_code)]
     Expired,
 }
 

@@ -102,6 +102,8 @@ impl RequestMerger {
     }
 
     /// 完成合并请求，广播结果
+    /// TODO: Wire into agent request pipeline — call after merged API response arrives
+    #[allow(dead_code)]
     async fn complete(&mut self, key: u64, result: String) {
         if let Some(senders) = self.pending.remove(&key) {
             for tx in senders {
