@@ -2,8 +2,7 @@
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
-  name: {{ include "carpai.fullname" . }}-hpa
-  namespace: {{ .Values.global.namespace }}
+  name: {{ include "carpai.fullname" . }}
   labels:
     {{- include "carpai.labels" . | nindent 4 }}
 spec:
@@ -14,28 +13,29 @@ spec:
   minReplicas: {{ .Values.autoscaling.minReplicas }}
   maxReplicas: {{ .Values.autoscaling.maxReplicas }}
   metrics:
-    {{- range .Values.autoscaling.metrics }}
-    {{- if eq .type "Resource" }}
-    - type: Resource
-      resource:
-        name: {{ .resource.name }}
-        target:
-          type: {{ .resource.target.type }}
-          {{- if eq .resource.target.type "Utilization" }}
-          averageUtilization: {{ .resource.target.averageUtilization }}
-          {{- end }}
-    {{- else if eq .type "Pods" }}
-    - type: Pods
-      pods:
-        metric:
-          name: {{ .pods.metric.name }}
-        target:
-          type: {{ .pods.target.type }}
-          averageValue: {{ .pods.target.averageValue }}
-    {{- end }}
-    {{- end }}
-  {{- with .Values.autoscaling.behavior }}
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
   behavior:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+      - type: Percent
+        value: 10
+        periodSeconds: 60
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+      - type: Percent
+        value: 100
+        periodSeconds: 15
 {{- end }}

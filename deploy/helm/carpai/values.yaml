@@ -9,8 +9,14 @@ image:
 server:
   port: 8080
   grpcPort: 9090
+  host: carpai.local
   model: gpt-4o
   provider: openai
+
+ingress:
+  enabled: false
+  className: nginx
+  tlsSecret: carpai-tls
 
 isolation:
   pooled: true

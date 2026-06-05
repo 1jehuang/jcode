@@ -1,40 +1,34 @@
-{{- if .Values.ingress.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: {{ include "carpai.fullname" . }}-ingress
-  namespace: {{ .Values.global.namespace }}
+  name: {{ include "carpai.fullname" . }}
   labels:
     {{- include "carpai.labels" . | nindent 4 }}
   annotations:
-    {{- range $key, $value := .Values.ingress.annotations }}
-    {{ $key }}: {{ $value | quote }}
-    {{- end }}
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+    nginx.ingress.kubernetes.io/backend-protocol: "GRPC"
 spec:
-  ingressClassName: {{ .Values.ingress.className }}
-  {{- if .Values.ingress.tls }}
+  ingressClassName: nginx
   tls:
-    {{- range .Values.ingress.tls }}
-    - hosts:
-        {{- range .hosts }}
-        - {{ . | quote }}
-        {{- end }}
-      secretName: {{ .secretName }}
-    {{- end }}
-  {{- end }}
+  - hosts:
+    - {{ .Values.server.host | default "carpai.local" }}
+    secretName: {{ include "carpai.fullname" . }}-tls
   rules:
-    {{- range .Values.ingress.hosts }}
-    - host: {{ .host | quote }}
-      http:
-        paths:
-          {{- range .paths }}
-          - path: {{ .path }}
-            pathType: {{ .pathType }}
-            backend:
-              service:
-                name: {{ include "carpai.fullname" $ }}-service
-                port:
-                  number: {{ (index $.Values.server.ports 0).servicePort | default (index $.Values.server.ports 0).containerPort }}
-          {{- end }}
-    {{- end }}
-{{- end }}
+  - host: {{ .Values.server.host | default "carpai.local" }}
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: {{ include "carpai.fullname" . }}
+            port:
+              name: http
+      - path: /grpc
+        pathType: Prefix
+        backend:
+          service:
+            name: {{ include "carpai.fullname" . }}
+            port:
+              name: grpc
