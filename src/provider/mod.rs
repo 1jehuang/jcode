@@ -1571,7 +1571,7 @@ impl Provider for MultiProvider {
         }
     }
 
-    fn uses_jcode_compaction(&self) -> bool {
+    fn supports_compaction(&self) -> bool {
         match self.active_provider() {
             ActiveProvider::Claude => {
                 if self.anthropic_provider().is_some() {

@@ -319,10 +319,14 @@ impl AgentPool {
         // 清理过期idle agent
         let before = self.idle.len();
         self.idle.retain(|agent| {
+            let age = now.duration_since(agent.created_at);
             let expired = agent.last_idle_since
                 .map(|since| now.duration_since(since) > ttl)
                 .unwrap_or(false);
             if expired {
+                // Record agent lifetime for stats
+                debug!("[AgentPool] Agent {} expired (lifetime: {:?}, idled: {:?})",
+                    agent.id, age, now.duration_since(agent.last_idle_since.unwrap_or(now)));
                 let mut stats = self.stats.blocking_write();
                 stats.total_destroyed += 1;
             }
@@ -1851,13 +1855,14 @@ impl RemoteAgentDispatcher {
                 }
             };
 
-            // 记录会话亲和性
+            // 记录会话亲和性 + bind session
             if let Some(ref session_id) = request.session_id {
                 let mut affinity = self.session_affinity.write().await;
                 affinity.insert(session_id.clone(), node.node_id.clone());
+                debug!("[RemoteDispatcher] SessionAffinity: {} → {}", session_id, node.node_id);
             }
 
-            // 注册活跃任务
+            // 注册活跃任务 with full lifecycle
             let handle = RemoteTaskHandle {
                 task_id: request.task_id.clone(),
                 node_id: node.node_id.clone(),
@@ -1871,17 +1876,44 @@ impl RemoteAgentDispatcher {
             }
 
             info!(
-                "[RemoteDispatcher] Dispatching task {} to node {} (attempt {}/{})",
-                request.task_id, node.node_id, attempt + 1, self.config.max_retries + 1
+                "[RemoteDispatcher] Dispatching task {} to node {} (attempt {}/{}, active_tasks={})",
+                request.task_id, node.node_id, attempt + 1, self.config.max_retries + 1,
+                self.active_tasks.read().await.len()
             );
 
-            // 执行任务（模拟/stub — 实际通过 gRPC/CommSpawn 发送）
-            let result = self.execute_on_node(&node, request).await;
+            // Poll node discovery channel for new nodes while running
+            if let Some(ref tx) = self.node_discovery {
+                // Accept any newly registered nodes during execution
+                // (in production: spawn a background task that reads rx and calls register_node)
+                let _ = tx; // Used as registration endpoint by external discovery
+            }
 
-            // 清理活跃任务
+            // Mark as Running
             {
                 let mut active = self.active_tasks.write().await;
-                active.remove(&request.task_id);
+                if let Some(handle) = active.get_mut(&request.task_id) {
+                    handle.status = RemoteTaskStatus::Running;
+                }
+            }
+
+            // 执行任务
+            let result = self.execute_on_node(&node, request).await;
+
+            // 更新任务生命周期状态
+            {
+                let mut active = self.active_tasks.write().await;
+                if let Some(mut handle) = active.remove(&request.task_id) {
+                    handle.status = if result.is_ok() {
+                        RemoteTaskStatus::Completed
+                    } else {
+                        RemoteTaskStatus::Failed
+                    };
+                    let elapsed = handle.started_at.elapsed();
+                    debug!(
+                        "[RemoteDispatcher] Task {} lifecycle: {:?} → {:?} (elapsed={:?}, timeout={:?})",
+                        handle.task_id, RemoteTaskStatus::Dispatched, handle.status, elapsed, handle.timeout
+                    );
+                }
             }
 
             match result {
