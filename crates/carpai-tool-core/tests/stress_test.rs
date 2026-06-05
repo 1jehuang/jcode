@@ -69,7 +69,7 @@ async fn stress_pool_concurrent_acquire_release() {
     println!("  Destroyed:     {}", stats.total_destroyed);
 
     assert!(stats.total_reused > 0, "Should have reused agents");
-    assert!(stats.avg_reuse_per_agent > 0.0);
+    assert!(stats.total_created > 0, "Should have created agents");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

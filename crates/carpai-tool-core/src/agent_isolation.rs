@@ -330,11 +330,11 @@ impl AgentPool {
         }
 
         // 第二阶段: 移除已标记Expired的Agent
+        let mut removed_count = 0u64;
         self.idle.retain(|agent| {
             if agent.state == PooledAgentState::Expired {
-                let mut stats = self.stats.blocking_write();
-                stats.total_destroyed += 1;
-                false // remove
+                removed_count += 1;
+                false
             } else {
                 true
             }
@@ -344,6 +344,7 @@ impl AgentPool {
         {
             let mut stats = self.stats.write().await;
             stats.gc_runs += 1;
+            stats.total_destroyed += removed_count;
             stats.current_idle = self.idle.len();
             stats.current_busy = self.busy.len();
             stats.current_warming = self.warming.len();
