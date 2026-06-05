@@ -339,9 +339,11 @@ impl AgentPool {
                 true
             }
         });
+
+        // 更新统计快照
+        {
             let mut stats = self.stats.write().await;
             stats.gc_runs += 1;
-            stats.total_destroyed += (before - self.idle.len()) as u64;
             stats.current_idle = self.idle.len();
             stats.current_busy = self.busy.len();
             stats.current_warming = self.warming.len();
@@ -1645,7 +1647,8 @@ pub struct RemoteAgentDispatcher {
     session_affinity: Arc<RwLock<HashMap<String, String>>>,
     active_tasks: Arc<RwLock<HashMap<String, RemoteTaskHandle>>>,
     stats: Arc<RwLock<RemoteStats>>,
-    node_discovery: Option<tokio::sync::mpsc::Sender<RemoteNode>>,
+    /// Public API: external node discovery pushes discovered nodes here
+    pub node_discovery: Option<tokio::sync::mpsc::Sender<RemoteNode>>,
     #[allow(dead_code)]
     node_discovery_rx: tokio::sync::Mutex<Option<tokio::sync::mpsc::Receiver<RemoteNode>>>,
 }
@@ -1867,13 +1870,13 @@ impl RemoteAgentDispatcher {
                 debug!("[RemoteDispatcher] SessionAffinity: {} → {}", session_id, node.node_id);
             }
 
-            // 注册活跃任务 with full lifecycle
+            // 注册活跃任务 (初始状态: Pending)
             let handle = RemoteTaskHandle {
                 task_id: request.task_id.clone(),
                 node_id: node.node_id.clone(),
                 started_at: std::time::Instant::now(),
                 timeout: Duration::from_secs(request.timeout_secs.max(1)),
-                status: RemoteTaskStatus::Dispatched,
+                status: RemoteTaskStatus::Pending,
             };
             {
                 let mut active = self.active_tasks.write().await;
@@ -1886,37 +1889,39 @@ impl RemoteAgentDispatcher {
                 self.active_tasks.read().await.len()
             );
 
-            // Poll node discovery channel for new nodes while running
-            if let Some(ref tx) = self.node_discovery {
-                // Accept any newly registered nodes during execution
-                // (in production: spawn a background task that reads rx and calls register_node)
-                let _ = tx; // Used as registration endpoint by external discovery
+            // Transition: Pending → Dispatched
+            {
+                let mut active = self.active_tasks.write().await;
+                if let Some(handle) = active.get_mut(&request.task_id) {
+                    handle.status = RemoteTaskStatus::Dispatched;
+                }
             }
 
-            // Mark as Running
+            // 执行任务 → Dispatched → Running
             {
                 let mut active = self.active_tasks.write().await;
                 if let Some(handle) = active.get_mut(&request.task_id) {
                     handle.status = RemoteTaskStatus::Running;
                 }
             }
-
-            // 执行任务
             let result = self.execute_on_node(&node, request).await;
 
-            // 更新任务生命周期状态
+            // 更新任务生命周期状态: Running → Completed/Failed/Timeout
             {
                 let mut active = self.active_tasks.write().await;
                 if let Some(mut handle) = active.remove(&request.task_id) {
-                    handle.status = if result.is_ok() {
+                    // Check timeout before setting final status
+                    let elapsed = handle.started_at.elapsed();
+                    handle.status = if elapsed > handle.timeout {
+                        RemoteTaskStatus::Timeout
+                    } else if result.is_ok() {
                         RemoteTaskStatus::Completed
                     } else {
                         RemoteTaskStatus::Failed
                     };
-                    let elapsed = handle.started_at.elapsed();
                     debug!(
-                        "[RemoteDispatcher] Task {} lifecycle: {:?} → {:?} (elapsed={:?}, timeout={:?})",
-                        handle.task_id, RemoteTaskStatus::Dispatched, handle.status, elapsed, handle.timeout
+                        "[RemoteDispatcher] Task {} on node {} lifecycle: Pending→Dispatched→Running→{:?} (elapsed={:?})",
+                        handle.task_id, handle.node_id, handle.status, elapsed
                     );
                 }
             }
