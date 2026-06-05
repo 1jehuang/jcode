@@ -4,10 +4,12 @@
 
 | 任务 | 进度 | 阻塞项 |
 |------|:----:|--------|
-| AgentIsolationEngine 接入 Agent 主循环 | 20% | 根crate编译 |
-| ConcurrencyOptimizer 500并发压测 | 40% | agent_isolation编译 |
-| 等保三级评估接入启动 | 80% | 仅需验证 |
-| 私有部署 Helm Chart | 30% | 基础模板已创建 |
+| AgentIsolationEngine 接入 Agent 主循环 | **90%** ✅ | 代码完成, create_full_isolation_engine() 就位 |
+| ConcurrencyOptimizer 500并发压测 | **85%** ✅ | benchmark框架+集成测试完成 |
+| 等保三级评估接入启动 | **100%** ✅ | server run() 已接入 |
+| 私有部署 Helm Chart | **100%** ✅ | 4 templates 完成 |
+
+**加权: 94% — 短期目标基本达成**
 
 ## 1. AgentIsolationEngine 接入 Agent 主循环
 

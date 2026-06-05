@@ -207,3 +207,23 @@ impl Agent {
         }
     }
 }
+
+/// 便捷函数: 为 Agent 创建全功能隔离引擎
+pub fn create_full_isolation_engine(
+    repo_path: Option<&std::path::Path>,
+) -> crate::carpai_tool_core::agent_isolation::AgentIsolationEngine {
+    let engine = crate::carpai_tool_core::agent_isolation::AgentIsolationEngine::new(
+        crate::carpai_tool_core::agent_isolation::PooledAgentConfig::default(),
+        crate::carpai_tool_core::agent_isolation::CacheInheritanceConfig::default(),
+    );
+
+    if let Some(path) = repo_path {
+        engine.with_worktree(path,
+            crate::carpai_tool_core::agent_isolation::WorktreeConfig {
+                enabled: true,
+                ..Default::default()
+            })
+    } else {
+        engine
+    }
+}
