@@ -4,6 +4,7 @@
 //! to control visual debugging, spawn test instances, and inspect agent state.
 
 use crate::protocol::{Request, ServerEvent};
+#[cfg(feature = "server")]
 use crate::server;
 use crate::tool::{Tool, ToolContext, ToolOutput};
 use crate::transport::Stream;

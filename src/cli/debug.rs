@@ -1,6 +1,7 @@
 use anyhow::Result;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+#[cfg(feature = "server")]
 use crate::server;
 
 pub async fn run_debug_command(

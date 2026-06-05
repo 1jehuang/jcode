@@ -10,6 +10,7 @@ use crate::protocol::{
     SessionActivitySnapshot, ToolCallSummary,
 };
 use crate::provider::{EventStream, Provider};
+#[cfg(feature = "server")]
 use crate::server::Server;
 use crate::tool::{Tool, ToolContext, ToolExecutionMode};
 use crate::transport::{ReadHalf, Stream, WriteHalf};

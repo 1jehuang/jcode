@@ -421,7 +421,7 @@ mod tests {
     fn test_stats() {
         let config = RemoteSessionConfig::default();
         let mgr = RemoteSessionManager::new(config);
-        let mut stats = mgr.stats.blocking_lock();
+        let mut stats = mgr.stats.blocking_read();
         stats.messages_sent = 42;
         stats.heartbeats_sent = 10;
         assert_eq!(stats.messages_sent, 42);

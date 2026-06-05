@@ -264,7 +264,7 @@ mod tests {
         let engine = ToolDiscoveryEngine::new();
 
         // Register mock tools via index directly
-        let mut index = engine.index.write().unwrap_or_else(|e| e.into_inner());
+        let index = engine.index.write().unwrap_or_else(|e| e.into_inner());
         // We can't create dyn Tool objects easily in tests without mocks,
         // but we can test the embedding/search logic
         assert!(index.registered_tools().is_empty());

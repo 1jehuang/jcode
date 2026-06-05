@@ -7,6 +7,7 @@ use crate::build;
 use crate::bus::BackgroundTaskStatus;
 use crate::cli::tui_launch;
 use crate::protocol::{ServerEvent, TranscriptMode};
+#[cfg(feature = "server")]
 use crate::server;
 use crate::session;
 use crate::storage;

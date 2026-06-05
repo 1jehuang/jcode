@@ -5,6 +5,7 @@
 /// - 光标位置同步
 /// - 编辑操作广播
 
+#[cfg(feature = "server")]
 use crate::server::Server;
 use crate::ws::protocol::{WsRequest, WsResponse, CollaboratorCursor, CursorPosition, MessageType};
 use crate::ws::session::SessionManager;

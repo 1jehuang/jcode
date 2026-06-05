@@ -16,6 +16,7 @@ use parking_lot::RwLock;
 use super::protocol::{WsMessage, WsRequest, WsResponse, MessageType};
 use super::session::SessionManager;
 use super::handlers;
+#[cfg(feature = "server")]
 use crate::server::Server;
 use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
