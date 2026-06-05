@@ -1,4 +1,4 @@
-use anyhow::Result;
+﻿use anyhow::Result;
 use std::io::{self, IsTerminal, Write};
 use std::sync::Arc;
 
@@ -251,7 +251,7 @@ pub fn login_provider_for_choice(choice: &ProviderChoice) -> Option<LoginProvide
 pub fn choice_for_login_provider(provider: LoginProviderDescriptor) -> Option<ProviderChoice> {
     match provider.target {
         LoginProviderTarget::AutoImport => None,
-        LoginProviderTarget::Jcode => Some(ProviderChoice::Jcode),
+        LoginProviderTarget::Carpai => Some(ProviderChoice::Jcode),
         LoginProviderTarget::Claude => Some(ProviderChoice::Claude),
         LoginProviderTarget::OpenAi => Some(ProviderChoice::Openai),
         LoginProviderTarget::OpenAiApiKey => Some(ProviderChoice::OpenaiApi),
@@ -1022,7 +1022,7 @@ pub async fn login_and_bootstrap_provider(
             disable_subscription_runtime_mode();
             Arc::new(provider::MultiProvider::new())
         }
-        LoginProviderTarget::Jcode => Arc::new(provider::jcode::CarpaiProvider::new()),
+        LoginProviderTarget::Carpai => Arc::new(provider::jcode::CarpaiProvider::new()),
         LoginProviderTarget::Claude => {
             disable_subscription_runtime_mode();
             Arc::new(provider::MultiProvider::new())

@@ -1,4 +1,4 @@
-fn generic_credential_paths_for_provider(
+﻿fn generic_credential_paths_for_provider(
     provider: crate::provider_catalog::LoginProviderDescriptor,
 ) -> Vec<String> {
     let Ok(config_dir) = crate::storage::app_config_dir() else {
@@ -6,7 +6,7 @@ fn generic_credential_paths_for_provider(
     };
 
     match provider.target {
-        crate::provider_catalog::LoginProviderTarget::Jcode => {
+        crate::provider_catalog::LoginProviderTarget::Carpai => {
             vec![config_dir.join(crate::subscription_catalog::JCODE_ENV_FILE)]
         }
         crate::provider_catalog::LoginProviderTarget::OpenRouter => {

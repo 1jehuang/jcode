@@ -1,0 +1,1251 @@
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   d:\studying\Codecargo\CarpAI\crates\carpai-enterprise\Cargo.toml
+workspace: d:\studying\Codecargo\CarpAI\Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   d:\studying\Codecargo\CarpAI\crates\parallax-worker\Cargo.toml
+workspace: d:\studying\Codecargo\CarpAI\Cargo.toml
+warning: variant `Expired` is never constructed
+  --> crates\carpai-tool-core\src\agent_isolation.rs:93:5
+   |
+85 | enum PooledAgentState {
+   |      ---------------- variant in this enum
+...
+93 |     Expired,
+   |     ^^^^^^^
+   |
+   = note: `PooledAgentState` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `created_at` is never read
+   --> crates\carpai-tool-core\src\agent_isolation.rs:103:5
+    |
+ 97 | struct PooledAgent {
+    |        ----------- field in this struct
+...
+103 |     created_at: Instant,
+    |     ^^^^^^^^^^
+
+warning: field `node_discovery` is never read
+    --> crates\carpai-tool-core\src\agent_isolation.rs:1639:5
+     |
+1633 | pub struct RemoteAgentDispatcher {
+     |            --------------------- field in this struct
+...
+1639 |     node_discovery: Option<tokio::sync::mpsc::Sender<RemoteNode>>,
+     |     ^^^^^^^^^^^^^^
+
+warning: fields `task_id`, `node_id`, `started_at`, `timeout`, and `status` are never read
+    --> crates\carpai-tool-core\src\agent_isolation.rs:1656:5
+     |
+1655 | struct RemoteTaskHandle {
+     |        ---------------- fields in this struct
+1656 |     task_id: String,
+     |     ^^^^^^^
+1657 |     node_id: String,
+     |     ^^^^^^^
+1658 |     started_at: std::time::Instant,
+     |     ^^^^^^^^^^
+1659 |     timeout: Duration,
+     |     ^^^^^^^
+1660 |     status: RemoteTaskStatus,
+     |     ^^^^^^
+     |
+     = note: `RemoteTaskHandle` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: variants `Pending`, `Running`, `Completed`, `Failed`, and `Timeout` are never constructed
+    --> crates\carpai-tool-core\src\agent_isolation.rs:1665:5
+     |
+1664 | enum RemoteTaskStatus {
+     |      ---------------- variants in this enum
+1665 |     Pending,
+     |     ^^^^^^^
+1666 |     Dispatched,
+1667 |     Running,
+     |     ^^^^^^^
+1668 |     Completed,
+     |     ^^^^^^^^^
+1669 |     Failed,
+     |     ^^^^^^
+1670 |     Timeout,
+     |     ^^^^^^^
+     |
+     = note: `RemoteTaskStatus` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: `carpai-tool-core` (lib) generated 5 warnings
+warning: field `timeout` is never read
+   --> crates\carpai-core\src\completion\engine.rs:132:5
+    |
+128 | pub struct LocalCompletionProvider {
+    |            ----------------------- field in this struct
+...
+132 |     timeout: Duration,
+    |     ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `complete` is never used
+   --> crates\carpai-core\src\performance\concurrency.rs:105:14
+    |
+ 85 | impl RequestMerger {
+    | ------------------ method in this implementation
+...
+105 |     async fn complete(&mut self, key: u64, result: String) {
+    |              ^^^^^^^^
+
+warning: `carpai-core` (lib) generated 2 warnings
+warning: field `affinity_map` is never read
+   --> crates\carpai-unified-scheduler\src\request_router.rs:352:5
+    |
+350 | struct SessionAffinityRouting {
+    |        ---------------------- field in this struct
+351 |     /// session_id → node_id 映射 (session 生命周期内不变)
+352 |     affinity_map: std::sync::RwLock<HashMap<String, NodeId>>,
+    |     ^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: methods `bind_session` and `unbind_session` are never used
+   --> crates\carpai-unified-scheduler\src\request_router.rs:363:8
+    |
+355 | impl SessionAffinityRouting {
+    | --------------------------- methods in this implementation
+...
+363 |     fn bind_session(&self, session_id: &str, node_id: NodeId) {
+    |        ^^^^^^^^^^^^
+...
+370 |     fn unbind_session(&self, session_id: &str) {
+    |        ^^^^^^^^^^^^^^
+
+warning: `carpai-unified-scheduler` (lib) generated 2 warnings
+warning: carpai@1.0.0: protoc found at: D:\studying\Codecargo\CarpAI\target\protoc-bin\bin\protoc.exe
+    Checking carpai v1.0.0 (D:\studying\Codecargo\CarpAI)
+error[E0432]: unresolved import `crate::protocol::ServerEvent`
+ --> src\agent\interrupts.rs:4:5
+  |
+4 | use crate::protocol::ServerEvent;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `ServerEvent` in `protocol`
+
+error[E0432]: unresolved import `crate::protocol::ServerEvent`
+ --> src\agent\streaming.rs:2:5
+  |
+2 | use crate::protocol::ServerEvent;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `ServerEvent` in `protocol`
+
+error[E0432]: unresolved imports `crate::protocol::HistoryMessage`, `crate::protocol::ServerEvent`
+  --> src\agent.rs:37:23
+   |
+37 | use crate::protocol::{HistoryMessage, ServerEvent};
+   |                       ^^^^^^^^^^^^^^  ^^^^^^^^^^^ no `ServerEvent` in `protocol`
+   |                       |
+   |                       no `HistoryMessage` in `protocol`
+
+error[E0432]: unresolved imports `crate::protocol::AgentInfo`, `crate::protocol::AgentStatusSnapshot`, `crate::protocol::AwaitedMemberStatus`, `crate::protocol::CommDeliveryMode`, `crate::protocol::ContextEntry`, `crate::protocol::HistoryMessage`, `crate::protocol::PlanGraphStatus`, `crate::protocol::Request`, `crate::protocol::ServerEvent`, `crate::protocol::SwarmChannelInfo`, `crate::protocol::ToolCallSummary`, `crate::protocol::comm_cleanup_candidate_session_ids`, `crate::protocol::default_comm_await_target_statuses`, `crate::protocol::default_comm_cleanup_target_statuses`, `crate::protocol::default_comm_run_await_statuses`, `crate::protocol::format_comm_awaited_members_with_reports`, `crate::protocol::format_comm_channels`, `crate::protocol::format_comm_context_entries`, `crate::protocol::format_comm_context_history`, `crate::protocol::format_comm_members`, `crate::protocol::format_comm_plan_followup`, `crate::protocol::format_comm_plan_status`, `crate::protocol::format_comm_status_snapshot`, `crate::protocol::format_comm_tool_summary`, `crate::protocol::latest_assistant_comm_report`, `crate::protocol::resolve_optional_comm_target_session`
+  --> src\tool\communicate.rs:6:5
+   |
+ 6 |     AgentInfo, AgentStatusSnapshot, AwaitedMemberStatus, CommDeliveryMode, ContextEntry,
+   |     ^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^ no `ContextEntry` in `protocol`
+   |     |          |                    |                    |
+   |     |          |                    |                    no `CommDeliveryMode` in `protocol`
+   |     |          |                    no `AwaitedMemberStatus` in `protocol`
+   |     |          no `AgentStatusSnapshot` in `protocol`
+   |     no `AgentInfo` in `protocol`
+ 7 |     HistoryMessage, PlanGraphStatus, Request, ServerEvent, SwarmChannelInfo, ToolCallSummary,
+   |     ^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^  ^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^
+   |     |               |                |        |            |
+   |     |               |                |        |            no `SwarmChannelInfo` in `protocol`
+   |     |               |                |        no `ServerEvent` in `protocol`
+   |     |               |                no `Request` in `protocol`
+   |     |               no `PlanGraphStatus` in `protocol`
+   |     no `HistoryMessage` in `protocol`
+ 8 |     comm_cleanup_candidate_session_ids, default_comm_await_target_statuses,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ 9 |     default_comm_cleanup_target_statuses, default_comm_run_await_statuses,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+10 |     format_comm_awaited_members_with_reports, format_comm_channels, format_comm_context_entries,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+11 |     format_comm_context_history, format_comm_members, format_comm_plan_followup,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^
+12 |     format_comm_plan_status, format_comm_status_snapshot, format_comm_tool_summary,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^
+13 |     latest_assistant_comm_report, resolve_optional_comm_target_session,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: consider importing this struct through its public re-export instead:
+           crate::context::ContextEntry
+   = help: consider importing this variant instead:
+           crate::mcp::McpError::Request
+
+error[E0432]: unresolved imports `crate::protocol::Request`, `crate::protocol::ServerEvent`
+ --> src\tool\communicate\transport.rs:1:23
+  |
+1 | use crate::protocol::{Request, ServerEvent};
+  |                       ^^^^^^^  ^^^^^^^^^^^ no `ServerEvent` in `protocol`
+  |                       |
+  |                       no `Request` in `protocol`
+  |
+  = help: consider importing this variant instead:
+          crate::mcp::McpError::Request
+
+error[E0432]: unresolved imports `crate::protocol::Request`, `crate::protocol::ServerEvent`
+ --> src\tool\debug_socket.rs:6:23
+  |
+6 | use crate::protocol::{Request, ServerEvent};
+  |                       ^^^^^^^  ^^^^^^^^^^^ no `ServerEvent` in `protocol`
+  |                       |
+  |                       no `Request` in `protocol`
+  |
+  = help: consider importing this variant instead:
+          crate::mcp::McpError::Request
+
+error[E0432]: unresolved import `crate::transport::Stream`
+ --> src\tool\debug_socket.rs:9:5
+  |
+9 | use crate::transport::Stream;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^ no `Stream` in `transport`
+
+error[E0432]: unresolved import `crate::auth::google`
+ --> src\tool\gmail.rs:7:5
+  |
+7 | use crate::auth::google;
+  |     ^^^^^^^^^^^^^^^^^^^ no `google` in `auth`
+
+error[E0432]: unresolved imports `crate::tui::image::ImageDisplayParams`, `crate::tui::image::ImageProtocol`, `crate::tui::image::display_image`
+ --> src\tool\read.rs:5:25
+  |
+5 | use crate::tui::image::{ImageDisplayParams, ImageProtocol, display_image};
+  |                         ^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^  ^^^^^^^^^^^^^ no `display_image` in `tui::image`
+  |                         |                   |
+  |                         |                   no `ImageProtocol` in `tui::image`
+  |                         no `ImageDisplayParams` in `tui::image`
+
+error[E0432]: unresolved imports `crate::protocol::ServerEvent`, `crate::protocol::TranscriptMode`
+ --> src\tool\selfdev\mod.rs:9:23
+  |
+9 | use crate::protocol::{ServerEvent, TranscriptMode};
+  |                       ^^^^^^^^^^^  ^^^^^^^^^^^^^^ no `TranscriptMode` in `protocol`
+  |                       |
+  |                       no `ServerEvent` in `protocol`
+
+error[E0433]: cannot find `carpai_cli` in `crate`
+ --> src\cli\args.rs:6:16
+  |
+6 | pub use crate::carpai_cli::cli::args::*;
+  |                ^^^^^^^^^^ could not find `carpai_cli` in the crate root
+
+error[E0432]: unresolved import `crate::protocol::HistoryMessage`
+ --> src\tool\task.rs:5:5
+  |
+5 | use crate::protocol::HistoryMessage;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `HistoryMessage` in `protocol`
+
+error[E0432]: unresolved import `crate::transport::Stream`
+   --> src\cli\debug.rs:187:9
+    |
+187 |     use crate::transport::Stream;
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^ no `Stream` in `transport`
+
+error[E0432]: unresolved import `crate::auth::azure`
+   --> src\cli\login.rs:587:9
+    |
+587 |     use crate::auth::azure;
+    |         ^^^^^^^^^^^^^^^^^^ no `azure` in `auth`
+
+error[E0432]: unresolved import `auth::google`
+    --> src\cli\login.rs:1052:15
+     |
+1052 |     use auth::google::{GmailAccessTier, GoogleCredentials};
+     |               ^^^^^^ could not find `google` in `auth`
+
+error[E0432]: unresolved import `super::cli_flags::parse_cli_flags`
+  --> src\cli\claude_compat.rs:56:5
+   |
+56 |     parse_cli_flags,
+   |     ^^^^^^^^^^^^^^^ no `parse_cli_flags` in `cli::cli_flags`
+
+error[E0432]: unresolved import `carpai_core::stdin_detect`
+ --> src\stdin_detect.rs:1:22
+  |
+1 | pub use carpai_core::stdin_detect::*;
+  |                      ^^^^^^^^^^^^ could not find `stdin_detect` in `carpai_core`
+
+error[E0432]: unresolved import `crate::auth::oauth`
+ --> src\provider\anthropic.rs:8:5
+  |
+8 | use crate::auth::oauth;
+  |     ^^^^^^^^^^^^^^^^^^ no `oauth` in `auth`
+
+error[E0432]: unresolved import `crate::auth::antigravity`
+ --> src\provider\antigravity.rs:2:5
+  |
+2 | use crate::auth::antigravity as antigravity_auth;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `antigravity` in `auth`
+  |
+help: consider importing this module instead
+  |
+2 - use crate::auth::antigravity as antigravity_auth;
+2 + use crate::provider::antigravity as antigravity_auth;
+  |
+
+error[E0432]: unresolved imports `crate::auth::claude`, `crate::auth::oauth`
+ --> src\provider\claude.rs:2:19
+  |
+2 | use crate::auth::{claude as claude_auth, oauth};
+  |                   ^^^^^^^^^^^^^^^^^^^^^  ^^^^^ no `oauth` in `auth`
+  |                   |
+  |                   no `claude` in `auth`
+  |
+  = help: consider importing this module instead:
+          crate::provider::claude
+
+error[E0432]: unresolved import `crate::auth::copilot`
+ --> src\provider\copilot.rs:2:5
+  |
+2 | use crate::auth::copilot as copilot_auth;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `copilot` in `auth`
+  |
+help: consider importing this module instead
+  |
+2 - use crate::auth::copilot as copilot_auth;
+2 + use crate::provider::copilot as copilot_auth;
+  |
+
+error[E0432]: unresolved import `crate::auth::cursor`
+ --> src\provider\cursor.rs:2:5
+  |
+2 | use crate::auth::cursor as cursor_auth;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `cursor` in `auth`
+  |
+help: consider importing this module instead
+  |
+2 - use crate::auth::cursor as cursor_auth;
+2 + use crate::provider::cursor as cursor_auth;
+  |
+
+error[E0432]: unresolved import `crate::auth::gemini`
+ --> src\provider\gemini.rs:2:5
+  |
+2 | use crate::auth::gemini as gemini_auth;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `gemini` in `auth`
+  |
+help: consider importing this module instead
+  |
+2 - use crate::auth::gemini as gemini_auth;
+2 + use crate::provider::gemini as gemini_auth;
+  |
+
+error[E0432]: unresolved import `crate::auth::codex`
+ --> src\provider\openai.rs:3:18
+  |
+3 | use crate::auth::codex::CodexCredentials;
+  |                  ^^^^^ could not find `codex` in `auth`
+
+error[E0432]: unresolved import `crate::protocol::ServerEvent`
+ --> src\replay.rs:2:5
+  |
+2 | use crate::protocol::ServerEvent;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `ServerEvent` in `protocol`
+
+error[E0432]: unresolved import `crate::auth::google`
+ --> src\gmail.rs:4:5
+  |
+4 | use crate::auth::google;
+  |     ^^^^^^^^^^^^^^^^^^^ no `google` in `auth`
+
+error[E0432]: unresolved import `crate::core::platform`
+ --> src\browser.rs:5:5
+  |
+5 | use crate::core::platform;
+  |     ^^^^^^^^^^^^^^^^^^^^^ no `platform` in `platform`
+
+error[E0432]: unresolved import `carpai_core::env`
+ --> src\env.rs:1:22
+  |
+1 | pub use carpai_core::env::*;
+  |                      ^^^ could not find `env` in `carpai_core`
+
+error[E0432]: unresolved import `carpai_server`
+   --> src\lib.rs:371:9
+    |
+371 | pub use carpai_server::server;
+    |         ^^^^^^^^^^^^^ use of unresolved module or unlinked crate `carpai_server`
+    |
+help: there is a crate or module with a similar name
+    |
+371 - pub use carpai_server::server;
+371 + pub use carpai_core::server;
+    |
+
+error[E0432]: unresolved import `crate::stdin_detect::StdinState`
+ --> src\tool\bash.rs:6:33
+  |
+6 | use crate::stdin_detect::{self, StdinState};
+  |                                 ^^^^^^^^^^ no `StdinState` in `stdin_detect`
+
+error[E0432]: unresolved import `crate::cli::args::ProviderAuthArg`
+ --> src\cli\commands\provider_setup.rs:6:5
+  |
+6 | use crate::cli::args::ProviderAuthArg;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `ProviderAuthArg` in `cli::args`
+
+error[E0432]: unresolved import `super::args::DebugCommand`
+   --> src\cli\dap.rs:296:9
+    |
+296 |     use super::args::DebugCommand;
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^ no `DebugCommand` in `cli::args`
+    |
+help: consider importing this enum instead
+    |
+296 -     use super::args::DebugCommand;
+296 +     use crate::cli::review_cmd::DebugCommand;
+    |
+
+error[E0432]: unresolved import `crate::cli::args::McpCommand`
+   --> src\cli\management_commands.rs:228:5
+    |
+228 | use crate::cli::args::McpCommand as McpSubcommand;
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `McpCommand` in `cli::args`
+
+error[E0432]: unresolved imports `crate::cli::args::AmbientCommand`, `crate::cli::args::Args`, `crate::cli::args::Command`
+ --> src\process_title.rs:1:24
+  |
+1 | use crate::cli::args::{AmbientCommand, Args, Command};
+  |                        ^^^^^^^^^^^^^^  ^^^^  ^^^^^^^ no `Command` in `cli::args`
+  |                        |               |
+  |                        |               no `Args` in `cli::args`
+  |                        no `AmbientCommand` in `cli::args`
+  |
+  = help: consider importing this struct instead:
+          std::env::Args
+  = help: consider importing one of these items instead:
+          crate::completion::CompletionKind::Command
+          crate::completion::fish::FishAstNode::Command
+          crate::completion::parser::AstNode::Command
+          crate::hooks_system::HookAction::Command
+          crate::lsp_code_actions::Command
+          crate::task_scheduler::TaskType::Command
+          crate::vim::VimMode::Command
+          crate::workflow::StepType::Command
+          std::process::Command
+
+warning: unused import: `std::collections::HashMap`
+  --> src\ultraplan.rs:10:5
+   |
+10 | use std::collections::HashMap;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `header::HeaderName`
+ --> src\auth\api_key.rs:5:12
+  |
+5 |     http::{header::HeaderName, StatusCode},
+  |            ^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::fmt`
+  --> src\tool\lifecycle.rs:14:5
+   |
+14 | use std::fmt;
+   |     ^^^^^^^^
+
+warning: unused import: `std::path::Path`
+  --> src\tool\diff_edit.rs:10:5
+   |
+10 | use std::path::Path;
+   |     ^^^^^^^^^^^^^^^
+
+warning: unused import: `tracing::info`
+  --> src\tool\mod.rs:52:5
+   |
+52 | use tracing::info;
+   |     ^^^^^^^^^^^^^
+
+warning: unexpected `cfg` condition value: `claude-code-validate`
+   --> src\tool\mod.rs:458:15
+    |
+458 |         #[cfg(feature = "claude-code-validate")]
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: expected values for `feature` are: `audit`, `claude-code-enhanced`, `cli`, `default`, `dev-bins`, `embeddings`, `enterprise`, `gpu-discovery`, `jemalloc`, `jemalloc-prof`, `pdf`, `redis`, `server`, `server-enterprise`, and `server-team`
+    = help: consider adding `claude-code-validate` as a feature in `Cargo.toml`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+    = note: `#[warn(unexpected_cfgs)]` on by default
+
+warning: unused import: `std::collections::HashMap`
+ --> src\diff_integration.rs:9:5
+  |
+9 | use std::collections::HashMap;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `maybe_run_pending_restart_restore_on_startup`, `run_restart_clear_command`, and `run_restart_save_command`
+ --> src\cli\commands\restart_tests.rs:2:5
+  |
+2 |     maybe_run_pending_restart_restore_on_startup, run_restart_clear_command,
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^
+3 |     run_restart_save_command,
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+help: if this is a test module, consider adding a `#[cfg(test)]` to the containing module
+ --> src\cli\commands.rs:9:1
+  |
+9 | pub mod restart_tests;
+  | ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::session::Session`
+ --> src\cli\commands\restart_tests.rs:5:5
+  |
+5 | use crate::session::Session;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^
+  |
+help: if this is a test module, consider adding a `#[cfg(test)]` to the containing module
+ --> src\cli\commands.rs:9:1
+  |
+9 | pub mod restart_tests;
+  | ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: glob import doesn't reexport anything with visibility `pub` because no imported item is public enough
+  --> src\cli\commands.rs:12:9
+   |
+12 | pub use provider_setup::*;
+   |         ^^^^^^^^^^^^^^^^^
+   |
+note: the most public imported item is `pub(crate)`
+  --> src\cli\commands.rs:12:9
+   |
+12 | pub use provider_setup::*;
+   |         ^^^^^^^^^^^^^^^^^
+   = help: reduce the glob import's visibility or increase visibility of imported items
+
+warning: unused import: `provider_setup::*`
+  --> src\cli\commands.rs:12:9
+   |
+12 | pub use provider_setup::*;
+   |         ^^^^^^^^^^^^^^^^^
+
+warning: glob import doesn't reexport anything with visibility `pub` because no imported item is public enough
+  --> src\cli\commands.rs:13:9
+   |
+13 | pub use report_info::*;
+   |         ^^^^^^^^^^^^^^
+   |
+note: the most public imported item is `pub(self)`
+  --> src\cli\commands.rs:13:9
+   |
+13 | pub use report_info::*;
+   |         ^^^^^^^^^^^^^^
+   = help: reduce the glob import's visibility or increase visibility of imported items
+
+warning: unused import: `report_info::*`
+  --> src\cli\commands.rs:13:9
+   |
+13 | pub use report_info::*;
+   |         ^^^^^^^^^^^^^^
+
+warning: unused import: `Path`
+ --> src\cli\login.rs:4:17
+  |
+4 | use std::path::{Path, PathBuf};
+  |                 ^^^^
+
+warning: unused import: `scriptable::*`
+  --> src\cli\login.rs:15:5
+   |
+15 | use scriptable::*;
+   |     ^^^^^^^^^^^^^
+
+warning: unused import: `IsTerminal`
+ --> src\cli\provider_init.rs:2:21
+  |
+2 | use std::io::{self, IsTerminal, Write};
+  |                     ^^^^^^^^^^
+
+warning: unused import: `external_auth::*`
+  --> src\cli\provider_init.rs:19:16
+   |
+19 | pub(crate) use external_auth::*;
+   |                ^^^^^^^^^^^^^^^^
+
+warning: unused import: `super::DisplayMessageRoleExt`
+ --> src\tui\app.rs:1:5
+  |
+1 | use super::DisplayMessageRoleExt;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `BusEvent`, `Bus`, `LoginCompleted`, `ToolEvent`, and `ToolStatus`
+ --> src\tui\app.rs:7:18
+  |
+7 | use crate::bus::{Bus, BusEvent, LoginCompleted, ToolEvent, ToolStatus};
+  |                  ^^^  ^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^^^
+
+warning: unused import: `crate::compaction::CompactionEvent`
+ --> src\tui\app.rs:8:5
+  |
+8 | use crate::compaction::CompactionEvent;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::config::config`
+ --> src\tui\app.rs:9:5
+  |
+9 | use crate::config::config;
+  |     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::id`
+  --> src\tui\app.rs:10:5
+   |
+10 | use crate::id;
+   |     ^^^^^^^^^
+
+warning: unused imports: `ContentBlock`, `Role`, and `TOOL_OUTPUT_MISSING_TEXT`
+  --> src\tui\app.rs:13:5
+   |
+13 |     ContentBlock, Message, Role, StreamEvent, TOOL_OUTPUT_MISSING_TEXT, ToolCall, ToolDefinition,
+   |     ^^^^^^^^^^^^           ^^^^               ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::tool::selfdev::ReloadContext`
+  --> src\tui\app.rs:19:5
+   |
+19 | use crate::tool::selfdev::ReloadContext;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `ToolContext`
+  --> src\tui\app.rs:20:29
+   |
+20 | use crate::tool::{Registry, ToolContext};
+   |                             ^^^^^^^^^^^
+
+warning: unused imports: `EventStream`, `Event`, `KeyCode`, `KeyEventKind`, `KeyModifiers`, `MouseButton`, `MouseEventKind`, and `MouseEvent`
+  --> src\tui\app.rs:24:5
+   |
+24 |     Event, EventStream, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+   |     ^^^^^  ^^^^^^^^^^^  ^^^^^^^  ^^^^^^^^^^^^  ^^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^
+25 |     MouseEventKind,
+   |     ^^^^^^^^^^^^^^
+
+warning: unused import: `helpers::*`
+  --> src\tui\app.rs:29:5
+   |
+29 | use helpers::*;
+   |     ^^^^^^^^^^
+
+warning: unused import: `ratatui::DefaultTerminal`
+  --> src\tui\app.rs:31:5
+   |
+31 | use ratatui::DefaultTerminal;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::path::PathBuf`
+  --> src\tui\app.rs:35:5
+   |
+35 | use std::path::PathBuf;
+   |     ^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `tokio::time::interval`
+  --> src\tui\app.rs:40:5
+   |
+40 | use tokio::time::interval;
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `Deserialize` and `Serialize`
+ --> src\tui\ui_blocks.rs:4:13
+  |
+4 | use serde::{Deserialize, Serialize};
+  |             ^^^^^^^^^^^  ^^^^^^^^^
+
+warning: unused import: `carpai_tui_core::stream_buffer::*`
+ --> src\tui\stream_buffer.rs:8:9
+  |
+8 | pub use carpai_tui_core::stream_buffer::*;
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::path::PathBuf`
+  --> src\embedding.rs:13:5
+   |
+13 | use std::path::PathBuf;
+   |     ^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::storage::carpai_dir`
+  --> src\embedding.rs:20:5
+   |
+20 | use crate::storage::carpai_dir;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: variable does not need to be mutable
+   --> src\auth\rbac.rs:225:5
+    |
+225 |     mut req: Request,
+    |     ----^^^
+    |     |
+    |     help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+error[E0599]: no variant, associated function, or constant named `Jcode` found for enum `carpai_provider_metadata::LoginProviderTarget` in the current scope
+   --> src\cli\login.rs:246:34
+    |
+246 |             LoginProviderTarget::Jcode => login_jcode_flow().map(|_| LoginFlowOutcome::Completed),
+    |                                  ^^^^^ variant, associated function, or constant not found in `carpai_provider_metadata::LoginProviderTarget`
+
+error[E0599]: no variant, associated function, or constant named `Jcode` found for enum `carpai_provider_metadata::LoginProviderTarget` in the current scope
+    --> src\cli\provider_init.rs:1025:30
+     |
+1025 |         LoginProviderTarget::Jcode => Arc::new(provider::jcode::CarpaiProvider::new()),
+     |                              ^^^^^ variant, associated function, or constant not found in `carpai_provider_metadata::LoginProviderTarget`
+
+error[E0277]: the size for values of type `str` cannot be known at compilation time
+    --> src\cli\provider_init.rs:1053:20
+     |
+1053 |             if let Some(model) = crate::auth::azure::load_model() {
+     |                    ^^^^^^^^^^^ doesn't have a size known at compile-time
+     |
+     = help: the trait `Sized` is not implemented for `str`
+note: required by a bound in `Some`
+    --> C:\Users\lenovo\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\core\src\option.rs:600:17
+     |
+ 600 | pub enum Option<T> {
+     |                 ^ required by this bound in `Some`
+...
+ 608 |     Some(#[stable(feature = "rust1", since = "1.0.0")] T),
+     |     ---- required by a bound in this tuple variant
+
+error[E0277]: the size for values of type `str` cannot be known at compilation time
+    --> src\cli\provider_init.rs:1247:20
+     |
+1247 |             if let Some(model) = crate::auth::azure::load_model() {
+     |                    ^^^^^^^^^^^ doesn't have a size known at compile-time
+     |
+     = help: the trait `Sized` is not implemented for `str`
+note: required by a bound in `Some`
+    --> C:\Users\lenovo\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\core\src\option.rs:600:17
+     |
+ 600 | pub enum Option<T> {
+     |                 ^ required by this bound in `Some`
+...
+ 608 |     Some(#[stable(feature = "rust1", since = "1.0.0")] T),
+     |     ---- required by a bound in this tuple variant
+
+error[E0308]: mismatched types
+    --> src\provider\copilot.rs:854:68
+     |
+ 854 |                     let parsed: Value = match serde_json::from_str(data) {
+     |                                               -------------------- ^^^^ expected `&str`, found `String`
+     |                                               |
+     |                                               arguments to this function are incorrect
+     |
+note: function defined here
+    --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde_json-1.0.149\src\de.rs:2699:8
+     |
+2699 | pub fn from_str<'a, T>(s: &'a str) -> Result<T>
+     |        ^^^^^^^^
+help: consider borrowing here
+     |
+ 854 |                     let parsed: Value = match serde_json::from_str(&data) {
+     |                                                                    +
+
+error[E0308]: mismatched types
+    --> src\sidecar.rs:733:69
+     |
+ 733 |                 if let Ok(event) = serde_json::from_str::<SseEvent>(data) {
+     |                                    -------------------------------- ^^^^ expected `&str`, found `String`
+     |                                    |
+     |                                    arguments to this function are incorrect
+     |
+note: function defined here
+    --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde_json-1.0.149\src\de.rs:2699:8
+     |
+2699 | pub fn from_str<'a, T>(s: &'a str) -> Result<T>
+     |        ^^^^^^^^
+help: consider borrowing here
+     |
+ 733 |                 if let Ok(event) = serde_json::from_str::<SseEvent>(&data) {
+     |                                                                     +
+
+error[E0599]: no method named `uses_jcode_compaction` found for struct `std::sync::Arc<(dyn carpai_provider_core::Provider + 'static)>` in the current scope
+   --> src\agent\compaction.rs:166:27
+    |
+166 |         if !self.provider.uses_jcode_compaction() || input_tokens == 0 {
+    |                           ^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `uses_carpai_compaction` with a similar name
+    |
+166 -         if !self.provider.uses_jcode_compaction() || input_tokens == 0 {
+166 +         if !self.provider.uses_carpai_compaction() || input_tokens == 0 {
+    |
+
+error[E0560]: struct `EnvSnapshot` has no field named `jcode_git_hash`
+  --> src\agent\environment.rs:86:13
+   |
+86 |             jcode_git_hash,
+   |             ^^^^^^^^^^^^^^ `EnvSnapshot` does not have this field
+   |
+   = note: available fields are: `carpai_git_hash`, `carpai_git_dirty`
+
+error[E0560]: struct `EnvSnapshot` has no field named `jcode_git_dirty`
+  --> src\agent\environment.rs:87:13
+   |
+87 |             jcode_git_dirty,
+   |             ^^^^^^^^^^^^^^^ `EnvSnapshot` does not have this field
+   |
+   = note: available fields are: `carpai_git_hash`, `carpai_git_dirty`
+
+error[E0061]: this function takes 1 argument but 6 arguments were supplied
+  --> src\agent\utils.rs:52:15
+   |
+52 |         match crate::tui::write_generated_image_side_panel_page(
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+53 |             &self.session.id,
+54 |             id,
+   |             -- unexpected argument #2 of type `&str`
+55 |             path,
+   |             ---- unexpected argument #3 of type `&str`
+56 |             metadata_path,
+   |             ------------- unexpected argument #4 of type `std::option::Option<&str>`
+57 |             output_format,
+   |             ------------- unexpected argument #5 of type `&str`
+58 |             revised_prompt,
+   |             -------------- unexpected argument #6 of type `std::option::Option<&str>`
+   |
+note: function defined here
+  --> src\tui\generated_image.rs:4:8
+   |
+ 4 | pub fn write_generated_image_side_panel_page(_image_path: &str) {}
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: remove the extra arguments
+   |
+53 -             &self.session.id,
+54 -             id,
+55 -             path,
+56 -             metadata_path,
+57 -             output_format,
+58 -             revised_prompt,
+53 +             &self.session.id,
+   |
+
+error[E0308]: mismatched types
+  --> src\agent\utils.rs:60:13
+   |
+52 |           match crate::tui::write_generated_image_side_panel_page(
+   |  _______________-
+53 | |             &self.session.id,
+54 | |             id,
+55 | |             path,
+...  |
+58 | |             revised_prompt,
+59 | |         ) {
+   | |_________- this expression has type `()`
+60 |               Ok(snapshot) => {
+   |               ^^^^^^^^^^^^ expected `()`, found `Result<_, _>`
+   |
+   = note: expected unit type `()`
+                   found enum `std::result::Result<_, _>`
+
+error[E0308]: mismatched types
+  --> src\agent\utils.rs:69:13
+   |
+52 |           match crate::tui::write_generated_image_side_panel_page(
+   |  _______________-
+53 | |             &self.session.id,
+54 | |             id,
+55 | |             path,
+...  |
+58 | |             revised_prompt,
+59 | |         ) {
+   | |_________- this expression has type `()`
+...
+69 |               Err(err) => {
+   |               ^^^^^^^^ expected `()`, found `Result<_, _>`
+   |
+   = note: expected unit type `()`
+                   found enum `std::result::Result<_, _>`
+
+error[E0599]: no method named `uses_jcode_compaction` found for struct `std::sync::Arc<(dyn carpai_provider_core::Provider + 'static)>` in the current scope
+   --> src\agent.rs:574:26
+    |
+574 |         if self.provider.uses_jcode_compaction() || self.session.compaction.is_some() {
+    |                          ^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `uses_carpai_compaction` with a similar name
+    |
+574 -         if self.provider.uses_jcode_compaction() || self.session.compaction.is_some() {
+574 +         if self.provider.uses_carpai_compaction() || self.session.compaction.is_some() {
+    |
+
+error[E0599]: no method named `uses_jcode_compaction` found for struct `std::sync::Arc<(dyn carpai_provider_core::Provider + 'static)>` in the current scope
+   --> src\agent.rs:582:42
+    |
+582 |                         if self.provider.uses_jcode_compaction() {
+    |                                          ^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `uses_carpai_compaction` with a similar name
+    |
+582 -                         if self.provider.uses_jcode_compaction() {
+582 +                         if self.provider.uses_carpai_compaction() {
+    |
+
+error[E0599]: no method named `uses_jcode_compaction` found for struct `std::sync::Arc<(dyn carpai_provider_core::Provider + 'static)>` in the current scope
+   --> src\agent.rs:605:50
+    |
+605 |                     let event = if self.provider.uses_jcode_compaction() {
+    |                                                  ^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `uses_carpai_compaction` with a similar name
+    |
+605 -                     let event = if self.provider.uses_jcode_compaction() {
+605 +                     let event = if self.provider.uses_carpai_compaction() {
+    |
+
+error[E0599]: no method named `uses_jcode_compaction` found for struct `std::sync::Arc<(dyn carpai_provider_core::Provider + 'static)>` in the current scope
+   --> src\agent.rs:654:31
+    |
+654 |             if !self.provider.uses_jcode_compaction() && self.session.compaction.is_none() {
+    |                               ^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `uses_carpai_compaction` with a similar name
+    |
+654 -             if !self.provider.uses_jcode_compaction() && self.session.compaction.is_none() {
+654 +             if !self.provider.uses_carpai_compaction() && self.session.compaction.is_none() {
+    |
+
+error[E0308]: mismatched types
+    --> src\tool\codesearch.rs:118:73
+     |
+ 118 |                 && let Ok(parsed) = serde_json::from_str::<McpResponse>(data)
+     |                                     ----------------------------------- ^^^^ expected `&str`, found `String`
+     |                                     |
+     |                                     arguments to this function are incorrect
+     |
+note: function defined here
+    --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde_json-1.0.149\src\de.rs:2699:8
+     |
+2699 | pub fn from_str<'a, T>(s: &'a str) -> Result<T>
+     |        ^^^^^^^^
+help: consider borrowing here
+     |
+ 118 |                 && let Ok(parsed) = serde_json::from_str::<McpResponse>(&data)
+     |                                                                         +
+
+error[E0609]: no field `scanned_jcode_sessions` on type `SessionSearchReport`
+   --> src\tool\session_search.rs:544:20
+    |
+544 |             report.scanned_jcode_sessions = files.len();
+    |                    ^^^^^^^^^^^^^^^^^^^^^^ unknown field
+    |
+help: a field with a similar name exists
+    |
+544 -             report.scanned_jcode_sessions = files.len();
+544 +             report.scanned_carpai_sessions = files.len();
+    |
+
+error[E0609]: no field `candidate_jcode_sessions` on type `SessionSearchReport`
+   --> src\tool\session_search.rs:561:24
+    |
+561 |                 report.candidate_jcode_sessions = candidates.len();
+    |                        ^^^^^^^^^^^^^^^^^^^^^^^^ unknown field
+    |
+help: a field with a similar name exists
+    |
+561 -                 report.candidate_jcode_sessions = candidates.len();
+561 +                 report.candidate_carpai_sessions = candidates.len();
+    |
+
+error[E0308]: mismatched types
+   --> src\tool\mod.rs:430:9
+    |
+429 |     fn estimate_tokens(s: &str) -> usize {
+    |                                    ----- expected `usize` because of return type
+430 |         crate::util::estimate_tokens(s)
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `usize`, found `u64`
+    |
+help: you can convert a `u64` to a `usize` and panic if the converted value doesn't fit
+    |
+430 |         crate::util::estimate_tokens(s).try_into().unwrap()
+    |                                        ++++++++++++++++++++
+
+error[E0063]: missing field `title` in initializer of `session::Session`
+   --> src\session.rs:719:27
+    |
+719 |         let mut session = Self {
+    |                           ^^^^ missing `title`
+
+error[E0599]: no variant, associated function, or constant named `Jcode` found for enum `carpai_provider_metadata::LoginProviderTarget` in the current scope
+ --> src\cli\auth_test/probes.rs:9:55
+  |
+9 |         crate::provider_catalog::LoginProviderTarget::Jcode => {
+  |                                                       ^^^^^ variant, associated function, or constant not found in `carpai_provider_metadata::LoginProviderTarget`
+
+error[E0599]: no variant, associated function, or constant named `Jcode` found for enum `carpai_provider_metadata::LoginProviderTarget` in the current scope
+   --> src\cli\provider_init.rs:254:30
+    |
+254 |         LoginProviderTarget::Jcode => Some(ProviderChoice::Jcode),
+    |                              ^^^^^ variant, associated function, or constant not found in `carpai_provider_metadata::LoginProviderTarget`
+
+error[E0599]: no associated function or constant named `default` found for struct `CliFlags` in the current scope
+  --> src\cli\claude_compat.rs:75:30
+   |
+75 |             flags: CliFlags::default(),
+   |                              ^^^^^^^ associated function or constant not found in `CliFlags`
+   |
+  ::: src\cli\cli_flags.rs:6:1
+   |
+ 6 | pub struct CliFlags {
+   | ------------------- associated function or constant `default` not found for this struct
+   |
+note: if you're trying to build a new `CliFlags`, consider using `CliFlags::parse` which returns `CliFlags`
+  --> src\cli\cli_flags.rs:13:5
+   |
+13 |     pub fn parse() -> Self {
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   = help: items from traits can only be used if the trait is implemented and in scope
+   = note: the following traits define an item `default`, perhaps you need to implement one of them:
+           candidate #1: `std::default::Default`
+           candidate #2: `tinyvec::array::Array`
+
+error[E0609]: no field `print_mode` on type `CliFlags`
+  --> src\cli\claude_compat.rs:88:20
+   |
+88 |         self.flags.print_mode
+   |                    ^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `verbose`, `quiet`, `help`
+
+error[E0609]: no field `continue_session` on type `CliFlags`
+  --> src\cli\claude_compat.rs:93:20
+   |
+93 |         self.flags.continue_session
+   |                    ^^^^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `verbose`, `quiet`, `help`
+
+error[E0609]: no field `resume_session` on type `CliFlags`
+  --> src\cli\claude_compat.rs:98:20
+   |
+98 |         self.flags.resume_session.as_deref()
+   |                    ^^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `verbose`, `quiet`, `help`
+
+error[E0599]: no method named `uses_server_or_replay_metadata` found for reference `&App` in the current scope
+    --> src\tui\app.rs:1363:17
+     |
+1363 |         if self.uses_server_or_replay_metadata() {
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method not found in `&App`
+
+error[E0599]: no method named `uses_server_or_replay_metadata` found for reference `&App` in the current scope
+    --> src\tui\app.rs:1373:17
+     |
+1373 |         if self.uses_server_or_replay_metadata() {
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method not found in `&App`
+
+error[E0599]: no method named `uses_jcode_compaction` found for struct `provider::MultiProvider` in the current scope
+   --> src\provider\jcode.rs:205:20
+    |
+205 |         self.inner.uses_jcode_compaction()
+    |                    ^^^^^^^^^^^^^^^^^^^^^
+    |
+   ::: src\provider\mod.rs:101:1
+    |
+101 | pub struct MultiProvider {
+    | ------------------------ method `uses_jcode_compaction` not found for this struct
+    |
+help: there is a method `uses_carpai_compaction` with a similar name
+    |
+205 -         self.inner.uses_jcode_compaction()
+205 +         self.inner.uses_carpai_compaction()
+    |
+
+error[E0308]: mismatched types
+    --> src\provider\openrouter_sse_stream.rs:312:60
+     |
+ 312 |             let parsed: Value = match serde_json::from_str(data) {
+     |                                       -------------------- ^^^^ expected `&str`, found `String`
+     |                                       |
+     |                                       arguments to this function are incorrect
+     |
+note: function defined here
+    --> C:\Users\lenovo\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde_json-1.0.149\src\de.rs:2699:8
+     |
+2699 | pub fn from_str<'a, T>(s: &'a str) -> Result<T>
+     |        ^^^^^^^^
+help: consider borrowing here
+     |
+ 312 |             let parsed: Value = match serde_json::from_str(&data) {
+     |                                                            +
+
+error[E0308]: mismatched types
+   --> src\provider\openrouter_sse_stream.rs:319:58
+    |
+319 |                         truncated_stream_payload_context(data)
+    |                         -------------------------------- ^^^^ expected `&str`, found `String`
+    |                         |
+    |                         arguments to this function are incorrect
+    |
+note: function defined here
+   --> src\provider\openrouter_sse_stream.rs:3:4
+    |
+  3 | fn truncated_stream_payload_context(data: &str) -> String {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ ----------
+help: consider borrowing here
+    |
+319 |                         truncated_stream_payload_context(&data)
+    |                                                          +
+
+error[E0599]: no method named `uses_jcode_compaction` found for struct `std::sync::Arc<BedrockProvider>` in the current scope
+    --> src\provider\mod.rs:1565:28
+     |
+1565 |                 .map(|o| o.uses_jcode_compaction())
+     |                            ^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `uses_carpai_compaction` with a similar name
+     |
+1565 -                 .map(|o| o.uses_jcode_compaction())
+1565 +                 .map(|o| o.uses_carpai_compaction())
+     |
+
+error[E0599]: no method named `uses_jcode_compaction` found for struct `std::sync::Arc<ClaudeProvider>` in the current scope
+    --> src\provider\mod.rs:1581:36
+     |
+1581 |                         .map(|c| c.uses_jcode_compaction())
+     |                                    ^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `uses_carpai_compaction` with a similar name
+     |
+1581 -                         .map(|c| c.uses_jcode_compaction())
+1581 +                         .map(|c| c.uses_carpai_compaction())
+     |
+
+error[E0599]: no method named `uses_jcode_compaction` found for struct `std::sync::Arc<provider::openai::OpenAIProvider>` in the current scope
+    --> src\provider\mod.rs:1587:28
+     |
+1587 |                 .map(|o| o.uses_jcode_compaction())
+     |                            ^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `uses_carpai_compaction` with a similar name
+     |
+1587 -                 .map(|o| o.uses_jcode_compaction())
+1587 +                 .map(|o| o.uses_carpai_compaction())
+     |
+
+error[E0599]: no method named `uses_jcode_compaction` found for struct `std::sync::Arc<CopilotApiProvider>` in the current scope
+    --> src\provider\mod.rs:1591:28
+     |
+1591 |                 .map(|o| o.uses_jcode_compaction())
+     |                            ^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `uses_carpai_compaction` with a similar name
+     |
+1591 -                 .map(|o| o.uses_jcode_compaction())
+1591 +                 .map(|o| o.uses_carpai_compaction())
+     |
+
+error[E0599]: no method named `uses_jcode_compaction` found for struct `std::sync::Arc<AntigravityProvider>` in the current scope
+    --> src\provider\mod.rs:1595:28
+     |
+1595 |                 .map(|o| o.uses_jcode_compaction())
+     |                            ^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `uses_carpai_compaction` with a similar name
+     |
+1595 -                 .map(|o| o.uses_jcode_compaction())
+1595 +                 .map(|o| o.uses_carpai_compaction())
+     |
+
+error[E0599]: no method named `uses_jcode_compaction` found for struct `std::sync::Arc<GeminiProvider>` in the current scope
+    --> src\provider\mod.rs:1599:28
+     |
+1599 |                 .map(|o| o.uses_jcode_compaction())
+     |                            ^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `uses_carpai_compaction` with a similar name
+     |
+1599 -                 .map(|o| o.uses_jcode_compaction())
+1599 +                 .map(|o| o.uses_carpai_compaction())
+     |
+
+error[E0599]: no method named `uses_jcode_compaction` found for struct `std::sync::Arc<CursorCliProvider>` in the current scope
+    --> src\provider\mod.rs:1603:28
+     |
+1603 |                 .map(|o| o.uses_jcode_compaction())
+     |                            ^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `uses_carpai_compaction` with a similar name
+     |
+1603 -                 .map(|o| o.uses_jcode_compaction())
+1603 +                 .map(|o| o.uses_carpai_compaction())
+     |
+
+error[E0599]: no method named `uses_jcode_compaction` found for struct `std::sync::Arc<provider::openrouter::OpenRouterProvider>` in the current scope
+    --> src\provider\mod.rs:1608:28
+     |
+1608 |                 .map(|o| o.uses_jcode_compaction())
+     |                            ^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `uses_carpai_compaction` with a similar name
+     |
+1608 -                 .map(|o| o.uses_jcode_compaction())
+1608 +                 .map(|o| o.uses_carpai_compaction())
+     |
+
+warning: unused import: `futures::StreamExt`
+  --> src\tui\app.rs:28:5
+   |
+28 | use futures::StreamExt;
+   |     ^^^^^^^^^^^^^^^^^^
+
+error[E0382]: borrow of moved value: `best_decision`
+   --> src\permissions\enhanced.rs:251:25
+    |
+172 |         let mut best_decision = PermissionDecision::Allow;
+    |             ----------------- move occurs because `best_decision` has type `permissions::enhanced::PermissionDecision`, which does not implement the `Copy` trait
+...
+248 |             decision: best_decision,
+    |                       ------------- value moved here
+...
+251 |             was_denied: best_decision == PermissionDecision::Deny,
+    |                         ^^^^^^^^^^^^^ value borrowed here after move
+    |
+help: consider cloning the value if the performance cost is acceptable
+    |
+248 |             decision: best_decision.clone(),
+    |                                    ++++++++
+
+warning: unused variable: `input`
+  --> src\tool\lifecycle.rs:67:36
+   |
+67 |     async fn validate_input(&self, input: &Value) -> ValidationResult {
+   |                                    ^^^^^ help: if this is intentional, prefix it with an underscore: `_input`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `input`
+  --> src\tool\lifecycle.rs:86:39
+   |
+86 |     async fn check_permissions(&self, input: &Value) -> PermissionResult {
+   |                                       ^^^^^ help: if this is intentional, prefix it with an underscore: `_input`
+
+warning: unused variable: `input`
+  --> src\tool\lifecycle.rs:92:32
+   |
+92 |     fn tool_use_summary(&self, input: &Value) -> Option<String> {
+   |                                ^^^^^ help: if this is intentional, prefix it with an underscore: `_input`
+
+warning: unused variable: `messages`
+ --> src\tui\app\state_ui_storage.rs:5:52
+  |
+5 | pub(crate) fn compact_display_messages_for_storage(messages: &mut [DisplayMessage]) {
+  |                                                    ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_messages`
+
+warning: unused variable: `message`
+  --> src\tui\ui_blocks_integration.rs:18:34
+   |
+18 | pub fn message_to_command_blocks(message: &SimpleMessage) -> Vec<CommandBlock> {
+   |                                  ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_message`
+
+warning: unused variable: `signature`
+   --> src\tdd\mod.rs:372:13
+    |
+372 |         let signature = Self::extract_signature(&content, function_name)?;
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_signature`
+
+Some errors have detailed explanations: E0061, E0063, E0277, E0308, E0382, E0432, E0433, E0560, E0599...
+For more information about an error, try `rustc --explain E0061`.
+warning: `carpai` (lib) generated 42 warnings
+warning: carpai@1.0.0: protoc found at: D:\studying\Codecargo\CarpAI\target\protoc-bin\bin\protoc.exe
+error: could not compile `carpai` (lib) due to 75 previous errors; 42 warnings emitted

@@ -1537,6 +1537,7 @@ dependencies = [
  "carpai-lock-manager",
  "carpai-lsp",
  "carpai-mcp-advanced",
+ "carpai-media",
  "carpai-memory-types",
  "carpai-message-types",
  "carpai-micro-ci",
@@ -1552,6 +1553,7 @@ dependencies = [
  "carpai-provider-openai",
  "carpai-provider-openrouter",
  "carpai-sdk",
+ "carpai-security",
  "carpai-selfdev-types",
  "carpai-server",
  "carpai-session-types",
@@ -2258,6 +2260,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "carpai-media"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "carpai-memory-types"
 version = "0.1.0"
 dependencies = [
@@ -2571,6 +2586,19 @@ dependencies = [
  "web-sys",
  "wiremock",
  "zeroize",
+]
+
+[[package]]
+name = "carpai-security"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "md5",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

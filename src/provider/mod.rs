@@ -1562,7 +1562,7 @@ impl Provider for MultiProvider {
                 .unwrap_or(false),
             ActiveProvider::Bedrock => self
                 .bedrock_provider()
-                .map(|o| o.uses_jcode_compaction())
+                .map(|o| o.supports_compaction())
                 .unwrap_or(false),
             ActiveProvider::OpenRouter => self
                 .openrouter_provider()
@@ -1578,34 +1578,34 @@ impl Provider for MultiProvider {
                     true
                 } else {
                     self.claude_provider()
-                        .map(|c| c.uses_jcode_compaction())
+                        .map(|c| c.supports_compaction())
                         .unwrap_or(false)
                 }
             }
             ActiveProvider::OpenAI => self
                 .openai_provider()
-                .map(|o| o.uses_jcode_compaction())
+                .map(|o| o.supports_compaction())
                 .unwrap_or(false),
             ActiveProvider::Copilot => self
                 .copilot_provider()
-                .map(|o| o.uses_jcode_compaction())
+                .map(|o| o.supports_compaction())
                 .unwrap_or(false),
             ActiveProvider::Antigravity => self
                 .antigravity_provider()
-                .map(|o| o.uses_jcode_compaction())
+                .map(|o| o.supports_compaction())
                 .unwrap_or(false),
             ActiveProvider::Gemini => self
                 .gemini_provider()
-                .map(|o| o.uses_jcode_compaction())
+                .map(|o| o.supports_compaction())
                 .unwrap_or(false),
             ActiveProvider::Cursor => self
                 .cursor_provider()
-                .map(|o| o.uses_jcode_compaction())
+                .map(|o| o.supports_compaction())
                 .unwrap_or(false),
             ActiveProvider::Bedrock => false,
             ActiveProvider::OpenRouter => self
                 .openrouter_provider()
-                .map(|o| o.uses_jcode_compaction())
+                .map(|o| o.supports_compaction())
                 .unwrap_or(false),
         }
     }

@@ -202,7 +202,7 @@ impl Provider for CarpaiProvider {
     }
 
     fn uses_jcode_compaction(&self) -> bool {
-        self.inner.uses_jcode_compaction()
+        self.inner.supports_compaction()
     }
 
     async fn native_compact(

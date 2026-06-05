@@ -62,7 +62,7 @@ impl Agent {
         reason: &str,
         detail: EnvSnapshotDetail,
     ) -> EnvSnapshot {
-        let (jcode_git_hash, jcode_git_dirty) = match detail {
+        let (carpai_git_hash, carpai_git_dirty) = match detail {
             EnvSnapshotDetail::Full => JCODE_REPO_SOURCE_STATE.clone(),
             EnvSnapshotDetail::Minimal => (None, None),
         };
@@ -83,8 +83,8 @@ impl Agent {
             provider: self.provider.name().to_string(),
             model: self.provider.model().to_string(),
             carpai_version: env!("CARPAI_VERSION").to_string(),
-            jcode_git_hash,
-            jcode_git_dirty,
+            carpai_git_hash,
+            carpai_git_dirty,
             os: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),
             pid: std::process::id(),

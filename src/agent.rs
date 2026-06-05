@@ -571,7 +571,7 @@ impl Agent {
     }
 
     fn messages_for_provider(&mut self) -> (Vec<Message>, Option<CompactionEvent>) {
-        if self.provider.uses_jcode_compaction() || self.session.compaction.is_some() {
+        if self.provider.supports_compaction() || self.session.compaction.is_some() {
             let compaction = self.registry.compaction();
             match compaction.try_write() {
                 Some(mut manager) => {
@@ -579,7 +579,7 @@ impl Agent {
                         manager.discard_oversized_openai_native_compaction();
                     let messages = {
                         let all_messages = self.session.provider_messages();
-                        if self.provider.uses_jcode_compaction() {
+                        if self.provider.supports_compaction() {
                             let action =
                                 manager.ensure_context_fits(all_messages, self.provider.clone());
                             match action {
@@ -602,7 +602,7 @@ impl Agent {
                         }
                         manager.messages_for_api_with(all_messages)
                     };
-                    let event = if self.provider.uses_jcode_compaction() {
+                    let event = if self.provider.supports_compaction() {
                         manager.take_compaction_event()
                     } else {
                         None
@@ -651,7 +651,7 @@ impl Agent {
         }
 
         let fast_snapshot =
-            if !self.provider.uses_jcode_compaction() && self.session.compaction.is_none() {
+            if !self.provider.supports_compaction() && self.session.compaction.is_none() {
                 let previous_count = self.cache_tracker.previous_message_count();
                 let prefix_hashes = self.session.provider_message_prefix_hashes();
                 let current_count = prefix_hashes.len();

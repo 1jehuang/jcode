@@ -32,13 +32,14 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use super::sub_agent::{SubAgentConfig, SubAgentId};
+use super::sub_agent::SubAgentId;
 
 // ═══════════════════════════════════════════════════════════════
 // Level 0: Pooled Agent Reuse
@@ -179,6 +180,7 @@ impl AgentPool {
             agent.static_system_prompt = system_prompt.to_string();
 
             let id = agent.id;
+            let reuse = agent.reuse_count;
             self.busy.push(agent);
 
             {
@@ -186,7 +188,7 @@ impl AgentPool {
                 stats.total_reused += 1;
             }
 
-            debug!("[AgentPool] Reused agent {} (reuse #{})", id, agent.reuse_count);
+            debug!("[AgentPool] Reused agent {} (reuse #{})", id, reuse);
             return id;
         }
 
@@ -269,15 +271,12 @@ impl AgentPool {
         agent.last_idle_since = Some(Instant::now());
         self.idle.push(agent);
 
-        {
-            let stats = self.stats.read().await;
-            debug!(
-                "[AgentPool] Released agent {} back to idle pool (idle={}/{})",
-                agent_id,
-                self.idle.len(),
-                self.config.max_pool_size
-            );
-        }
+        debug!(
+            "[AgentPool] Released agent {} back to idle pool (idle={}/{})",
+            agent_id,
+            self.idle.len(),
+            self.config.max_pool_size
+        );
     }
 
     /// 预热：预初始化Agent到warming池
@@ -366,15 +365,15 @@ impl AgentPool {
                     _ = tokio::time::sleep(interval) => {
                         self.gc().await;
                     }
-                    Ok(true) = gc_rx.changed() => {
+                    _ = gc_rx.changed() => {
                         info!("[AgentPool] GC loop shutting down");
                         break;
                     }
-                    _ = gc_rx.changed() => {}
                 }
             }
         })
     }
+
 
     /// 获取池统计
     pub async fn get_stats(&self) -> PoolStats {
@@ -951,8 +950,8 @@ impl WorktreeManager {
             },
         };
 
-        let wt = &active[idx];
-        let has_changes = self.check_worktree_changes(&wt.path);
+        let wt_path = active[idx].path.clone();
+        let has_changes = self.check_worktree_changes(&wt_path);
 
         if has_changes {
             if self.config.preserve_dirty {
@@ -961,14 +960,14 @@ impl WorktreeManager {
                     let mut stats = self.stats.write().await;
                     stats.current_dirty += 1;
                 }
-                info!("[Worktree] Preserving dirty worktree: {}", wt.path.display());
+                info!("[Worktree] Preserving dirty worktree: {}", wt_path.display());
                 return WorktreeResult {
                     success: true,
                     worktree: Some(active[idx].clone()),
                     error: None,
                     path_notice: Some(format!(
                         "Worktree {} has uncommitted changes. Preserved for review at: {}",
-                        slug, wt.path.display()
+                        slug, wt_path.display()
                     )),
                     has_changes: Some(true),
                 };
@@ -977,14 +976,14 @@ impl WorktreeManager {
 
         // 无修改（或不保留脏树）→ 清理
         if self.config.auto_cleanup {
-            let _ = self.git_worktree_remove(&wt.path);
+            let _ = self.git_worktree_remove(&wt_path);
             active[idx].status = WorktreeStatus::Clean;
             {
                 let mut stats = self.stats.write().await;
                 stats.total_cleaned += 1;
                 stats.current_clean += 1;
             }
-            info!("[Worktree] Cleaned: {}", wt.path.display());
+            info!("[Worktree] Cleaned: {}", wt_path.display());
         }
 
         WorktreeResult {
@@ -1174,11 +1173,10 @@ impl WorktreeManager {
                     _ = tokio::time::sleep(interval) => {
                         self.cleanup_expired().await;
                     }
-                    Ok(true) = gc_rx.changed() => {
+                    _ = gc_rx.changed() => {
                         info!("[Worktree] GC loop shutting down");
                         break;
                     }
-                    _ = gc_rx.changed() => {}
                 }
             }
         })
@@ -1231,6 +1229,34 @@ impl PartialEq for IsolationLevel {
     }
 }
 impl Eq for IsolationLevel {}
+
+// Manual Serialize/Deserialize for IsolationLevel (skip runtime-only fields)
+impl Serialize for IsolationLevel {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let name = match self {
+            IsolationLevel::Pooled => "pooled",
+            IsolationLevel::InProcess => "in_process",
+            IsolationLevel::Worktree => "worktree",
+            IsolationLevel::Remote { .. } => "remote",
+            IsolationLevel::Sandbox { .. } => "sandbox",
+        };
+        s.serialize_str(name)
+    }
+}
+
+impl<'de> Deserialize<'de> for IsolationLevel {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        match s.as_str() {
+            "pooled" => Ok(IsolationLevel::Pooled),
+            "in_process" => Ok(IsolationLevel::InProcess),
+            "worktree" => Ok(IsolationLevel::Worktree),
+            "remote" => Ok(IsolationLevel::Remote { dispatcher: Arc::new(RemoteAgentDispatcher::new(RemoteConfig::default())) }),
+            "sandbox" => Ok(IsolationLevel::Sandbox { config: SandboxConfig::default() }),
+            _ => Err(serde::de::Error::custom(format!("unknown isolation level: {}", s))),
+        }
+    }
+}
 
 /// 统一 Agent 隔离引擎
 pub struct AgentIsolationEngine {
@@ -1315,7 +1341,11 @@ impl AgentIsolationEngine {
     }
 
     pub async fn pool_stats(&self) -> Option<PoolStats> {
-        self.agent_pool.as_ref().map(|p| p.get_stats())
+        if let Some(ref pool) = self.agent_pool {
+            Some(pool.get_stats().await)
+        } else {
+            None
+        }
     }
 
     pub async fn cache_summary(&self, parent_bytes: usize) -> CacheSummary {
@@ -1323,7 +1353,11 @@ impl AgentIsolationEngine {
     }
 
     pub async fn worktree_stats(&self) -> Option<WorktreeStats> {
-        self.worktree_manager.as_ref().map(|m| m.get_stats())
+        if let Some(ref mgr) = self.worktree_manager {
+            Some(mgr.get_stats().await)
+        } else {
+            None
+        }
     }
 }
 
@@ -1493,25 +1527,16 @@ impl Default for RemoteConfig {
 /// 远程节点信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteNode {
-    /// 节点 ID
     pub node_id: String,
-    /// 节点地址 (host:port)
     pub addr: String,
-    /// GPU 设备列表
     pub gpu_devices: Vec<GpuDevice>,
-    /// 当前负载（活跃任务数）
     pub active_tasks: usize,
-    /// 最大并发任务数
     pub max_tasks: usize,
-    /// 网络延迟（ms）
     pub latency_ms: u64,
-    /// 节点角色
     pub role: NodeRole,
-    /// 最后心跳时间
+    #[serde(skip)]
     pub last_heartbeat: Option<std::time::Instant>,
-    /// 是否在线
     pub online: bool,
-    /// 自定义标签
     pub tags: HashMap<String, String>,
 }
 
@@ -1605,24 +1630,24 @@ pub struct RemoteTaskResult {
 }
 
 /// RemoteAgentDispatcher — Level 4 Remote GPU 感知调度
-///
-/// 连接 AgentIsolationEngine 到 CarpAI 的分布式基础设施:
-/// - Swarm: CommSpawn/CommAssignNext 协议
-/// - UnifiedScheduler: GPU-aware 节点选择
-/// - ChannelIndex: pub/sub Agent间通信
 pub struct RemoteAgentDispatcher {
     config: RemoteConfig,
-    /// 已知的远程节点
     nodes: Arc<RwLock<Vec<RemoteNode>>>,
-    /// 会话到节点的映射（SessionAffinity）
     session_affinity: Arc<RwLock<HashMap<String, String>>>,
-    /// 活跃的远程任务
     active_tasks: Arc<RwLock<HashMap<String, RemoteTaskHandle>>>,
-    /// 统计
     stats: Arc<RwLock<RemoteStats>>,
-    /// 节点发现通道
     node_discovery: Option<tokio::sync::mpsc::Sender<RemoteNode>>,
+    #[allow(dead_code)]
     node_discovery_rx: tokio::sync::Mutex<Option<tokio::sync::mpsc::Receiver<RemoteNode>>>,
+}
+
+impl std::fmt::Debug for RemoteAgentDispatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteAgentDispatcher")
+            .field("config", &self.config)
+            .field("node_count", &self.nodes.try_read().map(|n| n.len()).unwrap_or(0))
+            .finish()
+    }
 }
 
 /// 远程任务句柄

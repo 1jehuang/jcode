@@ -541,7 +541,7 @@ fn search_sessions_blocking(
                 files.truncate(options.max_scan_sessions);
                 report.truncated = true;
             }
-            report.scanned_jcode_sessions = files.len();
+            report.scanned_carpai_sessions = files.len();
 
             if !options.include_current {
                 files.retain(|candidate| candidate.session_id_hint != options.current_session_id);
@@ -558,7 +558,7 @@ fn search_sessions_blocking(
                     .flat_map(|outcome| outcome.candidates)
                     .collect();
                 candidates.sort_unstable_by(|a, b| b.mtime.cmp(&a.mtime));
-                report.candidate_jcode_sessions = candidates.len();
+                report.candidate_carpai_sessions = candidates.len();
                 if candidates.len() > MAX_DESERIALIZE {
                     candidates.truncate(MAX_DESERIALIZE);
                     report.truncated = true;
