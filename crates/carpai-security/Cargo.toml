@@ -13,3 +13,5 @@ anyhow = "1"
 thiserror = "1"
 md5 = "0.7"
 regex = "1"
+chrono = { version = "0.4", features = ["serde"] }
+hostname = "0.3"

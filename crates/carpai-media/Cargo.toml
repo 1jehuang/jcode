@@ -5,10 +5,19 @@ edition = "2024"
 description = "CarpAI Media Analysis — 图片/音频/视频/图表/网页多模态分析引擎"
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio = { version = "1", features = ["process"] }
-tracing = "0.1"
-anyhow = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+anyhow = { workspace = true }
 base64 = "0.22"
 futures = "0.3"
+
+# Media processing (optional — install system deps first)
+# See docs/MEDIA_DEPS.md for setup instructions
+image = { version = "0.25", features = ["png", "jpeg", "webp"], optional = true }
+
+[features]
+default = []
+# Full media support (requires system libs: ffmpeg, tesseract, whisper.cpp)
+media-full = ["dep:image"]

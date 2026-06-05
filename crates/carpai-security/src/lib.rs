@@ -14,5 +14,7 @@
 pub mod l3_baseline;
 pub mod waf;
 pub mod ddos;
+pub mod ids;
+pub mod siem;
 pub mod audit_chain;
 pub mod encryption;
