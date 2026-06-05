@@ -35,7 +35,7 @@ pub async fn wrap_api_call<F, Fut, T>(
 where
     F: FnOnce() -> Fut + Send,
     Fut: std::future::Future<Output = Result<T, String>> + Send,
-    T: Send + 'static,
+    T: Send + serde::Serialize + serde::de::DeserializeOwned + 'static,
 {
     if !is_concurrency_enabled() {
         return f().await;

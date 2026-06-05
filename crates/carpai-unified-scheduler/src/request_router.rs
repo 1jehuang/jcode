@@ -33,6 +33,8 @@ pub trait RoutingStrategy: Send + Sync {
     fn bind_session(&self, _session_id: &str, _node_id: NodeId) {}
     /// 解绑 session（仅 SessionAffinity 生效）
     fn unbind_session(&self, _session_id: &str) {}
+    /// 查询 session 绑定的节点（仅 SessionAffinity 生效）
+    fn check_affinity(&self, _session_id: &str) -> Option<NodeId> { None }
 }
 
 /// 请求路由器 — Phase 2 主入口
