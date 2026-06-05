@@ -1,1 +1,2 @@
-﻿pub use carpai_core::env::*;
+//! Environment utilities stub
+pub fn load_env() {}

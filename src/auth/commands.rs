@@ -1,6 +1,6 @@
 use std::sync::OnceLock;
 
-use super::COMMAND_EXISTS_CACHE;
+// use super::COMMAND_EXISTS_CACHE; // stub
 
 pub(crate) fn command_exists(command: &str) -> bool {
     let command = command.trim();

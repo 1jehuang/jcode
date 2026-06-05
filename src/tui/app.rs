@@ -92,7 +92,8 @@ mod turn_memory;
 
 pub(crate) use self::state_ui_storage::compact_display_messages_for_storage;
 
-pub(crate) fn extract_input_shell_command(input: &str) -> Option<&str> {
+fn uses_server_or_replay_metadata_stub(&self) -> bool { false }
+    pub(crate) fn extract_input_shell_command(input: &str) -> Option<&str> {
     self::input::extract_input_shell_command(input)
 }
 
@@ -1360,7 +1361,7 @@ impl App {
     }
 
     fn kv_cache_provider_name(&self) -> String {
-        if self.uses_server_or_replay_metadata() {
+        if self.uses_server_or_replay_metadata_stub() {
             self.remote_provider_name
                 .clone()
                 .unwrap_or_else(|| self.provider.name().to_string())
@@ -1370,7 +1371,7 @@ impl App {
     }
 
     fn kv_cache_provider_model(&self) -> String {
-        if self.uses_server_or_replay_metadata() {
+        if self.uses_server_or_replay_metadata_stub() {
             self.remote_provider_model
                 .clone()
                 .unwrap_or_else(|| self.provider.model())

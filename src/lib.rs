@@ -368,6 +368,7 @@ pub mod prompt;
 pub mod restart_snapshot;
 pub mod runtime_memory_log;
 pub mod safety;
+#[cfg(feature = "server")]
 pub use carpai_server::server;
 pub mod sidecar;
 pub mod soft_interrupt_store;
