@@ -1,21 +1,13 @@
 apiVersion: v2
 name: carpai
-description: CarpAI - AI-powered coding assistant server with multi-tenant, distributed inference, and enterprise features
+description: CarpAI Server — Enterprise AI Programming Platform
 type: application
-version: 0.1.0
-appVersion: latest
-kubeVersion: ">=1.24.0-0"
+version: 1.0.0
+appVersion: "1.0.0"
 keywords:
-  - carpai
   - ai
-  - coding-assistant
   - llm
-  - enterprise
-home: https://github.com/juming75/CarpAI
-sources:
-  - https://github.com/juming75/CarpAI
+  - coding-agent
+  - distributed-inference
 maintainers:
   - name: CarpAI Team
-    email: team@carpai.dev
-    url: https://carpai.dev
-icon: https://carpai.dev/icon.png

@@ -8,6 +8,7 @@
 
 pub mod rate_limiter;
 pub mod api_key_validator;
+pub mod startup;
 pub mod password_hasher;
 pub mod sql_safety;
 
