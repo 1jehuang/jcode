@@ -41,6 +41,7 @@ pub mod conflict_resolution;
 pub mod cross_region;
 #[cfg(feature = "cross-region-sync")]
 pub mod cross_region_sync;
+pub mod federation;
 pub mod goap_planner;
 pub mod gpu_discovery;
 pub mod gpu_load_balancer;
