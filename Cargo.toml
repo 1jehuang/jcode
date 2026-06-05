@@ -251,6 +251,10 @@ path = "tests/benchmarks/kv_cache_cost.rs"
 name = "carpai_e2e"
 path = "tests/carpai_e2e_main.rs"
 
+[[test]]
+name = "integration"
+path = "tests/integration_tests.rs"
+
 [[bin]]
 name = "carpai-grpc"
 path = "src/bin/carpai-grpc.rs"

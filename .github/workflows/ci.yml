@@ -2,72 +2,61 @@ name: CarpAI CI
 
 on:
   push:
-    branches: [master, release/*]
+    branches: [master, main]
   pull_request:
-    branches: [master]
+    branches: [master, main]
 
 env:
   CARGO_TERM_COLOR: always
-  PROTOC_VERSION: "28.0"
-  SCCACHE_VERSION: "0.9.1"
+  RUST_BACKTRACE: 1
 
 jobs:
   check:
+    name: cargo check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          toolchain: stable
-      - name: Setup sccache (2-10x compile speed)
-        uses: mozilla-actions/sccache-action@v0.0.8
-      - name: Configure sccache
-        run: |
-          echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV
-          echo "SCCACHE_GHA_ENABLED=true" >> $GITHUB_ENV
-      - name: Install protoc
-        run: |
-          curl -LO https://github.com/protocolbuffers/protobuf/releases/download/v${{ env.PROTOC_VERSION }}/protoc-${{ env.PROTOC_VERSION }}-linux-x86_64.zip
-          unzip protoc-${{ env.PROTOC_VERSION }}-linux-x86_64.zip -d $HOME/.local
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
-      - name: cargo check (core)
-        run: cargo check -p carpai-core
-      - name: cargo check (server)
-        run: cargo check -p carpai-server
-      - name: cargo check (cli)
-        run: cargo check -p carpai-cli
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: Swatinem/rust-cache@v2
+    - run: cargo check --workspace --all-features
 
   test:
+    name: cargo test
     needs: check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.8
-      - name: Configure sccache
-        run: echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV
-      - name: Install protoc & nextest
-        run: |
-          curl -LO https://github.com/protocolbuffers/protobuf/releases/download/v${{ env.PROTOC_VERSION }}/protoc-${{ env.PROTOC_VERSION }}-linux-x86_64.zip
-          unzip protoc-${{ env.PROTOC_VERSION }}-linux-x86_64.zip -d $HOME/.local
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
-          curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C $HOME/.local/bin
-      - name: cargo nextest (core)
-        run: cargo nextest run -p carpai-core --lib --no-fail-fast
-      - name: cargo nextest (server)
-        run: cargo nextest run -p carpai-server --lib --no-fail-fast
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: Swatinem/rust-cache@v2
+    - run: cargo test --workspace -- --nocapture
 
-  bench:
-    needs: test
+  clippy:
+    name: cargo clippy
+    needs: check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - name: Install protoc
-        run: |
-          curl -LO https://github.com/protocolbuffers/protobuf/releases/download/v${{ env.PROTOC_VERSION }}/protoc-${{ env.PROTOC_VERSION }}-linux-x86_64.zip
-          unzip protoc-${{ env.PROTOC_VERSION }}-linux-x86_64.zip -d $HOME/.local
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
-      - name: cargo bench (baseline)
-        run: cargo bench --bench performance_baseline -- --output-format bencher
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: Swatinem/rust-cache@v2
+    - run: cargo clippy --workspace -- -D warnings
+
+  stress:
+    name: stress tests
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: Swatinem/rust-cache@v2
+    - run: |
+        cargo test -p carpai-tool-core --test stress_test -- --nocapture
+        cargo test -p carpai-tool-core --test concurrency_bench -- --nocapture
+
+  security:
+    name: security audit
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: rustsec/audit-check@v1
+      with:
+        token: ${{ secrets.GITHUB_TOKEN }}
