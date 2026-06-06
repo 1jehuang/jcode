@@ -1,14 +1,17 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Check if protoc is available (env var → PATH → workspace target)
-    let protoc_path = if let Ok(p) = std::env::var("PROTOC") { p } else {
-        let workspace_root = std::path::Path::new(file!()).parent().unwrap().parent().unwrap().parent().unwrap();
-        let workspace_protoc = workspace_root.join("target").join("protoc-bin").join("bin").join("protoc.exe");
-        std::env::set_var("PROTOC", workspace_protoc.to_str().unwrap_or("protoc"));
-        workspace_protoc.to_string_lossy().to_string()
+    // Check if protoc is available — try env var first, then workspace target
+    let protoc_path = if let Ok(p) = std::env::var("PROTOC") {
+        p
+    } else {
+        let workspace = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+            .parent().unwrap().parent().unwrap()
+            .join("target").join("protoc-bin").join("bin").join("protoc.exe");
+        let s = workspace.to_string_lossy().to_string();
+        std::env::set_var("PROTOC", &s);
+        s
     };
 
-    let protoc_available = std::path::Path::new(&protoc_path).exists();
-    if !protoc_available {
+    if !std::path::Path::new(&protoc_path).exists() {
         println!("cargo:warning=carpai-server: protoc not found — skipping proto compilation");
         return Ok(());
     }
