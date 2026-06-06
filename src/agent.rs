@@ -269,6 +269,8 @@ impl Agent {
             false,
         );
         agent.tool_concurrent_enabled = true;
+        // [Wiring] MCP discovery auto-enable
+        crate::agent::remaining_wiring::enable_mcp_discovery_on_agent(&mut agent);
         agent
     }
 
@@ -407,6 +409,7 @@ impl Agent {
             false,
         );
         agent.tool_concurrent_enabled = true;
+        crate::agent::remaining_wiring::enable_mcp_discovery_on_agent(&mut agent);
         agent
     }
 
