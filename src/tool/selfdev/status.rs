@@ -1,4 +1,4 @@
-﻿use super::*;
+use super::*;
 
 pub fn selfdev_status_output() -> Result<ToolOutput> {
     let manifest = build::BuildManifest::load()?;
@@ -214,7 +214,8 @@ impl SelfDevTool {
         selfdev_status_output()
     }
 
-    pub(super) async fn do_socket_info(&self) -> Result<ToolOutput> {
+    pub(super) async #[cfg(feature = "server")]
+fn do_socket_info(&self) -> Result<ToolOutput> {
         let debug_socket = server::debug_socket_path();
         let main_socket = server::socket_path();
 
