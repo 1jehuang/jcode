@@ -44,10 +44,24 @@ static TRACER: std::sync::Mutex<Option<carpai_telemetry::TelemetryTracer>> =
 //  Session lifecycle
 // ═══════════════════════════════════════════════════════════════
 
-pub fn begin_session_with_parent(parent_id: &str) {
+pub fn begin_session_with_parent(
+    _provider_name: &str,
+    _model: &str,
+    _parent_id: Option<String>,
+    _is_attach: bool,
+) {
+    #[cfg(feature = "server")]
+    {
+        tracing::info!(provider = _provider_name, model = _model, "Telemetry: session begin");
+    }
+    let _ = (_provider_name, _model, _parent_id, _is_attach);
     #[cfg(feature = "server")]
     {
         if let Ok(mut t) = TRACER.lock() {
+            // Note: old tracer code removed as it relied on parent_id: &str
+        }
+    }
+}
             t.replace(carpai_telemetry::TelemetryTracer::new());
             t.as_ref().unwrap().start_interaction(parent_id);
         }

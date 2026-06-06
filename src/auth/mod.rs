@@ -19,6 +19,7 @@ pub mod status_types;
 pub mod validation;
 pub mod login_flows;
 pub mod login_diagnostics;
+pub mod account_store;
 
 pub use jwt::{JwtMiddleware, JwtClaims};
 pub use api_key::ApiKeyValidator;
