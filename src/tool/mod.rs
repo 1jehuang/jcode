@@ -427,7 +427,7 @@ impl Registry {
 
     /// Estimate token count for a string (chars / 4, matching compaction heuristic)
     fn estimate_tokens(s: &str) -> usize {
-        crate::util::estimate_tokens(s)
+        crate::util::estimate_tokens(s) as usize
     }
 
     /// Maximum fraction of context budget a single tool output may consume.
