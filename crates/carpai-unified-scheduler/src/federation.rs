@@ -123,7 +123,9 @@ impl FederationScheduler {
                 m.state = MemberState::Suspect;
             }
         });
-        self.members.retain(|m| m.state != MemberState::Dead || self.members.len() <= self.config.max_members);
+        let members_len = self.members.len();
+        let max_members = self.config.max_members;
+        self.members.retain(|m| m.state != MemberState::Dead || members_len <= max_members);
         self.members.clone()
     }
 
