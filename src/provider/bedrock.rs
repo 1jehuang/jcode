@@ -1244,7 +1244,7 @@ impl Provider for BedrockProvider {
         true
     }
 
-    fn uses_jcode_compaction(&self) -> bool {
+    fn uses_carpai_compaction(&self) -> bool {
         true
     }
 

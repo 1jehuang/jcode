@@ -1,4 +1,4 @@
-﻿use super::{EventStream, Provider};
+use super::{EventStream, Provider};
 use crate::auth::copilot as copilot_auth;
 use crate::message::{
     ContentBlock, Message as ChatMessage, Role, StreamEvent, TOOL_OUTPUT_MISSING_TEXT,

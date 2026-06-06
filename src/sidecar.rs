@@ -730,7 +730,7 @@ async fn collect_openai_sse_text(response: reqwest::Response) -> Result<String> 
                 if data == "[DONE]" {
                     return Ok(text);
                 }
-                if let Ok(event) = serde_json::from_str::<SseEvent>(data) {
+                if let Ok(event) = serde_json::from_str::<SseEvent>(&data) {
                     match event.kind.as_str() {
                         "response.output_text.delta" => {
                             if let Some(delta) = event.delta {

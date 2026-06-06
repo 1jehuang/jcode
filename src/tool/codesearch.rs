@@ -115,7 +115,7 @@ impl Tool for CodeSearchTool {
         let response_text = response.text().await?;
         for line in response_text.lines() {
             if let Some(data) = crate::util::sse_data_line(line)
-                && let Ok(parsed) = serde_json::from_str::<McpResponse>(data)
+                && let Ok(parsed) = serde_json::from_str::<McpResponse>(&data)
                 && let Some(result) = parsed.result
                 && let Some(first) = result.content.first()
             {
