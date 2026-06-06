@@ -52,6 +52,7 @@ impl App {
         match (key.code, key.modifiers) {
             (KeyCode::Char('c'), KeyModifiers::CONTROL) => { self.should_quit = true; }
             (KeyCode::Char('f'), KeyModifiers::CONTROL) => { self.toggle_file_tree(); }
+            (KeyCode::Char('d'), KeyModifiers::CONTROL) => { self.toggle_debug_panel(); }
             (KeyCode::Char('?'), KeyModifiers::NONE) | (KeyCode::F(1), _) => { self.toggle_help(); }
             (KeyCode::Enter, _) => {
                 let input = self.input.clone();

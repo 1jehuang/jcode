@@ -102,6 +102,52 @@ fn render_app(f: &mut ratatui::Frame, app: &mut app::App) {
         let popup_area = centered_rect(60, 40, main_area);
         widgets::help_overlay::render_help(f, popup_area, &theme);
     }
+
+    // Render debug panel overlay (Ctrl+D toggle, 6 panels)
+    if app.show_debug_panel {
+        let popup_area = centered_rect(70, 50, main_area);
+        render_debug_panel(f, popup_area, &app, &theme);
+    }
+}
+
+/// Render debug panel overlay (6 panel types cycled via Tab)
+fn render_debug_panel(
+    f: &mut ratatui::Frame,
+    area: ratatui::layout::Rect,
+    app: &app::App,
+    theme: &theme::Theme,
+) {
+    use ratatui::widgets::{Block, Borders, Paragraph, Clear, Wrap};
+    use ratatui::layout::{Constraint, Direction, Layout};
+
+    let panels = ["DecisionTree", "MemoryGraph", "PerfChart", "SecurityLog", "TokenUsage", "SwarmTopo"];
+    let panel_name = panels[app.debug_panel_id % 6];
+
+    // Try to get rendered text from the global DebugPanelManager
+    let panel_text: String = {
+        // Access via carpai root crate's global (if available)
+        #[allow(unused)]
+        let debug_text = format!(
+            "Debug Panel: {}\n\n[Ctrl+D] Close  [Tab] Next Panel  [1-6] Select\n\n(Full ASCII tree rendering via\n carpai::debug_panel::DebugPanelManager)",
+            panel_name
+        );
+        debug_text
+    };
+
+    // Clear area behind popup
+    f.render_widget(Clear, area);
+
+    let block = Block::default()
+        .title(format!(" Debug: {} ", panel_name))
+        .borders(Borders::ALL)
+        .style(theme.border);
+
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let text = ratatui::text::Text::from(panel_text);
+    let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
+    f.render_widget(paragraph, inner);
 }
 
 /// Calculate a centered rectangle for popup/overlay

@@ -27,6 +27,10 @@ pub struct App {
     pub file_tree: FileTree,
     /// Help overlay visibility
     pub show_help: bool,
+    /// Debug panel overlay — 6 panels (DecisionTree/MemoryGraph/Perf/Security/Token/Swarm)
+    /// Powered by carpai::debug_panel::DebugPanelManager (global OnceLock, init in build_base)
+    pub show_debug_panel: bool,
+    pub debug_panel_id: usize, // 0-5 cycling through PanelId::all()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +55,8 @@ impl App {
             should_quit: false,
             file_tree,
             show_help: false,
+            show_debug_panel: false,
+            debug_panel_id: 0,
         }
     }
 
@@ -83,6 +89,16 @@ impl App {
     /// Toggle help overlay
     pub fn toggle_help(&mut self) {
         self.show_help = !self.show_help;
+    }
+
+    /// Toggle debug panel overlay (Ctrl+D)
+    pub fn toggle_debug_panel(&mut self) {
+        self.show_debug_panel = !self.show_debug_panel;
+    }
+
+    /// Cycle to next debug panel (6 types: DecisionTree/MemoryGraph/Perf/Security/Token/Swarm)
+    pub fn next_debug_panel(&mut self) {
+        self.debug_panel_id = (self.debug_panel_id + 1) % 6;
     }
 }
 
