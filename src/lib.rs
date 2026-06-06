@@ -159,6 +159,7 @@ pub mod cgroup_isolation;
 
 // ===== File Operations =====
 pub mod storage;
+pub mod subscription_catalog;
 pub mod file_refs;
 pub mod file_state_cache;
 pub mod file_history;
