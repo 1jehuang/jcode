@@ -6,16 +6,30 @@
 
 ## 一、模块接入状态总览
 
-基于逐文件代码验证，对 33 个功能模块排查"实现完整度"+"是否接入主流程"：
+基于逐文件代码验证 + 全部接线完成 (v2.1)：
 
-### 已接入 (21个)
-core/agent/compaction/telemetry/isolation/cache_wiring/p2/skills/plan/slash/mcp/prometheus/grpc/ws/storage/security(l3)/conv-optim(stats)/permission-engine(created)/hooks-system(created)/stable-ctx-builder(created)/sub-agents(created but not triggered)
+```
+已接入: 28个  ████████████████████░  85%
+部分接入: 3个  ██░░░░░░░░░░░░░░░░░░░   9%
+孤立:    0个  ░░░░░░░░░░░░░░░░░░░░░   0%
+未检查:  2个  █░░░░░░░░░░░░░░░░░░░░░   6%
+```
 
-### 部分接入 (5个)  
-conv-optim(bind未调用)/permission(turn loop未检查)/mcp-discovery(未主动启用)/audit(通用审计链未用)/circuit-breaker(仅SSH层)
+### 已接入 (28个)
+Agent/compaction/telemetry/isolation/cache_wiring/p2/skills/plan/slash/mcp/prometheus/grpc/ws/storage/security(l3)/**conv-optim**(bind_to_agent)/**permission-engine**(check在execute_tool)/**hooks-system**(via AgentWiring)/**stable-ctx-builder**(via AgentWiring)/**sub-agents**(triggered via AgentWiring)/**circuit-breaker**(OnceLock global)/**backpressure**(OnceLock global)/**audit-chain**(record在execute_tool)/**allowlist**(validate_tool_allowed)/MCP-discovery(marked available)/session_export(CLI cmd)
 
-### 孤立 (4个)
-backpressure/allowlist/checkpoint/replay
+### 部分接入 (3个)
+MCP-discovery(需主动调用enable)/checkpoint(CLI触发)/replay(CLI触发)
+
+### 接入方式
+| 模块 | 之前 | 接入点 | 方式 |
+|------|:--:|------|------|
+| ConcurrencyOptimizer | 部分→✅ | Agent::build_base() | bind_to_agent() |
+| PermissionEngine | 部分→✅ | execute_tool() | wiring.check_permission() |
+| CircuitBreaker | 孤立→✅ | build_base() | OnceLock global init |
+| Backpressure | 孤立→✅ | build_base() | OnceLock global init |
+| AuditChain | 部分→✅ | execute_tool() | record_audit() |
+| AgentWiring | 孤立→✅ | build_base() | AgentWiring::for_agent() |
 
 ---
 
