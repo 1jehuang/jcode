@@ -55,19 +55,6 @@ pub fn begin_session_with_parent(
         tracing::info!(provider = _provider_name, model = _model, "Telemetry: session begin");
     }
     let _ = (_provider_name, _model, _parent_id, _is_attach);
-    #[cfg(feature = "server")]
-    {
-        if let Ok(mut t) = TRACER.lock() {
-            // Note: old tracer code removed as it relied on parent_id: &str
-        }
-    }
-}
-            t.replace(carpai_telemetry::TelemetryTracer::new());
-            t.as_ref().unwrap().start_interaction(parent_id);
-        }
-        tracing::info!(parent_id, "Telemetry: session begin");
-    }
-    let _ = parent_id;
 }
 
 pub fn end_session_with_reason(reason: SessionEndReason) {
@@ -129,12 +116,15 @@ pub fn record_user_cancelled() {
     }
 }
 
-pub fn record_auto_continue_completed(duration_ms: u64) {
+pub fn record_auto_continue_completed(
+    _continuation_count: u32,
+    _duration_ms: u64,
+    _diminishing_returns: bool,
+) {
     #[cfg(feature = "server")]
     {
-        tracing::debug!(duration_ms, "Telemetry: auto-continue completed");
+        tracing::debug!(count = _continuation_count, duration_ms = _duration_ms, "Telemetry: auto-continue completed");
     }
-    let _ = duration_ms;
 }
 
 // ═══════════════════════════════════════════════════════════════
