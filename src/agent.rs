@@ -138,7 +138,7 @@ pub struct Agent {
     /// MCP审计日志记录器 (记录所有工具调用)
     mcp_audit_logger: Option<Arc<crate::mcp::AuditLogger>>,
     /// Agent 隔离引擎 (Pooled/Cache/Worktree/Sandbox/Remote)
-    pub isolation_engine: Option<crate::carpai_tool_core::agent_isolation::AgentIsolationEngine>,
+    pub isolation_engine: Option<carpai_tool_core::agent_isolation::AgentIsolationEngine>,
     // ===== [Wiring] 接入增强模块 =====
     /// 模块接线器 (HookRegistry + PermissionEngine + StableContextBuilder)
     pub wiring: crate::agent::startup_wiring::AgentWiring,
