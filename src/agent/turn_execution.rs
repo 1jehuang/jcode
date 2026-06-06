@@ -341,6 +341,17 @@ impl Agent {
     ) -> Result<crate::tool::ToolOutput> {
         self.validate_tool_allowed(name)?;
 
+        // [Wiring] 权限检查 (PermissionEngine: deny > ask > allow)
+        let is_destructive = matches!(name, "bash" | "write" | "delete" | "rm" | "edit");
+        let perm = self.wiring.check_permission(name, is_destructive);
+        if perm.was_denied {
+            return Err(anyhow::anyhow!("Tool '{}' denied by permission engine", name));
+        }
+
+        // [Wiring] 审计链记录
+        crate::agent::remaining_wiring::record_audit(
+            &format!("execute_tool: {}", name), &self.session.id);
+
         let call_id = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| format!("debug-{}", d.as_millis()))

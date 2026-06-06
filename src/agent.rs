@@ -21,6 +21,7 @@ mod turn_streaming_mpsc;
 mod utils;
 pub mod isolation_integration;
 pub mod startup_wiring;
+pub mod remaining_wiring;
 
 use self::streaming::{
     send_stream_keepalive_broadcast, send_stream_keepalive_mpsc, stream_keepalive_ticker,
@@ -191,6 +192,10 @@ impl Agent {
         allowed_tools: Option<HashSet<String>>,
     ) -> Self {
         let skills = SkillRegistry::shared_snapshot();
+        // [Wiring] 绑定并发优化器到 Agent (500 RPS, P99 <2s)
+        crate::agent::concurrency_integration::bind_to_agent();
+        // [Wiring] 初始化剩余模块 (CircuitBreaker + Backpressure + AuditChain)
+        crate::agent::remaining_wiring::init_all_remaining_wiring();
         Self {
             provider,
             registry,
