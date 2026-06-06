@@ -707,7 +707,7 @@ pub fn save_github_token(token: &str, username: &str) -> Result<()> {
     let config_dir = legacy_copilot_config_dir();
     std::fs::create_dir_all(&config_dir)
         .with_context(|| format!("Failed to create {}", config_dir.display()))?;
-    crate::core::platform::set_directory_permissions_owner_only(&config_dir)
+    crate::core::set_directory_permissions_owner_only(&config_dir)
         .with_context(|| format!("Failed to secure {}", config_dir.display()))?;
 
     let hosts_path = config_dir.join("hosts.json");

@@ -1,4 +1,4 @@
-﻿use anyhow::Result;
+use anyhow::Result;
 use std::path::Path;
 use std::process::Command as ProcessCommand;
 
@@ -45,7 +45,7 @@ pub fn hot_restart(session_id: &str) -> Result<()> {
         cmd.arg("self-dev");
     }
     cmd.arg("--resume").arg(session_id).current_dir(&cwd);
-    let err = crate::core::platform::replace_process(&mut cmd);
+    let err = crate::core::replace_process(&mut cmd);
 
     Err(anyhow::anyhow!("Failed to exec {:?}: {}", exe, err))
 }
@@ -59,7 +59,7 @@ pub fn hot_reload(session_id: &str) -> Result<()> {
         let binary_path = std::path::PathBuf::from(&migrate_binary);
         if binary_path.exists() {
             crate::logging::info("Migrating to stable binary...");
-            let err = crate::core::platform::replace_process(
+            let err = crate::core::replace_process(
                 ProcessCommand::new(&binary_path)
                     .arg("--resume")
                     .arg(session_id)
@@ -110,7 +110,7 @@ pub fn hot_reload(session_id: &str) -> Result<()> {
             cmd.arg("self-dev");
         }
         cmd.arg("--resume").arg(session_id).current_dir(&cwd);
-        let err = crate::core::platform::replace_process(&mut cmd);
+        let err = crate::core::replace_process(&mut cmd);
 
         if err.kind() == std::io::ErrorKind::NotFound && attempt < 2 {
             crate::logging::warn(&format!(
@@ -185,7 +185,7 @@ pub fn hot_rebuild(session_id: &str) -> Result<()> {
         cmd.arg("self-dev");
     }
     cmd.arg("--resume").arg(session_id).current_dir(&cwd);
-    let err = crate::core::platform::replace_process(&mut cmd);
+    let err = crate::core::replace_process(&mut cmd);
 
     Err(anyhow::anyhow!("Failed to exec {:?}: {}", exe, err))
 }
@@ -370,7 +370,7 @@ pub fn hot_update(session_id: &str) -> Result<()> {
                         .arg(session_id)
                         .arg("--no-update")
                         .current_dir(&cwd);
-                    let err = crate::core::platform::replace_process(&mut cmd);
+                    let err = crate::core::replace_process(&mut cmd);
                     return Err(anyhow::anyhow!("Failed to exec {:?}: {}", exe, err));
                 }
                 Err(e) => {
@@ -399,7 +399,7 @@ pub fn hot_update(session_id: &str) -> Result<()> {
         .arg(session_id)
         .arg("--no-update")
         .current_dir(&cwd);
-    let err = crate::core::platform::replace_process(&mut cmd);
+    let err = crate::core::replace_process(&mut cmd);
     Err(anyhow::anyhow!("Failed to exec {:?}: {}", exe, err))
 }
 
@@ -471,7 +471,7 @@ pub fn run_auto_update() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     let err =
-        crate::core::platform::replace_process(ProcessCommand::new(&exe).args(&args).arg("--no-update"));
+        crate::core::replace_process(ProcessCommand::new(&exe).args(&args).arg("--no-update"));
 
     Err(anyhow::anyhow!(
         "Failed to exec new binary {:?}: {}",

@@ -1,4 +1,4 @@
-﻿use anyhow::{Context, Result};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -898,7 +898,7 @@ fn save_named_env_vars(env_file: &str, vars: &[(&str, String)]) -> Result<()> {
 
     let config_dir = crate::storage::app_config_dir()?;
     std::fs::create_dir_all(&config_dir)?;
-    crate::core::platform::set_directory_permissions_owner_only(&config_dir)?;
+    crate::core::set_directory_permissions_owner_only(&config_dir)?;
 
     let file_path = config_dir.join(env_file);
     let mut content = String::new();
@@ -906,7 +906,7 @@ fn save_named_env_vars(env_file: &str, vars: &[(&str, String)]) -> Result<()> {
         content.push_str(&format!("{}={}\n", key, value));
     }
     std::fs::write(&file_path, &content)?;
-    crate::core::platform::set_permissions_owner_only(&file_path)?;
+    crate::core::set_permissions_owner_only(&file_path)?;
 
     for (key, value) in vars {
         crate::env::set_var(key, value);
@@ -1137,10 +1137,10 @@ async fn login_google_flow(no_browser: bool) -> Result<()> {
                     let dest = auth::google::credentials_path()?;
                     if let Some(parent) = dest.parent() {
                         std::fs::create_dir_all(parent)?;
-                        crate::core::platform::set_directory_permissions_owner_only(parent)?;
+                        crate::core::set_directory_permissions_owner_only(parent)?;
                     }
                     std::fs::write(&dest, &data)?;
-                    crate::core::platform::set_permissions_owner_only(&dest)?;
+                    crate::core::set_permissions_owner_only(&dest)?;
 
                     let creds = auth::google::load_credentials()
                         .context("Could not parse the credentials file. Make sure it's the OAuth client JSON from Google Cloud Console.")?;

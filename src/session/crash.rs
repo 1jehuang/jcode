@@ -435,7 +435,7 @@ fn extract_timestamp_from_filename(filename: &str) -> Option<u64> {
 }
 
 pub(super) fn is_pid_running(pid: u32) -> bool {
-    crate::core::platform::is_process_running(pid)
+    crate::core::is_process_running(pid)
 }
 
 // ---------------------------------------------------------------------------

@@ -15,10 +15,12 @@ fn request_type_from_json(json: &str) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
+#[cfg(feature = "server")]
 pub(super) async fn send_request(request: Request) -> Result<ServerEvent> {
     send_request_with_timeout(request, None).await
 }
 
+#[cfg(feature = "server")]
 pub(super) async fn send_request_with_timeout(
     request: Request,
     timeout: Option<std::time::Duration>,
