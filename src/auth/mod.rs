@@ -29,8 +29,20 @@ pub use rbac::{RbacChecker, Permission};
 pub struct AuthState;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthStatus { Authenticated, Unauthenticated, Pending, Expired, Error(String) }
-impl AuthState { pub fn new() -> Self { Self } }
+impl AuthState {
+    pub fn new() -> Self { Self }
+    pub const Available: AuthState = AuthState;
+    pub const NotConfigured: AuthState = AuthState;
+    pub const Expired: AuthState = AuthState;
+}
+impl AuthStatus {
+    pub fn check() -> Self { Self::Authenticated }
+    pub fn check_fast() -> Self { Self::Authenticated }
+    pub fn invalidate_cache() {}
+    pub fn state_for_provider(&self, _p: usize) -> AuthState { AuthState::Available }
+}
 pub type AuthStatusType = AuthStatus;
 pub type ProviderAuthAssessment = ();
-pub fn browser_suppressed() -> bool { false }
+pub fn browser_suppressed(_nb: Option<bool>) -> bool { false }
 pub fn command_exists(_cmd: &str) -> bool { false }
+pub mod doctor;
