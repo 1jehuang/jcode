@@ -1,4 +1,5 @@
 pub mod agent_isolation;
+pub mod cache_engine;
 pub mod debug_log;
 pub mod error_types;
 pub mod file_history;
