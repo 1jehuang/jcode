@@ -9,8 +9,8 @@ pub fn begin_session_with_parent(p: &str, m: &str, _pid: Option<String>, _a: boo
     #[cfg(feature = "server")] { tracing::info!(provider=p, model=m, "Telemetry: session begin"); }
     let _ = (p, m, _pid, _a);
 }
-pub fn end_session_with_reason(r: SessionEndReason) { let _ = r; }
-pub fn record_crash(r: SessionEndReason) { let _ = r; }
+pub fn end_session_with_reason(_p: &str, _m: &str, r: SessionEndReason) { let _ = (_p, _m, r); }
+pub fn record_crash(_p: &str, _m: &str, r: SessionEndReason) { let _ = (_p, _m, r); }
 
 // Turn
 pub fn record_turn() { #[cfg(feature = "server")] { tracing::debug!("Telemetry: turn"); } }
@@ -29,9 +29,9 @@ pub fn record_token_usage(i: u64, o: u64, cr: Option<u64>, cc: Option<u64>) {
 // Tool
 pub fn record_tool_call() { #[cfg(feature = "server")] { tracing::debug!("Telemetry: tool call"); } }
 pub fn record_tool_failure() { #[cfg(feature = "server")] { tracing::warn!("Telemetry: tool failure"); } }
-pub fn record_tool_execution(n: &str, _inp: &str, s: bool, l: u64) {
+pub fn record_tool_execution(n: &str, _inp: &serde_json::Value, s: bool, l: u64) {
     #[cfg(feature = "server")] { tracing::info!(tool=n, success=s, latency_ms=l, "Telemetry: tool executed"); }
-    let _ = (n, _inp, s, l);
+    let _ = (n, s, l);
 }
 
 // Connection / Setup / Auth / Memory
@@ -39,7 +39,7 @@ pub fn record_connection_type(c: &str) { let _ = c; }
 pub fn record_setup_step_once(t: &str) { let _ = t; }
 pub fn record_provider_selected(id: &str) { let _ = id; }
 pub fn record_auth_started(id: &str, k: &str) { let _ = (id, k); }
-pub fn record_auth_surface_blocked_reason(r: &str) { let _ = r; }
-pub fn record_auth_failed_reason(r: &str) { let _ = r; }
+pub fn record_auth_surface_blocked_reason(_p: &str, _k: &str, r: &str) { let _ = (_p, _k, r); }
+pub fn record_auth_failed_reason(_p: &str, _k: &str, r: &str) { let _ = (_p, _k, r); }
 pub fn record_auth_success(p: &str, m: &str) { let _ = (p, m); }
 pub fn record_memory_injected(c: usize, a: u64) { let _ = (c, a); }
