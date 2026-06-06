@@ -233,7 +233,8 @@ impl Agent {
             mcp_orchestrator: None,
             mcp_audit_logger: None,
             // [Wiring] 初始化增强模块 (HookRegistry + PermissionEngine + StableContextBuilder)
-            wiring: crate::agent::startup_wiring::AgentWiring::for_agent(&crate::prompt::default_system_prompt()),
+            wiring: crate::agent::startup_wiring::AgentWiring::for_agent(crate::prompt::DEFAULT_SYSTEM_PROMPT),
+            isolation_engine: None,
         }
     }
 
