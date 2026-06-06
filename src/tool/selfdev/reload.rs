@@ -188,10 +188,12 @@ pub fn persisted_background_tasks_note(session_id: &str) -> String {
         ));
     }
 
-    #[cfg(feature = "server")]
-    let pending_awaits = crate::server::pending_await_members_for_session(session_id);
-    #[cfg(not(feature = "server"))]
-    let pending_awaits: Vec<String> = Vec::new();
+    let pending_awaits = {
+        #[cfg(feature = "server")]
+        { crate::server::pending_await_members_for_session(session_id) }
+        #[cfg(not(feature = "server"))]
+        { Vec::new() }
+    };
     if !pending_awaits.is_empty() {
         let await_list = pending_awaits
             .iter()
