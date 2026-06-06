@@ -124,7 +124,7 @@ pub use carpai_server::enterprise;
 #[cfg(feature = "enterprise")]
 pub use carpai_security::{
     l3_baseline::{L3Baseline, ComplianceLevel, ComplianceFinding, FindingSeverity},
-    waf, ddos, audit_chain, encryption,
+    waf, ddos, ids, siem, audit_chain, encryption,
 };
 
 // 多媒体分析引擎 (企业版)

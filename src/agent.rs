@@ -20,6 +20,7 @@ mod turn_streaming_broadcast;
 mod turn_streaming_mpsc;
 mod utils;
 pub mod isolation_integration;
+pub mod startup_wiring;
 
 use self::streaming::{
     send_stream_keepalive_broadcast, send_stream_keepalive_mpsc, stream_keepalive_ticker,
