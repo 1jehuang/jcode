@@ -92,7 +92,7 @@ mod turn_memory;
 
 pub(crate) use self::state_ui_storage::compact_display_messages_for_storage;
 
-fn uses_server_or_replay_metadata_stub(&self) -> bool { false }
+fn uses_server_or_replay_metadata_stub() -> bool { false }
     pub(crate) fn extract_input_shell_command(input: &str) -> Option<&str> {
     self::input::extract_input_shell_command(input)
 }

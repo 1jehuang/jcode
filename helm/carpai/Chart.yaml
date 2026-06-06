@@ -1,0 +1,18 @@
+apiVersion: v2
+name: carpai
+description: CarpAI Enterprise AI Programming Server — Helm Chart for Kubernetes
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+keywords:
+  - ai
+  - llm
+  - agent
+  - coding-assistant
+  - enterprise
+home: https://carpai.dev
+sources:
+  - https://github.com/carpai/carpai
+maintainers:
+  - name: CarpAI Team
+    email: team@carpai.dev

@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "carpai.fullname" . }}-config
+  labels:
+    {{- include "carpai.labels" . | nindent 4 }}
+data:
+  carpai.toml: |
+    [server]
+    bind = "0.0.0.0:{{ .Values.service.restPort }}"
+    grpc_port = {{ .Values.service.grpcPort }}
+
+    [cache]
+    target_hit_rate = {{ .Values.cache.targetHitRate }}
+    static_prefix_ttl_secs = {{ .Values.cache.staticPrefixTtlSecs }}
+    dynamic_suffix_ttl_secs = {{ .Values.cache.dynamicSuffixTtlSecs }}
+    hot_path_threshold = {{ .Values.cache.hotPathThreshold }}
+    prefetch_window_size = {{ .Values.cache.prefetchWindowSize }}
+    l1_capacity = {{ .Values.cache.l1Capacity }}
+    l2_capacity_mb = {{ .Values.cache.l2CapacityMb }}
+
+    [concurrency]
+    max_concurrent = {{ .Values.concurrency.maxConcurrent }}
+    p99_target_ms = {{ .Values.concurrency.p99TargetMs }}
+
+    {{- if .Values.gpu.enabled }}
+    [gpu]
+    routing_strategy = "{{ .Values.gpu.routingStrategy }}"
+    {{- end }}
+
+    {{- if .Values.security.l3Compliance }}
+    [security]
+    l3_compliance = true
+    waf_enabled = {{ .Values.security.wafEnabled }}
+    ddos_protection = {{ .Values.security.ddosProtection }}
+    audit_retention_days = {{ .Values.security.auditRetentionDays }}
+    {{- end }}

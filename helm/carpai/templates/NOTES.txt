@@ -1,0 +1,56 @@
+# CarpAI Enterprise Server — Helm Chart
+
+Welcome to CarpAI on Kubernetes!
+
+## Quick Start
+
+```bash
+# Check deployment status
+kubectl get pods -l app.kubernetes.io/instance={{ .Release.Name }} -w
+
+# Access REST API
+kubectl port-forward service/{{ include "carpai.fullname" . }} {{ .Values.service.restPort }}:{{ .Values.service.restPort }} &
+curl http://localhost:{{ .Values.service.restPort }}/health
+
+# Access gRPC
+kubectl port-forward service/{{ include "carpai.fullname" . }} {{ .Values.service.grpcPort }}:{{ .Values.service.grpcPort }}
+```
+
+## Configuration Summary
+
+| Setting | Value |
+|---------|-------|
+| Mode | {{ .Values.mode }} |
+| Replicas | {{ .Values.replicaCount }} |
+| REST Port | {{ .Values.service.restPort }} |
+| gRPC Port | {{ .Values.service.grpcPort }} |
+| Cache Hit Target | {{ .Values.cache.targetHitRate }} |
+| Max Concurrent | {{ .Values.concurrency.maxConcurrent }} |
+
+{{- if .Values.ingress.enabled }}
+## Access
+
+```bash
+# Via Ingress
+curl https://{{ .Values.ingress.host }}/health
+```
+
+{{- end }}
+
+{{- if .Values.monitoring.serviceMonitor.enabled }}
+## Monitoring
+
+Prometheus ServiceMonitor is enabled. Metrics available at `/metrics` endpoint.
+Import Grafana dashboard from `deploy/grafana-dashboard.json`.
+
+{{- end }}
+
+{{- if .Values.security.l3Compliance }}
+## Security
+
+等保三级安全基线已启用:
+- WAF: {{ .Values.security.wafEnabled }}
+- DDoS保护: {{ .Values.security.ddosProtection }}
+- 审计留存: {{ .Values.security.auditRetentionDays }} 天
+
+{{- end }}

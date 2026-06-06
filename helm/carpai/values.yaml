@@ -1,0 +1,178 @@
+# CarpAI Helm Chart Values
+
+# -- 部署模式: team | enterprise
+mode: team
+
+# -- 副本数
+replicaCount: 2
+
+image:
+  repository: carpai/server
+  pullPolicy: IfNotPresent
+  tag: "latest"
+
+nameOverride: ""
+fullnameOverride: ""
+
+# -- 服务端口
+service:
+  type: ClusterIP
+  grpcPort: 9090
+  restPort: 8080
+  metricsPort: 9091
+
+# -- Ingress 配置
+ingress:
+  enabled: true
+  className: "nginx"
+  host: carpai.local
+  tls:
+    enabled: false
+    secretName: carpai-tls
+
+# -- 资源限制
+resources:
+  requests:
+    cpu: "2"
+    memory: "4Gi"
+  limits:
+    cpu: "4"
+    memory: "8Gi"
+
+# -- 自动扩缩
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+
+# -- 持久存储
+persistence:
+  db:
+    enabled: true
+    size: 20Gi
+    storageClass: "ssd"
+  cache:
+    enabled: true
+    size: 10Gi
+    storageClass: "ssd"
+  models:
+    enabled: false
+    size: 50Gi
+    storageClass: "ssd"
+
+# -- 缓存优化 (P1-P4)
+cache:
+  targetHitRate: 0.85
+  staticPrefixTtlSecs: 1800
+  dynamicSuffixTtlSecs: 300
+  hotPathThreshold: 5
+  prefetchWindowSize: 3
+  l1Capacity: 100000
+  l2CapacityMb: 1024
+
+# -- 并发控制
+concurrency:
+  maxConcurrent: 500
+  p99TargetMs: 2000
+
+# -- GPU 调度 (仅 enterprise 模式)
+gpu:
+  enabled: false
+  nodeSelector: {}
+  tolerations: []
+  routingStrategy: "session_affinity"
+
+# -- 安全 (enterprise 模式)
+security:
+  l3Compliance: false
+  wafEnabled: false
+  ddosProtection: false
+  auditRetentionDays: 180
+
+# -- PostgreSQL (内置 or 外部)
+postgresql:
+  enabled: true
+  image: postgres:16-alpine
+  auth:
+    username: carpai
+    password: "changeme"
+    database: carpai
+  primary:
+    persistence:
+      enabled: true
+      size: 20Gi
+  resources:
+    requests:
+      cpu: "1"
+      memory: "2Gi"
+
+# -- Redis (内置 or 外部)
+redis:
+  enabled: true
+  image: redis:7-alpine
+  architecture: standalone
+  auth:
+    enabled: false
+  master:
+    persistence:
+      enabled: true
+      size: 10Gi
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+
+# -- 监控
+monitoring:
+  serviceMonitor:
+    enabled: true
+    interval: 30s
+
+# -- Pod 安全上下文
+podSecurityContext:
+  fsGroup: 1000
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  capabilities:
+    drop:
+      - ALL
+  readOnlyRootFilesystem: false
+
+# -- 健康检查
+livenessProbe:
+  httpGet:
+    path: /health
+    port: rest
+  initialDelaySeconds: 30
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+readinessProbe:
+  httpGet:
+    path: /health
+    port: rest
+  initialDelaySeconds: 10
+  periodSeconds: 5
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+# -- 节点亲和性
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: carpai
+          topologyKey: kubernetes.io/hostname
+
+# -- 容忍度
+tolerations: []
+
+nodeSelector: {}

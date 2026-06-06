@@ -134,10 +134,9 @@ pub use carpai_media::{
     image, audio, video, chart, webpage, pipeline,
 };
 
-// ===== Observability (server feature) =====
+// ===== Observability (server feature for heavy metrics, basic telemetry always available) =====
 #[cfg(feature = "server")]
 pub use carpai_server::observability;
-#[cfg(feature = "server")]
 pub mod telemetry;
 #[cfg(feature = "server")]
 pub mod metrics;
