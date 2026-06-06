@@ -102,7 +102,7 @@ mod concurrency_stress {
 
         // 模拟1秒内150个请求
         let requests = 150;
-        let allowed = (max_rps + burst).min(requests as f64) as usize;
+        let allowed = ((max_rps + burst) as f64).min(requests as f64) as usize;
         let rejected = requests - allowed;
 
         println!("=== TokenBucket Rate Limiting ===");
