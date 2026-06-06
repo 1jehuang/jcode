@@ -32,6 +32,7 @@ pub async fn run() -> Result<()> {
 
     // ===== [I-10] 初始化 3 个性能优化器 =====
     crate::cache_integration::init_cache_optimizer();
+    crate::cache_wiring::init(); // 🔌 P1-P4 缓存接线 (静态前缀+TTL+热点+预取)
     crate::agent::concurrency_integration::init_concurrency_optimizer();
     crate::tui::render_integration::init_render_optimizer();
     startup_profile::mark("perf_optimizers_init");

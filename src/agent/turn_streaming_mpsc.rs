@@ -1,4 +1,5 @@
 use super::*;
+use crate::performance_advanced::cache_optimizer::CacheHitLevel;
 
 impl Agent {
     pub(super) async fn run_turn_streaming_mpsc(
@@ -59,6 +60,13 @@ impl Agent {
             // Use split prompt for better caching - static content cached, dynamic not
             let split_prompt = self.build_system_prompt_split(None);
             self.log_prompt_prefix_accounting(&split_prompt, &tools);
+
+            // 🔌 P1-P4 Cache Wiring: pre-call hook
+            let cache_prefix_hash = {
+                let cw = crate::cache_wiring::global();
+                let token_est = (split_prompt.static_part.len() / 4) as u32;
+                Some(cw.pre_llm_call(&split_prompt.static_part, &split_prompt.dynamic_part, token_est).await)
+            };
 
             // Check for client-side cache violations before memory injection.
             // Memory is an ephemeral suffix that changes each turn; tracking it would cause
@@ -157,6 +165,16 @@ impl Agent {
 
             // Successful API call - reset retry counter
             context_limit_retries = 0;
+
+            // 🔌 P1-P4 Cache Wiring: post-call hook
+            if let Some(hash) = cache_prefix_hash {
+                let cw = crate::cache_wiring::global();
+                let latency_ms = api_start.elapsed().as_millis() as f64;
+                let full_prompt = format!("{}{}", split_prompt.static_part, split_prompt.dynamic_part);
+                tokio::spawn(async move {
+                    cw.post_llm_call(hash, &full_prompt, CacheHitLevel::Miss, latency_ms, 0).await;
+                });
+            }
 
             logging::info(&format!(
                 "API stream opened in {:.2}s",

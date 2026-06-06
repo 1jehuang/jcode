@@ -9,17 +9,13 @@ use std::sync::{Arc, OnceLock};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
-use crate::performance_advanced::{
-    CacheHitOptimizer, 
-    CacheOptimizationConfig,
-};
 use crate::tdd::{TestGenerator, TddConfig};
 use crate::dashboard::DashboardServer;
 
 /// P2集成管理器
 pub struct P2Integration {
-    /// 缓存命中率优化器
-    cache_optimizer: Option<Arc<CacheHitOptimizer>>,
+    /// 缓存命中率优化器 (委托给 CacheWiring)
+    cache_wiring_initialized: bool,
     
     /// TDD测试生成器
     tdd_generator: Option<Arc<TestGenerator>>,
@@ -35,7 +31,7 @@ impl P2Integration {
     /// 创建新的P2集成管理器
     pub fn new() -> Self {
         Self {
-            cache_optimizer: None,
+            cache_wiring_initialized: false,
             tdd_generator: None,
             dashboard_handle: None,
             initialized: false,
@@ -50,7 +46,7 @@ impl P2Integration {
         
         info!("🚀 Initializing P2 modules...");
         
-        // 1. 初始化缓存命中率优化器
+        // 1. 初始化缓存 (委托给统一 CacheWiring)
         self.init_cache_optimizer()?;
         
         // 2. 初始化TDD测试生成器
@@ -65,31 +61,15 @@ impl P2Integration {
         Ok(())
     }
     
-    /// 初始化缓存命中率优化器
+    /// 初始化缓存命中率优化器 (通过 CacheWiring)
     fn init_cache_optimizer(&mut self) -> Result<(), String> {
-        info!("📊 Initializing cache hit optimizer...");
+        info!("📊 Initializing cache hit optimizer via CacheWiring...");
         
-        let config = CacheOptimizationConfig {
-            static_prefix_ttl: 1800,           // 30分钟
-            dynamic_suffix_ttl: 300,           // 5分钟
-            hot_path_threshold: 5,             // 5次访问标记热点
-            enable_predictive_prefetch: true,  // 启用预测
-            prefetch_window_size: 3,
-            max_warmup_time_ms: 100,
-            enable_semantic_caching: true,     // 启用语义缓存
-            semantic_similarity_threshold: 0.85,
-        };
+        // CacheWiring 是惰性初始化的单例，首次访问自动创建
+        let _cw = crate::cache_wiring::global();
+        self.cache_wiring_initialized = true;
         
-        let optimizer = Arc::new(CacheHitOptimizer::new(config));
-        
-        // 启动后台统计报告任务
-        let optimizer_clone = optimizer.clone();
-        tokio::spawn(async move {
-            Self::cache_stats_report_loop(optimizer_clone).await;
-        });
-        
-        self.cache_optimizer = Some(optimizer);
-        info!("✅ Cache hit optimizer initialized (target: 90%+ hit rate)");
+        info!("✅ Cache hit optimizer initialized (target: 90%+ hit rate, via CacheWiring P1-P4)");
         
         Ok(())
     }
@@ -141,44 +121,14 @@ impl P2Integration {
         Ok(())
     }
     
-    /// 获取缓存优化器引用
-    pub fn cache_optimizer(&self) -> Option<&Arc<CacheHitOptimizer>> {
-        self.cache_optimizer.as_ref()
+    /// 获取缓存命中率 (委托给 CacheWiring)
+    pub async fn get_cache_hit_rate(&self) -> f64 {
+        crate::cache_wiring::global().get_hit_rate().await
     }
     
     /// 获取TDD生成器引用
     pub fn tdd_generator(&self) -> Option<&Arc<TestGenerator>> {
         self.tdd_generator.as_ref()
-    }
-    
-    /// 后台统计报告循环（每5分钟输出一次）
-    async fn cache_stats_report_loop(optimizer: Arc<CacheHitOptimizer>) {
-        use tokio::time::{sleep, Duration};
-        
-        loop {
-            sleep(Duration::from_secs(300)).await; // 5分钟
-            
-            let stats = optimizer.get_stats().await;
-            
-            info!(
-                "📊 Cache Stats | Hit Rate: {:.1}% | L1: {} | L2: {} | L3: {} | Semantic: {} | Tokens Saved: {} | Cost Savings: ${:.2}",
-                stats.hit_rate * 100.0,
-                stats.l1_hits,
-                stats.l2_hits,
-                stats.l3_hits,
-                stats.semantic_hits,
-                stats.tokens_saved,
-                stats.estimated_cost_savings_usd
-            );
-            
-            // 如果命中率低于90%，输出建议
-            if stats.hit_rate < 0.90 {
-                let recommendations = optimizer.generate_recommendations().await;
-                for rec in recommendations {
-                    warn!("💡 {}", rec);
-                }
-            }
-        }
     }
 }
 
@@ -200,7 +150,7 @@ pub fn get_p2_integration() -> Option<&'static P2Integration> {
     P2_INTEGRATION.get()
 }
 
-/// 便捷函数：记录缓存请求
+/// 便捷函数：记录缓存请求 (委托给 CacheWiring)
 pub async fn record_cache_request(
     key: u64,
     prompt: &str,
@@ -208,11 +158,9 @@ pub async fn record_cache_request(
     response_time_ms: f64,
     tokens_saved: u32,
 ) {
-    if let Some(integration) = get_p2_integration() {
-        if let Some(optimizer) = integration.cache_optimizer() {
-            optimizer.record_request(key, prompt, hit_level, response_time_ms, tokens_saved).await;
-        }
-    }
+    crate::cache_wiring::global()
+        .post_llm_call(key, prompt, hit_level, response_time_ms, tokens_saved)
+        .await;
 }
 
 /// 便捷函数：获取TDD生成器

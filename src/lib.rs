@@ -262,6 +262,7 @@ pub mod cache_tracker;
 pub mod cache_optimizer;
 pub mod cache_integration;
 pub mod cache_break_detector;
+pub mod cache_wiring;        // 🔌 P1-P4 缓存统一接线 (静态前缀+TTL+热点+预取)
 pub mod concurrency_optimizer;
 #[cfg(feature = "cli")]
 pub mod render_optimizer;
