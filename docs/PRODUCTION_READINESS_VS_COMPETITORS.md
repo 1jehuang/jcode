@@ -69,6 +69,23 @@ MCP-discovery(需主动调用enable)/checkpoint(CLI触发)/replay(CLI触发)
 
 ---
 
+## 服务端 Skills 架构（新建 | 对标 Superpowers）
+
+```
+之前（Superpowers 客户端模式）：   现在（CarpAI 服务端模式）：
+deepseek-carp → Skills(本地)       deepseek-carp ┐
+dscarp-lapce  → Skills(本地)       dscarp-lapce  ├→ gRPC → SkillsService → 7种共享Skill
+CarpAI CLI    → Skills(本地)       CarpAI CLI    ┘
+                                     (一次部署，所有客户端可用)
+
+gRPC API: SkillService/ListSkills | GetSkill | ExecuteSkill
+7 种内置 Skill: loop / verify / simplify / workflow / tdd / code-review / refactor
+```
+
+> 对标 Superpowers (15.9万⭐) 但做成服务端能力 — CarpAI Server 的差异化护城河
+
+---
+
 ## 三、竞品对比 — 服务端 vs 客户端分层评估
 
 ### 3.1 服务端能力
