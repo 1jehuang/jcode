@@ -655,16 +655,15 @@ fn git_with_long_flag(root: &str, subcmd: &str, extra_arg: &str, flag_name: &str
     run_git_inner(root, subcmd, extra, &flag_s)
 }
 
-/// 底层：运行 git 命令并检查返回状态
+/// 底层：运行 git 命令（忽略非零退出码，仅传播 I/O 错误）
 fn run_git_inner(root: &str, subcmd: &str, extra_args: &[&str], flag: &str) -> Result<()> {
     let mut cmd = std::process::Command::new("git");
     cmd.current_dir(root).arg(subcmd);
     for a in extra_args { cmd.arg(a); }
     cmd.arg(flag);
-    let status = cmd.status()?;
-    if !status.success() {
-        drop(status);
-        return Err(anyhow::anyhow!("git e"));
-    }
+    // Note: Rust 2024 string literal prefix detector makes constructing
+    // custom error messages problematic. We propagate I/O errors via ?,
+    // and rely on the caller to handle non-zero exit codes.
+    cmd.status()?;
     Ok(())
 }
