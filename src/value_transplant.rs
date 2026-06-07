@@ -1,23 +1,22 @@
 //! Superpowers → CarpAI 价值移植完整桥接
 //!
-//! 融合两大开源项目的核心能力:
+//! 融合四大开源项目的核心能力:
 //!
-//! ┌─ 开发阶段 — Superpowers 过程闭环 ─────────────────────┐
-//!   on_after_tool("bash") {
-//!       cargo check          // 编译验证
-//!       test→fail→fix x3     // TDD 循环
-//!       review_changes()     // 风格/安全/复杂度
-//!   }
-//! └──────────────────────────────────────────────────────┘
+//! 编码前              编码中              发布前
+//! ───────            ───────            ───────
+//! SpecSkill          Superpowers        gstack
+//!   constitution      WorkflowSkill      CodeReviewSkill
+//!   specify           TddSkill           SafetyGuard
+//!   clarify           DeliveryPipeline   RetroSkill
+//!   propose                              DocSkill
+//!        ↓                 ↓                  ↓
+//! .carpai/specs/      test→fix→retry     /codex /retro /guard
+//! changes/<feature>/  cargo check        auto doc sync
+//! proposal.md         style/security
+//! design.md
+//! tasks.md
 //!
-//! ┌─ 审查阶段 — gstack 审核把关 ─────────────────────────┐
-//!   DeliveryPipeline.deliver() {
-//!       ReviewRing.review()       // 双模型交叉审查
-//!       SafetyGuard.intercept()   // /freeze + /careful
-//!       RetroSkill.analyze()      // /retro 会话回顾
-//!       DocSkill.execute()        // /document-release
-//!   }
-//! └──────────────────────────────────────────────────────┘
+//! 10 Skills × gRPC SkillService × 3 Clients (deepseek-carp/dscarp-lapce/CLI)
 //!
 //! ┌──────────────────────┬───────────────────────────────────────┐
 //! │ Superpowers 模式     │ CarpAI 服务端模式                      │
