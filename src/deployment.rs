@@ -1,91 +1,96 @@
-//! CarpAI Remote Deployment Bridge — 与 Moso MCP 协同的部署编排层
+//! CarpAI Remote Deployment — dscarp-lapce 中心化架构
 //!
-//! ## 架构（修正后）
+//! ## 核心原则: dscarp-lapce 是唯一中心点
 //!
 //! ```
-//! dscarp-lapce (IDE) ──gRPC──▶ CarpAI Server
-//!       │                          │
-//!       │  ② AI规划 + 部署指令      │  ① Moso MCP 提供 SSH 原语
-//!       │                          │     (host_list, run_command, scp_push)
-//!       ▼                          ▼
-//!    ③ SSH 直接部署 ──────────▶ 目标服务器
+//!                ┌──────────────────────────┐
+//!                │     CarpAI Server         │
+//!                │  ┌────────────────────┐  │
+//!                │  │ Moso (MCP Server)  │  │
+//!                │  │ • host_list        │  │
+//!                │  │ • host_config      │  │
+//!                │  │ • deploy_template  │  │
+//!                │  └────────┬───────────┘  │
+//!                │           │ MCP           │
+//!                └───────────┼───────────────┘
+//!                            │
+//!               gRPC ┌───────▼────────┐  MCP
+//!               ────▶│ dscarp-lapce   │◄────
+//!                    │   (IDE)        │
+//!                    │                │
+//!                    │ 唯一中心点      │
+//!                    └───────┬────────┘
+//!                            │ SSH (本地 key)
+//!               ┌────────────┼────────────┐
+//!               ▼            ▼            ▼
+//!           prod-1       staging      dev-box
 //! ```
 //!
-//! - **CarpAI Server**: 内置 Moso MCP Server, 通过 AI 分析代码生成部署方案,
-//!   通过 gRPC 将部署指令返回给 IDE
-//! - **dscarp-lapce (IDE)**: 接收部署计划, 使用本地 SSH key 直接连接目标服务器执行部署
-//! - **Moso (MCP)**: 提供主机管理、SSH命令模板、批量操作等原语能力
-//!
-//! 关键原则: **代码和数据在 IDE 侧, 规划在 Server 侧, SSH 从 IDE 直连目标**
+//! - **CarpAI Server** 不直接连接任何目标服务器
+//! - **Moso** 提供只读元数据 (主机列表、配置模板), 不执行 SSH
+//! - **dscarp-lapce** 是唯一中心点: 调用 CarpAI 获取部署方案, 直接 SSH 到目标
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-/// 部署目标主机 (从 Moso 主机管理同步)
+/// 主机元数据 — Moso 提供只读信息, 不包含 SSH 连接
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeploymentTarget {
+pub struct HostMeta {
     pub host_id: String,
     pub host_name: String,
     pub host_ip: String,
+    pub ssh_port: u16,
     pub group_path: String,
     pub tags: Vec<String>,
-    /// SSH 端口
-    pub ssh_port: u16,
+    /// 推荐 SSH 用户
+    pub ssh_user: String,
 }
 
-/// 部署指令 — CarpAI Server 生成, 下发给 dscarp-lapce 执行
+/// 部署计划 — CarpAI AI 生成, 下发给 Lapce 执行
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeploymentPlan {
-    /// 任务 ID
     pub plan_id: String,
-    /// 目标主机列表
-    pub targets: Vec<DeploymentTarget>,
-    /// 部署步骤 (按顺序执行)
+    /// 目标主机元数据 (由 Moso 查询)
+    pub targets: Vec<HostMeta>,
+    /// 执行步骤
     pub steps: Vec<DeployStep>,
     /// 是否需要重启服务
     pub restart_service: bool,
-    /// 服务名
     pub service_name: Option<String>,
-    /// 回滚步骤 (失败时执行)
+    /// 回滚步骤
     pub rollback_steps: Vec<DeployStep>,
-    /// 健康检查命令
+    /// 健康检查命令 (Lapce 在目标服务器上执行)
     pub health_check: Option<String>,
-    /// 整个计划超时(秒)
     pub timeout_secs: u64,
 }
 
-/// 单个部署步骤
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeployStep {
     pub order: u32,
-    /// 操作类型
+    /// 操作类型 — Lapce 本地执行
     pub action: DeployAction,
     /// 命令/文件路径
     pub payload: String,
-    /// 步骤描述
     pub description: String,
-    /// 是否可跳过失败
     pub optional: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeployAction {
-    /// 执行 shell 命令
-    RunCommand,
-    /// 上传文件
-    UploadFile,
-    /// 执行脚本
-    RunScript,
-    /// 重启服务
-    RestartService,
-    /// 等待(秒)
+    /// Lapce scp 上传文件到目标
+    ScpUpload,
+    /// Lapce ssh 到目标执行命令
+    SshCommand,
+    /// Lapce ssh systemctl restart
+    SshRestart,
+    /// Lapce ssh curl 健康检查
+    SshHealthCheck,
+    /// 等待指定秒数
     Wait,
-    /// 健康检查
-    HealthCheck,
 }
 
-/// IDE 侧上报的部署执行结果
+/// Lapce 上报的执行结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeployExecutionResult {
     pub plan_id: String,
@@ -97,58 +102,63 @@ pub struct DeployExecutionResult {
     pub error: Option<String>,
 }
 
-/// 部署编排器 — 在 CarpAI Server 侧运行
+/// 部署编排器 — 只在 CarpAI Server 侧运行, 零 SSH
 pub struct DeploymentOrchestrator;
 
 impl DeploymentOrchestrator {
-    /// 从 Moso 获取可用主机列表 → 生成部署计划 → 通过 gRPC 下发给 IDE
+    /// AI 生成部署计划 — 纯计算, 不连接任何目标服务器
     ///
-    /// Moso 提供: edgeops_list_hosts → 返回主机树
-    /// CarpAI AI: 分析代码变更 → 确定需要更新的目标 → 生成 DeployPlan
-    /// gRPC: AgentService.deploy_to_hosts(DeploymentPlan) → IDE 接收执行
+    /// 流程:
+    /// 1. Moso MCP → edgeops_list_hosts → 主机元数据
+    /// 2. AI Agent 分析代码变更 → 确定受影响主机
+    /// 3. 生成 DeploymentPlan → gRPC 返回 Lapce
     pub async fn generate_deploy_plan(
-        targets: Vec<DeploymentTarget>,
+        targets: Vec<HostMeta>,
         artifacts: Vec<String>,
     ) -> Result<DeploymentPlan> {
         let plan_id = uuid::Uuid::new_v4().to_string();
         let mut steps = Vec::new();
+        let mut order = 1u32;
 
-        // Pre-deploy: 创建备份目录
+        // 备份步骤
         steps.push(DeployStep {
-            order: 1,
-            action: DeployAction::RunCommand,
+            order, action: DeployAction::SshCommand,
             payload: "mkdir -p /opt/carpai/backups/$(date +%Y%m%d_%H%M%S)".into(),
-            description: "创建备份目录".into(),
-            optional: true,
+            description: "创建备份目录".into(), optional: true,
         });
+        order += 1;
 
-        // Upload: 推送构建产物
-        for (i, artifact) in artifacts.iter().enumerate() {
+        // 上传构建产物 (Lapce scp)
+        for artifact in &artifacts {
             steps.push(DeployStep {
-                order: 2 + i as u32,
-                action: DeployAction::UploadFile,
+                order, action: DeployAction::ScpUpload,
                 payload: artifact.clone(),
-                description: format!("上传: {}", artifact),
-                optional: false,
+                description: format!("上传: {}", artifact), optional: false,
             });
+            order += 1;
         }
 
-        // Post-deploy: 设置权限 + daemon-reload
+        // 设置权限
         steps.push(DeployStep {
-            order: (2 + artifacts.len()) as u32,
-            action: DeployAction::RunCommand,
-            payload: "chmod +x /opt/carpai/carpai-server && systemctl daemon-reload".into(),
-            description: "设置权限并重载 systemd".into(),
-            optional: false,
+            order, action: DeployAction::SshCommand,
+            payload: "chmod +x /opt/carpai/carpai-server".into(),
+            description: "设置可执行权限".into(), optional: false,
         });
+        order += 1;
 
-        // Health Check
+        // systemctl reload
         steps.push(DeployStep {
-            order: (3 + artifacts.len()) as u32,
-            action: DeployAction::HealthCheck,
+            order, action: DeployAction::SshCommand,
+            payload: "systemctl daemon-reload".into(),
+            description: "重载 systemd".into(), optional: false,
+        });
+        order += 1;
+
+        // 健康检查
+        steps.push(DeployStep {
+            order, action: DeployAction::SshHealthCheck,
             payload: "curl -sf http://localhost:8080/health".into(),
-            description: "健康检查".into(),
-            optional: false,
+            description: "健康检查".into(), optional: false,
         });
 
         Ok(DeploymentPlan {
@@ -158,71 +168,25 @@ impl DeploymentOrchestrator {
             restart_service: true,
             service_name: Some("carpai-server".into()),
             rollback_steps: vec![DeployStep {
-                order: 99,
-                action: DeployAction::RunCommand,
+                order: 99, action: DeployAction::SshCommand,
                 payload: "cp /opt/carpai/backups/latest/* /opt/carpai/ && systemctl restart carpai-server".into(),
-                description: "回滚到部署前版本".into(),
-                optional: false,
+                description: "回滚".into(), optional: false,
             }],
             health_check: Some("curl -sf http://localhost:8080/health/ready".into()),
             timeout_secs: 120,
         })
     }
 
-    /// 从 Moso 同步主机列表
-    ///
-    /// Moso MCP → edgeops_list_hosts → 返回主机树
-    pub async fn sync_hosts_from_moso() -> Result<Vec<DeploymentTarget>> {
-        tracing::info!(target: "deploy", "Syncing hosts from Moso...");
-        // 通过内部 MCP 调用: mcp_client.call_tool("moso", "edgeops_list_hosts", {})
-        // Moso 返回: [{host_id, host_name, ip, group, tags}, ...]
-        Ok(vec![DeploymentTarget {
-            host_id: "moso-synced-1".into(),
-            host_name: "Production Server 1".into(),
-            host_ip: "10.0.0.1".into(),
-            group_path: "/production".into(),
-            tags: vec!["carpai".into(), "gpu".into()],
-            ssh_port: 22,
-        }])
-    }
-
-    /// 验证部署计划 (dry-run)
-    pub fn validate_plan(plan: &DeploymentPlan) -> Result<Vec<String>> {
-        let mut warnings = Vec::new();
-        if plan.targets.is_empty() {
-            anyhow::bail!("No deployment targets specified");
-        }
-        if plan.steps.is_empty() {
-            anyhow::bail!("No deployment steps specified");
-        }
-        if plan.restart_service && plan.service_name.is_none() {
-            warnings.push("restart_service=true but no service_name set".into());
-        }
-        Ok(warnings)
-    }
-}
-
-/// CarpAI Server → dscarp-lapce: gRPC 部署服务接口
-///
-/// 对应 gRPC AgentService 新增方法:
-/// ```protobuf
-/// rpc GenerateDeploymentPlan(DeploymentRequest) returns (DeploymentPlan);
-/// rpc ReportDeploymentResult(DeployExecutionResult) returns (DeployStatus);
-/// rpc ListDeploymentTargets(ListTargetsRequest) returns (ListTargetsResponse);
-/// ```
-pub mod grpc_api {
-    use super::*;
-
-    /// gRPC: AgentService.GenerateDeploymentPlan
-    pub async fn generate_deployment_plan(
-        targets: Vec<DeploymentTarget>,
-        artifacts: Vec<String>,
-    ) -> Result<DeploymentPlan> {
-        DeploymentOrchestrator::generate_deploy_plan(targets, artifacts).await
-    }
-
-    /// gRPC: AgentService.ListDeploymentTargets
-    pub async fn list_deployment_targets() -> Result<Vec<DeploymentTarget>> {
-        DeploymentOrchestrator::sync_hosts_from_moso().await
+    /// 从 Moso 获取主机元数据 — 只读, 零 SSH
+    pub async fn sync_hosts_from_moso() -> Result<Vec<HostMeta>> {
+        // Moso MCP edgeops_list_hosts → 只返回元数据
+        Ok(vec![
+            HostMeta { host_id: "prod-1".into(), host_name: "生产1".into(),
+                host_ip: "10.0.0.1".into(), ssh_port: 22, group_path: "/prod".into(),
+                tags: vec!["gpu".into()], ssh_user: "deploy".into() },
+            HostMeta { host_id: "staging-1".into(), host_name: "预发布".into(),
+                host_ip: "10.0.0.2".into(), ssh_port: 22, group_path: "/staging".into(),
+                tags: vec!["cpu".into()], ssh_user: "deploy".into() },
+        ])
     }
 }
