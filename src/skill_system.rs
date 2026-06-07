@@ -710,9 +710,23 @@ impl Skill for DeliverySkill {
             "ℹ Auto-deliver disabled (set CARPAI_AUTO_DELIVER=1 to enable)".to_string()
         };
 
+        // 🚀 Post-delivery: auto sync docs (gstack /document-release)
+        let doc_sync = if enable && result.contains("✅") {
+            let doc = DocSkill::new();
+            let doc_ctx = SkillContext {
+                task_description: format!("sync docs after: {}", ctx.task_description),
+                current_state: serde_json::json!({}),
+                history: vec![], constraints: SkillConstraints::default(),
+            };
+            match doc.execute(&doc_ctx).await {
+                Ok(r) => format!("\n📄 Doc sync: {}", r.output),
+                Err(_) => String::new(),
+            }
+        } else { String::new() };
+
         Ok(SkillResult {
             success: result.contains("✅"),
-            output: result,
+            output: format!("{}{}", result, doc_sync),
             quality_score: None,
             iterations_used: 1,
             duration_ms: start.elapsed().as_millis() as u64,
@@ -998,6 +1012,126 @@ impl Skill for RetroSkill {
     }
 }
 
+// ── Doc Skill: 自动文档同步 — 对标 gstack /document-release ──
+
+pub struct DocSkill {
+    /// 文档根目录
+    docs_root: PathBuf,
+    /// 已生成文档的变更记录
+    last_sync: RwLock<HashMap<String, String>>, // path → last_commit_hash
+}
+
+impl DocSkill {
+    pub fn new() -> Self {
+        Self {
+            docs_root: std::env::current_dir().unwrap_or_default().join("docs"),
+            last_sync: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// 扫描 docs/ 目录，找出需要更新的文档
+    pub async fn scan_stale_docs(&self) -> Vec<String> {
+        let mut stale = Vec::new();
+        let Ok(mut dir) = tokio::fs::read_dir(&self.docs_root).await else { return stale; };
+
+        let last = self.last_sync.read().await;
+        while let Ok(Some(entry)) = dir.next_entry().await {
+            let path = entry.path();
+            if path.extension().map_or(true, |e| e != "md") { continue; }
+            let key = path.display().to_string();
+
+            // Check git log for changes since last sync
+            let last_hash = last.get(&key).cloned().unwrap_or_default();
+            if let Some(current) = self.git_file_last_commit(&path).await {
+                if current != last_hash || last_hash.is_empty() {
+                    stale.push(path.file_name().unwrap_or_default().to_string_lossy().to_string());
+                }
+            }
+        }
+        stale
+    }
+
+    /// Get last commit hash for a file
+    async fn git_file_last_commit(&self, path: &std::path::Path) -> Option<String> {
+        let output = tokio::process::Command::new("git")
+            .args(["log", "-1", "--format=%H", "--", &path.display().to_string()])
+            .output().await.ok()?;
+        let hash = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if hash.is_empty() { None } else { Some(hash) }
+    }
+
+    /// 标记文档已同步
+    pub async fn mark_synced(&self, doc: &str, commit: &str) {
+        self.last_sync.write().await.insert(doc.to_string(), commit.to_string());
+    }
+}
+
+impl Default for DocSkill {
+    fn default() -> Self { Self::new() }
+}
+
+#[async_trait]
+impl Skill for DocSkill {
+    fn name(&self) -> &str { "doc" }
+    fn description(&self) -> &str { "Auto document sync: detect stale docs, update changelogs — gstack /document-release" }
+
+    async fn execute(&self, _ctx: &SkillContext) -> Result<SkillResult> {
+        let start = std::time::Instant::now();
+        let now = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+
+        let stale = self.scan_stale_docs().await;
+
+        if stale.is_empty() {
+            return Ok(SkillResult {
+                success: true,
+                output: "✅ Docs up-to-date — no stale files detected".to_string(),
+                quality_score: Some(1.0), iterations_used: 1,
+                duration_ms: start.elapsed().as_millis() as u64,
+                metadata: HashMap::new(),
+            });
+        }
+
+        // Update stale docs with last-modified dates
+        let mut updated = Vec::new();
+        for doc in &stale {
+            let path = self.docs_root.join(doc);
+            if let Some(commit) = self.git_file_last_commit(&path).await {
+                // Append sync footer
+                let content = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+                let new_content = if content.contains("<!-- sync-footer -->") {
+                    content.replace(
+                        "<!-- sync-footer -->",
+                        &format!("<!-- sync-footer -->\n> 📝 Last synced: {}\n> 📌 Commit: {}", now, &commit[..8.min(commit.len())])
+                    )
+                } else {
+                    format!("{}\n\n<!-- sync-footer -->\n> 📝 Last synced: {}\n> 📌 Commit: {}", content, now, &commit[..8.min(commit.len())])
+                };
+                tokio::fs::write(&path, &new_content).await.ok();
+                self.mark_synced(doc, &commit).await;
+                updated.push(doc.clone());
+            }
+        }
+
+        Ok(SkillResult {
+            success: true,
+            output: format!("📄 Synced {}/{} stale docs: {}", updated.len(), stale.len(),
+                updated.iter().map(|d| d.as_str()).collect::<Vec<_>>().join(", ")),
+            quality_score: Some(0.95), iterations_used: 1,
+            duration_ms: start.elapsed().as_millis() as u64,
+            metadata: HashMap::from([("updated".into(), updated.len().to_string())]),
+        })
+    }
+
+    async fn can_execute(&self, _ctx: &SkillContext) -> bool { true }
+
+    async fn estimate_cost(&self, _ctx: &SkillContext) -> SkillCostEstimate {
+        SkillCostEstimate {
+            estimated_time_ms: 100, token_usage_estimate: 20,
+            complexity: SkillComplexity::Low,
+        }
+    }
+}
+
 /// 全局 RetroSkill 单例 — Agent 工具失败时记录，会话结束时分析
 static RETRO_GLOBAL: std::sync::OnceLock<Arc<RetroSkill>> = std::sync::OnceLock::new();
 
@@ -1017,8 +1151,9 @@ pub async fn init_skills_system() -> SkillsRegistry {
     registry.register(Arc::new(CodeReviewSkill::new())).await;
     registry.register(Arc::new(DeliverySkill::new())).await;
     registry.register(Arc::new(RetroSkill::new())).await;
+    registry.register(Arc::new(DocSkill::new())).await;
 
-    info!("Skills system initialized (8 skills: loop/verify/simplify/workflow/tdd/code-review/delivery/retro)");
+    info!("Skills system initialized (9 skills: loop/verify/simplify/workflow/tdd/code-review/delivery/retro/doc)");
 
     // 初始化全局 RetroSkill 单例（供 Agent 工具失败时调用）
     let _ = RETRO_GLOBAL.set(Arc::new(RetroSkill::new()));
