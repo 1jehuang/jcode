@@ -44,6 +44,9 @@ enum SkillType {
   TDD = 4;          // TDD 测试驱动
   CODE_REVIEW = 5;  // 代码审查
   REFACTOR = 6;     // 重构
+  DELIVERY = 7;     // 交付流水线 (compile→test→review→commit→PR)
+  RETRO = 8;        // 会话回顾 (gstack /retro)
+  DOC = 9;          // 文档同步 (gstack /document-release)
 }
 
 message ExecuteSkillRequest {

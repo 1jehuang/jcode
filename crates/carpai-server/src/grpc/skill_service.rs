@@ -88,6 +88,36 @@ fn builtin_skills() -> Vec<SkillDefinition> {
             quality_threshold: 0.75,
             workflow_template: String::new(),
         },
+        SkillDefinition {
+            name: "delivery".into(),
+            description: "交付流水线: compile→test→review→commit→PR".into(),
+            skill_type: SkillType::Delivery as i32,
+            allowed_tools: vec!["bash".into(), "git".into(), "gh".into()],
+            max_iterations: 1,
+            timeout_secs: 600,
+            quality_threshold: 0.0,
+            workflow_template: r#"{"stages":["cargo-check","cargo-test","review","git-commit","pr-create"]}"#.into(),
+        },
+        SkillDefinition {
+            name: "retro".into(),
+            description: "会话回顾: 分析失败 + 模式检测 + 改进建议 (gstack /retro)".into(),
+            skill_type: SkillType::Retro as i32,
+            allowed_tools: vec!["read".into()],
+            max_iterations: 1,
+            timeout_secs: 60,
+            quality_threshold: 0.0,
+            workflow_template: r#"{"output":"~/.carpai/logs/retro-YYYY-MM-DD.jsonl"}"#.into(),
+        },
+        SkillDefinition {
+            name: "doc".into(),
+            description: "文档同步: 扫描过期文档 + 更新时间戳 (gstack /document-release)".into(),
+            skill_type: SkillType::Doc as i32,
+            allowed_tools: vec!["read".into(), "write".into()],
+            max_iterations: 1,
+            timeout_secs: 120,
+            quality_threshold: 0.0,
+            workflow_template: r#"{"footer":"<!-- sync-footer -->\n> 📝 Last synced: $DATE\n> 📌 Commit: $HASH"}"#.into(),
+        },
     ]
 }
 
@@ -99,18 +129,17 @@ impl SkillServiceTrait for SkillServiceImpl {
     ) -> Result<Response<ListSkillsResponse>, Status> {
         let start = Instant::now();
         let skills = builtin_skills();
-        let skill_names: Vec<String> = skills.iter().map(|s| s.name.clone()).collect();
-        
+        let count = skills.len() as u32;
         tracing::info!(
-            count = skills.len(),
+            count = count,
             elapsed_ms = start.elapsed().as_millis() as u64,
-            "SkillService: listed {} skills",
-            skills.len()
+            "SkillService: listed {} skills (loop/verify/simplify/workflow/tdd/code-review/refactor/delivery/retro/doc)",
+            count
         );
 
         Ok(Response::new(ListSkillsResponse {
             skills,
-            total_count: skill_names.len() as u32,
+            total_count: count,
         }))
     }
 
@@ -146,7 +175,6 @@ impl SkillServiceTrait for SkillServiceImpl {
         // Execute skill workflow on server side
         let (success, output, next_action, iterations) = match skill.skill_type() {
             SkillType::Workflow | SkillType::Tdd => {
-                // 结构化工作流: 返回阶段指令给客户端执行
                 let phases: Vec<&str> = if skill.skill_type() == SkillType::Tdd {
                     vec!["write_test", "run_test_fail", "implement", "run_test_pass", "refactor"]
                 } else {
@@ -160,6 +188,24 @@ impl SkillServiceTrait for SkillServiceImpl {
                     0,
                 )
             }
+            SkillType::Delivery => (
+                true,
+                format!("Delivery pipeline for: {} (compile→test→review→commit→PR)", req.task_description),
+                "Run: cargo check → cargo test → review → git commit → push".into(),
+                5,
+            ),
+            SkillType::Retro => (
+                true,
+                format!("Retro analysis for: {} (analyze failures, detect patterns)", req.task_description),
+                "Review: ~/.carpai/logs/retro-YYYY-MM-DD.jsonl".into(),
+                1,
+            ),
+            SkillType::Doc => (
+                true,
+                format!("Doc sync for: {} (scan stale docs, update sync footers)", req.task_description),
+                "Updated docs/ with <!-- sync-footer --> timestamps".into(),
+                1,
+            ),
             _ => (
                 true,
                 format!("Executed {} skill for: {}", req.skill_name, req.task_description),
