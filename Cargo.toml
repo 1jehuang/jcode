@@ -421,6 +421,10 @@ carpai-lsp = { path = "crates/carpai-lsp" }
 carpai-unified-scheduler = { path = "crates/carpai-unified-scheduler" }
 carpai-experiment-loop = { path = "crates/carpai-experiment-loop" }
 carpai-ide-integration = { path = "crates/carpai-ide-integration" }
+carpai-cli = { path = "crates/carpai-cli" }
+carpai-sandbox = { path = "crates/carpai-sandbox" }
+carpai-session-persist = { path = "crates/carpai-session-persist" }
+carpai-build-engine = { path = "crates/carpai-build-engine" }
 
 # Archive extraction (for auto-update)
 flate2 = "1"

@@ -1,8 +1,4 @@
-//! TUI application launcher
-//! 
-//! This module has been moved to `crates/carpai-cli/src/cli/tui_launch.rs`.
-//! For now, this is a stub module.
-
-pub fn launch_tui() -> Result<(), anyhow::Error> {
-    todo!("TUI launch implementation moved to carpai-cli crate")
-}
+//! TUI launch — delegates to carpai-cli crate
+pub use carpai_cli::tui::launch_tui;
+pub use carpai_cli::tui::spawn_selfdev_in_new_terminal;
+pub use carpai_cli::tui::spawn_resume_in_new_terminal;

@@ -27,8 +27,10 @@ use chrono::Utc;
 use std::path::PathBuf;
 use tracing::{info, warn};
 
+use aci::{AciConfig, AciEngine};
 use approval::{ApprovalGate, ApprovalGateConfig};
 use decision::{Decision, DecisionEngine, LoopStatus};
+use focused_edit::FocusedEditor;
 use notify::{NotifyConfig, ResultNotifier};
 use program::{IronLaws, MicroTask, ProgramSpec, RedFlag, RedFlagSeverity};
 use report::{ExperimentReport, IterationRecord};
@@ -96,6 +98,12 @@ pub struct ExperimentLoop {
     trace_graph: trace::RequirementTraceGraph,
     approval_gate: ApprovalGate,
     notifier: ResultNotifier,
+    /// 单文件精确编辑引擎
+    focused_editor: Option<FocusedEditor>,
+    /// TDD Agent (IronLaws.enforce_tdd 时启用)
+    tdd_agent: Option<tdd_agent::TddAgent>,
+    /// ACI 自检引擎 (Webwright 门控模式)
+    aci_engine: Option<AciEngine>,
 }
 
 impl ExperimentLoop {
@@ -142,6 +150,24 @@ impl ExperimentLoop {
             info!("  HITL: ENABLED");
         }
 
+        // P3: 初始化孤儿模块 — FocusedEditor, TddAgent, AciEngine
+        let focused_editor = Some(FocusedEditor::new(config.workspace_root.clone()));
+        let tdd_agent = if iron_laws.enforce_tdd {
+            info!("  TDD Agent: ENABLED (FullCycle mode)");
+            Some(tdd_agent::TddAgent::new(
+                tdd_agent::TddMode::FullCycle,
+                config.workspace_root.clone(),
+            ))
+        } else {
+            None
+        };
+        let aci_engine = if iron_laws.enforce_gate {
+            info!("  ACI GatedSelfCheck: ENABLED");
+            Some(AciEngine::new(AciConfig::default()))
+        } else {
+            None
+        };
+
         if iron_laws.enforce_gate {
             info!(
                 "  Iron Laws: ENABLED ({} Red Flags, {} gate cmds)",
@@ -166,6 +192,9 @@ impl ExperimentLoop {
             trace_graph,
             approval_gate,
             notifier,
+            focused_editor,
+            tdd_agent,
+            aci_engine,
         })
     }
 
@@ -245,6 +274,13 @@ impl ExperimentLoop {
 
             info!("-- Iteration {} --", iteration);
 
+            // P3: TDD Agent — 运行基线测试
+            if let Some(ref tdd) = self.tdd_agent {
+                let _ = tdd.run_tests().await.map_err(|e| {
+                    warn!("TDD baseline test failed: {}", e);
+                });
+            }
+
             // Step 1: 生成代码变更（Watchdog 保护）
             let change = if self.config.dry_run {
                 AgentChange {
@@ -288,6 +324,23 @@ impl ExperimentLoop {
                     })
                     .await?
             };
+
+            // P3: ACI 门控自检 — Webwright 模式: 代码生成后先语法/结果自检
+            if let (Some(ref aci), true) = (&self.aci_engine, self.iron_laws.enforce_gate) {
+                let aci_cmd = aci::AciCommand {
+                    backend: aci::AciBackendType::Terminal,
+                    action: "ci_check".into(),
+                    code: "cargo check --quiet".into(),
+                    target: ".".into(),
+                    expected_result: "0 errors".into(),
+                    timeout_secs: 60,
+                };
+                match aci.execute(&aci_cmd) {
+                    Ok(r) if r.self_check_passed => info!("  [ACI] Self-check PASSED"),
+                    Ok(r) => warn!("  [ACI] Self-check FAILED: {}", r.output),
+                    Err(e) => warn!("  [ACI] Self-check error: {}", e),
+                }
+            }
 
             // Step 1.5: Red Flag check
             let red_flag_hit = check_red_flags(&self.iron_laws, &change.description);
@@ -404,6 +457,21 @@ impl ExperimentLoop {
                 if !r.success {
                     warn!("[Notify] {:?} failed: {}", r.channel, r.message);
                 }
+            }
+        }
+
+        // P3: PR 描述生成 — 基于 TraceGraph 自动生成 Markdown PR
+        let pr_desc = pull_request::generate_pr_description(
+            &self.spec,
+            &report,
+            &self.trace_graph,
+        );
+        if let Some(ref report_path) = self.config.report_path {
+            let pr_path = report_path.with_extension("pr.md");
+            if let Err(e) = std::fs::write(&pr_path, &pr_desc) {
+                warn!("[PR] Failed to write PR description to {:?}: {}", pr_path, e);
+            } else {
+                info!("[PR] Description saved to {:?}", pr_path);
             }
         }
 

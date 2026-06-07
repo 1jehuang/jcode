@@ -84,8 +84,18 @@ pub async fn jwt_middleware(
             StatusCode::UNAUTHORIZED
         })?;
 
-    // TODO: Get secret from config/state - for now use env var
-    let secret = std::env::var("CARPAI_JWT_SECRET").unwrap_or_else(|_| "dev-secret".to_string());
+    // Production: require JWT_SECRET env var; dev: accept any non-empty secret
+    let secret = std::env::var("CARPAI_JWT_SECRET")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if cfg!(debug_assertions) {
+                "carpai-dev-jwt-secret-do-not-use-in-production".into()
+            } else {
+                tracing::error!("CARPAI_JWT_SECRET not set — refusing to start in release mode");
+                panic!("JWT_SECRET required for production deployment")
+            }
+        });
     let middleware = JwtMiddleware::new(secret, 24);
 
     // Validate token
