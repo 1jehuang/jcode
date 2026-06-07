@@ -125,6 +125,14 @@ fn builtin_skills() -> Vec<SkillDefinition> {
             workflow_template: String::new(),
         },
         SkillDefinition {
+            name: "org-chart".into(),
+            description: "AI company orchestration: Org Chart + Budget + Heartbeat + OKR".into(),
+            skill_type: SkillType::OrgChart as i32,
+            allowed_tools: vec!["read".into()],
+            max_iterations: 1, timeout_secs: 60, quality_threshold: 0.0,
+            workflow_template: r#"{"actions":["summary","budget","heartbeat","roles","set-objective"]}"#.into(),
+        },
+        SkillDefinition {
             name: "knowledge-graph".into(),
             description: "Code knowledge graph: dependency edges + shortest path + JSON export".into(),
             skill_type: SkillType::KnowledgeGraph as i32,
@@ -270,6 +278,12 @@ impl SkillServiceTrait for SkillServiceImpl {
                 true,
                 format!("Knowledge Graph: {} (build+query+path+deps+export)", req.task_description),
                 "Graph actions: build(workspace) | path(A,B) | deps(node) | export(JSON)".into(),
+                1,
+            ),
+            SkillType::OrgChart => (
+                true,
+                format!("Org Chart: {} (summary+budget+heartbeat+roles+OKR)", req.task_description),
+                "Actions: summary | budget | heartbeat | roles | set-objective".into(),
                 1,
             ),
             SkillType::Spec => (

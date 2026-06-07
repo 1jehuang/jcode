@@ -1454,6 +1454,43 @@ impl Skill for ImproveCodebaseSkill {
     }
 }
 
+// ── Org Chart Skill: AI公司编排 (paperclip 40K⭐) ──
+
+pub struct OrgChartSkill;
+
+impl OrgChartSkill { pub fn new() -> Self { Self } }
+
+impl Default for OrgChartSkill { fn default() -> Self { Self } }
+
+#[async_trait]
+impl Skill for OrgChartSkill {
+    fn name(&self) -> &str { "org-chart" }
+    fn description(&self) -> &str { "AI company orchestration: Org Chart + Budget + Heartbeat + OKR" }
+
+    async fn execute(&self, ctx: &SkillContext) -> Result<SkillResult> {
+        let start = std::time::Instant::now();
+        let org = crate::org_chart::global();
+        let action = ctx.metadata.get("action").cloned().unwrap_or_else(|| "summary".to_string());
+        let output = match action.as_str() {
+            "summary" => org.okr_summary(),
+            "budget" => { let (s,l,r)=org.budget_status(); format!("Budget: ${:.2}/${:.2} (${:.2} left)",s,l,r) }
+            "heartbeat" => {
+                let stale = org.stale_roles();
+                if stale.is_empty() { "All roles alive".into() } else { format!("{} stale: {}",stale.len(),stale.join(",")) }
+            }
+            "roles" => org.list_roles().iter().map(|r| format!("[L{}] {} ${:.0}/day",r.level,r.title,r.budget_limit_usd)).collect::<Vec<_>>().join("\n"),
+            "set-objective" => { org.set_company_objective(&ctx.task_description,"ceo"); format!("Objective set: {}",ctx.task_description) }
+            _ => org.okr_summary(),
+        };
+        Ok(SkillResult { success: true, output, quality_score: Some(0.9), iterations_used: 1,
+            duration_ms: start.elapsed().as_millis() as u64, metadata: HashMap::from([("action".into(),action)]) })
+    }
+    async fn can_execute(&self, _: &SkillContext) -> bool { true }
+    async fn estimate_cost(&self, _: &SkillContext) -> SkillCostEstimate {
+        SkillCostEstimate { estimated_time_ms: 20, token_usage_estimate: 10, complexity: SkillComplexity::Low }
+    }
+}
+
 // ── Knowledge Graph Skill: 依赖图 + 可视化 + 问答 ──
 // 对标 Understand-Anything (5K⭐)
 
@@ -1554,6 +1591,15 @@ pub async fn init_skills_system() -> SkillsRegistry {
     registry.register(Arc::new(DiagnoseSkill::new())).await;
     registry.register(Arc::new(ImproveCodebaseSkill::new())).await;
     registry.register(Arc::new(KnowledgeGraphSkill::new())).await;
+    registry.register(Arc::new(OrgChartSkill::new())).await;
+
+    // 🚀 启动时自动加载 + 索引
+    crate::skill_md_loader::global().load_all().await;
+    tokio::spawn(async {
+        let root = std::env::current_dir().unwrap_or_default();
+        let display = root.display().to_string();
+        crate::knowledge_graph::global().build_workspace(&display).await;
+    });
 
     info!("Skills system initialized (13 skills: loop/verify/simplify/workflow/tdd/code-review/delivery/retro/doc/spec/grill-me/diagnose/improve-codebase)");
 

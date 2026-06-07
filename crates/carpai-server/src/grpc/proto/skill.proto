@@ -52,6 +52,7 @@ enum SkillType {
   DIAGNOSE = 12;        // 结构化调试 (mattpocock /diagnose)
   IMPROVE_CODEBASE = 13; // 架构改进 (mattpocock /improve-codebase)
   KNOWLEDGE_GRAPH = 14;   // 知识图谱 (Understand-Anything)
+  ORG_CHART = 15;          // AI公司编排 (paperclip)
 }
 
 message ExecuteSkillRequest {
