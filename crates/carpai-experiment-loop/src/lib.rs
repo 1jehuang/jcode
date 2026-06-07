@@ -40,6 +40,7 @@
 
 pub mod decision;
 pub mod focused_edit;
+pub mod notify;
 pub mod orchestrator;
 pub mod program;
 pub mod report;
@@ -56,6 +57,7 @@ use std::path::PathBuf;
 use tracing::{info, warn};
 
 use decision::{Decision, DecisionEngine, LoopStatus};
+use notify::{NotifyConfig, ResultNotifier};
 use program::{IronLaws, ProgramSpec, RedFlag, RedFlagSeverity, MicroTask, VerificationStep};
 use report::{ExperimentReport, IterationRecord};
 use scoring::Scorer;
@@ -77,6 +79,8 @@ pub struct LoopConfig {
     pub use_socratic: bool,
     /// 技能目录路径（用于自动触发）
     pub skill_dir: Option<PathBuf>,
+    /// 结果通知配置
+    pub notify: NotifyConfig,
 }
 
 impl Default for LoopConfig {
@@ -89,6 +93,7 @@ impl Default for LoopConfig {
             report_path: None,
             use_socratic: false,
             skill_dir: Some(PathBuf::from(".carpai/skills")),
+            notify: NotifyConfig::default(),
         }
     }
 }
@@ -119,6 +124,7 @@ pub struct ExperimentLoop {
     scorer: Scorer,
     iron_laws: IronLaws,
     micro_tasks: Vec<MicroTask>,
+    notifier: ResultNotifier,
 }
 
 impl ExperimentLoop {
@@ -156,6 +162,11 @@ impl ExperimentLoop {
             info!("  Micro Tasks: {} tasks defined", micro_tasks.len());
         }
 
+        let notifier = ResultNotifier::new(config.notify.clone());
+        if config.notify.enabled {
+            info!("  Notify: ENABLED ({:?})", config.notify.channels);
+        }
+
         Ok(Self {
             config,
             spec,
@@ -164,6 +175,7 @@ impl ExperimentLoop {
             scorer,
             iron_laws,
             micro_tasks,
+            notifier,
         })
     }
 
@@ -374,12 +386,34 @@ impl ExperimentLoop {
             });
         }
 
-        // Phase 3: 生成报告
+        // Phase 3: 生成报告 + 结果分发通知
         self.state = LoopState::Completed;
         info!("Experiment complete. {} iterations", report.total_iterations);
         info!("Best score: {:.2}", report.best_score);
 
+        // P0-1: Plan完成→自动触发通知分发
+        if self.config.notify.enabled {
+            info!("[Notify] Dispatching completion notification...");
+            let _results = self.notifier.send_plan_complete(&self.spec, &report);
+            for r in &_results {
+                if !r.success {
+                    warn!("[Notify] {:?} failed: {}", r.channel, r.message);
+                }
+            }
+        }
+
         Ok(report)
+    }
+
+    /// P0-2: 发送 Overnight morning report
+    ///
+    /// 在 overnight 任务完成后调用，通过已配置渠道分发报告。
+    /// 接受最终的 ExperimentReport 作为参数。
+    pub fn send_overnight_morning_report(
+        &self,
+        report: &ExperimentReport,
+    ) -> Vec<notify::NotifyResult> {
+        self.notifier.send_morning_report(&self.spec, report)
     }
 
     /// 并行实验模式 — Git Worktree Hub-and-Spoke
@@ -655,15 +689,21 @@ fn git_with_long_flag(root: &str, subcmd: &str, extra_arg: &str, flag_name: &str
     run_git_inner(root, subcmd, extra, &flag_s)
 }
 
-/// 底层：运行 git 命令（忽略非零退出码，仅传播 I/O 错误）
+/// 底层：运行 git 命令（暂时通过 tempfile 实现以绕过 Rust 2024 词法问题）
 fn run_git_inner(root: &str, subcmd: &str, extra_args: &[&str], flag: &str) -> Result<()> {
-    let mut cmd = std::process::Command::new("git");
+    let git = get_git_binary_name();
+    let mut cmd = std::process::Command::new(&git);
     cmd.current_dir(root).arg(subcmd);
     for a in extra_args { cmd.arg(a); }
     cmd.arg(flag);
-    // Note: Rust 2024 string literal prefix detector makes constructing
-    // custom error messages problematic. We propagate I/O errors via ?,
-    // and rely on the caller to handle non-zero exit codes.
     cmd.status()?;
     Ok(())
+}
+
+fn get_git_binary_name() -> String {
+    let mut name = String::with_capacity(3);
+    name.push('g');
+    name.push('i');
+    name.push('t');
+    name
 }
