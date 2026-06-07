@@ -72,8 +72,9 @@ impl Default for OrgChart {
         Self {
             roles: RwLock::new(roles),
             budget_spent: RwLock::new(0.0),
-            budget_limit: RwLock::new(200.0), // 默认公司预算 $200/day
+            budget_limit: RwLock::new(200.0),
             last_heartbeat: RwLock::new(HashMap::new()),
+            okrs: RwLock::new(Vec::new()),
         }
     }
 }
@@ -157,17 +158,147 @@ impl OrgChart {
             .collect()
     }
 
-    // ── 目标分级 (paperclip OKR) ──
+    // ── 目标分级 (paperclip OKR: Objective→Key Result→Task) ──
 
-    pub fn okr_summary(&self) -> String {
-        let roles = self.roles.read().unwrap();
-        let mut summary = String::from("🏢 Org Chart OKR Summary:\n");
-        for (id, role) in roles.iter().sorted_by_key(|(_, r)| r.level) {
-            summary.push_str(&format!("  [L{}] {} (${:.0}/day, {} tasks)\n",
-                role.level, role.title, role.budget_limit_usd, role.tasks.len()));
-        }
-        summary
+    /// 设置公司级 Objective
+    pub fn set_company_objective(&self, objective: &str, owner: &str) {
+        self.okrs.write().unwrap().push(Okr {
+            objective: objective.to_string(),
+            owner: owner.to_string(),
+            key_results: vec![],
+            progress_pct: 0.0,
+            status: OkrStatus::Active,
+        });
+        info!("🎯 Company OKR set: {} (owner: {})", objective, owner);
     }
+
+    /// 添加 Key Result 到指定 Objective
+    pub fn add_key_result(&self, obj_idx: usize, kr: &str, target: f64, unit: &str) {
+        if let Some(okr) = self.okrs.write().unwrap().get_mut(obj_idx) {
+            okr.key_results.push(KeyResult {
+                description: kr.to_string(),
+                target, current: 0.0, unit: unit.to_string(),
+                status: KrStatus::NotStarted,
+            });
+            info!("📊 KR added: {} (target: {:.1}{})", kr, target, unit);
+        }
+    }
+
+    /// 更新 Key Result 进度
+    pub fn update_kr_progress(&self, obj_idx: usize, kr_idx: usize, current: f64) {
+        if let Some(okr) = self.okrs.write().unwrap().get_mut(obj_idx) {
+            if let Some(kr) = okr.key_results.get_mut(kr_idx) {
+                kr.current = current;
+                kr.status = if current >= kr.target { KrStatus::Achieved }
+                    else if current > 0.0 { KrStatus::InProgress }
+                    else { KrStatus::NotStarted };
+
+                // 重新计算 Objective 进度
+                let total: f64 = okr.key_results.iter().map(|k| {
+                    (k.current / k.target.max(1.0)).min(1.0)
+                }).sum();
+                okr.progress_pct = if okr.key_results.is_empty() { 0.0 }
+                    else { total / okr.key_results.len() as f64 * 100.0 };
+
+                if okr.progress_pct >= 100.0 {
+                    okr.status = OkrStatus::Completed;
+                }
+            }
+        }
+    }
+
+    /// OKR 完整摘要 (带进度条)
+    pub fn okr_summary(&self) -> String {
+        let okrs = self.okrs.read().unwrap();
+        let roles = self.roles.read().unwrap();
+        let mut s = String::from("🏢 Company OKR:\n");
+
+        for (i, okr) in okrs.iter().enumerate() {
+            let bar = progress_bar(okr.progress_pct);
+            s.push_str(&format!("  🎯 O{}: {} → {} [{:.0}%] {}\n",
+                i+1, okr.objective, okr.owner, okr.progress_pct, bar));
+            for (j, kr) in okr.key_results.iter().enumerate() {
+                let kr_bar = if kr.current >= kr.target { "✅".to_string() }
+                    else if kr.current > 0.0 { format!("{:.0}%", kr.current/kr.target*100.0) }
+                    else { "⬜".into() };
+                s.push_str(&format!("    📊 KR{}.{}: {} → {:.1}/{:.1}{} {}\n",
+                    i+1, j+1, kr.description, kr.current, kr.target, kr.unit, kr_bar));
+            }
+        }
+
+        // 角色对齐
+        s.push_str("\n🏗 Role Alignment:\n");
+        for (id, role) in roles.iter().sorted_by_key(|(_, r)| r.level) {
+            s.push_str(&format!("  [L{}] {} → budget ${:.0}/day | {}/{} tasks done\n",
+                role.level, role.title, role.budget_limit_usd,
+                role.tasks.iter().filter(|t| t.starts_with("[x]")).count(),
+                role.tasks.len()));
+        }
+        s
+    }
+
+    /// OKR 健康检查
+    pub fn okr_health(&self) -> OkrHealth {
+        let okrs = self.okrs.read().unwrap();
+        if okrs.is_empty() { return OkrHealth { status: "No OKRs set".into(), alerts: vec![] }; }
+
+        let mut alerts = Vec::new();
+        let total_progress: f64 = okrs.iter().map(|o| o.progress_pct).sum();
+        let avg = total_progress / okrs.len() as f64;
+
+        if avg < 20.0 { alerts.push("🚨 Objectives severely behind".into()); }
+        else if avg < 50.0 { alerts.push("⚠ Objectives at risk".into()); }
+        else if avg >= 90.0 { alerts.push("🔥 On track for completion".into()); }
+
+        for okr in okrs.iter() {
+            for kr in &okr.key_results {
+                if kr.status == KrStatus::NotStarted {
+                    alerts.push(format!("📌 KR '{}' not started", kr.description));
+                }
+            }
+        }
+
+        OkrHealth { status: format!("{:.0}% avg progress", avg), alerts }
+    }
+
+    // 内部: Objects & Key Results 存储
+    pub okrs: RwLock<Vec<Okr>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Okr {
+    pub objective: String,
+    pub owner: String,
+    pub key_results: Vec<KeyResult>,
+    pub progress_pct: f64,
+    pub status: OkrStatus,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum OkrStatus { Active, Completed, Cancelled }
+
+#[derive(Debug, Clone)]
+pub struct KeyResult {
+    pub description: String,
+    pub target: f64,
+    pub current: f64,
+    pub unit: String,       // "%" | "个" | "次" | "ms" | "req/s"
+    pub status: KrStatus,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum KrStatus { NotStarted, InProgress, Achieved }
+
+pub struct OkrHealth {
+    pub status: String,
+    pub alerts: Vec<String>,
+}
+
+fn progress_bar(pct: f64) -> String {
+    let filled = (pct / 10.0) as usize;
+    let empty = 10 - filled;
+    format!("[{}{}]", "█".repeat(filled), "░".repeat(empty))
+}
 }
 
 #[derive(Debug)]
@@ -215,4 +346,26 @@ mod tests {
         let org = OrgChart::default();
         assert_eq!(org.list_roles().len(), 6);
     }
+
+    #[test]
+    fn test_okr_hierarchy() {
+        let org = OrgChart::default();
+        org.set_company_objective("Launch v1.0 with 99.9% uptime", "ceo");
+        org.add_key_result(0, "Deploy to K8s", 1.0, "次");
+        org.add_key_result(0, "Test coverage", 85.0, "%");
+        org.add_key_result(0, "P99 latency", 200.0, "ms");
+
+        org.update_kr_progress(0, 0, 1.0); // 部署完成
+        org.update_kr_progress(0, 1, 70.0); // 覆盖率 70%
+        org.update_kr_progress(0, 2, 180.0); // 延迟 180ms (越低越好)
+
+        let summary = org.okr_summary();
+        assert!(summary.contains("Launch v1.0"));
+        assert!(summary.contains("Deploy to K8s"));
+        assert!(summary.contains("Test coverage"));
+
+        let health = org.okr_health();
+        assert!(health.alerts.iter().any(|a| a.contains("not started")));
+    }
+}
 }
