@@ -179,6 +179,19 @@ impl EnterpriseServer {
                 .unwrap_or_else(|_| "http://localhost:3456".to_string())
         );
 
+        // 初始化计费系统 (P0: 生产必需)
+        let stripe_key = std::env::var("STRIPE_SECRET_KEY").ok();
+        let billing = stripe_key.map(|k| Arc::new(BillingClient::new(k)));
+        let metering = Arc::new(tokio::sync::Mutex::new(MeteringEngine::new()));
+        let current_plan = match config.limits.as_ref() {
+            _ => PLAN_FREE, // 默认 Free 套餐; Pro/Enterprise 通过 Stripe 订阅升级
+        };
+        if billing.is_some() {
+            info!("💳 Stripe billing 已启用");
+        } else {
+            info!("💳 Stripe 未配置 — 使用免费模式 (PLAN_FREE)");
+        }
+
         let state = Arc::new(EnterpriseServerState {
             config: config.clone(),
             jwt_manager,
@@ -198,6 +211,9 @@ impl EnterpriseServer {
             cache_registry: Arc::new(RwLock::new(HashMap::new())),
             parallax_adapter,
             ruflo_adapter,
+            billing,
+            metering,
+            current_plan,
             started_at: chrono::Utc::now(),
         });
 

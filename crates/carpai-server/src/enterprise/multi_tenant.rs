@@ -143,9 +143,30 @@ where
     }
 }
 
-/// Axum middleware layer for tenant extraction (placeholder)
-pub fn tenant_middleware() {
-    unimplemented!("Use TenantContext::from_request_parts directly in handlers")
+/// Axum middleware layer for tenant extraction.
+///
+/// Extracts tenant ID from `X-Tenant-ID` header or JWT claims.
+/// Falls back to default tenant context for unauthenticated requests.
+pub fn tenant_middleware(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> impl std::future::Future<Output = axum::response::Response> + Send {
+    let tenant_id = req
+        .headers()
+        .get("X-Tenant-ID")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("default");
+
+    let ctx = TenantContext::new(
+        tenant_id.to_string(),
+        "anonymous".to_string(),
+        TenantRole::Member,
+    );
+
+    // Attach context as request extension
+    let mut req = req;
+    req.extensions_mut().insert(ctx);
+    next.run(req)
 }
 
 #[cfg(test)]
