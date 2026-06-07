@@ -110,6 +110,17 @@ mcp_servers:
     enabled: true
     description: "Web browser automation + mobile app control + visual regression testing"
 
+  # Scrapling - Adaptive web scraping with self-healing parser (56k⭐)
+  scrapling:
+    command: python
+    args: ["-m", "scrapling.mcp.server"]
+    env:
+      SCRAPLING_HEADLESS: "true"
+      SCRAPLING_STEALTH: "true"
+      SCRAPLING_TIMEOUT: "30"
+    enabled: true
+    description: "Self-healing web scraper — auto-adapts to site changes, bypasses anti-bot"
+
 # Global MCP configuration options
 config:
   # Timeout in seconds for MCP tool calls

@@ -14,6 +14,10 @@ use crate::enterprise::{
     quota::{UsageTracker, SharedUsageTracker, QuotaPolicy, UsageTier},
 };
 use crate::adapters::{ParallaxAdapter, RufloAdapter};
+use carpai_billing::{
+    BillingClient, MeteringEngine, InvoiceGenerator,
+    SubscriptionPlan, PLAN_FREE,
+};
 use carpai_core::completion::cache_aware::PrefixSnapshot;
 use carpai_llm::{LlmProvider, LlmProviderFactory, OpenAiCompatibleProvider, config::LlmConfig};
 use carpai_unified_scheduler::{UnifiedScheduler, SchedulerConfig, NodeHardwareInfo};
@@ -48,6 +52,12 @@ pub struct EnterpriseServerState {
     pub scheduler: Arc<UnifiedScheduler>,
     /// 优先级规则引擎
     pub priority_engine: PriorityRuleEngine,
+    /// P0: 计费客户端 (Stripe)
+    pub billing: Option<Arc<BillingClient>>,
+    /// P0: 用量计费引擎
+    pub metering: Arc<tokio::sync::Mutex<MeteringEngine>>,
+    /// P0: 当前套餐
+    pub current_plan: SubscriptionPlan,
     /// 虚拟内存管理器
     pub vm_manager: Option<Arc<VirtualMemoryManager>>,
     /// 数据库管理器

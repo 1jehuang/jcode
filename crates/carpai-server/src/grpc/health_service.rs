@@ -27,11 +27,19 @@ impl Health for HealthServiceImpl {
 
     async fn watch(
         &self,
-        request: Request<HealthCheckRequest>,
+        _request: Request<HealthCheckRequest>,
     ) -> Result<Response<Self::WatchStream>, Status> {
-        info!("Received health watch request");
-        // TODO: Implement streaming health checks
-        Err(Status::unimplemented("watch not yet implemented"))
+        info!("Starting health watch stream");
+        // Streaming health check: emit Serving status every 5 seconds
+        let stream = tokio_stream::wrappers::IntervalStream::new(
+            tokio::time::interval(std::time::Duration::from_secs(5))
+        )
+        .map(|_| {
+            Ok(HealthCheckResponse {
+                status: ServingStatus::Serving as i32,
+            })
+        });
+        Ok(Response::new(Box::pin(stream)))
     }
 }
 

@@ -268,6 +268,8 @@ pub mod safety_guard;       // 🛡 gstack /freeze + /careful + /guard 安全护
 pub mod tool_json;          // 📊 CLI-Anything Agent-first JSON 输出约定
 // 🔬 experiment_loop replaced by carpai-experiment-loop crate (full ACI+TDD+FocusedEdit+PR)
 pub use carpai_experiment_loop as experiment_loop;
+// IDE Integration: unified crate (LSP client, IDE detector, MCP bridge)
+pub use carpai_ide_integration as ide_bridge;
 pub mod skill_md_loader;    // 📄 mattpocock/skills SKILL.md 兼容层 (20+ skills)
 pub mod org_chart;          // 🏢 paperclipai/paperclip AI公司编排 (Org Chart+预算+心跳)
 pub mod knowledge_graph;    // 🧠 Understand-Anything 知识图谱 (代码→可视化依赖)

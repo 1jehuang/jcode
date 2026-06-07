@@ -420,6 +420,7 @@ carpai-completion = { path = "crates/carpai-completion" }
 carpai-lsp = { path = "crates/carpai-lsp" }
 carpai-unified-scheduler = { path = "crates/carpai-unified-scheduler" }
 carpai-experiment-loop = { path = "crates/carpai-experiment-loop" }
+carpai-ide-integration = { path = "crates/carpai-ide-integration" }
 
 # Archive extraction (for auto-update)
 flate2 = "1"
