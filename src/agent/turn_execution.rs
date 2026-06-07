@@ -382,6 +382,9 @@ impl Agent {
                     tracing::info!("[ValueTransplant] {}", fb);
                 }
             });
+        } else {
+            // 🧠 Retro: record failed tool for session analysis
+            crate::skill_system::retro_global().record_failure(name).await;
         }
 
         result

@@ -838,6 +838,174 @@ impl Default for SkillsRegistry {
 }
 
 /// Initialize and register all skills
+// ── Retro Skill: 会话回顾 → 分析失败 + 模式识别 + 改进建议 ──
+// 对标 gstack `/retro` — 每周自动回顾，持续改进
+
+pub struct RetroSkill {
+    /// 记住的工具失败次数 (tool_name → fail_count)
+    tool_failures: RwLock<HashMap<String, u32>>,
+    /// 记住的模式 (pattern → occurrence_count)
+    patterns: RwLock<HashMap<String, u32>>,
+    /// 改进建议历史
+    suggestions: RwLock<Vec<RetroSuggestion>>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RetroSuggestion {
+    pub timestamp: String,
+    pub category: String,   // "tool-failure" | "pattern" | "performance" | "style"
+    pub message: String,
+    pub confidence: f64,
+}
+
+impl RetroSkill {
+    pub fn new() -> Self {
+        Self {
+            tool_failures: RwLock::new(HashMap::new()),
+            patterns: RwLock::new(HashMap::new()),
+            suggestions: RwLock::new(Vec::new()),
+        }
+    }
+
+    /// 记录工具失败
+    pub async fn record_failure(&self, tool_name: &str) {
+        *self.tool_failures.write().await.entry(tool_name.to_string()).or_insert(0) += 1;
+    }
+
+    /// 分析会话并生成改进建议
+    pub async fn analyze(&self, session_id: &str) -> Vec<RetroSuggestion> {
+        let mut suggestions = Vec::new();
+        let failures = self.tool_failures.read().await;
+        let patterns = self.patterns.read().await;
+
+        // A. 工具失败分析 → 最常失败的工具
+        let mut failure_vec: Vec<_> = failures.iter().collect();
+        failure_vec.sort_by_key(|(_, c)| std::cmp::Reverse(**c));
+        for (tool, count) in failure_vec.iter().take(3) {
+            if **count >= 3 {
+                suggestions.push(RetroSuggestion {
+                    timestamp: chrono::Utc::now().to_rfc3339(),
+                    category: "tool-failure".into(),
+                    message: format!("Tool '{}' failed {} times — consider adding pre-checks or fallback", tool, count),
+                    confidence: 0.85,
+                });
+            }
+        }
+
+        // B. 重复模式检测
+        for (pattern, count) in patterns.iter() {
+            if *count >= 5 {
+                suggestions.push(RetroSuggestion {
+                    timestamp: chrono::Utc::now().to_rfc3339(),
+                    category: "pattern".into(),
+                    message: format!("Pattern '{}' repeated {} times — consider skill automation", pattern, count),
+                    confidence: 0.75,
+                });
+            }
+        }
+
+        // C. 通用改进建议
+        if failure_vec.len() > 5 {
+            suggestions.push(RetroSuggestion {
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                category: "performance".into(),
+                message: format!("{} distinct tools failed this session — reduce tool complexity or add validation", failure_vec.len()),
+                confidence: 0.70,
+            });
+        }
+
+        // 持久化到 retro log (~/.carpai/logs/retro-YYYY-MM-DD.jsonl)
+        let retro_path = dirs::home_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join(".carpai").join("logs")
+            .join(format!("retro-{}.jsonl", chrono::Local::now().format("%Y-%m-%d")));
+        if let Some(parent) = retro_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&retro_path) {
+            let json = serde_json::json!({
+                "type": "retro_analysis",
+                "session_id": session_id,
+                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "tool_failures": failures.iter().map(|(k,v)| (k.clone(), v)).collect::<serde_json::Map<_,_>>(),
+                "patterns": patterns.iter().map(|(k,v)| (k.clone(), v)).collect::<serde_json::Map<_,_>>(),
+                "suggestions": &suggestions,
+            });
+            let _ = std::io::Write::write_all(&mut f, format!("{}\n", json).as_bytes());
+        }
+
+        // 缓存建议
+        self.suggestions.write().await.extend(suggestions.clone());
+
+        info!("RetroSkill: analyzed session {}, {} suggestions", session_id, suggestions.len());
+        suggestions
+    }
+
+    /// 获取历史建议（下次会话自动加载）
+    pub async fn load_history(&self) -> Vec<RetroSuggestion> {
+        self.suggestions.read().await.clone()
+    }
+}
+
+impl Default for RetroSkill {
+    fn default() -> Self { Self::new() }
+}
+
+#[async_trait]
+impl Skill for RetroSkill {
+    fn name(&self) -> &str { "retro" }
+    fn description(&self) -> &str { "Session retrospective: analyze failures, detect patterns, suggest improvements — gstack /retro" }
+
+    async fn execute(&self, ctx: &SkillContext) -> Result<SkillResult> {
+        let start = std::time::Instant::now();
+        let session_id = ctx.metadata.get("session_id").cloned().unwrap_or_else(|| "unknown".to_string());
+
+        let suggestions = self.analyze(&session_id).await;
+
+        let output = if suggestions.is_empty() {
+            "✅ Retro: No issues found — session was clean".to_string()
+        } else {
+            let mut msg = format!("📋 Retro Analysis ({} suggestions):\n", suggestions.len());
+            for (i, s) in suggestions.iter().enumerate() {
+                let emoji = match s.category.as_str() {
+                    "tool-failure" => "🔧", "pattern" => "🔄",
+                    "performance" => "⚡", _ => "💡",
+                };
+                msg.push_str(&format!("  {}. {} [{}] {}\n", i + 1, emoji, s.category, s.message));
+            }
+            msg
+        };
+
+        Ok(SkillResult {
+            success: true,
+            output,
+            quality_score: Some(0.90),
+            iterations_used: 1,
+            duration_ms: start.elapsed().as_millis() as u64,
+            metadata: HashMap::from([
+                ("suggestion_count".into(), suggestions.len().to_string()),
+            ]),
+        })
+    }
+
+    async fn can_execute(&self, _ctx: &SkillContext) -> bool { true }
+
+    async fn estimate_cost(&self, _ctx: &SkillContext) -> SkillCostEstimate {
+        SkillCostEstimate {
+            estimated_time_ms: 50, token_usage_estimate: 20,
+            complexity: SkillComplexity::Low,
+        }
+    }
+}
+
+/// 全局 RetroSkill 单例 — Agent 工具失败时记录，会话结束时分析
+static RETRO_GLOBAL: std::sync::OnceLock<Arc<RetroSkill>> = std::sync::OnceLock::new();
+
+/// 获取全局 RetroSkill（惰性初始化）
+pub fn retro_global() -> &'static Arc<RetroSkill> {
+    RETRO_GLOBAL.get_or_init(|| Arc::new(RetroSkill::new()))
+}
+
 pub async fn init_skills_system() -> SkillsRegistry {
     let registry = SkillsRegistry::new();
 
@@ -848,8 +1016,12 @@ pub async fn init_skills_system() -> SkillsRegistry {
     registry.register(Arc::new(TddSkill::new())).await;
     registry.register(Arc::new(CodeReviewSkill::new())).await;
     registry.register(Arc::new(DeliverySkill::new())).await;
+    registry.register(Arc::new(RetroSkill::new())).await;
 
-    info!("Skills system initialized (7 skills: loop/verify/simplify/workflow/tdd/code-review/delivery)");
+    info!("Skills system initialized (8 skills: loop/verify/simplify/workflow/tdd/code-review/delivery/retro)");
+
+    // 初始化全局 RetroSkill 单例（供 Agent 工具失败时调用）
+    let _ = RETRO_GLOBAL.set(Arc::new(RetroSkill::new()));
 
     registry
 }
