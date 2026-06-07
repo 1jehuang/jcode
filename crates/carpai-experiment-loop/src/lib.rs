@@ -9,10 +9,13 @@ pub mod notify;
 pub mod orchestrator;
 pub mod program;
 pub mod report;
+pub mod rollback;
 pub mod scoring;
 pub mod skill_gen;
 pub mod skill_trigger;
 pub mod tdd_agent;
+pub mod trace;
+pub mod watchdog;
 pub mod worktree;
 
 use anyhow::Result;
@@ -71,6 +74,9 @@ pub struct ExperimentLoop {
     scorer: Scorer,
     iron_laws: IronLaws,
     micro_tasks: Vec<MicroTask>,
+    rollback: rollback::RollbackEngine,
+    watchdog: watchdog::ExperimentWatchdog,
+    trace_graph: trace::RequirementTraceGraph,
 }
 
 impl ExperimentLoop {
@@ -96,6 +102,11 @@ impl ExperimentLoop {
         );
         info!("  Stop condition: {:?}", spec.stop);
         info!("  Time budget: {}s per iteration", spec.budget.per_iteration_seconds);
+
+        let rollback = rollback::RollbackEngine::new(&config.workspace_root)?;
+        let watchdog = watchdog::ExperimentWatchdog::new(watchdog::WatchdogConfig::default());
+        let trace_graph = trace::RequirementTraceGraph::new();
+
         if iron_laws.enforce_gate {
             info!(
                 "  Iron Laws: ENABLED ({} Red Flags, {} gate cmds)",
@@ -115,6 +126,9 @@ impl ExperimentLoop {
             scorer,
             iron_laws,
             micro_tasks,
+            rollback,
+            watchdog,
+            trace_graph,
         })
     }
 
@@ -270,15 +284,21 @@ impl ExperimentLoop {
                 }
             }
 
-            // Step 4: 记录迭代
-            report.record_iteration(IterationRecord {
+            // Step 4: 记录迭代 + 需求追溯
+            let record = IterationRecord {
                 index: iteration,
                 timestamp: Utc::now(),
                 change_description: change.description,
-                files_changed: change.files_changed,
+                files_changed: change.files_changed.clone(),
                 score: score_result,
                 decision,
-            });
+            };
+            self.trace_graph.record_iteration(
+                &record,
+                &self.micro_tasks,
+                &self.spec.goals,
+            );
+            report.record_iteration(record);
         }
 
         // Phase 3: 生成报告
