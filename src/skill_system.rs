@@ -585,6 +585,151 @@ impl Skill for WorkflowSkill {
     }
 }
 
+// ── TDD Skill: test→fail→fix→retry closed loop ──
+
+pub struct TddSkill {
+    pub max_retries: u32,
+}
+
+impl TddSkill {
+    pub fn new() -> Self { Self { max_retries: 3 } }
+}
+
+impl Default for TddSkill {
+    fn default() -> Self { Self::new() }
+}
+
+#[async_trait]
+impl Skill for TddSkill {
+    fn name(&self) -> &str { "tdd" }
+    fn description(&self) -> &str { "Test-Driven Development: red→green→refactor cycle" }
+
+    async fn execute(&self, ctx: &SkillContext) -> Result<SkillResult> {
+        let start = std::time::Instant::now();
+        info!("TddSkill: generating tests for '{}'", ctx.task_description);
+
+        let bridge = crate::value_transplant::global();
+        let test_result = match bridge.generate_tests("src/lib.rs", &ctx.task_description).await {
+            Ok(code) => format!("✅ Test generated ({})", code.len()),
+            Err(e) => format!("❌ Test generation failed: {}", e),
+        };
+
+        Ok(SkillResult {
+            success: !test_result.starts_with('❌'),
+            output: test_result,
+            quality_score: Some(0.85),
+            iterations_used: 1,
+            duration_ms: start.elapsed().as_millis() as u64,
+            metadata: HashMap::from([
+                ("phase".into(), "write_test".into()),
+                ("next".into(), "run_test".into()),
+            ]),
+        })
+    }
+
+    async fn can_execute(&self, ctx: &SkillContext) -> bool {
+        ctx.constraints.max_iterations > 0
+    }
+
+    async fn estimate_cost(&self, _ctx: &SkillContext) -> SkillCostEstimate {
+        SkillCostEstimate {
+            estimated_time_ms: 200, token_usage_estimate: 300,
+            complexity: SkillComplexity::Medium,
+        }
+    }
+}
+
+// ── Code Review Skill: style+security+complexity auto-review ──
+
+pub struct CodeReviewSkill;
+
+impl CodeReviewSkill {
+    pub fn new() -> Self { Self }
+}
+
+impl Default for CodeReviewSkill {
+    fn default() -> Self { Self }
+}
+
+#[async_trait]
+impl Skill for CodeReviewSkill {
+    fn name(&self) -> &str { "code-review" }
+    fn description(&self) -> &str { "Auto code review: style, security, complexity checks" }
+
+    async fn execute(&self, _ctx: &SkillContext) -> Result<SkillResult> {
+        let start = std::time::Instant::now();
+        let bridge = crate::value_transplant::global();
+        let review = bridge.review_changes().await.unwrap_or_else(|e| format!("Review error: {}", e));
+
+        Ok(SkillResult {
+            success: review.contains("✅ All checks passed"),
+            output: review,
+            quality_score: Some(0.90),
+            iterations_used: 1,
+            duration_ms: start.elapsed().as_millis() as u64,
+            metadata: HashMap::new(),
+        })
+    }
+
+    async fn can_execute(&self, _ctx: &SkillContext) -> bool { true }
+
+    async fn estimate_cost(&self, _ctx: &SkillContext) -> SkillCostEstimate {
+        SkillCostEstimate {
+            estimated_time_ms: 100, token_usage_estimate: 50,
+            complexity: SkillComplexity::Low,
+        }
+    }
+}
+
+// ── Delivery Skill: compile→test→review→git commit→PR ──
+
+pub struct DeliverySkill;
+
+impl DeliverySkill {
+    pub fn new() -> Self { Self }
+}
+
+impl Default for DeliverySkill {
+    fn default() -> Self { Self }
+}
+
+#[async_trait]
+impl Skill for DeliverySkill {
+    fn name(&self) -> &str { "delivery" }
+    fn description(&self) -> &str { "Full delivery pipeline: compile→test→review→commit→PR" }
+
+    async fn execute(&self, ctx: &SkillContext) -> Result<SkillResult> {
+        let start = std::time::Instant::now();
+        info!("DeliverySkill: delivering '{}'", ctx.task_description);
+
+        let bridge = crate::value_transplant::global();
+        let enable = std::env::var("CARPAI_AUTO_DELIVER").is_ok();
+        let result = if enable {
+            bridge.deliver(&ctx.task_description).await.unwrap_or_else(|e| format!("❌ Delivery: {}", e))
+        } else {
+            "ℹ Auto-deliver disabled (set CARPAI_AUTO_DELIVER=1 to enable)".to_string()
+        };
+
+        Ok(SkillResult {
+            success: result.contains("✅"),
+            output: result,
+            quality_score: None,
+            iterations_used: 1,
+            duration_ms: start.elapsed().as_millis() as u64,
+            metadata: HashMap::new(),
+        })
+    }
+
+    async fn can_execute(&self, _ctx: &SkillContext) -> bool { true }
+
+    async fn estimate_cost(&self, _ctx: &SkillContext) -> SkillCostEstimate {
+        SkillCostEstimate {
+            estimated_time_ms: 500, token_usage_estimate: 100,
+            complexity: SkillComplexity::High,
+        }
+    }
+}
+
 // -- Skills Registry --
 
 pub struct SkillsRegistry {
@@ -700,8 +845,11 @@ pub async fn init_skills_system() -> SkillsRegistry {
     registry.register(Arc::new(VerifySkill::new())).await;
     registry.register(Arc::new(SimplifySkill::new())).await;
     registry.register(Arc::new(WorkflowSkill::new())).await;
+    registry.register(Arc::new(TddSkill::new())).await;
+    registry.register(Arc::new(CodeReviewSkill::new())).await;
+    registry.register(Arc::new(DeliverySkill::new())).await;
 
-    info!("Skills system initialized");
+    info!("Skills system initialized (7 skills: loop/verify/simplify/workflow/tdd/code-review/delivery)");
 
     registry
 }

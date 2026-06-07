@@ -352,6 +352,9 @@ impl Agent {
         crate::agent::remaining_wiring::record_audit(
             &format!("execute_tool: {}", name), &self.session.id);
 
+        // [Wiring] ✅ Superpowers→CarpAI Value Transplant: auto TDD + Review
+        crate::value_transplant::on_before_tool(name).await;
+
         let call_id = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| format!("debug-{}", d.as_millis()))
@@ -365,7 +368,23 @@ impl Agent {
             graceful_shutdown_signal: Some(self.graceful_shutdown.clone()),
             execution_mode: ToolExecutionMode::Direct,
         };
-        self.registry.execute(name, input, ctx).await
+        let result = self.registry.execute(name, input, ctx).await;
+
+        // [Wiring] ✅ post-tool: TDD test loop + Code Review
+        if let Ok(ref output) = result {
+            let tool_name = name.to_string();
+            let out_text = format!("{}", output);
+            tokio::spawn(async move {
+                let feedback = crate::value_transplant::on_after_tool(
+                    &tool_name, &out_text
+                ).await;
+                if let Some(fb) = feedback {
+                    tracing::info!("[ValueTransplant] {}", fb);
+                }
+            });
+        }
+
+        result
     }
 
     pub fn add_manual_tool_use(
