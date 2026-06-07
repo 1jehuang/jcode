@@ -29,6 +29,9 @@ impl AgentWiring {
         // Init 14 perf patterns — Claude Code + DeepSeek-TUI + Crush unified
         let _perf_suite = crate::perf_registry::init_all_perf_patterns();
 
+        // Init 12 performance metrics — P0×5 + P1×4 + P2×3
+        crate::performance_wiring::init_all_metrics();
+
         let ctx_builder = Arc::new(
             carpai_tool_core::cache_engine::StableContextBuilder::new(system_prompt)
         );

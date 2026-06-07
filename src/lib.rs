@@ -273,7 +273,8 @@ pub use carpai_ide_integration as ide_bridge;
 // Chrome browser bridge: 7-browser detection + native host + MCP tools
 pub use crate::browser_bridge;
 pub mod openapi;            // OpenAPI 3.0 docs (gRPC + REST endpoints)
-pub mod performance;         // 📊 5 P0 perf metrics: TTFT, token effic, index latency, phase timing, refactor rate
+pub mod performance;         // 📊 12 performance metrics: P0×5 + P1×4 + P2×3
+pub mod performance_wiring;   // 🔌 Wired: TTFT/ITL/ModelSwitch/MemStress/Concurrent/Baseline/E2E
 pub mod perf_transplants;     // 🔧 V1: 6 perf patterns from Claude/DeepSeek/Crush
 pub mod perf_transplants_v2;  // 🔧 V2: 8 more patterns from Claude Code 100K LOC deep mining
 pub mod perf_registry;        // 🎯 Unified: 14 patterns wired to all hot paths
