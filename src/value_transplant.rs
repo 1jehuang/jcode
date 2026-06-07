@@ -1,6 +1,23 @@
 //! Superpowers → CarpAI 价值移植完整桥接
 //!
-//! 对标 Superpowers (15.9万⭐) 四大核心价值:
+//! 融合两大开源项目的核心能力:
+//!
+//! ┌─ 开发阶段 — Superpowers 过程闭环 ─────────────────────┐
+//!   on_after_tool("bash") {
+//!       cargo check          // 编译验证
+//!       test→fail→fix x3     // TDD 循环
+//!       review_changes()     // 风格/安全/复杂度
+//!   }
+//! └──────────────────────────────────────────────────────┘
+//!
+//! ┌─ 审查阶段 — gstack 审核把关 ─────────────────────────┐
+//!   DeliveryPipeline.deliver() {
+//!       ReviewRing.review()       // 双模型交叉审查
+//!       SafetyGuard.intercept()   // /freeze + /careful
+//!       RetroSkill.analyze()      // /retro 会话回顾
+//!       DocSkill.execute()        // /document-release
+//!   }
+//! └──────────────────────────────────────────────────────┘
 //!
 //! ┌──────────────────────┬───────────────────────────────────────┐
 //! │ Superpowers 模式     │ CarpAI 服务端模式                      │
