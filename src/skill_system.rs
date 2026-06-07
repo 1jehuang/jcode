@@ -710,23 +710,31 @@ impl Skill for DeliverySkill {
             "ℹ Auto-deliver disabled (set CARPAI_AUTO_DELIVER=1 to enable)".to_string()
         };
 
-        // 🚀 Post-delivery: auto sync docs (gstack /document-release)
-        let doc_sync = if enable && result.contains("✅") {
+        // 🚀 Post-delivery: auto sync docs + auto archive specs
+        let post_delivery = if enable && result.contains("✅") {
             let doc = DocSkill::new();
             let doc_ctx = SkillContext {
                 task_description: format!("sync docs after: {}", ctx.task_description),
                 current_state: serde_json::json!({}),
                 history: vec![], constraints: SkillConstraints::default(),
             };
-            match doc.execute(&doc_ctx).await {
-                Ok(r) => format!("\n📄 Doc sync: {}", r.output),
-                Err(_) => String::new(),
-            }
+            let doc_out = doc.execute(&doc_ctx).await.map(|r| format!("\n📄 Doc sync: {}", r.output)).unwrap_or_default();
+
+            // 📦 OpenSpec archive: auto-archive completed proposals
+            let spec = SpecSkill::new();
+            let archive_ctx = SkillContext {
+                task_description: "auto-archive completed proposals".into(),
+                current_state: serde_json::json!({"phase": "auto-archive"}),
+                history: vec![], constraints: SkillConstraints::default(),
+            };
+            let arch_out = spec.execute(&archive_ctx).await.map(|r| format!("\n📦 Archive: {}", r.output)).unwrap_or_default();
+
+            format!("{}{}", doc_out, arch_out)
         } else { String::new() };
 
         Ok(SkillResult {
             success: result.contains("✅"),
-            output: format!("{}{}", result, doc_sync),
+            output: format!("{}{}", result, post_delivery),
             quality_score: None,
             iterations_used: 1,
             duration_ms: start.elapsed().as_millis() as u64,
@@ -1135,12 +1143,68 @@ impl Skill for DocSkill {
 // ── Spec Skill: 融合 OpenSpec + Spec-Kit 编码前规范驱动 ──
 // Spec-Kit (GitHub 82.5K⭐): constitution→specify→clarify→plan→tasks→analyze→implement
 // OpenSpec (Fission 34.5K⭐): propose→apply→archive (spec-delta 增量规范)
+//
+// 深层价值5项 (来自 OpenSpec/Spec-Kit 架构图):
+//   ① Constitution  — .carpai/constitution.yaml 持久化 + Plan 阶段自动注入
+//   ② Clarify      — 交互式 Q&A 流: AI提问 → 用户回答 → spec 更新
+//   ③ Delta Spec   — 需求级变更记录 + spec diff 报告 (新/修改/删除)
+//   ④ Analyze      — 深度分析: plan vs action 覆盖率 + 文件→需求映射
+//   ⑤ Archive      — 成功后自动归档 + changelog 索引 + 可搜索历史
 
 pub struct SpecSkill {
     /// 项目治理规则 (constitution)
     pub constitution: RwLock<Vec<ConstitutionRule>>,
-    /// 活跃的提案目录 (.specify/specs/ or openspec/changes/)
+    /// 活跃的提案目录
     pub specs_dir: PathBuf,
+    /// Delta Spec 追踪: 每次变更的需求级记录
+    pub spec_deltas: RwLock<Vec<SpecDelta>>,
+    /// 澄清阶段缓存: feature_name → (question, answer)
+    pub clarifications: RwLock<HashMap<String, Vec<(String, String)>>>,
+    /// 归档索引: 已完成提案列表
+    pub archive_index: RwLock<Vec<ArchiveEntry>>,
+    /// constitution.yaml 路径
+    pub constitution_path: PathBuf,
+}
+
+/// 需求级变更记录 (OpenSpec RoundResult.spec_deltas)
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SpecDelta {
+    pub timestamp: String,
+    pub feature: String,
+    pub change_type: SpecChangeType,
+    pub requirement: String,        // "新增用户登录API"
+    pub old_value: Option<String>,  // 修改前
+    pub new_value: Option<String>,  // 修改后
+    pub files_touched: Vec<String>, // 实际修改的文件
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub enum SpecChangeType {
+    Added,
+    Modified,
+    Removed,
+    Completed,
+}
+
+/// 归档条目
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ArchiveEntry {
+    pub name: String,
+    pub archived_at: String,
+    pub files_count: u32,
+    pub tasks_completed: u32,
+    pub tasks_total: u32,
+    pub spec_deltas_count: u32,
+}
+
+/// 深度分析结果
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AnalyzeResult {
+    pub plan_coverage_pct: f64,     // plan 覆盖度
+    pub action_to_plan_ratio: f64,  // 实际动作 vs 计划动作
+    pub orphan_files: Vec<String>,  // 修改了但不在 plan 中的文件
+    pub missing_actions: Vec<String>, // plan 中但未执行的动作
+    pub spec_adherence: f64,        // specification 遵守度
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1169,25 +1233,77 @@ pub struct SpecTask {
 
 impl SpecSkill {
     pub fn new() -> Self {
-        let specs_dir = std::env::current_dir()
-            .unwrap_or_default()
-            .join(".carpai").join("specs");
+        let carpai_dir = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join(".carpai");
+        let specs_dir = carpai_dir.join("specs");
+        let constitution_path = carpai_dir.join("constitution.yaml");
         let _ = std::fs::create_dir_all(specs_dir.join("changes"));
         let _ = std::fs::create_dir_all(specs_dir.join("archive"));
 
+        // ① 从 constitution.yaml 加载，不存在则使用默认
+        let mut rules = Self::default_constitution();
+        let mut loaded = false;
+        if let Ok(content) = std::fs::read_to_string(&constitution_path) {
+            if let Ok(parsed) = serde_yaml::from_str::<Vec<ConstitutionRule>>(&content) {
+                rules = parsed;
+                loaded = true;
+            }
+        }
+        if !loaded {
+            // 首次: 写入默认 constitution.yaml
+            if let Ok(yaml) = serde_yaml::to_string(&rules) {
+                let _ = std::fs::write(&constitution_path, yaml);
+            }
+        }
+
+        // ② 加载归档索引
+        let archive_index = Self::load_archive_index(&specs_dir);
+
         Self {
-            constitution: RwLock::new(vec![
-                ConstitutionRule { category: "naming".into(), rule: "Use snake_case for functions/variables, CamelCase for types".into(), severity: "must".into() },
-                ConstitutionRule { category: "testing".into(), rule: "Every public function must have at least one unit test".into(), severity: "must".into() },
-                ConstitutionRule { category: "security".into(), rule: "No hardcoded secrets; use environment variables or config files".into(), severity: "must".into() },
-                ConstitutionRule { category: "architecture".into(), rule: "New features go in src/ with pub mod declarations in lib.rs".into(), severity: "should".into() },
-                ConstitutionRule { category: "style".into(), rule: "Max line length 120 chars; use cargo fmt before commit".into(), severity: "must".into() },
-            ]),
+            constitution: RwLock::new(rules),
             specs_dir,
+            spec_deltas: RwLock::new(Vec::new()),
+            clarifications: RwLock::new(HashMap::new()),
+            archive_index: RwLock::new(archive_index),
+            constitution_path,
         }
     }
 
-    /// constitution: 写入/读取项目治理规则
+    fn default_constitution() -> Vec<ConstitutionRule> {
+        vec![
+            ConstitutionRule { category: "naming".into(), rule: "Use snake_case for functions/variables, CamelCase for types".into(), severity: "must".into() },
+            ConstitutionRule { category: "testing".into(), rule: "Every public function must have at least one unit test".into(), severity: "must".into() },
+            ConstitutionRule { category: "security".into(), rule: "No hardcoded secrets; use environment variables or config files".into(), severity: "must".into() },
+            ConstitutionRule { category: "architecture".into(), rule: "New features go in src/ with pub mod declarations in lib.rs".into(), severity: "should".into() },
+            ConstitutionRule { category: "style".into(), rule: "Max line length 120 chars; use cargo fmt before commit".into(), severity: "must".into() },
+        ]
+    }
+
+    fn load_archive_index(specs_dir: &std::path::Path) -> Vec<ArchiveEntry> {
+        let idx_path = specs_dir.join("archive").join("_index.json");
+        if let Ok(content) = std::fs::read_to_string(&idx_path) {
+            serde_json::from_str(&content).unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn save_archive_index(&self) {
+        let idx_path = self.specs_dir.join("archive").join("_index.json");
+        if let Ok(json) = serde_json::to_string_pretty(&*self.archive_index.read().unwrap()) {
+            let _ = std::fs::write(&idx_path, json);
+        }
+    }
+
+    // ── ① Constitution: YAML持久化 + Plan阶段自动注入 ──
+
+    /// 持久化 constitution 到 YAML
+    pub async fn save_constitution(&self) -> Result<(), String> {
+        let rules = self.constitution.read().await;
+        let yaml = serde_yaml::to_string(&*rules).map_err(|e| e.to_string())?;
+        std::fs::write(&self.constitution_path, yaml).map_err(|e| e.to_string())
+    }
+
     pub async fn get_constitution(&self) -> Vec<ConstitutionRule> {
         self.constitution.read().await.clone()
     }
@@ -1198,14 +1314,35 @@ impl SpecSkill {
             rule: rule.to_string(),
             severity: severity.to_string(),
         });
+        let _ = self.save_constitution().await;
     }
 
-    /// specify: 创建需求规范 markdown
+    /// 生成 Plan 阶段自动注入的 constitution preamble
+    pub async fn constitution_preamble(&self) -> String {
+        let rules = self.constitution.read().await;
+        if rules.is_empty() { return String::new(); }
+        let mut s = String::from("📜 **Project Constitution** (auto-injected):\n");
+        for r in rules.iter() {
+            let emoji = match r.category.as_str() {
+                "naming" => "📛", "testing" => "🧪", "security" => "🔒",
+                "architecture" => "🏗", "style" => "🎨", _ => "📌",
+            };
+            let tag = match r.severity.as_str() {
+                "must" => "**[必须]**", "should" => "*[推荐]*", _ => "[可选]",
+            };
+            s.push_str(&format!("  {} {} {}: {}\n", emoji, tag, r.category, r.rule));
+        }
+        s
+    }
+
+    // ── ② Clarify: 交互式 Q&A 流 ──
+
     pub async fn write_spec(&self, name: &str, summary: &str, acceptance: &[String], constraints: &[String]) -> String {
         let spec = format!(
-            "# Feature: {name}\n\n## Summary\n{summary}\n\n## Acceptance Criteria\n{}\n\n## Technical Constraints\n{}\n\n## Status\n📝 Specified — awaiting clarification\n",
+            "# Feature: {name}\n\n## Summary\n{summary}\n\n## Acceptance Criteria\n{}\n\n## Technical Constraints\n{}\n\n## Constitution Check\n{}\n\n## Status\n📝 Specified — awaiting clarification\n",
             acceptance.iter().map(|a| format!("- [ ] {}", a)).collect::<Vec<_>>().join("\n"),
             constraints.iter().map(|c| format!("- {}", c)).collect::<Vec<_>>().join("\n"),
+            "", // 澄清后填入
             name=name, summary=summary
         );
         let path = self.specs_dir.join("changes").join(name);
@@ -1214,20 +1351,26 @@ impl SpecSkill {
         path.display().to_string()
     }
 
-    /// clarify: 检测模糊点并生成澄清问题
+    /// 生成澄清问题（增强版: 检查 constitution 规则 violation）
     pub async fn detect_ambiguities(&self, name: &str) -> Vec<String> {
         let path = self.specs_dir.join("changes").join(name).join("spec.md");
         let content = tokio::fs::read_to_string(&path).await.unwrap_or_default();
 
         let mut questions = Vec::new();
         if !content.contains("error") && !content.contains("failure") {
-            questions.push("What should happen on errors/failures?".into());
+            questions.push("Q1: What should happen on errors/failures?".into());
         }
         if !content.contains("user") && !content.contains("role") {
-            questions.push("Which user roles are involved?".into());
+            questions.push("Q2: Which user roles are involved? (auth/permission)".into());
         }
         if !content.contains("performance") && !content.contains("scale") {
-            questions.push("What are the performance/scalability requirements?".into());
+            questions.push("Q3: What are the performance/scalability requirements?".into());
+        }
+        if !content.contains("test") && !content.contains("Test") {
+            questions.push("Q4: What tests are planned? (Constitution: every public fn→test)".into());
+        }
+        if content.contains("secret") || content.contains("password") || content.contains("token") {
+            questions.push("Q5: How will secrets be managed? (Constitution: env var only)".into());
         }
         if content.is_empty() {
             questions.push("No spec found. Write one first: SpecSkill.specify(name, summary, ...)".into());
@@ -1235,10 +1378,189 @@ impl SpecSkill {
         questions
     }
 
-    /// propose: 创建完整的提案目录 (OpenSpec 模式)
+    /// 记录用户的澄清回答
+    pub async fn record_clarification(&self, feature: &str, question: &str, answer: &str) {
+        self.clarifications.write().await
+            .entry(feature.to_string())
+            .or_default()
+            .push((question.to_string(), answer.to_string()));
+    }
+
+    /// 将澄清结果嵌入 spec
+    pub async fn apply_clarifications_to_spec(&self, feature: &str) {
+        let clarifications = self.clarifications.read().await;
+        if let Some(qa_list) = clarifications.get(feature) {
+            if qa_list.is_empty() { return; }
+            let mut qa_text = String::from("\n## Clarifications (resolved)\n");
+            for (i, (q, a)) in qa_list.iter().enumerate() {
+                qa_text.push_str(&format!("- Q{}: {}\n  → **A**: {}\n", i+1, q, a));
+            }
+            let path = self.specs_dir.join("changes").join(feature).join("spec.md");
+            if let Ok(content) = tokio::fs::read_to_string(&path).await {
+                let updated = if content.contains("## Clarifications") {
+                    content.replace("## Clarifications (resolved)", &qa_text)
+                } else {
+                    content.replace("## Constitution Check", &format!("## Constitution Check\n{}", qa_text))
+                };
+                tokio::fs::write(&path, updated).await.ok();
+            }
+        }
+    }
+
+    // ── ③ Delta Spec: 需求级变更记录 ──
+
+    /// 记录一次需求级变更
+    pub async fn record_delta(&self, feature: &str, change: SpecChangeType, requirement: &str, files: Vec<String>) {
+        self.spec_deltas.write().await.push(SpecDelta {
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            feature: feature.to_string(),
+            change_type: change,
+            requirement: requirement.to_string(),
+            old_value: None,
+            new_value: None,
+            files_touched: files,
+        });
+    }
+
+    /// 生成 spec diff 报告 (新增/修改/完成)
+    pub async fn spec_diff_report(&self) -> String {
+        let deltas = self.spec_deltas.read().await;
+        if deltas.is_empty() { return "📊 No spec changes recorded".into(); }
+
+        let added = deltas.iter().filter(|d| d.change_type == SpecChangeType::Added).count();
+        let modified = deltas.iter().filter(|d| d.change_type == SpecChangeType::Modified).count();
+        let completed = deltas.iter().filter(|d| d.change_type == SpecChangeType::Completed).count();
+        let removed = deltas.iter().filter(|d| d.change_type == SpecChangeType::Removed).count();
+
+        let mut s = format!("📊 **Spec Diff Report** ({} deltas):\n", deltas.len());
+        s.push_str(&format!("  🆕 Added: {} | ✏ Modified: {} | ✅ Completed: {} | 🗑 Removed: {}\n\n", added, modified, completed, removed));
+
+        for d in deltas.iter().rev().take(10) {
+            let icon = match d.change_type { SpecChangeType::Added=>"🆕", SpecChangeType::Modified=>"✏", SpecChangeType::Completed=>"✅", SpecChangeType::Removed=>"🗑" };
+            s.push_str(&format!("  {} [{}] {} → {} ({})\n", icon, d.feature, d.change_type_name(), d.requirement, d.files_touched.join(", ")));
+        }
+        s
+    }
+
+    // ── ④ Analyze: 深度分析 plan vs action 覆盖率 ──
+
+    /// 深度一致性分析: plan coverage + orphan files + missing actions
+    pub async fn analyze_deep(&self, feature: &str, executed_actions: &[String], modified_files: &[String]) -> AnalyzeResult {
+        let path = self.specs_dir.join("changes").join(feature).join("tasks.md");
+        let content = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+
+        let planned_tasks: Vec<&str> = content.lines()
+            .filter(|l| l.contains("- [") || l.contains("* ["))
+            .collect();
+        let done = planned_tasks.iter().filter(|l| l.contains("[x]")).count();
+        let total = planned_tasks.len().max(1);
+
+        // Plan coverage
+        let plan_coverage_pct = done as f64 / total as f64 * 100.0;
+
+        // Action to plan ratio: 执行了多少 plan 中的动作
+        let action_match_count = executed_actions.iter()
+            .filter(|a| planned_tasks.iter().any(|t| t.contains(a.as_str()) || a.contains(t.split("—").nth(1).unwrap_or("").trim())))
+            .count();
+        let action_to_plan_ratio = if executed_actions.is_empty() { 0.0 } else { action_match_count as f64 / executed_actions.len().max(1) as f64 };
+
+        // Orphan files: 修改了但不在 task file_hints 中的文件
+        let all_planned_files: Vec<&str> = content.lines()
+            .filter(|l| l.contains("file:"))
+            .filter_map(|l| l.split("file:").nth(1))
+            .flat_map(|s| s.split(','))
+            .map(|s| s.trim())
+            .collect();
+        let orphan_files: Vec<String> = modified_files.iter()
+            .filter(|f| !all_planned_files.iter().any(|p| f.contains(p) || p.contains(f.as_str())))
+            .cloned()
+            .collect();
+
+        // Missing actions: plan 中有但没执行的任务
+        let missing_actions: Vec<String> = planned_tasks.iter()
+            .filter(|t| !t.contains("[x]"))
+            .filter_map(|t| t.split("—").nth(1))
+            .map(|s| s.trim().to_string())
+            .collect();
+
+        // Spec adherence: action_to_plan_ratio * plan_coverage_pct
+        let spec_adherence = action_to_plan_ratio * plan_coverage_pct / 100.0;
+
+        AnalyzeResult {
+            plan_coverage_pct,
+            action_to_plan_ratio: action_to_plan_ratio * 100.0,
+            orphan_files,
+            missing_actions,
+            spec_adherence: (spec_adherence * 100.0).min(100.0),
+        }
+    }
+
+    // ── ⑤ Archive: 成功后自动归档 + changelog ──
+
+    pub async fn archive_proposal(&self, name: &str) -> Result<(), String> {
+        let src = self.specs_dir.join("changes").join(name);
+        let dst = self.specs_dir.join("archive").join(name);
+        tokio::fs::rename(&src, &dst).await.map_err(|e| format!("Archive failed: {}", e))?;
+
+        // 更新归档索引
+        let tasks_path = dst.join("tasks.md");
+        let (completed, total) = if let Ok(c) = tokio::fs::read_to_string(&tasks_path).await {
+            let done = c.matches("[x]").count();
+            let tot = c.matches("[ ]").count() + done;
+            (done as u32, tot as u32)
+        } else { (0, 0) };
+
+        let deltas_count = self.spec_deltas.read().await.iter()
+            .filter(|d| d.feature == name).count() as u32;
+
+        self.archive_index.write().await.push(ArchiveEntry {
+            name: name.to_string(),
+            archived_at: chrono::Utc::now().to_rfc3339(),
+            files_count: 0, // 后续补充
+            tasks_completed: completed,
+            tasks_total: total,
+            spec_deltas_count: deltas_count,
+        });
+        self.save_archive_index();
+
+        // 记录 delta
+        self.record_delta(name, SpecChangeType::Completed, &format!("Archive: {}", name), vec![]).await;
+
+        Ok(())
+    }
+
+    /// 导出 changelog.md
+    pub async fn export_changelog(&self) -> String {
+        let entries = self.archive_index.read().await;
+        if entries.is_empty() { return "# Changelog\n\n_No archived proposals yet._\n".into(); }
+
+        let mut md = String::from("# Changelog\n\n");
+        for e in entries.iter().rev() {
+            md.push_str(&format!(
+                "## [{}] {} ({}/{})\n\n- Archived: {}\n- Deltas: {}\n\n",
+                e.name, if e.tasks_completed == e.tasks_total { "✅" } else { "⏳" },
+                e.tasks_completed, e.tasks_total, e.archived_at, e.spec_deltas_count
+            ));
+        }
+        md
+    }
+
+    /// 获取可搜索的归档历史
+    pub async fn search_archive(&self, query: &str) -> Vec<ArchiveEntry> {
+        self.archive_index.read().await.iter()
+            .filter(|e| e.name.contains(query))
+            .cloned()
+            .collect()
+    }
+
+    // ── 保留的旧方法 ──
+
     pub async fn create_proposal(&self, name: &str, summary: &str) -> SpecProposal {
         let dir = self.specs_dir.join("changes").join(name);
         let _ = std::fs::create_dir_all(&dir);
+
+        // 注入 constitution preamble 到 design.md
+        let preamble = self.constitution_preamble().await;
 
         let proposal = SpecProposal {
             name: name.to_string(),
@@ -1254,35 +1576,26 @@ impl SpecSkill {
             ],
         };
 
-        // 写入 proposal.md
-        let proposal_md = format!("# Proposal: {}\n\n## Summary\n{}\n\n## Tasks\n| ID | Task | Status |\n|----|------|--------|\n{}\n\n## Acceptance Criteria\n{}\n\n## Technical Constraints\n{}\n",
-            name, summary,
+        let proposal_md = format!("# Proposal: {}\n\n## Summary\n{}\n\n{}\n\n## Tasks\n| ID | Task | Status |\n|----|------|--------|\n{}\n\n## Acceptance Criteria\n{}\n\n## Technical Constraints\n{}\n",
+            name, summary, preamble,
             proposal.tasks.iter().map(|t| format!("| {} | {} | {} |", t.id, t.title, t.status)).collect::<Vec<_>>().join("\n"),
             "", ""
         );
         tokio::fs::write(dir.join("proposal.md"), &proposal_md).await.ok();
 
-        // 写入 design.md
-        tokio::fs::write(dir.join("design.md"), format!("# Design: {}\n\n## Architecture\n\n## Data Flow\n\n## API Changes\n\n## Risks\n", name)).await.ok();
+        tokio::fs::write(dir.join("design.md"), format!("# Design: {}\n\n## Architecture\n\n## Data Flow\n\n## API Changes\n\n## Risks\n\n{}\n", name, preamble)).await.ok();
 
-        // 写入 tasks.md
         let tasks_md = format!("# Tasks: {}\n\n{}\n", name,
             proposal.tasks.iter().map(|t| format!("- [ ] {} — {}", t.id, t.title)).collect::<Vec<_>>().join("\n")
         );
         tokio::fs::write(dir.join("tasks.md"), &tasks_md).await.ok();
 
+        // 记录 delta
+        self.record_delta(name, SpecChangeType::Added, &format!("Proposal: {}", summary), vec![]).await;
+
         proposal
     }
 
-    /// archive: 完成后归档 (OpenSpec 模式)
-    pub async fn archive_proposal(&self, name: &str) -> Result<(), String> {
-        let src = self.specs_dir.join("changes").join(name);
-        let dst = self.specs_dir.join("archive").join(name);
-        tokio::fs::rename(&src, &dst).await.map_err(|e| format!("Archive failed: {}", e))?;
-        Ok(())
-    }
-
-    /// analyze: 规范 vs 实现一致性检查
     pub async fn analyze_consistency(&self, name: &str) -> Vec<String> {
         let path = self.specs_dir.join("changes").join(name).join("tasks.md");
         let content = tokio::fs::read_to_string(&path).await.unwrap_or_default();
@@ -1301,6 +1614,12 @@ impl SpecSkill {
     }
 }
 
+impl SpecChangeType {
+    fn change_type_name(&self) -> &str {
+        match self { Self::Added=>"Added", Self::Modified=>"Modified", Self::Removed=>"Removed", Self::Completed=>"Completed" }
+    }
+}
+
 impl Default for SpecSkill {
     fn default() -> Self { Self::new() }
 }
@@ -1308,7 +1627,7 @@ impl Default for SpecSkill {
 #[async_trait]
 impl Skill for SpecSkill {
     fn name(&self) -> &str { "spec" }
-    fn description(&self) -> &str { "Spec-driven development: constitution→specify→clarify→propose — OpenSpec + Spec-Kit" }
+    fn description(&self) -> &str { "Spec-driven: constitution→specify→clarify→propose→analyze→archive — OpenSpec+Spec-Kit 深层5价值" }
 
     async fn execute(&self, ctx: &SkillContext) -> Result<SkillResult> {
         let start = std::time::Instant::now();
@@ -1318,24 +1637,94 @@ impl Skill for SpecSkill {
         let output = match phase.as_str() {
             "constitution" => {
                 let rules = self.get_constitution().await;
-                rules.iter().map(|r| format!("  [{}] **{}**: {}", r.severity, r.category, r.rule)).collect::<Vec<_>>().join("\n")
+                format!("📜 Constitution ({}) from .carpai/constitution.yaml:\n{}",
+                    rules.len(), rules.iter().map(|r| format!("  [{}] **{}**: {}", r.severity, r.category, r.rule)).collect::<Vec<_>>().join("\n"))
+            }
+            "constitution-preamble" => {
+                self.constitution_preamble().await
+            }
+            "constitution-save" => {
+                if let Err(e) = self.save_constitution().await {
+                    format!("❌ Save failed: {}", e)
+                } else {
+                    format!("✅ Constitution saved to .carpai/constitution.yaml ({} rules)", self.constitution.read().await.len())
+                }
             }
             "specify" => {
                 let path = self.write_spec(&name, &ctx.task_description, &[], &[]).await;
-                format!("✅ Spec written to: {}/spec.md\n💡 Next: clarify → resolve ambiguities", path)
+                format!("✅ Spec written: {}/spec.md (includes constitution check)\n💡 Next: clarify → resolve ambiguities", path)
             }
             "clarify" => {
                 let questions = self.detect_ambiguities(&name).await;
-                if questions.is_empty() { "✅ No ambiguities found — ready for plan".into() }
-                else { format!("🔍 {} question(s):\n{}", questions.len(), questions.iter().enumerate().map(|(i,q)| format!("  {}. {}", i+1, q)).collect::<Vec<_>>().join("\n")) }
+                if questions.is_empty() { "✅ No ambiguities — ready for plan".into() }
+                else { format!("🔍 {} clarifications needed:\n{}\n\n💡 Reply with: phase=clarify-answer&question=Q1&answer=your answer", questions.len(), questions.iter().enumerate().map(|(i,q)| format!("  {}. {}", i+1, q)).collect::<Vec<_>>().join("\n")) }
+            }
+            "clarify-answer" => {
+                let q = ctx.metadata.get("question").cloned().unwrap_or_default();
+                let a = ctx.metadata.get("answer").cloned().unwrap_or_default();
+                self.record_clarification(&name, &q, &a).await;
+                self.apply_clarifications_to_spec(&name).await;
+                format!("✅ Recorded: {} → {}\n💡 All answered? → phase=propose", q, a)
             }
             "propose" => {
                 let proposal = self.create_proposal(&name, &ctx.task_description).await;
-                format!("📋 Proposal: {} ({})\n  Files: proposal.md / design.md / tasks.md\n  Tasks: {} pending\n  → Next: WorkflowSkill", name, proposal.summary, proposal.tasks.len())
+                format!("📋 Proposal: {} ({} tasks, constitution-injected)\n  Files: proposal.md / design.md / tasks.md\n  → Next: WorkflowSkill → TddSkill → CodeReviewSkill → DeliverySkill", name, proposal.tasks.len())
+            }
+            "delta" => {
+                let action = ctx.metadata.get("action").cloned().unwrap_or_else(|| "report".to_string());
+                match action.as_str() {
+                    "report" => self.spec_diff_report().await,
+                    "record" => {
+                        let req = ctx.metadata.get("requirement").cloned().unwrap_or_default();
+                        self.record_delta(&name, SpecChangeType::Modified, &req, vec![]).await;
+                        format!("📝 Delta recorded: {} modified → {}", name, req)
+                    }
+                    _ => self.spec_diff_report().await,
+                }
+            }
+            "analyze" => {
+                let actions: Vec<String> = ctx.metadata.get("actions").map(|s| s.split(',').map(|s|s.trim().to_string()).collect()).unwrap_or_default();
+                let files: Vec<String> = ctx.metadata.get("files").map(|s| s.split(',').map(|s|s.trim().to_string()).collect()).unwrap_or_default();
+                let r = self.analyze_deep(&name, &actions, &files).await;
+                let mut s = format!("📊 Deep Analyze: {} ({:.0}% plan coverage, {:.0}% action-to-plan)\n", name, r.plan_coverage_pct, r.action_to_plan_ratio);
+                if !r.orphan_files.is_empty() { s.push_str(&format!("  🚨 {} orphan files: {}\n", r.orphan_files.len(), r.orphan_files.join(", "))); }
+                if !r.missing_actions.is_empty() { s.push_str(&format!("  ⚠ {} missing actions: {}\n", r.missing_actions.len(), r.missing_actions.join(", "))); }
+                s.push_str(&format!("  📐 Spec adherence: {:.0}%", r.spec_adherence));
+                s
+            }
+            "archive" => {
+                match self.archive_proposal(&name).await {
+                    Ok(()) => format!("📦 Archived: {} → .carpai/specs/archive/{} (changelog updated)", name, name),
+                    Err(e) => format!("❌ Archive failed: {}", e),
+                }
+            }
+            "changelog" => self.export_changelog().await,
+            "auto-archive" => {
+                // Auto-archive all completed proposals
+                let dir = self.specs_dir.join("changes");
+                if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
+                    let mut archived = 0;
+                    while let Ok(Some(entry)) = entries.next_entry().await {
+                        let n = entry.file_name().to_string_lossy().to_string();
+                        if n.starts_with('_') || n.starts_with('.') { continue; }
+                        let tasks_path = entry.path().join("tasks.md");
+                        if let Ok(c) = tokio::fs::read_to_string(&tasks_path).await {
+                            let done = c.matches("[x]").count();
+                            let total = c.matches("[ ]").count() + done;
+                            if total > 0 && done == total {
+                                let _ = self.archive_proposal(&n).await;
+                                archived += 1;
+                            }
+                        }
+                    }
+                    format!("📦 Auto-archived {} completed proposals", archived)
+                } else {
+                    "ℹ No proposals to auto-archive".to_string()
+                }
             }
             _ => {
                 let proposal = self.create_proposal(&name, &ctx.task_description).await;
-                format!("📋 Default proposal: {} ({})\n  → Next: WorkflowSkill → TddSkill → CodeReviewSkill → DeliverySkill", name, proposal.summary)
+                format!("📋 Default: {} ({} tasks, constitution-injected)\n  → Next: WorkflowSkill → TddSkill → CodeReviewSkill → DeliverySkill", name, proposal.tasks.len())
             }
         };
 

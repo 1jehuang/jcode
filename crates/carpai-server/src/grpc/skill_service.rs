@@ -150,13 +150,13 @@ fn builtin_skills() -> Vec<SkillDefinition> {
         },
         SkillDefinition {
             name: "spec".into(),
-            description: "Spec-driven: constitution→specify→clarify→propose (OpenSpec + Spec-Kit)".into(),
+            description: "Spec-driven 5-value: constitution.yaml + clarify Q&A + delta spec + deep analyze + auto archive".into(),
             skill_type: SkillType::Spec as i32,
             allowed_tools: vec!["read".into(), "write".into()],
             max_iterations: 1,
             timeout_secs: 300,
             quality_threshold: 0.0,
-            workflow_template: r#"{"phases":["constitution","specify","clarify","propose"],"output":".carpai/specs/changes/"}"#.into(),
+            workflow_template: r#"{"phases":["constitution","specify","clarify","clarify-answer","propose","delta","analyze","archive","changelog","auto-archive"],"output":".carpai/specs/ + .carpai/constitution.yaml + archive/_index.json"}"#.into(),
         },
         SkillDefinition {
             name: "doc".into(),
@@ -286,12 +286,19 @@ impl SkillServiceTrait for SkillServiceImpl {
                 "Actions: summary | budget | heartbeat | roles | set-objective".into(),
                 1,
             ),
-            SkillType::Spec => (
-                true,
-                format!("Spec process for: {} (constitution→specify→clarify→propose)", req.task_description),
-                "Created .carpai/specs/changes/<feature>/ (proposal.md+design.md+tasks.md)".into(),
-                4,
-            ),
+            SkillType::Spec => {
+                // Parse current_state JSON for phase metadata
+                let phase = serde_json::from_str::<serde_json::Value>(&req.current_state)
+                    .ok()
+                    .and_then(|v| v.get("phase").and_then(|p| p.as_str()).map(|s| s.to_string()))
+                    .unwrap_or_else(|| "propose".to_string());
+                (
+                    true,
+                    format!("Spec phase '{}': {} (constitution→specify→clarify→propose→analyze→archive)", phase, req.task_description),
+                    format!("Phases: constitution|specify|clarify|clarify-answer|propose|delta|analyze|archive|changelog|auto-archive\nOutput: .carpai/specs/ + .carpai/constitution.yaml + archive changelog"),
+                    4,
+                )
+            },
             _ => (
                 true,
                 format!("Executed {} skill for: {}", req.skill_name, req.task_description),
