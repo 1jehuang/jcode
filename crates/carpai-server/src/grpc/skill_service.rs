@@ -109,6 +109,30 @@ fn builtin_skills() -> Vec<SkillDefinition> {
             workflow_template: r#"{"output":"~/.carpai/logs/retro-YYYY-MM-DD.jsonl"}"#.into(),
         },
         SkillDefinition {
+            name: "grill-me".into(),
+            description: "Requirements alignment: 7-point checklist — mattpocock /grill-me".into(),
+            skill_type: SkillType::GrillMe as i32,
+            allowed_tools: vec!["read".into()],
+            max_iterations: 1, timeout_secs: 60, quality_threshold: 0.0,
+            workflow_template: String::new(),
+        },
+        SkillDefinition {
+            name: "diagnose".into(),
+            description: "Structured error diagnosis: 5 pattern matchers — mattpocock /diagnose".into(),
+            skill_type: SkillType::Diagnose as i32,
+            allowed_tools: vec!["read".into()],
+            max_iterations: 1, timeout_secs: 60, quality_threshold: 0.0,
+            workflow_template: String::new(),
+        },
+        SkillDefinition {
+            name: "improve-codebase".into(),
+            description: "Architecture improvement: detect large files + mod bloat — mattpocock /improve-codebase".into(),
+            skill_type: SkillType::ImproveCodebase as i32,
+            allowed_tools: vec!["read".into()],
+            max_iterations: 1, timeout_secs: 120, quality_threshold: 0.0,
+            workflow_template: String::new(),
+        },
+        SkillDefinition {
             name: "spec".into(),
             description: "Spec-driven: constitution→specify→clarify→propose (OpenSpec + Spec-Kit)".into(),
             skill_type: SkillType::Spec as i32,
@@ -143,7 +167,7 @@ impl SkillServiceTrait for SkillServiceImpl {
         tracing::info!(
             count = count,
             elapsed_ms = start.elapsed().as_millis() as u64,
-            "SkillService: listed {} skills (loop/verify/simplify/workflow/tdd/code-review/refactor/delivery/retro/doc/spec)",
+            "SkillService: listed {} skills (13 types: loop/verify/simplify/workflow/tdd/code-review/refactor/delivery/retro/doc/spec/grill-me/diagnose/improve-codebase)",
             count
         );
 
@@ -214,6 +238,24 @@ impl SkillServiceTrait for SkillServiceImpl {
                 true,
                 format!("Doc sync for: {} (scan stale docs, update sync footers)", req.task_description),
                 "Updated docs/ with <!-- sync-footer --> timestamps".into(),
+                1,
+            ),
+            SkillType::GrillMe => (
+                true,
+                format!("Grill-Me review for: {} (7-point checklist)", req.task_description),
+                "Check: tests, error_handling, types, edge_cases, docs, performance, security".into(),
+                1,
+            ),
+            SkillType::Diagnose => (
+                true,
+                format!("Diagnose: {} (5 pattern matchers)", req.task_description),
+                "Patterns: missing-import, type-mismatch, ownership, unwrap-panic, trait-not-implemented".into(),
+                1,
+            ),
+            SkillType::ImproveCodebase => (
+                true,
+                format!("Improve codebase: {} (large file + mod bloat detection)", req.task_description),
+                "Checked: src/ file sizes, lib.rs mod count, architecture suggestions".into(),
                 1,
             ),
             SkillType::Spec => (

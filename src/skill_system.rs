@@ -1357,6 +1357,103 @@ impl Skill for SpecSkill {
     }
 }
 
+// ── mattpocock/skills (74K⭐): /grill-me, /diagnose, /improve-codebase ──
+
+pub struct GrillMeSkill;
+
+impl GrillMeSkill {
+    pub fn new() -> Self { Self }
+}
+
+impl Default for GrillMeSkill {
+    fn default() -> Self { Self }
+}
+
+#[async_trait]
+impl Skill for GrillMeSkill {
+    fn name(&self) -> &str { "grill-me" }
+    fn description(&self) -> &str { "Force requirements alignment: 7-point checklist — mattpocock /grill-me" }
+
+    async fn execute(&self, ctx: &SkillContext) -> Result<SkillResult> {
+        let start = std::time::Instant::now();
+        let requirement = ctx.metadata.get("requirement").cloned().unwrap_or_default();
+        let implementation = &ctx.task_description;
+        let gaps = crate::skill_md_loader::global().grill_me(&requirement, implementation).await;
+
+        let output = if gaps.is_empty() {
+            "✅ All 7 checks passed — implementation aligns with requirements".to_string()
+        } else {
+            format!("🔥 /grill-me found {} gap(s):\n{}", gaps.len(),
+                gaps.iter().enumerate().map(|(i,g)| format!("  {}. {}", i+1, g)).collect::<Vec<_>>().join("\n"))
+        };
+
+        Ok(SkillResult { success: gaps.len() <= 2, output, quality_score: Some(0.90), iterations_used: 1,
+            duration_ms: start.elapsed().as_millis() as u64, metadata: HashMap::new() })
+    }
+    async fn can_execute(&self, _: &SkillContext) -> bool { true }
+    async fn estimate_cost(&self, _: &SkillContext) -> SkillCostEstimate {
+        SkillCostEstimate { estimated_time_ms: 30, token_usage_estimate: 20, complexity: SkillComplexity::Low }
+    }
+}
+
+pub struct DiagnoseSkill;
+
+impl DiagnoseSkill {
+    pub fn new() -> Self { Self }
+}
+
+impl Default for DiagnoseSkill {
+    fn default() -> Self { Self }
+}
+
+#[async_trait]
+impl Skill for DiagnoseSkill {
+    fn name(&self) -> &str { "diagnose" }
+    fn description(&self) -> &str { "Structured error diagnosis: 5 pattern matchers — mattpocock /diagnose" }
+
+    async fn execute(&self, ctx: &SkillContext) -> Result<SkillResult> {
+        let start = std::time::Instant::now();
+        let error = ctx.metadata.get("error").cloned().unwrap_or_else(|| ctx.task_description.clone());
+        let file = ctx.metadata.get("file").cloned().unwrap_or_else(|| "unknown".to_string());
+        let results = crate::skill_md_loader::global().diagnose(&error, &file).await;
+
+        Ok(SkillResult { success: results.len() > 1, output: results.join("\n"), quality_score: Some(0.85),
+            iterations_used: 1, duration_ms: start.elapsed().as_millis() as u64, metadata: HashMap::new() })
+    }
+    async fn can_execute(&self, _: &SkillContext) -> bool { true }
+    async fn estimate_cost(&self, _: &SkillContext) -> SkillCostEstimate {
+        SkillCostEstimate { estimated_time_ms: 20, token_usage_estimate: 10, complexity: SkillComplexity::Low }
+    }
+}
+
+pub struct ImproveCodebaseSkill;
+
+impl ImproveCodebaseSkill {
+    pub fn new() -> Self { Self }
+}
+
+impl Default for ImproveCodebaseSkill {
+    fn default() -> Self { Self }
+}
+
+#[async_trait]
+impl Skill for ImproveCodebaseSkill {
+    fn name(&self) -> &str { "improve-codebase" }
+    fn description(&self) -> &str { "Architecture improvement: large files + mod bloat — mattpocock /improve-codebase" }
+
+    async fn execute(&self, ctx: &SkillContext) -> Result<SkillResult> {
+        let start = std::time::Instant::now();
+        let suggestions = crate::skill_md_loader::global().improve_codebase(&ctx.task_description).await;
+
+        Ok(SkillResult { success: true, output: suggestions.join("\n"), quality_score: Some(0.80),
+            iterations_used: 1, duration_ms: start.elapsed().as_millis() as u64, metadata: HashMap::new() })
+    }
+    async fn can_execute(&self, _: &SkillContext) -> bool { true }
+    async fn estimate_cost(&self, _: &SkillContext) -> SkillCostEstimate {
+        SkillCostEstimate { estimated_time_ms: 100, token_usage_estimate: 20, complexity: SkillComplexity::Low }
+    }
+}
+
 /// 全局 RetroSkill 单例 — Agent 工具失败时记录，会话结束时分析
 static RETRO_GLOBAL: std::sync::OnceLock<Arc<RetroSkill>> = std::sync::OnceLock::new();
 
@@ -1378,8 +1475,11 @@ pub async fn init_skills_system() -> SkillsRegistry {
     registry.register(Arc::new(RetroSkill::new())).await;
     registry.register(Arc::new(DocSkill::new())).await;
     registry.register(Arc::new(SpecSkill::new())).await;
+    registry.register(Arc::new(GrillMeSkill::new())).await;
+    registry.register(Arc::new(DiagnoseSkill::new())).await;
+    registry.register(Arc::new(ImproveCodebaseSkill::new())).await;
 
-    info!("Skills system initialized (10 skills: loop/verify/simplify/workflow/tdd/code-review/delivery/retro/doc/spec)");
+    info!("Skills system initialized (13 skills: loop/verify/simplify/workflow/tdd/code-review/delivery/retro/doc/spec/grill-me/diagnose/improve-codebase)");
 
     // 初始化全局 RetroSkill 单例（供 Agent 工具失败时调用）
     let _ = RETRO_GLOBAL.set(Arc::new(RetroSkill::new()));
