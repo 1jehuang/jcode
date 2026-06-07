@@ -2,21 +2,24 @@
 //!
 //! 融合四大开源项目的核心能力:
 //!
-//! 编码前              编码中              发布前
-//! ───────            ───────            ───────
-//! SpecSkill          Superpowers        gstack
-//!   constitution      WorkflowSkill      CodeReviewSkill
-//!   specify           TddSkill           SafetyGuard
-//!   clarify           DeliveryPipeline   RetroSkill
-//!   propose                              DocSkill
-//!        ↓                 ↓                  ↓
-//! .carpai/specs/      test→fix→retry     /codex /retro /guard
-//! changes/<feature>/  cargo check        auto doc sync
-//! proposal.md         style/security
-//! design.md
-//! tasks.md
+//! 编码前 (SpecSkill 10-phase)           编码中 (Superpowers)     发布后 (gstack)
+//! ────────────────────────────         ───────────────         ───────────────
+//! ① constitution (YAML持久化+注入)       WorkflowSkill           CodeReviewSkill
+//! ② specify      (需求规范md)            TddSkill                SafetyGuard
+//! ③ clarify      (5类模糊检测)           DeliveryPipeline        RetroSkill
+//! ④ clarify-answer (交互QA嵌入spec)                              DocSkill
+//! ⑤ propose      (提案+constitution注入)
+//! ⑥ delta        (需求级变更记录)            ↓                       ↓
+//! ⑦ analyze      (plan vs action覆盖率)  test→fix→retry          /codex /retro
+//! ⑧ archive      (手动归档+index)        cargo check             /freeze /guard
+//! ⑨ changelog    (可搜索历史)           style/security           auto doc sync
+//! ⑩ auto-archive (交付成功后自动触发)
+//!        ↓
+//! .carpai/constitution.yaml  (持久化治理规则)
+//! .carpai/specs/changes/<feature>/ (proposal+design+tasks)
+//! .carpai/specs/archive/_index.json  (可搜索归档索引)
 //!
-//! 10 Skills × gRPC SkillService × 3 Clients (deepseek-carp/dscarp-lapce/CLI)
+//! 15 Skills × gRPC SkillService × 3 Clients (deepseek-carp/dscarp-lapce/CLI)
 //!
 //! ┌──────────────────────┬───────────────────────────────────────┐
 //! │ Superpowers 模式     │ CarpAI 服务端模式                      │

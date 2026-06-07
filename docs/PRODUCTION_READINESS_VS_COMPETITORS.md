@@ -107,15 +107,20 @@ gstack /guard   → ✅ SafetyGuard     (freeze+careful)
 gstack /document-release → ✅ DocSkill (自动文档同步)
 ```
 
-### OpenSpec + Spec-Kit 全部移植完成
+### OpenSpec + Spec-Kit 深层5价值全部移植完成 ✨
 
 ```
-Spec-Kit /constitution → ✅ SpecSkill.constitution (5条默认治理规则)
-Spec-Kit /specify      → ✅ SpecSkill.specify      (.carpai/specs/<feature>/spec.md)
-Spec-Kit /clarify      → ✅ SpecSkill.clarify      (自动检测3类模糊点)
-Spec-Kit /analyze      → ✅ SpecSkill.analyze      (任务完成度检查)
-OpenSpec /propose      → ✅ SpecSkill.propose      (proposal+design+tasks.md)
-OpenSpec /archive      → ✅ SpecSkill.archive      (.carpai/specs/archive/)
+① Constitution → ✅ 持久化 .carpai/constitution.yaml + Plan阶段 auto-inject preamble
+② Clarify      → ✅ 交互式Q&A流 (clarify → clarify-answer → 嵌入spec)
+③ Delta Spec   → ✅ SpecDelta 需求级变更 + spec_diff_report (Added/Modified/Completed/Removed)
+④ Analyze      → ✅ 深度分析: plan_coverage + action_to_plan + orphan_files + spec_adherence
+⑤ Archive      → ✅ 自动归档 + _index.json + export_changelog + DeliverySkill成功后触发
+```
+
+**SpecSkill 完整10-phase管线**:
+```
+① constitution → ② specify → ③ clarify → ④ clarify-answer → ⑤ propose
+    → ⑥ delta → ⑦ analyze → ⑧ archive → ⑨ changelog → ⑩ auto-archive
 ```
 
 ### 最终体系
