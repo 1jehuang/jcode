@@ -26,6 +26,8 @@ carpai-internal = { path = "../carpai-internal" }
 # Enterprise (optional — only in carpai-enterprise)
 carpai-unified-scheduler = { path = "../carpai-unified-scheduler", optional = true }
 carpai-billing = { path = "../carpai-billing" }
+carpai-lsp = { path = "../carpai-lsp" }
+lsp-types = { workspace = true }
 
 # Async runtime
 tokio = { workspace = true }

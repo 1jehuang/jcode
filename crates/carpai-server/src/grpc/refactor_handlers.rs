@@ -88,33 +88,106 @@ impl RefactorContext {
 
     // ── Rename Symbol (LSP 委托) ────────────────────────
 
-    /// 重命名符号 — 优先使用 LSP textDocument/rename，降级到 regex
-    pub fn rename_symbol(&self, file: &str, old_name: &str, new_name: &str) -> Result<String> {
-        // Try LSP rename first (precise, handles cross-file references)
-        if let Ok(result) = self.rename_via_lsp(file, old_name, new_name) {
+    /// 重命名符号 — LSP textDocument/rename 优先 → regex 降级
+    pub async fn rename_symbol(&self, file: &str, old_name: &str, new_name: &str) -> Result<String> {
+        // 优先: LSP 跨文件语义精确重命名
+        if let Ok(result) = self.rename_via_lsp(file, old_name, new_name).await {
             return Ok(result);
         }
 
-        // Fallback: regex word-boundary replacement
+        // 降级: regex 单词边界匹配 — 单文件精确替换
         let code = self.read_file(file)?;
         let pattern = format!("\\b{}\\b", regex::escape(old_name));
         let re = regex::Regex::new(&pattern)?;
         let result = re.replace_all(&code, new_name).to_string();
 
         self.write_file(file, &result)?;
-        info!("Renamed '{}' → '{}' (regex fallback)", old_name, new_name);
-        Ok(format!("Symbol '{}' → '{}' renamed (regex)", old_name, new_name))
+        info!("Renamed '{}' → '{}' (regex fallback — LSP unavailable)", old_name, new_name);
+        Ok(format!("Symbol '{}' → '{}' renamed (regex, LSP unavailable)", old_name, new_name))
     }
 
-    /// LSP textDocument/rename — 精确语义重命名
-    fn rename_via_lsp(&self, file: &str, old_name: &str, new_name: &str) -> Result<String> {
-        let _ = (file, old_name, new_name);
-        // LSP rename 需要 LSP Server 连接:
-        //   let lsp = LspClient::connect()?;
-        //   let edits = lsp.rename(file, line, col, new_name)?;
-        //   apply_workspace_edits(edits)?;
-        // 降级到 regex（当前无 LSP 连接时）
-        anyhow::bail!("LSP not available, using regex fallback")
+    /// LSP textDocument/rename — 跨文件语义精确重命名
+    async fn rename_via_lsp(&self, file: &str, old_name: &str, new_name: &str) -> Result<String> {
+        let abs_path = std::path::Path::new(&self.workspace_root).join(file);
+        let abs_path_str = abs_path.to_string_lossy().to_string();
+
+        let lsp = carpai_lsp::LspClient::new("rust-analyzer".into());
+        let cwd = Some(self.workspace_root.to_string_lossy().as_str());
+
+        // Start LSP server
+        if lsp.start("rust-analyzer", &[], cwd).await.is_err() {
+            anyhow::bail!("LSP server not available");
+        }
+
+        // Find symbol position via tree-sitter
+        let code = self.read_file(file)?;
+        let tree = self.parse(&code)?;
+        let (line, col) = self.find_symbol_position(&tree.root_node(), old_name, &code)
+            .ok_or_else(|| anyhow::anyhow!("Symbol '{}' not found in AST", old_name))?;
+
+        // Call LSP textDocument/rename
+        let file_uri = format!("file:///{}", abs_path_str.replace('\\', "/"));
+        let edit = lsp.rename_symbol(&file_uri, line as u32, col as u32, new_name)
+            .map_err(|e| anyhow::anyhow!("LSP rename failed: {:?}", e))?;
+
+        // Apply edits across all files
+        let files_updated = edit.changes.as_ref().map_or(0, |c| c.len());
+        if let Some(changes) = edit.changes {
+            for (uri, text_edits) in &changes {
+                let affected_file = uri.path().trim_start_matches('/');
+                if !text_edits.is_empty() {
+                    let mut content = std::fs::read_to_string(affected_file).unwrap_or_default();
+                    for edit in text_edits.iter().rev() {
+                        let start = Self::offset_at(&content, edit.range.start.line, edit.range.start.character);
+                        let end = Self::offset_at(&content, edit.range.end.line, edit.range.end.character);
+                        if start <= content.len() && end <= content.len() {
+                            content.replace_range(start..end, &edit.new_text);
+                        }
+                    }
+                    std::fs::write(affected_file, &content)?;
+                }
+            }
+        }
+
+        info!("LSP rename: '{}' → '{}' ({} files)", old_name, new_name, files_updated);
+        Ok(format!("LSP rename: '{}' → '{}' across {} files", old_name, new_name, files_updated))
+    }
+
+    /// 计算 UTF-8 字节偏移
+    fn offset_at(text: &str, line: u32, col: u32) -> usize {
+        let mut offset = 0;
+        for _ in 0..line {
+            if let Some(pos) = text[offset..].find('\n') {
+                offset += pos + 1;
+            } else {
+                break;
+            }
+        }
+        offset + col as usize
+    }
+
+    /// 用 tree-sitter 查找符号位置 (line, column)
+    fn find_symbol_position(&self, node: &tree_sitter::Node, name: &str, code: &str) -> Option<(usize, usize)> {
+        let kind = node.kind();
+        if (kind == "function_item" || kind == "struct_item" || kind == "enum_item"
+            || kind == "trait_item" || kind == "let_declaration" || kind == "const_item")
+        {
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if child.kind() == "name" || child.kind() == "identifier" || child.kind() == "type_identifier" {
+                    if child.utf8_text(code.as_bytes()).unwrap_or("") == name {
+                        return Some((child.start_position().row, child.start_position().column));
+                    }
+                }
+            }
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if let Some(pos) = self.find_symbol_position(&child, name, code) {
+                return Some(pos);
+            }
+        }
+        None
     }
 
     // ── Move Symbol (跨文件 + import 更新) ───────────────

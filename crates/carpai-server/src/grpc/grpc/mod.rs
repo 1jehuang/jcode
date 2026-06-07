@@ -491,7 +491,7 @@ impl OpenCodeService for OpenCodeServiceImpl {
     async fn rename_symbol(&self, req: tonic::Request<proto::RenameSymbolRequest>) -> Result<tonic::Response<proto::RenameSymbolResponse>, tonic::Status> {
         let r = req.into_inner();
         let ctx = crate::grpc::refactor_handlers::RefactorContext::new(".".into());
-        ctx.rename_symbol(&r.file, &r.old_name, &r.new_name)
+        ctx.rename_symbol(&r.file, &r.old_name, &r.new_name).await
             .map(|msg| tonic::Response::new(proto::RenameSymbolResponse { result: msg, error: String::new() }))
             .map_err(|e| tonic::Status::internal(e.to_string()))
     }
