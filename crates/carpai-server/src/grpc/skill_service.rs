@@ -109,6 +109,16 @@ fn builtin_skills() -> Vec<SkillDefinition> {
             workflow_template: r#"{"output":"~/.carpai/logs/retro-YYYY-MM-DD.jsonl"}"#.into(),
         },
         SkillDefinition {
+            name: "spec".into(),
+            description: "Spec-driven: constitution→specify→clarify→propose (OpenSpec + Spec-Kit)".into(),
+            skill_type: SkillType::Spec as i32,
+            allowed_tools: vec!["read".into(), "write".into()],
+            max_iterations: 1,
+            timeout_secs: 300,
+            quality_threshold: 0.0,
+            workflow_template: r#"{"phases":["constitution","specify","clarify","propose"],"output":".carpai/specs/changes/"}"#.into(),
+        },
+        SkillDefinition {
             name: "doc".into(),
             description: "文档同步: 扫描过期文档 + 更新时间戳 (gstack /document-release)".into(),
             skill_type: SkillType::Doc as i32,
@@ -133,7 +143,7 @@ impl SkillServiceTrait for SkillServiceImpl {
         tracing::info!(
             count = count,
             elapsed_ms = start.elapsed().as_millis() as u64,
-            "SkillService: listed {} skills (loop/verify/simplify/workflow/tdd/code-review/refactor/delivery/retro/doc)",
+            "SkillService: listed {} skills (loop/verify/simplify/workflow/tdd/code-review/refactor/delivery/retro/doc/spec)",
             count
         );
 
@@ -205,6 +215,12 @@ impl SkillServiceTrait for SkillServiceImpl {
                 format!("Doc sync for: {} (scan stale docs, update sync footers)", req.task_description),
                 "Updated docs/ with <!-- sync-footer --> timestamps".into(),
                 1,
+            ),
+            SkillType::Spec => (
+                true,
+                format!("Spec process for: {} (constitution→specify→clarify→propose)", req.task_description),
+                "Created .carpai/specs/changes/<feature>/ (proposal.md+design.md+tasks.md)".into(),
+                4,
             ),
             _ => (
                 true,

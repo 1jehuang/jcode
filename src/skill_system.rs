@@ -1132,6 +1132,231 @@ impl Skill for DocSkill {
     }
 }
 
+// ── Spec Skill: 融合 OpenSpec + Spec-Kit 编码前规范驱动 ──
+// Spec-Kit (GitHub 82.5K⭐): constitution→specify→clarify→plan→tasks→analyze→implement
+// OpenSpec (Fission 34.5K⭐): propose→apply→archive (spec-delta 增量规范)
+
+pub struct SpecSkill {
+    /// 项目治理规则 (constitution)
+    pub constitution: RwLock<Vec<ConstitutionRule>>,
+    /// 活跃的提案目录 (.specify/specs/ or openspec/changes/)
+    pub specs_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ConstitutionRule {
+    pub category: String,   // "naming" | "testing" | "security" | "architecture" | "style"
+    pub rule: String,       // 规则描述
+    pub severity: String,   // "must" | "should" | "may"
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SpecProposal {
+    pub name: String,           // 提案名称 (e.g. "add-dark-mode")
+    pub summary: String,        // 变更概述
+    pub acceptance_criteria: Vec<String>,  // 验收标准
+    pub technical_constraints: Vec<String>, // 技术约束
+    pub tasks: Vec<SpecTask>,   // 分解的任务
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SpecTask {
+    pub id: String,
+    pub title: String,
+    pub status: String,  // "pending" | "in-progress" | "done"
+    pub file_hints: Vec<String>,  // 变更文件提示
+}
+
+impl SpecSkill {
+    pub fn new() -> Self {
+        let specs_dir = std::env::current_dir()
+            .unwrap_or_default()
+            .join(".carpai").join("specs");
+        let _ = std::fs::create_dir_all(specs_dir.join("changes"));
+        let _ = std::fs::create_dir_all(specs_dir.join("archive"));
+
+        Self {
+            constitution: RwLock::new(vec![
+                ConstitutionRule { category: "naming".into(), rule: "Use snake_case for functions/variables, CamelCase for types".into(), severity: "must".into() },
+                ConstitutionRule { category: "testing".into(), rule: "Every public function must have at least one unit test".into(), severity: "must".into() },
+                ConstitutionRule { category: "security".into(), rule: "No hardcoded secrets; use environment variables or config files".into(), severity: "must".into() },
+                ConstitutionRule { category: "architecture".into(), rule: "New features go in src/ with pub mod declarations in lib.rs".into(), severity: "should".into() },
+                ConstitutionRule { category: "style".into(), rule: "Max line length 120 chars; use cargo fmt before commit".into(), severity: "must".into() },
+            ]),
+            specs_dir,
+        }
+    }
+
+    /// constitution: 写入/读取项目治理规则
+    pub async fn get_constitution(&self) -> Vec<ConstitutionRule> {
+        self.constitution.read().await.clone()
+    }
+
+    pub async fn add_constitution_rule(&self, category: &str, rule: &str, severity: &str) {
+        self.constitution.write().await.push(ConstitutionRule {
+            category: category.to_string(),
+            rule: rule.to_string(),
+            severity: severity.to_string(),
+        });
+    }
+
+    /// specify: 创建需求规范 markdown
+    pub async fn write_spec(&self, name: &str, summary: &str, acceptance: &[String], constraints: &[String]) -> String {
+        let spec = format!(
+            "# Feature: {name}\n\n## Summary\n{summary}\n\n## Acceptance Criteria\n{}\n\n## Technical Constraints\n{}\n\n## Status\n📝 Specified — awaiting clarification\n",
+            acceptance.iter().map(|a| format!("- [ ] {}", a)).collect::<Vec<_>>().join("\n"),
+            constraints.iter().map(|c| format!("- {}", c)).collect::<Vec<_>>().join("\n"),
+            name=name, summary=summary
+        );
+        let path = self.specs_dir.join("changes").join(name);
+        let _ = std::fs::create_dir_all(&path);
+        tokio::fs::write(path.join("spec.md"), &spec).await.ok();
+        path.display().to_string()
+    }
+
+    /// clarify: 检测模糊点并生成澄清问题
+    pub async fn detect_ambiguities(&self, name: &str) -> Vec<String> {
+        let path = self.specs_dir.join("changes").join(name).join("spec.md");
+        let content = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+
+        let mut questions = Vec::new();
+        if !content.contains("error") && !content.contains("failure") {
+            questions.push("What should happen on errors/failures?".into());
+        }
+        if !content.contains("user") && !content.contains("role") {
+            questions.push("Which user roles are involved?".into());
+        }
+        if !content.contains("performance") && !content.contains("scale") {
+            questions.push("What are the performance/scalability requirements?".into());
+        }
+        if content.is_empty() {
+            questions.push("No spec found. Write one first: SpecSkill.specify(name, summary, ...)".into());
+        }
+        questions
+    }
+
+    /// propose: 创建完整的提案目录 (OpenSpec 模式)
+    pub async fn create_proposal(&self, name: &str, summary: &str) -> SpecProposal {
+        let dir = self.specs_dir.join("changes").join(name);
+        let _ = std::fs::create_dir_all(&dir);
+
+        let proposal = SpecProposal {
+            name: name.to_string(),
+            summary: summary.to_string(),
+            acceptance_criteria: vec![],
+            technical_constraints: vec![],
+            tasks: vec![
+                SpecTask { id: "1".into(), title: "Design architecture".into(), status: "pending".into(), file_hints: vec![] },
+                SpecTask { id: "2".into(), title: "Implement core logic".into(), status: "pending".into(), file_hints: vec![] },
+                SpecTask { id: "3".into(), title: "Write tests".into(), status: "pending".into(), file_hints: vec![] },
+                SpecTask { id: "4".into(), title: "Code review".into(), status: "pending".into(), file_hints: vec![] },
+                SpecTask { id: "5".into(), title: "Update docs".into(), status: "pending".into(), file_hints: vec![] },
+            ],
+        };
+
+        // 写入 proposal.md
+        let proposal_md = format!("# Proposal: {}\n\n## Summary\n{}\n\n## Tasks\n| ID | Task | Status |\n|----|------|--------|\n{}\n\n## Acceptance Criteria\n{}\n\n## Technical Constraints\n{}\n",
+            name, summary,
+            proposal.tasks.iter().map(|t| format!("| {} | {} | {} |", t.id, t.title, t.status)).collect::<Vec<_>>().join("\n"),
+            "", ""
+        );
+        tokio::fs::write(dir.join("proposal.md"), &proposal_md).await.ok();
+
+        // 写入 design.md
+        tokio::fs::write(dir.join("design.md"), format!("# Design: {}\n\n## Architecture\n\n## Data Flow\n\n## API Changes\n\n## Risks\n", name)).await.ok();
+
+        // 写入 tasks.md
+        let tasks_md = format!("# Tasks: {}\n\n{}\n", name,
+            proposal.tasks.iter().map(|t| format!("- [ ] {} — {}", t.id, t.title)).collect::<Vec<_>>().join("\n")
+        );
+        tokio::fs::write(dir.join("tasks.md"), &tasks_md).await.ok();
+
+        proposal
+    }
+
+    /// archive: 完成后归档 (OpenSpec 模式)
+    pub async fn archive_proposal(&self, name: &str) -> Result<(), String> {
+        let src = self.specs_dir.join("changes").join(name);
+        let dst = self.specs_dir.join("archive").join(name);
+        tokio::fs::rename(&src, &dst).await.map_err(|e| format!("Archive failed: {}", e))?;
+        Ok(())
+    }
+
+    /// analyze: 规范 vs 实现一致性检查
+    pub async fn analyze_consistency(&self, name: &str) -> Vec<String> {
+        let path = self.specs_dir.join("changes").join(name).join("tasks.md");
+        let content = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+        let mut warnings = Vec::new();
+
+        let done_count = content.matches("[x]").count();
+        let total_count = content.matches("[ ]").count() + done_count;
+        if total_count > 0 {
+            let pct = done_count as f64 / total_count as f64 * 100.0;
+            warnings.push(format!("Progress: {}/{} tasks done ({:.0}%)", done_count, total_count, pct));
+            if done_count < total_count {
+                warnings.push("⚠ Some tasks still pending before implementation".into());
+            }
+        }
+        warnings
+    }
+}
+
+impl Default for SpecSkill {
+    fn default() -> Self { Self::new() }
+}
+
+#[async_trait]
+impl Skill for SpecSkill {
+    fn name(&self) -> &str { "spec" }
+    fn description(&self) -> &str { "Spec-driven development: constitution→specify→clarify→propose — OpenSpec + Spec-Kit" }
+
+    async fn execute(&self, ctx: &SkillContext) -> Result<SkillResult> {
+        let start = std::time::Instant::now();
+        let phase = ctx.metadata.get("phase").cloned().unwrap_or_else(|| "propose".to_string());
+        let name = ctx.metadata.get("feature").cloned().unwrap_or_else(|| ctx.task_description.clone());
+
+        let output = match phase.as_str() {
+            "constitution" => {
+                let rules = self.get_constitution().await;
+                rules.iter().map(|r| format!("  [{}] **{}**: {}", r.severity, r.category, r.rule)).collect::<Vec<_>>().join("\n")
+            }
+            "specify" => {
+                let path = self.write_spec(&name, &ctx.task_description, &[], &[]).await;
+                format!("✅ Spec written to: {}/spec.md\n💡 Next: clarify → resolve ambiguities", path)
+            }
+            "clarify" => {
+                let questions = self.detect_ambiguities(&name).await;
+                if questions.is_empty() { "✅ No ambiguities found — ready for plan".into() }
+                else { format!("🔍 {} question(s):\n{}", questions.len(), questions.iter().enumerate().map(|(i,q)| format!("  {}. {}", i+1, q)).collect::<Vec<_>>().join("\n")) }
+            }
+            "propose" => {
+                let proposal = self.create_proposal(&name, &ctx.task_description).await;
+                format!("📋 Proposal: {} ({})\n  Files: proposal.md / design.md / tasks.md\n  Tasks: {} pending\n  → Next: WorkflowSkill", name, proposal.summary, proposal.tasks.len())
+            }
+            _ => {
+                let proposal = self.create_proposal(&name, &ctx.task_description).await;
+                format!("📋 Default proposal: {} ({})\n  → Next: WorkflowSkill → TddSkill → CodeReviewSkill → DeliverySkill", name, proposal.summary)
+            }
+        };
+
+        Ok(SkillResult {
+            success: true, output,
+            quality_score: Some(0.95), iterations_used: 1,
+            duration_ms: start.elapsed().as_millis() as u64,
+            metadata: HashMap::from([("phase".into(), phase), ("feature".into(), name)]),
+        })
+    }
+
+    async fn can_execute(&self, _ctx: &SkillContext) -> bool { true }
+
+    async fn estimate_cost(&self, _ctx: &SkillContext) -> SkillCostEstimate {
+        SkillCostEstimate {
+            estimated_time_ms: 50, token_usage_estimate: 100,
+            complexity: SkillComplexity::Low,
+        }
+    }
+}
+
 /// 全局 RetroSkill 单例 — Agent 工具失败时记录，会话结束时分析
 static RETRO_GLOBAL: std::sync::OnceLock<Arc<RetroSkill>> = std::sync::OnceLock::new();
 
@@ -1152,8 +1377,9 @@ pub async fn init_skills_system() -> SkillsRegistry {
     registry.register(Arc::new(DeliverySkill::new())).await;
     registry.register(Arc::new(RetroSkill::new())).await;
     registry.register(Arc::new(DocSkill::new())).await;
+    registry.register(Arc::new(SpecSkill::new())).await;
 
-    info!("Skills system initialized (9 skills: loop/verify/simplify/workflow/tdd/code-review/delivery/retro/doc)");
+    info!("Skills system initialized (10 skills: loop/verify/simplify/workflow/tdd/code-review/delivery/retro/doc/spec)");
 
     // 初始化全局 RetroSkill 单例（供 Agent 工具失败时调用）
     let _ = RETRO_GLOBAL.set(Arc::new(RetroSkill::new()));

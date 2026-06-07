@@ -47,6 +47,7 @@ enum SkillType {
   DELIVERY = 7;     // 交付流水线 (compile→test→review→commit→PR)
   RETRO = 8;        // 会话回顾 (gstack /retro)
   DOC = 9;          // 文档同步 (gstack /document-release)
+  SPEC = 10;        // 规范驱动 (OpenSpec + Spec-Kit: constitution→specify→clarify→propose)
 }
 
 message ExecuteSkillRequest {
