@@ -126,12 +126,45 @@ gstack /document-release → ✅ DocSkill (自动文档同步)
 ### 最终体系
 
 ```
-10 Skills: loop / verify / simplify / workflow / tdd / code-review / refactor / delivery / retro / doc / spec
-gRPC:     carpai.skill.SkillService (10 skill types, 3 clients)
-4 项目:   OpenSpec + Spec-Kit + Superpowers + gstack → CarpAI Server
+15 Skills: loop / verify / simplify / workflow / tdd / code-review / refactor / delivery / retro / doc / spec / grill-me / diagnose / improve-codebase / knowledge-graph / org-chart
+gRPC:     carpai.skill.SkillService (15 skill types, 3 clients)
+8 项目:   OpenSpec + Spec-Kit + Superpowers + gstack + mattpocock + paperclip + Understand-Anything + alibaba/opencode-review → CarpAI Server
 ```
 
-> CarpAI 将 Superpowers + gstack 两大开源项目的核心能力**服务端化**，9 种 Skill 通过 gRPC 对 3 个客户端统一暴露。
+---
+
+## 外部参考: AutoResearch + CLI-Anything 价值分析
+
+### AutoResearch (karpathy 50K+) — AI 自主研究
+
+**核心公式**: program.md(研究宪章) → Agent改train.py → 5分钟训练 → val_bpb → 保留/回滚 → loop
+
+| 能力 | CarpAI 现状 | 差距 |
+|------|-----------|:--:|
+| program.md 实验级宪章 | 🟡 SpecSkill.constitution(项目级) | 🟡 |
+| 固定时间预算实验循环 | ❌ 无 | 🔴 |
+| 客观指标驱动 (val_bpb) | 🟡 quality_score(主观) | 🟡 |
+| 单文件编辑降复杂度 | ❌ Agent多文件 | 🟡 |
+| 自动保留/回滚 | 🟡 undo_manager | 🟡 |
+
+### CLI-Anything (HKUDS 10K+) — 代码→Agent原生CLI
+
+**核心公式**: 7阶段自动生成 → pip install → `--json` + `--help` + REPL
+
+| 能力 | CarpAI 现状 | 差距 |
+|------|-----------|:--:|
+| 自动代码→CLI生成 | ❌ 无 | 🔴 |
+| Agent-first JSON输出 (`--json`) | ❌ 工具无统一JSON | 🔴 |
+| REPL状态持久化+undo/redo | ❌ 无 | 🔴 |
+| CLI-Hub 插件市场 | 🟡 plugin_market | 🟡 |
+| `--help` 自描述发现 | 🟡 ToolRegistry | 🟡 |
+
+**建议吸收优先级**: 
+- P0: Agent-first `--json` 输出约定 (全部工具)
+- P1: ExperimentLoop (固定时间预算 + 客观指标)
+- P2: CliGenSkill (7阶段代码→CLI生成)
+
+---
 
 ---
 
