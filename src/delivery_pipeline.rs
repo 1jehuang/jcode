@@ -315,6 +315,77 @@ impl ReviewRing {
         }
     }
 
+    /// 逐 commit 增量审查 (对标 alibaba/open-code-review)
+    /// 只审查指定 commit 中变更的文件，而非全量 HEAD diff
+    pub async fn review_commit(&self, commit_hash: &str) -> Result<ReviewResult, String> {
+        let mut result = ReviewResult {
+            passed: true, style_issues: vec![],
+            security_issues: vec![], complexity_alerts: vec![],
+            suggestions: vec![],
+        };
+
+        // git show --name-status <commit> — 仅该 commit 变更的文件
+        let output = tokio::process::Command::new("git")
+            .args(["-C", &self.workspace.to_string_lossy(), "show", "--name-status", "--format=", commit_hash])
+            .output().await;
+
+        let diff = match output {
+            Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
+            Err(_) => return Err("git show failed".to_string()),
+        };
+
+        let mut files_content = Vec::new();
+
+        for entry in diff.lines() {
+            let parts: Vec<&str> = entry.splitn(2, '\t').collect();
+            if parts.len() < 2 { continue; }
+            let file = parts[1];
+            let content = tokio::fs::read_to_string(self.workspace.join(file))
+                .await.unwrap_or_default();
+
+            self.check_style(file, &content, &mut result);
+            self.check_security(file, &content, &mut result);
+            self.check_complexity(file, &content, &mut result);
+            files_content.push((file.to_string(), content));
+        }
+
+        // 增量 LLM 审查
+        if !files_content.is_empty() {
+            let primary = self.llm_review(&files_content, "primary").await;
+            let second = self.llm_review(&files_content, "second-opinion").await;
+            self.cross_validate(&primary, &second, &mut result);
+        }
+
+        result.passed = result.style_issues.is_empty()
+            && result.security_issues.is_empty()
+            && result.complexity_alerts.is_empty();
+
+        tracing::info!("[CommitReview] {} files in commit {} — {} issues",
+            files_content.len(), &commit_hash[..8.min(commit_hash.len())],
+            result.style_issues.len() + result.security_issues.len());
+
+        Ok(result)
+    }
+
+    /// 审查最近 N 个 commit（逐个增量审查）
+    pub async fn review_recent_commits(&self, count: usize) -> Result<Vec<(String, ReviewResult)>, String> {
+        let output = tokio::process::Command::new("git")
+            .args(["-C", &self.workspace.to_string_lossy(), "log", "--format=%H", &format!("-{}", count)])
+            .output().await.map_err(|e| format!("git log: {}", e))?;
+
+        let hashes: Vec<String> = String::from_utf8_lossy(&output.stdout)
+            .lines().filter(|l| !l.is_empty()).map(|l| l.to_string()).collect();
+
+        let mut results = Vec::new();
+        for hash in &hashes {
+            match self.review_commit(hash).await {
+                Ok(r) => results.push((hash.to_string(), r)),
+                Err(e) => tracing::warn!("[CommitReview] {}: {}", &hash[..8], e),
+            }
+        }
+        Ok(results)
+    }
+
     fn check_security(&self, file: &str, content: &str, result: &mut ReviewResult) {
         // unsafe代码
         if content.contains("unsafe {") || content.contains("unsafe\n") {
