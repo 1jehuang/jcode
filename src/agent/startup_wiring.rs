@@ -26,6 +26,9 @@ impl AgentWiring {
         // Init token optimizers (first call, lazy init)
         crate::token_optimizer_wiring::init_token_optimizers();
 
+        // Init 14 perf patterns — Claude Code + DeepSeek-TUI + Crush unified
+        let _perf_suite = crate::perf_registry::init_all_perf_patterns();
+
         let ctx_builder = Arc::new(
             carpai_tool_core::cache_engine::StableContextBuilder::new(system_prompt)
         );

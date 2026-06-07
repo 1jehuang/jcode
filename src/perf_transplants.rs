@@ -122,6 +122,10 @@ impl PrefixStabilityManager {
         1.0 - (changed as f64 / total as f64)
     }
 
+    /// 缓存命中率 (perf_registry 别名)
+    pub fn hit_rate(&self) -> f64 { self.stability_ratio() }
+    }
+
     fn sha256_fingerprint(input: &str) -> String {
         use sha2::{Sha256, Digest};
         format!("{:x}", Sha256::digest(input.as_bytes()))
@@ -243,12 +247,13 @@ const EVENT_BUFFER_SIZE: usize = 64; // Crush 原版: bufferSize = 64
 
 pub struct NonBlockingPublisher<T: Clone + Send + 'static> {
     sender: broadcast::Sender<T>,
+    dropped: AtomicU64,
 }
 
 impl<T: Clone + Send + 'static> NonBlockingPublisher<T> {
     pub fn new() -> Self {
         let (sender, _) = broadcast::channel(EVENT_BUFFER_SIZE);
-        Self { sender }
+        Self { sender, dropped: AtomicU64::new(0) }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<T> {
@@ -257,11 +262,18 @@ impl<T: Clone + Send + 'static> NonBlockingPublisher<T> {
 
     /// Crush 移植: 非阻塞发送 — 慢 consumer 满时跳过 (不阻塞 Publisher)
     pub fn publish(&self, event: T) {
-        let _ = self.sender.send(event); // sent to at least one receiver
+        match self.sender.send(event) {
+            Ok(_) => {}
+            Err(_) => { self.dropped.fetch_add(1, Ordering::Relaxed); }
+        }
     }
 
     pub fn receiver_count(&self) -> usize {
         self.sender.receiver_count()
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
     }
 }
 

@@ -112,6 +112,11 @@ impl Agent {
         // Token 优化: 注入 Caveman 模式 (节省 ~30% 回复 token)
         split.static_part.push_str(crate::token_optimizer_wiring::caveman_suffix());
 
+        // 性能模式状态: 注入 14-pattern 监控信息 (Claude/DeepSeek/Crush)
+        if let Some(suite) = crate::perf_registry::perf_suite() {
+            split.static_part.push_str(&crate::perf_registry::perf_system_prompt_suffix(&suite));
+        }
+
         split
     }
 
