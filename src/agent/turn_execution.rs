@@ -348,6 +348,12 @@ impl Agent {
             return Err(anyhow::anyhow!("Tool '{}' denied by permission engine", name));
         }
 
+        // 🛡️ SafetyGuard: /freeze(目录冻结) + /careful(危险确认)
+        let input_str = format!("{}", input);
+        if let Some(reason) = crate::safety_guard::global().intercept(name, &input_str) {
+            return Err(anyhow::anyhow!("{}", reason));
+        }
+
         // [Wiring] 审计链记录
         crate::agent::remaining_wiring::record_audit(
             &format!("execute_tool: {}", name), &self.session.id);

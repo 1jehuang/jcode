@@ -264,6 +264,7 @@ pub mod cache_integration;
 pub mod cache_break_detector;
 pub mod cache_wiring;        // 🔌 P1-P4 缓存统一接线 (静态前缀+TTL+热点+预取)
 pub mod value_transplant;   // 🔄 Superpowers→CarpAI 价值移植 (TDD+Review+Deliver+Plan)
+pub mod safety_guard;       // 🛡 gstack /freeze + /careful + /guard 安全护栏
 pub mod concurrency_optimizer;
 #[cfg(feature = "cli")]
 pub mod render_optimizer;
