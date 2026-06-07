@@ -1,123 +1,116 @@
-# CarpAI ← Moso ← SSH 远程部署集成链
+# CarpAI ← Moso → dscarp-lapce 远程部署集成链
 
-> 日期: 2026-06-07 | 版本: v1.0
-
----
-
-## 集成架构
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                     dscarp-lapce (IDE)                       │
-│              Rust 编辑器 → MCP Client → CarpAI Server        │
-└────────────────────────┬────────────────────────────────────┘
-                         │ MCP / REST
-┌────────────────────────▼────────────────────────────────────┐
-│                  CarpAI Server / Enterprise                  │
-│                                                            │
-│  ┌──────────────────────────────────────────────────────┐  │
-│  │  src/deployment.rs  ←  DeploymentEngine              │  │
-│  │  • remote_deploy()  — 代码远程部署                     │  │
-│  │  • batch_restart()  — 批量服务重启                     │  │
-│  │  • run_remote_command() — SSH 远程命令                 │  │
-│  └──────────────────┬───────────────────────────────────┘  │
-│                     │ MCP Client                            │
-└─────────────────────┼───────────────────────────────────────┘
-                      │ JSON-RPC (via mcp_servers.yaml)
-┌─────────────────────▼───────────────────────────────────────┐
-│                   Moso (Moso Bamboo)                         │
-│              FastAPI + paramiko + xterm.js                   │
-│                                                            │
-│  MCP Tools (edgeops_*):                                    │
-│  • edgeops_run_command  — SSH 远程执行命令                  │
-│  • edgeops_run_script   — 推送并执行脚本                     │
-│  • edgeops_scp_push     — SCP 文件推送                     │
-│  • edgeops_restart      — 远程服务重启                      │
-│                                                            │
-│  Host Management: 树形分组、标签、搜索                      │
-│  WebSocket Terminal: xterm.js 实时终端                      │
-│  Cron Tasks: 定时/批量自动化                                 │
-└─────────────────────┬───────────────────────────────────────┘
-                      │ SSH (paramiko)
-┌─────────────────────▼───────────────────────────────────────┐
-│              目标服务器 (Production / Staging)                │
-│   • Linux x86_64 / ARM64                                    │
-│   • Docker / systemd                                        │
-│   • CPU / GPU 推理                                          │
-└─────────────────────────────────────────────────────────────┘
-```
+> 日期: 2026-06-07 | 版本: v2 (修正架构)
 
 ---
 
-## 配置步骤
+## 架构（修正后）
 
-### 1. 部署 Moso
-
-```bash
-# 克隆并启动 Moso
-cd /opt
-git clone https://github.com/messageloop2025/Moso.git
-cd Moso
-docker compose up -d
-# 默认 http://localhost:8010
+```
+┌──────────────────────────────────────────────────────────────┐
+│                    dscarp-lapce (IDE)                         │
+│                                                              │
+│  ① 开发者点击 "Deploy" → 触发 gRPC GenerateDeploymentPlan     │
+│  ② 接收 DeploymentPlan (步骤、目标、健康检查)                   │
+│  ③ 使用本地 SSH key 直接连接目标服务器执行部署                   │
+│  ④ 上报结果 gRPC ReportDeploymentResult                       │
+│                                                              │
+│  ┌──────────────────────────────────────────────────────┐   │
+│  │ SSH Client (本地) ──────▶ 目标服务器                    │   │
+│  │   • scp 上传文件                                        │   │
+│  │   • ssh 执行命令                                        │   │
+│  │   • systemctl restart                                  │   │
+│  └──────────────────────────────────────────────────────┘   │
+└──────────────────────┬───────────────────────────────────────┘
+                       │ gRPC (双向)
+┌──────────────────────▼───────────────────────────────────────┐
+│                CarpAI Server / Enterprise                     │
+│                                                              │
+│  ┌──────────────────────────────────────────────────────┐   │
+│  │  src/deployment.rs → DeploymentOrchestrator           │   │
+│  │  • generate_deploy_plan()  AI 生成部署方案              │   │
+│  │  • sync_hosts_from_moso()  主机列表同步                 │   │
+│  │  • validate_plan()         dry-run 验证               │   │
+│  └──────────────┬───────────────────────────────────────┘   │
+│                 │ MCP (内部, 同进程/本地)                     │
+│  ┌──────────────▼───────────────────────────────────────┐   │
+│  │  Moso (MCP Server) — 集成在 CarpAI 内部                │   │
+│  │                                                      │   │
+│  │  edgeops_* 工具:                                      │   │
+│  │  • edgeops_list_hosts    查询主机列表                   │   │
+│  │  • edgeops_get_host       主机详情                     │   │
+│  │  • edgeops_search_by_tag  按标签搜主机                  │   │
+│  │  • edgeops_get_credentials SSH凭证(供IDE使用)          │   │
+│  └──────────────────────────────────────────────────────┘   │
+│                                                              │
+│  ┌──────────────────────────────────────────────────────┐   │
+│  │  CarpAI AI Agent                                      │   │
+│  │  • 分析代码变更 → 判断受影响的服务                        │   │
+│  │  • 查询 Moso 主机 → 确定部署目标                         │   │
+│  │  • 生成 DeploymentPlan → 下发 IDE                      │   │
+│  └──────────────────────────────────────────────────────┘   │
+└──────────────────────────────────────────────────────────────┘
 ```
 
-### 2. 配置 CarpAI MCP
+**关键原则**:
+- **CarpAI Server = 大脑**: AI 分析变更、查询 Moso 主机、生成部署计划
+- **Moso = 工具箱**: 提供主机管理、SSH 命令模板等原语
+- **dscarp-lapce (IDE) = 双手**: 接收计划，使用本地 SSH key 直接部署
+- **SSH 从 Lapce 直连目标**: 代码和数据留在开发者机器，不经 Server 中转
 
-已在 `config/mcp_servers.yaml` 中添加:
+---
+
+## 数据流
+
+```
+Step 1: IDE → gRPC → CarpAI Server
+  开发者点击 "Deploy", Lapce 通过 gRPC 请求 GenerateDeploymentPlan
+
+Step 2: CarpAI Server → MCP → Moso
+  CarpAI 内部调用 edgeops_list_hosts 获取主机列表
+  AI Agent 分析代码变更, 确定需要更新的主机
+
+Step 3: CarpAI Server → gRPC → IDE
+  返回 DeploymentPlan { targets, steps, health_check, rollback_steps }
+
+Step 4: IDE → SSH → 目标服务器
+  Lapce 使用本地 SSH key, 逐台执行 DeployStep:
+  - scp 上传构建产物
+  - ssh systemctl restart carpai-server
+  - curl /health 健康检查
+
+Step 5: IDE → gRPC → CarpAI Server
+  上报 ReportDeploymentResult { host_id, step, success, output }
+```
+
+---
+
+## Moso 配置
+
+### 在 CarpAI 内部启动 Moso MCP
+
 ```yaml
+# config/mcp_servers.yaml
 moso:
   command: python
   args: ["app.py"]
   env:
     EDGEOPS_MCP_ENABLED: "true"
     EDGEOPS_PORT: "8010"
+    AI_API_KEY: ${AI_API_KEY}
+    AI_BASE_URL: ${AI_BASE_URL}
   enabled: true
 ```
 
-### 3. CarpAI 中使用
+### dscarp-lapce 本地需要的
 
-```rust
-// 远程部署代码到多台服务器
-use crate::deployment::{remote_deploy, DeploymentTarget};
-
-let targets = vec![
-    DeploymentTarget { host_id: "prod-1".into(), host_name: "生产服务器1".into(), ... },
-    DeploymentTarget { host_id: "prod-2".into(), host_name: "生产服务器2".into(), ... },
-];
-
-let report = remote_deploy(targets, vec!["./target/release/carpai-server".into()]).await?;
-println!("部署完成: {}/{} 主机成功", report.success_count, report.total_hosts);
-```
-
----
-
-## 对 dscarp-lapce 的赋能
-
-CarpAI Server 通过 MCP 协议向上游 IDE 暴露部署能力:
-
-```
-dscarp-lapce 用户点击 "Deploy" 
-  → Lapce MCP Client 调用 CarpAI Server
-    → CarpAI DeploymentEngine.deploy()
-      → Moso MCP edgeops_scp_push + edgeops_restart
-        → SSH 部署到目标服务器
-```
-
-### Lapce 集成配置
-
-在 Lapce 的 MCP 配置中添加:
 ```json
+// Lapce settings.json
 {
-  "mcpServers": {
-    "carpai-deploy": {
-      "command": "carpai",
-      "args": ["serve", "--mcp"],
-      "env": {
-        "CARPAI_DEPLOY_MODE": "true"
-      }
-    }
-  }
+  "carpai.server": "localhost:50051",
+  "carpai.deployment.enabled": true,
+  "carpai.deployment.ssh_key": "~/.ssh/id_rsa",
+  "carpai.deployment.default_user": "deploy"
 }
 ```
 
@@ -125,14 +118,13 @@ dscarp-lapce 用户点击 "Deploy"
 
 ## 能力矩阵
 
-| 能力 | Moso | CarpAI Bridge | dscarp-lapce |
-|------|:--:|:--:|:--:|
-| SSH 远程命令 | ✅ | ✅ | ✅ |
-| 代码文件推送 | ✅ | ✅ | ✅ |
-| 批量部署 (多主机) | ✅ | ✅ | ✅ |
-| 服务重启 | ✅ | ✅ | ✅ |
-| WebSocket 终端 | ✅ | — | — |
-| 定时任务 | ✅ | — | — |
-| 主机分组管理 | ✅ | — | — |
-| 部署回滚 | ❌ | ✅ (via git) | ✅ |
-| 健康检查 | — | ✅ | ✅ |
+| 能力 | Moso (内部) | CarpAI Server | dscarp-lapce | 说明 |
+|------|:--:|:--:|:--:|------|
+| 主机管理 | ✅ | → | ← | Moso 维护主机树, CarpAI 查询, Lapce 展示 |
+| AI 部署规划 | — | ✅ | ← | CarpAI AI 分析变更+生成 DeployPlan |
+| SSH 执行 | ✅ (原语) | — | ✅ (实际) | Lapce 本地 SSH 直连目标 |
+| 文件上传 | ✅ (scp_push) | — | ✅ (scp) | Lapce 本地 scp |
+| 服务重启 | ✅ (restart) | — | ✅ (ssh) | Lapce ssh systemctl |
+| 健康检查 | — | ✅ (计划) | ✅ (执行) | CarpAI 生成 curl 命令, Lapce 执行 |
+| 回滚 | — | ✅ | ✅ | CarpAI 生成回滚步骤, Lapce 执行 |
+| 批量部署 | ✅ (host_groups) | ✅ | ✅ | Moso 分组的批量目标 |
