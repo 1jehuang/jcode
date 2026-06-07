@@ -190,6 +190,8 @@ base64 = "0.22"
 tower = "0.5"
 tonic-health = "0.11"
 async-stripe = { version = "0.39", default-features = false, features = ["runtime-tokio-hyper"] }
+utoipa = { version = "5", features = ["axum_extras", "chrono"] }
+utoipa-swagger-ui = { version = "8", optional = true }
 
 [lib]
 name = "carpai"
@@ -576,6 +578,7 @@ pdf = ["dep:carpai-pdf"]
 audit = []           # Auto-mode decision audit trail
 redis = []            # Redis backend for session/memory
 gpu-discovery = []     # GPU discovery for distributed inference
+openapi-ui = ["dep:utoipa-swagger-ui"]  # Swagger UI for API docs
 
 # Claude Code compatibility enhancements
 claude-code-enhanced = []

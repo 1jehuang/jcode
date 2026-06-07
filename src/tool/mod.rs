@@ -12,6 +12,8 @@ mod bg;
 pub mod lifecycle;
 pub mod prompts;
 pub mod diff_edit;
+pub mod tool_macros;
+pub mod batch_tools;
 mod browser;
 mod codesearch;
 mod communicate;
