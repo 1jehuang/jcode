@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 description = "Autonomous experiment loop — AutoResearch-style iterative code optimization"
 
+[[bin]]
+name = "carpai-experiment"
+path = "src/main.rs"
+
 [dependencies]
 # Shared workspace deps
 serde = { workspace = true }
@@ -13,14 +17,17 @@ serde_yaml = "0.9"
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+tracing-subscriber = "0.3"
 chrono = { workspace = true }
 uuid = { workspace = true }
 regex = { workspace = true }
 tokio = { workspace = true }
+clap = { version = "4", features = ["derive"] }
 
 # CarpAI internal crates
 carpai-overnight-core = { path = "../carpai-overnight-core" }
 carpai-micro-ci = { path = "../carpai-micro-ci" }
+carpai-cli-wrapper = { path = "../carpai-cli-wrapper" }
 
 [dev-dependencies]
 tempfile = { workspace = true }

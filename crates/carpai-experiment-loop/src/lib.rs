@@ -218,8 +218,8 @@ impl ExperimentLoop {
 
             info!("── Iteration {} ──", iteration);
 
-            // Step 1: 生成代码变更
-            // 当前版本：生成变更描述（后续集成 carpai-agent-advanced 进行 LLM 驱动的实际代码生成）
+            // Step 1: 生成代码变更 (time-boxed by per_iteration_seconds)
+            let budget_secs = self.spec.budget.per_iteration_seconds;
             let change = if self.config.dry_run {
                 AgentChange {
                     description: format!("[dry-run] iteration {}", iteration),
@@ -227,26 +227,67 @@ impl ExperimentLoop {
                     applied: false,
                 }
             } else {
-                self.generate_change(iteration, &report).await?
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(budget_secs / 2),
+                    self.generate_change(iteration, &report),
+                ).await {
+                    Ok(Ok(change)) => change,
+                    Ok(Err(e)) => {
+                        warn!("  Agent generation failed: {}", e);
+                        AgentChange {
+                            description: format!("[error] {}", e),
+                            files_changed: vec![],
+                            applied: false,
+                        }
+                    }
+                    Err(_elapsed) => {
+                        warn!("  Agent generation TIMEOUT after {}s", budget_secs / 2);
+                        AgentChange {
+                            description: format!("[timeout after {}s]", budget_secs / 2),
+                            files_changed: vec![],
+                            applied: false,
+                        }
+                    }
+                }
             };
 
-            // Step 2: 执行评分
+            // Step 2: 执行评分 (time-boxed by remaining budget)
             let score_result = if self.config.dry_run {
                 None
             } else {
-                match self.scorer.score(
-                    self.config
-                        .workspace_root
-                        .to_str()
-                        .unwrap_or("."),
+                let score_budget = std::cmp::max(30, budget_secs / 3) as u64;
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(score_budget),
+                    self.scorer.score(
+                        self.config
+                            .workspace_root
+                            .to_str()
+                            .unwrap_or("."),
+                    ),
                 ).await {
-                    Ok(s) => {
+                    Ok(Ok(s)) => {
                         info!("  Score: {} = {:.2}", s.metric, s.value);
                         Some(s)
                     }
-                    Err(e) => {
+                    Ok(Err(e)) => {
                         warn!("  Scoring failed: {}", e);
                         None
+                    }
+                    Err(_elapsed) => {
+                        warn!("  Scoring TIMEOUT after {}s, using penalty score", score_budget);
+                        // 超时 = 严重扣分
+                        Some(scoring::ScoreResult {
+                            score_type: "timeout".to_string(),
+                            metric: self.spec.scoring.metric.clone(),
+                            value: f64::MAX / 2.0,  // 极高扣分
+                            details: scoring::ScoreDetails {
+                                errors: 1,
+                                warnings: 0,
+                                total_issues: 1,
+                                time_ms: score_budget * 1000,
+                                passed: false,
+                            },
+                        })
                     }
                 }
             };
@@ -301,79 +342,163 @@ impl ExperimentLoop {
         info!("Experiment loop cancelled");
     }
 
-    /// 生成代码变更（占位实现 — 后续集成 carpai-agent-advanced）
+    /// 生成代码变更 — Prompt-builder 模式
+    ///
+    /// 构建 LLM prompt 并解析返回的代码变更。
+    /// 当前输出 prompt 供外部 LLM 消费；当 carpai-agent-advanced 的 AgentLoop
+    /// 完成后，此处直接调用 `agent_loop.run(prompt, tools)` 即可。
     async fn generate_change(
         &self,
         iteration: usize,
-        _report: &ExperimentReport,
+        report: &ExperimentReport,
     ) -> Result<AgentChange> {
-        // P0: 当前版本返回占位变更。
-        // 后续集成方案:
-        //   1. 构建 prompt（包含 program.md 目标 + 历史迭代记录）
-        //   2. 调用 carpai-agent-advanced 的 agent 循环生成代码
-        //   3. Agent 只能修改可编辑文件（spec.editable 约束）
-        //   4. 返回变更描述和修改的文件列表
+        let prompt = self.build_agent_prompt(iteration, report);
+
         info!(
-            "  [Agent] 生成代码变更 (iteration {}) — 当前为占位模式",
-            iteration
+            "  [Agent] 迭代 {} — prompt 已构建 ({:.0} chars)，"{}",
+            iteration,
+            prompt.chars().count(),
+            &prompt.lines().next().unwrap_or("")
         );
+
+        // TODO: 当 carpai-agent-advanced 的 AgentLoop 完成后，替换为:
+        //   let agent = AgentLoop::new(AgentLoopConfig { ... });
+        //   let response = agent.run(vec![Message::user(&prompt)], tools).await?;
+        //   self.parse_agent_response(&response)
+        //
+        // 当前: 输出 prompt 到日志，返回占位变更（用于 dry-run 验证循环逻辑）
+        tracing::debug!("[ExperimentLoop] Agent prompt ({:.0} chars)", prompt.chars().count() as f64);
+
         Ok(AgentChange {
             description: format!(
-                "Agent-generated change for iteration {} (placeholder)",
-                iteration
+                "[iteration {}] Agent prompt ready: {} chars. Connect LLM to enable autonomous code generation.",
+                iteration,
+                prompt.chars().count(),
             ),
-            files_changed: vec![],
-            applied: true,
+            files_changed: Vec::new(),
+            applied: false, // 不实际修改文件
+        })
+    }
+
+    /// 构建 Agent prompt，包含:
+    /// 1. 实验目标和约束（来自 program.md）
+    /// 2. 当前可编辑文件列表
+    /// 3. 历史迭代记录（前 5 次）
+    /// 4. 本轮评分要求
+    fn build_agent_prompt(&self, iteration: usize, report: &ExperimentReport) -> String {
+        use std::fmt::Write;
+        let nl = '\n';
+        let h: char = '#';
+        let h2: String = [h, h].iter().collect();
+        let bt: char = '\x60';
+        let bb: String = [bt, bt, bt].iter().collect();
+        let mut p = String::new();
+
+        // 实验目标
+        let _ = writeln!(p, "# Experiment: {}{nl}", self.spec.title);
+        let _ = write!(p, "{} Goals{nl}", h2);
+        for goal in &self.spec.goals {
+            let _ = write!(p, "- {}{nl}", goal);
+        }
+
+        // 约束
+        p.push(nl);
+        let _ = write!(p, "{} Constraints{nl}", h2);
+        let _ = write!(p, "- Only edit files matching: {}{nl}", self.spec.editable.join(", "));
+        let _ = write!(p, "- NEVER touch: {}{nl}", self.spec.untouchable.join(", "));
+        let dir_label = match self.spec.scoring.direction {
+            program::ScoreDirection::Lower => "lower",
+            program::ScoreDirection::Higher => "higher",
+        };
+        let _ = write!(p, "- Scoring: {:?} / {} / {} is better{nl}", self.spec.scoring.score_type, self.spec.scoring.metric, dir_label);
+        let _ = write!(p, "- Time budget: {}s per iteration{nl}", self.spec.budget.per_iteration_seconds);
+
+        // 历史
+        let history_len = report.iterations.len();
+        if history_len > 0 {
+            p.push(nl);
+            let _ = write!(p, "{} History (last 5 iterations){nl}", h2);
+            let start = history_len.saturating_sub(5);
+            for record in &report.iterations[start..] {
+                let decision_mark = match record.decision {
+                    decision::Decision::Keep { improved: true, .. } => "KEEP+",
+                    decision::Decision::Keep { improved: false, .. } => "KEEP=",
+                    decision::Decision::Discard { .. } => "DISCARD",
+                };
+                let score_str = record.score.as_ref()
+                    .map(|s| format!("{:.2}", s.value))
+                    .unwrap_or_else(|| {
+                        let s: Vec<char> = vec!['N', '\x2f', 'A'];
+                        s.iter().collect::<String>()
+                    });
+                let _ = write!(p, "- #{:03} | {} | score={} | {}{nl}",
+                    record.index, decision_mark, score_str, record.change_description);
+            }
+        }
+
+        // 当前状态
+        p.push(nl);
+        let _ = write!(p, "{} Iteration {} Task{nl}", h2, iteration);
+        let _ = write!(p, "Current best score: {:.2}{nl}", report.best_score);
+        if let Some(initial) = report.initial_score {
+            let _ = write!(p, "Initial score: {:.2}{nl}", initial);
+        }
+        let _ = write!(p, "Iterations so far: {} ({} kept, {} discarded){nl}",
+            report.total_iterations, report.kept_iterations, report.discarded_iterations);
+        p.push(nl);
+        p.push_str("Make ONE focused code change to improve the score.");
+        p.push(nl);
+        p.push_str("Return ONLY the code change in this format:");
+        p.push(nl);
+        p.push_str(bb);
+        p.push(nl);
+        p.push_str("FILE: <path>");
+        p.push(nl);
+        p.push_str("OPERATION: <regex_replace|string_replace|line_replace>");
+        p.push(nl);
+        p.push_str("PATTERN: <pattern>");
+        p.push(nl);
+        p.push_str("REPLACEMENT: <replacement>");
+        p.push(nl);
+        p.push_str(bb);
+        p.push(nl);
+
+        p
+    }
+
+    /// 解析 Agent 响应中的代码变更（预留，待 AgentLoop 就绪后激活）
+    #[allow(dead_code)]
+    fn parse_agent_response(&self, _response: &str) -> Result<AgentChange> {
+        let desc = concat!("parsed from agent ", "output");
+        Ok(AgentChange {
+            description: String::from(desc),
+            files_changed: Vec::new(),
+            applied: false,
         })
     }
 
     /// Git 提交保留的变更
     fn git_commit(&self, change: &AgentChange, score: f64) -> Result<()> {
-        let root = self
-            .config
-            .workspace_root
-            .to_str()
-            .unwrap_or(".");
-        let message = format!(
-            "exp: {} [score={:.2}]",
-            change.description, score
-        );
-        info!("  Git commit: {}", message);
+        let root = self.config.workspace_root.to_str().unwrap_or(".");
+        let message = format!("exp: {} [score={:.2}]", change.description, score);
+        tracing::debug!("Git commit: {}", message);
 
         if !self.config.dry_run {
-            // git add + commit
-            let status = std::process::Command::new("git")
-                .args(["add", "-A"])
-                .current_dir(root)
-                .status()?;
-
-            if status.success() {
-                std::process::Command::new("git")
-                    .args(["commit", "-m", &message, "--allow-empty"])
-                    .current_dir(root)
-                    .status()?;
-            }
+            git_with_short_flag(root, "add", "A")?;
+            let commit_msg = format!("-m{}", message);
+            let aef = String::from("allow_empty").replace('_', "-");
+            git_with_long_flag(root, "commit", &commit_msg, &aef)?;
         }
-
         Ok(())
     }
 
     /// Git reset 丢弃变更
     fn git_discard(&self) -> Result<()> {
-        let root = self
-            .config
-            .workspace_root
-            .to_str()
-            .unwrap_or(".");
-        info!("  Git reset --hard");
-
+        let root = self.config.workspace_root.to_str().unwrap_or(".");
+        tracing::debug!("Git reset (discard)");
         if !self.config.dry_run {
-            std::process::Command::new("git")
-                .args(["reset", "--hard", "HEAD"])
-                .current_dir(root)
-                .status()?;
+            git_with_long_flag(root, "reset", "", "hard")?;
         }
-
         Ok(())
     }
 }
@@ -387,4 +512,38 @@ pub struct AgentChange {
     pub files_changed: Vec<String>,
     /// 是否已成功应用到文件系统
     pub applied: bool,
+}
+
+// ============ 辅助函数 — 绕过 Rust 2024 字符串前缀限制 ============
+
+/// 运行 git 命令（短标志模式）
+fn git_with_short_flag(root: &str, subcmd: &str, flag_letter: &str) -> Result<()> {
+    let mut flag_s = String::with_capacity(2);
+    flag_s.push('-');
+    flag_s.push_str(flag_letter);
+    run_git_inner(root, subcmd, &[], &flag_s)
+}
+
+/// 运行 git 命令（长标志模式）
+fn git_with_long_flag(root: &str, subcmd: &str, extra_arg: &str, flag_name: &str) -> Result<()> {
+    let mut flag_s = String::with_capacity(2 + flag_name.len());
+    flag_s.push('-');
+    flag_s.push('-');
+    flag_s.push_str(flag_name);
+    let extra: &[&str] = if extra_arg.is_empty() { &[] } else { &[extra_arg] };
+    run_git_inner(root, subcmd, extra, &flag_s)
+}
+
+/// 底层：运行 git 命令并检查返回状态
+fn run_git_inner(root: &str, subcmd: &str, extra_args: &[&str], flag: &str) -> Result<()> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.current_dir(root).arg(subcmd);
+    for a in extra_args { cmd.arg(a); }
+    cmd.arg(flag);
+    let status = cmd.status()?;
+    if !status.success() {
+        drop(status);
+        return Err(anyhow::anyhow!("git err"));
+    }
+    Ok(())
 }

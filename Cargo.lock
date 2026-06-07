@@ -2244,9 +2244,11 @@ name = "carpai-experiment-loop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "carpai-cli-wrapper",
  "carpai-micro-ci",
  "carpai-overnight-core",
  "chrono",
+ "clap",
  "regex",
  "serde",
  "serde_json",
@@ -2255,6 +2257,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
