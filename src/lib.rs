@@ -275,6 +275,7 @@ pub use crate::browser_bridge;
 pub mod openapi;            // OpenAPI 3.0 docs (gRPC + REST endpoints)
 pub mod performance;         // 📊 5 P0 perf metrics: TTFT, token effic, index latency, phase timing, refactor rate
 pub mod perf_transplants;    // 🔧 6 perf patterns from Claude Code + DeepSeek-TUI + Crush
+pub mod token_optimizer;     // 💰 LG-token-saver + headroom: 5 token optimization engines
 pub mod deployment;         // 🔌 Moso MCP → SSH remote deployment bridge
 pub mod moso_bridge;         // 🔗 Lapce-side: MCP→SSH execution chain
 pub mod dual_client;         // 👥 deepseek-carp + dscarp-lapce shared manager
