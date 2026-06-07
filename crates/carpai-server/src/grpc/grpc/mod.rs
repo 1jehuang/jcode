@@ -474,24 +474,40 @@ impl OpenCodeService for OpenCodeServiceImpl {
     // AST 级智能重构操作 (维度 2 - 代码编辑)
     // ════════════════════════════════════════════════════════════════
     
-    async fn extract_method(&self, _req: tonic::Request<proto::ExtractMethodRequest>) -> Result<tonic::Response<proto::ExtractMethodResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented("extract_method not yet implemented"))
+    async fn extract_method(&self, req: tonic::Request<proto::ExtractMethodRequest>) -> Result<tonic::Response<proto::ExtractMethodResponse>, tonic::Status> {
+        let r = req.into_inner();
+        let ctx = crate::grpc::refactor_handlers::RefactorContext::new(".".into());
+        ctx.extract_method(&r.file, r.start_line as usize, r.end_line as usize, &r.new_name)
+            .map(|msg| tonic::Response::new(proto::ExtractMethodResponse { result: msg, error: String::new() }))
+            .map_err(|e| tonic::Status::internal(e.to_string()))
     }
-
-    async fn inline_function(&self, _req: tonic::Request<proto::InlineFunctionRequest>) -> Result<tonic::Response<proto::InlineFunctionResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented("inline_function not yet implemented"))
+    async fn inline_function(&self, req: tonic::Request<proto::InlineFunctionRequest>) -> Result<tonic::Response<proto::InlineFunctionResponse>, tonic::Status> {
+        let r = req.into_inner();
+        let ctx = crate::grpc::refactor_handlers::RefactorContext::new(".".into());
+        ctx.inline_function(&r.file, &r.function_name)
+            .map(|msg| tonic::Response::new(proto::InlineFunctionResponse { result: msg, error: String::new() }))
+            .map_err(|e| tonic::Status::internal(e.to_string()))
     }
-
-    async fn rename_symbol(&self, _req: tonic::Request<proto::RenameSymbolRequest>) -> Result<tonic::Response<proto::RenameSymbolResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented("rename_symbol not yet implemented"))
+    async fn rename_symbol(&self, req: tonic::Request<proto::RenameSymbolRequest>) -> Result<tonic::Response<proto::RenameSymbolResponse>, tonic::Status> {
+        let r = req.into_inner();
+        let ctx = crate::grpc::refactor_handlers::RefactorContext::new(".".into());
+        ctx.rename_symbol(&r.file, &r.old_name, &r.new_name)
+            .map(|msg| tonic::Response::new(proto::RenameSymbolResponse { result: msg, error: String::new() }))
+            .map_err(|e| tonic::Status::internal(e.to_string()))
     }
-
-    async fn move_symbol(&self, _req: tonic::Request<proto::MoveSymbolRequest>) -> Result<tonic::Response<proto::MoveSymbolResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented("move_symbol not yet implemented"))
+    async fn move_symbol(&self, req: tonic::Request<proto::MoveSymbolRequest>) -> Result<tonic::Response<proto::MoveSymbolResponse>, tonic::Status> {
+        let r = req.into_inner();
+        let ctx = crate::grpc::refactor_handlers::RefactorContext::new(".".into());
+        ctx.move_symbol(&r.from_file, &r.to_file, &r.symbol_name)
+            .map(|msg| tonic::Response::new(proto::MoveSymbolResponse { result: msg, error: String::new() }))
+            .map_err(|e| tonic::Status::internal(e.to_string()))
     }
-
-    async fn encapsulate_field(&self, _req: tonic::Request<proto::EncapsulateFieldRequest>) -> Result<tonic::Response<proto::EncapsulateFieldResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented("encapsulate_field not yet implemented"))
+    async fn encapsulate_field(&self, req: tonic::Request<proto::EncapsulateFieldRequest>) -> Result<tonic::Response<proto::EncapsulateFieldResponse>, tonic::Status> {
+        let r = req.into_inner();
+        let ctx = crate::grpc::refactor_handlers::RefactorContext::new(".".into());
+        ctx.encapsulate_field(&r.file, &r.struct_name, &r.field_name)
+            .map(|msg| tonic::Response::new(proto::EncapsulateFieldResponse { result: msg, error: String::new() }))
+            .map_err(|e| tonic::Status::internal(e.to_string()))
     }
     async fn plan_project(&self, req: tonic::Request<proto::PlanProjectRequest>) -> Result<tonic::Response<proto::PlanProjectResponse>, tonic::Status> {
         let r = req.into_inner();
