@@ -1,0 +1,102 @@
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   d:\studying\Codecargo\CarpAI\crates\carpai-enterprise\Cargo.toml
+workspace: d:\studying\Codecargo\CarpAI\Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   d:\studying\Codecargo\CarpAI\crates\parallax-worker\Cargo.toml
+workspace: d:\studying\Codecargo\CarpAI\Cargo.toml
+    Blocking waiting for file lock on build directory
+   Compiling carpai-experiment-loop v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-experiment-loop)
+warning: unused import: `crate::decision::LoopStatus`
+   --> crates\carpai-experiment-loop\src\notify.rs:442:9
+    |
+442 |     use crate::decision::LoopStatus;
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `scorer` and `decision_engine` are never read
+  --> crates\carpai-experiment-loop\src\orchestrator.rs:67:5
+   |
+64 | pub struct ParallelOrchestrator {
+   |            -------------------- fields in this struct
+...
+67 |     scorer: Scorer,
+   |     ^^^^^^
+68 |     decision_engine: DecisionEngine,
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `carpai-experiment-loop` (lib test) generated 2 warnings (run `cargo fix --lib -p carpai-experiment-loop --tests` to apply 1 suggestion)
+    Finished `test` profile [unoptimized] target(s) in 30.61s
+     Running unittests src\lib.rs (target\debug\deps\carpai_experiment_loop-464a10a8c7e99abf.exe)
+
+running 65 tests
+test aci::tests_aci::test_playwright_snippets_contain_code ... ok
+test aci::tests_aci::test_result_check_forbidden ... ok
+test approval::tests::test_approval_gate_default_disabled ... ok
+test approval::tests::test_approval_gate_enabled ... ok
+test approval::tests::test_approval_mode_default ... ok
+test decision::tests::test_early_stop ... ok
+test decision::tests::test_equality_no_improvement ... ok
+test decision::tests::test_higher_is_better ... ok
+test decision::tests::test_first_iteration_always_keep ... ok
+test decision::tests::test_lower_is_better_degradation ... ok
+test decision::tests::test_lower_is_better_improvement ... ok
+test aci::tests_aci::test_result_check_expected ... ok
+test decision::tests::test_max_iterations ... ok
+test decision::tests::test_target_reached ... ok
+test frontend_scorer::tests_frontend::test_config_defaults ... ok
+test frontend_scorer::tests_frontend::test_detect_page_errors_http_500 ... ok
+test frontend_scorer::tests_frontend::test_detect_page_errors_react_error ... ok
+test frontend_scorer::tests_frontend::test_detect_white_screen ... ok
+test notify::tests::test_notify_disabled ... ok
+test notify::tests::test_send_plan_complete_console ... ok
+test orchestrator::tests::test_orchestrator_defaults ... ok
+test frontend_scorer::tests_frontend::test_compare_pages_different ... ok
+test focused_edit::tests::test_insert_after ... ok
+test pull_request::tests_pr::test_generates_markdown ... ok
+test focused_edit::tests::test_delete_lines ... ok
+test rollback::tests::test_rollback_levels ... ok
+test frontend_scorer::tests_frontend::test_compare_pages_same ... ok
+test skill_gen::tests::test_generate_from_crates ... ok
+test skill_gen::tests::test_generate_from_mcp_tools ... ok
+test skill_gen::tests::test_schema_to_param_list ... ok
+test skill_gen::tests::test_skill_md_render ... ok
+test notify::tests::test_save_to_file ... ok
+test focused_edit::tests::test_line_range_replace ... ok
+test focused_edit::tests::test_string_replace ... ok
+test skill_trigger::tests::test_detect_multiple ... ok
+test skill_trigger::tests::test_detect_none ... ok
+test skill_trigger::tests::test_detect_performance_keywords ... ok
+test skill_trigger::tests::test_security_has_highest_priority ... ok
+test skill_trigger::tests::test_detect_security_keywords ... ok
+test skill_trigger::tests_extra::test_brainstorm_prompt_structure ... ok
+test skill_trigger::tests_extra::test_socratic_iteration_warning ... ok
+test tdd_agent::tests::test_parse_cargo_test_output ... ok
+test tdd_agent::tests::test_parse_cargo_test_output_with_failures ... ok
+test tdd_agent::tests::test_parse_individual_test_lines ... ok
+test tdd_agent::tests::test_render_test_plan_md ... ok
+test trace::tests::test_trace_graph_creation ... ok
+test trace::tests::test_trace_graph_record ... ok
+test watchdog::tests::test_watchdog_config_defaults ... ok
+test watchdog::tests::test_watchdog_creation ... ok
+test worktree::tests::test_compute_max_workers ... ok
+test skill_gen::tests::test_parse_cargo_toml_light ... ok
+test worktree::tests::test_diff_rank_higher_is_better ... ok
+test worktree::tests::test_diff_rank_lower_is_better ... ok
+test program::tests::test_glob_match ... ok
+test worktree::tests::test_diff_rank_same_score_pick_smaller_diff ... ok
+test worktree::tests::test_select_best ... ok
+test program::tests::test_parse_full_program ... ok
+test focused_edit::tests::test_regex_replace ... ok
+test program::tests::test_parse_minimal ... ok
+test program::tests::test_is_editable ... ok
+test aci::tests_aci::test_aci_engine_default_config ... ok
+test aci::tests_aci::test_gated_execute_syntax_fail ... ok
+test aci::tests_aci::test_syntax_check_valid_code ... ok
+test rollback::tests::test_rollback_engine_creation ... ok
+test aci::tests_aci::test_syntax_check_invalid_code ... ok
+
+test result: ok. 65 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.03s
+

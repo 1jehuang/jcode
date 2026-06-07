@@ -1,0 +1,53 @@
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   d:\studying\Codecargo\CarpAI\crates\carpai-enterprise\Cargo.toml
+workspace: d:\studying\Codecargo\CarpAI\Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   d:\studying\Codecargo\CarpAI\crates\parallax-worker\Cargo.toml
+workspace: d:\studying\Codecargo\CarpAI\Cargo.toml
+warning: unused import: `crate::decision::LoopStatus`
+   --> crates\carpai-experiment-loop\src\notify.rs:442:9
+    |
+442 |     use crate::decision::LoopStatus;
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `scorer` and `decision_engine` are never read
+  --> crates\carpai-experiment-loop\src\orchestrator.rs:67:5
+   |
+64 | pub struct ParallelOrchestrator {
+   |            -------------------- fields in this struct
+...
+67 |     scorer: Scorer,
+   |     ^^^^^^
+68 |     decision_engine: DecisionEngine,
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `carpai-experiment-loop` (lib test) generated 2 warnings (run `cargo fix --lib -p carpai-experiment-loop --tests` to apply 1 suggestion)
+    Finished `test` profile [unoptimized] target(s) in 0.76s
+     Running unittests src\lib.rs (target\debug\deps\carpai_experiment_loop-464a10a8c7e99abf.exe)
+
+running 1 test
+test aci::tests_aci::test_syntax_check_valid_code ... FAILED
+
+successes:
+
+successes:
+
+failures:
+
+---- aci::tests_aci::test_syntax_check_valid_code stdout ----
+
+thread 'aci::tests_aci::test_syntax_check_valid_code' (36996) panicked at crates\carpai-experiment-loop\src\aci.rs:465:9:
+assertion failed: result.is_ok()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    aci::tests_aci::test_syntax_check_valid_code
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 64 filtered out; finished in 0.21s
+
+error: test failed, to rerun pass `-p carpai-experiment-loop --lib`

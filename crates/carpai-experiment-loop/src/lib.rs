@@ -2,9 +2,11 @@
 //!
 //! 自主实验循环引擎 — 结合 AutoResearch 协议和 CLI-Anything 理念。
 
+pub mod aci;
 pub mod approval;
 pub mod decision;
 pub mod focused_edit;
+pub mod frontend_scorer;
 pub mod git_helpers;
 pub mod notify;
 pub mod orchestrator;

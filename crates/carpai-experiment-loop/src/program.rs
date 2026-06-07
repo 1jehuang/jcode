@@ -179,15 +179,21 @@ pub fn default_red_flags() -> Vec<RedFlag> {
 /// 评分规则
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScoringRule {
-    /// 评分类型: cargo-check, cargo-clippy, cargo-test, custom-command
+    /// 评分类型: cargo-check, cargo-clippy, cargo-test, custom-command, frontend-visual, full-stack
     pub score_type: ScoreType,
     /// 度量指标名称
     pub metric: String,
     /// 优化方向: lower=越小越好, higher=越大越好
     pub direction: ScoreDirection,
-    /// 自定义命令（当 score_type=custom-command 时）
+    /// 自定义命令（当 score_type=custom-command/前端base_url）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// P1: 前端视觉评分并行开关（FullStack 模式下同时运行后端+前端评分）
+    #[serde(default)]
+    pub enable_frontend: bool,
+    /// P2: 视觉回归基线对比开关
+    #[serde(default)]
+    pub enable_regression: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -197,6 +203,10 @@ pub enum ScoreType {
     CargoClippy,
     CargoTest,
     CustomCommand,
+    /// P1: 前端视觉评分 — 打开浏览器检查页面健康度
+    FrontendVisual,
+    /// P2: 前后端联合评分 — 编译检查 + 前端验证
+    FullStack,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -349,6 +359,8 @@ fn extract_scoring(content: &str) -> Result<ScoringRule, ProgramParseError> {
         Some("cargo-clippy") => ScoreType::CargoClippy,
         Some("cargo-test") => ScoreType::CargoTest,
         Some("custom-command") => ScoreType::CustomCommand,
+        Some("frontend-visual") => ScoreType::FrontendVisual,
+        Some("full-stack") => ScoreType::FullStack,
         Some(other) => {
             return Err(ProgramParseError::InvalidScoring(format!(
                 "Unknown score type: {}",
@@ -382,6 +394,8 @@ fn extract_scoring(content: &str) -> Result<ScoringRule, ProgramParseError> {
         metric,
         direction,
         command,
+        enable_frontend: false,
+        enable_regression: false,
     })
 }
 

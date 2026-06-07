@@ -1633,6 +1633,7 @@ dependencies = [
  "carpai-cross-file-repair",
  "carpai-embedding",
  "carpai-engine-core",
+ "carpai-experiment-loop",
  "carpai-gateway-types",
  "carpai-import-core",
  "carpai-internal",
@@ -2249,7 +2250,9 @@ dependencies = [
  "carpai-overnight-core",
  "chrono",
  "clap",
+ "lettre",
  "regex",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -2735,7 +2738,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
- "hostname",
+ "hostname 0.3.1",
  "md5",
  "regex",
  "serde",
@@ -5587,6 +5590,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hostname"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "617aaa3557aef3810a6369d0a99fac8a080891b68bd9f9812a1eeda0c0730cbd"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "windows-link",
+]
+
+[[package]]
 name = "htmlescape"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6524,9 +6538,11 @@ dependencies = [
  "fastrand",
  "futures-io",
  "futures-util",
+ "hostname 0.4.2",
  "httpdate",
  "idna",
  "mime",
+ "native-tls",
  "nom 8.0.0",
  "percent-encoding",
  "quoted_printable",

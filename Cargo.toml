@@ -146,6 +146,8 @@ members = [
     "crates/carpai-security",
     # 多媒体分析引擎 (图片/音频/视频/图表/网页)
     "crates/carpai-media",
+    # 计费系统 (Stripe + 用量计费 + 发票)
+    "crates/carpai-billing",
 ]
 
 # Workspace 包元数据 (供成员 crate 继承)
@@ -187,6 +189,7 @@ wildmatch = "2"
 base64 = "0.22"
 tower = "0.5"
 tonic-health = "0.11"
+async-stripe = { version = "0.39", default-features = false, features = ["runtime-tokio-hyper"] }
 
 [lib]
 name = "carpai"
@@ -416,6 +419,7 @@ carpai-code-value = { path = "crates/carpai-code-value" }
 carpai-completion = { path = "crates/carpai-completion" }
 carpai-lsp = { path = "crates/carpai-lsp" }
 carpai-unified-scheduler = { path = "crates/carpai-unified-scheduler" }
+carpai-experiment-loop = { path = "crates/carpai-experiment-loop" }
 
 # Archive extraction (for auto-update)
 flate2 = "1"

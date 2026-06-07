@@ -172,6 +172,8 @@ mod tests_pr {
                 metric: String::from("warnings"),
                 direction: ScoreDirection::Lower,
                 command: None,
+                enable_frontend: false,
+                enable_regression: false,
             },
             stop: StopCondition {
                 max_iterations: Some(10),

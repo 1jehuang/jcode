@@ -266,7 +266,8 @@ pub mod cache_wiring;        // 🔌 P1-P4 缓存统一接线 (静态前缀+TTL+
 pub mod value_transplant;   // 🔄 Superpowers→CarpAI 价值移植 (TDD+Review+Deliver+Plan)
 pub mod safety_guard;       // 🛡 gstack /freeze + /careful + /guard 安全护栏
 pub mod tool_json;          // 📊 CLI-Anything Agent-first JSON 输出约定
-pub mod experiment_loop;    // 🔬 AutoResearch 固定预算实验循环
+// 🔬 experiment_loop replaced by carpai-experiment-loop crate (full ACI+TDD+FocusedEdit+PR)
+pub use carpai_experiment_loop as experiment_loop;
 pub mod skill_md_loader;    // 📄 mattpocock/skills SKILL.md 兼容层 (20+ skills)
 pub mod org_chart;          // 🏢 paperclipai/paperclip AI公司编排 (Org Chart+预算+心跳)
 pub mod knowledge_graph;    // 🧠 Understand-Anything 知识图谱 (代码→可视化依赖)

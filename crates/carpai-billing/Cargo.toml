@@ -1,0 +1,27 @@
+[package]
+name = "carpai-billing"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "CarpAI billing — Stripe subscription + metered usage + invoicing"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+reqwest = { workspace = true, features = ["json"] }
+sqlx = { workspace = true, optional = true }
+
+# Stripe
+async-stripe = { version = "0.39", default-features = false, features = ["runtime-tokio-hyper"] }
+
+# CarpAI internal
+carpai-usage-types = { path = "../carpai-usage-types" }
+
+[features]
+default = []
+db = ["dep:sqlx"]

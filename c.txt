@@ -1,0 +1,24 @@
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   d:\studying\Codecargo\CarpAI\crates\carpai-enterprise\Cargo.toml
+workspace: d:\studying\Codecargo\CarpAI\Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   d:\studying\Codecargo\CarpAI\crates\parallax-worker\Cargo.toml
+workspace: d:\studying\Codecargo\CarpAI\Cargo.toml
+    Blocking waiting for file lock on build directory
+    Checking reqwest v0.12.28
+    Checking carpai-experiment-loop v0.1.0 (D:\studying\Codecargo\CarpAI\crates\carpai-experiment-loop)
+warning: fields `scorer` and `decision_engine` are never read
+  --> crates\carpai-experiment-loop\src\orchestrator.rs:67:5
+   |
+64 | pub struct ParallelOrchestrator {
+   |            -------------------- fields in this struct
+...
+67 |     scorer: Scorer,
+   |     ^^^^^^
+68 |     decision_engine: DecisionEngine,
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `carpai-experiment-loop` (lib) generated 1 warning
+    Finished `dev` profile [unoptimized] target(s) in 21.80s
