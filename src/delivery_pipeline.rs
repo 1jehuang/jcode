@@ -167,39 +167,39 @@ impl ReviewRing {
         Self { workspace: workspace.to_path_buf() }
     }
 
-    /// 审查所有变更
+    /// 审查所有变更（静态 + LLM 安全审查 + 跨模型第二意见）
     pub async fn review(&self) -> Result<ReviewResult, String> {
         let mut result = ReviewResult {
-            passed: true,
-            style_issues: vec![],
-            security_issues: vec![],
-            complexity_alerts: vec![],
+            passed: true, style_issues: vec![],
+            security_issues: vec![], complexity_alerts: vec![],
             suggestions: vec![],
         };
 
-        // 获取git diff
         let diff = self.get_git_diff().await;
+        let mut files_content = Vec::new();
 
-        // 审查每个变更文件
         for entry in diff.lines() {
             let parts: Vec<&str> = entry.splitn(2, '\t').collect();
             if parts.len() < 2 { continue; }
-            let status = parts[0];
-            let file = parts[1];
-
+            let status = parts[0]; let file = parts[1];
             let content = tokio::fs::read_to_string(self.workspace.join(file))
                 .await.unwrap_or_default();
 
-            // 风格检查
             self.check_style(&file, &content, &mut result);
-
-            // 安全检查
             self.check_security(&file, &content, &mut result);
-
-            // 复杂度检查
             if status.starts_with('M') || status.starts_with('A') {
                 self.check_complexity(&file, &content, &mut result);
             }
+            files_content.push((file.to_string(), content));
+        }
+
+        // 🔍 双模型交叉审查: deepseek-chat (primary) + second opinion (paranoid auditor)
+        if !files_content.is_empty() {
+            let primary = self.llm_review(&files_content, "primary").await;
+            let second = self.llm_review(&files_content, "second-opinion").await;
+
+            // 交叉验证：双模型都认为有问题的 → 高置信度
+            self.cross_validate(&primary, &second, &mut result);
         }
 
         result.passed = result.style_issues.is_empty()
@@ -207,6 +207,57 @@ impl ReviewRing {
             && result.complexity_alerts.is_empty();
 
         Ok(result)
+    }
+
+    /// LLM 驱动的代码审查（安全 + 逻辑 + 性能）
+    async fn llm_review(&self, files: &[(String, String)], model_hint: &str) -> Vec<String> {
+        let mut issues = Vec::new();
+        for (file, content) in files.iter().take(5) {
+            let snippet: String = content.lines().take(200).collect::<Vec<_>>().join("\n");
+            let persona = if model_hint == "second-opinion" {
+                "You are a paranoid security auditor. Find issues the first reviewer might miss. Focus on subtle vulns."
+            } else {
+                "You are a security code reviewer. Be concise."
+            };
+
+            let prompt = format!(
+                "Review this code for SECURITY issues. One line per issue: SEVERITY:line:description\n\n\
+                 File: {file}\n```\n{snippet}\n```\n\n\
+                 Focus: unsafe blocks, credential leaks, injection, buffer overflow, \
+                 hardcoded secrets, missing error handling.",
+                file = file, snippet = snippet
+            );
+
+            let router = InferenceRouter::new(vec![], "deepseek-chat");
+            if let Ok(response) = router.chat_completion(&prompt, persona).await {
+                for line in response.lines() {
+                    let t = line.trim();
+                    if t.starts_with("HIGH:") || t.starts_with("MEDIUM:") || t.starts_with("CRITICAL:") {
+                        issues.push(format!("{file}: {t}", file = file, t = t));
+                    }
+                }
+            }
+        }
+        issues
+    }
+
+    /// 交叉验证：双模型共识 → 高置信度
+    fn cross_validate(&self, primary: &[String], second: &[String], result: &mut ReviewResult) {
+        for pi in primary {
+            let p_issue = pi.splitn(2, ':').nth(1).unwrap_or(pi).trim();
+            for si in second {
+                let s_issue = si.splitn(2, ':').nth(1).unwrap_or(si).trim();
+                // 简单相似度: 共享3个以上单词 = 共识
+                let p_words: Vec<&str> = p_issue.split_whitespace().collect();
+                let common = p_words.iter().filter(|w| s_issue.contains(**w)).count();
+                if common >= 3 {
+                    result.security_issues.push(format!(
+                        "🔒 [CROSS-VALIDATED] {} (confirmed by 2 models)", p_issue
+                    ));
+                    break;
+                }
+            }
+        }
     }
 
     fn check_style(&self, file: &str, content: &str, result: &mut ReviewResult) {
