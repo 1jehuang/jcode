@@ -107,6 +107,25 @@ gstack /guard   → ✅ SafetyGuard     (freeze+careful)
 gstack /document-release → ✅ DocSkill (自动文档同步)
 ```
 
+### OpenSpec + Spec-Kit 全部移植完成
+
+```
+Spec-Kit /constitution → ✅ SpecSkill.constitution (5条默认治理规则)
+Spec-Kit /specify      → ✅ SpecSkill.specify      (.carpai/specs/<feature>/spec.md)
+Spec-Kit /clarify      → ✅ SpecSkill.clarify      (自动检测3类模糊点)
+Spec-Kit /analyze      → ✅ SpecSkill.analyze      (任务完成度检查)
+OpenSpec /propose      → ✅ SpecSkill.propose      (proposal+design+tasks.md)
+OpenSpec /archive      → ✅ SpecSkill.archive      (.carpai/specs/archive/)
+```
+
+### 最终体系
+
+```
+10 Skills: loop / verify / simplify / workflow / tdd / code-review / refactor / delivery / retro / doc / spec
+gRPC:     carpai.skill.SkillService (10 skill types, 3 clients)
+4 项目:   OpenSpec + Spec-Kit + Superpowers + gstack → CarpAI Server
+```
+
 > CarpAI 将 Superpowers + gstack 两大开源项目的核心能力**服务端化**，9 种 Skill 通过 gRPC 对 3 个客户端统一暴露。
 
 ---
