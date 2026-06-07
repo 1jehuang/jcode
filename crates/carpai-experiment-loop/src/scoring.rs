@@ -39,6 +39,7 @@ pub struct ScoreDetails {
 }
 
 /// 评分器
+#[derive(Clone)]
 pub struct Scorer {
     rule: ScoringRule,
 }

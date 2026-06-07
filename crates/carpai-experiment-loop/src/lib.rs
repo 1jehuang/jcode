@@ -40,11 +40,13 @@
 
 pub mod decision;
 pub mod focused_edit;
+pub mod orchestrator;
 pub mod program;
 pub mod report;
 pub mod scoring;
 pub mod skill_gen;
 pub mod tdd_agent;
+pub mod worktree;
 
 use anyhow::Result;
 use chrono::Utc;
@@ -371,6 +373,41 @@ impl ExperimentLoop {
         info!("Best score: {:.2}", report.best_score);
 
         Ok(report)
+    }
+
+    /// 并行实验模式 — Git Worktree Hub-and-Spoke
+    ///
+    /// 为每个 Worker 任务创建独立 worktree，
+    /// 并行执行假设验证，按 diff_rank 选最优结果 cherry-pick 回主仓库。
+    ///
+    /// ```ignore
+    /// let worker_tasks = vec![
+    ///     WorkerTask { id: "a".into(), hypothesis: "use rayon".into() },
+    ///     WorkerTask { id: "b".into(), hypothesis: "inline hot path".into() },
+    /// ];
+    /// let results = loop_engine.run_parallel(worker_tasks).await?;
+    /// ```
+    pub async fn run_parallel(
+        &self,
+        tasks: Vec<orchestrator::WorkerTask>,
+    ) -> Result<Vec<worktree::WorkerResult>> {
+        let oc = orchestrator::OrchestratorConfig {
+            main_repo: self.config.workspace_root.clone(),
+            workers_dir: self.config.workspace_root
+                .parent()
+                .unwrap_or(&PathBuf::from(".."))
+                .join("carpai-exp-workers"),
+            max_workers: 0, // auto
+        };
+
+        let orchestrator = orchestrator::ParallelOrchestrator::new(
+            oc,
+            self.spec.clone(),
+            self.scorer.clone(),
+            self.decision_engine.clone(),
+        );
+
+        orchestrator.run_parallel(tasks, &self.spec.editable).await
     }
 
     /// 取消实验循环

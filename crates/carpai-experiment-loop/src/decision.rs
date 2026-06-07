@@ -61,6 +61,7 @@ pub enum LoopStatus {
 }
 
 /// 决策引擎
+#[derive(Clone)]
 pub struct DecisionEngine {
     /// 优化方向
     direction: ScoreDirection,

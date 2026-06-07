@@ -85,6 +85,29 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
+
+    /// 并行实验模式 — Git Worktree Hub-and-Spoke
+    Parallel {
+        /// 实验协议文件路径
+        #[arg(short, long, default_value = "carpai-program.md")]
+        program: PathBuf,
+
+        /// 工作区根目录
+        #[arg(short = 'C', long, default_value = ".")]
+        workspace: PathBuf,
+
+        /// 假设列表（逗号分隔）
+        #[arg(short, long)]
+        hypotheses: String,
+
+        /// 最大 Worker 数（0=自动）
+        #[arg(short = 'w', long, default_value = "0")]
+        workers: usize,
+
+        /// Dry-run 模式
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[tokio::main]
@@ -179,6 +202,61 @@ async fn main() -> anyhow::Result<()> {
                 for err in &result.errors {
                     eprintln!("   - {}", err);
                 }
+            }
+        }
+
+        Commands::Parallel {
+            program,
+            workspace,
+            hypotheses,
+            workers,
+            dry_run,
+        } => {
+            use carpai_experiment_loop::{
+                ExperimentLoop, LoopConfig,
+                orchestrator::WorkerTask,
+            };
+
+            let config = LoopConfig {
+                program_path: program,
+                workspace_root: workspace,
+                dry_run,
+                ..Default::default()
+            };
+
+            let loop_engine = ExperimentLoop::new(config)?;
+
+            // 解析假设列表
+            let tasks: Vec<WorkerTask> = hypotheses
+                .split(',')
+                .enumerate()
+                .map(|(i, h)| WorkerTask {
+                    id: format!("worker-{}", ('a' as u8 + i as u8) as char),
+                    hypothesis: h.trim().to_string(),
+                    edit_plan: None,
+                })
+                .collect();
+
+            println!("Parallel experiment: {} workers, {} tasks",
+                if workers == 0 { "auto".to_string() } else { workers.to_string() },
+                tasks.len());
+            println!("  Hypotheses:");
+            for task in &tasks {
+                println!("    {}: {}", task.id, task.hypothesis);
+            }
+
+            let results = loop_engine.run_parallel(tasks).await?;
+
+            println!("\nResults:");
+            for r in &results {
+                let icon = match r.status {
+                    carpai_experiment_loop::worktree::WorkerStatus::Success => "✅",
+                    carpai_experiment_loop::worktree::WorkerStatus::Failed => "❌",
+                    carpai_experiment_loop::worktree::WorkerStatus::Crashed => "💥",
+                    carpai_experiment_loop::worktree::WorkerStatus::Discarded => "🗑️",
+                };
+                println!("  {} {}: score={:.2} diff={} {}",
+                    icon, r.worker_id, r.score, r.diff_size, r.hypothesis);
             }
         }
     }
