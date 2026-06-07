@@ -121,6 +121,19 @@ mcp_servers:
     enabled: true
     description: "Self-healing web scraper — auto-adapts to site changes, bypasses anti-bot"
 
+  # Moso - SSH remote AI operations & deployment (MCP + FastAPI)
+  moso:
+    command: python
+    args: ["app.py"]
+    env:
+      EDGEOPS_DB: ${CARPAI_DATA_DIR:-~/.carpai}/moso/edgeops.db
+      EDGEOPS_PORT: "8010"
+      EDGEOPS_MCP_ENABLED: "true"
+      AI_API_KEY: ${AI_API_KEY}
+      AI_BASE_URL: ${AI_BASE_URL:-http://localhost:11434/v1}
+    enabled: true
+    description: "SSH remote AI ops — batch deploy, host management, WebSocket terminal"
+
 # Global MCP configuration options
 config:
   # Timeout in seconds for MCP tool calls
