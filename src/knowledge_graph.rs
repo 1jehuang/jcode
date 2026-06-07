@@ -1,195 +1,240 @@
-//! # Knowledge Graph — 代码知识图谱（借鉴 Understand-Anything 多智能体管道）
+//! 知识图谱构建器 — 对标 Understand-Anything (5K⭐)
 //!
-//! 将代码库解析为交互式知识图谱，支持：
-//! - 文件/函数/类节点 + 导入/调用/继承边
-//! - 架构分层标注 (API/Service/Data/UI/Utility)
-//! - 影响链追踪
-//! - JSON 图谱可提交到 Git 团队共享
+//! 将代码库转化为结构化知识图谱:
+//!   Node: file/function/class/module
+//!   Edge: calls/imports/inherits/contains
 //!
-//! 与 CarpAI 现有 AST/parser/completion_engine 配合使用。
+//! 输出: JSON 图 + 依赖分析 + 可视化查询
 
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{OnceLock, RwLock};
+use serde::{Serialize, Deserialize};
+use tracing::info;
 
-/// 图谱节点类型
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum NodeType {
-    File,
-    Function,
-    Struct,
-    Enum,
-    Trait,
-    Module,
-    Directory,
+static GRAPH: OnceLock<KnowledgeGraph> = OnceLock::new();
+
+pub fn global() -> &'static KnowledgeGraph {
+    GRAPH.get_or_init(KnowledgeGraph::default)
 }
 
-/// 图谱边类型
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum EdgeType {
-    Imports,
-    Calls,
-    Defines,
-    Implements,
-    Extends,
-    Contains,
-}
-
-/// 架构层级
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum ArchitectureLayer {
-    Api,
-    Service,
-    Data,
-    Ui,
-    Utility,
-    Config,
-    Unknown,
-}
-
-/// 图谱节点
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphNode {
     pub id: String,
     pub name: String,
-    pub node_type: NodeType,
-    pub file_path: String,
-    pub line_start: usize,
-    pub line_end: usize,
-    pub layer: ArchitectureLayer,
-    pub summary: Option<String>,
-    pub doc_comment: Option<String>,
+    pub kind: NodeKind,       // file | function | struct | trait | module
+    pub file: String,         // source file path
+    pub line: Option<usize>,
+    pub metadata: HashMap<String, String>,
 }
 
-/// 图谱边
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum NodeKind {
+    File, Function, Struct, Trait, Module, Impl, Enum,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphEdge {
-    pub source: String,
-    pub target: String,
-    pub edge_type: EdgeType,
-    pub weight: usize,
+    pub from: String,
+    pub to: String,
+    pub kind: EdgeKind,
 }
 
-/// 知识图谱
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum EdgeKind {
+    Calls,      // function A calls function B
+    Imports,    // file A imports module B
+    Contains,   // module A contains struct B
+    DependsOn,  // crate A depends on crate B
+    Implements, // struct A implements trait B
+}
+
+#[derive(Debug)]
 pub struct KnowledgeGraph {
-    pub project_name: String,
-    pub nodes: Vec<GraphNode>,
-    pub edges: Vec<GraphEdge>,
-    pub layers: HashMap<String, Vec<String>>,
+    pub nodes: RwLock<HashMap<String, GraphNode>>,
+    pub edges: RwLock<Vec<GraphEdge>>,
+}
+
+impl Default for KnowledgeGraph {
+    fn default() -> Self {
+        Self {
+            nodes: RwLock::new(HashMap::new()),
+            edges: RwLock::new(Vec::new()),
+        }
+    }
 }
 
 impl KnowledgeGraph {
-    pub fn new(project_name: &str) -> Self {
-        Self {
-            project_name: project_name.to_string(),
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            layers: HashMap::new(),
+    /// 从 Rust 源码文件构建知识图谱
+    pub async fn build_from_file(&self, file_path: &str, content: &str) {
+        let file_id = file_path.replace(['/', '\\', '.'], "_");
+        let mut nodes = self.nodes.write().unwrap();
+        let mut edges = self.edges.write().unwrap();
+
+        // File node
+        nodes.insert(file_id.clone(), GraphNode {
+            id: file_id.clone(), name: file_path.to_string(),
+            kind: NodeKind::File, file: file_path.to_string(),
+            line: None, metadata: HashMap::new(),
+        });
+
+        // Extract functions
+        let fn_re = regex::Regex::new(r"(?m)^\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)").unwrap();
+        for (i, cap) in fn_re.captures_iter(content).enumerate() {
+            let fn_name = cap[1].to_string();
+            let fn_id = format!("{}::{}", file_id, fn_name);
+
+            // Find line number
+            let line = content[..cap.get(0).unwrap().start()]
+                .chars().filter(|&c| c == '\n').count() + 1;
+
+            nodes.insert(fn_id.clone(), GraphNode {
+                id: fn_id.clone(), name: fn_name.clone(),
+                kind: NodeKind::Function, file: file_path.to_string(),
+                line: Some(line), metadata: HashMap::new(),
+            });
+
+            // Edge: file contains function
+            edges.push(GraphEdge {
+                from: file_id.clone(), to: fn_id, kind: EdgeKind::Contains,
+            });
+        }
+
+        // Extract structs
+        let struct_re = regex::Regex::new(r"(?m)^\s*(?:pub\s+)?struct\s+(\w+)").unwrap();
+        for cap in struct_re.captures_iter(content) {
+            let name = cap[1].to_string();
+            let id = format!("{}::{}", file_id, name);
+            nodes.insert(id.clone(), GraphNode {
+                id: id.clone(), name: name.clone(),
+                kind: NodeKind::Struct, file: file_path.to_string(),
+                line: None, metadata: HashMap::new(),
+            });
+            edges.push(GraphEdge { from: file_id.clone(), to: id, kind: EdgeKind::Contains });
+        }
+
+        // Extract traits
+        let trait_re = regex::Regex::new(r"(?m)^\s*(?:pub\s+)?trait\s+(\w+)").unwrap();
+        for cap in trait_re.captures_iter(content) {
+            let name = cap[1].to_string();
+            let id = format!("{}::{}", file_id, name);
+            nodes.insert(id.clone(), GraphNode {
+                id: id.clone(), name,
+                kind: NodeKind::Trait, file: file_path.to_string(),
+                line: None, metadata: HashMap::new(),
+            });
+            edges.push(GraphEdge { from: file_id.clone(), to: id, kind: EdgeKind::Contains });
+        }
+
+        // Extract use/import statements as edges
+        let use_re = regex::Regex::new(r"(?m)^\s*use\s+(crate::[\w:]+)").unwrap();
+        for cap in use_re.captures_iter(content) {
+            let import_path = cap[1].to_string();
+            edges.push(GraphEdge {
+                from: file_id.clone(),
+                to: import_path.replace("crate::", "crate_"),
+                kind: EdgeKind::Imports,
+            });
         }
     }
 
-    /// 添加节点
-    pub fn add_node(&mut self, node: GraphNode) {
-        let layer_name = format!("{:?}", node.layer);
-        self.layers.entry(layer_name).or_default().push(node.id.clone());
-        self.nodes.push(node);
-    }
+    /// 扫描整个工作区构建知识图谱
+    pub async fn build_workspace(&self, root: &str) -> usize {
+        let root_path = PathBuf::from(root);
+        let mut count = 0;
 
-    /// 添加边
-    pub fn add_edge(&mut self, source: &str, target: &str, edge_type: EdgeType) {
-        self.edges.push(GraphEdge {
-            source: source.to_string(),
-            target: target.to_string(),
-            edge_type,
-            weight: 1,
-        });
-    }
-
-    /// 查找受某个节点影响的所有下游节点
-    pub fn find_downstream(&self, node_id: &str) -> Vec<String> {
-        let mut result = Vec::new();
-        let mut visited = HashSet::new();
-        let mut queue = vec![node_id.to_string()];
-        while let Some(current) = queue.pop() {
-            if !visited.insert(current.clone()) {
-                continue;
-            }
-            for edge in &self.edges {
-                if edge.source == current {
-                    result.push(edge.target.clone());
-                    queue.push(edge.target.clone());
+        // Walk src/ directory
+        let src = root_path.join("src");
+        if let Ok(entries) = std::fs::read_dir(&src) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() { continue; }
+                if path.extension().map_or(true, |e| e != "rs") { continue; }
+                let rel = path.strip_prefix(&root_path).unwrap_or(&path);
+                if let Ok(content) = std::fs::read_to_string(&path) {
+                    self.build_from_file(&rel.display().to_string(), &content).await;
+                    count += 1;
                 }
             }
         }
-        result
+
+        // Walk crates/ as well
+        let crates_dir = root_path.join("crates");
+        self.walk_dir(&crates_dir, &root_path, &mut count).await;
+
+        info!("🧠 KnowledgeGraph: {} nodes, {} edges from {}+ files",
+            self.nodes.read().unwrap().len(),
+            self.edges.read().unwrap().len(),
+            count);
+        count
     }
 
-    /// 查找某个节点的上游依赖
-    pub fn find_upstream(&self, node_id: &str) -> Vec<String> {
-        let mut result = Vec::new();
-        for edge in &self.edges {
-            if edge.target == node_id {
-                result.push(edge.source.clone());
+    async fn walk_dir(&self, dir: &PathBuf, root: &PathBuf, count: &mut usize) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() && !path.file_name().unwrap_or_default().to_string_lossy().starts_with('.') {
+                self.walk_dir(&path, root, count).await;
+            } else if path.extension().map_or(false, |e| e == "rs") {
+                let rel = path.strip_prefix(root).unwrap_or(&path);
+                if let Ok(content) = std::fs::read_to_string(&path) {
+                    self.build_from_file(&rel.display().to_string(), &content).await;
+                    *count += 1;
+                }
             }
         }
-        result
     }
 
-    /// 导出为 JSON（可提交到 Git 团队共享）
-    pub fn to_json(&self) -> String {
-        serde_json::to_string_pretty(self).unwrap_or_default()
+    /// 查询: 谁依赖谁?
+    pub fn find_dependents(&self, node_name: &str) -> Vec<String> {
+        self.edges.read().unwrap().iter()
+            .filter(|e| e.to.contains(node_name))
+            .map(|e| e.from.clone())
+            .collect()
     }
 
-    /// 从 JSON 加载
-    pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(json)
-    }
+    /// 查询: 从 A 到 B 的最短路径
+    pub fn shortest_path(&self, from: &str, to: &str) -> Option<Vec<String>> {
+        let nodes = self.nodes.read().unwrap();
+        let edges = self.edges.read().unwrap();
+        let start = nodes.keys().find(|k| k.contains(from))?.clone();
+        let target = nodes.keys().find(|k| k.contains(to))?.clone();
 
-    /// 生成 Mermaid 图（供 LLM/TUI 展示）
-    pub fn to_mermaid(&self) -> String {
-        let mut mermaid = String::from("graph TD\n");
-        for node in &self.nodes {
-            let layer_style = match node.layer {
-                ArchitectureLayer::Api => ":::api",
-                ArchitectureLayer::Service => ":::service",
-                ArchitectureLayer::Data => ":::data",
-                ArchitectureLayer::Ui => ":::ui",
-                ArchitectureLayer::Utility => ":::util",
-                _ => "",
-            };
-            mermaid.push_str(&format!("    {}[\"{}\"]{}\n", node.id, node.name, layer_style));
+        let mut visited = HashSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        let mut parent: HashMap<String, String> = HashMap::new();
+
+        queue.push_back(start.clone());
+        visited.insert(start.clone());
+
+        while let Some(current) = queue.pop_front() {
+            if current == target {
+                let mut path = vec![target.clone()];
+                let mut cur = target;
+                while let Some(p) = parent.get(&cur) {
+                    path.push(p.clone());
+                    cur = p.clone();
+                }
+                path.reverse();
+                return Some(path);
+            }
+
+            for edge in edges.iter().filter(|e| e.from == current) {
+                if !visited.contains(&edge.to) {
+                    visited.insert(edge.to.clone());
+                    parent.insert(edge.to.clone(), current.clone());
+                    queue.push_back(edge.to.clone());
+                }
+            }
         }
-        mermaid.push_str("\n");
-        for edge in &self.edges {
-            let style = match edge.edge_type {
-                EdgeType::Imports => "-..->",
-                EdgeType::Calls => "-->",
-                EdgeType::Defines => "==>",
-                _ => "-->",
-            };
-            mermaid.push_str(&format!("    {} {} {}\n", edge.source, style, edge.target));
-        }
-        mermaid
+        None
     }
-}
 
-/// 架构层检测
-pub fn detect_layer(file_path: &str) -> ArchitectureLayer {
-    let lower = file_path.to_lowercase();
-    if lower.contains("/api/") || lower.contains("/routes/") || lower.contains("/handler") {
-        ArchitectureLayer::Api
-    } else if lower.contains("/service") || lower.contains("/domain/") || lower.contains("/core/") {
-        ArchitectureLayer::Service
-    } else if lower.contains("/model") || lower.contains("/entity") || lower.contains("/db/") || lower.contains("/repository") {
-        ArchitectureLayer::Data
-    } else if lower.contains("/ui/") || lower.contains("/view/") || lower.contains("/component") || lower.contains("/page") {
-        ArchitectureLayer::Ui
-    } else if lower.contains("/util") || lower.contains("/helper") || lower.contains("/common") || lower.contains("/lib/") {
-        ArchitectureLayer::Utility
-    } else if lower.contains("config") || lower.contains("setting") {
-        ArchitectureLayer::Config
-    } else {
-        ArchitectureLayer::Unknown
+    /// 导出为 JSON（可用于可视化）
+    pub fn export_json(&self) -> String {
+        let nodes: Vec<&GraphNode> = self.nodes.read().unwrap().values().collect();
+        let edges: Vec<&GraphEdge> = self.edges.read().unwrap().iter().collect();
+        serde_json::json!({ "nodes": nodes, "edges": edges }).to_string()
     }
 }
 
@@ -197,44 +242,35 @@ pub fn detect_layer(file_path: &str) -> ArchitectureLayer {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_graph_basics() {
-        let mut g = KnowledgeGraph::new("test-project");
-        g.add_node(GraphNode {
-            id: "auth.rs".into(), name: "auth".into(), node_type: NodeType::File,
-            file_path: "src/auth.rs".into(), line_start: 1, line_end: 100,
-            layer: ArchitectureLayer::Api, summary: None, doc_comment: None,
-        });
-        g.add_node(GraphNode {
-            id: "user.rs".into(), name: "user".into(), node_type: NodeType::File,
-            file_path: "src/user.rs".into(), line_start: 1, line_end: 80,
-            layer: ArchitectureLayer::Data, summary: None, doc_comment: None,
-        });
-        g.add_edge("auth.rs", "user.rs", EdgeType::Calls);
-        assert_eq!(g.find_downstream("auth.rs").len(), 1);
-        assert_eq!(g.find_upstream("user.rs").len(), 1);
+    #[tokio::test]
+    async fn test_build_from_content() {
+        let graph = KnowledgeGraph::default();
+        graph.build_from_file("src/test.rs", "pub fn hello() {}\npub struct Foo;\npub trait Bar;\nuse crate::other;").await;
+
+        let nodes = graph.nodes.read().unwrap();
+        assert!(nodes.keys().any(|k| k.contains("hello")));
+        assert!(nodes.keys().any(|k| k.contains("Foo")));
+        assert!(nodes.keys().any(|k| k.contains("Bar")));
+
+        let edges = graph.edges.read().unwrap();
+        assert!(edges.iter().any(|e| e.kind == EdgeKind::Imports));
     }
 
     #[test]
-    fn test_layer_detection() {
-        assert_eq!(detect_layer("src/api/user_handler.rs"), ArchitectureLayer::Api);
-        assert_eq!(detect_layer("src/service/auth_service.rs"), ArchitectureLayer::Service);
-        assert_eq!(detect_layer("src/model/user.rs"), ArchitectureLayer::Data);
-        assert_eq!(detect_layer("src/ui/components/Button.tsx"), ArchitectureLayer::Ui);
-        assert_eq!(detect_layer("src/util/helper.rs"), ArchitectureLayer::Utility);
-    }
+    fn test_shortest_path() {
+        let graph = KnowledgeGraph::default();
+        let mut nodes = graph.nodes.write().unwrap();
+        let mut edges = graph.edges.write().unwrap();
 
-    #[test]
-    fn test_mermaid_output() {
-        let mut g = KnowledgeGraph::new("test");
-        g.add_node(GraphNode {
-            id: "a".into(), name: "A".into(), node_type: NodeType::File,
-            file_path: "a.rs".into(), line_start: 1, line_end: 10,
-            layer: ArchitectureLayer::Api, summary: None, doc_comment: None,
-        });
-        g.add_edge("a", "b", EdgeType::Calls);
-        let mermaid = g.to_mermaid();
-        assert!(mermaid.contains("graph TD"));
-        assert!(mermaid.contains("a --> b"));
+        nodes.insert("a".into(), GraphNode { id: "a".into(), name: "a".into(), kind: NodeKind::File, file: "".into(), line: None, metadata: HashMap::new() });
+        nodes.insert("b".into(), GraphNode { id: "b".into(), name: "b".into(), kind: NodeKind::File, file: "".into(), line: None, metadata: HashMap::new() });
+        nodes.insert("c".into(), GraphNode { id: "c".into(), name: "c".into(), kind: NodeKind::File, file: "".into(), line: None, metadata: HashMap::new() });
+
+        edges.push(GraphEdge { from: "a".into(), to: "b".into(), kind: EdgeKind::Calls });
+        edges.push(GraphEdge { from: "b".into(), to: "c".into(), kind: EdgeKind::Calls });
+
+        let path = graph.shortest_path("a", "c");
+        assert!(path.is_some());
+        assert_eq!(path.unwrap().len(), 3);
     }
 }
