@@ -19,6 +19,15 @@
 //! .carpai/specs/changes/<feature>/ (proposal+design+tasks)
 //! .carpai/specs/archive/_index.json  (可搜索归档索引)
 //!
+//! ┌─ 交付成功后自动触发链 ─────────────────────────────────┐
+//! DeliverySkill (CARPAI_AUTO_DELIVER=1 时)
+//!   ├─ DocSkill.execute()              // 扫描过期文档 + sync-footer
+//!   └─ SpecSkill.execute(auto-archive) // 自动归档已完成的proposal
+//!        → .carpai/specs/archive/<feature>/ (proposal+design+tasks)
+//!        → .carpai/specs/archive/_index.json (可搜索 changelog)
+//!        → 记录 SpecDelta(Completed)    // 需求级变更归档
+//! └─────────────────────────────────────────────────────┘
+//!
 //! 15 Skills × gRPC SkillService × 3 Clients (deepseek-carp/dscarp-lapce/CLI)
 //!
 //! ┌──────────────────────┬───────────────────────────────────────┐
