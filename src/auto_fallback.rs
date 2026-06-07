@@ -148,6 +148,14 @@ impl AutoFallbackRouter {
         };
         status.switched_at = Instant::now();
         status.cooldown_until = Some(Instant::now() + Duration::from_secs(self.cooldown_secs));
+
+        // 🔗 P1-7: 记录模型切换指标
+        crate::performance_wiring::record_model_switch(
+            "local",
+            &format!("cloud:{}", self.cloud_model),
+            self.health_check_interval.as_millis() as u64,
+            true,
+        );
         tracing::info!("[AutoFallback] Switched to cloud (Deepseek {})", self.cloud_model);
     }
 
@@ -159,6 +167,14 @@ impl AutoFallbackRouter {
             status.fail_count = 0;
             status.cooldown_until = None;
             status.switched_at = Instant::now();
+
+            // 🔗 P1-7: 记录切回本地
+            crate::performance_wiring::record_model_switch(
+                &format!("cloud:{}", self.cloud_model),
+                &format!("local:{}", model),
+                0,
+                false,
+            );
             tracing::info!("[AutoFallback] Switched back to local model: {}", model);
         }
     }

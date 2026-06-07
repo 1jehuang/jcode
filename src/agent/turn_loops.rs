@@ -73,6 +73,9 @@ impl Agent {
             ));
             let api_start = Instant::now();
 
+            // 🔗 P2-12: E2E 延迟链 — 发送前埋点
+            crate::performance_wiring::e2e_on_prompt_sent();
+
             // Publish status for TUI to show during Task execution
             Bus::global().publish(BusEvent::SubagentStatus(SubagentStatus {
                 session_id: self.session.id.clone(),
@@ -198,9 +201,17 @@ impl Agent {
             let mut openai_native_compaction: Option<(String, usize)> = None;
 
             let mut retry_after_compaction = false;
+            let mut first_token_received = false;
             while let Some(event) = stream.next().await {
                 let event = match event {
-                    Ok(event) => event,
+                    Ok(event) => {
+                        // 🔗 P0-1: TTFT 记录首个 token + P2-12: E2E 延迟链
+                        if !first_token_received {
+                            first_token_received = true;
+                            crate::performance_wiring::e2e_on_first_token();
+                        }
+                        event
+                    },
                     Err(e) => {
                         let err_str = e.to_string();
                         if self.try_auto_compact_after_context_limit(&err_str) {

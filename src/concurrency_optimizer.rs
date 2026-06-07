@@ -169,8 +169,12 @@ impl ConcurrencyController {
         let mut active = self.active.write().await;
         *active = active.saturating_sub(1);
 
+        // 🔗 P1-9: 记录并发 turn 完成
+        let latency_ms = latency_us / 1000;
+        crate::performance_wiring::record_concurrent_turn(0, latency_ms);
+
         let mut hist = self.latency_histogram.write().await;
-        hist.push(latency_us / 1000); // 转为 ms
+        hist.push(latency_ms); // 转为 ms
         if hist.len() > 10_000 {
             let keep = hist.len() - 10_000;
             hist.drain(0..keep);
@@ -300,6 +304,8 @@ impl ConcurrencyOptimizer {
             if !throttler.try_acquire(1.0) {
                 let mut stats = self.stats.write().await;
                 stats.throttled_requests += 1;
+                // 🔗 P1-9: 记录限流事件
+                crate::performance_wiring::record_throttle();
                 anyhow::bail!("Rate limit exceeded. Try again later.");
             }
         }

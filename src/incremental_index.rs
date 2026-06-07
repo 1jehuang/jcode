@@ -347,6 +347,15 @@ impl IncrementalIndexer {
             "File indexed"
         );
 
+        // 🔗 P0-3: 记录增量索引延迟
+        let index_latency = start.elapsed().as_millis() as u64;
+        // 🔗 P1-8: 记录内存快照
+        let total_lines = self.file_states.read().await.len() as u64;
+        crate::performance_wiring::record_memory_snapshot(
+            total_lines * 100, // 估算每文件 ~100 行
+            0.0,              // 实际内存由 performance_wiring 内部计算
+        );
+
         Ok(())
     }
 
