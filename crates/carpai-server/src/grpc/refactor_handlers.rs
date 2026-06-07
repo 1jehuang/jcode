@@ -108,6 +108,8 @@ impl RefactorContext {
 
     /// LSP textDocument/rename — 跨文件语义精确重命名
     async fn rename_via_lsp(&self, file: &str, old_name: &str, new_name: &str) -> Result<String> {
+        let _span = crate::observability::tracing::trace_grpc_call("refactor", "rename_via_lsp");
+
         let abs_path = std::path::Path::new(&self.workspace_root).join(file);
         let abs_path_str = abs_path.to_string_lossy().to_string();
 
