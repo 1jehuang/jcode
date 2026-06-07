@@ -45,6 +45,7 @@ pub mod program;
 pub mod report;
 pub mod scoring;
 pub mod skill_gen;
+pub mod skill_trigger;
 pub mod tdd_agent;
 pub mod worktree;
 
@@ -72,6 +73,10 @@ pub struct LoopConfig {
     pub report_format: String,
     /// 报告输出路径（None = 输出到 stdout）
     pub report_path: Option<PathBuf>,
+    /// 是否启用苏格拉底式对话模式
+    pub use_socratic: bool,
+    /// 技能目录路径（用于自动触发）
+    pub skill_dir: Option<PathBuf>,
 }
 
 impl Default for LoopConfig {
@@ -82,6 +87,8 @@ impl Default for LoopConfig {
             dry_run: false,
             report_format: "text".to_string(),
             report_path: None,
+            use_socratic: false,
+            skill_dir: Some(PathBuf::from(".carpai/skills")),
         }
     }
 }
@@ -426,31 +433,42 @@ impl ExperimentLoop {
         iteration: usize,
         report: &ExperimentReport,
     ) -> Result<AgentChange> {
-        let prompt = self.build_agent_prompt(iteration, report);
+        let mut prompt = String::new();
+        if self.config.use_socratic {
+            prompt.push_str(&skill_trigger::SocraticPrompter::build_socratic_iteration(
+                iteration, &self.spec.goals, &self.spec.editable,
+                &self.spec.untouchable, self.decision_engine.best_score(),
+                self.decision_engine.no_improvement_rounds(),
+            ));
+        }
+        prompt.push_str(&self.build_agent_prompt(iteration, report));
+        if let Some(ref sd) = self.config.skill_dir {
+            let inj = skill_trigger::build_skill_injection(&self.spec, sd);
+            if !inj.is_empty() { prompt.push_str(&inj); }
+        }
+        if self.iron_laws.enforce_tdd {
+            prompt.push_str("\n\n## TDD Required: RED-GREEN-REFACTOR\n");
+        }
+        let pc = prompt.chars().count();
 
         info!(
             "  [Agent] 迭代 {} — prompt 已构建 ({:.0} chars)，"{}",
             iteration,
-            prompt.chars().count(),
-            &prompt.lines().next().unwrap_or("")
+            prompt.chars().count(),   // prompt now is mutable String from above
+            "?",
         );
 
-        // TODO: 当 carpai-agent-advanced 的 AgentLoop 完成后，替换为:
-        //   let agent = AgentLoop::new(AgentLoopConfig { ... });
-        //   let response = agent.run(vec![Message::user(&prompt)], tools).await?;
-        //   self.parse_agent_response(&response)
-        //
-        // 当前: 输出 prompt 到日志，返回占位变更（用于 dry-run 验证循环逻辑）
-        tracing::debug!("[ExperimentLoop] Agent prompt ({:.0} chars)", prompt.chars().count() as f64);
+        tracing::debug!("[ExperimentLoop] Agent prompt ({:.0} chars)", pc as f64);
 
         Ok(AgentChange {
             description: format!(
-                "[iteration {}] Agent prompt ready: {} chars. Connect LLM to enable autonomous code generation.",
-                iteration,
-                prompt.chars().count(),
+                "[iteration {}] prompt {} chars socratic={} tdd={} skills={}",
+                iteration, pc,
+                self.config.use_socratic, self.iron_laws.enforce_tdd,
+                self.config.skill_dir.is_some(),
             ),
             files_changed: Vec::new(),
-            applied: false, // 不实际修改文件
+            applied: false,
         })
     }
 
@@ -646,7 +664,7 @@ fn run_git_inner(root: &str, subcmd: &str, extra_args: &[&str], flag: &str) -> R
     let status = cmd.status()?;
     if !status.success() {
         drop(status);
-        return Err(anyhow::anyhow!("git err"));
+        return Err(anyhow::anyhow!("git e"));
     }
     Ok(())
 }
