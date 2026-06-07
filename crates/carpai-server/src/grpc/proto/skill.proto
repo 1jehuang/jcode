@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+package carpai.skill;
+
+// Skill — 服务端托管的工作流技能，所有客户端通过 gRPC 共享
+service SkillService {
+  // 列出所有可用技能
+  rpc ListSkills (ListSkillsRequest) returns (ListSkillsResponse);
+  
+  // 获取单个技能定义
+  rpc GetSkill (GetSkillRequest) returns (SkillDefinition);
+  
+  // 在服务端执行指定技能（下发工作流模板给客户端）
+  rpc ExecuteSkill (ExecuteSkillRequest) returns (ExecuteSkillResponse);
+}
+
+message ListSkillsRequest {}
+
+message ListSkillsResponse {
+  repeated SkillDefinition skills = 1;
+  uint32 total_count = 2;
+}
+
+message GetSkillRequest {
+  string skill_name = 1;
+}
+
+message SkillDefinition {
+  string name = 1;
+  string description = 2;
+  SkillType skill_type = 3;
+  repeated string allowed_tools = 4;
+  uint32 max_iterations = 5;
+  uint64 timeout_secs = 6;
+  double quality_threshold = 7;
+  string workflow_template = 8;  // 结构化工作流 (JSON)
+}
+
+enum SkillType {
+  LOOP = 0;         // 循环迭代
+  VERIFY = 1;       // 验证检查
+  SIMPLIFY = 2;     // 代码简化
+  WORKFLOW = 3;     // 完整工程工作流 (design→plan→impl→test→review)
+  TDD = 4;          // TDD 测试驱动
+  CODE_REVIEW = 5;  // 代码审查
+  REFACTOR = 6;     // 重构
+}
+
+message ExecuteSkillRequest {
+  string skill_name = 1;
+  string task_description = 2;  // 任务描述
+  optional string session_id = 3;
+  string current_state = 4;     // JSON 格式当前状态
+}
+
+message ExecuteSkillResponse {
+  bool success = 1;
+  string output = 2;            // 执行结果
+  string next_action = 3;       // 下一步操作建议
+  uint32 iterations_used = 4;
+  uint64 elapsed_ms = 5;
+}

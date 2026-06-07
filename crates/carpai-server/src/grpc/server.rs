@@ -3,6 +3,8 @@
 //! This module assembles all gRPC services and returns a tonic Server router.
 
 use crate::grpc::agent_service::create_agent_service;
+use crate::grpc::skill_service::SkillServiceImpl;
+use crate::grpc::carpai::skill::skill_service_server::SkillServiceServer;
 use crate::grpc::{
     session_service::create_session_service,
     tool_service::create_tool_service,
@@ -21,6 +23,7 @@ pub fn grpc_server() -> tonic::transport::server::Router {
         .add_service(create_session_service())
         .add_service(create_tool_service())
         .add_service(create_health_service())
+        .add_service(SkillServiceServer::new(SkillServiceImpl::default()))
 }
 
 /// Create gRPC server with full ServerContext injected
@@ -36,4 +39,5 @@ pub fn grpc_server_with_ctx(ctx: Arc<ServerContext>) -> tonic::transport::server
         .add_service(create_session_service())
         .add_service(create_tool_service())
         .add_service(create_health_service())
+        .add_service(SkillServiceServer::new(SkillServiceImpl::default()))
 }
