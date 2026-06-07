@@ -14,6 +14,7 @@ pub mod prompts;
 pub mod diff_edit;
 pub mod tool_macros;
 pub mod batch_tools;
+pub mod code_intel_tools;   // Deep tree-sitter: dead_code, complexity, duplicates, SOLID, smells
 pub mod phase1_tools;
 pub mod phase2_tools;
 pub mod phase3_tools;
