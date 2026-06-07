@@ -345,7 +345,7 @@ fn resolve_auth_mode(
         return Ok(NamedProviderAuth::None);
     }
 
-    Ok(match options.auth.unwrap_or(ProviderAuthArg::Bearer) {
+    Ok(match options.auth.as_ref().unwrap_or(&ProviderAuthArg::Bearer) {
         ProviderAuthArg::Bearer => NamedProviderAuth::Bearer,
         ProviderAuthArg::ApiKey => NamedProviderAuth::Header,
         ProviderAuthArg::None => NamedProviderAuth::None,

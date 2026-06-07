@@ -25,7 +25,7 @@ pub use jwt::{JwtMiddleware, JwtClaims};
 pub use api_key::ApiKeyValidator;
 pub use rbac::{RbacChecker, Permission};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AuthState;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthStatus { Authenticated, Unauthenticated, Pending, Expired, Error(String) }
