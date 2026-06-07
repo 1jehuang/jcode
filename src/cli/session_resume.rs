@@ -193,11 +193,12 @@ async fn load_session(session_id: &str) -> Result<()> {
         anyhow::bail!("会话文件不存在: {}", session_id);
     }
     
-    // TODO: 实际加载会话数据到Agent中
-    // 这里应该恢复消息历史、上下文、工具状态等
-    
-    tracing::info!(session_id, "Session loaded");
-    
+    // 加载持久化的会话数据
+    let session_info = load_session_from_file(&session_file)?;
+    crate::session::restore_session(&session_info).await?;
+
+    tracing::info!(session_id, "Session restored: {} messages, {} files",
+        session_info.message_count, session_info.files_touched.len());
     Ok(())
 }
 

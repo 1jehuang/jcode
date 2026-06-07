@@ -10,8 +10,22 @@ pub struct GitPreCommitHook;
 impl HookHandler for GitPreCommitHook {
     async fn handle(&self, event: &HookEvent) -> Result<()> {
         if let HookEvent::GitPreCommit = event {
-            tracing::debug!("Git pre-commit hook");
-            // TODO: Run linters, tests, format check
+            tracing::info!("Running pre-commit checks...");
+            // Run cargo check on changed files
+            let output = std::process::Command::new("cargo")
+                .args(["check", "--quiet"])
+                .output()?;
+            if !output.status.success() {
+                anyhow::bail!("cargo check failed — commit aborted");
+            }
+            // Run cargo fmt check
+            let fmt = std::process::Command::new("cargo")
+                .args(["fmt", "--all", "--", "--check"])
+                .output()?;
+            if !fmt.status.success() {
+                anyhow::bail!("cargo fmt check failed — run 'cargo fmt' first");
+            }
+            tracing::info!("Pre-commit checks passed");
         }
         Ok(())
     }
