@@ -102,6 +102,10 @@ members = [
     "crates/carpai-project-builder",
     # Skills 模式 + 链式调用
     "crates/carpai-skills",
+    # 自主实验循环 (AutoResearch 风格)
+    "crates/carpai-experiment-loop",
+    # CLI 包装器流水线 (CLI-Anything 风格, 7-phase pipeline)
+    "crates/carpai-cli-wrapper",
     
     # Vendor: agentgrep (git 依赖本地化，消除供应链风险)
     # 运行 scripts/vendor_agentgrep.sh 填充此目录

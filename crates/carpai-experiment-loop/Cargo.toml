@@ -1,0 +1,26 @@
+[package]
+name = "carpai-experiment-loop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Autonomous experiment loop — AutoResearch-style iterative code optimization"
+
+[dependencies]
+# Shared workspace deps
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = "0.9"
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+regex = { workspace = true }
+tokio = { workspace = true }
+
+# CarpAI internal crates
+carpai-overnight-core = { path = "../carpai-overnight-core" }
+carpai-micro-ci = { path = "../carpai-micro-ci" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
