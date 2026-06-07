@@ -11,6 +11,8 @@ use tokio::sync::RwLock;
 use tonic::{Request, Response, Status};
 use tracing::{info, warn};
 
+use crate::observability::tracing::trace_mcp_tool;
+
 /// Built-in tool definition
 #[derive(Debug, Clone)]
 struct BuiltinTool {
@@ -92,6 +94,7 @@ impl ToolService for ToolServiceImpl {
         request: Request<ExecuteToolRequest>,
     ) -> Result<Response<ExecuteToolResponse>, Status> {
         let req = request.into_inner();
+        let _span = trace_mcp_tool("tool", &req.tool_name);
         let tools = self.tools.read().await;
 
         if !tools.contains_key(&req.tool_name) {

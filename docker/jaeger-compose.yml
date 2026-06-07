@@ -1,0 +1,20 @@
+# CarpAI OpenTelemetry Stack — Jaeger + OTLP Collector
+#
+# Usage:
+#   docker compose -f docker/jaeger-compose.yml up -d
+#   OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317 carpai serve
+#   open http://localhost:16686
+
+services:
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    container_name: carpai-jaeger
+    ports:
+      - "16686:16686"  # Jaeger UI
+      - "4317:4317"    # OTLP gRPC
+      - "4318:4318"    # OTLP HTTP
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+      - SPAN_STORAGE_TYPE=memory
+      - LOG_LEVEL=info
+    restart: unless-stopped

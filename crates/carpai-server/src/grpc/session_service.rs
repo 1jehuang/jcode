@@ -12,6 +12,8 @@ use tokio::sync::RwLock;
 use tonic::{Request, Response, Status};
 use tracing::info;
 
+use crate::observability::tracing::trace_grpc_call;
+
 /// In-memory session store (shared across gRPC handlers)
 type SessionStore = Arc<RwLock<HashMap<String, SessionRecord>>>;
 
@@ -51,6 +53,7 @@ impl SessionService for SessionServiceImpl {
         &self,
         request: Request<CreateSessionRequest>,
     ) -> Result<Response<SessionResponse>, Status> {
+        let _span = trace_grpc_call("session", "create_session");
         let req = request.into_inner();
         let id = uuid::Uuid::new_v4().to_string();
         let now = std::time::SystemTime::now()

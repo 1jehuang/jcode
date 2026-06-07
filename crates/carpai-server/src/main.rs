@@ -6,8 +6,8 @@ use tracing::{info, warn, error};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Initialize logging
-    tracing_subscriber::fmt::init();
+    // Initialize OpenTelemetry tracing (OTLP → Jaeger/Zipkin, or structured log fallback)
+    carpai_server::observability::tracing::init_tracing("carpai-server");
 
     // Load configuration
     let config_path = std::env::var("CARPAI_CONFIG")

@@ -13,6 +13,7 @@ use crate::grpc::carpai::agent::{
     AppendMessageRequest, AppendMessageResponse,
     GetSessionMessagesRequest, GetSessionMessagesResponse,
 };
+use crate::observability::tracing::{trace_agent_turn, trace_grpc_call};
 use crate::service::context::ServerContext;
 use carpai_core::completion::cache_aware::PrefixSnapshot;
 use std::collections::HashMap;
@@ -52,6 +53,7 @@ impl AgentService for AgentServiceImpl {
         request: Request<ChatCompletionRequest>,
     ) -> Result<Response<ChatCompletionResponse>, Status> {
         let req = request.into_inner();
+        let _span = trace_agent_turn(&req.model);
         info!(
             model = %req.model,
             messages_count = req.messages.len(),
