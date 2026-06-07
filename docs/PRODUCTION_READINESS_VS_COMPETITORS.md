@@ -69,6 +69,34 @@ MCP-discovery(需主动调用enable)/checkpoint(CLI触发)/replay(CLI触发)
 
 ---
 
+## gstack 架构对比（新增 | 对标 Garry Tan gstack 8万⭐）
+
+```
+gstack 架构:                    CarpAI 架构:
+/office-hours → CCD → 代码     Client → gRPC → SkillService → Agent → Skills
+/plan-ceo-review → CCD → 代码  (单工具)    (3客户端统一)
+/qa → CCD → 修复                              
+/cso → CCD → 安全审计           + 服务端 DeliveryPipeline
+/ship → CCD → 发布              + 真 test→fix→retry 执行
+/retro → CCD → 反思             + 8 Skills 代码级实现
+```
+
+> gstack 将 Claude Code 变为 23 角色虚拟团队（23 slash commands）；CarpAI 将角色能力服务端化（gRPC SkillService），3个客户端统一受益。
+
+| gstack 能力 | CarpAI 映射 | 状态 |
+|-------------|------------|:--:|
+| `/office-hours` | plan_mode.rs | ✅ |
+| `/plan-ceo-review` | WorkflowSkill.design | ✅ |
+| `/plan-eng-review` | task_planner + WorkflowSkill.plan | ✅ |
+| `/review` | CodeReviewSkill + ReviewRing | ✅ |
+| `/qa` | TddSkill + TestRing | ✅ |
+| `/cso` | carpai-security (7模块) | ✅ |
+| `/ship` | DeliverySkill + GitRing | ✅ |
+| `/retro` | RetroSkill | ✅ |
+| `/document-release` | 待实施 (DocSkill) | ⬜ |
+
+---
+
 ## 服务端 Skills 架构（新建 | 对标 Superpowers）
 
 ```
