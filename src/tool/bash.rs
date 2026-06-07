@@ -757,7 +757,8 @@ impl BashTool {
                     output.push_str(&stderr);
                 }
                 let output = format_command_output(output, status.code());
-                Ok(ToolOutput::new(output).with_title(
+                let filtered = crate::token_optimizer_wiring::filter_bash_output(&output);
+                Ok(ToolOutput::new(filtered).with_title(
                     params
                         .intent
                         .clone()

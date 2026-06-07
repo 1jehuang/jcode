@@ -109,6 +109,9 @@ impl Agent {
 
         self.append_current_turn_system_reminder(&mut split);
 
+        // Token 优化: 注入 Caveman 模式 (节省 ~30% 回复 token)
+        split.static_part.push_str(crate::token_optimizer_wiring::caveman_suffix());
+
         split
     }
 

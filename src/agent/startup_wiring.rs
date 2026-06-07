@@ -23,6 +23,9 @@ impl AgentWiring {
     /// 创建完整 wiring (用于 Agent)
     pub fn for_agent(system_prompt: &str) -> Self {
         // 1. cache_engine — Reasonix 三大支柱缓存
+        // Init token optimizers (first call, lazy init)
+        crate::token_optimizer_wiring::init_token_optimizers();
+
         let ctx_builder = Arc::new(
             carpai_tool_core::cache_engine::StableContextBuilder::new(system_prompt)
         );
