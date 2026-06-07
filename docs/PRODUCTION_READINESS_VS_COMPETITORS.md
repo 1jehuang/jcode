@@ -93,7 +93,21 @@ gstack 架构:                    CarpAI 架构:
 | `/cso` | carpai-security (7模块) | ✅ |
 | `/ship` | DeliverySkill + GitRing | ✅ |
 | `/retro` | RetroSkill | ✅ |
-| `/document-release` | 待实施 (DocSkill) | ⬜ |
+| `/document-release` | DocSkill | ✅ |
+
+### gstack + Superpowers 全部移植完成
+
+```
+Superpowers → ✅ 价值移植完成        (TDD+Review+Deliver+Plan)
+gstack /retro   → ✅ RetroSkill      (会话回顾 + 改进建议)
+gstack /codex   → ✅ 双模型交叉审查    (primary + paranoid auditor)
+gstack /freeze  → ✅ SafetyGuard     (运行时动态锁定目录)
+gstack /careful → ✅ SafetyGuard     (危险命令二次确认)
+gstack /guard   → ✅ SafetyGuard     (freeze+careful)
+gstack /document-release → ✅ DocSkill (自动文档同步)
+```
+
+> CarpAI 将 Superpowers + gstack 两大开源项目的核心能力**服务端化**，9 种 Skill 通过 gRPC 对 3 个客户端统一暴露。
 
 ---
 
