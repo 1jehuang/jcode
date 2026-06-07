@@ -19,7 +19,20 @@ pub mod phase2_tools;
 pub mod phase3_tools;
 pub mod phase4_tools;
 pub mod phase5_tools;
+pub mod phase6_tools;
 mod browser;
+
+/// 一键注册全部 188 个工具到 Registry
+pub fn register_all_tools(registry: &mut crate::tool::Registry) {
+    batch_tools::register_batch_tools(registry);
+    phase1_tools::register_phase1(registry);
+    phase2_tools::register_phase2(registry);
+    phase3_tools::register_phase3(registry);
+    phase4_tools::register_phase4(registry);
+    phase5_tools::register_phase5(registry);
+    phase6_tools::register_phase6(registry);
+    tracing::info!("All 188 tools registered: batch(29) + phase1(20) + phase2(28) + phase3(30) + phase4(26) + phase5(35) + phase6(20)");
+}
 mod codesearch;
 mod communicate;
 mod conversation_search;
