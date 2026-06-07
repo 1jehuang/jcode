@@ -104,13 +104,6 @@ impl ParallelOrchestrator {
         // 创建工作目录
         std::fs::create_dir_all(&self.config.workers_dir)?;
 
-        let wm = WorktreeManager::new(WorktreeConfig {
-            main_repo: self.config.main_repo.clone(),
-            workers_dir: self.config.workers_dir.clone(),
-            max_workers: max_w,
-            prefix: "exp-worker".to_string(),
-        });
-
         // Semaphore 控制并行度
         let sem = Arc::new(Semaphore::new(max_w));
         let mut handles = Vec::new();
@@ -209,7 +202,7 @@ impl ParallelOrchestrator {
 async fn run_single_worker(
     wm: &WorktreeManager,
     task: &WorkerTask,
-    main_repo: &PathBuf,
+    _main_repo: &PathBuf,
     _editable: &[String],
     scoring: &crate::program::ScoringRule,
 ) -> Result<WorkerResult> {
@@ -241,7 +234,7 @@ async fn run_single_worker(
 
     // Step 4: Git 提交
     let commit_hash = if edited {
-        wm.commit_worktree(&worktree_path, &format!("exp: {}", task.hypothesis))?
+        WorktreeManager::commit_worktree(&worktree_path, &format!("exp: {}", task.hypothesis))?
     } else {
         None
     };

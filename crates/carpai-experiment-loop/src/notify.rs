@@ -280,7 +280,7 @@ impl ResultNotifier {
     }
 
     /// 通过 SMTP 发送邮件（同步简化版）
-    fn send_email_notification(&self, subject: &str, body: &str) -> bool {
+    fn send_email_notification(&self, subject: &str, _body: &str) -> bool {
         let smtp = match &self.config.smtp {
             Some(s) => s,
             None => {

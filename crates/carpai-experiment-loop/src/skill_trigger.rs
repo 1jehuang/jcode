@@ -14,10 +14,7 @@
 //! | `调试`/`debug`/`fix` | debugging |
 //! | `部署`/`deploy`/`发布` | deployment |
 
-use crate::program::MicroTask;
-use crate::skill_gen::{SkillGenConfig, SkillGenerator, SkillMd};
 use crate::program::ProgramSpec;
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// 技能触发规则
@@ -322,7 +319,7 @@ impl SocraticPrompter {
     /// 简版：在实验循环中使用的单轮苏格拉底 prompt
     pub fn build_socratic_iteration(
         iteration: usize,
-        spec_goals: &[String],
+        _spec_goals: &[String],
         spec_editable: &[String],
         spec_untouchable: &[String],
         best_score: Option<f64>,
