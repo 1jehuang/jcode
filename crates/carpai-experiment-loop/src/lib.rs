@@ -2,12 +2,14 @@
 //!
 //! 自主实验循环引擎 — 结合 AutoResearch 协议和 CLI-Anything 理念。
 
+pub mod approval;
 pub mod decision;
 pub mod focused_edit;
 pub mod git_helpers;
 pub mod notify;
 pub mod orchestrator;
 pub mod program;
+pub mod pull_request;
 pub mod report;
 pub mod rollback;
 pub mod scoring;
@@ -23,7 +25,9 @@ use chrono::Utc;
 use std::path::PathBuf;
 use tracing::{info, warn};
 
+use approval::{ApprovalGate, ApprovalGateConfig};
 use decision::{Decision, DecisionEngine, LoopStatus};
+use notify::{NotifyConfig, ResultNotifier};
 use program::{IronLaws, MicroTask, ProgramSpec, RedFlag, RedFlagSeverity};
 use report::{ExperimentReport, IterationRecord};
 use scoring::Scorer;
@@ -38,6 +42,13 @@ pub struct LoopConfig {
     pub report_path: Option<PathBuf>,
     pub use_socratic: bool,
     pub skill_dir: Option<PathBuf>,
+    /// P1: 异步审批门控
+    pub enable_approval: bool,
+    pub approval_mode: approval::ApprovalMode,
+    /// P2: HITL 暂停/恢复
+    pub enable_hitl: bool,
+    /// P3: 结果通知配置
+    pub notify: NotifyConfig,
 }
 
 impl Default for LoopConfig {
@@ -50,6 +61,10 @@ impl Default for LoopConfig {
             report_path: None,
             use_socratic: false,
             skill_dir: Some(PathBuf::from(".carpai/skills")),
+            enable_approval: false,
+            approval_mode: approval::ApprovalMode::Headless,
+            enable_hitl: false,
+            notify: NotifyConfig::default(),
         }
     }
 }
@@ -77,6 +92,8 @@ pub struct ExperimentLoop {
     rollback: rollback::RollbackEngine,
     watchdog: watchdog::ExperimentWatchdog,
     trace_graph: trace::RequirementTraceGraph,
+    approval_gate: ApprovalGate,
+    notifier: ResultNotifier,
 }
 
 impl ExperimentLoop {
@@ -106,6 +123,22 @@ impl ExperimentLoop {
         let rollback = rollback::RollbackEngine::new(&config.workspace_root)?;
         let watchdog = watchdog::ExperimentWatchdog::new(watchdog::WatchdogConfig::default());
         let trace_graph = trace::RequirementTraceGraph::new();
+        let approval_gate = ApprovalGate::new(ApprovalGateConfig {
+            mode: config.approval_mode,
+            enabled: config.enable_approval,
+            max_retries: 2,
+        });
+        let notifier = ResultNotifier::new(config.notify.clone());
+
+        if config.notify.enabled {
+            info!("  Notify: ENABLED — {:?}", config.notify.channels);
+        }
+        if config.enable_approval {
+            info!("  Approval: ENABLED ({:?})", config.approval_mode);
+        }
+        if config.enable_hitl {
+            info!("  HITL: ENABLED");
+        }
 
         if iron_laws.enforce_gate {
             info!(
@@ -129,6 +162,8 @@ impl ExperimentLoop {
             rollback,
             watchdog,
             trace_graph,
+            approval_gate,
+            notifier,
         })
     }
 
@@ -180,6 +215,17 @@ impl ExperimentLoop {
         let mut iteration = 0;
 
         loop {
+            // P2: HITL — 等待人类恢复暂停
+            if self.config.enable_hitl {
+                while matches!(self.state, LoopState::Paused { .. }) {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+                if self.state == LoopState::Cancelled {
+                    report.finish(LoopStatus::Continue, Utc::now());
+                    break;
+                }
+            }
+
             iteration += 1;
 
             let elapsed = (Utc::now() - started_at).num_milliseconds() as f64 / 60_000.0;
@@ -190,9 +236,14 @@ impl ExperimentLoop {
                 break;
             }
 
+            // P1: Checkpoint — 每次迭代前保存快照
+            if !self.config.dry_run {
+                let _ = self.rollback.checkpoint();
+            }
+
             info!("-- Iteration {} --", iteration);
 
-            // Step 1: 生成代码变更
+            // Step 1: 生成代码变更（Watchdog 保护）
             let change = if self.config.dry_run {
                 AgentChange {
                     description: format!("[dry-run] iteration {}", iteration),
@@ -228,7 +279,12 @@ impl ExperimentLoop {
                     };
                     prompt.push_str(&tdd_section);
                 }
-                self.generate_change(iteration, &report, &prompt).await?
+                // P2: Watchdog guard_agent 包裹 Agent 生成
+                self.watchdog
+                    .guard_agent("agent gen", async {
+                        self.generate_change(iteration, &report, &prompt).await
+                    })
+                    .await?
             };
 
             // Step 1.5: Red Flag check
@@ -241,13 +297,45 @@ impl ExperimentLoop {
                 }
             }
 
-            // Step 2: 执行评分
+            // P1: 审批门控 — Red Flag 检查后、评分前
+            if self.approval_gate.enabled()
+                && !change.files_changed.is_empty()
+                && !red_flag_hit
+                    .as_ref()
+                    .map(|f| f.severity == RedFlagSeverity::Block)
+                    .unwrap_or(false)
+            {
+                let approval = self
+                    .approval_gate
+                    .request_with_retry(
+                        &change.description,
+                        &change.files_changed,
+                        &self.spec,
+                    )
+                    .await?;
+                match approval {
+                    approval::ApprovalResult::Approved => {
+                        info!("  [Approval] GRANTED");
+                    }
+                    _ => {
+                        warn!("  [Approval] DENIED — discarding change");
+                        self.git_discard()?;
+                        continue;
+                    }
+                }
+            }
+
+            // Step 2: 执行评分（Watchdog 保护）
             let score_result = if self.config.dry_run {
                 None
             } else {
+                let workspace_str =
+                    self.config.workspace_root.to_str().unwrap_or(".").to_owned();
                 match self
-                    .scorer
-                    .score(self.config.workspace_root.to_str().unwrap_or("."))
+                    .watchdog
+                    .guard_score("scoring", async {
+                        self.scorer.score(&workspace_str).await
+                    })
                     .await
                 {
                     Ok(s) => {
@@ -301,13 +389,22 @@ impl ExperimentLoop {
             report.record_iteration(record);
         }
 
-        // Phase 3: 生成报告
+        // Phase 3: 生成报告 + P3 通知联动
         self.state = LoopState::Completed;
         info!("Experiment complete. {} iterations", report.total_iterations);
         info!("Best score: {:.2}", report.best_score);
 
-        // Notify: re-enable after Rust compiler fix
-        // if self.config.notify.enabled { ... self.notifier.send_plan_complete(...) }
+        // P3: Plan完成 → 自动通知分发
+        if self.config.notify.enabled {
+            info!("[Notify] Dispatching completion notification...");
+            let results = self.notifier.send_plan_complete(&self.spec, &report);
+            for r in &results {
+                if !r.success {
+                    warn!("[Notify] {:?} failed: {}", r.channel, r.message);
+                }
+            }
+        }
+
         Ok(report)
     }
 
@@ -338,6 +435,22 @@ impl ExperimentLoop {
     pub fn cancel(&mut self) {
         self.state = LoopState::Cancelled;
         info!("Experiment loop cancelled");
+    }
+
+    /// P2: HITL — 暂停实验（人类干预）
+    pub fn pause(&mut self, reason: String) {
+        if self.state == LoopState::Running {
+            self.state = LoopState::Paused { reason };
+            info!("Experiment loop PAUSED");
+        }
+    }
+
+    /// P2: HITL — 恢复实验
+    pub fn resume(&mut self) {
+        if matches!(self.state, LoopState::Paused { .. }) {
+            self.state = LoopState::Running;
+            info!("Experiment loop RESUMED");
+        }
     }
 
     async fn generate_change(

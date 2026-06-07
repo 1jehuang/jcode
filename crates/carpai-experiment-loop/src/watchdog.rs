@@ -2,7 +2,11 @@
 //!
 //! P1: 检测长时间运行的操作，自动 kill/retry/降级。
 //! 防止 Agent 卡死导致实验资源耗尽。
+//!
+//! 使用 interior mutability (Cell/RefCell) 以支持 &self 方法，
+//! 避免与 ExperimentLoop::run() 中的其他 self 借用冲突。
 
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,17 +15,11 @@ use tokio::time::timeout;
 /// 看门狗配置
 #[derive(Debug, Clone)]
 pub struct WatchdogConfig {
-    /// Agent 单次生成超时（秒）
     pub agent_timeout_secs: u64,
-    /// 评分超时（秒）
     pub score_timeout_secs: u64,
-    /// 总迭代超时（秒）
     pub iteration_timeout_secs: u64,
-    /// 最大连续超时次数（超此数→终止实验）
     pub max_consecutive_timeouts: usize,
-    /// 超时后重试次数
     pub retry_on_timeout: usize,
-    /// 看门狗启用状态
     pub enabled: bool,
 }
 
@@ -47,14 +45,14 @@ pub enum WatchdogState {
     Terminated { reason: String },
 }
 
-/// 实验看门狗
+/// 实验看门狗（interior mutability 版）
 pub struct ExperimentWatchdog {
     config: WatchdogConfig,
     cancel_flag: Arc<AtomicBool>,
-    consecutive_timeouts: usize,
-    state: WatchdogState,
-    total_timeouts: usize,
-    total_retries: usize,
+    consecutive_timeouts: Cell<usize>,
+    state: RefCell<WatchdogState>,
+    total_timeouts: Cell<usize>,
+    total_retries: Cell<usize>,
 }
 
 impl ExperimentWatchdog {
@@ -62,35 +60,35 @@ impl ExperimentWatchdog {
         Self {
             config,
             cancel_flag: Arc::new(AtomicBool::new(false)),
-            consecutive_timeouts: 0,
-            state: WatchdogState::Normal,
-            total_timeouts: 0,
-            total_retries: 0,
+            consecutive_timeouts: Cell::new(0),
+            state: RefCell::new(WatchdogState::Normal),
+            total_timeouts: Cell::new(0),
+            total_retries: Cell::new(0),
         }
     }
 
-    /// 获取取消标志（供外部检查是否需要终止）
     pub fn cancel_flag(&self) -> Arc<AtomicBool> {
         self.cancel_flag.clone()
     }
 
-    /// 当前看门狗状态
-    pub fn state(&self) -> &WatchdogState {
-        &self.state
+    pub fn state(&self) -> WatchdogState {
+        self.state.borrow().clone()
     }
 
-    /// 总超时次数
     pub fn total_timeouts(&self) -> usize {
-        self.total_timeouts
+        self.total_timeouts.get()
     }
 
-    /// 总重试次数
     pub fn total_retries(&self) -> usize {
-        self.total_retries
+        self.total_retries.get()
     }
 
-    /// 执行带 Agent 超时的异步操作
-    pub async fn guard_agent<F, T>(&mut self, source: &str, f: F) -> Result<T, WatchdogError>
+    /// 执行带 Agent 超时的异步操作（&self — interior mutability）
+    pub async fn guard_agent<F, T>(
+        &self,
+        source: &str,
+        f: F,
+    ) -> Result<T, WatchdogError>
     where
         F: std::future::Future<Output = Result<T, anyhow::Error>>,
     {
@@ -105,19 +103,21 @@ impl ExperimentWatchdog {
         let dur = Duration::from_secs(self.config.agent_timeout_secs);
         match timeout(dur, f).await {
             Ok(Ok(result)) => {
-                self.consecutive_timeouts = 0;
-                self.state = WatchdogState::Normal;
+                self.consecutive_timeouts.set(0);
+                *self.state.borrow_mut() = WatchdogState::Normal;
                 Ok(result)
             }
             Ok(Err(e)) => Err(WatchdogError::Inner(e)),
-            Err(_elapsed) => {
-                self.handle_timeout(source).await
-            }
+            Err(_elapsed) => self.handle_timeout(source).await,
         }
     }
 
-    /// 执行带评分超时的异步操作
-    pub async fn guard_score<F, T>(&mut self, source: &str, f: F) -> Result<T, WatchdogError>
+    /// 执行带评分超时的异步操作（&self — interior mutability）
+    pub async fn guard_score<F, T>(
+        &self,
+        source: &str,
+        f: F,
+    ) -> Result<T, WatchdogError>
     where
         F: std::future::Future<Output = Result<T, anyhow::Error>>,
     {
@@ -129,45 +129,45 @@ impl ExperimentWatchdog {
         match timeout(dur, f).await {
             Ok(Ok(result)) => Ok(result),
             Ok(Err(e)) => Err(WatchdogError::Inner(e)),
-            Err(_elapsed) => {
-                self.handle_timeout(source).await
-            }
+            Err(_elapsed) => self.handle_timeout(source).await,
         }
     }
 
-    /// 超时处理：累加计数，超过阈值后降级/终止
-    async fn handle_timeout<T>(&mut self, source: &str) -> Result<T, WatchdogError> {
-        self.total_timeouts += 1;
-        self.consecutive_timeouts += 1;
+    /// 超时处理
+    async fn handle_timeout<T>(&self, source: &str) -> Result<T, WatchdogError> {
+        let tt = self.total_timeouts.get() + 1;
+        self.total_timeouts.set(tt);
+        let ct = self.consecutive_timeouts.get() + 1;
+        self.consecutive_timeouts.set(ct);
 
         tracing::warn!(
             "Watchdog: timeout in {} (#{}/{} consecutive)",
             source,
-            self.consecutive_timeouts,
+            ct,
             self.config.max_consecutive_timeouts
         );
 
-        if self.consecutive_timeouts >= self.config.max_consecutive_timeouts {
+        if ct >= self.config.max_consecutive_timeouts {
             self.cancel_flag.store(true, Ordering::Relaxed);
-            self.state = WatchdogState::Terminated {
+            *self.state.borrow_mut() = WatchdogState::Terminated {
                 reason: format!(
                     "{} consecutive timeouts exceeded limit {}",
-                    self.consecutive_timeouts,
+                    ct,
                     self.config.max_consecutive_timeouts,
                 ),
             };
             tracing::error!("Watchdog: experiment terminated");
             Err(WatchdogError::Terminated)
-        } else if self.consecutive_timeouts >= self.config.max_consecutive_timeouts - 1 {
-            self.state = WatchdogState::Degraded {
-                reason: "接近最大连续超时限制".to_string(),
+        } else if ct >= self.config.max_consecutive_timeouts.saturating_sub(1) {
+            *self.state.borrow_mut() = WatchdogState::Degraded {
+                reason: String::from("near max consecutive timeout limit"),
             };
             Err(WatchdogError::Timeout {
                 source: source.to_string(),
                 retry: true,
             })
         } else {
-            self.state = WatchdogState::TimeoutWarning {
+            *self.state.borrow_mut() = WatchdogState::TimeoutWarning {
                 source: source.to_string(),
             };
             Err(WatchdogError::Timeout {
@@ -177,10 +177,9 @@ impl ExperimentWatchdog {
         }
     }
 
-    /// 重置连续超时计数（外部恢复信号）
-    pub fn reset_timeouts(&mut self) {
-        self.consecutive_timeouts = 0;
-        self.state = WatchdogState::Normal;
+    pub fn reset_timeouts(&self) {
+        self.consecutive_timeouts.set(0);
+        *self.state.borrow_mut() = WatchdogState::Normal;
     }
 }
 
@@ -229,6 +228,6 @@ mod tests {
     fn test_watchdog_creation() {
         let wd = ExperimentWatchdog::new(WatchdogConfig::default());
         assert_eq!(wd.total_timeouts(), 0);
-        assert_eq!(wd.state(), &WatchdogState::Normal);
+        assert_eq!(wd.state(), WatchdogState::Normal);
     }
 }

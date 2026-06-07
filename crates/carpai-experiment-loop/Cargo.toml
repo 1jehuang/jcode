@@ -24,10 +24,19 @@ regex = { workspace = true }
 tokio = { workspace = true }
 clap = { version = "4", features = ["derive"] }
 
+# HTTP / Webhook (workspace dep)
+reqwest = { workspace = true, features = ["json", "blocking"] }
+# Email (optional — enable feature "email" for real SMTP)
+lettre = { version = "0.11", optional = true }
+
 # CarpAI internal crates
 carpai-overnight-core = { path = "../carpai-overnight-core" }
 carpai-micro-ci = { path = "../carpai-micro-ci" }
 carpai-cli-wrapper = { path = "../carpai-cli-wrapper" }
+
+[features]
+default = []
+email = ["lettre"]
 
 [dev-dependencies]
 tempfile = { workspace = true }

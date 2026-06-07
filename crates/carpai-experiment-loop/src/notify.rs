@@ -16,7 +16,7 @@ use crate::program::ProgramSpec;
 use crate::report::ExperimentReport;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use tracing::info;
+use tracing::{info, warn};
 
 /// 通知配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -279,8 +279,9 @@ impl ResultNotifier {
         results
     }
 
-    /// 通过 SMTP 发送邮件（同步简化版）
-    fn send_email_notification(&self, subject: &str, _body: &str) -> bool {
+    /// 通过 SMTP 发送邮件
+    #[cfg(feature = "email")]
+    fn send_email_notification(&self, subject: &str, body: &str) -> bool {
         let smtp = match &self.config.smtp {
             Some(s) => s,
             None => {
@@ -294,29 +295,82 @@ impl ResultNotifier {
             return false;
         }
 
-        // 使用 lettre 或直接 SMTP 发送
-        // 简化实现：记录到日志
+        // 使用 lettre crate 进行 SMTP 发送
+        let mut success_count = 0;
+        for recipient in &self.config.email_recipients {
+            let msg = match lettre::Message::builder()
+                .from(smtp.from.parse().unwrap())
+                .to(recipient.parse().unwrap())
+                .subject(subject)
+                .body(body.to_string())
+            {
+                Ok(m) => m,
+                Err(e) => {
+                    warn!("  [Email] Failed to build message for {}: {}", recipient, e);
+                    continue;
+                }
+            };
+
+            let mailer = match lettre::transport::smtp::SmtpTransport::relay(&smtp.host) {
+                Ok(t) => {
+                    if let (Some(u), Some(p)) = (&smtp.username, &smtp.password) {
+                        t.credentials(lettre::transport::smtp::authentication::Credentials::new(
+                            u.clone(),
+                            p.clone(),
+                        ))
+                        .build()
+                    } else {
+                        t.build()
+                    }
+                }
+                Err(e) => {
+                    warn!("  [Email] Failed to connect to {}: {}", smtp.host, e);
+                    return false;
+                }
+            };
+
+            match mailer.send(&msg) {
+                Ok(_) => {
+                    info!("  [Email] Sent to {}", recipient);
+                    success_count += 1;
+                }
+                Err(e) => {
+                    warn!("  [Email] Failed to send to {}: {}", recipient, e);
+                }
+            }
+        }
+
+        success_count > 0
+    }
+
+    /// 通过 SMTP 发送邮件（mock fallback — enable "email" feature for real SMTP）
+    #[cfg(not(feature = "email"))]
+    fn send_email_notification(&self, subject: &str, body: &str) -> bool {
+        let smtp = match &self.config.smtp {
+            Some(s) => s,
+            None => {
+                info!("  [Email] skipped (no SMTP config)");
+                return false;
+            }
+        };
+
+        if self.config.email_recipients.is_empty() {
+            info!("  [Email] skipped (no recipients)");
+            return false;
+        }
+
         info!(
-            "  [Email] Would send '{}' to {} recipients via {}:{}",
+            "  [Email] Would send '{}' ({} bytes) to {} recipients via {}:{}. \
+             Enable feature \"email\" for real SMTP delivery.",
             subject,
+            body.len(),
             self.config.email_recipients.len(),
             smtp.host,
             smtp.port,
         );
 
-        // TODO: 集成 lettre crate 进行实际 SMTP 发送
-        // let msg = Message::builder()
-        //     .from(smtp.from.parse().unwrap())
-        //     .to(recipient.parse().unwrap())
-        //     .subject(subject)
-        //     .body(body.to_string())
-        //     .unwrap();
-        // let mailer = SmtpTransport::relay(&smtp.host).unwrap()
-        //     .credentials(Credentials::new(smtp.username.clone(), smtp.password.clone()))
-        //     .build();
-        // mailer.send(&msg).is_ok()
-
-        // 当前：模拟成功
+        // Mock: save to report_dir instead
+        let _ = self.save_to_file(&format!("email-{}", subject), body);
         true
     }
 
@@ -341,7 +395,7 @@ impl ResultNotifier {
         Ok(path)
     }
 
-    /// 发送 Webhook 通知
+    /// 发送 Webhook 通知（真实 HTTP POST）
     fn send_webhook_notification(&self, subject: &str, body: &str) -> bool {
         let url = match &self.config.webhook_url {
             Some(u) => u.clone(),
@@ -351,7 +405,6 @@ impl ResultNotifier {
             }
         };
 
-        // 构建 JSON payload
         let payload = serde_json::json!({
             "type": "carpai-experiment-complete",
             "subject": subject,
@@ -359,14 +412,27 @@ impl ResultNotifier {
             "timestamp": chrono::Utc::now().to_rfc3339(),
         });
 
-        info!("  [Webhook] Would POST to {}: {}", url, payload);
-
-        // TODO: 集成 reqwest 进行实际 HTTP POST
-        // let client = reqwest::blocking::Client::new();
-        // client.post(&url).json(&payload).send().is_ok()
-
-        // 当前：模拟成功
-        true
+        // Real HTTP POST via reqwest (blocking)
+        match reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+        {
+            Ok(client) => match client.post(&url).json(&payload).send() {
+                Ok(resp) => {
+                    let status = resp.status();
+                    info!("  [Webhook] POST {} → {}", url, status);
+                    status.is_success()
+                }
+                Err(e) => {
+                    warn!("  [Webhook] POST {} failed: {}", url, e);
+                    false
+                }
+            },
+            Err(e) => {
+                warn!("  [Webhook] Failed to create HTTP client: {}", e);
+                false
+            }
+        }
     }
 }
 
