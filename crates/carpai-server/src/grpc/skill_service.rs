@@ -125,6 +125,14 @@ fn builtin_skills() -> Vec<SkillDefinition> {
             workflow_template: String::new(),
         },
         SkillDefinition {
+            name: "knowledge-graph".into(),
+            description: "Code knowledge graph: dependency edges + shortest path + JSON export".into(),
+            skill_type: SkillType::KnowledgeGraph as i32,
+            allowed_tools: vec!["read".into()],
+            max_iterations: 1, timeout_secs: 120, quality_threshold: 0.0,
+            workflow_template: r#"{"actions":["build","query","path","deps","export"]}"#.into(),
+        },
+        SkillDefinition {
             name: "improve-codebase".into(),
             description: "Architecture improvement: detect large files + mod bloat — mattpocock /improve-codebase".into(),
             skill_type: SkillType::ImproveCodebase as i32,
@@ -256,6 +264,12 @@ impl SkillServiceTrait for SkillServiceImpl {
                 true,
                 format!("Improve codebase: {} (large file + mod bloat detection)", req.task_description),
                 "Checked: src/ file sizes, lib.rs mod count, architecture suggestions".into(),
+                1,
+            ),
+            SkillType::KnowledgeGraph => (
+                true,
+                format!("Knowledge Graph: {} (build+query+path+deps+export)", req.task_description),
+                "Graph actions: build(workspace) | path(A,B) | deps(node) | export(JSON)".into(),
                 1,
             ),
             SkillType::Spec => (

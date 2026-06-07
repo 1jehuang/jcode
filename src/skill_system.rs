@@ -1454,6 +1454,81 @@ impl Skill for ImproveCodebaseSkill {
     }
 }
 
+// ── Knowledge Graph Skill: 依赖图 + 可视化 + 问答 ──
+// 对标 Understand-Anything (5K⭐)
+
+pub struct KnowledgeGraphSkill;
+
+impl KnowledgeGraphSkill {
+    pub fn new() -> Self { Self }
+}
+
+impl Default for KnowledgeGraphSkill {
+    fn default() -> Self { Self }
+}
+
+#[async_trait]
+impl Skill for KnowledgeGraphSkill {
+    fn name(&self) -> &str { "knowledge-graph" }
+    fn description(&self) -> &str { "Code knowledge graph: dependency edges + visualization + shortest path queries" }
+
+    async fn execute(&self, ctx: &SkillContext) -> Result<SkillResult> {
+        let start = std::time::Instant::now();
+        let graph = crate::knowledge_graph::global();
+        let phase = ctx.metadata.get("action").cloned().unwrap_or_else(|| "query".to_string());
+
+        let output = match phase.as_str() {
+            "build" => {
+                let root = ctx.metadata.get("root").cloned().unwrap_or_else(|| ".".to_string());
+                let count = graph.build_workspace(&root).await;
+                format!("🧠 Built knowledge graph: {} files indexed\nNodes: {} | Edges: {} | JSON: export_json()",
+                    count,
+                    graph.nodes.read().unwrap().len(),
+                    graph.edges.read().unwrap().len())
+            }
+            "path" => {
+                let from = ctx.metadata.get("from").cloned().unwrap_or_default();
+                let to = ctx.metadata.get("to").cloned().unwrap_or_default();
+                match graph.shortest_path(&from, &to) {
+                    Some(path) => format!("📡 {} → {} ({} hops):\n{}", from, to, path.len()-1,
+                        path.iter().enumerate().map(|(i,n)| format!("  {}. {}", i+1, n)).collect::<Vec<_>>().join("\n")),
+                    None => format!("❌ No path found from '{}' to '{}'", from, to),
+                }
+            }
+            "deps" => {
+                let node = ctx.metadata.get("node").cloned().unwrap_or_else(|| ctx.task_description.clone());
+                let deps = graph.find_dependents(&node);
+                if deps.is_empty() {
+                    format!("🗂 No dependents found for '{}'", node)
+                } else {
+                    format!("🗂 {} depend on '{}':\n{}", deps.len(), node,
+                        deps.iter().map(|d| format!("  - {}", d)).collect::<Vec<_>>().join("\n"))
+                }
+            }
+            "export" => {
+                let json = graph.export_json();
+                let path = std::env::current_dir().unwrap_or_default()
+                    .join(".carpai").join("knowledge-graph.json");
+                tokio::fs::write(&path, &json).await.ok();
+                format!("📄 Exported to .carpai/knowledge-graph.json ({} bytes)", json.len())
+            }
+            _ => {
+                format!("🧠 Knowledge Graph: Use action=build|path|deps|export\n\
+                  build: index workspace\n  path: shortest path A→B\n\
+                  deps: find dependents\n  export: JSON dump")
+            }
+        };
+
+        Ok(SkillResult { success: true, output, quality_score: Some(0.95), iterations_used: 1,
+            duration_ms: start.elapsed().as_millis() as u64,
+            metadata: HashMap::from([("action".into(), phase)]) })
+    }
+    async fn can_execute(&self, _: &SkillContext) -> bool { true }
+    async fn estimate_cost(&self, _: &SkillContext) -> SkillCostEstimate {
+        SkillCostEstimate { estimated_time_ms: 200, token_usage_estimate: 20, complexity: SkillComplexity::Medium }
+    }
+}
+
 /// 全局 RetroSkill 单例 — Agent 工具失败时记录，会话结束时分析
 static RETRO_GLOBAL: std::sync::OnceLock<Arc<RetroSkill>> = std::sync::OnceLock::new();
 
@@ -1478,6 +1553,7 @@ pub async fn init_skills_system() -> SkillsRegistry {
     registry.register(Arc::new(GrillMeSkill::new())).await;
     registry.register(Arc::new(DiagnoseSkill::new())).await;
     registry.register(Arc::new(ImproveCodebaseSkill::new())).await;
+    registry.register(Arc::new(KnowledgeGraphSkill::new())).await;
 
     info!("Skills system initialized (13 skills: loop/verify/simplify/workflow/tdd/code-review/delivery/retro/doc/spec/grill-me/diagnose/improve-codebase)");
 

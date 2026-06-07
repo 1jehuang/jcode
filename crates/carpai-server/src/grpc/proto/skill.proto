@@ -51,6 +51,7 @@ enum SkillType {
   GRILL_ME = 11;        // 需求对齐审查 (mattpocock /grill-me)
   DIAGNOSE = 12;        // 结构化调试 (mattpocock /diagnose)
   IMPROVE_CODEBASE = 13; // 架构改进 (mattpocock /improve-codebase)
+  KNOWLEDGE_GRAPH = 14;   // 知识图谱 (Understand-Anything)
 }
 
 message ExecuteSkillRequest {
