@@ -1,9 +1,22 @@
 //! Enterprise Agent Loop — OODA + Evaluate continuous cycle
 //!
-//! 图中流程的精简实现:
-//!   Observe → [Clarify←需要?] → Plan → Act → Evaluate → (loop)
-//!                ↓                  ↑
-//!         生成问题+记录日志     [Constitution→注入prompt]
+//! 图中流程                          CarpAI EnterpriseLoop
+//! ═══════════════════════════════════════════════════════
+//! Observe              → observe()               读目标+上下文
+//!    ↓
+//! [Clarify←Clarifier存在?] → detect_ambiguity() 5类模糊检测
+//!    ↓                        ↓ 有Clarifier
+//! Plan                 → 生成问题+audit_log       生成澄清问题
+//!    ↑                    ↓ 无Clarifier
+//! [Constitution→注入]  → load_constitution_prompt() .carpai/constitution.yaml→Plan prompt
+//!    ↓
+//! Act                  → act()                   执行plan中的步骤
+//!    ↓
+//! Evaluate             → evaluate_outcome()      quality_score+should_continue
+//!    ↓ 质量不足
+//! (loop)               → 重新进入Observe (最多5轮)
+//!    ↓ 质量达标
+//! Done                  → 返回OodaOutcome+audit_trail
 //!
 //! 对 CarpAI Enterprise 的价值:
 //!   ① Clarify 条件触发 — 模糊需求才问，减少打断
