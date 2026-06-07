@@ -275,6 +275,7 @@ pub use crate::browser_bridge;
 pub mod openapi;            // OpenAPI 3.0 docs (gRPC + REST endpoints)
 pub mod deployment;         // 🔌 Moso MCP → SSH remote deployment bridge
 pub mod moso_bridge;         // 🔗 Lapce-side: MCP→SSH execution chain
+pub mod dual_client;         // 👥 deepseek-carp + dscarp-lapce shared manager
 pub mod skill_md_loader;    // 📄 mattpocock/skills SKILL.md 兼容层 (20+ skills)
 pub mod org_chart;          // 🏢 paperclipai/paperclip AI公司编排 (Org Chart+预算+心跳)
 pub mod knowledge_graph;    // 🧠 Understand-Anything 知识图谱 (代码→可视化依赖)
