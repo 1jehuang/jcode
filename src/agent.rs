@@ -22,6 +22,7 @@ mod utils;
 pub mod isolation_integration;
 pub mod startup_wiring;
 pub mod remaining_wiring;
+pub mod enterprise_loop;    // 🔄 Enterprise OODA+Evaluate 循环
 
 use self::streaming::{
     send_stream_keepalive_broadcast, send_stream_keepalive_mpsc, stream_keepalive_ticker,
