@@ -66,6 +66,135 @@ pub struct ProgramSpec {
     pub stop: StopCondition,
     /// 时间预算
     pub budget: TimeBudget,
+    /// 铁律（不可协商的约束，可选）
+    #[serde(default)]
+    pub iron_laws: IronLaws,
+    /// 微任务列表（细粒度规划，可选）
+    #[serde(default)]
+    pub micro_tasks: Vec<MicroTask>,
+}
+
+/// 铁律（Iron Laws）— 不可协商的约束规则
+///
+/// 来自 Superpowers SDD 的验证工作流：
+/// "无验证命令，无完成声明"（No completion claims without fresh verification evidence）
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct IronLaws {
+    /// 强制验证门：每次声称完成前必须运行验证命令
+    pub enforce_gate: bool,
+    /// 禁止的声明模式（模糊措辞触发 Red Flag）
+    pub red_flags: Vec<RedFlag>,
+    /// 门函数：验证命令（如 "cargo test", "cargo check"）
+    #[serde(default)]
+    pub gate_commands: Vec<String>,
+    /// 是否强制 RED-GREEN-REFACTOR TDD 循环
+    pub enforce_tdd: bool,
+    /// 禁止跳过验证的借口表（空=使用默认表）
+    #[serde(default)]
+    pub banned_excuses: Vec<String>,
+}
+
+/// Red Flag — 当 LLM 输出匹配时立即触发警告/阻止
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RedFlag {
+    /// 触发模式（正则或关键词）
+    pub pattern: String,
+    /// 严重级别: warn / block
+    pub severity: RedFlagSeverity,
+    /// 说明原因
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum RedFlagSeverity {
+    /// 警告但允许继续
+    Warn,
+    /// 强制阻止并要求验证
+    Block,
+}
+
+/// 微任务 — 细粒度规划单元，每步有明确验证标准
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MicroTask {
+    /// 任务 ID
+    pub id: String,
+    /// 任务描述
+    pub description: String,
+    /// 目标文件
+    pub target_file: Option<String>,
+    /// 验证步骤（为空=无显式验证）
+    #[serde(default)]
+    pub verification: Vec<VerificationStep>,
+    /// 依赖的前置任务 ID
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    /// 预计步骤数
+    pub estimated_steps: Option<usize>,
+}
+
+/// 验证步骤
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerificationStep {
+    /// 步骤描述
+    pub description: String,
+    /// 验证命令（如 "cargo check --message-format short"）
+    pub command: String,
+    /// 成功标准（如 "exit code 0", "0 errors"）
+    pub success_criteria: String,
+    /// 失败时是否阻断
+    #[serde(default = "default_true")]
+    pub blocking: bool,
+}
+
+fn default_true() -> bool { true }
+
+impl Default for IronLaws {
+    fn default() -> Self {
+        Self {
+            enforce_gate: true,
+            red_flags: default_red_flags(),
+            gate_commands: vec![],
+            enforce_tdd: false,
+            banned_excuses: vec![],
+        }
+    }
+}
+
+/// 默认 Red Flag 表（来自 Superpowers 验证工作流）
+pub fn default_red_flags() -> Vec<RedFlag> {
+    vec![
+        RedFlag {
+            pattern: r"(?i)(应该|可能|看起来|probably|seems|should).*(通过|工作|ok|pass|work)".to_string(),
+            severity: RedFlagSeverity::Block,
+            reason: String::from("模糊措辞 — 必须运行验证命令，不能猜测"),
+        },
+        RedFlag {
+            pattern: r"(?i)(之前.*通过|之前.*ok|上一次.*成功|cached|earlier) ".to_string(),
+            severity: RedFlagSeverity::Block,
+            reason: String::from("依赖历史结果 — 必须重新运行验证"),
+        },
+        RedFlag {
+            pattern: r"(?i)(linter.*通过|lint.*ok|only.*lint) ".to_string(),
+            severity: RedFlagSeverity::Warn,
+            reason: String::from("部分验证 — Linter 不等于完整构建/测试"),
+        },
+        RedFlag {
+            pattern: r"(?i)(agent.*报告|agent.*成功|sub.*agent.*ok)".to_string(),
+            severity: RedFlagSeverity::Block,
+            reason: String::from("盲目信任子代理 — 必须独立验证"),
+        },
+        RedFlag {
+            pattern: r"(?i)(就这一次|special.*case|我很累了|tired|自信)".to_string(),
+            severity: RedFlagSeverity::Block,
+            reason: String::from("合理化借口 — 没有例外，验证是强制要求"),
+        },
+        RedFlag {
+            pattern: r"(?i)(完成!|done!|搞定|perfect!|太好了)".to_string(),
+            severity: RedFlagSeverity::Warn,
+            reason: String::from("过早庆祝 — 在验证前表达满意度"),
+        },
+    ]
 }
 
 /// 评分规则

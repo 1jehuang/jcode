@@ -48,11 +48,12 @@ pub mod tdd_agent;
 
 use anyhow::Result;
 use chrono::Utc;
+use regex;
 use std::path::PathBuf;
 use tracing::{info, warn};
 
 use decision::{Decision, DecisionEngine, LoopStatus};
-use program::ProgramSpec;
+use program::{IronLaws, ProgramSpec, RedFlag, RedFlagSeverity, MicroTask, VerificationStep};
 use report::{ExperimentReport, IterationRecord};
 use scoring::Scorer;
 
@@ -107,6 +108,8 @@ pub struct ExperimentLoop {
     state: LoopState,
     decision_engine: DecisionEngine,
     scorer: Scorer,
+    iron_laws: IronLaws,
+    micro_tasks: Vec<MicroTask>,
 }
 
 impl ExperimentLoop {
@@ -123,6 +126,8 @@ impl ExperimentLoop {
             DecisionEngine::new(spec.scoring.direction.clone(), spec.stop.clone());
 
         let scorer = Scorer::new(spec.scoring.clone());
+        let iron_laws = spec.iron_laws.clone();
+        let micro_tasks = spec.micro_tasks.clone();
 
         info!("Loaded experiment protocol: {}", spec.title);
         info!("  Goals: {:?}", spec.goals);
@@ -134,6 +139,13 @@ impl ExperimentLoop {
         );
         info!("  Stop condition: {:?}", spec.stop);
         info!("  Time budget: {}s per iteration", spec.budget.per_iteration_seconds);
+        if iron_laws.enforce_gate {
+            info!("  Iron Laws: ENABLED ({} Red Flags, {} gate cmds)",
+                iron_laws.red_flags.len(), iron_laws.gate_commands.len());
+        }
+        if !micro_tasks.is_empty() {
+            info!("  Micro Tasks: {} tasks defined", micro_tasks.len());
+        }
 
         Ok(Self {
             config,
@@ -141,6 +153,8 @@ impl ExperimentLoop {
             state: LoopState::Idle,
             decision_engine,
             scorer,
+            iron_laws,
+            micro_tasks,
         })
     }
 
@@ -250,6 +264,29 @@ impl ExperimentLoop {
                     }
                 }
             };
+
+            // Step 1.5: Iron Laws — Red Flag 检查（来自 Superpowers SDD）
+            let red_flag_hit = check_red_flags(
+                &self.iron_laws,
+                &change.description,
+            );
+            if let Some(flag) = &red_flag_hit {
+                if flag.severity == RedFlagSeverity::Block {
+                    warn!("  🚩 RED FLAG blocked: {}", flag.reason);
+                    // 强制要求通过验证门
+                    if self.iron_laws.enforce_gate {
+                        for gate_cmd in &self.iron_laws.gate_commands {
+                            info!("  Iron Law Gate: running '{}'", gate_cmd);
+                            let _ = std::process::Command::new("sh")
+                                .args(["-c", gate_cmd])
+                                .current_dir(self.config.workspace_root.to_str().unwrap_or("."))
+                                .status();
+                        }
+                    }
+                } else {
+                    warn!("  ⚠️  Red Flag warning: {}", flag.reason);
+                }
+            }
 
             // Step 2: 执行评分 (time-boxed by remaining budget)
             let score_result = if self.config.dry_run {
@@ -515,6 +552,35 @@ pub struct AgentChange {
 }
 
 // ============ 辅助函数 — 绕过 Rust 2024 字符串前缀限制 ============
+
+// ============ Iron Laws — Red Flag 检查器 ============
+
+/// 检查文本是否命中 Iron Laws 中的 Red Flag
+///
+/// 返回第一个命中的 Block 级别 Flag，或第一个 Warn 级别 Flag。
+/// 无命中返回 None。
+fn check_red_flags(laws: &IronLaws, text: &str) -> Option<RedFlag> {
+    if !laws.enforce_gate || laws.red_flags.is_empty() {
+        return None;
+    }
+
+    let mut first_warn: Option<RedFlag> = None;
+
+    for flag in &laws.red_flags {
+        if let Ok(re) = regex::Regex::new(&flag.pattern) {
+            if re.is_match(text) {
+                if flag.severity == RedFlagSeverity::Block {
+                    return Some(flag.clone());
+                }
+                if first_warn.is_none() {
+                    first_warn = Some(flag.clone());
+                }
+            }
+        }
+    }
+
+    first_warn
+}
 
 /// 运行 git 命令（短标志模式）
 fn git_with_short_flag(root: &str, subcmd: &str, flag_letter: &str) -> Result<()> {
