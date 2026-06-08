@@ -27,5 +27,6 @@ pub mod health_service;
 pub mod skill_service;
 
 pub mod refactor_handlers;
+pub mod joycode_handlers;
 
 pub use server::{grpc_server, grpc_server_with_ctx};

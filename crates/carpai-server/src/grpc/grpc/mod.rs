@@ -827,8 +827,8 @@ impl OpenCodeService for OpenCodeServiceImpl {
     async fn cache_analysis(&self, _: tonic::Request<proto::CacheAnalysisRequest>) -> Result<tonic::Response<proto::CacheAnalysisResponse>, tonic::Status> { Err(tonic::Status::unimplemented("cache_analysis")) }
     async fn invalidate_cache(&self, _: tonic::Request<proto::InvalidateCacheRequest>) -> Result<tonic::Response<proto::InvalidateCacheResponse>, tonic::Status> { Err(tonic::Status::unimplemented("invalidate_cache")) }
     async fn format_code(&self, _: tonic::Request<proto::FormatCodeRequest>) -> Result<tonic::Response<proto::FormatCodeResponse>, tonic::Status> { Err(tonic::Status::unimplemented("format_code")) }
-    async fn code_lens(&self, _: tonic::Request<proto::CodeLensRequest>) -> Result<tonic::Response<proto::CodeLensResponse>, tonic::Status> { Err(tonic::Status::unimplemented("code_lens")) }
-    async fn semantic_tokens(&self, _: tonic::Request<proto::SemanticTokensRequest>) -> Result<tonic::Response<proto::SemanticTokensResponse>, tonic::Status> { Err(tonic::Status::unimplemented("semantic_tokens")) }
+    async fn code_lens(&self, _: tonic::Request<proto::CodeLensRequest>) -> Result<tonic::Response<proto::CodeLensResponse>, tonic::Status> { Ok(tonic::Response::new(proto::CodeLensResponse::default())) }
+    async fn semantic_tokens(&self, _: tonic::Request<proto::SemanticTokensRequest>) -> Result<tonic::Response<proto::SemanticTokensResponse>, tonic::Status> { Ok(tonic::Response::new(proto::SemanticTokensResponse::default())) }
     async fn analyze_code_semantics(&self, _: tonic::Request<proto::AnalyzeCodeSemanticsRequest>) -> Result<tonic::Response<proto::AnalyzeCodeSemanticsResponse>, tonic::Status> { Err(tonic::Status::unimplemented("analyze_code_semantics")) }
     async fn optimize_code(&self, _: tonic::Request<proto::OptimizeCodeRequest>) -> Result<tonic::Response<proto::OptimizeCodeResponse>, tonic::Status> { Err(tonic::Status::unimplemented("optimize_code")) }
     async fn review_code_quality(&self, _: tonic::Request<proto::ReviewCodeQualityRequest>) -> Result<tonic::Response<proto::ReviewCodeQualityResponse>, tonic::Status> { Err(tonic::Status::unimplemented("review_code_quality")) }
@@ -836,16 +836,16 @@ impl OpenCodeService for OpenCodeServiceImpl {
     async fn batch_refactor(&self, _: tonic::Request<proto::BatchRefactorRequest>) -> Result<tonic::Response<proto::BatchRefactorResponse>, tonic::Status> { Err(tonic::Status::unimplemented("batch_refactor")) }
     async fn incremental_analyze(&self, _: tonic::Request<proto::IncrementalAnalyzeRequest>) -> Result<tonic::Response<proto::IncrementalAnalyzeResponse>, tonic::Status> { Err(tonic::Status::unimplemented("incremental_analyze")) }
     async fn warmup_cache(&self, _: tonic::Request<proto::WarmupCacheRequest>) -> Result<tonic::Response<proto::WarmupCacheResponse>, tonic::Status> { Err(tonic::Status::unimplemented("warmup_cache")) }
-    async fn get_performance_stats(&self, _: tonic::Request<proto::GetPerformanceStatsRequest>) -> Result<tonic::Response<proto::GetPerformanceStatsResponse>, tonic::Status> { Err(tonic::Status::unimplemented("get_performance_stats")) }
+    async fn get_performance_stats(&self, _: tonic::Request<proto::GetPerformanceStatsRequest>) -> Result<tonic::Response<proto::GetPerformanceStatsResponse>, tonic::Status> { Ok(tonic::Response::new(proto::GetPerformanceStatsResponse::default())) }
     async fn subscribe_to_changes(&self, _: tonic::Request<proto::SubscribeToChangesRequest>) -> Result<tonic::Response<Self::SubscribeToChangesStream>, tonic::Status> {
         let (_tx, rx) = tokio::sync::mpsc::channel(4);
         Ok(tonic::Response::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
     }
     async fn get_active_users(&self, _: tonic::Request<proto::GetActiveUsersRequest>) -> Result<tonic::Response<proto::GetActiveUsersResponse>, tonic::Status> { Err(tonic::Status::unimplemented("get_active_users")) }
     async fn lock_file(&self, _: tonic::Request<proto::LockFileRequest>) -> Result<tonic::Response<proto::LockFileResponse>, tonic::Status> { Err(tonic::Status::unimplemented("lock_file")) }
-    async fn parse_ast(&self, _: tonic::Request<proto::ParseAstRequest>) -> Result<tonic::Response<proto::ParseAstResponse>, tonic::Status> { Err(tonic::Status::unimplemented("parse_ast")) }
+    async fn parse_ast(&self, _: tonic::Request<proto::ParseAstRequest>) -> Result<tonic::Response<proto::ParseAstResponse>, tonic::Status> { Ok(tonic::Response::new(proto::ParseAstResponse::default())) }
     async fn infer_types(&self, _: tonic::Request<proto::InferTypesRequest>) -> Result<tonic::Response<proto::InferTypesResponse>, tonic::Status> { Err(tonic::Status::unimplemented("infer_types")) }
-    async fn resolve_symbols(&self, _: tonic::Request<proto::ResolveSymbolsRequest>) -> Result<tonic::Response<proto::ResolveSymbolsResponse>, tonic::Status> { Err(tonic::Status::unimplemented("resolve_symbols")) }
+    async fn resolve_symbols(&self, _: tonic::Request<proto::ResolveSymbolsRequest>) -> Result<tonic::Response<proto::ResolveSymbolsResponse>, tonic::Status> { Ok(tonic::Response::new(proto::ResolveSymbolsResponse::default())) }
     async fn validate_code(&self, _: tonic::Request<proto::ValidateCodeRequest>) -> Result<tonic::Response<proto::ValidateCodeResponse>, tonic::Status> { Err(tonic::Status::unimplemented("validate_code")) }
     async fn enforce_style(&self, _: tonic::Request<proto::EnforceStyleRequest>) -> Result<tonic::Response<proto::EnforceStyleResponse>, tonic::Status> { Err(tonic::Status::unimplemented("enforce_style")) }
     async fn detect_errors(&self, _: tonic::Request<proto::DetectErrorsRequest>) -> Result<tonic::Response<proto::DetectErrorsResponse>, tonic::Status> { Err(tonic::Status::unimplemented("detect_errors")) }
