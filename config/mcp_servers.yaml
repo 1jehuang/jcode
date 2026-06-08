@@ -202,17 +202,6 @@ mcp_servers:
     enabled: true
     description: "Strict bug tracking — MeterSphere→Bugzilla→Developer→Fix→Re-test"
 
-  # ── Document Parsing ──
-
-  # Liteparse — Rust-native ultra-fast document parser (LlamaIndex)
-  liteparse:
-    command: python
-    args: ["-m", "liteparse.cli", "parse"]
-    env:
-      LITEPARSE_MODEL_DIR: ${CARPAI_DATA_DIR:-~/.carpai}/liteparse_models
-    enabled: true
-    description: "Rust-based 100x PDF/DOCX/PPTX/XLSX parser — 457pg PDF in 0.78s"
-
 # Global MCP configuration options
 config:
   # Timeout in seconds for MCP tool calls

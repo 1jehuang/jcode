@@ -34,20 +34,19 @@ Agent 基于提取的信息生成 Rust 重构代码
 
 ## 决策
 
-**双重集成: Native Rust crate (推荐) + MCP fallback**:
+**Native Rust crate only — MCP 和 carpai-pdf 已移除**:
 
-| 方式 | 调用路径 | 性能 | 使用场景 |
-|------|---------|:--:|------|
-| Native | `carpai-liteparse` crate → `liteparse::parse_to_text()` | 0 IPC 开销 | 生产环境 (默认) |
-| MCP | Python subprocess → `lit parse file.pdf` | ~1.2s extra | 快速验证 / 降级 |
+| 方式 | 状态 | 原因 |
+|------|:--:|------|
+| `carpai-liteparse` (Native) | ✅ 唯一 | 0 IPC + 0.78s + DOCX/XLSX/PPTX |
+| MCP liteparse | ❌ 移除 | 1.2s overhead + JSON序列化 → 无价值 |
+| carpai-pdf | ❌ 移除 | 仅 PDF + 5s 慢 → 被全面超越 |
 
-**为什么选 Native**:
-- Liteparse 本身就是 Rust 项目 (`cargo add liteparse`)
-- 零 IPC 开销 (无子进程, 无序列化)
-- 大文件共享内存 (不复制)
-- 类型安全 (编译时检查)
-
-carpai-pdf 保留作为极轻量 fallback (不含 OCR)
+**为什么只留 Native**:
+- Liteparse 就是 Rust crate (`cargo add liteparse`)
+- Native 在所有维度都是最优: 速度(0.78s) + 格式(PDF/DOCX/PPTX/XLSX) + 开销(0 IPC)
+- MCP 和 fallback 没有任何 Native 做不到的事
+- 一个依赖比三个依赖更好维护
 
 ## 集成方式
 
