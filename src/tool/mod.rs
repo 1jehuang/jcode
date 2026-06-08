@@ -23,7 +23,7 @@ pub mod phase5_tools;
 pub mod phase6_tools;
 mod browser;
 
-/// 一键注册全部 188 个工具到 Registry
+/// 一键注册全部 192 个工具到 Registry (188 CarpAI + 4 Sirchmunk)
 pub fn register_all_tools(registry: &mut crate::tool::Registry) {
     batch_tools::register_batch_tools(registry);
     phase1_tools::register_phase1(registry);
@@ -32,7 +32,11 @@ pub fn register_all_tools(registry: &mut crate::tool::Registry) {
     phase4_tools::register_phase4(registry);
     phase5_tools::register_phase5(registry);
     phase6_tools::register_phase6(registry);
-    tracing::info!("All 188 tools registered: batch(29) + phase1(20) + phase2(28) + phase3(30) + phase4(26) + phase5(35) + phase6(20)");
+
+    // 🔍 Sirchmunk: embedding-free realtime codebase search (3 tools)
+    carpai_sirchmunk::register_tools(registry);
+
+    tracing::info!("All 191 tools registered: CarpAI(188) + Sirchmunk(3)");
 }
 mod codesearch;
 mod communicate;

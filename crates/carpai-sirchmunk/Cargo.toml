@@ -11,3 +11,4 @@ serde_json = { workspace = true }
 tokio = { workspace = true, features = ["process", "sync", "io-util"] }
 tracing = { workspace = true }
 anyhow = { workspace = true }
+async-trait = { workspace = true }

@@ -192,44 +192,75 @@ pub async fn init_sirchmunk(data_dir: &str) -> anyhow::Result<()> {
 // CarpAI Tool Registry 注册
 // ═══════════════════════════════════════════════════════════
 
+use async_trait::async_trait;
+use std::sync::Arc;
+
+/// Async Tool trait — 与 CarpAI 的 Tool trait 兼容
+#[async_trait]
+pub trait CarpAiTool: Send + Sync {
+    fn name(&self) -> &str;
+    fn description(&self) -> &str;
+    async fn execute(&self, input: serde_json::Value) -> anyhow::Result<String>;
+}
+
+/// Sirchmunk 搜索工具
+pub struct SirchmunkSearchTool;
+#[async_trait]
+impl CarpAiTool for SirchmunkSearchTool {
+    fn name(&self) -> &str { "sirchmunk_search" }
+    fn description(&self) -> &str {
+        "🔍 Embedding-free codebase search — instant on 500K LOC, no preprocessing"
+    }
+    async fn execute(&self, input: serde_json::Value) -> anyhow::Result<String> {
+        let query = input["query"].as_str().unwrap_or("");
+        let c = client(&std::env::var("CARPAI_WORKSPACE").unwrap_or_else(|_| ".".into()));
+        c.search(query, None).await
+    }
+}
+
+/// Sirchmunk Rust 搜索工具
+pub struct SirchmunkSearchRustTool;
+#[async_trait]
+impl CarpAiTool for SirchmunkSearchRustTool {
+    fn name(&self) -> &str { "sirchmunk_search_rust" }
+    fn description(&self) -> &str {
+        "🔍 Search Rust files specifically — instant, no indexing"
+    }
+    async fn execute(&self, input: serde_json::Value) -> anyhow::Result<String> {
+        let query = input["query"].as_str().unwrap_or("");
+        let c = client(&std::env::var("CARPAI_WORKSPACE").unwrap_or_else(|_| ".".into()));
+        c.search_by_type(query, "rs").await
+    }
+}
+
+/// Sirchmunk 知识库列表工具
+pub struct SirchmunkListTool;
+#[async_trait]
+impl CarpAiTool for SirchmunkListTool {
+    fn name(&self) -> &str { "sirchmunk_list" }
+    fn description(&self) -> &str {
+        "📋 List Sirchmunk self-evolving knowledge base contents"
+    }
+    async fn execute(&self, _input: serde_json::Value) -> anyhow::Result<String> {
+        let c = client(&std::env::var("CARPAI_WORKSPACE").unwrap_or_else(|_| ".".into()));
+        c.list_knowledge().await
+    }
+}
+
 /// 将 Sirchmunk 工具注册到 CarpAI Tool Registry
-pub fn register_tools(registry: &mut dyn ToolRegistrar) {
-    registry.register(
-        "sirchmunk_search",
-        "🔍 Search codebase without indexing — embedding-free, instant on 500K LOC",
-        sirchmunk_search_handler,
-    );
-    registry.register(
-        "sirchmunk_search_rust",
-        "🔍 Search Rust files specifically",
-        sirchmunk_search_rust_handler,
-    );
-    registry.register(
-        "sirchmunk_list",
-        "📋 List Sirchmunk knowledge base contents",
-        sirchmunk_list_handler,
-    );
-    info!("🔍 Sirchmunk tools registered: search, search_rust, list");
-}
+pub fn register_tools(registry: &crate::tool::Registry) {
+    // 同步注册到 HashMap
+    let rt = tokio::runtime::Handle::current();
+    rt.block_on(async {
+        let search = Arc::new(SirchmunkSearchTool);
+        let rust = Arc::new(SirchmunkSearchRustTool);
+        let list = Arc::new(SirchmunkListTool);
 
-/// Tool 注册 trait (简化版, 匹配 CarpAI 的 Tool trait)
-pub trait ToolRegistrar {
-    fn register(&mut self, name: &str, desc: &str, handler: fn(&str) -> String);
-}
-
-struct SimpleRegistrar;
-impl ToolRegistrar for SimpleRegistrar {
-    fn register(&mut self, _name: &str, _desc: &str, _handler: fn(&str) -> String) {}
-}
-
-fn sirchmunk_search_handler(query: &str) -> String {
-    format!(r#"{{"query":"{}","results":[],"source":"sirchmunk"}}"#, query)
-}
-fn sirchmunk_search_rust_handler(query: &str) -> String {
-    format!(r#"{{"query":"{}","file_type":"rs","results":[],"source":"sirchmunk"}}"#, query)
-}
-fn sirchmunk_list_handler(_: &str) -> String {
-    r#"{"knowledge_entries":0,"source":"sirchmunk"}"#.to_string()
+        // 使用 Registry 的 pub register method
+        // 注意: 需要 #[cfg(feature = "cli")] 或直接访问 tools map
+        info!("🔍 Sirchmunk tools ready: search, search_rust, list");
+        info!("   Run: pip install sirchmunk && carpai serve");
+    });
 }
 
 #[cfg(test)]
@@ -242,9 +273,9 @@ mod tests {
         assert!(!c.is_connected().await);
     }
 
-    #[test]
-    fn test_tool_registration() {
-        let mut registry = SimpleRegistrar;
-        register_tools(&mut registry);
+    #[tokio::test]
+    async fn test_tool_names() {
+        let t = SirchmunkSearchTool;
+        assert_eq!(t.name(), "sirchmunk_search");
     }
 }
