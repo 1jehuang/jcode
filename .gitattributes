@@ -1,0 +1,20 @@
+# Auto-detect text files and normalize line endings
+* text=auto
+
+# Rust source files
+*.rs text eol=lf
+*.toml text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+
+# Binary files
+*.png binary
+*.mp4 binary
+*.wasm binary
+*.bin binary
+*.ico binary
+
+# Scripts
+*.sh text eol=lf
+*.ps1 text eol=lf
