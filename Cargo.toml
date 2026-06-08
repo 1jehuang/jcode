@@ -587,8 +587,6 @@ pdf = ["dep:carpai-pdf"]
 audit = []           # Auto-mode decision audit trail
 redis = []            # Redis backend for session/memory
 gpu-discovery = []     # GPU discovery for distributed inference
-openapi-ui = ["dep:utoipa-swagger-ui"]  # Swagger UI for API docs
-
 # Claude Code compatibility enhancements
 claude-code-enhanced = []
 
