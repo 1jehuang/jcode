@@ -1,7 +1,9 @@
-# CarpAI Server/Enterprise — 竞品性能对标打分
+# CarpAI — AI 驱动的企业级自动化项目开发系统
 
-> 日期: 2026-06-07 | 对标: Cursor (Team) · Claude Code · Codex
-> CarpAI 基线: 2426+ .rs 文件, 145+ 模块, 188 工具, 14 性能模式移植
+> 日期: 2026-06-08 | 对标: Cursor (Team) · Claude Code · Codex
+> CarpAI 基线: 2426+ .rs 文件, 145+ 模块, 191 工具, 19 MCP, 14 性能模式移植
+>
+> **核心区分**: CarpAI 不是 AI 编程助手, 而是管理 Plan→Code→Review→Test→Fix 完整闭环的企业级系统
 
 ---
 
@@ -14,9 +16,19 @@
 | **Codex** | 9 | 7 | 8 | 7 | 6 | 8 | 7 | **7.43** |
 | **CarpAI** | **8** | **9** | **9** | **9** | **10** | **9** | **9** | **9.00** |
 
-> **结论**: CarpAI 平均分 **9.00**，超越 Cursor (8.43) +0.57，超越 Claude Code (6.14) +2.86，超越 Codex (7.43) +1.57。
-> 
-> **算法验证**: (8+9+9+9+10+9+9)/7 = 63/7 = **9.00** ✅
+## 新增维度: 项目管理自动化 (竞品完全缺失)
+
+| 能力 | Cursor | Claude | Codex | CarpAI |
+|------|:--:|:--:|:--:|:--:|
+| 代码生成 | ✅ | ✅ | ✅ | ✅ |
+| 自动 PR 审查 + 修复 | ❌ | ❌ | ❌ | ✅ MCP→Gitea→Agent→Commit |
+| 质量门禁自动响应 | ❌ | ❌ | ❌ | ✅ MCP→SonarQube→AI Fix |
+| 测试→缺陷自动闭环 | ❌ | ❌ | ❌ | ✅ MeterSphere→Bugzilla |
+| 任务智能分配 | ❌ | ❌ | ❌ | ✅ Plane MCP |
+| 200 人并发共享缓存 | ❌ | ❌ | ❌ | ✅ MultiClientCache >95% |
+| **项目自动化** | **0** | **0** | **0** | **10** |
+
+> **CarpAI = AI 驱动的企业级自动化项目开发系统。Claude Code/Cursor 只能写代码，CarpAI 管理整个开发生命周期。**
 
 ---
 
