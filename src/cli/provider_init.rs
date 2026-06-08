@@ -1,4 +1,4 @@
-﻿use anyhow::Result;
+use anyhow::Result;
 use std::io::{self, IsTerminal, Write};
 use std::sync::Arc;
 
@@ -1022,7 +1022,7 @@ pub async fn login_and_bootstrap_provider(
             disable_subscription_runtime_mode();
             Arc::new(provider::MultiProvider::new())
         }
-        LoginProviderTarget::Carpai => Arc::new(provider::jcode::CarpaiProvider::new()),
+        LoginProviderTarget::Carpai => Arc::new(provider::crate::CarpaiProvider::new()),
         LoginProviderTarget::Claude => {
             disable_subscription_runtime_mode();
             Arc::new(provider::MultiProvider::new())
@@ -1166,7 +1166,7 @@ async fn init_provider_with_options(
     let provider: Arc<dyn provider::Provider> = match choice {
         ProviderChoice::Jcode => {
             init_notice("Using Jcode subscription provider (provider locked)");
-            Arc::new(provider::jcode::CarpaiProvider::new())
+            Arc::new(provider::crate::CarpaiProvider::new())
         }
         ProviderChoice::Claude => {
             disable_subscription_runtime_mode();

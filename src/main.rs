@@ -59,7 +59,7 @@ fn main() -> Result<()> {
             .map(|v| v.to_lowercase() == "true" || v == "1")
             .unwrap_or(false)
         {
-            match jcode::cgroup_isolation::init_cgroups() {
+            match crate::cgroup_isolation::init_cgroups() {
                 Ok(_) => info!("Cgroups v2 initialized successfully"),
                 Err(e) => warn!(
                     "Failed to initialize cgroups: {} (continuing without isolation)",
@@ -77,13 +77,13 @@ fn main() -> Result<()> {
 
     if use_multi_runtime {
         info!("Starting with multi-runtime architecture");
-        jcode::runtime_manager::init_global_runtime_manager()
+        crate::runtime_manager::init_global_runtime_manager()
             .expect("Failed to initialize runtime manager");
 
         // Use API runtime as the entry point
-        if let Some(manager_guard) = jcode::runtime_manager::global_runtime_manager() {
+        if let Some(manager_guard) = crate::runtime_manager::global_runtime_manager() {
             if let Some(manager) = manager_guard.as_ref() {
-                return manager.api_runtime().block_on(async { jcode::run().await });
+                return manager.api_runtime().block_on(async { crate::run().await });
             }
         }
     }
