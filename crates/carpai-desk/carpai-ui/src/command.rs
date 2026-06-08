@@ -600,6 +600,40 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "add_run_debug_config")]
     #[strum(message = "Add Run Debug Config")]
     AddRunDebugConfig,
+
+    // ── CarpAI AI Commands ───────────────────────────────
+
+    #[strum(serialize = "carpai.open_chat")]
+    #[strum(message = "CarpAI: Open Chat Panel")]
+    CarpaiOpenChat,
+
+    #[strum(serialize = "carpai.inline_complete")]
+    #[strum(message = "CarpAI: Trigger Inline Completion")]
+    CarpaiInlineComplete,
+
+    #[strum(serialize = "carpai.refactor_selection")]
+    #[strum(message = "CarpAI: AI Refactor Selection")]
+    CarpaiRefactorSelection,
+
+    #[strum(serialize = "carpai.debug_file")]
+    #[strum(message = "CarpAI: AI Debug Current File")]
+    CarpaiDebugFile,
+
+    #[strum(serialize = "carpai.explain_code")]
+    #[strum(message = "CarpAI: Explain Selected Code")]
+    CarpaiExplainCode,
+
+    #[strum(serialize = "carpai.perf_dashboard")]
+    #[strum(message = "CarpAI: Performance Dashboard")]
+    CarpaiPerfDashboard,
+
+    #[strum(serialize = "carpai.deploy_panel")]
+    #[strum(message = "CarpAI: Remote Deploy Panel")]
+    CarpaiDeployPanel,
+
+    #[strum(serialize = "carpai.format_code")]
+    #[strum(message = "CarpAI: AI Format Code")]
+    CarpaiFormatCode,
 }
 
 #[derive(Clone, Debug)]

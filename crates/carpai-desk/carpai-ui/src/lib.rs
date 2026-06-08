@@ -1,6 +1,7 @@
 pub mod about;
 pub mod ai;
 pub mod alert;
+pub mod carpai_integration;
 pub mod app;
 pub mod carp_bridge;
 pub mod code_action;

@@ -1,0 +1,43 @@
+# CarpAI AI Keybindings
+# 快捷键: Ctrl+J/K/Shift+R/Shift+D/Shift+E/Shift+P/Shift+F
+
+[[keymaps]]
+key = "Ctrl+J"
+command = "carpai.open_chat"
+mode = "i"
+when = "editor_focus"
+
+[[keymaps]]
+key = "Ctrl+K"
+command = "carpai.inline_complete"
+mode = "i"
+when = "editor_focus"
+
+[[keymaps]]
+key = "Ctrl+Shift+R"
+command = "carpai.refactor_selection"
+mode = "n"
+when = "editor_focus"
+
+[[keymaps]]
+key = "Ctrl+Shift+D"
+command = "carpai.debug_file"
+mode = "n"
+when = "editor_focus"
+
+[[keymaps]]
+key = "Ctrl+Shift+E"
+command = "carpai.explain_code"
+mode = "n"
+when = "editor_focus"
+
+[[keymaps]]
+key = "Ctrl+Shift+P"
+command = "carpai.perf_dashboard"
+mode = "n"
+
+[[keymaps]]
+key = "Ctrl+Shift+F"
+command = "carpai.format_code"
+mode = "n"
+when = "editor_focus"
