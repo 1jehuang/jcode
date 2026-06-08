@@ -130,6 +130,16 @@ mcp_servers:
     enabled: true
     description: "Read-only host metadata + deploy templates — no SSH execution"
 
+  # Sirchmunk - Embedding-free realtime codebase search (ModelScope)
+  sirchmunk:
+    command: python
+    args: ["-m", "sirchmunk.mcp.server"]
+    env:
+      SIRCHMUNK_DATA_DIR: ${CARPAI_DATA_DIR:-~/.carpai}/sirchmunk
+      SIRCHMUNK_MAX_DEPTH: "5"
+    enabled: true
+    description: "Embedding-free realtime search — no vector DB, instant on 500K LOC"
+
 # Global MCP configuration options
 config:
   # Timeout in seconds for MCP tool calls
