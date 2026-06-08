@@ -1,0 +1,14 @@
+[package]
+name = "carpai-liteparse"
+version = "0.1.0"
+edition = "2024"
+description = "CarpAI ↔ Liteparse deep Rust integration — native zero-IPC document parsing (replaces MCP subprocess)"
+publish = false
+
+[dependencies]
+liteparse = "2"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+anyhow = { workspace = true }

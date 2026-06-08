@@ -34,10 +34,20 @@ Agent 基于提取的信息生成 Rust 重构代码
 
 ## 决策
 
-**MCP 集成 (非深度 Rust crate)**: 
-- Liteparse 是 Python 包 (`pip install liteparse`)
-- 自带 CLI, 通过 MCP 调用即可
-- 不需要深度 Rust 集成 (carpai-pdf 作为轻量 fallback 已足够)
+**双重集成: Native Rust crate (推荐) + MCP fallback**:
+
+| 方式 | 调用路径 | 性能 | 使用场景 |
+|------|---------|:--:|------|
+| Native | `carpai-liteparse` crate → `liteparse::parse_to_text()` | 0 IPC 开销 | 生产环境 (默认) |
+| MCP | Python subprocess → `lit parse file.pdf` | ~1.2s extra | 快速验证 / 降级 |
+
+**为什么选 Native**:
+- Liteparse 本身就是 Rust 项目 (`cargo add liteparse`)
+- 零 IPC 开销 (无子进程, 无序列化)
+- 大文件共享内存 (不复制)
+- 类型安全 (编译时检查)
+
+carpai-pdf 保留作为极轻量 fallback (不含 OCR)
 
 ## 集成方式
 

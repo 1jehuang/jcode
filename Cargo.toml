@@ -154,6 +154,8 @@ members = [
     "crates/carpai-grpc-client",
     # Sirchmunk 无向量实时搜索 (ModelScope)
     "crates/carpai-sirchmunk",
+    # Liteparse 原生文档解析 (LlamaIndex, 零 IPC)
+    "crates/carpai-liteparse",
 ]
 
 # Workspace 包元数据 (供成员 crate 继承)
