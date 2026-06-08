@@ -1,0 +1,26 @@
+# carpai-desk — CarpAI 桌面端 (Lapce 消化后的产物)
+#
+# Step 2-3: 从 dscarp-lapce 复制 lapce-core/app/proxy/rpc → 重命名 → Step 4: 集成 AI 面板
+#
+# [workspace]
+# members = [
+#     "carpai-editor",
+#     "carpai-ui",
+#     "carpai-lsp-proxy",
+#     "carpai-rpc",
+#     "carpai-ai-panel",
+#     "carpai-plugin-protocol",
+# ]
+#
+# 当前状态: 骨架就绪, Step 2-3 (代码复制+重命名) 待手动执行
+
+[package]
+name = "carpai-desk"
+version = "0.1.0"
+edition = "2024"
+description = "CarpAI Desktop — AI-powered code editor (Lapce integration)"
+publish = false
+
+[[bin]]
+name = "carpai-desk"
+path = "src/main.rs"

@@ -1,0 +1,12 @@
+[package]
+name = "carpai-ai-panel"
+version = "0.1.0"
+edition = "2024"
+description = "CarpAI AI chat panel for carpai-desk — inline completion + perf dashboard + remote deploy"
+publish = false
+
+[dependencies]
+carpai-grpc-client = { path = "../../carpai-grpc-client" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }

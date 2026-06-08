@@ -148,6 +148,8 @@ members = [
     "crates/carpai-media",
     # 计费系统 (Stripe + 用量计费 + 发票)
     "crates/carpai-billing",
+    # gRPC 客户端 SDK (JoyCodeService 51方法)
+    "crates/carpai-grpc-client",
 ]
 
 # Workspace 包元数据 (供成员 crate 继承)

@@ -1,0 +1,17 @@
+[package]
+name = "carpai-grpc-client"
+version = "0.1.0"
+edition = "2024"
+description = "CarpAI gRPC client SDK — JoyCodeService 51 methods for desktop/CLI/clients"
+publish = false
+
+[dependencies]
+tonic = { workspace = true }
+prost = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[build-dependencies]
+tonic-build = { workspace = true }

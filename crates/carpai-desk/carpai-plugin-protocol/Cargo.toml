@@ -1,0 +1,6 @@
+[package]
+name = "carpai-plugin-protocol"
+version = "0.1.0"
+edition = "2024"
+description = "CarpAI plugin trait definition for carpai-desk"
+publish = false
