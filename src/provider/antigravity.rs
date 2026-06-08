@@ -1,4 +1,4 @@
-﻿use super::{EventStream, Provider};
+use super::{EventStream, Provider};
 use crate::auth::antigravity as antigravity_auth;
 use crate::message::{ConnectionPhase, Message, StreamEvent, ToolDefinition};
 use anyhow::{Context, Result};

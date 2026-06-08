@@ -1,4 +1,4 @@
-﻿//! OpenRouter API provider
+//! OpenRouter API provider
 //!
 //! Uses OpenRouter's OpenAI-compatible API to access 200+ models from various providers.
 //! Models are fetched dynamically from the API and cached to disk.

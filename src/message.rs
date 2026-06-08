@@ -1,4 +1,4 @@
-﻿use crate::bus::{BackgroundTaskCompleted, BackgroundTaskProgressEvent, BackgroundTaskStatus};
+use crate::bus::{BackgroundTaskCompleted, BackgroundTaskProgressEvent, BackgroundTaskStatus};
 use base64::Engine as _;
 use regex::Regex;
 use std::collections::HashSet;

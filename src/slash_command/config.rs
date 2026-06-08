@@ -48,7 +48,7 @@ pub(crate) async fn register_env() {
             let a = args.to_string();
             let trimmed = a.trim().to_string();
             if trimmed.is_empty() {
-                let mut vars: Vec<_> = std::env::vars().filter(|(k,_)| k.starts_with("CARPAI")||k.starts_with("JCODE")||k.starts_with("ANTHROPIC")||k.starts_with("OPENAI")).collect();
+                let mut vars: Vec<_> = std::env::vars().filter(|(k,_)| k.starts_with("CARPAI")||k.starts_with(\"carpai\")||k.starts_with("ANTHROPIC")||k.starts_with("OPENAI")).collect();
                 vars.sort_by(|a,b| a.0.cmp(&b.0));
                 eprintln!("\n📋 Env\n");
                 for (k,v) in &vars { eprintln!("  {}={}", k, v); }

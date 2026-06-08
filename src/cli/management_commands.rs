@@ -1,4 +1,4 @@
-﻿//! 管理命令实现 (Management Commands)
+//! 管理命令实现 (Management Commands)
 //!
 //! Claude Code兼容的管理级CLI命令:
 //! - `carpai update` : 更新到最新版本

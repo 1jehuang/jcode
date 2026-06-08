@@ -1,4 +1,4 @@
-﻿//! Import Claude Code sessions into carpai
+//! Import Claude Code sessions into carpai
 //!
 //! This module handles discovering, parsing, and converting Claude Code sessions
 //! so they can be resumed within carpai.

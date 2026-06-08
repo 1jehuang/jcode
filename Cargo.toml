@@ -2,6 +2,8 @@
 name = "carpai"
 version = "1.0.0"
 description = "CarpAI — Enterprise-grade AI Programming Server (Cursor Enterprise / Claude Code Server replacement)"
+# Forked from jcode (v2.2) under Apache-2.0, substantially rewritten.
+# See docs/FORK_ATTRIBUTION.md for full history and modifications.
 license = "Apache-2.0"
 edition = "2024"
 autobins = false

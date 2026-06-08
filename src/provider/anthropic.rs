@@ -1,4 +1,4 @@
-﻿//! Direct Anthropic API provider
+//! Direct Anthropic API provider
 //!
 //! Uses the Anthropic Messages API directly without the Python SDK.
 //! This provides better control and eliminates the Python dependency.

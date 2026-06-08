@@ -1,4 +1,4 @@
-﻿use super::{EventStream, Provider};
+use super::{EventStream, Provider};
 use crate::auth::gemini as gemini_auth;
 use crate::message::{ConnectionPhase, Message, Role, StreamEvent, ToolDefinition};
 use anyhow::{Context, Result};

@@ -1,4 +1,4 @@
-﻿//! 智能代码补全集成层
+//! 智能代码补全集成层
 //!
 //! 将 carpai-completion crate 的 5 个子系统接入 Agent 主循环:
 //! - StreamingPrefetcher: 流式预取下一段代码

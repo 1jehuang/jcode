@@ -1,4 +1,4 @@
-﻿use super::{EventStream, Provider};
+use super::{EventStream, Provider};
 use crate::auth::{claude as claude_auth, oauth};
 use crate::message::{ContentBlock, Message, Role, StreamEvent, ToolDefinition};
 use anyhow::{Context, Result};

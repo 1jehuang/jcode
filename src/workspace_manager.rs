@@ -1,4 +1,4 @@
-﻿//! Multi-project workspace management for carpai.
+//! Multi-project workspace management for carpai.
 //!
 //! This module provides workspace-aware project management, allowing carpai to
 //! work with multiple projects simultaneously within a unified workspace context.
