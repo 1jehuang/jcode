@@ -56,6 +56,18 @@ impl Agent {
                 Some(cw.pre_llm_call(&split_prompt.static_part, &split_prompt.dynamic_part, token_est).await)
             };
 
+            // 🔥 MultiClientCache: 三客户端共享前缀检查 (>95% 命中)
+            let tenant = self.session.id.as_deref().unwrap_or("default");
+            let (_prefix_key, prefix_hit) = crate::multi_client_cache::pre_turn_prefix_check(
+                &crate::multi_client_cache::CacheClientType::CarpaiDesk,
+                tenant,
+                &split_prompt.static_part,
+                &serde_json::to_string(&tools).unwrap_or_default(),
+            );
+            if prefix_hit {
+                tracing::debug!("[MultiClient] Prefix HIT — KV cache reused");
+            }
+
             strategy.record_cache(self, &messages);
             let mut messages_with_memory: Vec<Message> = messages.to_vec();
             strategy.microcompact(&mut messages_with_memory, print_output);

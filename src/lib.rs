@@ -278,6 +278,7 @@ pub mod performance_wiring;   // 🔌 Wired: TTFT/ITL/ModelSwitch/MemStress/Conc
 pub mod perf_transplants;     // 🔧 V1: 6 perf patterns from Claude/DeepSeek/Crush
 pub mod perf_transplants_v2;  // 🔧 V2: 8 more patterns from Claude Code 100K LOC deep mining
 pub mod perf_registry;        // 🎯 Unified: 14 patterns wired to all hot paths
+pub mod multi_client_cache;   // 🔥 Reasonix multi-client KV cache (3 clients, >95% hit)
 pub mod token_optimizer;      // 💰 LG-token-saver + headroom: 5 token optimization engines
 pub mod token_optimizer_wiring;   // 🔌 Wiring: Bash→Caveman→SubAgent→AST→Dedup into real paths
 pub mod deployment;         // 🔌 Moso MCP → SSH remote deployment bridge

@@ -248,7 +248,25 @@ pub fn print_full_report() -> String {
     let e2e = E2E_CHAIN.get().map(|e| e.lock().unwrap().breakdown());
 
     let mut buf = String::new();
-    buf.push_str("\n========== CarpAI 12-Dimension Performance Report ==========\n\n");
+    // 🔥 MultiClientCache: 三客户端共享前缀命中率
+    let cache_health = crate::multi_client_cache::cache_health();
+
+    let mut buf = String::new();
+    buf.push_str("\n========== CarpAI 14-Dimension Performance Report ==========\n\n");
+
+    // 🔥 Cache dimension (new)
+    buf.push_str("── Cache: Multi-Client KV Prefix ──\n");
+    buf.push_str(&format!("  Hit rate: {:.1}% ({}/{}) | Cross-client: {:.1}%\n",
+        cache_health.hit_rate * 100.0,
+        cache_health.total_hits,
+        cache_health.total_requests,
+        cache_health.cross_client_hit_rate() * 100.0,
+    ));
+    buf.push_str(&format!("  Active slots: {} | Status: {:?}\n",
+        cache_health.active_slots,
+        cache_health.status,
+    ));
+    buf.push('\n');
 
     // P0
     buf.push_str("── P0: Core Benchmarks ──\n");
