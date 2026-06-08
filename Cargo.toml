@@ -197,7 +197,7 @@ tower = "0.5"
 tonic-health = "0.11"
 async-stripe = { version = "0.39", default-features = false, features = ["runtime-tokio-hyper"] }
 utoipa = { version = "5", features = ["axum_extras", "chrono"] }
-utoipa-swagger-ui = { version = "8", optional = true }
+utoipa-swagger-ui = { version = "8" }
 
 [lib]
 name = "carpai"
