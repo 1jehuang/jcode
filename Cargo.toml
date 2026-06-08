@@ -152,6 +152,8 @@ members = [
     "crates/carpai-billing",
     # gRPC 客户端 SDK (JoyCodeService 51方法)
     "crates/carpai-grpc-client",
+    # Sirchmunk 无向量实时搜索 (ModelScope)
+    "crates/carpai-sirchmunk",
 ]
 
 # Workspace 包元数据 (供成员 crate 继承)

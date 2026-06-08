@@ -1,0 +1,13 @@
+[package]
+name = "carpai-sirchmunk"
+version = "0.1.0"
+edition = "2024"
+description = "CarpAI ↔ Sirchmunk integration — embedding-free realtime codebase search (ModelScope)"
+publish = false
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["process", "sync", "io-util"] }
+tracing = { workspace = true }
+anyhow = { workspace = true }
