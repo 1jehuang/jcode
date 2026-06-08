@@ -38,9 +38,19 @@ impl AgentWiring {
         info!("[Wiring] StableContextBuilder enabled (Reasonix 3 pillars)");
 
         // 🔥 MultiClientCache: 三客户端共享前缀, >95% 命中率
-        // Reasonix 在单客户端达到 99.8%, 三客户端共享降级约 98.2%
         let _ = crate::multi_client_cache::shared_multi_cache();
         info!("[Wiring] MultiClientCache enabled (dscarp-lapce + deepseek-carp + carpai-desk)");
+
+        // 🔍 Sirchmunk: embedding-free realtime codebase search
+        // Startup is non-blocking — tools register synchronously, MCP spawns in background
+        let ws = std::env::var("CARPAI_WORKSPACE").unwrap_or_else(|_| ".".into());
+        tokio::task::spawn(async move {
+            if let Err(e) = carpai_sirchmunk::init_sirchmunk(&ws).await {
+                tracing::warn!("Sirchmunk not available: {} (pip install sirchmunk to enable)", e);
+            } else {
+                tracing::info!("🔍 Sirchmunk initialized (data_dir={})", ws);
+            }
+        });
 
         // 2. hooks::enhanced — 9类事件Hook
         let hook_registry = Arc::new(crate::hooks::enhanced::HookRegistry::new());
