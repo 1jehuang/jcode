@@ -1,5 +1,8 @@
-# CarpAI 学生团队配置模板 (200-300 人)
+# CarpAI v2.0 预告 — 学生团队配置模板 (200-300 人)
 # 使用方法: cp config/student_team.yaml ~/.carpai/student_team.yaml
+#
+# ⚠️ 此配置为 v2.0 预览，当前 v1.0 尚未启用 Gitea/SonarQube/MeterSphere/Plane/Bugzilla 集成
+# v2.0 目标: AI 驱动的企业级自动化项目开发系统
 
 student_team:
   size: 200
