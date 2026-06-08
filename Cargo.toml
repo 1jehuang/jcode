@@ -200,6 +200,7 @@ tonic-health = "0.11"
 async-stripe = { version = "0.39", default-features = false, features = ["runtime-tokio-hyper"] }
 utoipa = { version = "5", features = ["axum_extras", "chrono"] }
 utoipa-swagger-ui = { version = "8" }
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }
 
 [lib]
 name = "carpai"
@@ -433,6 +434,7 @@ carpai-experiment-loop = { path = "crates/carpai-experiment-loop" }
 carpai-ide-integration = { path = "crates/carpai-ide-integration" }
 carpai-cli = { path = "crates/carpai-cli" }
 carpai-sirchmunk = { path = "crates/carpai-sirchmunk" }
+carpai-liteparse = { path = "crates/carpai-liteparse" }
 carpai-sandbox = { path = "crates/carpai-sandbox" }
 carpai-session-persist = { path = "crates/carpai-session-persist" }
 carpai-build-engine = { path = "crates/carpai-build-engine" }
