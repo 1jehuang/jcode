@@ -140,6 +140,16 @@ mcp_servers:
     enabled: true
     description: "Embedding-free realtime search — no vector DB, instant on 500K LOC"
 
+  # ── Alibaba Open Code Review — deterministic + LLM hybrid ──
+  open-code-review:
+    command: npx
+    args: ["@alibaba-group/open-code-review", "review", "--format", "json"]
+    env:
+      OCR_MODEL: ${OCR_MODEL:-deepseek-coder}
+      OCR_API_KEY: ${AI_API_KEY}
+    enabled: true
+    description: "Alibaba OCR — 2yr production, millions of defects caught, git-diff aware"
+
   # ── Student Team Agile Toolchain (200-300 students) ──
 
   # Gitea — lightweight Git platform + Actions CI
