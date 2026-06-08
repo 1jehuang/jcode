@@ -140,6 +140,58 @@ mcp_servers:
     enabled: true
     description: "Embedding-free realtime search — no vector DB, instant on 500K LOC"
 
+  # ── Student Team Agile Toolchain (200-300 students) ──
+
+  # Gitea — lightweight Git platform + Actions CI
+  gitea:
+    command: docker
+    args: ["exec", "gitea", "gitea", "actions", "runner"]
+    env:
+      GITEA_INSTANCE_URL: ${GITEA_URL:-http://gitea:3000}
+      GITEA_RUNNER_REGISTRATION_TOKEN: ${GITEA_TOKEN}
+    enabled: true
+    description: "Lightweight Git + CI/CD — Gitea Actions compatible with GitHub syntax"
+
+  # SonarQube CE — multi-language code quality gate
+  sonarqube:
+    command: python
+    args: ["-m", "sonarqube.mcp.server"]
+    env:
+      SONARQUBE_URL: ${SONARQUBE_URL:-http://sonarqube:9000}
+      SONARQUBE_TOKEN: ${SONARQUBE_TOKEN}
+    enabled: true
+    description: "Multi-language static analysis — Rust/C++/TS/Python quality gate"
+
+  # MeterSphere v3 — automated test platform
+  metersphere:
+    command: python
+    args: ["-m", "metersphere.mcp.server"]
+    env:
+      METERSPHERE_URL: ${METERSPHERE_URL:-http://metersphere:8081}
+      METERSPHERE_TOKEN: ${METERSPHERE_TOKEN}
+    enabled: true
+    description: "API automation + UI test + performance testing"
+
+  # Plane — modern agile project management
+  plane:
+    command: python
+    args: ["-m", "plane.mcp.server"]
+    env:
+      PLANE_URL: ${PLANE_URL:-http://plane:8080}
+      PLANE_API_KEY: ${PLANE_API_KEY}
+    enabled: true
+    description: "Sprint planning + Kanban + issue tracking for 200+ students"
+
+  # Bugzilla — strict bug lifecycle tracking
+  bugzilla:
+    command: python
+    args: ["-m", "bugzilla.mcp.server"]
+    env:
+      BUGZILLA_URL: ${BUGZILLA_URL:-http://bugzilla:8080}
+      BUGZILLA_API_KEY: ${BUGZILLA_API_KEY}
+    enabled: true
+    description: "Strict bug tracking — MeterSphere→Bugzilla→Developer→Fix→Re-test"
+
 # Global MCP configuration options
 config:
   # Timeout in seconds for MCP tool calls

@@ -1,0 +1,74 @@
+# CarpAI 学生团队配置模板 (200-300 人)
+# 使用方法: cp config/student_team.yaml ~/.carpai/student_team.yaml
+
+student_team:
+  size: 200
+  organization: "SmartCity-Lab"
+
+  # 代码仓库
+  repos:
+    - name: smart-city-backend
+      tech: rust
+      ci_config: .gitea/workflows/ci.yml
+      sonarqube_project: smart-city-backend
+    - name: smart-city-frontend
+      tech: typescript
+      ci_config: .gitea/workflows/ci.yml
+      sonarqube_project: smart-city-frontend
+    - name: smart-city-ai-engine
+      tech: python
+      ci_config: .gitea/workflows/python-ci.yml
+
+  # 质量门禁
+  quality_gates:
+    sonarqube:
+      url: http://sonarqube:9000
+      min_coverage: 80
+      blocker_action: auto_lock_pr    # blocker 级别自动锁定 PR
+    rust_lint:
+      cargo_clippy: true
+      deny_warnings: true
+    cpp_sanitizers:
+      address: true
+      undefined: true
+
+  # 测试平台
+  testing:
+    metersphere:
+      url: http://metersphere:8081
+      auto_regression: true
+      notify_on_failure: true
+
+  # 项目管理
+  project_mgmt:
+    plane:
+      url: http://plane:8080
+    bugzilla:
+      url: http://bugzilla:8080
+
+  # 缓存集群 (替代 Redis)
+  cache:
+    kvrocks_nodes: ["kvrocks-1:6379", "kvrocks-2:6379"]
+    tair_cluster: tair://cluster:6379
+    max_connections: 500
+
+  # AI 模型路由
+  ai_models:
+    default: deepseek-coder
+    fallback_chain:
+      - model: qwen-max
+        for: [chinese_docs, frontend_code]
+      - model: glm-4
+        for: [academic_paper, translation]
+      - model: kimi
+        for: [long_code_review]
+      - model: llama-cpp
+        for: [offline, privacy_sensitive]
+        endpoint: http://localhost:8080
+
+  # 学生权限限制
+  limits:
+    max_requests_per_student_per_hour: 30
+    max_tokens_per_student_per_day: 50000
+    allowed_tools: [read, write, edit, grep, ls, bash, git]
+    blocked_tools: [deploy, sudo, rm_rf]
