@@ -9,8 +9,10 @@ pub mod multi_tenant;
 pub mod quota;
 pub mod audit;
 pub mod node;
+pub mod cache_warming;
 
 pub use multi_tenant::{TenantContext, TenantExtractor};
 pub use quota::{UsageQuota, QuotaTracker, QuotaEnforcer};
 pub use audit::{AuditLog, AuditWriter};
 pub use node::{NodeManager, NodeInfo, NodeStatus};
+pub use cache_warming::{CacheWarmingEngine, warming_engine, init_cache_warming};

@@ -192,6 +192,11 @@ impl EnterpriseServer {
             info!("💳 Stripe 未配置 — 使用免费模式 (PLAN_FREE)");
         }
 
+        // 🔥 Server-side KV Cache warming — 跨重启前缀持久化
+        crate::enterprise::init_cache_warming().await;
+        let (warm_count, warm_hits) = crate::enterprise::warming_engine().warm_hit_stats().await;
+        info!("🔥 Cache warming: {} warm prefixes loaded, {} total hits restored", warm_count, warm_hits);
+
         let state = Arc::new(EnterpriseServerState {
             config: config.clone(),
             jwt_manager,
