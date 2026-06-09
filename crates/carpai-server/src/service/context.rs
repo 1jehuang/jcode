@@ -86,7 +86,7 @@ impl ServerContext {
     /// This is used when gRPC services need a context but full initialization
     /// is not required.
     pub fn default_for_test() -> Self {
-        use carpai_core::mock::{self, tool_executor::MockToolExecutor};
+        use carpai_core::mock;
         let agent_ctx = mock::build_mock_agent_context();
 
         Self {

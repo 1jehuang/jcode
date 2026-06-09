@@ -20,13 +20,30 @@ use std::sync::Arc;
 
 /// Build a complete mock AgentContext for testing
 pub fn build_mock_agent_context() -> AgentContext {
+    // Minimal AllowAllAuth provider
+    use crate::auth::{AuthProvider, AuthError, AuthToken, UserInfo, UserTier, Permission};
+    struct AllowAllAuth;
+    #[async_trait::async_trait]
+    impl AuthProvider for AllowAllAuth {
+        async fn verify_token(&self, _: &str) -> Result<UserInfo, AuthError> {
+            Ok(UserInfo { user_id: "mock".into(), username: "mock".into(), display_name: None, roles: vec![], tier: UserTier::Free, expires_at: u64::MAX, metadata: Default::default() })
+        }
+        async fn authenticate(&self, _: &str, _: &str) -> Result<AuthToken, AuthError> {
+            Ok(AuthToken { access_token: "mock".into(), refresh_token: "mock".into(), token_type: "Bearer".into(), expires_in: 3600 })
+        }
+        async fn check_permission(&self, _: &str, _: &Permission) -> Result<bool, AuthError> { Ok(true) }
+        async fn refresh_token(&self, _: &str) -> Result<AuthToken, AuthError> {
+            Ok(AuthToken { access_token: "mock".into(), refresh_token: "mock".into(), token_type: "Bearer".into(), expires_in: 3600 })
+        }
+    }
     AgentContextBuilder::new(AppConfig::default())
-        .with_sessions(Arc::new(session_store::MockSessionStore::default()))
+        .with_session_store(Arc::new(session_store::MockSessionStore::default()))
         .with_tools(Arc::new(tool_executor::MockToolExecutor::default()))
         .with_inference(Arc::new(inference::MockInferenceBackend))
         .with_fs(Arc::new(filesystem::MockFileSystem::new()))
         .with_events(Arc::new(event_bus::MockEventBus::default()))
         .with_memory(Arc::new(memory::MockMemoryBackend::default()))
+        .with_auth(Arc::new(AllowAllAuth))
         .build()
         .expect("Mock AgentContext assembly")
 }
