@@ -137,7 +137,10 @@ impl ToolService for ToolServiceImpl {
             .map(|t| ToolDefinition {
                 name: t.name.clone(),
                 description: t.description.clone(),
-                schema: Some(t.input_schema.to_string()),
+                schema: t.input_schema.to_string(),
+                category: String::new(),
+                requires_approval: false,
+                tags: Vec::new(),
             })
             .collect();
 
@@ -159,6 +162,9 @@ impl ToolService for ToolServiceImpl {
                 name: t.name.clone(),
                 description: t.description.clone(),
                 schema: t.input_schema.to_string(),
+                category: String::new(),
+                requires_approval: false,
+                tags: Vec::new(),
             })),
             None => Err(Status::not_found(format!(
                 "Tool '{}' not found", req.tool_name
