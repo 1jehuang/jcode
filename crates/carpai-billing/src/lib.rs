@@ -9,7 +9,6 @@
 
 pub mod types;
 pub mod plans;
-pub mod stripe;
 pub mod metering;
 pub mod invoice;
 
@@ -21,5 +20,4 @@ pub use types::{
 pub use plans::{PLAN_ENTERPRISE, PLAN_FREE, PLAN_PRO};
 pub use types::PlanTier;
 pub use metering::MeteringEngine;
-pub use stripe::BillingClient;
 pub use invoice::InvoiceGenerator;

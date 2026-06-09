@@ -15,7 +15,7 @@ use crate::enterprise::{
 };
 use crate::adapters::{ParallaxAdapter, RufloAdapter};
 use carpai_billing::{
-    BillingClient, MeteringEngine, InvoiceGenerator,
+    MeteringEngine, InvoiceGenerator,
     SubscriptionPlan, PLAN_FREE, plans,
 };
 use carpai_core::completion::cache_aware::PrefixSnapshot;
