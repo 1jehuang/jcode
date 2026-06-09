@@ -36,9 +36,11 @@ pub fn build_mock_agent_context() -> AgentContext {
         async fn refresh_token(&self, _: &str) -> Result<AuthToken, AuthError> {
             Ok(AuthToken { access_token: "mock".into(), refresh_token: "mock".into(), token_type: "Bearer".into(), expires_in: 3600 })
         }
+        async fn revoke_token(&self, _: &str) -> Result<(), AuthError> { Ok(()) }
+        fn validate_api_key_format(&self, _: &str) -> bool { true }
     }
     AgentContextBuilder::new(AppConfig::default())
-        .with_session_store(Arc::new(session_store::MockSessionStore::default()))
+        .with_sessions(Arc::new(session_store::MockSessionStore::default()))
         .with_tools(Arc::new(tool_executor::MockToolExecutor::default()))
         .with_inference(Arc::new(inference::MockInferenceBackend))
         .with_fs(Arc::new(filesystem::MockFileSystem::new()))
