@@ -96,11 +96,15 @@ impl SessionService for SessionServiceImpl {
     ) -> Result<Response<ListSessionsResponse>, Status> {
         let store = self.store.read().await;
         let sessions: Vec<SessionResponse> = store.values().map(Self::to_response).collect();
-        let total = sessions.len() as u32;
+        let total = sessions.len() as i32;
+        let limit = 100i32;
+        let offset = 0i32;
 
         Ok(Response::new(ListSessionsResponse {
             sessions,
             total,
+            limit,
+            offset,
         }))
     }
 
