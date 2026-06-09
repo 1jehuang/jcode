@@ -121,9 +121,9 @@ impl ToolService for ToolServiceImpl {
                 Ok(Response::new(ExecuteToolResponse {
                     success: false,
                     output: e.clone(),
-                    error: Some(e),
+                    error: Some(e.clone()),
                     duration_ms: 0,
-                    metadata: std::collections::HashMap::from([("error".to_string(), e.to_string())]),
+                    metadata: std::collections::HashMap::from([("error".to_string(), e)]),
                 }))
             }
         }
