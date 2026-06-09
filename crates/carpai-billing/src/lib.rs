@@ -18,7 +18,8 @@ pub use types::{
     BillingPeriod, Invoice, InvoiceStatus, MeteredUsage, PaymentMethod, Subscription,
     SubscriptionPlan, SubscriptionStatus, UsageCostBreakdown,
 };
-pub use plans::{PlanTier, PLAN_ENTERPRISE, PLAN_FREE, PLAN_PRO};
+pub use plans::{PLAN_ENTERPRISE, PLAN_FREE, PLAN_PRO};
+pub use types::PlanTier;
 pub use metering::MeteringEngine;
 pub use stripe::BillingClient;
 pub use invoice::InvoiceGenerator;
