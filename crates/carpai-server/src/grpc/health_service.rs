@@ -9,7 +9,7 @@ use tonic::{Request, Response, Status};
 use tracing::info;
 use futures::StreamExt;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct HealthServiceImpl;
 
 #[tonic::async_trait]

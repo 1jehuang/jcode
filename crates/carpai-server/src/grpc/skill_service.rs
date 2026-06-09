@@ -12,7 +12,7 @@ use crate::grpc::carpai::skill::{
 use std::time::Instant;
 
 /// 服务端 Skills 实现
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct SkillServiceImpl;
 
 /// 内置技能注册表（可扩展）

@@ -27,7 +27,7 @@ use tracing::info;
 type GrpcCacheRegistry = Arc<RwLock<HashMap<String, PrefixSnapshot>>>;
 
 /// Agent service implementation that delegates to carpai-core
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AgentServiceImpl {
     /// Server context containing the AgentContext
     ctx: Arc<ServerContext>,
