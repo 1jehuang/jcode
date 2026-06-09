@@ -103,11 +103,11 @@ impl Default for MeteringEngine {
 
 /// Calculate cost for token usage based on model pricing
 pub fn calculate_cost(model_name: &str, prompt_tokens: u64, completion_tokens: u64) -> f64 {
-    let (prompt_price, completion_price) = MODEL_PRICING
+    let (_name, prompt_price, completion_price) = MODEL_PRICING
         .iter()
         .find(|(name, _, _)| *name == model_name)
         .copied()
-        .unwrap_or((0.001, 0.002)); // Default pricing
+        .unwrap_or(("default", 0.001, 0.002)); // Default pricing
 
     let prompt_cost = (prompt_tokens as f64 / 1000.0) * prompt_price;
     let completion_cost = (completion_tokens as f64 / 1000.0) * completion_price;

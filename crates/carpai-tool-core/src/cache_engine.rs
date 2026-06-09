@@ -213,7 +213,7 @@ impl CacheWarmer {
         files: &[(String, String)],
     ) {
         if !self.enabled { return; }
-        if let Some(ref builder) = self.builder {
+        if let Some(ref _builder) = self.builder {
             // 构建器是 Arc, 需要可变引用
             // 在实际实现中, 应使用内部可变性
             info!("[CacheWarmer] Warming {} project files", files.len());
