@@ -65,14 +65,12 @@ fn init_otel_tracer(
         .build()?;
 
     let provider = SdkTracerProvider::builder()
-        .with_batch_exporter(exporter, opentelemetry_sdk::runtime::TokioCurrentThread)
+        .with_simple_exporter(exporter)
         .with_sampler(Sampler::AlwaysOn)
         .with_id_generator(RandomIdGenerator::default())
         .with_resource(
             opentelemetry_sdk::Resource::new(vec![
-                opentelemetry::KeyValue::new(
-                    opentelemetry_semantic_conventions::resource::SERVICE_NAME,
-                    service_name.to_string(),
+                opentelemetry::KeyValue::new("service.name", service_name.to_string()),
                 ),
                 opentelemetry::KeyValue::new(
                     "carpai.version",
