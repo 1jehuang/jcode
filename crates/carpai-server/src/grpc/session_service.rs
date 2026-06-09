@@ -141,7 +141,7 @@ impl SessionService for SessionServiceImpl {
     }
 }
 
-/// Create session service
-pub fn create_session_service() -> SessionServiceServer<SessionServiceImpl> {
+/// Create session service  
+pub fn create_session_service() -> impl tonic::server::NamedService {
     SessionServiceServer::new(SessionServiceImpl::new())
 }
