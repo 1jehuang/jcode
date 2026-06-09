@@ -114,7 +114,7 @@ impl Default for ServerConfig {
                 max_connections: default_max_connections(),
             },
             redis: None,
-            jwt_secret: "dev-secret-change-in-production".into(),
+            jwt_secret: "carpai-dev-secret-change-in-production".into(),
             jwt_expiry_hours: default_jwt_expiry(),
             multi_tenant: false,
             default_tenant_id: default_tenant(),
