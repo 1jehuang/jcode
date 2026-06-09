@@ -3,7 +3,7 @@
 use crate::types::{PlanTier, SubscriptionPlan, UsageLimits};
 
 /// Free plan — 5 users, 500K tokens/month, 10 RPM
-pub static PLAN_FREE: SubscriptionPlan = SubscriptionPlan {
+pub const PLAN_FREE: SubscriptionPlan = SubscriptionPlan {
     id: "plan_free",
     name: "Free",
     tier: PlanTier::Free,
@@ -28,7 +28,7 @@ pub static PLAN_FREE: SubscriptionPlan = SubscriptionPlan {
 };
 
 /// Pro plan — 25 users, 5M tokens/month, 60 RPM
-pub static PLAN_PRO: SubscriptionPlan = SubscriptionPlan {
+pub const PLAN_PRO: SubscriptionPlan = SubscriptionPlan {
     id: "plan_pro",
     name: "Pro",
     tier: PlanTier::Pro,
@@ -59,7 +59,7 @@ pub static PLAN_PRO: SubscriptionPlan = SubscriptionPlan {
 };
 
 /// Enterprise plan — unlimited users, custom tokens, custom RPM
-pub static PLAN_ENTERPRISE: SubscriptionPlan = SubscriptionPlan {
+pub const PLAN_ENTERPRISE: SubscriptionPlan = SubscriptionPlan {
     id: "plan_enterprise",
     name: "Enterprise",
     tier: PlanTier::Enterprise,
@@ -105,7 +105,7 @@ pub fn get_plan(plan_id: &str) -> Option<&'static SubscriptionPlan> {
     }
 }
 
-/// All available plans
-pub fn all_plans() -> Vec<&'static SubscriptionPlan> {
-    vec![&PLAN_FREE, &PLAN_PRO, &PLAN_ENTERPRISE]
+/// All available plans (returns owned clones — safe for any context)
+pub fn all_plans() -> Vec<SubscriptionPlan> {
+    vec![PLAN_FREE.clone(), PLAN_PRO.clone(), PLAN_ENTERPRISE.clone()]
 }
