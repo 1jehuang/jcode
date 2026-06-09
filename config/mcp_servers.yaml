@@ -3,6 +3,16 @@
 # Reference: CarpAI config/mcp_servers.yaml
 
 mcp_servers:
+  # Google Workspace CLI — Gmail, Drive, Docs, Sheets, Calendar
+  # 100+ skills, Rust-based, MCP built-in
+  gws:
+    command: gws
+    args: ["serve"]
+    env:
+      GWS_AUTH_TOKEN: ${GWS_AUTH_TOKEN}
+    enabled: true
+    description: "Google Workspace — Gmail/Drive/Docs/Sheets/Calendar via MCP"
+
   # GitHub - PR review, issue tracking, code browsing
   github:
     command: python
