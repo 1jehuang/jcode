@@ -1,0 +1,15 @@
+# CarpAI Server Configuration
+# Copy to /etc/carpai/server.toml or set CARPAI_CONFIG env var
+
+listen_addr = "0.0.0.0"
+port = 8080
+jwt_secret = "carpai-dev-secret-change-in-production"
+jwt_expiry_hours = 24
+
+# Development mode: TLS/RateLimit/Redis disabled (production enable these)
+rate_limit_enabled = false
+rate_limit_rpm = 60
+
+[database]
+url = "postgres://localhost/carpai"
+max_connections = 20
