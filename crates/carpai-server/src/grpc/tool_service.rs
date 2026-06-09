@@ -104,7 +104,7 @@ impl ToolService for ToolServiceImpl {
             )));
         }
 
-        let args: serde_json::Value = req.arguments.clone().unwrap_or(serde_json::Value::Null);
+        let args: serde_json::Value = serde_json::from_str(&req.arguments).unwrap_or(serde_json::Value::Null);
         match execute_builtin(&req.tool_name, &args).await {
             Ok(output) => {
                 info!("Tool '{}' executed successfully", req.tool_name);

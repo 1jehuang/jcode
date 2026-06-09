@@ -63,7 +63,13 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 opentelemetry = "0.27"
 opentelemetry-otlp = "0.27"
+opentelemetry_sdk = "0.27"
+opentelemetry-semantic-conventions = "0.16"
+tracing-opentelemetry = "0.28"
 prometheus-client = "0.22"
+walkdir = "2"
+tree-sitter = "0.24"
+tree-sitter-rust = "0.23"
 
 # Utilities
 anyhow = "1"

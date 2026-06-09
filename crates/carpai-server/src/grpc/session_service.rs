@@ -38,10 +38,10 @@ impl SessionServiceImpl {
 
     fn to_response(rec: &SessionRecord) -> SessionResponse {
         SessionResponse {
-            session_id: rec.id.clone(),
-            name: rec.name.clone(),
-            created_at: rec.created_at as i64,
-            updated_at: rec.updated_at as i64,
+            id: rec.id.clone(),
+            title: rec.name.clone(),
+            created_at: rec.created_at.to_string(),
+            updated_at: rec.updated_at.to_string(),
             metadata: rec.metadata.clone(),
         }
     }
@@ -63,7 +63,7 @@ impl SessionService for SessionServiceImpl {
 
         let record = SessionRecord {
             id: id.clone(),
-            name: req.name,
+            title: req.title,
             created_at: now,
             updated_at: now,
             metadata: req.metadata,

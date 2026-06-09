@@ -92,7 +92,7 @@ impl AgentService for AgentServiceImpl {
             // 🔥 Server-side warming: register prefix for multi-client reuse
             let engine = crate::enterprise::warming_engine();
             let prefix_hash = &snapshot.prefix_hash;
-            let client = req_model; // client identifier
+            let client = &session_id; // client identifier
             let bytes = req.messages.iter().map(|m| m.content.len()).sum::<usize>();
             let is_new = engine.register_prefix(prefix_hash, client, bytes).await;
             if is_new {

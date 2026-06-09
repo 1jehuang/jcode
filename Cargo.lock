@@ -1777,7 +1777,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry-prometheus",
- "opentelemetry-semantic-conventions",
+ "opentelemetry-semantic-conventions 0.27.0",
  "opentelemetry_sdk",
  "parking_lot",
  "proctitle",
@@ -2887,6 +2887,8 @@ dependencies = [
  "num_cpus",
  "opentelemetry",
  "opentelemetry-otlp",
+ "opentelemetry-semantic-conventions 0.16.0",
+ "opentelemetry_sdk",
  "prometheus-client",
  "prost 0.12.6",
  "prost-types 0.12.6",
@@ -2908,8 +2910,12 @@ dependencies = [
  "tower 0.5.3",
  "tower-http",
  "tracing",
+ "tracing-opentelemetry",
  "tracing-subscriber",
+ "tree-sitter",
+ "tree-sitter-rust",
  "uuid",
+ "walkdir",
  "zip 2.4.2",
 ]
 
@@ -8080,6 +8086,12 @@ dependencies = [
  "prost 0.13.5",
  "tonic 0.12.3",
 ]
+
+[[package]]
+name = "opentelemetry-semantic-conventions"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1cefe0543875379e47eb5f1e68ff83f45cc41366a92dfd0d073d513bf68e9a05"
 
 [[package]]
 name = "opentelemetry-semantic-conventions"

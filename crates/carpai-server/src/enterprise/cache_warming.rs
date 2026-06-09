@@ -5,7 +5,7 @@
 //!   2. 新 session 自动匹配已有前缀, 跳过冷启动
 //!   3. 定期持久化热前缀到 NVMe, 跨重启存活
 
-use crate::enterprise::kv_cache_storage::{KVCacheMetadata, KVCacheStorageType};
+use crate::enterprise::kv_cache_storage::KVCacheStorageType;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
