@@ -6,7 +6,7 @@ description = "CarpAI Server — 小团队 AI 编程服务端 (10人, 单机, �
 license = "MIT"
 
 [[bin]]
-name = "carpai"
+name = "carpai-server"
 path = "src/main.rs"
 required-features = ["enterprise"]
 
