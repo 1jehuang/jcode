@@ -110,16 +110,18 @@ impl ToolService for ToolServiceImpl {
                 info!("Tool '{}' executed successfully", req.tool_name);
                 Ok(Response::new(ExecuteToolResponse {
                     success: true,
-                    output: Some(output),
-                    metadata: serde_json::json!({"tool": req.tool_name}),
+                    output,
+                    duration_ms: 0,
+                    metadata: std::collections::HashMap::new(),
                 }))
             }
             Err(e) => {
                 warn!("Tool '{}' execution failed: {}", req.tool_name, e);
                 Ok(Response::new(ExecuteToolResponse {
                     success: false,
-                    output: None,
-                    metadata: serde_json::json!({"error": e}),
+                    output: e,
+                    duration_ms: 0,
+                    metadata: std::collections::HashMap::from([("error".to_string(), e.to_string())]),
                 }))
             }
         }
@@ -156,7 +158,7 @@ impl ToolService for ToolServiceImpl {
             Some(t) => Ok(Response::new(ToolDefinition {
                 name: t.name.clone(),
                 description: t.description.clone(),
-                schema: Some(t.input_schema.to_string()),
+                schema: t.input_schema.to_string(),
             })),
             None => Err(Status::not_found(format!(
                 "Tool '{}' not found", req.tool_name
