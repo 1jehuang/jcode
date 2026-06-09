@@ -67,7 +67,7 @@ impl Application {
         let rest_router = crate::rest::router_with_ctx(Arc::clone(&ctx));
 
         // ── gRPC routes ──
-        let _grpc_router = crate::grpc::grpc_server();
+        let _grpc_router = crate::grpc::grpc_server_with_ctx(Arc::clone(&ctx));
 
         // ── WebSocket routes ──
         let ws_router = crate::ws::router();
