@@ -16,7 +16,7 @@ use crate::enterprise::{
 use crate::adapters::{ParallaxAdapter, RufloAdapter};
 use carpai_billing::{
     BillingClient, MeteringEngine, InvoiceGenerator,
-    SubscriptionPlan, PLAN_FREE,
+    SubscriptionPlan, PLAN_FREE, plans,
 };
 use carpai_core::completion::cache_aware::PrefixSnapshot;
 use carpai_llm::{LlmProvider, LlmProviderFactory, OpenAiCompatibleProvider, config::LlmConfig};
@@ -191,6 +191,9 @@ impl EnterpriseServer {
         } else {
             info!("💳 Stripe 未配置 — 使用免费模式 (PLAN_FREE)");
         }
+
+        // Init billing plans (lazy-init static strings)
+        plans::init_plans();
 
         // 🔥 Server-side KV Cache warming — 跨重启前缀持久化
         crate::enterprise::init_cache_warming().await;

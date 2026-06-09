@@ -178,7 +178,7 @@ impl StableContextBuilder {
     }
 
     fn recalc_stable_prefix(&mut self) {
-        self.hit_tracker.try_write().map(|mut t| {
+        let _ = self.hit_tracker.try_write().map(|mut t| {
             t.stable_prefix_len = self.stable_prefix_len();
         });
     }
