@@ -202,6 +202,7 @@ utoipa = { version = "5", features = ["axum_extras", "chrono"] }
 utoipa-swagger-ui = { version = "8" }
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }
 prost = "0.13"
+tonic = "0.12"
 tonic-build = "0.12"
 
 [lib]
