@@ -86,17 +86,8 @@ impl ServerContext {
     /// This is used when gRPC services need a context but full initialization
     /// is not required.
     pub fn default_for_test() -> Self {
-        use carpai_core::{AppConfig, AppMode, local_file_session_store::LocalFileSessionStore};
-        use std::path::PathBuf;
-        let app_config = AppConfig {
-            mode: AppMode::Server,
-            ..Default::default()
-        };
-        let session_store = LocalFileSessionStore::new(PathBuf::from("./.carpai/sessions"));
-        let agent_ctx = carpai_internal::AgentContextBuilder::new(app_config)
-            .with_sessions(Arc::new(session_store))
-            .build()
-            .expect("Failed to build AgentContext");
+        use carpai_core::mock::{self, tool_executor::MockToolExecutor};
+        let agent_ctx = mock::build_mock_agent_context();
 
         Self {
             agent_ctx: Arc::new(agent_ctx),
