@@ -7,6 +7,7 @@ use crate::grpc::carpai::health::{
 };
 use tonic::{Request, Response, Status};
 use tracing::info;
+use futures::StreamExt;
 
 #[derive(Debug, Default)]
 pub struct HealthServiceImpl;
