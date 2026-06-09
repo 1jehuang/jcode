@@ -132,6 +132,7 @@ impl RefactorContext {
         // Call LSP textDocument/rename
         let file_uri = format!("file:///{}", abs_path_str.replace('\\', "/"));
         let edit = lsp.rename_symbol(&file_uri, line as u32, col as u32, new_name)
+            .await
             .map_err(|e| anyhow::anyhow!("LSP rename failed: {:?}", e))?;
 
         // Apply edits across all files
