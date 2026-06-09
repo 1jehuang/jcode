@@ -141,9 +141,7 @@ impl SessionService for SessionServiceImpl {
     }
 }
 
-/// Create session service without ServerContext (for testing / legacy)
-pub fn create_session_service() -> tonic::service::Routes {
-    tonic::service::Routes::new(
-        SessionServiceServer::new(SessionServiceImpl::new())
-    )
+/// Create session service
+pub fn create_session_service() -> SessionServiceServer<SessionServiceImpl> {
+    SessionServiceServer::new(SessionServiceImpl::new())
 }
