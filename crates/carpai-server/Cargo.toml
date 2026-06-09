@@ -5,6 +5,15 @@ edition = "2024"
 description = "CarpAI Server — 小团队 AI 编程服务端 (10人, 单机, 无分布式)"
 license = "MIT"
 
+[[bin]]
+name = "carpai"
+path = "src/main.rs"
+required-features = ["enterprise"]
+
+[[bin]]
+name = "carpai-team"
+path = "src/main.rs"
+
 [features]
 default = []
 # 企业版功能：分布式推理 + 多租户 + 审计 + Admin API
