@@ -77,10 +77,11 @@ impl RufloAdapter {
             .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or_default();
 
+        let step_count = steps.len() as u64;
         Ok(RufloTaskPlan {
             goal: goal.to_string(),
             steps,
-            estimated_time_secs: steps.len() as u64 * 30,
+            estimated_time_secs: step_count * 30,
         })
     }
 
