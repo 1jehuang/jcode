@@ -4,9 +4,10 @@
 //! 使用 tree-sitter AST 解析实现真实代码重构操作。
 
 use anyhow::Result;
+use futures::TryFutureExt;
 use std::path::PathBuf;
 use tree_sitter::Parser;
-use tracing::{info, warn};
+use tracing::info;
 
 /// AST 重构上下文
 pub struct RefactorContext {
