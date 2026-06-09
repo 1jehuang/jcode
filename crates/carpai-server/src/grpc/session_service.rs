@@ -24,6 +24,7 @@ pub struct SessionRecord {
     pub tenant_id: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct SessionServiceImpl {
     store: Arc<RwLock<HashMap<String, SessionRecord>>>,
 }
