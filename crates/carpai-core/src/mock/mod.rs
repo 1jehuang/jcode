@@ -21,7 +21,8 @@ use std::sync::Arc;
 /// Build a complete mock AgentContext for testing
 pub fn build_mock_agent_context() -> AgentContext {
     // Minimal AllowAllAuth provider
-    use crate::auth::{AuthProvider, AuthError, AuthToken, UserInfo, UserTier, Permission};
+    use crate::{AuthError, AuthToken, Permission, UserInfo, UserTier};
+    use carpai_internal::AuthProvider;
     struct AllowAllAuth;
     #[async_trait::async_trait]
     impl AuthProvider for AllowAllAuth {
