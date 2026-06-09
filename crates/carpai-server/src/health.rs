@@ -89,6 +89,7 @@ pub async fn health_ready(State(state): State<Arc<HealthState>>) -> impl IntoRes
 }
 
 /// Package version constant for health responses
+#[allow(dead_code)]
 const CARGPKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// GET /health/deep — deep health check (DB + gRPC connectivity)

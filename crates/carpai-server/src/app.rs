@@ -67,13 +67,13 @@ impl Application {
         let rest_router = crate::rest::router_with_ctx(Arc::clone(&ctx));
 
         // ── gRPC routes ──
-        let grpc_router = crate::grpc::grpc_server();
+        let _grpc_router = crate::grpc::grpc_server();
 
         // ── WebSocket routes ──
         let ws_router = crate::ws::router();
 
         // ── Combine with middleware ──
-        let mut app = Router::new()
+        let app = Router::new()
             .merge(health_router)
             .merge(metrics_router)
             .nest("/v1", rest_router)

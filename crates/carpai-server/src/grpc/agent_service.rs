@@ -66,7 +66,7 @@ impl AgentService for AgentServiceImpl {
         // 🔗 Retrieve or create persistent PrefixSnapshot for this session.
         // This is the key to 95-99% cache: the prefix hash survives across
         // gRPC calls, so CacheAwareContextBuilder knows the prefix is stable.
-        let previous_snapshot = self.cache_registry.read().await
+        let _previous_snapshot = self.cache_registry.read().await
             .get(&session_id).cloned();
 
         // Extract user message
@@ -128,7 +128,7 @@ impl AgentService for AgentServiceImpl {
         request: Request<ChatCompletionRequest>,
     ) -> Result<Response<Self::ChatCompletionStreamStream>, Status> {
         let req = request.into_inner();
-        let session_id = req.session_id.unwrap_or_else(|| "stream-default".to_string());
+        let _session_id = req.session_id.unwrap_or_else(|| "stream-default".to_string());
         let user_message = req.messages.iter()
             .rev()
             .find(|msg| msg.role == "user")

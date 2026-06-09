@@ -222,7 +222,7 @@ pub async fn require_execute_permission(
 
 /// Generic permission checking middleware
 async fn check_permission(
-    mut req: Request,
+    req: Request,
     next: Next,
     required_permission: &Permission,
 ) -> Result<Response, StatusCode> {

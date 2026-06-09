@@ -17,6 +17,8 @@ distributed = ["enterprise"]
 codebase = []
 # Milvus 向量库
 milvus = []
+# Database-backed audit (PostgreSQL)
+database = []
 
 [dependencies]
 # Internal crates

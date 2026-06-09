@@ -429,6 +429,7 @@ impl AuditWriter for DatabaseAuditWriter {
 
 /// 文件审计写入器
 pub struct FileAuditWriter {
+    #[allow(dead_code)]
     path: PathBuf,
     file: Option<tokio::fs::File>,
 }

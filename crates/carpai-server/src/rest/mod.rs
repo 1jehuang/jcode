@@ -19,12 +19,15 @@ pub fn router_with_ctx(ctx: Arc<ServerContext>) -> Router {
 }
 
 #[derive(Debug, Deserialize)]
+#[allow(dead_code)]
 struct ChatRequest {
     model: String,
     messages: Vec<ChatMsg>,
     #[serde(default)]
     session_id: Option<String>,
+    #[serde(default)]
     max_tokens: Option<u32>,
+    #[serde(default)]
     temperature: Option<f64>,
 }
 

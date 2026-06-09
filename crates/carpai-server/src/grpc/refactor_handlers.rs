@@ -4,7 +4,6 @@
 //! 使用 tree-sitter AST 解析实现真实代码重构操作。
 
 use anyhow::Result;
-use futures::TryFutureExt;
 use std::path::PathBuf;
 use tree_sitter::Parser;
 use tracing::info;
@@ -174,8 +173,8 @@ impl RefactorContext {
     /// 用 tree-sitter 查找符号位置 (line, column)
     fn find_symbol_position(&self, node: &tree_sitter::Node, name: &str, code: &str) -> Option<(usize, usize)> {
         let kind = node.kind();
-        if (kind == "function_item" || kind == "struct_item" || kind == "enum_item"
-            || kind == "trait_item" || kind == "let_declaration" || kind == "const_item")
+        if kind == "function_item" || kind == "struct_item" || kind == "enum_item"
+            || kind == "trait_item" || kind == "let_declaration" || kind == "const_item"
         {
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
