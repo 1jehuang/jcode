@@ -94,7 +94,7 @@ impl ServerContext {
         };
         let session_store = LocalFileSessionStore::new(PathBuf::from("./.carpai/sessions"));
         let agent_ctx = carpai_internal::AgentContextBuilder::new(app_config)
-            .with_session_store(Arc::new(session_store))
+            .with_sessions(Arc::new(session_store))
             .build()
             .expect("Failed to build AgentContext");
 
