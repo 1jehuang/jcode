@@ -76,8 +76,7 @@ fn init_otel_tracer(
                     "carpai.version",
                     env!("CARGO_PKG_VERSION"),
                 ),
-            ]),
-        )
+            ])
         .build();
 
     Ok(Some(provider))
