@@ -5,7 +5,15 @@
 //!   2. 新 session 自动匹配已有前缀, 跳过冷启动
 //!   3. 定期持久化热前缀到 NVMe, 跨重启存活
 
-use crate::enterprise::kv_cache_storage::KVCacheStorageType;
+/// Storage type — simplified (no kv_cache_storage module)
+pub enum KVCacheStorageType { Memory, NVMe, XskyAiMesh }
+impl KVCacheStorageType {
+    pub fn from_env() -> Self {
+        match std::env::var("KV_CACHE_STORAGE_TYPE").unwrap_or_default().as_str() {
+            "memory" => Self::Memory, "xsky_ai_mesh" => Self::XskyAiMesh, _ => Self::NVMe,
+        }
+    }
+}
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
