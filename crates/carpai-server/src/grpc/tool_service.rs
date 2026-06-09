@@ -111,6 +111,7 @@ impl ToolService for ToolServiceImpl {
                 Ok(Response::new(ExecuteToolResponse {
                     success: true,
                     output,
+                    error: None,
                     duration_ms: 0,
                     metadata: std::collections::HashMap::new(),
                 }))
@@ -119,7 +120,8 @@ impl ToolService for ToolServiceImpl {
                 warn!("Tool '{}' execution failed: {}", req.tool_name, e);
                 Ok(Response::new(ExecuteToolResponse {
                     success: false,
-                    output: e,
+                    output: e.clone(),
+                    error: Some(e),
                     duration_ms: 0,
                     metadata: std::collections::HashMap::from([("error".to_string(), e.to_string())]),
                 }))

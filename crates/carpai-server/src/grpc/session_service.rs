@@ -1,7 +1,7 @@
 //! Session service — CRUD for chat sessions
 
 use crate::grpc::carpai::session::{
-    session_service_server::SessionService,
+    session_service_server::{SessionService, SessionServiceServer},
     CreateSessionRequest, GetSessionRequest, ListSessionsRequest, ListSessionsResponse,
     DeleteSessionRequest, DeleteSessionResponse, UpdateSessionRequest, SessionResponse,
 };
@@ -142,6 +142,6 @@ impl SessionService for SessionServiceImpl {
 }
 
 /// Create session service
-pub fn create_session_service() -> session_service_server::SessionServiceServer<SessionServiceImpl> {
-    session_service_server::SessionServiceServer::new(SessionServiceImpl::new())
+pub fn create_session_service() -> SessionServiceServer<SessionServiceImpl> {
+    SessionServiceServer::new(SessionServiceImpl::new())
 }
