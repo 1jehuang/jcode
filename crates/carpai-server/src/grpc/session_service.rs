@@ -1,10 +1,9 @@
-//! Session CRUD RPC handler — backed by in-memory store + optional DB
+//! Session service — CRUD for chat sessions
 
 use crate::grpc::carpai::session::{
-    session_service_server::{SessionService, SessionServiceServer},
-    CreateSessionRequest, SessionResponse, GetSessionRequest,
-    ListSessionsRequest, ListSessionsResponse, DeleteSessionRequest,
-    DeleteSessionResponse, UpdateSessionRequest,
+    session_service_server::SessionService,
+    CreateSessionRequest, GetSessionRequest, ListSessionsRequest, ListSessionsResponse,
+    DeleteSessionRequest, DeleteSessionResponse, UpdateSessionRequest, SessionResponse,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -12,23 +11,21 @@ use tokio::sync::RwLock;
 use tonic::{Request, Response, Status};
 use tracing::info;
 
-use crate::observability::tracing::trace_grpc_call;
-
-/// In-memory session store (shared across gRPC handlers)
-type SessionStore = Arc<RwLock<HashMap<String, SessionRecord>>>;
-
 #[derive(Debug, Clone)]
-struct SessionRecord {
-    id: String,
-    name: String,
-    created_at: u64,
-    updated_at: u64,
-    metadata: HashMap<String, String>,
+pub struct SessionRecord {
+    pub id: String,
+    pub title: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub status: String,
+    pub model: Option<String>,
+    pub metadata: HashMap<String, String>,
+    pub message_count: i32,
+    pub tenant_id: Option<String>,
 }
 
-#[derive(Clone)]
 pub struct SessionServiceImpl {
-    store: SessionStore,
+    store: Arc<RwLock<HashMap<String, SessionRecord>>>,
 }
 
 impl SessionServiceImpl {
@@ -39,10 +36,14 @@ impl SessionServiceImpl {
     fn to_response(rec: &SessionRecord) -> SessionResponse {
         SessionResponse {
             id: rec.id.clone(),
-            title: rec.name.clone(),
-            created_at: rec.created_at.to_string(),
-            updated_at: rec.updated_at.to_string(),
+            title: rec.title.clone(),
+            created_at: rec.created_at.clone(),
+            updated_at: rec.updated_at.clone(),
+            status: rec.status.clone(),
+            model: rec.model.clone(),
             metadata: rec.metadata.clone(),
+            message_count: rec.message_count,
+            tenant_id: rec.tenant_id.clone(),
         }
     }
 }
@@ -53,27 +54,24 @@ impl SessionService for SessionServiceImpl {
         &self,
         request: Request<CreateSessionRequest>,
     ) -> Result<Response<SessionResponse>, Status> {
-        let _span = trace_grpc_call("session", "create_session");
         let req = request.into_inner();
         let id = uuid::Uuid::new_v4().to_string();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-
-        let record = SessionRecord {
+        let now = chrono::Utc::now().to_rfc3339();
+        let rec = SessionRecord {
             id: id.clone(),
-            title: req.title,
-            created_at: now,
+            title: req.title.clone(),
+            created_at: now.clone(),
             updated_at: now,
-            metadata: req.metadata,
+            status: "active".to_string(),
+            model: req.model.clone(),
+            metadata: req.metadata.clone(),
+            message_count: 0,
+            tenant_id: req.tenant_id.clone(),
         };
-
-        let mut store = self.store.write().await;
-        store.insert(id, record.clone());
-        info!("Session created: {}", record.id);
-
-        Ok(Response::new(Self::to_response(&record)))
+        let resp = Self::to_response(&rec);
+        self.store.write().await.insert(id, rec);
+        info!("Session created: {} ({})", resp.id, resp.title);
+        Ok(Response::new(resp))
     }
 
     async fn get_session(
@@ -84,9 +82,7 @@ impl SessionService for SessionServiceImpl {
         let store = self.store.read().await;
         match store.get(&req.session_id) {
             Some(rec) => Ok(Response::new(Self::to_response(rec))),
-            None => Err(Status::not_found(format!(
-                "Session {} not found", req.session_id
-            ))),
+            None => Err(Status::not_found("Session not found")),
         }
     }
 
@@ -97,14 +93,11 @@ impl SessionService for SessionServiceImpl {
         let store = self.store.read().await;
         let sessions: Vec<SessionResponse> = store.values().map(Self::to_response).collect();
         let total = sessions.len() as i32;
-        let limit = 100i32;
-        let offset = 0i32;
-
         Ok(Response::new(ListSessionsResponse {
             sessions,
             total,
-            limit,
-            offset,
+            limit: 100,
+            offset: 0,
         }))
     }
 
@@ -130,26 +123,27 @@ impl SessionService for SessionServiceImpl {
         let mut store = self.store.write().await;
         match store.get_mut(&req.session_id) {
             Some(rec) => {
-                if !req.title.is_empty() {
-                    rec.name = req.title.clone();
+                if let Some(title) = &req.title {
+                    if !title.is_empty() { rec.title = title.clone(); }
                 }
                 if !req.metadata.is_empty() {
-                    rec.metadata.extend(req.metadata);
+                    rec.metadata.extend(req.metadata.clone());
                 }
-                rec.updated_at = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs();
-                info!("Session updated: {}", rec.id);
+                if let Some(status) = &req.status {
+                    if !status.is_empty() { rec.status = status.clone(); }
+                }
+                rec.updated_at = chrono::Utc::now().to_rfc3339();
+                info!("Session updated: {}", req.session_id);
                 Ok(Response::new(Self::to_response(rec)))
             }
-            None => Err(Status::not_found(format!(
-                "Session {} not found", req.session_id
-            ))),
+            None => Err(Status::not_found("Session not found")),
         }
     }
 }
 
-pub fn create_session_service() -> SessionServiceServer<SessionServiceImpl> {
-    SessionServiceServer::new(SessionServiceImpl::new())
+/// Create session service without ServerContext (for testing / legacy)
+pub fn create_session_service() -> tonic::service::Routes {
+    tonic::service::Routes::new(
+        SessionServiceServer::new(SessionServiceImpl::new())
+    )
 }
