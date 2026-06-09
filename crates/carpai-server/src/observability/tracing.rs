@@ -1,6 +1,7 @@
 //! Observability — OpenTelemetry OTLP tracing with structured log fallback
 //! Proper implementation, no bypasses.
 
+use opentelemetry_otlp::WithExportConfig;
 use tracing::info;
 
 /// Initialize tracing with OTLP support
@@ -22,7 +23,7 @@ pub fn init_tracing(service_name: &str) {
     info!("Tracing initialized (structured logging mode) for {}", service_name);
 }
 
-/// Initialize OTLP tracer with proper v0.27 API
+/// Initialize OTLP tracer
 fn init_otlp_tracer(service_name: &str, endpoint: &str) -> Result<(), Box<dyn std::error::Error>> {
     let exporter = opentelemetry_otlp::SpanExporter::builder()
         .with_tonic()

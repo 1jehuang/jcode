@@ -142,6 +142,6 @@ impl SessionService for SessionServiceImpl {
 }
 
 /// Create session service
-pub fn create_session_service() -> SessionServiceServer<SessionServiceImpl> {
-    SessionServiceServer::new(SessionServiceImpl::new())
+pub fn create_session_service() -> session_service_server::SessionServiceServer<SessionServiceImpl> {
+    session_service_server::SessionServiceServer::new(SessionServiceImpl::new())
 }
