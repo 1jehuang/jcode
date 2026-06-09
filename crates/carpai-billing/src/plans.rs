@@ -3,7 +3,7 @@
 use crate::types::{PlanTier, SubscriptionPlan, UsageLimits};
 
 /// Free plan — 5 users, 500K tokens/month, 10 RPM
-pub const PLAN_FREE: SubscriptionPlan = SubscriptionPlan {
+pub static PLAN_FREE: SubscriptionPlan = SubscriptionPlan {
     id: "plan_free",
     name: "Free",
     tier: PlanTier::Free,
@@ -28,7 +28,7 @@ pub const PLAN_FREE: SubscriptionPlan = SubscriptionPlan {
 };
 
 /// Pro plan — 25 users, 5M tokens/month, 60 RPM
-pub const PLAN_PRO: SubscriptionPlan = SubscriptionPlan {
+pub static PLAN_PRO: SubscriptionPlan = SubscriptionPlan {
     id: "plan_pro",
     name: "Pro",
     tier: PlanTier::Pro,
@@ -59,7 +59,7 @@ pub const PLAN_PRO: SubscriptionPlan = SubscriptionPlan {
 };
 
 /// Enterprise plan — unlimited users, custom tokens, custom RPM
-pub const PLAN_ENTERPRISE: SubscriptionPlan = SubscriptionPlan {
+pub static PLAN_ENTERPRISE: SubscriptionPlan = SubscriptionPlan {
     id: "plan_enterprise",
     name: "Enterprise",
     tier: PlanTier::Enterprise,
