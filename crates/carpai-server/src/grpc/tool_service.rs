@@ -109,17 +109,17 @@ impl ToolService for ToolServiceImpl {
             Ok(output) => {
                 info!("Tool '{}' executed successfully", req.tool_name);
                 Ok(Response::new(ExecuteToolResponse {
-                    result: Some(output),
-                    error: None,
-                    tool_name: req.tool_name,
+                    success: true,
+                    output: Some(output),
+                    metadata: serde_json::json!({"tool": req.tool_name}),
                 }))
             }
             Err(e) => {
                 warn!("Tool '{}' execution failed: {}", req.tool_name, e);
                 Ok(Response::new(ExecuteToolResponse {
-                    result: None,
-                    error: Some(e),
-                    tool_name: req.tool_name,
+                    success: false,
+                    output: None,
+                    metadata: serde_json::json!({"error": e}),
                 }))
             }
         }
@@ -135,14 +135,13 @@ impl ToolService for ToolServiceImpl {
             .map(|t| ToolDefinition {
                 name: t.name.clone(),
                 description: t.description.clone(),
-                input_schema: Some(t.input_schema.to_string()),
+                schema: Some(t.input_schema.to_string()),
             })
             .collect();
 
         info!("ListTools: {} tools registered", definitions.len());
         Ok(Response::new(ListToolsResponse {
             tools: definitions,
-            total: tools.len() as u32,
         }))
     }
 
@@ -157,7 +156,7 @@ impl ToolService for ToolServiceImpl {
             Some(t) => Ok(Response::new(ToolDefinition {
                 name: t.name.clone(),
                 description: t.description.clone(),
-                input_schema: Some(t.input_schema.to_string()),
+                schema: Some(t.input_schema.to_string()),
             })),
             None => Err(Status::not_found(format!(
                 "Tool '{}' not found", req.tool_name

@@ -130,8 +130,8 @@ impl SessionService for SessionServiceImpl {
         let mut store = self.store.write().await;
         match store.get_mut(&req.session_id) {
             Some(rec) => {
-                if !req.name.is_empty() {
-                    rec.name = req.name;
+                if !req.title.is_empty() {
+                    rec.name = req.title.clone();
                 }
                 if !req.metadata.is_empty() {
                     rec.metadata.extend(req.metadata);
