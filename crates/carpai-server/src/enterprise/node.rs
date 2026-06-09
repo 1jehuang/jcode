@@ -18,14 +18,15 @@ impl NodeManager {
     }
 
     pub fn register_node(&mut self, id: String, endpoint: String, gpu_count: u32) {
-        self.nodes.insert(id.clone(), NodeInfo {
-            id,
+        let nid = id.clone();
+        self.nodes.insert(id, NodeInfo {
+            id: nid.clone(),
             endpoint,
             status: NodeStatus::Healthy,
             gpu_count,
             capabilities: vec![],
         });
-        tracing::info!("Node registered: {}", id);
+        tracing::info!("Node registered: {}", nid);
     }
 
     pub fn healthy_nodes(&self) -> Vec<&NodeInfo> {
