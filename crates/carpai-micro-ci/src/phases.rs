@@ -3,10 +3,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::SystemTime;
 
-/// 单个检查结果
-#[allow(dead_code)]
+/// 单个检查结果 — 供 CI 流水线消费
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct CheckResult {
     pub phase: &'static str,
     pub passed: bool,

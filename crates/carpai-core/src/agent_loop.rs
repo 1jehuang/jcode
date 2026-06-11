@@ -91,6 +91,12 @@ pub static GLOBAL_ASYNC_ENGINE: Lazy<tokio::sync::Mutex<crate::agent::async_engi
     ))
 );
 
+/// Global LSP diagnostic feedback engine — injects pending LSP errors/warnings
+/// into the next agent turn's context (DeepSeek-TUI closed feedback loop pattern)
+pub static GLOBAL_LSP_FEEDBACK: Lazy<std::sync::Mutex<crate::analysis::lsp_feedback::LspFeedbackEngine>> = Lazy::new(
+    || std::sync::Mutex::new(crate::analysis::lsp_feedback::LspFeedbackEngine::new())
+);
+
 /// Information about a tool call made during agent execution
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ToolCallInfo {
@@ -260,6 +266,17 @@ pub async fn execute_agent_turn(ctx: &AgentContext, user_message: &str) -> Resul
                 .collect::<Vec<_>>()
                 .join("\n"),
         });
+    }
+
+    // 🔗 LSP Feedback: inject pending diagnostics into context before LLM call
+    {
+        let mut feedback = GLOBAL_LSP_FEEDBACK.lock().unwrap();
+        if feedback.has_pending() {
+            let injection = feedback.build_context_injection();
+            if !injection.is_empty() {
+                cache_builder.add_user_message(injection);
+            }
+        }
     }
 
     // Build the cache-optimized message list
@@ -581,6 +598,17 @@ pub async fn execute_agent_turn_cached(
         });
     }
 
+    // LSP feedback injection (gRPC cached path)
+    {
+        let mut feedback = GLOBAL_LSP_FEEDBACK.lock().unwrap();
+        if feedback.has_pending() {
+            let injection = feedback.build_context_injection();
+            if !injection.is_empty() {
+                cache_builder.add_user_message(injection);
+            }
+        }
+    }
+
     let optimized_messages = cache_builder.build();
 
     let request = ChatCompletionRequest {
@@ -778,6 +806,17 @@ pub async fn execute_agent_turn_with_session(
                 .filter_map(|part| part.text.as_ref()).cloned()
                 .collect::<Vec<_>>().join("\n"),
         });
+    }
+
+    // LSP feedback injection (REST session path)
+    {
+        let mut feedback = GLOBAL_LSP_FEEDBACK.lock().unwrap();
+        if feedback.has_pending() {
+            let injection = feedback.build_context_injection();
+            if !injection.is_empty() {
+                cache_builder.add_user_message(injection);
+            }
+        }
     }
 
     let optimized_messages = cache_builder.build();

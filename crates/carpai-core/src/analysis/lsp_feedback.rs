@@ -40,8 +40,7 @@ pub enum DiagnosticSeverity {
     Hint,
 }
 
-/// LSP diagnostic feedback engine
-#[allow(dead_code)]
+/// LSP diagnostic feedback engine — now wired into agent_loop.rs GLOBAL_LSP_FEEDBACK
 pub struct LspFeedbackEngine {
     /// File → latest diagnostics (cleared after injection)
     pending_diagnostics: HashMap<String, LspContextInjection>,

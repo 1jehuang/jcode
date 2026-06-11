@@ -24,7 +24,7 @@ pub enum Role {
 pub enum ContentBlock {
     Text {
         text: String,
-        #[allow(dead_code)]
+        /// 预留: Anthropic prompt-cache 风格的显式 cache_control header
         cache_control: Option<String>,
     },
 }
@@ -34,9 +34,9 @@ pub enum ContentBlock {
 pub struct TrackedMessage {
     pub role: Role,
     pub content: Vec<ContentBlock>,
-    #[allow(dead_code)]
+    /// 预留: 基于时间的缓存失效 (Unix timestamp)
     pub timestamp: Option<u64>,
-    #[allow(dead_code)]
+    /// 预留: 基于工具耗时的缓存策略调优
     pub tool_duration_ms: Option<u64>,
 }
 
