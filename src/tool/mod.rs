@@ -55,6 +55,7 @@ mod memory;
 mod multiedit;
 mod open;
 pub mod plan_mode;
+mod open_design;
 mod sprint_planner;
 mod patch;
 mod read;
@@ -219,6 +220,12 @@ impl Registry {
             Self::insert_tool_timed(&mut m, &mut timings, "bash", bash::BashTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "browser", browser::BrowserTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "open", open::OpenTool::new);
+            Self::insert_tool_timed(
+                &mut m,
+                &mut timings,
+                "open_design",
+                open_design::OpenDesignTool::new,
+            );
             Self::insert_tool_timed(
                 &mut m,
                 &mut timings,
