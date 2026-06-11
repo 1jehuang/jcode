@@ -1,17 +1,19 @@
-//! Plan → 设计 → 交付 全自动闭环
+//! CarpAI 自动交付流水线 v1.1
 //!
-//! v1.1 新增设计环:
-//!   Plan → [Design] → Code → Build → Test → Review → Deploy
+//! 两条独立流水线，从 Plan 到交付全自动：
 //!
-//! 补齐4个缺失环:
-//!   设计环: prompt → open_design 生成UI原型/PPT/Dashboard
-//!   测试环: cargo test → 解析失败 → LLM修复 → 重跑
-//!   审查环: diff分析 → 风格检查 → 安全审查 → 修复
-//!   Git环: 自动commit → 生成PR描述 → 创建PR
+//! 软件线（pipeline.deliver）:
+//!   需求 → AI画架构图 → AI写代码 → 编译 → 跑测试 → 审查 → 提交PR
+//!   🎨 Design → 🤖 Code(Agent) → 🔧 Compile → 🧪 Test → 👁️ Review → 📤 Git
 //!
-//! 完整链路:
-//!   Plan → Design(原型) → LLM代码 → 编译验证 → 测试
-//!   → 审查 → 修复 → Git commit → PR → 交付
+//! 硬件线（pipeline.deliver_hardware）:
+//!   需求 → 电路仿真 → 电磁仿真 → PCB导出 → 设计审查 → 交付文件
+//!   ⚡ Ngspice → 📡 Meep → 🖨️ KiCad → 🔍 Copilot → 📦 结束
+//!
+//! Code 环节由 Agent 在外层完成（调用 edit/write 工具），
+//! deliver() 只负责写完后的验证和交付。
+//!
+//! 每个工具用完释放，零常驻内存。
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
