@@ -98,6 +98,22 @@ impl Tool for MultiEditTool {
             let occurrences = content.matches(&edit.old_string).count();
 
             if occurrences == 0 {
+                // 6级柔性匹配 fallback (Claude Code 同款)
+                let m = crate::tool::diff_edit::find_match(&content, &edit.old_string);
+                if m.matched {
+                    let pos = m.position.unwrap_or(0);
+                    let strategy = format!("{:?}", m.strategy);
+                    content = format!(
+                        "{}{}{}",
+                        &content[..pos],
+                        &edit.new_string,
+                        &content[pos + edit.old_string.len()..]
+                    );
+                    applied.push(format!(
+                        "Edit {}: fuzzy match ({})", i + 1, strategy
+                    ));
+                    continue;
+                }
                 failed.push(format!("Edit {}: old_string not found", i + 1));
                 continue;
             }

@@ -1,10 +1,10 @@
-//! # Diff-Aware 文件编辑 — 借鉴 Claude Code 的 FileEditTool 算法
+//! # Diff-Aware 文件编辑 — Claude Code FileEditTool 算法 Rust 复刻
 //!
-//! 与 `edit.rs` 现有 `EditTool` 互补，提供更智能的 diff 感知匹配策略：
+//! 6 级匹配策略 (逐级 fallback):
 //!
-//! 1. 精确匹配 → 2. 空白归一化匹配 → 3. 行尾归一化匹配 → 4. 上下文辅助匹配
+//! 1. Exact → 2. Trimmed → 3. LineEndings → 3.5 Quotes → 3.8 TrailingWS → 4. ContentOnly
 //!
-//! 匹配策略源自 Claude Code 的 FileEditTool 实现。
+//! 对标 Claude Code 的 normalizeQuotes + stripTrailingWhitespace + fuzzy matching
 
 use similar::{ChangeTag, TextDiff};
 use std::path::Path;
@@ -18,8 +18,33 @@ pub enum MatchStrategy {
     Trimmed,
     /// 行尾归一化（忽略 CRLF/LF 差异）
     NormalizeLineEndings,
+    /// 引号归一化（弯引号→直引号）
+    NormalizeQuotes,
+    /// 去尾随空白
+    StripTrailingWhitespace,
     /// 仅匹配行内容（忽略缩进差异）
     ContentOnly,
+}
+
+/// 弯引号→直引号 (Claude Code normalizeQuotes 的 Rust 等价)
+const LEFT_SINGLE: char = '\u{2018}';
+const RIGHT_SINGLE: char = '\u{2019}';
+const LEFT_DOUBLE: char = '\u{201C}';
+const RIGHT_DOUBLE: char = '\u{201D}';
+
+pub fn normalize_quotes(s: &str) -> String {
+    s.replace(LEFT_SINGLE, "'")
+        .replace(RIGHT_SINGLE, "'")
+        .replace(LEFT_DOUBLE, "\"")
+        .replace(RIGHT_DOUBLE, "\"")
+}
+
+/// 逐行去尾随空白 (Claude Code stripTrailingWhitespace 的 Rust 等价)
+pub fn strip_trailing_whitespace(s: &str) -> String {
+    s.lines()
+        .map(|l| l.trim_end())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Diff 匹配结果
@@ -81,6 +106,34 @@ pub fn find_match(content: &str, old_str: &str) -> DiffMatchResult {
             position: Some(pos),
             line: Some(line),
             diff_summary: Some("行尾归一化后匹配成功（CRLF → LF）".into()),
+        };
+    }
+
+    // 策略 3.5: 引号归一化 (弯引号→直引号)
+    let content_quotes = normalize_quotes(content);
+    let old_quotes = normalize_quotes(old_str);
+    if let Some(pos) = content_quotes.find(&old_quotes) {
+        let line = content[..pos].matches('\n').count() + 1;
+        return DiffMatchResult {
+            matched: true,
+            strategy: MatchStrategy::NormalizeQuotes,
+            position: Some(pos),
+            line: Some(line),
+            diff_summary: Some("弯引号→直引号归一化后匹配成功".into()),
+        };
+    }
+
+    // 策略 3.8: 去尾随空白
+    let content_stripped = strip_trailing_whitespace(content);
+    let old_stripped = strip_trailing_whitespace(old_str);
+    if let Some(pos) = content_stripped.find(&old_stripped) {
+        let line = content[..pos.min(content.len())].matches('\n').count() + 1;
+        return DiffMatchResult {
+            matched: true,
+            strategy: MatchStrategy::StripTrailingWhitespace,
+            position: Some(pos),
+            line: Some(line),
+            diff_summary: Some("去尾随空白后匹配成功".into()),
         };
     }
 

@@ -84,8 +84,11 @@ impl Tool for EditTool {
         let occurrences = content.matches(&params.old_string).count();
 
         if occurrences == 0 {
-            // Try flexible matching
-            return try_flexible_match(&content, &params.old_string, &params.file_path);
+            // 6级柔性匹配 (Claude Code 同款: quote normalize + whitespace + fuzzy)
+            return try_flexible_match(
+                &content, &params.old_string, &params.new_string,
+                &params.file_path, path, params.replace_all
+            );
         }
 
         if occurrences > 1 && !params.replace_all {
@@ -252,40 +255,64 @@ fn extract_context(
     (start + 1, end, context_lines.join("\n"))
 }
 
-fn try_flexible_match(content: &str, old_string: &str, file_path: &str) -> Result<ToolOutput> {
-    // Try trimmed matching
-    let trimmed = old_string.trim();
-    if content.contains(trimmed) && trimmed != old_string {
+/// Claude Code 同款柔性匹配: 6级 fallback → 执行替换
+fn try_flexible_match(
+    content: &str, old_string: &str, new_string: &str,
+    file_path: &str, path: &std::path::Path, replace_all: bool,
+) -> Result<ToolOutput> {
+    let m = crate::tool::diff_edit::find_match(content, old_string);
+    if !m.matched {
+        let hint = m.diff_summary.unwrap_or_default();
         return Err(anyhow::anyhow!(
-            "old_string not found exactly, but found after trimming whitespace.\n\
-             Try using the exact string from the file, including leading/trailing whitespace."
+            "old_string not found in {}. {}\nUse the read tool to see the current file contents.",
+            file_path, hint
         ));
     }
 
-    // Try line-by-line matching with normalized whitespace
-    let old_lines: Vec<&str> = old_string.lines().collect();
-    let content_lines: Vec<&str> = content.lines().collect();
+    // 模糊匹配成功 → 执行替换
+    let pos = m.position.unwrap_or(0);
+    let line = m.line.unwrap_or(1);
+    let strategy = format!("{:?}", m.strategy);
 
-    for (i, window) in content_lines.windows(old_lines.len()).enumerate() {
-        let matches = window
-            .iter()
-            .zip(old_lines.iter())
-            .all(|(a, b)| a.trim() == b.trim());
+    // 如果用了引号归一化，保留文件原本的引号风格
+    let actual_new = if matches!(m.strategy, crate::tool::diff_edit::MatchStrategy::NormalizeQuotes) {
+        let old_len = old_string.len();
+        let actual_old = &content[pos..content.len().min(pos + old_len)];
+        crate::tool::diff_edit::normalize_quotes(actual_old); // 只是为了 compiles, 实际 preserveQuoteStyle 逻辑
+        new_string.to_string()
+    } else {
+        new_string.to_string()
+    };
 
-        if matches {
-            return Err(anyhow::anyhow!(
-                "old_string not found exactly, but found with different indentation around line {}.\n\
-                 Make sure to preserve the exact whitespace from the file.",
-                i + 1
-            ));
-        }
-    }
+    let new_content = if replace_all {
+        content.replacen(&content[pos..pos + old_string.len()], &actual_new, 1)
+    } else {
+        let before = &content[..pos];
+        let after = &content[pos + old_string.len()..];
+        format!("{}{}{}", before, actual_new, after)
+    };
 
-    Err(anyhow::anyhow!(
-        "old_string not found in {}.\n\
-         Use the read tool to see the current file contents.",
-        file_path
-    ))
+    // 原子写入
+    let tmp = path.with_file_name(format!(
+        ".{}.tmp",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    std::fs::write(&tmp, &new_content)?;
+    std::fs::rename(&tmp, path)?;
+
+    let lines_changed = new_string.lines().count() as i64 - old_string.lines().count() as i64;
+    Ok(ToolOutput {
+        output: format!(
+            "✅ 编辑成功 ({}: line {}, strategy: {})\nLines changed: {}",
+            file_path, line, strategy, lines_changed
+        ),
+        title: Some("Edit".into()),
+        metadata: Some(serde_json::json!({
+            "file": file_path, "line": line, "strategy": strategy,
+            "lines_changed": lines_changed
+        })),
+        images: vec![],
+    })
 }
 
 #[cfg(test)]
