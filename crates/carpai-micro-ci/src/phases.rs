@@ -161,11 +161,6 @@ impl Default for RegexAstCheck {
 }
 
 impl RegexAstCheck {
-    #[allow(dead_code)]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     fn check_file_ast(path: &Path, content: &str) -> Vec<crate::Issue> {
         let mut issues = Vec::new();
         let path_str = path.display().to_string();
@@ -554,11 +549,6 @@ impl Default for RuleBasedAiCheck {
 }
 
 impl RuleBasedAiCheck {
-    #[allow(dead_code)]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     fn patterns_to_check() -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
         vec![
             (
