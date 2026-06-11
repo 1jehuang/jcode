@@ -131,6 +131,12 @@ pub struct DenialSnapshot {
     pub max_total: u32,
 }
 
+impl Default for DenialSnapshot {
+    fn default() -> Self {
+        Self { consecutive: 0, total: 0, max_consecutive: 100, max_total: 500 }
+    }
+}
+
 impl std::fmt::Display for DenialSnapshot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -152,11 +158,33 @@ pub struct DecisionMetadata {
     pub approved: bool,
     pub source: DecisionSource,
     /// Reason for denial (if denied). Used for YOLO classifier integration.
-    #[allow(dead_code)]
     pub reason: Option<String>,
     /// Current denial snapshot at time of decision (for telemetry).
-    #[allow(dead_code)]
     pub denial_snapshot: DenialSnapshot,
+}
+
+impl DecisionMetadata {
+    /// Create metadata for an approved tool call
+    pub fn approved(tool_name: &str, source: DecisionSource) -> Self {
+        Self {
+            tool_name: tool_name.to_string(),
+            approved: true,
+            source,
+            reason: None,
+            denial_snapshot: DenialSnapshot::default(),
+        }
+    }
+
+    /// Create metadata for a denied tool call with reason
+    pub fn denied(tool_name: &str, reason: &str, snapshot: DenialSnapshot, source: DecisionSource) -> Self {
+        Self {
+            tool_name: tool_name.to_string(),
+            approved: false,
+            source,
+            reason: Some(reason.to_string()),
+            denial_snapshot: snapshot,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

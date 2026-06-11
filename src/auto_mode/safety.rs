@@ -97,8 +97,7 @@ pub struct SafetyGuardrail {
     /// 配置引用
     config: AutoModeConfig,
 
-    /// 静态敏感词库（全局共享，避免重复编译）
-    #[allow(dead_code)]
+    /// 静态敏感词库（全局共享，在 reload_config 中用于重建词库）
     static_patterns: &'static [SensitivePattern],
 }
 

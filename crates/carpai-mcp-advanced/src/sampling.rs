@@ -100,11 +100,11 @@ impl SamplingHandler {
     }
 }
 
-/// 采样结果 (内部使用)
-#[allow(dead_code)]
+/// 采样结果 — MCP Server 采样请求的响应
+#[derive(Debug, Clone)]
 pub struct CreateResult {
-    role: String,
-    content: ContentBlock,
-    model: Option<String>,
-    stop_reason: Option<String>,
+    pub role: String,
+    pub content: ContentBlock,
+    pub model: Option<String>,
+    pub stop_reason: Option<String>,
 }

@@ -28,12 +28,18 @@ pub struct ToolSearchResult {
 }
 
 /// 工具嵌入索引条目
-#[allow(dead_code)]
 struct ToolIndexEntry {
     name: String,
     description: String,
     tags: Vec<String>,
     embedding: Vec<f32>, // 简化的向量表示 (生产中用实际 embedding)
+}
+
+impl ToolIndexEntry {
+    /// 检查此条目标签是否匹配查询关键词
+    fn matches_tags(&self, query_lower: &str) -> bool {
+        self.tags.iter().any(|t| t.to_lowercase().contains(query_lower))
+    }
 }
 
 /// 嵌入索引 — 用于工具语义搜索
@@ -65,16 +71,21 @@ impl ToolEmbeddingIndex {
         });
     }
 
-    /// 语义搜索工具
+    /// 语义搜索工具 (含标签匹配加分)
     pub fn search(&self, query: &str, top_k: usize) -> Vec<ToolSearchResult> {
         let query_embedding = Self::simple_embed(query);
+        let query_lower = query.to_lowercase();
 
         let mut scored: Vec<(usize, f64)> = self
             .entries
             .iter()
             .enumerate()
             .map(|(i, entry)| {
-                let score = cosine_similarity(&query_embedding, &entry.embedding);
+                let mut score = cosine_similarity(&query_embedding, &entry.embedding);
+                // 标签匹配加分 (0.15 boost)
+                if entry.matches_tags(&query_lower) {
+                    score = (score + 0.15).min(1.0);
+                }
                 (i, score)
             })
             .filter(|(_, s)| *s > 0.3) // 最小阈值
@@ -85,10 +96,18 @@ impl ToolEmbeddingIndex {
         scored
             .into_iter()
             .take(top_k)
-            .map(|(i, score)| ToolSearchResult {
-                tool_name: self.entries[i].name.clone(),
-                relevance_score: score,
-                match_reason: format!("语义相似度 {:.2}%", score * 100.0),
+            .map(|(i, score)| {
+                let tag_hit = self.entries[i].matches_tags(&query_lower);
+                let reason = if tag_hit {
+                    format!("标签匹配 + 语义相似度 {:.2}%", score * 100.0)
+                } else {
+                    format!("语义相似度 {:.2}%", score * 100.0)
+                };
+                ToolSearchResult {
+                    tool_name: self.entries[i].name.clone(),
+                    relevance_score: score,
+                    match_reason: reason,
+                }
             })
             .collect()
     }

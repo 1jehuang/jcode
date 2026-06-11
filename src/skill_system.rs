@@ -238,7 +238,6 @@ pub struct VerifySkill {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
 struct VerificationCheck {
     name: String,
     description: String,
@@ -402,7 +401,6 @@ pub struct SimplifySkill {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 struct SimplificationRule {
     name: String,
     pattern: &'static str,
@@ -441,7 +439,7 @@ impl SimplifySkill {
 
         for rule in &self.rules {
             // Note: In production, use proper regex replacement
-            debug!("Simplify: Applying rule '{}'", rule.name);
+            debug!("Simplify: Applying rule '{}' — {}", rule.name, rule.description);
         }
 
         // Simple simplification heuristics

@@ -764,6 +764,7 @@ impl SemanticCache {
 pub struct CdnCache {
     cdn_endpoint: String,
     api_key: String,
+    client: reqwest::Client,
 }
 
 impl CdnCache {
@@ -771,20 +772,54 @@ impl CdnCache {
         Self {
             cdn_endpoint: cdn_endpoint.to_string(),
             api_key: api_key.to_string(),
+            client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(5))
+                .build()
+                .unwrap_or_default(),
         }
     }
-    
-    #[allow(dead_code)]
-    pub async fn get(&self, _key: u64) -> Option<String> {
-        // Placeholder: In production, make HTTP request to CDN
-        // For now, return None to simulate CDN miss
-        None
+
+    /// Get cached value from CDN by key
+    pub async fn get(&self, key: u64) -> Option<String> {
+        let url = format!("{}/cache/{}", self.cdn_endpoint.trim_end_matches('/'), key);
+        match self.client
+            .get(&url)
+            .header("Authorization", &self.api_key)
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => resp.text().await.ok(),
+            Ok(resp) => {
+                tracing::debug!(cdn_status = %resp.status(), "CDN cache miss for key {}", key);
+                None
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "CDN get request failed");
+                None
+            }
+        }
     }
-    
-    #[allow(dead_code)]
-    pub async fn set(&self, _key: u64, _value: &str, _ttl: Duration) -> Result<(), String> {
-        // Placeholder: In production, upload to CDN
-        Ok(())
+
+    /// Store value in CDN with TTL
+    pub async fn set(&self, key: u64, value: &str, ttl: Duration) -> Result<(), String> {
+        let url = format!("{}/cache/{}", self.cdn_endpoint.trim_end_matches('/'), key);
+        let body = serde_json::json!({
+            "value": value,
+            "ttl_seconds": ttl.as_secs(),
+        });
+
+        match self.client
+            .post(&url)
+            .header("Authorization", &self.api_key)
+            .header("Content-Type", "application/json")
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => Ok(()),
+            Ok(resp) => Err(format!("CDN set failed: HTTP {}", resp.status())),
+            Err(e) => Err(format!("CDN set request failed: {}", e)),
+        }
     }
 }
 

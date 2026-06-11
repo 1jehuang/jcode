@@ -303,7 +303,6 @@ pub enum TransportEnum {
     Http(HttpTransport),
 }
 
-#[allow(dead_code)]
 impl TransportEnum {
     pub async fn connect(&self) -> TransportResult<()> {
         match self {
@@ -478,7 +477,6 @@ impl McpTransport for SseTransport {
 pub struct HttpTransport {
     base_url: String,
     client: reqwest::Client,
-    #[allow(dead_code)]
     session_id: Arc<tokio::sync::RwLock<Option<String>>>,
     connected: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -518,6 +516,16 @@ impl HttpTransport {
             )));
         }
 
+        // Store session ID from response header (Mcp-Session-Id) for subsequent requests
+        let sid = response.headers()
+            .get("Mcp-Session-Id")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        if let Some(ref session) = sid {
+            *self.session_id.write().await = Some(session.clone());
+            tracing::info!(session_id = %session, "MCP session established");
+        }
+
         let result: crate::types::InitializeResult = response.json().await?;
         self.connected
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -539,13 +547,16 @@ impl McpTransport for HttpTransport {
 
         let body = serde_json::to_string(&request)?;
 
-        let response = self
-            .client
-            .post(&url)
+        let mut req = self.client.post(&url)
             .header("content-type", "application/json")
-            .body(body)
-            .send()
-            .await?;
+            .body(body);
+
+        // Attach session ID if available (required for Streamable HTTP spec)
+        if let Some(ref sid) = *self.session_id.blocking_read() {
+            req = req.header("Mcp-Session-Id", sid.as_str());
+        }
+
+        let response = req.send().await?;
 
         let value: serde_json::Value = response.json().await?;
 
@@ -562,12 +573,16 @@ impl McpTransport for HttpTransport {
         let url = format!("{}/{}", self.base_url.trim_end_matches('/'), request.method);
         let body = serde_json::to_string(&request)?;
 
-        self.client
-            .post(&url)
+        let mut req = self.client.post(&url)
             .header("content-type", "application/json")
-            .body(body)
-            .send()
-            .await?;
+            .body(body);
+
+        // Attach session ID if available
+        if let Some(ref sid) = *self.session_id.blocking_read() {
+            req = req.header("Mcp-Session-Id", sid.as_str());
+        }
+
+        req.send().await?;
 
         Ok(())
     }

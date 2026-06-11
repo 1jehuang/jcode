@@ -10,7 +10,8 @@
 // ════════════════════════════════════════════════════════════════
 
 use crate::connection_manager::{ConnectionManager, ReconnectPolicy};
-use crate::sampling::SamplingHandler;
+use crate::sampling::{SamplingHandler, CreateResult};
+use crate::types::CreateMessageRequest;
 use crate::tool_registry::MCPToolRegistry;
 use crate::transport::{TransportEnum, TransportError};
 use crate::types::ConnectionState;
@@ -53,8 +54,7 @@ pub struct MCPClient {
     /// 工具注册表 (带缓存)
     tool_registry: Arc<RwLock<MCPToolRegistry>>,
 
-    /// Sampling 处理器
-    #[allow(dead_code)]
+    /// Sampling 处理器 (MCP Server 调用本地 LLM)
     sampling_handler: Arc<RwLock<Option<SamplingHandler>>>,
 
     /// Server 信息 (initialize 后填充)
@@ -81,6 +81,32 @@ impl MCPClient {
     /// 设置传输层
     pub async fn set_transport(&self, transport: TransportEnum) {
         *self.transport.write().await = Some(transport);
+    }
+
+    // --- Sampling / LLM 回调 ---------------------------------
+
+    /// 设置 Sampling Handler (允许 MCP Server 通过 Client 调用本地 LLM)
+    pub async fn set_sampling_handler(&self, handler: SamplingHandler) {
+        *self.sampling_handler.write().await = Some(handler);
+    }
+
+    /// 获取 Sampling Handler 的可用状态
+    pub async fn is_sampling_available(&self) -> bool {
+        self.sampling_handler.read().await.as_ref()
+            .map(|h| h.is_available())
+            .unwrap_or(false)
+    }
+
+    /// 执行 MCP Server 的采样请求 (调用本地 LLM)
+    pub async fn sample(
+        &self,
+        request: CreateMessageRequest,
+    ) -> Result<CreateResult, String> {
+        let handler = self.sampling_handler.read().await;
+        match handler.as_ref() {
+            Some(h) => h.sample(request).await,
+            None => Err("No sampling handler configured".to_string()),
+        }
     }
 
     // --- 连接管理 ---------------------------------
