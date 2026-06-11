@@ -1160,11 +1160,11 @@ impl DeliveryPipeline {
         }
     }
 
-    /// 跑完整流水线: 软件设计 + 硬件设计 → 编译 → 测试 → 审查 → 提交
+    /// 软件流水线: Design → Compile → Test → Review → Deploy
     pub async fn deliver(&self, goal: &str) -> Result<String, String> {
         let mut report = String::new();
 
-        // 0a. 软件设计环
+        // 0. 软件设计环
         report.push_str("🎨 Design... ");
         let design = self.design.generate(goal, ".carpai/designs").await;
         if design.generated {
@@ -1194,11 +1194,6 @@ impl DeliveryPipeline {
         } else {
             report.push_str("⏭️  skipped (no design output)\n");
         }
-
-        // 0b. 硬件设计环（并行，独立于软件流水线）
-        report.push_str("🛠️  Hardware... ");
-        let hw = self.hardware.run(goal, ".carpai/hw_designs").await;
-        report.push_str(&format!("\n{}\n", hw.trim().lines().map(|l| format!("   {}", l)).collect::<Vec<_>>().join("\n")));
 
         // 1. 编译验证
         report.push_str("🔧 Compile... ");
@@ -1243,6 +1238,20 @@ impl DeliveryPipeline {
         report.push_str(&format!("✅\n\n{}", git_result));
 
         Ok(report)
+    }
+
+    /// 硬件流水线: Design → 结束 (仿真结果 + Gerber 即交付物)
+    /// 独立于软件流水线，不经过 Compile/Test/Review/Git
+    pub async fn deliver_hardware(&self, goal: &str) -> String {
+        let mut report = String::new();
+        report.push_str("🛠️  Hardware Design Ring\n");
+        report.push_str("   Plan → Design → 结束\n\n");
+        let hw = self.hardware.run(goal, ".carpai/hw_designs").await;
+        for line in hw.lines() {
+            report.push_str(&format!("   {}\n", line));
+        }
+        report.push_str("\n✅ Hardware deliverables saved to .carpai/hw_designs/\n");
+        report
     }
 }
 
