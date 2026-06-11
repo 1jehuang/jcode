@@ -1,18 +1,109 @@
-//! Plan → 交付 全自动闭环
+//! Plan → 设计 → 交付 全自动闭环
 //!
-//! 补齐3个缺失环:
+//! v1.1 新增设计环:
+//!   Plan → [Design] → Code → Build → Test → Review → Deploy
+//!
+//! 补齐4个缺失环:
+//!   设计环: prompt → open_design 生成UI原型/PPT/Dashboard
 //!   测试环: cargo test → 解析失败 → LLM修复 → 重跑
 //!   审查环: diff分析 → 风格检查 → 安全审查 → 修复
 //!   Git环: 自动commit → 生成PR描述 → 创建PR
 //!
 //! 完整链路:
-//!   Plan → LLM代码 → 编译验证(已有) → 测试验证 → 审查
-//!   → 修复 → Git commit → PR → 交付
+//!   Plan → Design(原型) → LLM代码 → 编译验证 → 测试
+//!   → 审查 → 修复 → Git commit → PR → 交付
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::rest_llm::InferenceRouter;
+
+// ========================================================================
+// [0] 设计环 — prompt → Open Design 原型生成 (Plan之后, Code之前)
+// ========================================================================
+
+/// 设计输出
+#[derive(Debug, Clone)]
+pub struct DesignOutput {
+    pub generated: bool,
+    pub output_dir: String,
+    pub artifacts: Vec<String>,
+    pub preview: String,
+}
+
+/// 设计环 — Plan → Design(原型/PPT/Dashboard) → Code
+pub struct DesignRing;
+
+impl DesignRing {
+    pub fn new() -> Self { Self }
+
+    /// 根据需求描述生成 UI 原型 (通过 Open Design)
+    /// open_design 未安装时静默跳过，不阻塞流水线
+    pub async fn generate(&self, prompt: &str, output_dir: &str) -> DesignOutput {
+        let out_path = std::path::PathBuf::from(output_dir);
+        let _ = std::fs::create_dir_all(&out_path);
+
+        // 调用 open_design tool（与 Tool Registry 中同一个 CLI）
+        match tokio::process::Command::new("pnpm")
+            .args(["tools-dev", "generate", "--prompt", prompt, "--format", "html"])
+            .current_dir(&Self::find_design_dir())
+            .output()
+            .await
+        {
+            Ok(output) if output.status.success() => {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let artifacts = Self::list_artifacts(&out_path);
+                DesignOutput {
+                    generated: true,
+                    output_dir: output_dir.to_string(),
+                    artifacts,
+                    preview: stdout.lines().take(3).collect::<Vec<_>>().join("\n"),
+                }
+            }
+            _ => {
+                tracing::info!("Open Design 未安装，跳过设计环");
+                DesignOutput {
+                    generated: false,
+                    output_dir: output_dir.to_string(),
+                    artifacts: vec![],
+                    preview: String::new(),
+                }
+            }
+        }
+    }
+
+    fn find_design_dir() -> std::path::PathBuf {
+        let candidates = [
+            std::path::PathBuf::from(".carpai/open-design"),
+            std::path::PathBuf::from(
+                format!("{}/open-design",
+                    std::env::var("USERPROFILE")
+                        .or_else(|_| std::env::var("HOME"))
+                        .unwrap_or_default())
+            ),
+        ];
+        for c in &candidates {
+            if c.join("package.json").exists() { return c.clone(); }
+        }
+        candidates[0].clone() // 返回默认路径(即使不存在, 静默跳过)
+    }
+
+    fn list_artifacts(dir: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .filter_map(|e| e.ok())
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().to_string();
+                        if name.ends_with(".html") || name.ends_with(".png") || name.ends_with(".pptx") {
+                            Some(name)
+                        } else { None }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
 
 // ========================================================================
 // [1] 测试环 — cargo test → 解析 → LLM修复 → 重跑 ×3
@@ -669,9 +760,10 @@ impl GitRing {
 // [4] 完整交付流水线 — 所有环串联
 // ========================================================================
 
-/// 完整 Plan → 交付 流水线
+/// 完整 Plan → Design → Code → Test → Review → Deploy 流水线
 pub struct DeliveryPipeline {
     workspace: PathBuf,
+    design: DesignRing,
     test: TestRing,
     review: ReviewRing,
     git: GitRing,
@@ -681,17 +773,33 @@ impl DeliveryPipeline {
     pub fn new(workspace: &Path) -> Self {
         Self {
             workspace: workspace.to_path_buf(),
+            design: DesignRing::new(),
             test: TestRing::new(workspace),
             review: ReviewRing::new(workspace),
             git: GitRing::new(workspace),
         }
     }
 
-    /// 跑完整流水线: 编译→测试→审查→修复→提交
+    /// 跑完整流水线: 设计→编译→测试→审查→提交
     pub async fn deliver(&self, goal: &str) -> Result<String, String> {
         let mut report = String::new();
 
-        // 1. 编译验证 (复用已有引擎)
+        // 0. 设计环 (Plan之后, Code之前)
+        report.push_str("🎨 Design... ");
+        let design = self.design.generate(goal, ".carpai/designs").await;
+        if design.generated {
+            report.push_str(&format!(
+                "✅ {} file(s) → {}\n",
+                design.artifacts.len(), design.output_dir
+            ));
+            if !design.preview.is_empty() {
+                report.push_str(&format!("   {}\n", design.preview));
+            }
+        } else {
+            report.push_str("⏭️  skipped (open-design not installed)\n");
+        }
+
+        // 1. 编译验证
         report.push_str("🔧 Compile... ");
         let engine = crate::compilation_engine::CompilationEngine::new(&self.workspace);
         let compile = engine.cargo_check(&[]).await;
