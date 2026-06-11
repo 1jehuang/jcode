@@ -1,6 +1,6 @@
 [package]
 name = "carpai"
-version = "1.1.0"
+version = "1.0.0"
 description = "CarpAI v1.0 — Distributed-Compute AI Development Software (对标 Cursor / Claude Code / Codex)"
 # Forked from jcode (v2.2) under Apache-2.0, substantially rewritten.
 # See docs/FORK_ATTRIBUTION.md for full history and modifications.
