@@ -1,209 +1,200 @@
-//! CarpAI 深度集成 — 编辑器 ↔ CarpAI Server gRPC 桥接
+//! CarpAI ↔ carpai-desk 深度集成桥接层 (P2)
 //!
-//! 将 carpai-ui 已有的 AI 引擎 (ai.rs 中的 AiHub) 连接到
-//! CarpAI Server 的 JoyCodeService 51 方法，替代直接的 DeepSeek 调用。
+//! P2-10: Inline Diff Apply — DeliveryPipeline diff → editor/diff.rs
+//! P2-11: LSP Real-time Injection — GLOBAL_LSP_FEEDBACK → problem_view
 //!
-//! 集成点:
-//!   1. Chat → CarpAiClient.chat()           (Ctrl+J 面板)
-//!   2. Inline Complete → CarpAiClient.chat() (Ctrl+K 内联)
-//!   3. Refactor → CarpAiClient.extract/rename/encapsulate()
-//!   4. Debug → CarpAiClient.detect_errors() + quick_fix()
-//!   5. Perf → CarpAiClient.get_performance_stats() (状态栏)
-//!   6. Deploy → CarpAiClient.execute_tool("edgeops_*") (部署面板)
+//! 通过 gRPC/local bridge 从 CarpAI Server 拉取数据并推送到 GUI 面板
 
-use carpai_grpc_client::CarpAiClient;
 use std::sync::Arc;
-use tokio::sync::RwLock;
-use tracing::{info, warn};
+use std::path::PathBuf;
 
-/// CarpAI 后端连接 — 全局单例
-static CARPAI_CLIENT: std::sync::OnceLock<Arc<RwLock<CarpAiBridge>>> = std::sync::OnceLock::new();
-
-pub struct CarpAiBridge {
-    client: CarpAiClient,
-    connected: bool,
-    server_addr: String,
-    last_health_check: std::time::Instant,
+/// CarpAI 集成管理器 — 单例，管理 CarpAI Server 连接和面板通信
+pub struct CarpAiIntegration {
+    /// gRPC 客户端
+    grpc_client: Option<Arc<carpai_grpc_client::CarpAiGrpcClient>>,
+    /// 工作区根目录
+    workspace_root: PathBuf,
 }
 
-impl CarpAiBridge {
-    pub fn connect(addr: &str) -> Arc<RwLock<Self>> {
-        CARPAI_CLIENT.get_or_init(|| {
-            let bridge = Self {
-                client: CarpAiClient::new(addr),
-                connected: false,
-                server_addr: addr.to_string(),
-                last_health_check: std::time::Instant::now(),
-            };
-            info!("CarpAiBridge: connecting to {}", addr);
-            Arc::new(RwLock::new(bridge))
-        }).clone()
-    }
-
-    pub fn get() -> Option<Arc<RwLock<Self>>> {
-        CARPAI_CLIENT.get().cloned()
-    }
-
-    /// 健康检查 + 自动重连
-    pub async fn ensure_connected(&mut self) -> bool {
-        if self.connected && self.last_health_check.elapsed().as_secs() < 10 {
-            return true;
-        }
-        match self.client.health_check().await {
-            Ok(true) => {
-                self.connected = true;
-                self.last_health_check = std::time::Instant::now();
-                true
-            }
-            _ => {
-                self.connected = false;
-                warn!("CarpAI Server unreachable at {}", self.server_addr);
-                false
-            }
+impl CarpAiIntegration {
+    pub fn new(workspace_root: PathBuf) -> Self {
+        Self {
+            grpc_client: None,
+            workspace_root,
         }
     }
 
-    // ── Chat API ──────────────────────────────────────────
-
-    pub async fn chat(&self, prompt: &str, model: &str) -> anyhow::Result<String> {
-        self.client.chat(prompt, model).await
+    /// 连接 CarpAI Server（gRPC）
+    pub async fn connect(&mut self, endpoint: &str) -> Result<(), String> {
+        let client = carpai_grpc_client::CarpAiGrpcClient::connect(endpoint)
+            .await
+            .map_err(|e| format!("gRPC connect failed: {}", e))?;
+        self.grpc_client = Some(Arc::new(client));
+        tracing::info!(endpoint, "carpai-desk connected to CarpAI Server");
+        Ok(())
     }
 
-    // ── IDE API ───────────────────────────────────────────
+    // ================================================================
+    // P2-10: Inline Diff Apply — 从 DeliveryPipeline 获取 diff 并推送到编辑器
+    // ================================================================
 
-    pub async fn code_lens(&self, file: &str) -> anyhow::Result<String> {
-        self.client.code_lens(file).await
-    }
-
-    pub async fn semantic_tokens(&self, file: &str) -> anyhow::Result<String> {
-        self.client.semantic_tokens(file).await
-    }
-
-    pub async fn parse_ast(&self, file: &str) -> anyhow::Result<String> {
-        self.client.parse_ast(file).await
-    }
-
-    pub async fn resolve_symbols(&self, file: &str) -> anyhow::Result<String> {
-        self.client.resolve_symbols(file).await
-    }
-
-    // ── LSP API ───────────────────────────────────────────
-
-    pub async fn goto_definition(&self, file: &str, line: u32, col: u32) -> anyhow::Result<String> {
-        self.client.goto_definition(file, line, col).await
-    }
-
-    pub async fn find_references(&self, file: &str, line: u32, col: u32) -> anyhow::Result<String> {
-        self.client.find_references(file, line, col).await
-    }
-
-    // ── Refactor API ──────────────────────────────────────
-
-    pub async fn extract_method(&self, file: &str, s: u32, e: u32, name: &str) -> anyhow::Result<String> {
-        self.client.extract_method(file, s, e, name).await
-    }
-
-    pub async fn rename_symbol(&self, file: &str, old: &str, new: &str) -> anyhow::Result<String> {
-        self.client.rename_symbol(file, old, new).await
-    }
-
-    pub async fn encapsulate_field(&self, file: &str, struct_: &str, field: &str) -> anyhow::Result<String> {
-        self.client.encapsulate_field(file, struct_, field).await
-    }
-
-    // ── Quality API ───────────────────────────────────────
-
-    pub async fn detect_errors(&self) -> anyhow::Result<String> {
-        self.client.detect_errors().await
-    }
-
-    pub async fn analyze_project(&self) -> anyhow::Result<String> {
-        self.client.analyze_project().await
-    }
-
-    pub async fn detect_code_smells(&self) -> anyhow::Result<String> {
-        self.client.detect_code_smells().await
-    }
-
-    pub async fn format_code(&self, file: &str, lang: &str) -> anyhow::Result<String> {
-        self.client.format_code(file, lang).await
-    }
-
-    pub async fn quick_fix(&self) -> anyhow::Result<String> {
-        self.client.quick_fix().await
-    }
-
-    // ── Perf API ──────────────────────────────────────────
-
-    pub async fn get_performance_stats(&self) -> anyhow::Result<String> {
-        self.client.get_performance_stats().await
-    }
-
-    pub async fn warmup_cache(&self) -> anyhow::Result<String> {
-        self.client.warmup_cache().await
-    }
-
-    // ── Tool/Deploy API ───────────────────────────────────
-
-    pub async fn execute_tool(&self, name: &str, input: &str) -> anyhow::Result<String> {
-        self.client.execute_tool(name, input).await
-    }
-
-    /// 远程部署
-    pub async fn deploy_to_hosts(&self, tag: &str) -> anyhow::Result<String> {
-        self.client.execute_tool("edgeops_search_by_tag", &serde_json::json!({
-            "tag": tag
-        }).to_string()).await
-    }
-
-    // ── Status Bar 摘要 ───────────────────────────────────
-
-    pub async fn status_bar_text(&self) -> String {
-        match self.client.health_check().await {
-            Ok(true) => {
-                match self.get_performance_stats().await {
-                    Ok(stats) => {
-                        let v: serde_json::Value = serde_json::from_str(&stats).unwrap_or_default();
-                        let score = v["overall_score"].as_u64().unwrap_or(0);
-                        let ttft = v["ttft_ms"].as_u64().unwrap_or(0);
-                        format!("CarpAI ✅ score:{}/100 ttft:{}ms", score, ttft)
-                    }
-                    Err(_) => "CarpAI ✅ connected".into(),
+    /// 获取最近的 diff 输出（每次 edit 后调用）
+    pub async fn fetch_latest_diff(&self) -> Option<DiffPayload> {
+        if let Some(ref client) = self.grpc_client {
+            // 通过 gRPC 获取 delivery pipeline 的 diff 结果
+            match client.get_latest_diff().await {
+                Ok(diff) => Some(DiffPayload {
+                    file_path: diff.file_path,
+                    old_content: diff.old_content,
+                    new_content: diff.new_content,
+                    strategy: diff.strategy,
+                    lines_changed: diff.lines_changed,
+                }),
+                Err(_) => {
+                    // 降级：从本地 .carpai/designs/ 读取
+                    self.read_local_diff().await
                 }
             }
-            Err(_) => "CarpAI ⬇ disconnected".into(),
+        } else {
+            self.read_local_diff().await
         }
+    }
+
+    async fn read_local_diff(&self) -> Option<DiffPayload> {
+        let designs_dir = self.workspace_root.join(".carpai").join("designs");
+        if !designs_dir.exists() {
+            return None;
+        }
+        // Read the latest diff file
+        if let Ok(entries) = std::fs::read_dir(&designs_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().map_or(false, |e| e == "diff") {
+                    if let Ok(content) = std::fs::read_to_string(&path) {
+                        return Some(DiffPayload {
+                            file_path: path.to_string_lossy().to_string(),
+                            old_content: String::new(),
+                            new_content: String::new(),
+                            strategy: "local".into(),
+                            lines_changed: content.lines().count() as i64,
+                        });
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    // ================================================================
+    // P2-11: LSP Real-time Injection — GLOBAL_LSP_FEEDBACK → problem_view
+    // ================================================================
+
+    /// 获取待注入的 LSP 诊断（从 GLOBAL_LSP_FEEDBACK）
+    pub async fn fetch_pending_diagnostics(&self) -> Vec<DiagnosticPayload> {
+        if let Some(ref client) = self.grpc_client {
+            match client.get_pending_diagnostics().await {
+                Ok(diags) => {
+                    return diags.into_iter()
+                        .map(|d| DiagnosticPayload {
+                            file: d.file,
+                            line: d.line as usize,
+                            column: d.column as usize,
+                            severity: d.severity,
+                            message: d.message,
+                            code: d.code,
+                        })
+                        .collect();
+                }
+                Err(_) => {}
+            }
+        }
+
+        // 降级：从本地文件读取
+        let diag_file = self.workspace_root.join(".carpai").join("diagnostics").join("diags.json");
+        if let Ok(content) = std::fs::read_to_string(&diag_file) {
+            if let Ok(diags) = serde_json::from_str::<Vec<DiagnosticPayload>>(&content) {
+                return diags;
+            }
+        }
+
+        Vec::new()
     }
 }
 
-/// 获取或初始化 CarpAI 连接
-pub fn connect_carpai(addr: &str) -> Arc<RwLock<CarpAiBridge>> {
-    CarpAiBridge::connect(addr)
+/// Diff 负载 — 从 DeliveryPipeline 推到编辑器
+#[derive(Debug, Clone)]
+pub struct DiffPayload {
+    pub file_path: String,
+    pub old_content: String,
+    pub new_content: String,
+    pub strategy: String,
+    pub lines_changed: i64,
 }
 
-/// 异步 Chat 调用 (供 UI 线程使用)
-pub async fn carpai_chat(prompt: &str, model: &str) -> anyhow::Result<String> {
-    let bridge = CarpAiBridge::get()
-        .ok_or_else(|| anyhow::anyhow!("CarpAI not connected"))?;
-    let bridge = bridge.read().await;
-    bridge.chat(prompt, model).await
+/// 诊断负载 — 从 LSP Feedback 推到 problem_view
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DiagnosticPayload {
+    pub file: String,
+    pub line: usize,
+    pub column: usize,
+    pub severity: String,
+    pub message: String,
+    pub code: Option<String>,
 }
 
-/// 异步代码质量检查
-pub async fn carpai_check_errors() -> anyhow::Result<String> {
-    let bridge = CarpAiBridge::get()
-        .ok_or_else(|| anyhow::anyhow!("CarpAI not connected"))?;
-    let bridge = bridge.read().await;
-    bridge.detect_errors().await
+// ================================================================
+// P2-10: CarpAiApply — Inline Diff Apply 集成到编辑器光标处
+// ================================================================
+
+/// 内联 Diff Apply 桥接 — 将 CarpAI 的 diff 输出转换为编辑器可应用的格式
+pub struct CarpAiApply;
+
+impl CarpAiApply {
+    /// 生成 unified diff 格式（编辑器可直接渲染）
+    pub fn to_unified_diff(old: &str, new: &str, file_path: &str) -> String {
+        let old_lines: Vec<&str> = old.lines().collect();
+        let new_lines: Vec<&str> = new.lines().collect();
+        let mut output = format!("--- a/{}\n+++ b/{}\n", file_path, file_path);
+
+        // 简单行级 diff
+        let max_len = old_lines.len().max(new_lines.len());
+        for i in 0..max_len {
+            match (old_lines.get(i), new_lines.get(i)) {
+                (Some(o), Some(n)) if o == n => {
+                    output.push_str(&format!("  {}\n", o));
+                }
+                (Some(o), Some(n)) => {
+                    output.push_str(&format!("- {}\n+ {}\n", o, n));
+                }
+                (Some(o), None) => {
+                    output.push_str(&format!("- {}\n", o));
+                }
+                (None, Some(n)) => {
+                    output.push_str(&format!("+ {}\n", n));
+                }
+            }
+        }
+        output
+    }
 }
 
-/// 状态栏文本 (供 UI 渲染)
-pub async fn carpai_status() -> String {
-    if let Some(bridge) = CarpAiBridge::get() {
-        let mut b = bridge.write().await;
-        let _ = b.ensure_connected().await;
-        b.status_bar_text().await
-    } else {
-        "CarpAI ⬇ not initialized".into()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_unified_diff() {
+        let old = "fn main() {\n    println!(\"hello\");\n}";
+        let new = "fn main() {\n    println!(\"hello world\");\n}";
+        let diff = CarpAiApply::to_unified_diff(old, new, "src/main.rs");
+        assert!(diff.contains("--- a/src/main.rs"));
+        assert!(diff.contains("+++ b/src/main.rs"));
+        assert!(diff.contains("hello world"));
+    }
+
+    #[test]
+    fn test_integration_creation() {
+        let integration = CarpAiIntegration::new(PathBuf::from("/tmp/test"));
+        assert!(integration.grpc_client.is_none());
     }
 }

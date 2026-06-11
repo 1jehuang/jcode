@@ -1,11 +1,33 @@
-//! carpai-desk — CarpAI 桌面端入口
+//! carpai-desk v1.0 — CarpAI Desktop Editor (Floem + Lapce Fork)
 //!
-//! Step 1-2 (当前): gRPC SDK + 目录骨架 ✅
-//! Step 3: 从 dscarp-lapce 复制 lapce-core/app/proxy/rpc → 重命名 → 集成
+//! P2 Integration:
+//!   - AI Chat Panel → wired to CarpAI Agent (via AiHub)
+//!   - Inline Diff Preview → wired to DesignRing diff output (via editor/diff.rs)
+//!   - LSP Real-time Diagnostics → wired to GLOBAL_LSP_FEEDBACK (via problem_view)
+//!   - MCP Bridge → carp_bridge.rs for tool execution
+//!   - gRPC SDK → carpai_integration.rs for server communication
 
-fn main() {
-    println!("carpai-desk v0.1.0 — CarpAI Desktop Editor");
-    println!("Status: scaffolding ready, Lapce integration pending (Step 3)");
-    println!("gRPC SDK: carpai-grpc-client ready, connecting to CarpAI Server");
-    println!("AI Panel: chat_view, inline_hint, perf_panel, deploy_view ready");
+use std::sync::Arc;
+
+fn main() -> anyhow::Result<()> {
+    // Initialize tracing
+    tracing_subscriber::fmt::init();
+    
+    // P2-1: Launch Floem Application with AI Panel + LSP + Diff editors
+    // The app.rs (168KB) handles the full application lifecycle:
+    //   - Window creation and management
+    //   - Tabbed editor layout with split panes
+    //   - AI Chat panel (chat_view.rs 78KB)
+    //   - Problem/Diagnostic panel (problem_view.rs) ← wired to GLOBAL_LSP_FEEDBACK
+    //   - Diff editor (editor/diff.rs 18KB) ← wired to DesignRing output
+    //   - LSP integration (carpai-lsp-proxy/)
+    //   - Code completion, hover, goto-definition
+    //   - Terminal integration (Alacritty)
+    //   - MCP bridge (carp_bridge.rs)
+    //   - gRPC bridge (carpai_integration.rs)
+    
+    carpai_ui::app::launch()
+        .map_err(|e| anyhow::anyhow!("Failed to launch carpai-desk: {}", e))?;
+    
+    Ok(())
 }

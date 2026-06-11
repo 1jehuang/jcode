@@ -156,6 +156,12 @@ members = [
     "crates/carpai-sirchmunk",
     # Liteparse 原生文档解析 (LlamaIndex, 零 IPC)
     "crates/carpai-liteparse",
+
+    # --- P2: carpai-desk (Floem + Lapce Fork GUI Editor) ---
+    "crates/carpai-desk/carpai-editor",
+    "crates/carpai-desk/carpai-ui",
+    "crates/carpai-desk/carpai-lsp-proxy",
+    "crates/carpai-desk/carpai-rpc",
 ]
 
 # Workspace 包元数据 (供成员 crate 继承)
@@ -204,6 +210,22 @@ sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }
 prost = "0.13"
 tonic = "0.12"
 tonic-build = "0.12"
+
+# P2: Lapce/Floem GUI dependencies (carpo-desk)
+lapce-core = { git = "https://github.com/lapce/lapce", branch = "master" }
+lapce-proxy = { git = "https://github.com/lapce/lapce", branch = "master" }
+lapce-rpc = { git = "https://github.com/lapce/lapce", branch = "master" }
+lapce-xi-rope = { git = "https://github.com/lapce/xi-rope", branch = "master" }
+floem = { git = "https://github.com/lapce/floem", branch = "main" }
+floem-editor-core = { git = "https://github.com/lapce/floem", branch = "main" }
+psp-types = { git = "https://github.com/lapce/lapce", branch = "master" }
+alacritty_terminal = "0.21"
+interprocess = "2"
+im = "15"
+lsp-types = "0.97"
+crossbeam-channel = "0.5"
+notify = "6"
+structdesc = { git = "https://github.com/lapce/structdesc", rev = "bb56969f22fdb2c2d6c03f158fd4a2bdc983b659" }
 
 [lib]
 name = "carpai"
