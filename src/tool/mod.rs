@@ -59,6 +59,7 @@ mod open_design;
 mod meep_sim;
 mod kicad;
 mod kicad_copilot;
+mod ngspice;
 mod sprint_planner;
 mod patch;
 mod read;
@@ -246,6 +247,12 @@ impl Registry {
                 &mut timings,
                 "kicad_copilot",
                 kicad_copilot::KiCadCopilotTool::new,
+            );
+            Self::insert_tool_timed(
+                &mut m,
+                &mut timings,
+                "ngspice",
+                ngspice::NgspiceTool::new,
             );
             Self::insert_tool_timed(
                 &mut m,

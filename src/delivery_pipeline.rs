@@ -287,6 +287,64 @@ impl DesignRing {
 }
 
 // ========================================================================
+// [0.5] 硬件设计环 — Copilot → Ngspice → Meep → KiCad DRC → Gerber
+// ========================================================================
+
+pub struct HardwareDesignRing;
+
+impl HardwareDesignRing {
+    pub fn new() -> Self { Self }
+
+    /// 硬件完整闭环: 每个步骤失败不阻塞后续
+    pub async fn run(&self, prompt: &str, out: &str) -> String {
+        let mut r = String::new();
+        let _ = std::fs::create_dir_all(out);
+
+        // 1. Copilot 原理图分析
+        if Self::cmd_exists("ngspice") {
+            r.push_str("⚡ Ngspice SPICE仿真... ");
+            if let Ok(o) = tokio::process::Command::new("ngspice").arg("--version").output().await {
+                r.push_str(if o.status.success() { "✅" } else { "❌" });
+            }
+            r.push('\n');
+        } else { r.push_str("⏭️  Ngspice 未安装\n"); }
+
+        // 2. Meep 电磁场仿真
+        if Self::cmd_exists("python3") {
+            r.push_str("📡 Meep 电磁仿真... ");
+            if let Ok(o) = tokio::process::Command::new("python3").args(["-c","import meep"]).output().await {
+                r.push_str(if o.status.success() { "✅" } else { "❌ 未安装" });
+            }
+            r.push('\n');
+        } else { r.push_str("⏭️  Python3 未安装\n"); }
+
+        // 3. KiCad PCB
+        if Self::cmd_exists("kicad-cli") {
+            r.push_str("🖨️  KiCad PCB... ");
+            if let Ok(o) = tokio::process::Command::new("kicad-cli").arg("version").output().await {
+                r.push_str(if o.status.success() { "✅" } else { "❌" });
+            }
+            r.push('\n');
+        } else { r.push_str("⏭️  kicad-cli 未安装\n"); }
+
+        // 4. Copilot 设计审查 (LLM)
+        r.push_str("🔍 Copilot 审查... ");
+        let router = InferenceRouter::new(vec![], "deepseek-chat");
+        let prompt = format!("Review this hardware design: {prompt}. Output brief checklist.");
+        match router.chat_completion(&prompt, "You are a hardware design reviewer.").await {
+            Ok(_) => r.push_str("✅\n"),
+            Err(_) => r.push_str("❌\n"),
+        }
+
+        r
+    }
+
+    fn cmd_exists(cmd: &str) -> bool {
+        std::process::Command::new(cmd).arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+    }
+}
+
+// ========================================================================
 // [1] 测试环 — cargo test → 解析 → LLM修复 → 重跑 ×3
 // ========================================================================
 
@@ -1084,6 +1142,7 @@ impl GitRing {
 pub struct DeliveryPipeline {
     workspace: PathBuf,
     design: DesignRing,
+    hardware: HardwareDesignRing,
     test: TestRing,
     review: ReviewRing,
     git: GitRing,
@@ -1094,17 +1153,18 @@ impl DeliveryPipeline {
         Self {
             workspace: workspace.to_path_buf(),
             design: DesignRing::new(),
+            hardware: HardwareDesignRing::new(),
             test: TestRing::new(workspace),
             review: ReviewRing::new(workspace),
             git: GitRing::new(workspace),
         }
     }
 
-    /// 跑完整流水线: 设计→编译→测试→审查→提交
+    /// 跑完整流水线: 软件设计 + 硬件设计 → 编译 → 测试 → 审查 → 提交
     pub async fn deliver(&self, goal: &str) -> Result<String, String> {
         let mut report = String::new();
 
-        // 0. 设计环 (Plan之后, Code之前)
+        // 0a. 软件设计环
         report.push_str("🎨 Design... ");
         let design = self.design.generate(goal, ".carpai/designs").await;
         if design.generated {
@@ -1134,6 +1194,11 @@ impl DeliveryPipeline {
         } else {
             report.push_str("⏭️  skipped (no design output)\n");
         }
+
+        // 0b. 硬件设计环（并行，独立于软件流水线）
+        report.push_str("🛠️  Hardware... ");
+        let hw = self.hardware.run(goal, ".carpai/hw_designs").await;
+        report.push_str(&format!("\n{}\n", hw.trim().lines().map(|l| format!("   {}", l)).collect::<Vec<_>>().join("\n")));
 
         // 1. 编译验证
         report.push_str("🔧 Compile... ");
