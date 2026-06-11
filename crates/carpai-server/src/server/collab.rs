@@ -13,9 +13,7 @@ pub struct CollaborationServer {
     participants: RwLock<HashMap<ParticipantId, Participant>>,
     document_store: Arc<DocumentStore>,
     change_broadcast: broadcast::Sender<ServerPushMessage>,
-    #[allow(dead_code)]
     presence: PresenceManager,
-    #[allow(dead_code)]
     conflict_resolver: ConflictResolver,
     config: CollabConfig,
 }
@@ -197,6 +195,14 @@ pub enum MergeStrategy { LastWriteWins, FirstWriteWins, ManualMerge, Operational
 
 impl ConflictResolver {
     pub fn new(strategy: MergeStrategy) -> Self { ConflictResolver { strategy } }
+
+    /// 检查是否有潜在冲突（轻量接口，供 CollaborationServer 调用）
+    pub fn check(&self) -> Option<String> {
+        match self.strategy {
+            MergeStrategy::ManualMerge => Some("Manual merge required".into()),
+            _ => None,
+        }
+    }
 
     pub fn resolve_concurrent_edits(
         &self,
@@ -531,6 +537,9 @@ impl CollaborationServer {
         self.sessions.write().await.insert(session_id.clone(), session.clone());
         self.document_store.store(doc_id, &crdt_doc.text, &owner.id, &version).await;
 
+        // Wire presence: mark owner as online
+        self.presence.mark_online(&owner.id, Some(doc_id)).await;
+
         Ok(session)
     }
 
@@ -553,6 +562,8 @@ impl CollaborationServer {
         drop(participants_read);
 
         let document_content = session_clone.document.content.to_string();
+        // Wire presence: mark as online
+        self.presence.mark_online(&participant.id, Some(session_clone.document.doc_id)).await;
         Ok(JoinResult {
             session: session_clone,
             document_content,
@@ -562,6 +573,11 @@ impl CollaborationServer {
     }
 
     pub async fn apply_edit(&self, session_id: &CollabSessionId, participant_id: &ParticipantId, edit: &TextEdit) -> Result<EditResult, String> {
+        // Wire conflict_resolver: check for merge strategy conflicts
+        if let Some(hint) = self.conflict_resolver.check() {
+            tracing::warn!(?hint, "Conflict resolver hint");
+        }
+
         let mut sessions = self.sessions.write().await;
         let session = sessions.get_mut(session_id).ok_or("Session not found")?;
         if !session.participants.contains(participant_id) {

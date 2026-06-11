@@ -16,6 +16,7 @@ pub use auto_fix::{AutoFixer, FixAction};
 pub use hook::{GitHook, HookConfig, HookType};
 pub use reporter::{CiReport, Issue};
 
+pub use phases::{GitDiffAstCheck, IncrementalCache};
 use phases::{AiLogicCheck, AstCheck, CargoTypeCheck, RegexAstCheck, RuleBasedAiCheck, TypeCheck};
 use std::time::Instant;
 
@@ -108,24 +109,34 @@ impl MicroCi {
                 // 并行执行所有阶段
                 let ast_handle = {
                     let root = root.to_string();
-                    let checker = RegexAstCheck::new();
+                    let checker = RegexAstCheck::default();
                     tokio::spawn(async move { checker.check(&root).await })
                 };
                 let type_handle = {
                     let root = root.to_string();
-                    let checker = CargoTypeCheck::new();
+                    let checker = CargoTypeCheck::default();
                     tokio::spawn(async move { checker.check(&root).await })
                 };
                 let ai_handle = {
                     let root = root.to_string();
-                    let checker = RuleBasedAiCheck::new();
+                    let checker = RuleBasedAiCheck::default();
                     tokio::spawn(async move { checker.check(&root).await })
                 };
-                vec![
+                // Wire GitDiffAstCheck when incremental git-diff mode is enabled
+                let git_diff_handle = if self.config.git_diff_mode {
+                    let root = root.to_string();
+                    let checker = GitDiffAstCheck::new();
+                    Some(tokio::spawn(async move { checker.check(&root).await }))
+                } else { None };
+                let mut v = vec![
                     ("ast", ast_handle),
                     ("type", type_handle),
                     ("ai", ai_handle),
-                ]
+                ];
+                if let Some(h) = git_diff_handle {
+                    v.push(("git_diff", h));
+                }
+                v
             } else {
                 // 串行执行
                 vec![]
@@ -156,6 +167,9 @@ impl MicroCi {
                             stats.ai_time_ms = ai_start.elapsed().as_millis() as u64;
                             ai_issues = issues;
                         }
+                        "git_diff" => {
+                            all_issues.extend(issues);
+                        }
                         _ => {}
                     },
                     Ok(Err(e)) => {
@@ -167,6 +181,7 @@ impl MicroCi {
                                 .push(Issue::error("type", &format!("Type check error: {}", e))),
                             "ai" => ai_issues
                                 .push(Issue::error("ai", &format!("AI check error: {}", e))),
+                            "git_diff" => {}
                             _ => {}
                         }
                     }

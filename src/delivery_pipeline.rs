@@ -75,12 +75,31 @@ impl DesignRing {
         // 4. API Schema (OpenAPI — LLM)
         output.api_schema = self.generate_api_schema(prompt, &out_path).await;
 
-        output.generated = !output.ui_artifacts.is_empty()
+        // 5. 原子保存 — PlanArtifactBundle::save_all() 一键落盘
+        if !output.ui_artifacts.is_empty()
             || output.architecture_diagram.is_some()
             || output.data_flow_diagram.is_some()
-            || output.api_schema.is_some();
+            || output.api_schema.is_some()
+        {
+            let bundle = crate::plan_artifact_bundle::PlanArtifactBundle {
+                architecture_mmd: output.architecture_diagram.as_ref()
+                    .and_then(|f| std::fs::read_to_string(f).ok())
+                    .unwrap_or_default(),
+                data_flow_mmd: output.data_flow_diagram.as_ref()
+                    .and_then(|f| std::fs::read_to_string(f).ok())
+                    .unwrap_or_default(),
+                openapi_json: output.api_schema.as_ref()
+                    .and_then(|f| std::fs::read_to_string(f).ok())
+                    .unwrap_or_default(),
+                ui_html: output.ui_artifacts.iter().find(|a| a.ends_with(".html"))
+                    .and_then(|f| std::fs::read_to_string(&out_path.join(f)).ok()),
+                ui_pptx: output.ui_artifacts.iter().find(|a| a.ends_with(".pptx"))
+                    .and_then(|f| std::fs::read_to_string(&out_path.join(f)).ok()),
+                extras: std::collections::HashMap::new(),
+            };
+            let _ = bundle.save_all(&out_path, "design");
 
-        if output.generated {
+            output.generated = true;
             let mut parts = vec![];
             if !output.ui_artifacts.is_empty() {
                 parts.push(format!("UI: {} file(s)", output.ui_artifacts.len()));
