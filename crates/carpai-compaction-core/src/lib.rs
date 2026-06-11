@@ -26,8 +26,21 @@ pub const MIN_TURNS_TO_KEEP: usize = 2;
 /// Max chars for a single tool result during emergency truncation
 pub const EMERGENCY_TOOL_RESULT_MAX_CHARS: usize = 4000;
 
-/// Approximate chars per token for estimation
+/// Approximate chars per token for estimation (now zh-aware in token_optimizer)
 pub const CHARS_PER_TOKEN: usize = 4;
+
+/// 中文/英文混合 token 估算（替代纯 CHARS_PER_TOKEN=/3=4/ 的错误假设）
+/// 中文 ~1.5 tokens/char, 英文 ~0.25 tokens/char
+pub fn estimate_tokens_mixed(text: &str) -> usize {
+    let chars = text.chars().count();
+    let zh: usize = text.chars().filter(|c| is_cjk(*c)).count();
+    let en = chars - zh;
+    ((zh as f64 * 1.5) + (en as f64 * 0.25)) as usize
+}
+
+pub fn is_cjk(c: char) -> bool {
+    matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '\u{F900}'..='\u{FAFF}')
+}
 
 /// Fixed token overhead for system prompt + tool definitions.
 /// These are not counted in message content but do count toward the context limit.

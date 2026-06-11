@@ -26,6 +26,13 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::task::JoinHandle;
 
+/// 全局用户意图存档 — 压缩前将用户原始消息独立保存（对标 Claude Code conversationSummary.json）
+pub static GLOBAL_INTENT_ARCHIVE: std::sync::LazyLock<std::sync::Mutex<crate::intent_archive::IntentArchive>> =
+    std::sync::LazyLock::new(|| {
+        let sid = std::env::var("CARPAI_SESSION_ID").unwrap_or_else(|_| "default".into());
+        std::sync::Mutex::new(crate::intent_archive::IntentArchive::new(&sid))
+    });
+
 pub use carpai_compaction_core::{
     CHARS_PER_TOKEN, COMPACTION_THRESHOLD, CRITICAL_THRESHOLD, CompactionAction, CompactionEvent,
     CompactionStats, DEFAULT_TOKEN_BUDGET, EMBED_MAX_CHARS_PER_MSG, EMBEDDING_HISTORY_WINDOW,

@@ -188,6 +188,8 @@ pub mod refactor_verify_pipeline;
 pub mod delivery_pipeline;
 pub mod plan_artifact_bundle;
 pub mod sdk_bridge;
+pub mod intent_archive;
+pub mod true_summary;
 
 // ===== AST & Code Analysis =====
 pub mod ast;
