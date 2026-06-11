@@ -293,6 +293,15 @@ fn try_flexible_match(
         format!("{}{}{}", before, actual_new, after)
     };
 
+    // P1: 编辑护栏 — 文件修改检测 + 历史备份
+    let guard = crate::edit_guard::EditGuard::pre_edit(path)
+        .unwrap_or_else(|e| {
+            tracing::warn!(%e, "EditGuard pre_edit failed, proceeding without guard");
+            let state = crate::edit_guard::FileState::capture(path).unwrap();
+            let baseline = crate::edit_guard::DiagnosticBaseline::capture(path);
+            (state, baseline, PathBuf::new())
+        });
+
     // 原子写入
     let tmp = path.with_file_name(format!(
         ".{}.tmp",
@@ -300,6 +309,11 @@ fn try_flexible_match(
     ));
     std::fs::write(&tmp, &new_content)?;
     std::fs::rename(&tmp, path)?;
+
+    // P1: 编辑后诊断增量对比
+    if let Err(warning) = crate::edit_guard::EditGuard::post_edit(&guard.0, &guard.1) {
+        tracing::warn!(%warning, "Post-edit diagnostics changed");
+    }
 
     let lines_changed = new_string.lines().count() as i64 - old_string.lines().count() as i64;
     Ok(ToolOutput {

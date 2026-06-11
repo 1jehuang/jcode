@@ -44,6 +44,14 @@ pub use carpai_compaction_core::{
     semantic_cache_key, semantic_goal_text, semantic_message_text, summary_payload_char_count,
 };
 
+/// 结构化压缩 Prompt 模块（P0）
+pub mod structured_prompt;
+
+/// PTL 重试最大次数（对标 Claude Code MAX_PTL_RETRIES = 3）
+const MAX_PTL_RETRIES: u32 = 3;
+/// 熔断：连续自动压缩失败上限（对标 Claude Code MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES = 3）
+const MAX_CONSECUTIVE_FAILURES: u32 = 3;
+
 /// Result from background compaction task
 struct CompactionResult {
     summary_text: String,
@@ -92,6 +100,9 @@ pub struct CompactionManager {
     /// When true, session restore/reseed has just loaded old history and
     /// compaction must stay disabled until a genuinely new message is added.
     suppress_compaction_until_new_message: bool,
+
+    /// 熔断器：连续自动压缩失败次数（对标 Claude Code autoCompact circuit breaker）
+    consecutive_autocompact_failures: u32,
 
     /// Token budget
     token_budget: usize,
@@ -1392,38 +1403,98 @@ async fn generate_compaction_artifact(
         }
     }
 
-    let max_prompt_chars = provider.context_window().saturating_sub(4000) * CHARS_PER_TOKEN;
-    let prompt = build_compaction_prompt(&messages, existing_summary.as_ref(), max_prompt_chars);
+    // P0: PTL 重试循环 — 逐轮丢弃旧消息直到拟合 budget
+    let mut retry_messages: Vec<&Message> = messages.iter().collect();
+    let mut last_error = String::new();
 
-    // Generate summary using simple completion
-    let summary = match provider
-        .complete_simple(
-            &prompt,
-            "You are a helpful assistant that summarizes conversations.",
-        )
-        .await
-    {
-        Ok(s) => s,
-        Err(e) => {
-            // 🔗 回退路径: TF-IDF top-k 句子挑选（不依赖 LLM）
-            tracing::warn!(error=%e, "LLM compaction failed, falling back to TF-IDF summary");
-            let sentences: Vec<&str> = messages.iter()
-                .filter_map(|m| m.content.first())
-                .filter_map(|b| match b {
-                    ContentBlock::Text { text, .. } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect();
-            let keywords: Vec<&str> = if let Ok(archive) = GLOBAL_INTENT_ARCHIVE.lock() {
-                archive.user_requests.iter().rev().take(3)
-                    .map(|r| r.raw_text.as_str()).collect()
-            } else { vec![] };
-            let summary = crate::true_summary::TrueSummarizer::tfidf_summarize(
-                &sentences, &keywords, 5
-            );
-            summary.text
+    for attempt in 0..=MAX_PTL_RETRIES {
+        let max_prompt_chars = provider.context_window().saturating_sub(4000) * CHARS_PER_TOKEN;
+
+        // 构建结构化 Prompt（P0-3: 9 章节模板）
+        let messages_text: String = retry_messages.iter()
+            .filter_map(|m| m.content.first())
+            .filter_map(|b| match b {
+                ContentBlock::Text { text, .. } => Some(format!(
+                    "[{}]: {}", 
+                    if m.role == Role::User { "User" } else { "Assistant" },
+                    text
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+
+        let intent = if let Ok(archive) = GLOBAL_INTENT_ARCHIVE.lock() {
+            archive.build_compaction_context()
+        } else { String::new() };
+
+        let prompt = structured_prompt::structured_compaction_prompt(
+            &messages_text,
+            existing_summary.as_deref(),
+            &intent,
+        );
+
+        match provider
+            .complete_simple(&prompt, "DO NOT call tools. Summarize in <analysis>/<summary> blocks.")
+            .await
+        {
+            Ok(raw_summary) => {
+                // 熔断器重置
+                self.consecutive_autocompact_failures = 0;
+                let summary = structured_prompt::format_compacted_summary(&raw_summary);
+                return Ok(CompactionResult {
+                    summary_text: summary,
+                    openai_encrypted_content: None,
+                    covers_up_to_turn: messages.len(),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    summarized_messages: messages.len(),
+                });
+            }
+            Err(e) => {
+                last_error = e.to_string();
+                if last_error.contains("prompt too long") || last_error.contains("token") {
+                    // PTL: 丢弃最早一个 API-round 的消息组
+                    if retry_messages.len() > 5 && attempt < MAX_PTL_RETRIES {
+                        let drop_count = (retry_messages.len() / 4).max(2);
+                        retry_messages = retry_messages[drop_count..].to_vec();
+                        tracing::warn!(
+                            attempt = attempt + 1,
+                            remaining_msgs = retry_messages.len(),
+                            "PTL retry: dropped {} messages", drop_count
+                        );
+                        continue;
+                    }
+                }
+                break;
+            }
         }
-    };
+    }
+
+    // 🔗 回退路径: TF-IDF top-k 句子挑选（不依赖 LLM）
+    tracing::warn!(error=%last_error, "LLM compaction failed after {} retries, falling back to TF-IDF", MAX_PTL_RETRIES);
+    self.consecutive_autocompact_failures += 1;
+    let sentences: Vec<&str> = messages.iter()
+        .filter_map(|m| m.content.first())
+        .filter_map(|b| match b {
+            ContentBlock::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let keywords: Vec<&str> = if let Ok(archive) = GLOBAL_INTENT_ARCHIVE.lock() {
+        archive.user_requests.iter().rev().take(3)
+            .map(|r| r.raw_text.as_str()).collect()
+    } else { vec![] };
+    let summary = crate::true_summary::TrueSummarizer::tfidf_summarize(
+        &sentences, &keywords, 5
+    );
+
+    Ok(CompactionResult {
+        summary_text: summary.text,
+        openai_encrypted_content: None,
+        covers_up_to_turn: messages.len(),
+        duration_ms: start.elapsed().as_millis() as u64,
+        summarized_messages: messages.len(),
+    })
 
     Ok(CompactionResult {
         summary_text: summary,
