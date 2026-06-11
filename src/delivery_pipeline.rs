@@ -22,15 +22,17 @@ use crate::rest_llm::InferenceRouter;
 // [0] 设计环 — Plan → Architecture + API Schema + UI原型 → Code
 // ========================================================================
 
-/// 设计输出 (覆盖前端UI + 后端架构 + API)
+/// 设计输出 (前端UI + 后端架构 + API + 数据流)
 #[derive(Debug, Clone)]
 pub struct DesignOutput {
     pub generated: bool,
     pub output_dir: String,
     /// UI 原型文件 (HTML/PNG/PPTX)
     pub ui_artifacts: Vec<String>,
-    /// 架构图 (Mermaid .mmd 文件)
+    /// 架构图 (Mermaid flowchart .mmd)
     pub architecture_diagram: Option<String>,
+    /// 数据流程图 (Mermaid sequence .mmd)
+    pub data_flow_diagram: Option<String>,
     /// API Schema (OpenAPI JSON)
     pub api_schema: Option<String>,
     pub preview: String,
@@ -52,6 +54,7 @@ impl DesignRing {
             output_dir: output_dir.to_string(),
             ui_artifacts: vec![],
             architecture_diagram: None,
+            data_flow_diagram: None,
             api_schema: None,
             preview: String::new(),
         };
@@ -59,14 +62,18 @@ impl DesignRing {
         // 1. UI 原型 (Open Design)
         output.ui_artifacts = self.generate_ui_prototype(prompt, &out_path).await;
 
-        // 2. 架构图 (Mermaid — LLM 生成)
+        // 2. 架构图 (Mermaid flowchart — LLM)
         output.architecture_diagram = self.generate_architecture_diagram(prompt, &out_path).await;
 
-        // 3. API Schema (OpenAPI — LLM 生成)
+        // 3. 数据流程图 (Mermaid sequence — LLM)
+        output.data_flow_diagram = self.generate_data_flow_diagram(prompt, &out_path).await;
+
+        // 4. API Schema (OpenAPI — LLM)
         output.api_schema = self.generate_api_schema(prompt, &out_path).await;
 
         output.generated = !output.ui_artifacts.is_empty()
             || output.architecture_diagram.is_some()
+            || output.data_flow_diagram.is_some()
             || output.api_schema.is_some();
 
         if output.generated {
@@ -76,6 +83,9 @@ impl DesignRing {
             }
             if output.architecture_diagram.is_some() {
                 parts.push("Architecture: ✓".into());
+            }
+            if output.data_flow_diagram.is_some() {
+                parts.push("DataFlow: ✓".into());
             }
             if output.api_schema.is_some() {
                 parts.push("API Schema: ✓".into());
@@ -136,6 +146,38 @@ impl DesignRing {
         let file_path = out_path.join("architecture.mmd");
         let content = format!(
             "%% CarpAI Auto-Generated Architecture Diagram\n%% Project: {prompt}\n\n{mermaid}",
+        );
+        tokio::fs::write(&file_path, &content).await.ok()?;
+        Some(file_path.to_string_lossy().to_string())
+    }
+
+    /// 数据流程图生成 (Mermaid sequence — LLM)
+    async fn generate_data_flow_diagram(
+        &self, prompt: &str, out_path: &std::path::Path,
+    ) -> Option<String> {
+        let router = InferenceRouter::new(vec![], "deepseek-chat");
+        let llm_prompt = format!(
+            "Given this project description, generate a Mermaid.js sequence diagram \
+             showing the data flow between system components.\n\n\
+             Project: {prompt}\n\n\
+             Include: user interactions, API calls, database queries, \
+             async message flows, and external service integrations.\n\
+             Output ONLY valid Mermaid sequenceDiagram syntax. No markdown code fences.",
+        );
+
+        let mermaid = match router.chat_completion(
+            &llm_prompt,
+            "You are a systems architect. Generate Mermaid sequence diagrams.",
+        ).await {
+            Ok(r) => r,
+            Err(_) => return None,
+        };
+
+        if mermaid.trim().is_empty() { return None; }
+
+        let file_path = out_path.join("data_flow.mmd");
+        let content = format!(
+            "%% CarpAI Auto-Generated Data Flow Diagram\n%% Project: {prompt}\n\n{mermaid}",
         );
         tokio::fs::write(&file_path, &content).await.ok()?;
         Some(file_path.to_string_lossy().to_string())
@@ -896,6 +938,9 @@ impl DeliveryPipeline {
             report.push_str(&format!("✅ → {}\n", design.output_dir));
             if let Some(ref arch) = design.architecture_diagram {
                 report.push_str(&format!("   🏗️  Architecture: {}\n", arch));
+            }
+            if let Some(ref df) = design.data_flow_diagram {
+                report.push_str(&format!("   🔄 Data Flow: {}\n", df));
             }
             if let Some(ref api) = design.api_schema {
                 report.push_str(&format!("   📋 API Schema: {}\n", api));
