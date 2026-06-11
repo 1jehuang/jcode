@@ -464,7 +464,6 @@ impl SshCommandBuilder {
 /// Batch Operations Executor - Execute commands across multiple hosts
 pub struct BatchExecutor {
     manager: Arc<SshManager>,
-    #[allow(dead_code)]
     results: Arc<Mutex<Vec<BatchResult>>>,
 }
 
@@ -488,36 +487,24 @@ impl BatchExecutor {
 
     /// Execute command on multiple hosts sequentially
     pub fn execute_sequential(&self, hosts: &[&str], command: &str) -> Vec<BatchResult> {
-        hosts.iter()
+        let results: Vec<_> = hosts.iter()
             .map(|&host| {
                 let start = std::time::Instant::now();
                 
                 match self.manager.execute(host, command) {
                     Ok(output) => {
-                        let duration = start.elapsed();
-                        BatchResult {
-                            host: host.to_string(),
-                            command: command.to_string(),
-                            success: true,
-                            output: Some(output),
-                            duration,
-                            error: None,
-                        }
+                        BatchResult { host: host.to_string(), command: command.to_string(),
+                            success: true, output: Some(output), duration: start.elapsed(), error: None }
                     }
                     Err(e) => {
-                        let duration = start.elapsed();
-                        BatchResult {
-                            host: host.to_string(),
-                            command: command.to_string(),
-                            success: false,
-                            output: None,
-                            duration,
-                            error: Some(e),
-                        }
+                        BatchResult { host: host.to_string(), command: command.to_string(),
+                            success: false, output: None, duration: start.elapsed(), error: Some(e) }
                     }
                 }
             })
-            .collect()
+            .collect();
+        self.append_results(&results);
+        results
     }
 
     /// Execute command on multiple hosts in parallel using connection pool
@@ -535,33 +522,32 @@ impl BatchExecutor {
 
             thread::spawn(move || {
                 let start = std::time::Instant::now();
-                
                 let result = match mgr.execute(&host_str, &cmd) {
-                    Ok(output) => BatchResult {
-                        host: host_str.clone(),
-                        command: cmd.clone(),
-                        success: true,
-                        output: Some(output),
-                        duration: start.elapsed(),
-                        error: None,
-                    },
-                    Err(e) => BatchResult {
-                        host: host_str.clone(),
-                        command: cmd.clone(),
-                        success: false,
-                        output: None,
-                        duration: start.elapsed(),
-                        error: Some(e),
-                    },
+                    Ok(output) => BatchResult { host: host_str.clone(), command: cmd.clone(),
+                        success: true, output: Some(output), duration: start.elapsed(), error: None },
+                    Err(e) => BatchResult { host: host_str.clone(), command: cmd.clone(),
+                        success: false, output: None, duration: start.elapsed(), error: Some(e) },
                 };
-
                 let _ = tx.send(result);
             });
         }
 
-        drop(tx); // Drop sender so receiver knows when done
+        drop(tx);
+        let results: Vec<_> = rx.into_iter().collect();
+        self.append_results(&results);
+        results
+    }
 
-        rx.into_iter().collect()
+    /// 查询所有历史执行结果
+    pub fn get_results(&self) -> Vec<BatchResult> {
+        self.results.lock().unwrap().clone()
+    }
+
+    /// 将执行结果追加到历史记录
+    fn append_results(&self, results: &[BatchResult]) {
+        if let Ok(mut hist) = self.results.lock() {
+            hist.extend_from_slice(results);
+        }
     }
 
     /// Get summary of batch execution

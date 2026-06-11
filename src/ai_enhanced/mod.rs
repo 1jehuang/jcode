@@ -125,7 +125,6 @@ struct DataPoint {
 
 impl DataPoint {
     /// Seconds since this data point was recorded
-    #[allow(dead_code)]
     fn age_secs(&self) -> f64 {
         self.timestamp.elapsed().as_secs_f64()
     }
@@ -534,9 +533,13 @@ impl AiEngine {
                 perf_count
             ));
 
-            // Simple trend analysis
+            // Simple trend analysis (filter out stale data > 24h)
             let history = self.performance_history.read().await;
-            if history.len() >= 10 {
+            let stale_cutoff = 86400.0; // 24 hours
+            let recent_points: Vec<_> = history.iter()
+                .filter(|p| p.age_secs() < stale_cutoff)
+                .collect();
+            if recent_points.len() >= 10 {
                 let recent_avg: f64 = history
                     .iter()
                     .rev()

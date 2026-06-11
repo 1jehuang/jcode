@@ -200,7 +200,7 @@ impl LlmResponseCache {
     }
     
     /// 兼容旧API
-    #[allow(dead_code)]
+    #[deprecated(note = "use get_multi_level(key, None) instead")]
     pub async fn get(&self, key: u64) -> Option<String> {
         self.get_multi_level(key, None).await
     }

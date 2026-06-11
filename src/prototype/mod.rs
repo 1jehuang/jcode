@@ -1087,8 +1087,8 @@ enum ScalabilityRequirement {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(dead_code)]
 enum ExperienceLevel {
+    #[allow(dead_code)] // 预留给个人/学习类项目检测
     Junior,
     Intermediate,
     Senior,

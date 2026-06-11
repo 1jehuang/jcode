@@ -40,7 +40,6 @@ pub struct PathCompleter {
 impl PathCompleter {
     pub fn new() -> Self { Self { cache: HashMap::new(), cache_ttl: Duration::from_secs(300) } }
 
-    #[allow(dead_code)]
     pub fn complete(&mut self, prefix: &str, base_dir: &Path) -> Vec<PathCompletion> {
         let dir = if prefix.contains('/') || prefix.contains('\\') {
             let p = Path::new(prefix);

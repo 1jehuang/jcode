@@ -119,7 +119,6 @@ impl Default for RefactorVerifyConfig {
 /// 验证引擎
 pub struct VerifyEngine {
     config: RefactorVerifyConfig,
-    #[allow(dead_code)]
     project_type_cache: Arc<RwLock<HashMap<PathBuf, String>>>,
 }
 
@@ -229,6 +228,15 @@ impl VerifyEngine {
     async fn detect_project_type(&self) -> String {
         let root = &self.config.workspace_root;
 
+        // 先查 project_type_cache，避免重复文件系统 I/O
+        {
+            if let Ok(cache) = self.project_type_cache.try_read() {
+                if let Some(cached) = cache.get(root) {
+                    return cached.clone();
+                }
+            }
+        }
+
         let checks: [(&str, &[&str]); 6] = [
             ("rust", &["Cargo.toml"]),
             ("node", &["package.json"]),
@@ -238,15 +246,23 @@ impl VerifyEngine {
             ("deno", &["deno.json", "deno.jsonc"]),
         ];
 
+        let mut result = "unknown".to_string();
         for (proj_type, markers) in &checks {
             for marker in *markers {
                 if root.join(marker).exists() {
-                    return proj_type.to_string();
+                    result = proj_type.to_string();
+                    break;
                 }
             }
+            if result != "unknown" { break; }
         }
 
-        "unknown".to_string()
+        // 写入缓存
+        if let Ok(mut cache) = self.project_type_cache.try_write() {
+            cache.insert(root.clone(), result.clone());
+        }
+
+        result
     }
 
     /// 编译验证

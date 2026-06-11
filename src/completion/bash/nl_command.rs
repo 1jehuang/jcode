@@ -191,8 +191,7 @@ pub struct IntentTemplate {
 struct TemplateCommand {
     command: String,
     description: String,
-    #[allow(dead_code)]
-    requires_confirmation: bool,
+    requires_confirmation: bool, // 模板级安全标记, match_templates 时注入 validate_safety
 }
 
 pub struct SafetyVerdict {
