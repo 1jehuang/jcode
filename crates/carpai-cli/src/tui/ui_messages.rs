@@ -1624,7 +1624,8 @@ pub(crate) fn render_tool_message(
         };
 
         const MAX_DIFF_LINES: usize = 12;
-        let total_changes = change_lines.len();
+        let total_changes = change_lines.iter()
+            .filter(|l| l.kind != DiffLineKind::Ctx).count();
         let additions = change_lines
             .iter()
             .filter(|line| line.kind == DiffLineKind::Add)
@@ -1669,10 +1670,10 @@ pub(crate) fn render_tool_message(
                 shown_truncation = true;
             }
 
-            let base_color = if line.kind == DiffLineKind::Add {
-                diff_add_color()
-            } else {
-                diff_del_color()
+            let base_color = match line.kind {
+                DiffLineKind::Add => diff_add_color(),
+                DiffLineKind::Del => diff_del_color(),
+                DiffLineKind::Ctx => diff_ctx_color(),
             };
 
             let border_prefix = format!("{}| ", pad_str);

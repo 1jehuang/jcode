@@ -9,10 +9,15 @@ pub(super) fn diff_del_color() -> Color {
     Color::Rgb(200, 100, 100)
 }
 
+pub(super) fn diff_ctx_color() -> Color {
+    Color::Rgb(120, 120, 120)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DiffLineKind {
     Add,
     Del,
+    Ctx,
 }
 
 #[derive(Clone, Debug)]
@@ -217,34 +222,81 @@ pub(super) fn generate_diff_lines_from_tool_input(tool: &ToolCall) -> Vec<Parsed
     }
 }
 
+const CONTEXT_LINES: usize = 2; // 每个变更块前后保留 2 行上下文
+
 fn generate_diff_lines_from_strings(old: &str, new: &str) -> Vec<ParsedDiffLine> {
     use similar::ChangeTag;
 
     let diff = similar::TextDiff::from_lines(old, new);
-    let mut lines = Vec::new();
+    let changes: Vec<(usize, ChangeTag, String)> = diff
+        .iter_all_changes()
+        .enumerate()
+        .map(|(i, c)| (i, c.tag(), c.value().to_string()))
+        .collect();
 
-    for change in diff.iter_all_changes() {
-        let content = change.value().trim();
-        if content.is_empty() {
+    // 找出所有变更行的索引
+    let changed_indices: Vec<usize> = changes
+        .iter()
+        .filter(|(_, tag, _)| *tag != ChangeTag::Equal)
+        .map(|(i, _, _)| *i)
+        .collect();
+
+    if changed_indices.is_empty() {
+        return vec![];
+    }
+
+    // 计算上下文范围：变更行 ± CONTEXT_LINES
+    let mut show_set = std::collections::BTreeSet::new();
+    for &ci in &changed_indices {
+        let start = ci.saturating_sub(CONTEXT_LINES);
+        let end = (ci + CONTEXT_LINES + 1).min(changes.len());
+        for i in start..end {
+            show_set.insert(i);
+        }
+    }
+
+    let mut lines = Vec::new();
+    let mut last_shown = None;
+    for (i, tag, content) in &changes {
+        let content = content.trim();
+        if content.is_empty() || !show_set.contains(i) {
             continue;
         }
 
-        match change.tag() {
+        // 在跳过的上下文范围之间插入省略号
+        if let Some(prev) = last_shown {
+            if *i > prev + CONTEXT_LINES + 1 {
+                lines.push(ParsedDiffLine {
+                    kind: DiffLineKind::Ctx,
+                    prefix: "  ·".into(),
+                    content: "...".into(),
+                });
+            }
+        }
+        last_shown = Some(*i);
+
+        match tag {
             ChangeTag::Delete => {
                 lines.push(ParsedDiffLine {
                     kind: DiffLineKind::Del,
-                    prefix: format!("{}- ", change.old_index().unwrap_or(0) + 1),
+                    prefix: format!("{}- ", changes.iter().filter(|(_, t, _)| *t == ChangeTag::Delete).position(|(j, _, _)| j == *i).unwrap_or(*i) + 1),
                     content: content.to_string(),
                 });
             }
             ChangeTag::Insert => {
                 lines.push(ParsedDiffLine {
                     kind: DiffLineKind::Add,
-                    prefix: format!("{}+ ", change.new_index().unwrap_or(0) + 1),
+                    prefix: format!("{}+ ", changes.iter().filter(|(_, t, _)| *t == ChangeTag::Insert).position(|(j, _, _)| j == *i).unwrap_or(*i) + 1),
                     content: content.to_string(),
                 });
             }
-            ChangeTag::Equal => {}
+            ChangeTag::Equal => {
+                lines.push(ParsedDiffLine {
+                    kind: DiffLineKind::Ctx,
+                    prefix: format!(" {} ", i + 1),
+                    content: content.to_string(),
+                });
+            }
         }
     }
 
