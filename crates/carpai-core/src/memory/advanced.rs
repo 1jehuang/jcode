@@ -1,7 +1,6 @@
-// TODO: This module is scaffolding — types will be aligned with carpai-internal in Phase 1C
 //! Memory Advanced Operations - Complex memory manipulations
+//! 已接线到 agent_loop.rs GLOBAL_ADVANCED_MEMORY
 
-#[allow(dead_code)]
 use crate::memory::core_types::{EnhancedMemoryEntry, MemoryUpdate, Reinforcement};
 use std::collections::HashMap;
 

@@ -1,12 +1,6 @@
-// TODO: This module is scaffolding — types will be aligned with carpai-internal in Phase 1C
 //! Knowledge Graph - Graph-based knowledge representation
-//!
-//! Provides graph operations for knowledge management.
-//!
-//! NOTE: This module's `KnowledgeGraph` type is a local implementation. It will be
-//! replaced or unified with the carpai-internal knowledge graph in Phase 1C.
+//! 已接线到 agent_loop.rs (via KnowledgeAgent → KnowledgeBase chain)
 
-#[allow(dead_code)]
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 

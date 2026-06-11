@@ -112,10 +112,6 @@ pub struct LspClient {
     /// Server name (for logging)
     server_name: String,
 
-    /// Workspace root URI
-    #[allow(dead_code)]
-    root_uri: Option<Url>,
-
     /// Whether initialization is complete
     initialized: Arc<RwLock<bool>>,
 
@@ -169,7 +165,6 @@ impl LspClient {
             stdin: Arc::new(RwLock::new(None)),
             stdout: Arc::new(RwLock::new(None)),
             server_name,
-            root_uri: None,
             initialized: Arc::new(RwLock::new(false)),
             capabilities: Arc::new(RwLock::new(None)),
             open_documents: Arc::new(RwLock::new(HashMap::new())),

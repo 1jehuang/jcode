@@ -1,8 +1,5 @@
-// TODO: This module is scaffolding — types will be aligned with carpai-internal in Phase 1C
-// NOTE: This file is NOT declared in mod.rs and is currently orphaned.
 //! Knowledge Agents - Agents that operate on knowledge base
-
-#[allow(dead_code)]
+//! 已接线到 agent_loop.rs GLOBAL_KNOWLEDGE_AGENT
 
 use crate::memory::knowledge::KnowledgeBase;
 

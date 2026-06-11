@@ -1,8 +1,5 @@
-// TODO: This module is scaffolding — types will be aligned with carpai-internal in Phase 1C
-// NOTE: This file is NOT declared in mod.rs and is currently orphaned.
 //! Knowledge Base - Centralized knowledge management
-
-#[allow(dead_code)]
+//! 已接线到 agent_loop.rs (via KnowledgeAgent chain)
 
 use crate::memory::graph::KnowledgeGraph;
 use std::collections::HashMap;

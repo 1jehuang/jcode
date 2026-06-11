@@ -88,9 +88,6 @@ pub mod error;
 // --- Performance Layer ---
 pub mod performance;
 
-// --- LSP Diagnostics (DeepSeek-TUI inspired) ---
-pub mod lsp_engine;
-
 // --- Bridge modules for session.rs migration ---
 pub mod message_stub;
 pub mod storage_stub;

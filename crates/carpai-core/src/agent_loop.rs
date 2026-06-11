@@ -480,6 +480,21 @@ pub async fn execute_agent_turn(ctx: &AgentContext, user_message: &str) -> Resul
         ).await;
     }
 
+    // 🔗 Phase 5b: Record turn into hierarchical memory (L0 raw → L1 steps → L2 mermaid)
+    {
+        if let Ok(mut mem) = GLOBAL_HIERARCHICAL_MEMORY.lock() {
+            let _ = mem.record_step(&user_message, &response_text, tool_calls_info.len() as u64);
+        }
+    }
+
+    // 🔗 Phase 5c: Trigger advanced memory merge/reinforce
+    {
+        if let Ok(mut ops) = GLOBAL_ADVANCED_MEMORY.lock() {
+            let snapshot = response_text.clone();
+            let _ = ops.merge_memories(&[(user_message.to_string(), snapshot)]);
+        }
+    }
+
     Ok(AgentTurnOutput {
         text: response_text,
         tool_calls: tool_calls_info,

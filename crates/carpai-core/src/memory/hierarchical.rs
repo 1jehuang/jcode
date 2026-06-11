@@ -68,8 +68,7 @@ pub enum MermaidNodeType {
     Checkpoint,
 }
 
-/// 分层记忆管理器
-#[allow(dead_code)]
+/// 分层记忆管理器 — 已接线到 agent_loop.rs GLOBAL_HIERARCHICAL_MEMORY
 pub struct HierarchicalMemory {
     base_dir: PathBuf,
     short_term: Vec<MemoryEntry>,
