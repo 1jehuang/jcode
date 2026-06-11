@@ -109,6 +109,15 @@ impl Agent {
 
         self.append_current_turn_system_reminder(&mut split);
 
+        // 代码库感知: 注入当前工作区代码索引摘要 (tantivy)
+        if let Ok(codebase_ctx) = crate::agent::prompting::codebase_context(&self.workspace) {
+            if !codebase_ctx.is_empty() {
+                split.dynamic_part.push_str(&format!(
+                    "\n\n## 代码库上下文\n{}\n", codebase_ctx
+                ));
+            }
+        }
+
         // Token 优化: 注入 Caveman 模式 (节省 ~30% 回复 token)
         split.static_part.push_str(crate::token_optimizer_wiring::caveman_suffix());
 
@@ -128,4 +137,40 @@ impl Agent {
     ) -> Option<crate::memory::PendingMemory> {
         self.build_memory_prompt_nonblocking_shared(messages.to_vec().into(), _memory_event_tx)
     }
+}
+
+/// 代码库感知 — 提取项目结构和模块摘要注入 Agent 上下文
+pub fn codebase_context(
+    workspace: &crate::workspace_manager::WorkspaceManager,
+) -> Result<String, String> {
+    let root = workspace.root();
+    let mut ctx = Vec::new();
+
+    for manifest in &["Cargo.toml", "package.json", "CMakeLists.txt"] {
+        let path = root.join(manifest);
+        if path.exists() {
+            if let Ok(content) = std::fs::read_to_string(&path) {
+                let preview: String = content.lines().take(30).collect::<Vec<_>>().join("\n");
+                ctx.push(format!("### {}\n```\n{}\n```", manifest, preview));
+                break;
+            }
+        }
+    }
+
+    if let Ok(entries) = std::fs::read_dir(root) {
+        let dirs: Vec<String> = entries
+            .filter_map(|e| e.ok()).filter(|e| e.path().is_dir())
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().to_string();
+                !n.starts_with('.') && n != "target" && n != "node_modules"
+            })
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .take(20).collect();
+        if !dirs.is_empty() {
+            ctx.push(format!("目录: {}", dirs.join(", ")));
+        }
+    }
+
+    if ctx.is_empty() { return Ok(String::new()); }
+    Ok(ctx.join("\n"))
 }

@@ -271,3 +271,60 @@ where
 
     Err(last_error.unwrap_or_else(|| anyhow::anyhow!("重试耗尽")))
 }
+
+/// 从 HTTP 错误中解析 Retry-After (秒) 或模型降级建议
+pub fn parse_retry_after(error_text: &str) -> Option<Duration> {
+    for line in error_text.lines() {
+        let t = line.trim().to_lowercase();
+        if t.contains("retry after") {
+            if let Some(secs) = t.split_whitespace().filter_map(|w| w.trim_end_matches('s').parse::<u64>().ok()).next() {
+                return Some(Duration::from_secs(secs));
+            }
+        }
+        if t.contains("try again in") {
+            if let Some(secs) = t.split_whitespace().filter_map(|w| w.trim_end_matches('s').parse::<u64>().ok()).next() {
+                return Some(Duration::from_secs(secs));
+            }
+        }
+    }
+    None
+}
+
+/// 529 Overloaded → 模型降级 (Claude Code: 连续 3 次 529 触发模型切换)
+pub fn should_degrade_model(error_text: &str, consecutive_529_count: u32) -> Option<String> {
+    if error_text.contains("529") || error_text.contains("overloaded") {
+        if consecutive_529_count >= 3 {
+            return Some("连续 3 次 529 过载，建议切换到后备模型 (如 deepseek→kimi)".into());
+        }
+        return Some(format!("529 过载 (第 {} 次)，继续重试", consecutive_529_count + 1));
+    }
+    None
+}
+
+/// 非前台任务(摘要/标题)遇过载直接放弃, 避免放大效应 (Claude Code)
+pub fn is_background_recoverable(error_text: &str) -> bool {
+    if error_text.contains("529") || error_text.contains("overloaded") || error_text.contains("503") {
+        return false; // 直接丢弃, 不重试
+    }
+    true
+}
+
+/// 流式→非流式回退标记 (Claude Code模式)
+#[derive(Debug, Clone)]
+pub struct StreamingFallbackState {
+    pub did_fallback: bool,
+    pub fallback_reason: Option<String>,
+}
+
+impl Default for StreamingFallbackState {
+    fn default() -> Self {
+        Self { did_fallback: false, fallback_reason: None }
+    }
+}
+
+impl StreamingFallbackState {
+    pub fn mark_fallback(&mut self, reason: &str) {
+        self.did_fallback = true;
+        self.fallback_reason = Some(reason.to_string());
+    }
+}
