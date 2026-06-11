@@ -56,6 +56,9 @@ mod multiedit;
 mod open;
 pub mod plan_mode;
 mod open_design;
+mod meep_sim;
+mod kicad;
+mod kicad_copilot;
 mod sprint_planner;
 mod patch;
 mod read;
@@ -225,6 +228,24 @@ impl Registry {
                 &mut timings,
                 "open_design",
                 open_design::OpenDesignTool::new,
+            );
+            Self::insert_tool_timed(
+                &mut m,
+                &mut timings,
+                "meep_sim",
+                meep_sim::MeepSimTool::new,
+            );
+            Self::insert_tool_timed(
+                &mut m,
+                &mut timings,
+                "kicad",
+                kicad::KiCadTool::new,
+            );
+            Self::insert_tool_timed(
+                &mut m,
+                &mut timings,
+                "kicad_copilot",
+                kicad_copilot::KiCadCopilotTool::new,
             );
             Self::insert_tool_timed(
                 &mut m,
