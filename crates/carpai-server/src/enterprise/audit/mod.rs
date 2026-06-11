@@ -429,7 +429,6 @@ impl AuditWriter for DatabaseAuditWriter {
 
 /// 文件审计写入器
 pub struct FileAuditWriter {
-    #[allow(dead_code)]
     path: PathBuf,
     file: Option<tokio::fs::File>,
 }
@@ -441,6 +440,8 @@ impl FileAuditWriter {
             .append(true)
             .open(&path)
             .await?;
+
+        tracing::debug!(audit_file = %path.display(), "FileAuditWriter initialized");
 
         Ok(Self {
             path,
