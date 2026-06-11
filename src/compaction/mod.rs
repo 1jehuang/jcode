@@ -195,6 +195,21 @@ impl CompactionManager {
     /// Notify the manager that a message was added and update the rolling char
     /// estimate incrementally.
     pub fn notify_message_added_with(&mut self, message: &Message) {
+        // 🔗 意图存档：压缩前保存用户原始消息
+        if message.role == Role::User {
+            if let Ok(mut archive) = GLOBAL_INTENT_ARCHIVE.lock() {
+                let text = message.content.iter()
+                    .filter_map(|b| match b {
+                        ContentBlock::Text { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !text.is_empty() {
+                    archive.save_user_intent(&text);
+                }
+            }
+        }
         self.notify_message_added_blocks(&message.content);
     }
 
@@ -1381,12 +1396,34 @@ async fn generate_compaction_artifact(
     let prompt = build_compaction_prompt(&messages, existing_summary.as_ref(), max_prompt_chars);
 
     // Generate summary using simple completion
-    let summary = provider
+    let summary = match provider
         .complete_simple(
             &prompt,
             "You are a helpful assistant that summarizes conversations.",
         )
-        .await?;
+        .await
+    {
+        Ok(s) => s,
+        Err(e) => {
+            // 🔗 回退路径: TF-IDF top-k 句子挑选（不依赖 LLM）
+            tracing::warn!(error=%e, "LLM compaction failed, falling back to TF-IDF summary");
+            let sentences: Vec<&str> = messages.iter()
+                .filter_map(|m| m.content.first())
+                .filter_map(|b| match b {
+                    ContentBlock::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let keywords: Vec<&str> = if let Ok(archive) = GLOBAL_INTENT_ARCHIVE.lock() {
+                archive.user_requests.iter().rev().take(3)
+                    .map(|r| r.raw_text.as_str()).collect()
+            } else { vec![] };
+            let summary = crate::true_summary::TrueSummarizer::tfidf_summarize(
+                &sentences, &keywords, 5
+            );
+            summary.text
+        }
+    };
 
     Ok(CompactionResult {
         summary_text: summary,

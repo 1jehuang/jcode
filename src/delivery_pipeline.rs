@@ -1258,6 +1258,13 @@ impl DeliveryPipeline {
         let git_result = self.git.commit_and_pr(goal).await?;
         report.push_str(&format!("✅\n\n{}", git_result));
 
+        // 5. SDK Bridge: 将交付产物推送到外部 SDK 消费者
+        if let Ok(client) = crate::sdk_bridge::create_client().await {
+            if let Ok(delivery) = crate::sdk_bridge::deliver_via_sdk(&client, goal).await {
+                report.push_str(&format!("🔗 SDK: {}\n", delivery));
+            }
+        }
+
         Ok(report)
     }
 
