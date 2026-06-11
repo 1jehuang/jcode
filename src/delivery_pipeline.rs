@@ -19,58 +19,162 @@ use std::time::Instant;
 use crate::rest_llm::InferenceRouter;
 
 // ========================================================================
-// [0] 设计环 — prompt → Open Design 原型生成 (Plan之后, Code之前)
+// [0] 设计环 — Plan → Architecture + API Schema + UI原型 → Code
 // ========================================================================
 
-/// 设计输出
+/// 设计输出 (覆盖前端UI + 后端架构 + API)
 #[derive(Debug, Clone)]
 pub struct DesignOutput {
     pub generated: bool,
     pub output_dir: String,
-    pub artifacts: Vec<String>,
+    /// UI 原型文件 (HTML/PNG/PPTX)
+    pub ui_artifacts: Vec<String>,
+    /// 架构图 (Mermaid .mmd 文件)
+    pub architecture_diagram: Option<String>,
+    /// API Schema (OpenAPI JSON)
+    pub api_schema: Option<String>,
     pub preview: String,
 }
 
-/// 设计环 — Plan → Design(原型/PPT/Dashboard) → Code
+/// 设计环 — Plan → Design(架构图 + API Schema + UI原型) → Code
 pub struct DesignRing;
 
 impl DesignRing {
     pub fn new() -> Self { Self }
 
-    /// 根据需求描述生成 UI 原型 (通过 Open Design)
-    /// open_design 未安装时静默跳过，不阻塞流水线
+    /// 完整设计生成: UI原型 + 架构图 + API Schema
     pub async fn generate(&self, prompt: &str, output_dir: &str) -> DesignOutput {
         let out_path = std::path::PathBuf::from(output_dir);
         let _ = std::fs::create_dir_all(&out_path);
 
-        // 调用 open_design tool（与 Tool Registry 中同一个 CLI）
+        let mut output = DesignOutput {
+            generated: false,
+            output_dir: output_dir.to_string(),
+            ui_artifacts: vec![],
+            architecture_diagram: None,
+            api_schema: None,
+            preview: String::new(),
+        };
+
+        // 1. UI 原型 (Open Design)
+        output.ui_artifacts = self.generate_ui_prototype(prompt, &out_path).await;
+
+        // 2. 架构图 (Mermaid — LLM 生成)
+        output.architecture_diagram = self.generate_architecture_diagram(prompt, &out_path).await;
+
+        // 3. API Schema (OpenAPI — LLM 生成)
+        output.api_schema = self.generate_api_schema(prompt, &out_path).await;
+
+        output.generated = !output.ui_artifacts.is_empty()
+            || output.architecture_diagram.is_some()
+            || output.api_schema.is_some();
+
+        if output.generated {
+            let mut parts = vec![];
+            if !output.ui_artifacts.is_empty() {
+                parts.push(format!("UI: {} file(s)", output.ui_artifacts.len()));
+            }
+            if output.architecture_diagram.is_some() {
+                parts.push("Architecture: ✓".into());
+            }
+            if output.api_schema.is_some() {
+                parts.push("API Schema: ✓".into());
+            }
+            output.preview = parts.join(", ");
+        }
+
+        output
+    }
+
+    // --- 子模块 ---
+
+    /// UI 原型生成 (Open Design CLI)
+    async fn generate_ui_prototype(&self, prompt: &str, out_path: &std::path::Path) -> Vec<String> {
+        let dir = Self::find_design_dir();
+        if !dir.join("package.json").exists() {
+            tracing::info!("Open Design 未安装，跳过 UI 原型");
+            return vec![];
+        }
+
         match tokio::process::Command::new("pnpm")
             .args(["tools-dev", "generate", "--prompt", prompt, "--format", "html"])
-            .current_dir(&Self::find_design_dir())
+            .current_dir(&dir)
             .output()
             .await
         {
             Ok(output) if output.status.success() => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let artifacts = Self::list_artifacts(&out_path);
-                DesignOutput {
-                    generated: true,
-                    output_dir: output_dir.to_string(),
-                    artifacts,
-                    preview: stdout.lines().take(3).collect::<Vec<_>>().join("\n"),
-                }
+                Self::list_files(out_path, &["html", "png", "pptx"])
             }
-            _ => {
-                tracing::info!("Open Design 未安装，跳过设计环");
-                DesignOutput {
-                    generated: false,
-                    output_dir: output_dir.to_string(),
-                    artifacts: vec![],
-                    preview: String::new(),
-                }
-            }
+            _ => vec![],
         }
     }
+
+    /// 架构图生成 (Mermaid — LLM)
+    async fn generate_architecture_diagram(
+        &self, prompt: &str, out_path: &std::path::Path,
+    ) -> Option<String> {
+        let router = InferenceRouter::new(vec![], "deepseek-chat");
+        let llm_prompt = format!(
+            "Given this project description, generate a Mermaid.js architecture diagram.\n\
+             Include: system components, data flow, API endpoints, and module relationships.\n\n\
+             Project: {prompt}\n\n\
+             Output ONLY valid Mermaid syntax (flowchart TD or graph TD). \
+             Use clear, descriptive labels. No markdown code fences.",
+        );
+
+        let mermaid = match router.chat_completion(
+            &llm_prompt,
+            "You are a software architect. Generate Mermaid diagrams.",
+        ).await {
+            Ok(r) => r,
+            Err(_) => return None,
+        };
+
+        if mermaid.trim().is_empty() { return None; }
+
+        // 写入 .carpai/designs/architecture.mmd
+        let file_path = out_path.join("architecture.mmd");
+        let content = format!(
+            "%% CarpAI Auto-Generated Architecture Diagram\n%% Project: {prompt}\n\n{mermaid}",
+        );
+        tokio::fs::write(&file_path, &content).await.ok()?;
+        Some(file_path.to_string_lossy().to_string())
+    }
+
+    /// API Schema 生成 (OpenAPI — LLM)
+    async fn generate_api_schema(
+        &self, prompt: &str, out_path: &std::path::Path,
+    ) -> Option<String> {
+        let router = InferenceRouter::new(vec![], "deepseek-chat");
+        let llm_prompt = format!(
+            "Given this project description, generate an OpenAPI 3.0 specification.\n\n\
+             Project: {prompt}\n\n\
+             Include: info block, paths for all endpoints, request/response schemas, \
+             error responses. Output ONLY valid OpenAPI 3.0 JSON. No markdown fences.",
+        );
+
+        let schema = match router.chat_completion(
+            &llm_prompt,
+            "You are an API architect. Generate OpenAPI 3.0 specs.",
+        ).await {
+            Ok(r) => r,
+            Err(_) => return None,
+        };
+
+        if schema.trim().is_empty() { return None; }
+
+        // 验证是否为有效 JSON
+        if serde_json::from_str::<serde_json::Value>(&schema).is_err() {
+            tracing::warn!("DesignRing: LLM 生成的 OpenAPI 不是有效 JSON, 跳过");
+            return None;
+        }
+
+        let file_path = out_path.join("openapi.json");
+        tokio::fs::write(&file_path, &schema).await.ok()?;
+        Some(file_path.to_string_lossy().to_string())
+    }
+
+    // --- 工具函数 ---
 
     fn find_design_dir() -> std::path::PathBuf {
         let candidates = [
@@ -85,17 +189,18 @@ impl DesignRing {
         for c in &candidates {
             if c.join("package.json").exists() { return c.clone(); }
         }
-        candidates[0].clone() // 返回默认路径(即使不存在, 静默跳过)
+        candidates[0].clone()
     }
 
-    fn list_artifacts(dir: &std::path::Path) -> Vec<String> {
+    fn list_files(dir: &std::path::Path, extensions: &[&str]) -> Vec<String> {
         std::fs::read_dir(dir)
             .map(|entries| {
                 entries
                     .filter_map(|e| e.ok())
                     .filter_map(|e| {
                         let name = e.file_name().to_string_lossy().to_string();
-                        if name.ends_with(".html") || name.ends_with(".png") || name.ends_with(".pptx") {
+                        let lower = name.to_lowercase();
+                        if extensions.iter().any(|ext| lower.ends_with(ext)) {
                             Some(name)
                         } else { None }
                     })
@@ -788,15 +893,21 @@ impl DeliveryPipeline {
         report.push_str("🎨 Design... ");
         let design = self.design.generate(goal, ".carpai/designs").await;
         if design.generated {
-            report.push_str(&format!(
-                "✅ {} file(s) → {}\n",
-                design.artifacts.len(), design.output_dir
-            ));
-            if !design.preview.is_empty() {
-                report.push_str(&format!("   {}\n", design.preview));
+            report.push_str(&format!("✅ → {}\n", design.output_dir));
+            if let Some(ref arch) = design.architecture_diagram {
+                report.push_str(&format!("   🏗️  Architecture: {}\n", arch));
+            }
+            if let Some(ref api) = design.api_schema {
+                report.push_str(&format!("   📋 API Schema: {}\n", api));
+            }
+            if !design.ui_artifacts.is_empty() {
+                report.push_str(&format!("   🖼️  UI: {} file(s) ({})\n",
+                    design.ui_artifacts.len(),
+                    design.ui_artifacts.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+                ));
             }
         } else {
-            report.push_str("⏭️  skipped (open-design not installed)\n");
+            report.push_str("⏭️  skipped (no design output)\n");
         }
 
         // 1. 编译验证
