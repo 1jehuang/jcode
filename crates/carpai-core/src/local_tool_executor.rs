@@ -10,7 +10,6 @@ use std::sync::Arc;
 use tokio::sync::{RwLock, Semaphore};
 
 /// Layer 1: Local tool executor with concurrency control
-#[allow(dead_code)]
 pub struct LocalToolExecutor {
     max_concurrent: usize,
     semaphore: Arc<Semaphore>,

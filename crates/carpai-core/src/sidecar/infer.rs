@@ -14,8 +14,6 @@ pub struct SidecarInfer {
     endpoint: String,
     model: String,
     api_key: Option<String>,
-    #[allow(dead_code)]
-    timeout: Duration,
 }
 
 impl SidecarInfer {
@@ -36,7 +34,7 @@ impl SidecarInfer {
                 .clone()
                 .unwrap_or_else(|| "default".to_string()),
             api_key: provider_config.api_key.clone(),
-            timeout: Duration::from_secs(provider_config.timeout_secs),
+        }
         }
     }
 

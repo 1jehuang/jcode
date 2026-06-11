@@ -84,7 +84,8 @@ pub use multi_workspace::{
     WorkspaceInstance,
 };
 pub use performance::{
-    AdaptiveConfig, OperationMetrics, PerformanceMonitor, PerformanceStats, ServerHealthInfo,
+    AdaptiveConfig, BufferPool, ConcurrencyLimiter, LruCache, OperationMetrics,
+    PerformanceMonitor, PerformanceStats, RequestBatcher, ServerHealthInfo,
 };
 pub use remote_proxy::RemoteLspProxy;
 pub use server_manager::{LanguageId, LspServerManager, ServerConfig};

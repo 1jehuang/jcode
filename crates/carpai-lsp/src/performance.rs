@@ -538,7 +538,6 @@ impl PerformanceMonitor {
 // ============================================================================
 
 /// 用于在 async 上下文中自动记录操作性能
-#[allow(dead_code)]
 pub trait WithPerformanceTracking {
     type Output;
 
@@ -647,8 +646,6 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// LRU 缓存 - 用于缓存 LSP 响应结果
-#[allow(dead_code)]
-#[allow(dead_code)]
 pub struct LruCache<K, V>
 where
     K: Eq + std::hash::Hash + Clone,
@@ -662,7 +659,6 @@ where
     misses: AtomicU64,
 }
 
-#[allow(dead_code)]
 impl<K, V> LruCache<K, V>
 where
     K: Eq + std::hash::Hash + Clone,
@@ -738,8 +734,6 @@ where
 }
 
 /// 请求批处理器 - 将多个小请求合并为批量请求
-#[allow(dead_code)]
-#[allow(dead_code)]
 pub struct RequestBatcher<T> {
     batch_size: usize,
     batch_timeout: Duration,
@@ -747,7 +741,6 @@ pub struct RequestBatcher<T> {
     last_batch_time: Instant,
 }
 
-#[allow(dead_code)]
 impl<T> RequestBatcher<T> {
     pub fn new(batch_size: usize, batch_timeout: Duration) -> Self {
         Self {
@@ -790,15 +783,12 @@ impl<T> RequestBatcher<T> {
 }
 
 /// 轻量级内存池 - 复用缓冲区减少分配
-#[allow(dead_code)]
-#[allow(dead_code)]
 pub struct BufferPool<T> {
     pool: Vec<Vec<T>>,
     default_capacity: usize,
     max_pool_size: usize,
 }
 
-#[allow(dead_code)]
 impl<T: Default + Clone> BufferPool<T> {
     pub fn new(default_capacity: usize, max_pool_size: usize) -> Self {
         Self {
@@ -831,13 +821,11 @@ impl<T: Default + Clone> BufferPool<T> {
 }
 
 /// 并发限制器 - 控制最大并发数
-#[allow(dead_code)]
 pub struct ConcurrencyLimiter {
     max_concurrent: usize,
     current: Arc<tokio::sync::Semaphore>,
 }
 
-#[allow(dead_code)]
 impl ConcurrencyLimiter {
     pub fn new(max_concurrent: usize) -> Self {
         Self {

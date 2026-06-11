@@ -54,7 +54,6 @@ impl From<lsp_types::DiagnosticSeverity> for DiagnosticSeverity {
 }
 
 /// 增强的诊断信息
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct EnhancedDiagnostic {
     /// 原始诊断
@@ -141,7 +140,6 @@ pub struct DiagnosticsManager {
     config: DiagnosticsConfig,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
 pub struct GlobalStats {
     pub total_files: usize,
@@ -152,7 +150,6 @@ pub struct GlobalStats {
 }
 
 /// 配置选项
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct DiagnosticsConfig {
     /// 最大缓存文件数
