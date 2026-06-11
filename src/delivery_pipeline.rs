@@ -42,7 +42,9 @@ pub struct DesignOutput {
 pub struct DesignRing;
 
 impl DesignRing {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 
     /// 完整设计生成: UI原型 + 架构图 + API Schema
     pub async fn generate(&self, prompt: &str, output_dir: &str) -> DesignOutput {
@@ -107,7 +109,14 @@ impl DesignRing {
         }
 
         match tokio::process::Command::new("pnpm")
-            .args(["tools-dev", "generate", "--prompt", prompt, "--format", "html"])
+            .args([
+                "tools-dev",
+                "generate",
+                "--prompt",
+                prompt,
+                "--format",
+                "html",
+            ])
             .current_dir(&dir)
             .output()
             .await
@@ -121,7 +130,9 @@ impl DesignRing {
 
     /// 架构图生成 (Mermaid — LLM)
     async fn generate_architecture_diagram(
-        &self, prompt: &str, out_path: &std::path::Path,
+        &self,
+        prompt: &str,
+        out_path: &std::path::Path,
     ) -> Option<String> {
         let router = InferenceRouter::new(vec![], "deepseek-chat");
         let llm_prompt = format!(
@@ -132,15 +143,20 @@ impl DesignRing {
              Use clear, descriptive labels. No markdown code fences.",
         );
 
-        let mermaid = match router.chat_completion(
-            &llm_prompt,
-            "You are a software architect. Generate Mermaid diagrams.",
-        ).await {
+        let mermaid = match router
+            .chat_completion(
+                &llm_prompt,
+                "You are a software architect. Generate Mermaid diagrams.",
+            )
+            .await
+        {
             Ok(r) => r,
             Err(_) => return None,
         };
 
-        if mermaid.trim().is_empty() { return None; }
+        if mermaid.trim().is_empty() {
+            return None;
+        }
 
         // 写入 .carpai/designs/architecture.mmd
         let file_path = out_path.join("architecture.mmd");
@@ -153,7 +169,9 @@ impl DesignRing {
 
     /// 数据流程图生成 (Mermaid sequence — LLM)
     async fn generate_data_flow_diagram(
-        &self, prompt: &str, out_path: &std::path::Path,
+        &self,
+        prompt: &str,
+        out_path: &std::path::Path,
     ) -> Option<String> {
         let router = InferenceRouter::new(vec![], "deepseek-chat");
         let llm_prompt = format!(
@@ -165,15 +183,20 @@ impl DesignRing {
              Output ONLY valid Mermaid sequenceDiagram syntax. No markdown code fences.",
         );
 
-        let mermaid = match router.chat_completion(
-            &llm_prompt,
-            "You are a systems architect. Generate Mermaid sequence diagrams.",
-        ).await {
+        let mermaid = match router
+            .chat_completion(
+                &llm_prompt,
+                "You are a systems architect. Generate Mermaid sequence diagrams.",
+            )
+            .await
+        {
             Ok(r) => r,
             Err(_) => return None,
         };
 
-        if mermaid.trim().is_empty() { return None; }
+        if mermaid.trim().is_empty() {
+            return None;
+        }
 
         let file_path = out_path.join("data_flow.mmd");
         let content = format!(
@@ -185,7 +208,9 @@ impl DesignRing {
 
     /// API Schema 生成 (OpenAPI — LLM)
     async fn generate_api_schema(
-        &self, prompt: &str, out_path: &std::path::Path,
+        &self,
+        prompt: &str,
+        out_path: &std::path::Path,
     ) -> Option<String> {
         let router = InferenceRouter::new(vec![], "deepseek-chat");
         let llm_prompt = format!(
@@ -195,15 +220,20 @@ impl DesignRing {
              error responses. Output ONLY valid OpenAPI 3.0 JSON. No markdown fences.",
         );
 
-        let schema = match router.chat_completion(
-            &llm_prompt,
-            "You are an API architect. Generate OpenAPI 3.0 specs.",
-        ).await {
+        let schema = match router
+            .chat_completion(
+                &llm_prompt,
+                "You are an API architect. Generate OpenAPI 3.0 specs.",
+            )
+            .await
+        {
             Ok(r) => r,
             Err(_) => return None,
         };
 
-        if schema.trim().is_empty() { return None; }
+        if schema.trim().is_empty() {
+            return None;
+        }
 
         // 验证是否为有效 JSON
         if serde_json::from_str::<serde_json::Value>(&schema).is_err() {
@@ -221,15 +251,17 @@ impl DesignRing {
     fn find_design_dir() -> std::path::PathBuf {
         let candidates = [
             std::path::PathBuf::from(".carpai/open-design"),
-            std::path::PathBuf::from(
-                format!("{}/open-design",
-                    std::env::var("USERPROFILE")
-                        .or_else(|_| std::env::var("HOME"))
-                        .unwrap_or_default())
-            ),
+            std::path::PathBuf::from(format!(
+                "{}/open-design",
+                std::env::var("USERPROFILE")
+                    .or_else(|_| std::env::var("HOME"))
+                    .unwrap_or_default()
+            )),
         ];
         for c in &candidates {
-            if c.join("package.json").exists() { return c.clone(); }
+            if c.join("package.json").exists() {
+                return c.clone();
+            }
         }
         candidates[0].clone()
     }
@@ -244,7 +276,9 @@ impl DesignRing {
                         let lower = name.to_lowercase();
                         if extensions.iter().any(|ext| lower.ends_with(ext)) {
                             Some(name)
-                        } else { None }
+                        } else {
+                            None
+                        }
                     })
                     .collect()
             })
@@ -283,7 +317,9 @@ pub struct TestRing {
 
 impl TestRing {
     pub fn new(workspace: &Path) -> Self {
-        Self { workspace: workspace.to_path_buf() }
+        Self {
+            workspace: workspace.to_path_buf(),
+        }
     }
 
     /// 运行测试环: run → fail? → LLM修复 → rerun ×3
@@ -319,7 +355,8 @@ impl TestRing {
             .args(["test", "--no-fail-fast", "--color=never"])
             .current_dir(&self.workspace)
             .output()
-            .await.map_err(|e| format!("cargo test failed: {}", e))?;
+            .await
+            .map_err(|e| format!("cargo test failed: {}", e))?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -335,15 +372,18 @@ impl TestRing {
                 let name = t.split_whitespace().nth(1).unwrap_or("?").to_string();
                 failures.push(TestFailure {
                     test_name: name,
-                    file: None, line: None,
+                    file: None,
+                    line: None,
                     message: t.to_string(),
                 });
             }
             if t.starts_with("test result: ") {
                 // 解析 "test result: OK. 42 passed; 0 failed; ..."
                 if let Some(p) = t.split(';').nth(0) {
-                    passed_count = p.split_whitespace()
-                        .find_map(|w| w.parse::<u32>().ok()).unwrap_or(0);
+                    passed_count = p
+                        .split_whitespace()
+                        .find_map(|w| w.parse::<u32>().ok())
+                        .unwrap_or(0);
                 }
                 total = passed_count + failures.len() as u32;
             }
@@ -363,7 +403,8 @@ impl TestRing {
         for block in response.split("```") {
             let b = block.trim();
             if b.starts_with("file:") {
-                if let Some((path, content)) = b.trim_start_matches("file:").trim().split_once('\n') {
+                if let Some((path, content)) = b.trim_start_matches("file:").trim().split_once('\n')
+                {
                     let full = self.workspace.join(path.trim());
                     tokio::fs::write(&full, content).await.ok();
                 }
@@ -402,14 +443,18 @@ pub struct ReviewRing {
 
 impl ReviewRing {
     pub fn new(workspace: &Path) -> Self {
-        Self { workspace: workspace.to_path_buf() }
+        Self {
+            workspace: workspace.to_path_buf(),
+        }
     }
 
     /// 审查所有变更（静态 + LLM 安全审查 + 跨模型第二意见）
     pub async fn review(&self) -> Result<ReviewResult, String> {
         let mut result = ReviewResult {
-            passed: true, style_issues: vec![],
-            security_issues: vec![], complexity_alerts: vec![],
+            passed: true,
+            style_issues: vec![],
+            security_issues: vec![],
+            complexity_alerts: vec![],
             suggestions: vec![],
         };
 
@@ -418,10 +463,14 @@ impl ReviewRing {
 
         for entry in diff.lines() {
             let parts: Vec<&str> = entry.splitn(2, '\t').collect();
-            if parts.len() < 2 { continue; }
-            let status = parts[0]; let file = parts[1];
+            if parts.len() < 2 {
+                continue;
+            }
+            let status = parts[0];
+            let file = parts[1];
             let content = tokio::fs::read_to_string(self.workspace.join(file))
-                .await.unwrap_or_default();
+                .await
+                .unwrap_or_default();
 
             self.check_style(&file, &content, &mut result);
             self.check_security(&file, &content, &mut result);
@@ -463,14 +512,18 @@ impl ReviewRing {
                  File: {file}\n```\n{snippet}\n```\n\n\
                  Focus: unsafe blocks, credential leaks, injection, buffer overflow, \
                  hardcoded secrets, missing error handling.",
-                file = file, snippet = snippet
+                file = file,
+                snippet = snippet
             );
 
             let router = InferenceRouter::new(vec![], "deepseek-chat");
             if let Ok(response) = router.chat_completion(&prompt, persona).await {
                 for line in response.lines() {
                     let t = line.trim();
-                    if t.starts_with("HIGH:") || t.starts_with("MEDIUM:") || t.starts_with("CRITICAL:") {
+                    if t.starts_with("HIGH:")
+                        || t.starts_with("MEDIUM:")
+                        || t.starts_with("CRITICAL:")
+                    {
                         issues.push(format!("{file}: {t}", file = file, t = t));
                     }
                 }
@@ -490,7 +543,8 @@ impl ReviewRing {
                 let common = p_words.iter().filter(|w| s_issue.contains(**w)).count();
                 if common >= 3 {
                     result.security_issues.push(format!(
-                        "🔒 [CROSS-VALIDATED] {} (confirmed by 2 models)", p_issue
+                        "🔒 [CROSS-VALIDATED] {} (confirmed by 2 models)",
+                        p_issue
                     ));
                     break;
                 }
@@ -505,7 +559,8 @@ impl ReviewRing {
             // 尾随空格
             if line.len() > t.len() && t.len() > 0 {
                 result.style_issues.push(StyleIssue {
-                    file: file.to_string(), line: i + 1,
+                    file: file.to_string(),
+                    line: i + 1,
                     severity: "warning".to_string(),
                     message: "Trailing whitespace".to_string(),
                 });
@@ -514,7 +569,8 @@ impl ReviewRing {
             // 超长行 (>120字符)
             if line.len() > 120 {
                 result.style_issues.push(StyleIssue {
-                    file: file.to_string(), line: i + 1,
+                    file: file.to_string(),
+                    line: i + 1,
                     severity: "warning".to_string(),
                     message: format!("Line too long ({} chars, max 120)", line.len()),
                 });
@@ -522,23 +578,29 @@ impl ReviewRing {
 
             // 硬编码敏感信息
             let lower = line.to_lowercase();
-            if lower.contains("password") || lower.contains("api_key")
-                || lower.contains("secret") || lower.contains("token")
-                || lower.contains("credential") {
+            if lower.contains("password")
+                || lower.contains("api_key")
+                || lower.contains("secret")
+                || lower.contains("token")
+                || lower.contains("credential")
+            {
                 result.security_issues.push(format!(
-                    "{}:{}: Possible credential in code", file, i + 1
+                    "{}:{}: Possible credential in code",
+                    file,
+                    i + 1
                 ));
             }
 
             // TODO/FIXME/HACK
             if line.contains("TODO") {
-                result.suggestions.push(format!(
-                    "{}:{}: TODO remaining", file, i + 1
-                ));
+                result
+                    .suggestions
+                    .push(format!("{}:{}: TODO remaining", file, i + 1));
             }
             if line.contains("FIXME") {
                 result.style_issues.push(StyleIssue {
-                    file: file.to_string(), line: i + 1,
+                    file: file.to_string(),
+                    line: i + 1,
                     severity: "warning".to_string(),
                     message: "FIXME should be resolved before commit".to_string(),
                 });
@@ -546,9 +608,9 @@ impl ReviewRing {
 
             // println! / dbg! (调试残留)
             if line.contains("println!") || line.contains("dbg!") {
-                result.suggestions.push(format!(
-                    "{}:{}: Debug print left in code", file, i + 1
-                ));
+                result
+                    .suggestions
+                    .push(format!("{}:{}: Debug print left in code", file, i + 1));
             }
         }
     }
@@ -557,15 +619,25 @@ impl ReviewRing {
     /// 只审查指定 commit 中变更的文件，而非全量 HEAD diff
     pub async fn review_commit(&self, commit_hash: &str) -> Result<ReviewResult, String> {
         let mut result = ReviewResult {
-            passed: true, style_issues: vec![],
-            security_issues: vec![], complexity_alerts: vec![],
+            passed: true,
+            style_issues: vec![],
+            security_issues: vec![],
+            complexity_alerts: vec![],
             suggestions: vec![],
         };
 
         // git show --name-status <commit> — 仅该 commit 变更的文件
         let output = tokio::process::Command::new("git")
-            .args(["-C", &self.workspace.to_string_lossy(), "show", "--name-status", "--format=", commit_hash])
-            .output().await;
+            .args([
+                "-C",
+                &self.workspace.to_string_lossy(),
+                "show",
+                "--name-status",
+                "--format=",
+                commit_hash,
+            ])
+            .output()
+            .await;
 
         let diff = match output {
             Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
@@ -576,10 +648,13 @@ impl ReviewRing {
 
         for entry in diff.lines() {
             let parts: Vec<&str> = entry.splitn(2, '\t').collect();
-            if parts.len() < 2 { continue; }
+            if parts.len() < 2 {
+                continue;
+            }
             let file = parts[1];
             let content = tokio::fs::read_to_string(self.workspace.join(file))
-                .await.unwrap_or_default();
+                .await
+                .unwrap_or_default();
 
             self.check_style(file, &content, &mut result);
             self.check_security(file, &content, &mut result);
@@ -598,21 +673,38 @@ impl ReviewRing {
             && result.security_issues.is_empty()
             && result.complexity_alerts.is_empty();
 
-        tracing::info!("[CommitReview] {} files in commit {} — {} issues",
-            files_content.len(), &commit_hash[..8.min(commit_hash.len())],
-            result.style_issues.len() + result.security_issues.len());
+        tracing::info!(
+            "[CommitReview] {} files in commit {} — {} issues",
+            files_content.len(),
+            &commit_hash[..8.min(commit_hash.len())],
+            result.style_issues.len() + result.security_issues.len()
+        );
 
         Ok(result)
     }
 
     /// 审查最近 N 个 commit（逐个增量审查）
-    pub async fn review_recent_commits(&self, count: usize) -> Result<Vec<(String, ReviewResult)>, String> {
+    pub async fn review_recent_commits(
+        &self,
+        count: usize,
+    ) -> Result<Vec<(String, ReviewResult)>, String> {
         let output = tokio::process::Command::new("git")
-            .args(["-C", &self.workspace.to_string_lossy(), "log", "--format=%H", &format!("-{}", count)])
-            .output().await.map_err(|e| format!("git log: {}", e))?;
+            .args([
+                "-C",
+                &self.workspace.to_string_lossy(),
+                "log",
+                "--format=%H",
+                &format!("-{}", count),
+            ])
+            .output()
+            .await
+            .map_err(|e| format!("git log: {}", e))?;
 
         let hashes: Vec<String> = String::from_utf8_lossy(&output.stdout)
-            .lines().filter(|l| !l.is_empty()).map(|l| l.to_string()).collect();
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| l.to_string())
+            .collect();
 
         let mut results = Vec::new();
         for hash in &hashes {
@@ -628,28 +720,39 @@ impl ReviewRing {
         // unsafe代码
         if content.contains("unsafe {") || content.contains("unsafe\n") {
             result.security_issues.push(format!(
-                "{}: Contains unsafe blocks — review carefully", file
+                "{}: Contains unsafe blocks — review carefully",
+                file
             ));
         }
 
         // 硬编码IP/URL
         for (i, line) in content.lines().enumerate() {
-            if line.contains("127.0.0.1") || line.contains("0.0.0.0") { continue; }
+            if line.contains("127.0.0.1") || line.contains("0.0.0.0") {
+                continue;
+            }
             if line.contains("http://") && !line.contains("example.com") {
                 result.security_issues.push(format!(
-                    "{}:{}: Hardcoded URL (use config instead)", file, i + 1
+                    "{}:{}: Hardcoded URL (use config instead)",
+                    file,
+                    i + 1
                 ));
             }
         }
 
         // 不安全的函数
-        let unsafe_fns = ["unwrap()", "expect(\"", "panic!",
-            "std::process::exit", "std::mem::transmute"];
+        let unsafe_fns = [
+            "unwrap()",
+            "expect(\"",
+            "panic!",
+            "std::process::exit",
+            "std::mem::transmute",
+        ];
         for (i, line) in content.lines().enumerate() {
             for &uf in &unsafe_fns {
                 if line.contains(uf) {
                     result.style_issues.push(StyleIssue {
-                        file: file.to_string(), line: i + 1,
+                        file: file.to_string(),
+                        line: i + 1,
                         severity: "info".to_string(),
                         message: format!("Use of '{}' — consider safer alternative", uf),
                     });
@@ -662,25 +765,36 @@ impl ReviewRing {
         let lines = content.lines().count();
         if lines > 500 {
             result.complexity_alerts.push(format!(
-                "{}: Very large file ({} lines) — consider splitting", file, lines
+                "{}: Very large file ({} lines) — consider splitting",
+                file, lines
             ));
         }
 
         // 检测嵌套深度 (通过缩进)
-        let max_indent = content.lines()
+        let max_indent = content
+            .lines()
             .map(|l| l.chars().take_while(|c| *c == ' ').count())
-            .max().unwrap_or(0);
+            .max()
+            .unwrap_or(0);
         if max_indent > 40 {
             result.complexity_alerts.push(format!(
-                "{}: Deep nesting ({} spaces indent) — consider refactoring", file, max_indent
+                "{}: Deep nesting ({} spaces indent) — consider refactoring",
+                file, max_indent
             ));
         }
     }
 
     async fn get_git_diff(&self) -> String {
         let output = tokio::process::Command::new("git")
-            .args(["-C", &self.workspace.to_string_lossy(), "diff", "--name-status", "HEAD"])
-            .output().await;
+            .args([
+                "-C",
+                &self.workspace.to_string_lossy(),
+                "diff",
+                "--name-status",
+                "HEAD",
+            ])
+            .output()
+            .await;
         match output {
             Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
             Err(_) => String::new(),
@@ -699,7 +813,9 @@ pub struct GitRing {
 
 impl GitRing {
     pub fn new(workspace: &Path) -> Self {
-        Self { workspace: workspace.to_path_buf() }
+        Self {
+            workspace: workspace.to_path_buf(),
+        }
     }
 
     /// 自动commit + 生成描述 + 创建PR
@@ -736,9 +852,12 @@ impl GitRing {
         let prompt = format!(
             "Generate a concise git commit message for:\nGoal: {}\n\nDiff:\n{}\n\n\
              Return ONLY the commit message (one line title + blank line + body).",
-            goal, diff.chars().take(2000).collect::<String>()
+            goal,
+            diff.chars().take(2000).collect::<String>()
         );
-        router.chat_completion(&prompt, "You are a git commit message generator.").await
+        router
+            .chat_completion(&prompt, "You are a git commit message generator.")
+            .await
             .unwrap_or_else(|_| format!("feat: {}", goal))
     }
 
@@ -748,31 +867,58 @@ impl GitRing {
         let prompt = format!(
             "Generate a GitHub PR description for:\nGoal: {}\n\nDiff:\n{}\n\n\
              Format:\n## Summary\n## Changes\n## Testing\n## Notes",
-            goal, diff.chars().take(2000).collect::<String>()
+            goal,
+            diff.chars().take(2000).collect::<String>()
         );
-        router.chat_completion(&prompt, "You are a PR description generator.").await
+        router
+            .chat_completion(&prompt, "You are a PR description generator.")
+            .await
             .unwrap_or_else(|_| format!("## Summary\n\n{}", goal))
     }
 
     async fn git_add(&self) -> Result<(), String> {
         let status = tokio::process::Command::new("git")
             .args(["-C", &self.workspace.to_string_lossy(), "add", "-A"])
-            .status().await.map_err(|e| format!("git add: {}", e))?;
-        if status.success() { Ok(()) } else { Err("git add failed".to_string()) }
+            .status()
+            .await
+            .map_err(|e| format!("git add: {}", e))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("git add failed".to_string())
+        }
     }
 
     async fn git_commit(&self, message: &str) -> Result<(), String> {
         let status = tokio::process::Command::new("git")
-            .args(["-C", &self.workspace.to_string_lossy(), "commit", "-m", message])
-            .status().await.map_err(|e| format!("git commit: {}", e))?;
-        if status.success() { Ok(()) } else { Err("git commit failed (nothing to commit?)".to_string()) }
+            .args([
+                "-C",
+                &self.workspace.to_string_lossy(),
+                "commit",
+                "-m",
+                message,
+            ])
+            .status()
+            .await
+            .map_err(|e| format!("git commit: {}", e))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("git commit failed (nothing to commit?)".to_string())
+        }
     }
 
     async fn git_push(&self) -> Result<(), String> {
         let status = tokio::process::Command::new("git")
             .args(["-C", &self.workspace.to_string_lossy(), "push"])
-            .status().await.map_err(|e| format!("git push: {}", e))?;
-        if status.success() { Ok(()) } else { Err("git push failed".to_string()) }
+            .status()
+            .await
+            .map_err(|e| format!("git push: {}", e))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("git push failed".to_string())
+        }
     }
 
     async fn create_pr(&self, title: &str, body: &str) -> Result<String, String> {
@@ -791,7 +937,9 @@ impl GitRing {
         let output = tokio::process::Command::new("gh")
             .args(["pr", "create", "--title", title, "--body", body])
             .current_dir(&self.workspace)
-            .output().await.map_err(|e| format!("gh pr: {}", e))?;
+            .output()
+            .await
+            .map_err(|e| format!("gh pr: {}", e))?;
 
         let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if url.is_empty() {
@@ -805,7 +953,10 @@ impl GitRing {
         // 获取 GitHub Token
         let token = std::env::var("GITHUB_TOKEN")
             .or_else(|_| std::env::var("GH_TOKEN"))
-            .map_err(|_| "No GitHub token found. Set GITHUB_TOKEN or GH_TOKEN env var, or install gh CLI.".to_string())?;
+            .map_err(|_| {
+                "No GitHub token found. Set GITHUB_TOKEN or GH_TOKEN env var, or install gh CLI."
+                    .to_string()
+            })?;
 
         // 从 git remote 解析 owner/repo
         let (owner, repo) = self.parse_git_remote().await?;
@@ -836,13 +987,20 @@ impl GitRing {
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
-            return Err(format!("GitHub API returned {}: {}", status, text.chars().take(200).collect::<String>()));
+            return Err(format!(
+                "GitHub API returned {}: {}",
+                status,
+                text.chars().take(200).collect::<String>()
+            ));
         }
 
-        let data: serde_json::Value = resp.json().await
+        let data: serde_json::Value = resp
+            .json()
+            .await
             .map_err(|e| format!("Parse GitHub response: {}", e))?;
 
-        data["html_url"].as_str()
+        data["html_url"]
+            .as_str()
             .map(|u| u.to_string())
             .ok_or_else(|| "GitHub API did not return html_url".to_string())
     }
@@ -850,8 +1008,15 @@ impl GitRing {
     /// 从 git remote 解析 owner/repo
     async fn parse_git_remote(&self) -> Result<(String, String), String> {
         let output = tokio::process::Command::new("git")
-            .args(["-C", &self.workspace.to_string_lossy(), "remote", "get-url", "origin"])
-            .output().await
+            .args([
+                "-C",
+                &self.workspace.to_string_lossy(),
+                "remote",
+                "get-url",
+                "origin",
+            ])
+            .output()
+            .await
             .map_err(|e| format!("git remote: {}", e))?;
 
         let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -880,8 +1045,15 @@ impl GitRing {
     /// 获取当前分支名
     async fn get_current_branch(&self) -> Result<String, String> {
         let output = tokio::process::Command::new("git")
-            .args(["-C", &self.workspace.to_string_lossy(), "rev-parse", "--abbrev-ref", "HEAD"])
-            .output().await
+            .args([
+                "-C",
+                &self.workspace.to_string_lossy(),
+                "rev-parse",
+                "--abbrev-ref",
+                "HEAD",
+            ])
+            .output()
+            .await
             .map_err(|e| format!("git branch: {}", e))?;
 
         let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -895,7 +1067,8 @@ impl GitRing {
     async fn get_diff(&self) -> String {
         let output = tokio::process::Command::new("git")
             .args(["-C", &self.workspace.to_string_lossy(), "diff", "--cached"])
-            .output().await;
+            .output()
+            .await;
         match output {
             Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
             Err(_) => String::new(),
@@ -946,9 +1119,16 @@ impl DeliveryPipeline {
                 report.push_str(&format!("   📋 API Schema: {}\n", api));
             }
             if !design.ui_artifacts.is_empty() {
-                report.push_str(&format!("   🖼️  UI: {} file(s) ({})\n",
+                report.push_str(&format!(
+                    "   🖼️  UI: {} file(s) ({})\n",
                     design.ui_artifacts.len(),
-                    design.ui_artifacts.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+                    design
+                        .ui_artifacts
+                        .iter()
+                        .take(3)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ));
             }
         } else {
@@ -969,16 +1149,25 @@ impl DeliveryPipeline {
         report.push_str("🧪 Test... ");
         let test_result = self.test.run().await?;
         if !test_result.passed {
-            report.push_str(&format!("❌ {}/{} failed\n", test_result.failed_count, test_result.total));
+            report.push_str(&format!(
+                "❌ {}/{} failed\n",
+                test_result.failed_count, test_result.total
+            ));
             return Err(report);
         }
-        report.push_str(&format!("✅ {}/{}\n", test_result.passed_count, test_result.total));
+        report.push_str(&format!(
+            "✅ {}/{}\n",
+            test_result.passed_count, test_result.total
+        ));
 
         // 3. 审查环
         report.push_str("👁️  Review... ");
         let review_result = self.review.review().await?;
         if !review_result.style_issues.is_empty() {
-            report.push_str(&format!("⚠️  {} style issues\n", review_result.style_issues.len()));
+            report.push_str(&format!(
+                "⚠️  {} style issues\n",
+                review_result.style_issues.len()
+            ));
         } else {
             report.push_str("✅\n");
         }
@@ -1005,7 +1194,10 @@ mod tests {
         let ring = ReviewRing::new(&temp);
         let result = ring.review().await.unwrap();
         assert!(!result.security_issues.is_empty(), "Should detect password");
-        assert!(!result.suggestions.is_empty(), "Should detect TODO and println");
+        assert!(
+            !result.suggestions.is_empty(),
+            "Should detect TODO and println"
+        );
 
         let _ = std::fs::remove_dir_all(&temp);
     }
@@ -1014,11 +1206,19 @@ mod tests {
     fn test_style_line_length() {
         let ring = ReviewRing::new(Path::new("."));
         let mut result = ReviewResult {
-            passed: true, style_issues: vec![],
-            security_issues: vec![], complexity_alerts: vec![], suggestions: vec![],
+            passed: true,
+            style_issues: vec![],
+            security_issues: vec![],
+            complexity_alerts: vec![],
+            suggestions: vec![],
         };
         let long_line = "x".repeat(150);
         ring.check_style("long.rs", &long_line, &mut result);
-        assert!(result.style_issues.iter().any(|s| s.message.contains("Line too long")));
+        assert!(
+            result
+                .style_issues
+                .iter()
+                .any(|s| s.message.contains("Line too long"))
+        );
     }
 }
