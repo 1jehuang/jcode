@@ -5,8 +5,21 @@ use serde_json::json;
 // ═══ DevOps remaining (10) ═══
 define_tool!(AlertManager, "alert_manager", "Manage deployment and infrastructure alerts",
     json!({"type":"object","properties":{"severity":{"type":"string"},"message":{"type":"string"}}}));
-define_tool!(DeployRollback, "deploy_rollback", "Rollback deployment to previous version",
-    json!({"type":"object","properties":{"version":{"type":"string"},"confirm":{"type":"boolean"}}}));
+define_tool!(AlertManager, "alert_manager", "Manage deployment and infrastructure alerts",
+    json!({"type":"object","properties":{"severity":{"type":"string"},"message":{"type":"string"}}}));
+
+// DeployRollback — 使用完整实现 (非占位), 委托到 deploy_rollback::execute()
+pub struct DeployRollback;
+impl DeployRollback { pub fn new() -> Self { Self } }
+#[async_trait::async_trait]
+impl crate::tool::Tool for DeployRollback {
+    fn name(&self) -> &str { "deploy_rollback" }
+    fn description(&self) -> &str { "Deploy to servers or rollback to previous version. Actions: plan, deploy, rollback, status" }
+    fn parameters_schema(&self) -> serde_json::Value { json!({"type":"object","properties":{"action":{"type":"string"},"host_id":{"type":"string"},"tag":{"type":"string"},"artifact":{"type":"string"}}}) }
+    async fn execute(&self, params: serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        super::deploy_rollback::execute(&params).await
+    }
+}
 define_tool!(InfraProvisioner, "infra_provisioner", "Provision infrastructure via IaC templates",
     json!({"type":"object","properties":{"template":{"type":"string"},"provider":{"type":"string"}}}));
 define_tool!(ServiceOrchestrator, "service_orchestrator", "Orchestrate multi-service deployments",

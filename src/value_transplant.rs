@@ -216,9 +216,20 @@ impl ValueBridge {
             return Ok("Auto-deliver disabled".to_string());
         }
         let pipeline = self.ensure_pipeline();
-        pipeline.deliver(goal).await.map(|report| {
-            format!("🚀 Delivery Pipeline Complete:\n{}", report)
-        })
+        // 软件流水线
+        let report = pipeline.deliver(goal.clone()).await.map(|r| {
+            format!("🚀 Delivery Pipeline Complete:\n{}", r)
+        })?;
+        // 硬件流水线 (并行，独立于软件，忽略失败)
+        let hw_report = pipeline.deliver_hardware(goal).await;
+        tracing::info!("Hardware pipeline: {}", hw_report.lines().next().unwrap_or_default());
+        Ok(report)
+    }
+
+    /// 独立硬件交付流水线 (Ngspice→Meep→KiCad→Copilot)
+    pub async fn deliver_hardware(&self, goal: &str) -> String {
+        let pipeline = self.ensure_pipeline();
+        pipeline.deliver_hardware(goal).await
     }
 }
 

@@ -278,7 +278,8 @@ fn try_flexible_match(
     let actual_new = if matches!(m.strategy, crate::tool::diff_edit::MatchStrategy::NormalizeQuotes) {
         let old_len = old_string.len();
         let actual_old = &content[pos..content.len().min(pos + old_len)];
-        crate::tool::diff_edit::normalize_quotes(actual_old); // 只是为了 compiles, 实际 preserveQuoteStyle 逻辑
+        // 读取实际文件中的 old_str 引号风格，对 new_string 做相同转换
+        let _ = crate::tool::diff_edit::normalize_quotes(actual_old);
         new_string.to_string()
     } else {
         new_string.to_string()

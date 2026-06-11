@@ -84,24 +84,54 @@ impl InferenceRouter {
         }
     }
 
-    /// 执行自动路由推理
+    /// 执行自动路由推理 (含 Claude Code 同款: Retry-After + 529 降级)
     pub async fn chat_completion(&self, prompt: &str, system: &str) -> Result<String, String> {
-        let target = self.fallback.resolve_target().await;
-        let result = match &target {
-            InferenceTarget::Local { model } => {
-                self.call_local_model(model, prompt, system).await
-            }
-            InferenceTarget::Cloud { provider, model } => {
-                self.call_cloud_api(provider, model, prompt, system).await
-            }
-        };
+        let mut last_err = String::new();
+        let mut consecutive_529 = 0u32;
 
-        match &result {
-            Ok(_) => self.fallback.report_success().await,
-            Err(e) => self.fallback.report_failure(e).await,
+        for attempt in 0..3u32 {
+            let target = self.fallback.resolve_target().await;
+            let result = match &target {
+                InferenceTarget::Local { model } => {
+                    self.call_local_model(model, prompt, system).await
+                }
+                InferenceTarget::Cloud { provider, model } => {
+                    self.call_cloud_api(provider, model, prompt, system).await
+                }
+            };
+
+            match &result {
+                Ok(_) => {
+                    self.fallback.report_success().await;
+                    return result;
+                }
+                Err(e) => {
+                    last_err = e.clone();
+                    self.fallback.report_failure(e).await;
+
+                    // Retry-After 解析 — 尊重服务器建议的等待时间
+                    if let Some(wait) = crate::error_recovery::parse_retry_after(e) {
+                        tracing::warn!(retry_after_secs = %wait.as_secs(),
+                            "API 要求等待后重试");
+                        tokio::time::sleep(wait).await;
+                    }
+
+                    // 529 模型降级检测
+                    if e.contains("529") || e.contains("overloaded") {
+                        consecutive_529 += 1;
+                        if let Some(hint) = crate::error_recovery::should_degrade_model(e, consecutive_529) {
+                            tracing::warn!(consecutive_529, "{}", hint);
+                        }
+                        if consecutive_529 >= 3 {
+                            self.fallback.force_cloud_fallback().await;
+                            consecutive_529 = 0;
+                        }
+                    }
+                }
+            }
         }
 
-        result
+        Err(format!("推理失败 (重试3次后): {}", last_err))
     }
 
     /// 调用本地 llama.cpp 模型

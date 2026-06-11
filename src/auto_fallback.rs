@@ -139,6 +139,18 @@ impl AutoFallbackRouter {
         status.fail_count = 0;
     }
 
+    /// 强制切换到云端 (529 降级触发)
+    pub async fn force_cloud_fallback(&self) {
+        let mut status = self.status.write().await;
+        status.target = InferenceTarget::Cloud {
+            provider: "deepseek".to_string(),
+            model: self.cloud_model.clone(),
+        };
+        status.switched_at = Instant::now();
+        status.cooldown_until = Some(Instant::now() + Duration::from_secs(300)); // 5分钟冷却
+        tracing::warn!("[AutoFallback] 529 降级：强制切换云端，冷却 5min");
+    }
+
     /// 切换到云端
     async fn switch_to_cloud(&self) {
         let mut status = self.status.write().await;
