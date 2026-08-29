@@ -27,6 +27,65 @@ const CONFIG_CACHE_CHECK_INTERVAL: Duration = if cfg!(test) {
     Duration::from_millis(500)
 };
 
+/// Project-scoped settings loaded from `<working_dir>/.jcode.toml`.
+///
+/// The file mirrors `~/.jcode/config.toml` but is a *partial* config: a project
+/// only lists the keys it wants to override. The file is consumed read-only and
+/// not cached, so edits apply on the next `/model` open. Unknown sections and
+/// keys are ignored, so an older or hand-edited file fails open.
+///
+/// Today only `[provider] model_picker_providers` is consumed (it scopes the
+/// model picker to a project's providers); the shape leaves room for more
+/// per-project overrides without a format change.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ProjectConfigFile {
+    provider: Option<ProjectProviderFile>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ProjectProviderFile {
+    model_picker_providers: Option<Vec<String>>,
+}
+
+/// Resolve a project's model-picker provider allowlist from its `.jcode.toml`.
+/// Returns `None` when the file is absent, malformed, or does not set the key,
+/// so callers fall back to the global `provider.model_picker_providers`.
+pub fn project_model_picker_providers(working_dir: &std::path::Path) -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(working_dir.join(".jcode.toml")).ok()?;
+    let parsed: ProjectConfigFile = toml::from_str(&text).ok()?;
+    parsed.provider.and_then(|p| p.model_picker_providers)
+}
+
+#[cfg(test)]
+mod project_config_tests {
+    use super::project_model_picker_providers;
+
+    #[test]
+    fn reads_picker_allowlist_from_project_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join(".jcode.toml"),
+            "[provider]\nmodel_picker_providers = [\"openrouter\"]\n",
+        )
+        .expect("write project config");
+        assert_eq!(
+            project_model_picker_providers(dir.path()),
+            Some(vec!["openrouter".to_string()])
+        );
+    }
+
+    #[test]
+    fn project_loader_fails_open_on_absent_or_malformed_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(project_model_picker_providers(dir.path()), None);
+
+        std::fs::write(dir.path().join(".jcode.toml"), "not valid [ toml").expect("write");
+        assert_eq!(project_model_picker_providers(dir.path()), None);
+    }
+}
+
 const CONFIG_ENV_KEYS: &[&str] = &[
     "HOME",
     "JCODE_ACP_PROFILE",

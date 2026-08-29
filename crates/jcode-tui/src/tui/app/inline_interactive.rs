@@ -1545,9 +1545,18 @@ impl App {
             routes
         };
         let routes = crate::provider::dedupe_model_routes(routes);
+        // A project's `.jcode.toml` scopes the picker first; the global
+        // `provider.model_picker_providers` config is only the fallback for
+        // projects/sessions that do not override it.
+        let project_allowlist = self.session.working_dir.as_deref().and_then(|dir| {
+            crate::config::project_model_picker_providers(std::path::Path::new(dir))
+        });
+        let allowlist = project_allowlist
+            .as_deref()
+            .or(config.provider.model_picker_providers.as_deref());
         let routes = filter_routes_by_provider_allowlist(
             routes,
-            config.provider.model_picker_providers.as_deref(),
+            allowlist,
             &current_model,
             &current_provider,
             current_api_method.as_deref(),
