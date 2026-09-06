@@ -71,6 +71,7 @@ mod hotkey_feedback;
 pub(crate) mod idle_animation_repaint;
 mod idle_heap_release;
 mod inline_interactive;
+pub(in crate::tui) use inline_interactive::model_picker_efforts;
 mod input;
 mod input_help;
 mod local;

@@ -230,7 +230,7 @@ fn test_model_picker_preview_stays_open_and_updates_filter() {
         picker
             .filtered
             .iter()
-            .any(|&i| picker.entries[i].name.starts_with("gpt-5.2-codex ("))
+            .any(|&i| picker.entries[i].name == "gpt-5.2-codex")
     );
     assert_eq!(app.input(), "/model g52c");
 }
@@ -239,6 +239,12 @@ fn test_model_picker_preview_stays_open_and_updates_filter() {
 fn test_model_picker_preview_enter_selects_model() {
     let mut app = create_test_app();
     configure_test_remote_models(&mut app);
+    // Names-only fallback routes depend on credentials and may be unavailable.
+    // Exercise a real selectable server-advertised connection here.
+    app.remote_model_options = app.remote_available_entries.iter().map(|model| crate::provider::ModelRoute {
+        model: model.clone(), provider: "OpenAI".into(), api_method: "openai-oauth".into(),
+        available: true, detail: String::new(), cheapness: None,
+    }).collect();
 
     for c in "/model g52c".chars() {
         app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
@@ -249,6 +255,7 @@ fn test_model_picker_preview_enter_selects_model() {
 
     // Enter from preview mode selects the model and closes the picker
     assert!(app.inline_interactive_state.is_none());
+    assert!(app.pending_model_switch.as_deref().is_some_and(|model| model.contains("gpt-5.2-codex")));
     assert!(app.input().is_empty());
     assert_eq!(app.cursor_pos(), 0);
 }

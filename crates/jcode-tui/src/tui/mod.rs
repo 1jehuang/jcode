@@ -1253,19 +1253,21 @@ impl PickerKind {
                 format!("{} {} {} {}", entry.name, status, window, detail)
             }
             Self::Model => {
-                let route = entry.active_option();
-                let provider = route.map(|option| option.provider.as_str()).unwrap_or("");
-                let method = route.map(|option| option.api_method.as_str()).unwrap_or("");
-                let detail = route.map(|option| option.detail.as_str()).unwrap_or("");
                 // Include the pretty name so a query like "opus 4.8" matches
                 // the row even though the underlying id is `claude-opus-4-8`.
                 let pretty =
                     crate::tui::app::helpers::model_names::pretty_known_model_family(&entry.name)
                         .unwrap_or_default();
-                format!(
-                    "{} {} {} {} {}",
-                    entry.name, pretty, provider, method, detail
-                )
+                let mut text = format!("{} {}", entry.name, pretty);
+                // Grouped rows retain connections that are not currently
+                // selected. Search them without changing the staged route.
+                for option in &entry.options {
+                    for value in [&option.provider, &option.api_method, &option.detail] {
+                        text.push(' ');
+                        text.push_str(value);
+                    }
+                }
+                text
             }
         }
     }
@@ -1401,6 +1403,13 @@ fn estimate_picker_option_bytes(option: &PickerOption) -> usize {
 
 fn estimate_picker_entry_bytes(entry: &PickerEntry) -> usize {
     entry.name.capacity()
+        + entry.model_variants.capacity() * std::mem::size_of::<PickerModelVariant>()
+        + entry
+            .model_variants
+            .iter()
+            .filter_map(|v| v.effort.as_ref())
+            .map(String::capacity)
+            .sum::<usize>()
         + entry
             .options
             .iter()
@@ -1432,6 +1441,21 @@ impl InlineInteractiveState {
                 active_submit_hint: "  ↑↓ ←→ ↵ Esc",
                 shows_default_shortcut_hint: false,
                 preview_activation_column: 2,
+            }
+        } else if self.kind == PickerKind::Model
+            && self
+                .entries
+                .iter()
+                .any(|entry| matches!(entry.action, PickerAction::Model))
+        {
+            InlineInteractiveSchema {
+                secondary_label: "CONNECTION",
+                secondary_preview_label: "CONNECTION",
+                tertiary_label: "AUTH",
+                preview_submit_hint: "  ↵ apply",
+                active_submit_hint: "  ↑↓ model · ←→ connection · Ctrl+E effort · ↵ apply",
+                preview_activation_column: 0,
+                ..self.kind.schema()
             }
         } else {
             self.kind.schema()
@@ -1556,6 +1580,8 @@ impl InlineInteractiveState {
 /// A reusable picker entry with one or more available actions/options.
 #[derive(Debug, Clone)]
 pub struct PickerEntry {
+    /// Configuration markers retained behind a model-first row.
+    pub model_variants: Vec<PickerModelVariant>,
     pub name: String,
     pub options: Vec<PickerOption>,
     pub action: PickerAction,
@@ -1567,12 +1593,59 @@ pub struct PickerEntry {
     pub recommendation_rank: usize,
     pub usage_score: u32,
     pub old: bool,
-    /// Human-readable created date (e.g. "Jan 2026") for OpenRouter models
+    /// OpenRouter catalog-added month, not the model release date.
     pub created_date: Option<String>,
     pub effort: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct PickerModelVariant {
+    pub option: usize,
+    pub effort: Option<String>,
+    pub is_current: bool,
+    pub is_default: bool,
+    pub is_favorite: bool,
+}
+
 impl PickerEntry {
+    pub fn sync_model_variant_flags(&mut self) {
+        if self.model_variants.is_empty() {
+            return;
+        }
+        let variant = self
+            .model_variants
+            .iter()
+            .find(|v| v.option == self.selected_option && v.effort == self.effort);
+        self.is_current = variant.is_some_and(|v| v.is_current);
+        self.is_default = variant.is_some_and(|v| v.is_default);
+        self.is_favorite = variant.is_some_and(|v| v.is_favorite);
+    }
+
+    pub fn select_model_variant(&mut self, index: usize) {
+        if let Some(variant) = self.model_variants.get(index) {
+            self.selected_option = variant.option;
+            self.effort = variant.effort.clone();
+            self.sync_model_variant_flags();
+        }
+    }
+
+    pub fn has_model_favorite(&self) -> bool {
+        self.is_favorite || self.model_variants.iter().any(|v| v.is_favorite)
+    }
+
+    pub fn select_favorite_variant(&mut self) {
+        if let Some(index) = self.model_variants.iter().position(|v| v.is_favorite) {
+            self.select_model_variant(index);
+        }
+    }
+
+    /// Available effort levels and whether they were inferred rather than catalog-provided.
+    pub fn reasoning_efforts(&self) -> (Vec<String>, bool) {
+        self.active_option()
+            .map(|route| app::model_picker_efforts(&self.name, &route.api_method))
+            .unwrap_or_default()
+    }
+
     pub fn active_option(&self) -> Option<&PickerOption> {
         self.options.get(self.selected_option)
     }

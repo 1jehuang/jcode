@@ -512,6 +512,7 @@ impl App {
                 selected = idx;
             }
             models.push(crate::tui::PickerEntry {
+                model_variants: Vec::new(),
                 name: account_display_name("Claude", &account.label, claude_accounts.len()),
                 options: vec![crate::tui::PickerOption {
                     provider: "Claude".to_string(),
@@ -567,6 +568,7 @@ impl App {
                 selected = idx;
             }
             models.push(crate::tui::PickerEntry {
+                model_variants: Vec::new(),
                 name: account_display_name("OpenAI", &account.label, openai_accounts.len()),
                 options: vec![crate::tui::PickerOption {
                     provider: "OpenAI".to_string(),
@@ -599,6 +601,7 @@ impl App {
         }
 
         models.push(crate::tui::PickerEntry {
+            model_variants: Vec::new(),
             name: "new Claude account".to_string(),
             options: vec![crate::tui::PickerOption {
                 provider: "Claude".to_string(),
@@ -623,6 +626,7 @@ impl App {
         });
 
         models.push(crate::tui::PickerEntry {
+            model_variants: Vec::new(),
             name: "new OpenAI account".to_string(),
             options: vec![crate::tui::PickerOption {
                 provider: "OpenAI".to_string(),
@@ -653,6 +657,7 @@ impl App {
             .or_else(|| claude_accounts.first().map(|account| account.label.clone()))
             .unwrap_or_else(crate::auth::claude::primary_account_label);
         models.push(crate::tui::PickerEntry {
+            model_variants: Vec::new(),
             name: "replace Claude account".to_string(),
             options: vec![crate::tui::PickerOption {
                 provider: "Claude".to_string(),
@@ -688,6 +693,7 @@ impl App {
             .or_else(|| openai_accounts.first().map(|account| account.label.clone()))
             .unwrap_or_else(crate::auth::codex::primary_account_label);
         models.push(crate::tui::PickerEntry {
+            model_variants: Vec::new(),
             name: "replace OpenAI account".to_string(),
             options: vec![crate::tui::PickerOption {
                 provider: "OpenAI".to_string(),
@@ -717,6 +723,7 @@ impl App {
         });
 
         models.push(crate::tui::PickerEntry {
+            model_variants: Vec::new(),
             name: "account center".to_string(),
             options: vec![crate::tui::PickerOption {
                 provider: "Accounts".to_string(),
@@ -776,6 +783,7 @@ impl App {
                 .unwrap_or_else(|| "unknown".to_string());
             let plan = account.subscription_type.as_deref().unwrap_or("unknown");
             models.push(crate::tui::PickerEntry {
+                model_variants: Vec::new(),
                 name: account_display_name("Claude", &account.label, accounts.len()),
                 options: vec![crate::tui::PickerOption {
                     provider: "Claude".to_string(),
@@ -814,6 +822,7 @@ impl App {
         }
 
         models.push(crate::tui::PickerEntry {
+            model_variants: Vec::new(),
             name: "new account".to_string(),
             options: vec![crate::tui::PickerOption {
                 provider: "Claude".to_string(),
@@ -844,6 +853,7 @@ impl App {
             .or_else(|| accounts.first().map(|account| account.label.clone()))
             .unwrap_or_else(crate::auth::claude::primary_account_label);
         models.push(crate::tui::PickerEntry {
+            model_variants: Vec::new(),
             name: "replace account".to_string(),
             options: vec![crate::tui::PickerOption {
                 provider: "Claude".to_string(),
@@ -873,6 +883,7 @@ impl App {
         });
 
         models.push(crate::tui::PickerEntry {
+            model_variants: Vec::new(),
             name: "account center".to_string(),
             options: vec![crate::tui::PickerOption {
                 provider: "Claude".to_string(),
@@ -932,6 +943,7 @@ impl App {
                 .unwrap_or_else(|| "unknown".to_string());
             let account_id = account.account_id.as_deref().unwrap_or("unknown");
             models.push(crate::tui::PickerEntry {
+                model_variants: Vec::new(),
                 name: account_display_name("OpenAI", &account.label, accounts.len()),
                 options: vec![crate::tui::PickerOption {
                     provider: "OpenAI".to_string(),
@@ -964,6 +976,7 @@ impl App {
         }
 
         models.push(crate::tui::PickerEntry {
+            model_variants: Vec::new(),
             name: "new account".to_string(),
             options: vec![crate::tui::PickerOption {
                 provider: "OpenAI".to_string(),
@@ -994,6 +1007,7 @@ impl App {
             .or_else(|| accounts.first().map(|account| account.label.clone()))
             .unwrap_or_else(crate::auth::codex::primary_account_label);
         models.push(crate::tui::PickerEntry {
+            model_variants: Vec::new(),
             name: "replace account".to_string(),
             options: vec![crate::tui::PickerOption {
                 provider: "OpenAI".to_string(),
@@ -1023,6 +1037,7 @@ impl App {
         });
 
         models.push(crate::tui::PickerEntry {
+            model_variants: Vec::new(),
             name: "account center".to_string(),
             options: vec![crate::tui::PickerOption {
                 provider: "OpenAI".to_string(),

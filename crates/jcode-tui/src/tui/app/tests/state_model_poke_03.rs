@@ -1914,7 +1914,7 @@ GPT:
 }
 
 #[test]
-fn test_login_smoke_model_picker_renders_unstacked_provider_rows() {
+fn test_login_smoke_model_picker_renders_grouped_connections() {
     let mut app = create_login_smoke_model_app();
     app.display_messages = vec![DisplayMessage::system("seed render state")];
     app.bump_display_messages_version();
@@ -2039,20 +2039,13 @@ fn test_login_smoke_model_picker_renders_unstacked_provider_rows() {
         openrouter_openai_row,
         openrouter_openai_text
     );
-    for text in [
-        &openai_text,
-        &comtegra_text,
-        &copilot_text,
-        &deepseek_text,
-        &kimi_text,
-        &openrouter_openai_text,
-    ] {
-        assert!(
-            !text.contains("(2)"),
-            "provider routes should not be hidden behind stacked option counts, got:\n{}",
-            text
-        );
-    }
+    assert!(
+        openai_text.contains("OpenAI (2)")
+            && openai_text.contains("Connection: OpenAI / API key (1/2)")
+            && openai_text.contains("Connection: OpenAI / subscription (2/2)"),
+        "grouped model should expose its connection count and both auth choices, got:\n{}",
+        openai_text
+    );
 }
 
 #[test]

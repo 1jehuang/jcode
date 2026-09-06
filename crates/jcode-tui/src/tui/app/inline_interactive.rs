@@ -164,6 +164,184 @@ fn filter_routes_by_provider_allowlist(
     }
 }
 
+/// Keep one row per model, preserving the preferred variant and all connections.
+fn collapse_model_picker_entries(entries: Vec<PickerEntry>) -> Vec<PickerEntry> {
+    let mut result: Vec<PickerEntry> = Vec::new();
+    let mut indices = HashMap::new();
+    for mut entry in entries {
+        let name = model_entry_base_name(&entry);
+        let variant = crate::tui::PickerModelVariant {
+            option: 0,
+            effort: entry.effort.clone(),
+            is_current: entry.is_current,
+            is_default: entry.is_default,
+            is_favorite: entry.is_favorite,
+        };
+        if let Some(&index) = indices.get(&name) {
+            let existing: &mut PickerEntry = &mut result[index];
+            for option in entry.options {
+                let index = existing
+                    .options
+                    .iter()
+                    .position(|r| {
+                        r.provider == option.provider && r.api_method == option.api_method
+                    })
+                    .unwrap_or_else(|| {
+                        existing.options.push(option);
+                        existing.options.len() - 1
+                    });
+                existing
+                    .model_variants
+                    .push(crate::tui::PickerModelVariant {
+                        option: index,
+                        ..variant.clone()
+                    });
+            }
+        } else {
+            indices.insert(name.clone(), result.len());
+            entry.name = name;
+            entry.model_variants = vec![variant];
+            result.push(entry);
+        }
+    }
+    result
+}
+
+fn picker_supports_model_settings(picker: &InlineInteractiveState) -> bool {
+    picker.kind == PickerKind::Model
+        && picker.selected_entry().is_some_and(|entry| {
+            matches!(
+                entry.action,
+                PickerAction::Model
+                    | PickerAction::AgentModelChoice {
+                        clear_override: false,
+                        ..
+                    }
+                    | PickerAction::SubagentModelChoice { inherit: false }
+            )
+        })
+}
+
+fn configure_saved_model_variant(entry: &mut PickerEntry, saved: Option<&str>) {
+    let original = (entry.selected_option, entry.effort.clone());
+    for index in 0..entry.model_variants.len() {
+        entry.selected_option = entry.model_variants[index].option;
+        entry.effort = entry.model_variants[index].effort.clone();
+        let matches = saved.is_some_and(|s| {
+            s == model_entry_saved_spec(entry) || s == model_entry_base_name(entry)
+        });
+        entry.model_variants[index].is_current = matches;
+        entry.model_variants[index].is_default = false;
+    }
+    if let Some(index) = entry.model_variants.iter().position(|v| v.is_current) {
+        entry.select_model_variant(index);
+    } else {
+        entry.selected_option = original.0;
+        entry.effort = original.1;
+        entry.is_current = saved.is_some_and(|s| {
+            s == model_entry_saved_spec(entry) || s == model_entry_base_name(entry)
+        });
+        entry.is_default = false;
+    }
+}
+
+fn restore_model_picker_selection(picker: &mut InlineInteractiveState, previous: &PickerEntry) {
+    let Some(position) = picker
+        .filtered
+        .iter()
+        .position(|&i| picker.entries[i].name == previous.name)
+    else {
+        return;
+    };
+    picker.selected = position;
+    let entry = &mut picker.entries[picker.filtered[position]];
+    if let Some(route) = previous.active_option()
+        && let Some(index) = entry
+            .options
+            .iter()
+            .position(|r| r.provider == route.provider && r.api_method == route.api_method)
+    {
+        entry.selected_option = index;
+        let efforts = model_picker_efforts(&entry.name, &route.api_method).0;
+        entry.effort = previous.effort.clone().filter(|e| efforts.contains(e));
+        entry.sync_model_variant_flags();
+    }
+}
+
+fn cycle_picker_entry_setting(entry: &mut PickerEntry, effort: bool, backwards: bool) {
+    if entry.options.is_empty() {
+        return;
+    }
+    if !effort {
+        let count = entry.options.len();
+        entry.selected_option =
+            (entry.selected_option + if backwards { count - 1 } else { 1 }) % count;
+    }
+    let levels = model_picker_efforts(
+        &entry.name,
+        &entry.options[entry.selected_option].api_method,
+    )
+    .0;
+    if levels.is_empty() {
+        entry.effort = None;
+    } else if effort {
+        let index = entry
+            .effort
+            .as_ref()
+            .and_then(|e| levels.iter().position(|v| v == e));
+        entry.effort = Some(
+            levels[index
+                .map(|i| (i + if backwards { levels.len() - 1 } else { 1 }) % levels.len())
+                .unwrap_or(0)]
+            .clone(),
+        );
+    } else if !entry.effort.as_ref().is_some_and(|e| levels.contains(e)) {
+        entry.effort = Some(
+            levels
+                .iter()
+                .find(|e| e.as_str() == "high")
+                .unwrap_or(&levels[0])
+                .clone(),
+        );
+    }
+    entry.sync_model_variant_flags();
+}
+
+thread_local! {
+    // The TUI owns this snapshot. Refresh once when building the picker, never
+    // perform account/catalog disk I/O from the render loop or per route.
+    static PICKER_OPENAI_EFFORTS: std::cell::RefCell<HashMap<String, Vec<String>>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// An explicit catalog list (even empty) overrides inferred capabilities.
+pub(in crate::tui) fn model_picker_efforts(model: &str, method: &str) -> (Vec<String>, bool) {
+    use crate::provider::ModelRouteApiMethod as Method;
+    if !route_supports_reasoning_effort(method) {
+        return (Vec::new(), false);
+    }
+    // Subscription metadata belongs to the active Codex account, not API-key routes.
+    if matches!(Method::parse(method), Method::OpenAIOAuth)
+        && let Some(levels) =
+            PICKER_OPENAI_EFFORTS.with(|catalog| catalog.borrow().get(model).cloned())
+    {
+        return (
+            levels
+                .into_iter()
+                .filter(|s| !crate::prompt::is_swarm_mode_effort(s))
+                .collect(),
+            false,
+        );
+    }
+    (
+        inferred_reasoning_efforts(Some(method), Some(model))
+            .into_iter()
+            .filter(|s| !crate::prompt::is_swarm_mode_effort(s))
+            .map(str::to_string)
+            .collect(),
+        true,
+    )
+}
+
 fn model_picker_usage_key(model_name: &str, route: &PickerOption, effort: Option<&str>) -> String {
     format!(
         "{}\u{1f}{}\u{1f}{}\u{1f}{}",
@@ -270,38 +448,64 @@ fn model_picker_is_favorite(
 /// stable identity order. The runtime picker itself is sorted with the current
 /// model first, so using its row order after reopening the picker can only
 /// alternate between the current model and the highest-ranked other favorite.
-fn next_model_favorite_after_current(picker: &InlineInteractiveState) -> Option<usize> {
-    let mut favorites: Vec<(String, usize, bool)> = picker
-        .filtered
-        .iter()
-        .enumerate()
-        .filter_map(|(filtered_pos, &entry_idx)| {
-            let entry = picker.entries.get(entry_idx)?;
-            if !entry.is_favorite || !matches!(entry.action, PickerAction::Model) {
-                return None;
+fn model_favorite_configurations(
+    picker: &InlineInteractiveState,
+) -> Vec<(String, usize, Option<usize>, bool)> {
+    let mut favorites = Vec::new();
+    for (position, &index) in picker.filtered.iter().enumerate() {
+        let entry = &picker.entries[index];
+        if !matches!(entry.action, PickerAction::Model) {
+            continue;
+        }
+        if entry.model_variants.is_empty() {
+            if entry.is_favorite
+                && let Some(route) = entry.active_option()
+            {
+                favorites.push((
+                    model_picker_usage_key(
+                        &model_entry_base_name(entry),
+                        route,
+                        entry.effort.as_deref(),
+                    ),
+                    position,
+                    None,
+                    entry.is_current,
+                ));
             }
-            let route = entry.active_option()?;
-            Some((
-                model_picker_usage_key(
-                    &model_entry_base_name(entry),
-                    route,
-                    entry.effort.as_deref(),
-                ),
-                filtered_pos,
-                entry.is_current,
-            ))
-        })
-        .collect();
-    favorites.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        } else {
+            for (variant_index, variant) in entry.model_variants.iter().enumerate() {
+                if variant.is_favorite
+                    && let Some(route) = entry.options.get(variant.option)
+                {
+                    favorites.push((
+                        model_picker_usage_key(&entry.name, route, variant.effort.as_deref()),
+                        position,
+                        Some(variant_index),
+                        variant.is_current,
+                    ));
+                }
+            }
+        }
+    }
+    favorites.sort_by(|a, b| a.0.cmp(&b.0));
+    favorites
+}
 
+fn next_model_favorite_configuration(
+    picker: &InlineInteractiveState,
+) -> Option<(usize, Option<usize>)> {
+    let favorites = model_favorite_configurations(picker);
     let next = favorites
         .iter()
-        .position(|(_, _, is_current)| *is_current)
-        .map(|current| (current + 1) % favorites.len())
+        .position(|v| v.3)
+        .map(|i| (i + 1) % favorites.len())
         .unwrap_or(0);
-    favorites
-        .get(next)
-        .map(|(_, filtered_pos, _)| *filtered_pos)
+    favorites.get(next).map(|v| (v.1, v.2))
+}
+
+#[cfg(test)]
+fn next_model_favorite_after_current(picker: &InlineInteractiveState) -> Option<usize> {
+    next_model_favorite_configuration(picker).map(|v| v.0)
 }
 
 fn picker_is_runtime_model_picker(picker: &InlineInteractiveState) -> bool {
@@ -587,15 +791,13 @@ impl App {
             )
         });
         for entry in &mut picker.entries {
-            let spec = model_entry_saved_spec(entry);
             entry.action = PickerAction::SubagentModelChoice { inherit: false };
-            entry.is_current = configured
-                .is_some_and(|saved| saved == spec || saved == model_entry_base_name(entry));
-            entry.is_default = false;
+            configure_saved_model_variant(entry, configured);
         }
         picker.entries.insert(
             0,
             PickerEntry {
+                model_variants: Vec::new(),
                 name: "inherit (current active model)".to_string(),
                 options: vec![PickerOption {
                     provider: "session".to_string(),
@@ -1039,6 +1241,10 @@ impl App {
             return false;
         }
 
+        let previous = self
+            .inline_interactive_state
+            .clone()
+            .filter(picker_is_runtime_model_picker);
         let entries = cache.entries.clone();
         let entry_count = entries.len();
         let route_count = cache.route_count;
@@ -1053,6 +1259,16 @@ impl App {
             filter: String::new(),
             preview: false,
         });
+        if let Some(previous) = previous
+            && let Some(picker) = self.inline_interactive_state.as_mut()
+        {
+            picker.preview = previous.preview;
+            picker.filter = previous.filter.clone();
+            Self::apply_inline_interactive_filter(picker);
+            if let Some(entry) = previous.selected_entry() {
+                restore_model_picker_selection(picker, entry);
+            }
+        }
         if !preserve_input {
             self.input.clear();
             self.cursor_pos = 0;
@@ -1311,6 +1527,15 @@ impl App {
     }
 
     fn open_loading_model_picker(&mut self, current_model: &str) {
+        if self
+            .inline_interactive_state
+            .as_ref()
+            .is_some_and(picker_is_runtime_model_picker)
+        {
+            self.set_status_notice("Updating model list…");
+            return;
+        }
+
         let model_label = if current_model.trim().is_empty() || current_model == "unknown" {
             "Loading models…".to_string()
         } else {
@@ -1321,6 +1546,7 @@ impl App {
             kind: PickerKind::Model,
             filtered: vec![0],
             entries: vec![PickerEntry {
+                model_variants: Vec::new(),
                 name: model_label,
                 options: vec![PickerOption {
                     provider: self.provider.name().to_string(),
@@ -1637,6 +1863,13 @@ impl App {
             .map(|(provider, _)| provider.as_str());
 
         let entries_started = std::time::Instant::now();
+        PICKER_OPENAI_EFFORTS.with(|catalog| {
+            *catalog.borrow_mut() = if self.is_remote {
+                HashMap::new()
+            } else {
+                crate::provider::cached_openai_reasoning_efforts().unwrap_or_default()
+            }
+        });
         let usage_store = load_model_picker_usage_store();
         let favorites_store = load_model_picker_favorites_store();
         let mut entries: Vec<PickerEntry> = Vec::new();
@@ -1674,17 +1907,13 @@ impl App {
             let mut plain_routes = Vec::new();
             let mut model_efforts = Vec::new();
             for route in entry_routes {
-                let efforts = if route_supports_reasoning_effort(&route.api_method) {
-                    inferred_reasoning_efforts(Some(&route.api_method), Some(name))
-                } else {
-                    Vec::new()
-                };
+                let efforts = model_picker_efforts(name, &route.api_method).0;
                 if efforts.is_empty() {
                     plain_routes.push(route);
                 } else {
                     for effort in &efforts {
                         if !model_efforts.contains(effort) {
-                            model_efforts.push(*effort);
+                            model_efforts.push(effort.clone());
                         }
                     }
                     effort_routes.push((route, efforts));
@@ -1699,7 +1928,7 @@ impl App {
                     if crate::prompt::is_swarm_mode_effort(effort) {
                         continue;
                     }
-                    let effort_label = match *effort {
+                    let effort_label = match effort.as_str() {
                         "xhigh" => "xhigh",
                         "max" => "max",
                         "high" => "high",
@@ -1709,8 +1938,10 @@ impl App {
                         other => other,
                     };
                     let display_name = format!("{} ({})", name, effort_label);
-                    let effort_matches_current =
-                        *name == current_model && current_effort.as_deref() == Some(*effort);
+                    let effort_matches_current = *name == current_model
+                        && current_effort
+                            .as_deref()
+                            .is_none_or(|current| current == effort);
                     let or_created = openrouter_created_timestamp(name);
                     for (route, route_efforts) in &effort_routes {
                         if !route_efforts.contains(effort) {
@@ -1725,12 +1956,13 @@ impl App {
                                 current_api_method.as_deref(),
                             );
                         entries.push(PickerEntry {
+                            model_variants: Vec::new(),
                             name: display_name.clone(),
                             options: vec![route.clone()],
                             action: PickerAction::Model,
                             selected_option: 0,
                             is_current: is_this_current,
-                            recommended: *effort == "high"
+                            recommended: effort == "high"
                                 && model_picker_route_is_recommended(name, route),
                             recommendation_rank: model_picker_recommendation_rank(name),
                             usage_score: model_picker_usage_score(
@@ -1769,6 +2001,7 @@ impl App {
                     );
                     let is_default = is_config_default(name, &route, None);
                     entries.push(PickerEntry {
+                        model_variants: Vec::new(),
                         name: name.clone(),
                         options: vec![route.clone()],
                         action: PickerAction::Model,
@@ -1839,6 +2072,7 @@ impl App {
             a_current
                 .cmp(&b_current)
                 .then(a_favorite.cmp(&b_favorite))
+                .then(b.is_default.cmp(&a.is_default))
                 .then(a_recent.cmp(&b_recent))
                 .then(a_usage.cmp(&b_usage))
                 .then(a_rec.cmp(&b_rec))
@@ -1857,6 +2091,7 @@ impl App {
                         .cmp(&b.active_option().map(|route| route.api_method.as_str()))
                 })
         });
+        let entries = collapse_model_picker_entries(entries);
         let entries_ms = entries_started.elapsed().as_millis();
         let total_ms = picker_started.elapsed().as_millis();
 
@@ -1935,7 +2170,7 @@ impl App {
                 Some((
                     picker.preview,
                     picker.filter.clone(),
-                    picker.selected,
+                    picker.selected_entry().cloned(),
                     picker.column,
                     picker.entries.iter().any(|entry| {
                         matches!(entry.action, PickerAction::SubagentModelChoice { .. })
@@ -1984,9 +2219,11 @@ impl App {
             }
             picker.preview = preview;
             picker.filter = filter;
-            picker.selected = selected.min(picker.filtered.len().saturating_sub(1));
             picker.column = column.min(picker.max_navigable_column());
             Self::apply_inline_interactive_filter(picker);
+            if let Some(previous) = selected {
+                restore_model_picker_selection(picker, &previous);
+            }
         }
 
         if let Some((input, cursor_pos)) = saved_input {
@@ -2181,7 +2418,7 @@ impl App {
         let active = self
             .inline_interactive_state
             .as_ref()
-            .map(|picker| picker.preview && picker_is_runtime_model_picker(picker))
+            .map(|picker| picker.preview && picker_supports_model_settings(picker))
             .unwrap_or(false);
         if !active {
             return Ok(false);
@@ -2194,7 +2431,10 @@ impl App {
             modifiers.contains(KeyModifiers::CONTROL) && key_char_eq_ignore_ascii_case(code, 'o');
         let is_favorite =
             modifiers.contains(KeyModifiers::CONTROL) && key_char_eq_ignore_ascii_case(code, 'n');
-        if is_default || is_favorite {
+        let is_setting = modifiers.contains(KeyModifiers::CONTROL)
+            && (key_char_eq_ignore_ascii_case(code, 'e')
+                || matches!(code, KeyCode::Left | KeyCode::Right));
+        if is_default || is_favorite || is_setting {
             self.handle_inline_interactive_key(code, modifiers)?;
             return Ok(true);
         }
@@ -3061,6 +3301,15 @@ impl App {
         Ok(())
     }
 
+    fn cycle_model_picker_setting(&mut self, effort: bool, backwards: bool) {
+        if let Some(picker) = self.inline_interactive_state.as_mut()
+            && let Some(entry) = picker.selected_entry_mut()
+        {
+            cycle_picker_entry_setting(entry, effort, backwards);
+            picker.column = 0;
+        }
+    }
+
     fn toggle_selected_model_favorite(&mut self) {
         let Some((entry_name, is_favorite, store)) = (|| {
             let picker = self.inline_interactive_state.as_mut()?;
@@ -3085,6 +3334,11 @@ impl App {
                 true
             };
             entry.is_favorite = is_favorite;
+            for variant in &mut entry.model_variants {
+                if variant.option == entry.selected_option && variant.effort == entry.effort {
+                    variant.is_favorite = is_favorite;
+                }
+            }
             Some((entry.name.clone(), is_favorite, store))
         })() else {
             return;
@@ -3102,28 +3356,29 @@ impl App {
     fn cycle_selected_model_favorite(&mut self) {
         let selected_name = (|| {
             let picker = self.inline_interactive_state.as_mut()?;
-            if !picker_is_runtime_model_picker(picker) || picker.filtered.is_empty() {
+            if !picker_is_runtime_model_picker(picker) {
                 return None;
             }
-            let total = picker.filtered.len();
-            for offset in 1..=total {
-                let next = (picker.selected + offset) % total;
-                let entry_idx = picker.filtered[next];
-                if picker
-                    .entries
-                    .get(entry_idx)
-                    .map(|entry| entry.is_favorite)
-                    .unwrap_or(false)
-                {
-                    picker.selected = next;
-                    picker.column = 0;
-                    return picker
-                        .entries
-                        .get(entry_idx)
-                        .map(|entry| entry.name.clone());
-                }
+            let entry = picker.selected_entry()?;
+            let key = model_picker_usage_key(
+                &entry.name,
+                entry.active_option()?,
+                entry.effort.as_deref(),
+            );
+            let favorites = model_favorite_configurations(picker);
+            let next = favorites
+                .iter()
+                .position(|v| v.0 == key)
+                .map(|i| (i + 1) % favorites.len())
+                .unwrap_or(0);
+            let (_, position, variant, _) = favorites.get(next)?;
+            picker.selected = *position;
+            picker.column = 0;
+            let entry = picker.selected_entry_mut()?;
+            if let Some(index) = variant {
+                entry.select_model_variant(*index);
             }
-            None
+            Some(entry.name.clone())
         })();
         if let Some(entry_name) = selected_name {
             self.set_status_notice(format!("Favorite → {}", entry_name));
@@ -3138,9 +3393,12 @@ impl App {
             if !picker_is_runtime_model_picker(picker) || picker.filtered.is_empty() {
                 return None;
             }
-            let next = next_model_favorite_after_current(picker)?;
+            let (next, variant) = next_model_favorite_configuration(picker)?;
             let entry_idx = picker.filtered[next];
             picker.selected = next;
+            if let Some(index) = variant {
+                picker.entries[entry_idx].select_model_variant(index);
+            }
             picker.column = 0;
             picker
                 .entries
@@ -3187,6 +3445,18 @@ impl App {
         code: KeyCode,
         modifiers: KeyModifiers,
     ) -> Result<()> {
+        if self
+            .inline_interactive_state
+            .as_ref()
+            .is_some_and(picker_supports_model_settings)
+        {
+            let effort_key = modifiers.contains(KeyModifiers::CONTROL)
+                && key_char_eq_ignore_ascii_case(code, 'e');
+            if effort_key || matches!(code, KeyCode::Left | KeyCode::Right) {
+                self.cycle_model_picker_setting(effort_key, code == KeyCode::Left);
+                return Ok(());
+            }
+        }
         match code {
             KeyCode::Esc => {
                 if let Some(ref mut picker) = self.inline_interactive_state
@@ -3215,7 +3485,7 @@ impl App {
                     return Ok(());
                 }
                 if let Some(ref mut picker) = self.inline_interactive_state {
-                    if picker.column == 0 {
+                    if picker.column == 0 || picker_supports_model_settings(picker) {
                         picker.selected = picker.selected.saturating_sub(1);
                     } else if let Some(&idx) = picker.filtered.get(picker.selected) {
                         let entry = &mut picker.entries[idx];
@@ -3240,7 +3510,7 @@ impl App {
                     return Ok(());
                 }
                 if let Some(ref mut picker) = self.inline_interactive_state {
-                    if picker.column == 0 {
+                    if picker.column == 0 || picker_supports_model_settings(picker) {
                         let max = picker.filtered.len().saturating_sub(1);
                         picker.selected = (picker.selected + 1).min(max);
                     } else if let Some(&idx) = picker.filtered.get(picker.selected) {
@@ -3291,6 +3561,14 @@ impl App {
                         picker.column -= 1;
                     }
                 }
+            }
+            KeyCode::Tab
+                if self
+                    .inline_interactive_state
+                    .as_ref()
+                    .is_some_and(|p| picker_supports_model_settings(p) && p.filter.is_empty()) =>
+            {
+                self.cycle_model_picker_setting(false, false);
             }
             KeyCode::Tab => {
                 if let Some(ref mut picker) = self.inline_interactive_state {
@@ -3379,9 +3657,17 @@ impl App {
                             if let Some(ref mut picker) = self.inline_interactive_state {
                                 for entry in &mut picker.entries {
                                     entry.is_default = false;
+                                    for variant in &mut entry.model_variants {
+                                        variant.is_default = false;
+                                    }
                                 }
                                 if let Some(entry) = picker.entries.get_mut(idx) {
                                     entry.is_default = true;
+                                    for variant in &mut entry.model_variants {
+                                        variant.is_default = variant.option
+                                            == entry.selected_option
+                                            && variant.effort == entry.effort;
+                                    }
                                 }
                             }
                             self.push_display_message(DisplayMessage::system(format!(
@@ -3410,17 +3696,6 @@ impl App {
                 let idx = picker.filtered[picker.selected];
                 let entry = picker.entries[idx].clone();
 
-                if matches!(entry.action, PickerAction::Model) {
-                    if picker.column == 0 && entry.options.len() > 1 {
-                        picker.column = 1;
-                        return Ok(());
-                    }
-                    if picker.column == 1 {
-                        picker.column = picker.max_navigable_column();
-                        return Ok(());
-                    }
-                }
-
                 let route = &entry.options[entry.selected_option];
 
                 if !route.available {
@@ -3429,7 +3704,9 @@ impl App {
                     } else {
                         route.detail.clone()
                     };
-                    self.inline_interactive_state = None;
+                    if !matches!(entry.action, PickerAction::Model) {
+                        self.inline_interactive_state = None;
+                    }
                     self.set_status_notice(format!("{} - {}", entry.name, detail));
                     return Ok(());
                 }
@@ -3730,7 +4007,7 @@ impl App {
             // Prepare the query once per keystroke instead of re-parsing and
             // re-lowercasing it for every entry.
             let prepared = jcode_fuzzy::PreparedTokenQuery::new(&picker.filter);
-            let mut scored: Vec<(usize, bool, i32)> = picker
+            let mut scored: Vec<(usize, u8, i32)> = picker
                 .entries
                 .iter()
                 .enumerate()
@@ -3741,7 +4018,12 @@ impl App {
                         let bonus = usage_bonus + if m.recommended { 5 } else { 0 };
                         (
                             i,
-                            m.name.eq_ignore_ascii_case(query),
+                            if picker.kind == PickerKind::Model && !picker.is_agent_target_picker()
+                            {
+                                super::model_picker_search::name_match_tier(query, &m.name)
+                            } else {
+                                u8::from(m.name.eq_ignore_ascii_case(query))
+                            },
                             s.saturating_add(bonus),
                         )
                     })
@@ -3808,14 +4090,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{
-        REMOTE_MODEL_CATALOG_CACHE_MAX_AGE_SECS, REMOTE_MODEL_CATALOG_CACHE_VERSION,
-        REMOTE_MODEL_CATALOG_MAX_DETAIL_BYTES, RemoteModelCatalogCache,
+        PICKER_OPENAI_EFFORTS, REMOTE_MODEL_CATALOG_CACHE_MAX_AGE_SECS,
+        REMOTE_MODEL_CATALOG_CACHE_VERSION, REMOTE_MODEL_CATALOG_MAX_DETAIL_BYTES,
+        RemoteModelCatalogCache, collapse_model_picker_entries, cycle_picker_entry_setting,
         filter_routes_by_provider_allowlist, key_char_eq_ignore_ascii_case,
-        model_picker_effort_matches_default, model_picker_route_is_current,
+        model_picker_effort_matches_default, model_picker_efforts, model_picker_route_is_current,
         model_picker_route_is_default, model_picker_route_is_recommended,
         next_model_favorite_after_current, picker_is_runtime_model_picker,
         remote_model_catalog_cache_is_fresh, remote_model_catalog_cache_origin,
-        remote_model_catalog_snapshot_is_safe, route_supports_reasoning_effort,
+        remote_model_catalog_snapshot_is_safe, restore_model_picker_selection,
+        route_supports_reasoning_effort,
     };
     use crate::tui::{
         AgentModelTarget, App, InlineInteractiveState, PickerAction, PickerEntry, PickerKind,
@@ -3825,6 +4109,7 @@ mod tests {
 
     fn picker_entry(name: &str, provider: &str, usage_score: u32) -> PickerEntry {
         PickerEntry {
+            model_variants: Vec::new(),
             name: name.to_string(),
             options: vec![picker_option(provider)],
             action: PickerAction::Model,
@@ -3853,6 +4138,184 @@ mod tests {
 
     fn picker_option(provider: &str) -> PickerOption {
         picker_option_with_method(provider, "test")
+    }
+
+    #[test]
+    fn grouped_model_filter_matches_unselected_connection_without_switching_it() {
+        let preferred = picker_entry("gpt-5.5", "OpenAI", 20);
+        let mut secondary = picker_entry("gpt-5.5", "Corporate Gateway", 0);
+        secondary.options[0].api_method = "openai-compatible:corp".into();
+        secondary.options[0].detail = "gateway.example".into();
+        let entries = collapse_model_picker_entries(vec![preferred, secondary]);
+        let mut picker = InlineInteractiveState {
+            kind: PickerKind::Model,
+            entries,
+            filtered: vec![0],
+            selected: 0,
+            column: 0,
+            filter: String::new(),
+            preview: false,
+        };
+        for query in ["Corporate Gateway", "openai-compatible:corp", "gateway.example", "gpt-5.5 Corporate"] {
+            picker.filter = query.into();
+            App::apply_inline_interactive_filter(&mut picker);
+            assert_eq!(picker.filtered, vec![0], "{query}");
+            assert_eq!(picker.entries[0].selected_option, 0);
+            assert_eq!(picker.entries[0].active_option().unwrap().provider, "OpenAI");
+        }
+        picker.filter = "unrelated-provider-xyz".into();
+        App::apply_inline_interactive_filter(&mut picker);
+        assert!(picker.filtered.is_empty());
+    }
+
+    #[test]
+    fn model_picker_collapses_routes_and_efforts_but_keeps_model_markers() {
+        let mut preferred = picker_entry("gpt-5.5 (high)", "OpenAI", 20);
+        preferred.effort = Some("high".into());
+        preferred.is_current = true;
+        let mut low = preferred.clone();
+        low.name = "gpt-5.5 (low)".into();
+        low.effort = Some("low".into());
+        low.is_current = false;
+        low.is_favorite = true;
+        let mut api = low.clone();
+        api.options[0] = picker_option_with_method("OpenAI", "openai-api-key");
+        api.is_default = true;
+        let rows = collapse_model_picker_entries(vec![preferred, low, api]);
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.name, "gpt-5.5");
+        assert_eq!(row.effort.as_deref(), Some("high"));
+        assert_eq!(row.options.len(), 2);
+        assert!(row.is_current);
+        assert!(!row.is_default && !row.is_favorite);
+        assert!(row.has_model_favorite());
+        assert_eq!(row.model_variants.len(), 3);
+    }
+
+    #[test]
+    fn model_picker_variant_markers_follow_configuration_and_keep_hidden_favorites() {
+        let mut current = picker_entry("claude-opus-4-6 (high)", "Claude", 0);
+        current.options[0].api_method = "claude-oauth".into();
+        current.effort = Some("high".into());
+        current.is_current = true;
+        let mut favorite = current.clone();
+        favorite.name = "claude-opus-4-6 (low)".into();
+        favorite.effort = Some("low".into());
+        favorite.is_current = false;
+        favorite.is_default = true;
+        favorite.is_favorite = true;
+        let entries = collapse_model_picker_entries(vec![current, favorite]);
+        let mut picker = InlineInteractiveState {
+            kind: PickerKind::Model,
+            entries,
+            filtered: vec![0],
+            selected: 0,
+            column: 0,
+            filter: String::new(),
+            preview: false,
+        };
+        let (position, variant) = super::next_model_favorite_configuration(&picker).unwrap();
+        assert_eq!(
+            position, 0,
+            "a favorite on this same model must remain reachable"
+        );
+        picker.entries[0].select_model_variant(variant.unwrap());
+        let entry = &picker.entries[0];
+        assert_eq!(entry.effort.as_deref(), Some("low"));
+        assert!(!entry.is_current);
+        assert!(entry.is_default && entry.is_favorite);
+        picker.entries[0].select_model_variant(0);
+        assert!(picker.entries[0].is_current);
+        assert!(!picker.entries[0].is_default && !picker.entries[0].is_favorite);
+    }
+
+    #[test]
+    fn model_picker_connection_and_effort_cycle_wrap_and_clear_unsupported() {
+        let mut row = picker_entry("claude-opus-4-6", "Claude", 0);
+        row.options = vec![
+            picker_option_with_method("Claude", "claude-oauth"),
+            picker_option_with_method("Unknown", "test"),
+        ];
+        let levels = model_picker_efforts(&row.name, "claude-oauth").0;
+        assert!(!levels.is_empty());
+        row.effort = levels.last().cloned();
+        cycle_picker_entry_setting(&mut row, true, false);
+        assert_eq!(row.effort, levels.first().cloned());
+        cycle_picker_entry_setting(&mut row, false, false);
+        assert_eq!(row.selected_option, 1);
+        assert_eq!(row.effort, None);
+        cycle_picker_entry_setting(&mut row, false, false);
+        assert_eq!(row.selected_option, 0);
+        assert!(row.effort.is_some());
+        cycle_picker_entry_setting(&mut row, false, true);
+        assert_eq!(row.selected_option, 1);
+    }
+
+    #[test]
+    fn model_picker_refresh_restores_identity_not_position() {
+        let mut prior = picker_entry("claude-opus-4-6", "Claude", 0);
+        prior.options = vec![picker_option_with_method("Claude", "claude-oauth")];
+        prior.effort = Some("high".into());
+        let mut rebuilt = prior.clone();
+        rebuilt.options.insert(
+            0,
+            picker_option_with_method("Anthropic", "anthropic-api-key"),
+        );
+        rebuilt.effort = Some("low".into());
+        let mut picker = InlineInteractiveState {
+            kind: PickerKind::Model,
+            entries: vec![picker_entry("new-model", "Other", 0), rebuilt],
+            filtered: vec![0, 1],
+            selected: 0,
+            column: 0,
+            filter: String::new(),
+            preview: true,
+        };
+        restore_model_picker_selection(&mut picker, &prior);
+        assert_eq!(picker.selected, 1);
+        let selected = picker.selected_entry().unwrap();
+        assert_eq!(selected.selected_option, 1);
+        assert_eq!(selected.effort.as_deref(), Some("high"));
+        assert!(picker.preview);
+    }
+
+    #[test]
+    fn model_picker_catalog_efforts_are_authoritative_and_subscription_scoped() {
+        PICKER_OPENAI_EFFORTS.with(|cache| {
+            cache
+                .borrow_mut()
+                .insert("gpt-5.5".into(), vec!["low".into(), "high".into()])
+        });
+        assert_eq!(
+            model_picker_efforts("gpt-5.5", "openai-oauth"),
+            (vec!["low".into(), "high".into()], false)
+        );
+        assert!(model_picker_efforts("gpt-5.5", "openai-api-key").1);
+        PICKER_OPENAI_EFFORTS.with(|cache| cache.borrow_mut().insert("gpt-5.5".into(), vec![]));
+        assert_eq!(
+            model_picker_efforts("gpt-5.5", "openai-oauth"),
+            (vec![], false)
+        );
+        PICKER_OPENAI_EFFORTS.with(|cache| cache.borrow_mut().clear());
+    }
+
+    #[test]
+    fn model_picker_literal_model_match_beats_incidental_high_usage() {
+        let mut picker = InlineInteractiveState {
+            kind: PickerKind::Model,
+            entries: vec![
+                picker_entry("gpt-5.5", "Astra gateway", u32::MAX),
+                picker_entry("astra-2", "OpenAI", 0),
+            ],
+            filtered: vec![],
+            selected: 0,
+            column: 0,
+            filter: "astra".into(),
+            preview: false,
+        };
+        App::apply_inline_interactive_filter(&mut picker);
+        assert_eq!(picker.entries[picker.filtered[0]].name, "astra-2");
     }
 
     #[test]

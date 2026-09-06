@@ -9,22 +9,11 @@ fn inline_view_display_width(text: &str) -> usize {
 pub(super) fn inline_ui_height(app: &dyn TuiState) -> u16 {
     match app.inline_ui_state() {
         Some(crate::tui::InlineUiStateRef::Interactive(picker)) => {
-            let visible_rows = picker.filtered.len() as u16;
-            let rows_needed = visible_rows + 1 + 2; // header + rounded border
-            // Reserve one extra row for the model-picker hotkey hint that is
-            // rendered ABOVE the box (outside its border). Shown for runtime model
-            // pickers in both focused and preview modes.
-            let hint_rows: u16 = if picker.kind == crate::tui::PickerKind::Model
-                && picker
-                    .entries
-                    .iter()
-                    .any(|entry| matches!(entry.action, crate::tui::PickerAction::Model))
-            {
-                1
-            } else {
-                0
-            };
-            rows_needed.min(20) + hint_rows
+            let visible_rows = picker.filtered.len().max(1).min(u16::MAX as usize) as u16;
+            let details = super::inline_interactive_ui::picker_detail_rows(picker);
+            let hints = super::inline_interactive_ui::picker_hint_rows(picker);
+            // Metadata and keyboard help must not consume the selected model's row.
+            visible_rows.saturating_add(3).min(20) + details + hints
         }
         Some(crate::tui::InlineUiStateRef::View(view)) => {
             let visible_rows = view.lines.len().max(1) as u16;

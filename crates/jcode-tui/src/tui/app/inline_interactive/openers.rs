@@ -24,6 +24,7 @@ impl App {
                 .clone()
                 .unwrap_or_else(|| agent_model_default_summary(target, self));
             PickerEntry {
+                model_variants: Vec::new(),
                 name: agent_model_target_label(target).to_string(),
                 options: vec![PickerOption {
                     provider: summary,
@@ -105,6 +106,7 @@ impl App {
                     crate::auth::AuthState::NotConfigured => "setup",
                 };
                 PickerEntry {
+                    model_variants: Vec::new(),
                     name: provider.display_name.to_string(),
                     options: vec![PickerOption {
                         provider: provider.auth_kind.label().to_string(),
@@ -137,6 +139,7 @@ impl App {
             models.insert(
                 0,
                 PickerEntry {
+                    model_variants: Vec::new(),
                     name: "All providers".to_string(),
                     options: vec![PickerOption {
                         provider: "all".to_string(),
@@ -199,16 +202,11 @@ impl App {
             }
 
             for entry in &mut picker.entries {
-                let matches_saved = configured.as_deref().map(|saved| {
-                    let base = model_entry_base_name(entry);
-                    model_entry_saved_spec(entry) == saved || base == saved
-                }) == Some(true);
                 entry.action = PickerAction::AgentModelChoice {
                     target,
                     clear_override: false,
                 };
-                entry.is_current = matches_saved;
-                entry.is_default = false;
+                configure_saved_model_variant(entry, configured.as_deref());
             }
 
             if let Some(saved) = configured.as_deref() {
@@ -219,6 +217,7 @@ impl App {
                     picker.entries.insert(
                         0,
                         PickerEntry {
+                            model_variants: Vec::new(),
                             name: saved.to_string(),
                             options: vec![PickerOption {
                                 provider: "saved override".to_string(),
@@ -249,6 +248,7 @@ impl App {
             picker.entries.insert(
                 0,
                 PickerEntry {
+                    model_variants: Vec::new(),
                     name: format!("inherit ({})", inherit_summary),
                     options: vec![PickerOption {
                         provider: "default".to_string(),

@@ -247,6 +247,7 @@ mod tests {
 
     fn entry(model: &str, route: PickerOption) -> PickerEntry {
         PickerEntry {
+            model_variants: Vec::new(),
             name: model.to_string(),
             options: vec![route],
             action: PickerAction::Model,

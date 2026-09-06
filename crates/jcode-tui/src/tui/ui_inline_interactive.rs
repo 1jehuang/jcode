@@ -38,7 +38,19 @@ fn pad_left_display(text: &str, width: usize) -> String {
 }
 
 fn api_method_display(raw: &str) -> String {
-    crate::provider::ModelRouteApiMethod::parse(raw).display_label()
+    use crate::provider::ModelRouteApiMethod as Method;
+    match Method::parse(raw) {
+        Method::ClaudeOAuth
+        | Method::OpenAIOAuth
+        | Method::Cursor
+        | Method::Copilot
+        | Method::JcodeSubscription => "subscription".to_string(),
+        Method::AnthropicApiKey
+        | Method::OpenAIApiKey
+        | Method::OpenRouter
+        | Method::OpenAiCompatible { .. } => "API key".to_string(),
+        other => other.display_label(),
+    }
 }
 
 fn route_provider_display(provider: &str, api_method: &str) -> String {
@@ -65,18 +77,6 @@ fn picker_entry_display_name(entry: &crate::tui::PickerEntry) -> String {
         format!(" ♥{}", default_marker)
     } else if entry.recommended {
         format!(" ★{}", default_marker)
-    } else if entry.old && !entry.is_current {
-        if let Some(ref date) = entry.created_date {
-            format!(" {}{}", date, default_marker)
-        } else {
-            format!(" old{}", default_marker)
-        }
-    } else if let Some(ref date) = entry.created_date {
-        if !entry.is_current {
-            format!(" {}{}", date, default_marker)
-        } else {
-            default_marker.to_string()
-        }
     } else {
         default_marker.to_string()
     };
@@ -175,6 +175,71 @@ fn selected_route_notice_text(
     None
 }
 
+fn selected_model_metadata(entry: &crate::tui::PickerEntry) -> Option<String> {
+    if !matches!(
+        entry.action,
+        crate::tui::PickerAction::Model
+            | crate::tui::PickerAction::SubagentModelChoice { inherit: false }
+            | crate::tui::PickerAction::AgentModelChoice {
+                clear_override: false,
+                ..
+            }
+    ) {
+        return None;
+    }
+    let route = entry.active_option()?;
+    let (_, inferred) = entry.reasoning_efforts();
+    let effort = entry.effort.as_deref().unwrap_or("provider default");
+    let uncertainty = if inferred && entry.effort.is_some() {
+        " (inferred)"
+    } else {
+        ""
+    };
+    let added = entry
+        .created_date
+        .as_deref()
+        .map(|date| format!(" · Catalog added: {date} (OpenRouter)"))
+        .unwrap_or_default();
+    Some(format!(
+        "Connection: {} / {} ({}/{}) · Effort: {}{}{}",
+        route_provider_display(&route.provider, &route.api_method),
+        api_method_display(&route.api_method),
+        entry.selected_option + 1,
+        entry.options.len(),
+        effort,
+        uncertainty,
+        added
+    ))
+}
+
+fn selected_model_metadata_lines(entry: &crate::tui::PickerEntry) -> Vec<String> {
+    selected_model_metadata(entry)
+        .map(|text| {
+            if let Some((settings, added)) = text.split_once(" · Catalog added:") {
+                vec![settings.to_string(), format!("Catalog added:{added}")]
+            } else {
+                vec![text]
+            }
+        })
+        .unwrap_or_default()
+}
+
+pub(super) fn picker_detail_rows(picker: &crate::tui::InlineInteractiveState) -> u16 {
+    picker
+        .selected_entry()
+        .map(|entry| {
+            selected_model_metadata_lines(entry).len() as u16
+                + u16::from(selected_route_notice_text(picker, entry.active_option()).is_some())
+        })
+        .unwrap_or(0)
+}
+
+pub(super) fn picker_hint_rows(picker: &crate::tui::InlineInteractiveState) -> u16 {
+    model_picker_top_hint(picker)
+        .map(|hint| if hint.contains(" · Ctrl+O") { 2 } else { 1 })
+        .unwrap_or(0)
+}
+
 fn model_picker_top_hint(picker: &crate::tui::InlineInteractiveState) -> Option<&'static str> {
     let is_swarm_agent_model_picker = picker.kind == crate::tui::PickerKind::Model
         && picker.entries.iter().any(|entry| {
@@ -188,7 +253,7 @@ fn model_picker_top_hint(picker: &crate::tui::InlineInteractiveState) -> Option<
         });
     if is_swarm_agent_model_picker {
         return Some(
-            " swarm routing is configured by a prompt · /swarm-prompt to edit the active file",
+            " swarm routing is configured by a prompt · /swarm-prompt · Ctrl+←→ connection · Ctrl+E effort",
         );
     }
 
@@ -202,8 +267,10 @@ fn model_picker_top_hint(picker: &crate::tui::InlineInteractiveState) -> Option<
             .any(|entry| matches!(entry.action, crate::tui::PickerAction::Model));
     if is_runtime_model_picker {
         Some(
-            " keys: Ctrl+O set default · Ctrl+N favorite · Shift+Tab switch active model to next favorite",
+            " keys: Ctrl+←→ connection · Ctrl+E effort · Enter apply · Ctrl+O set default · Ctrl+N favorite · Shift+Tab next favorite",
         )
+    } else if picker.kind == crate::tui::PickerKind::Model && !picker.is_agent_target_picker() {
+        Some(" keys: Ctrl+←→ connection · Ctrl+E effort · Enter apply")
     } else {
         None
     }
@@ -332,7 +399,19 @@ fn picker_render_width(picker: &crate::tui::InlineInteractiveState, max_width: u
         .min(model_cap)
         .min(model_budget.max(min_model_width.min(model_budget)));
 
-    marker_width + provider_width + via_width + model_width
+    let metadata_width = picker
+        .selected_entry()
+        .map(|entry| {
+            selected_model_metadata_lines(entry)
+                .iter()
+                .map(|line| display_width(line) + 1)
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    (marker_width + provider_width + via_width + model_width)
+        .max(metadata_width)
+        .min(max_width)
 }
 
 pub(super) fn format_elapsed(secs: f32) -> String {
@@ -412,28 +491,28 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
     // Hotkey hint sits ABOVE the picker box (outside its border) so the
     // shortcuts are always visible without competing with the column headers.
     let keybind_hint = model_picker_top_hint(picker);
-    let hint_rows: u16 = if keybind_hint.is_some() && area.height > 3 {
-        1
-    } else {
-        0
-    };
-    if let Some(hint) = keybind_hint.filter(|_| hint_rows == 1) {
-        // The hint lives outside the box, so it may use the full available
-        // width rather than the (often narrow) intrinsic box width. This keeps
-        // the favorites/default shortcuts visible even for short model lists.
-        let hint_area = Rect {
-            x: area.x,
-            y: area.y,
-            width: area.width,
-            height: 1,
+    // Never spend the last available model row on hints or metadata.
+    let hint_rows = picker_hint_rows(picker).min(area.height.saturating_sub(4));
+    if let Some(hint) = keybind_hint.filter(|_| hint_rows > 0) {
+        let hints = if let Some((settings, favorites)) = hint.split_once(" · Ctrl+O") {
+            vec![settings.to_string(), format!(" keys: Ctrl+O{favorites}")]
+        } else {
+            vec![hint.to_string()]
         };
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                truncate_display(hint, area.width.saturating_sub(1) as usize),
-                Style::default().fg(rgb(120, 120, 150)).italic(),
-            ))),
-            hint_area,
-        );
+        for (index, hint) in hints.iter().take(hint_rows as usize).enumerate() {
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    truncate_display(hint, area.width.saturating_sub(1) as usize),
+                    Style::default().fg(rgb(120, 120, 150)).italic(),
+                ))),
+                Rect {
+                    x: area.x,
+                    y: area.y + index as u16,
+                    width: area.width,
+                    height: 1,
+                },
+            );
+        }
     }
 
     let render_area = Rect {
@@ -570,10 +649,23 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
         .filtered
         .get(selected)
         .and_then(|entry_idx| picker.entries.get(*entry_idx))
-        .and_then(|entry| selected_route_notice_text(picker, entry.active_option()));
+        .and_then(|entry| selected_route_notice_text(picker, entry.active_option()))
+        .filter(|_| height > 2);
 
+    let mut selected_metadata = picker
+        .selected_entry()
+        .map(selected_model_metadata_lines)
+        .unwrap_or_default();
+    selected_metadata
+        .truncate(height.saturating_sub(2 + usize::from(selected_route_notice.is_some())));
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(header_spans));
+    for metadata in &selected_metadata {
+        lines.push(Line::from(Span::styled(
+            format!(" {}", truncate_display(metadata, width.saturating_sub(1))),
+            Style::default().fg(rgb(160, 180, 210)),
+        )));
+    }
     if let Some((notice, warning)) = selected_route_notice.as_ref() {
         let notice_width = width.saturating_sub(1);
         lines.push(Line::from(Span::styled(
@@ -595,7 +687,8 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
         return;
     }
 
-    let list_header_lines = 1 + usize::from(selected_route_notice.is_some());
+    let list_header_lines =
+        1 + usize::from(selected_route_notice.is_some()) + selected_metadata.len();
     let list_height = height.saturating_sub(list_header_lines);
     if list_height == 0 {
         frame.render_widget(Paragraph::new(lines), inner);
@@ -898,6 +991,7 @@ mod tests {
             filter: String::new(),
             preview: false,
             entries: vec![crate::tui::PickerEntry {
+                model_variants: Vec::new(),
                 name: "gpt-5.4".to_string(),
                 options: vec![crate::tui::PickerOption {
                     provider: "openai".to_string(),
@@ -923,6 +1017,7 @@ mod tests {
 
     fn sample_account_picker(mixed_providers: bool) -> crate::tui::InlineInteractiveState {
         let mut models = vec![crate::tui::PickerEntry {
+            model_variants: Vec::new(),
             name: "work".to_string(),
             options: vec![crate::tui::PickerOption {
                 provider: "Claude".to_string(),
@@ -949,6 +1044,7 @@ mod tests {
 
         if mixed_providers {
             models.push(crate::tui::PickerEntry {
+                model_variants: Vec::new(),
                 name: "personal".to_string(),
                 options: vec![crate::tui::PickerOption {
                     provider: "OpenAI".to_string(),
@@ -996,6 +1092,7 @@ mod tests {
             filter: String::new(),
             preview: false,
             entries: vec![crate::tui::PickerEntry {
+                model_variants: Vec::new(),
                 name: "Swarm / subagent".to_string(),
                 options: vec![crate::tui::PickerOption {
                     provider: "gpt-5 default".to_string(),
@@ -1096,8 +1193,14 @@ mod tests {
             + 1;
         assert_eq!(
             width,
-            3 + model + provider + via,
-            "model picker width should equal its content-fit column widths"
+            (3 + model + provider + via).max(
+                selected_model_metadata_lines(&picker.entries[0])
+                    .iter()
+                    .map(|line| display_width(line) + 1)
+                    .max()
+                    .unwrap_or(0)
+            ),
+            "model picker width should fit both columns and selected metadata"
         );
     }
 
@@ -1122,10 +1225,38 @@ mod tests {
     }
 
     #[test]
+    fn model_picker_metadata_separates_catalog_added_date_from_rows() {
+        let mut picker = sample_picker();
+        let row = &mut picker.entries[0];
+        row.created_date = Some("Jan 2026".into());
+        row.old = true;
+        row.is_current = false;
+        row.effort = Some("high".into());
+        row.options[0].api_method = "claude-oauth".into();
+        assert!(!picker_entry_display_name(row).contains("Jan 2026"));
+        let metadata = selected_model_metadata(row).unwrap();
+        assert!(metadata.contains("subscription"));
+        assert!(metadata.contains("Effort: high (inferred)"));
+        assert!(metadata.contains("Catalog added: Jan 2026 (OpenRouter)"));
+        row.options[0].api_method = "anthropic-api-key".into();
+        assert!(selected_model_metadata(row).unwrap().contains("API key"));
+    }
+
+    #[test]
+    fn model_picker_keys_discover_connection_effort_and_apply() {
+        let picker = sample_picker();
+        let hint = model_picker_top_hint(&picker).unwrap();
+        assert!(hint.contains("Ctrl+←→ connection"));
+        assert!(hint.contains("Ctrl+E effort"));
+        assert!(hint.contains("Enter apply"));
+        assert_eq!(picker.preview_activation_column(), 0);
+    }
+
+    #[test]
     fn model_picker_method_display_uses_user_friendly_labels() {
-        assert_eq!(api_method_display("openai-oauth"), "oauth");
-        assert_eq!(api_method_display("openai-api-key"), "api key");
-        assert_eq!(api_method_display("openai-compatible:comtegra"), "api key");
+        assert_eq!(api_method_display("openai-oauth"), "subscription");
+        assert_eq!(api_method_display("openai-api-key"), "API key");
+        assert_eq!(api_method_display("openai-compatible:comtegra"), "API key");
     }
 
     #[test]
