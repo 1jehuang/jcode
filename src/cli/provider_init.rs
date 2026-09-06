@@ -1478,7 +1478,8 @@ async fn init_provider_with_options(
     // OpenRouter/OpenAI-compatible factory) and their model-picker routes.
     super::startup::register_external_provider_runtimes();
 
-    if let Ok(profile_name) = std::env::var("JCODE_PROVIDER_PROFILE_NAME")
+    if matches!(choice, ProviderChoice::OpenaiCompatible | ProviderChoice::Auto)
+        && let Ok(profile_name) = std::env::var("JCODE_PROVIDER_PROFILE_NAME")
         && !profile_name.trim().is_empty()
     {
         crate::provider_catalog::apply_named_provider_profile_env(profile_name.trim())?;
@@ -1652,11 +1653,13 @@ async fn init_provider_with_options(
             disable_subscription_runtime_mode();
             let profile = profile_for_choice(choice)
                 .ok_or_else(|| anyhow::anyhow!("missing provider profile for choice"))?;
-            if std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none() {
-                // An explicit `--provider <compatible>` selection should win over
-                // any stale active-profile marker inherited from a previous
-                // bootstrap/login flow. Named provider profiles still take
-                // precedence when explicitly configured.
+            if *choice != ProviderChoice::OpenaiCompatible
+                || std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
+            {
+                // An explicit built-in `--provider <compatible>` selection wins
+                // over a stale named-profile marker inherited from a previous
+                // bootstrap/login flow. `--provider-profile` intentionally maps
+                // to OpenaiCompatible and retains its named profile here.
                 force_apply_openai_compatible_profile_env(Some(profile));
             }
             let mut runtime_model_hint = None;
