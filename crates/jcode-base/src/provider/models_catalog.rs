@@ -138,9 +138,9 @@ pub(crate) fn parse_openai_model_catalog(data: &serde_json::Value) -> OpenAIMode
                     efforts.push(effort.to_string());
                 }
             }
-            if !efforts.is_empty() {
-                reasoning_efforts.insert(slug, efforts);
-            }
+            // An advertised empty list is authoritative. Absence allows
+            // inference, but an explicit empty list disables reasoning UI.
+            reasoning_efforts.insert(slug, efforts);
         }
     }
 
@@ -312,30 +312,41 @@ pub async fn fetch_openai_api_key_model_catalog(api_key: &str) -> Result<OpenAIM
     }
 
     let data: serde_json::Value = resp.json().await?;
-    let mut available_models: Vec<String> = data
-        .get("data")
-        .and_then(|value| value.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.get("id").and_then(|id| id.as_str()))
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(ToString::to_string)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    available_models.sort();
-
-    Ok(OpenAIModelCatalog {
-        available_models,
-        context_limits: HashMap::new(),
-        reasoning_efforts: HashMap::new(),
-    })
+    Ok(parse_openai_model_catalog(&data))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_catalog_preserves_optional_capabilities() {
+        let catalog = parse_openai_model_catalog(&serde_json::json!({
+            "data": [
+                {"id": "gpt-5.4", "context_window": 400000,
+                 "supported_reasoning_efforts": ["none", "high"]},
+                {"id": "gpt-4o"},
+                {"id": "gpt-4o"},
+                {"id": "gpt-5-no-reasoning", "supported_reasoning_efforts": []},
+                {"id": ""}
+            ]
+        }));
+        assert_eq!(
+            catalog.available_models,
+            vec!["gpt-4o", "gpt-5-no-reasoning", "gpt-5.4"]
+        );
+        assert_eq!(
+            catalog.reasoning_efforts.get("gpt-5-no-reasoning"),
+            Some(&Vec::new())
+        );
+        assert_eq!(catalog.context_limits.get("gpt-5.4"), Some(&400000));
+        assert_eq!(
+            catalog.reasoning_efforts.get("gpt-5.4"),
+            Some(&vec!["none".to_string(), "high".to_string()])
+        );
+        assert!(!catalog.reasoning_efforts.contains_key("gpt-4o"));
+        assert!(!catalog.context_limits.contains_key("gpt-4o"));
+    }
 
     #[test]
     fn openai_catalog_parses_string_and_object_reasoning_efforts() {

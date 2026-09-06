@@ -27,8 +27,12 @@ pub fn simplified_model_routes_for_picker(
 ) -> Vec<ModelRoute> {
     let auth = AuthStatus::check_fast();
     let mut routes = Vec::new();
+    let openai_api_base = super::openai::resolve_api_base();
 
     for model in display_models {
+        if !native_openai_coding_model_allowed(&model, &openai_api_base) {
+            continue;
+        }
         if model == CHATGPT_WEB_MODEL {
             routes.push(build_chatgpt_web_route());
             continue;
@@ -384,7 +388,11 @@ fn append_openai_routes(
         known_openai_model_ids()
     };
 
+    let openai_api_base = super::openai::resolve_api_base();
     for model in openai_models {
+        if !native_openai_coding_model_allowed(&model, &openai_api_base) {
+            continue;
+        }
         if model == CHATGPT_WEB_MODEL {
             routes.push(build_chatgpt_web_route());
             continue;
@@ -475,7 +483,13 @@ fn append_openai_compatible_profile_routes(
             continue;
         }
 
-        let profile_routes = direct_openai_compatible_profile_routes(profile);
+        let mut profile_routes = direct_openai_compatible_profile_routes(profile);
+        if is_default_native_openai_profile(&resolved, &super::openai::resolve_api_base()) {
+            profile_routes.retain(|route| {
+                native_openai_coding_model_allowed(&route.model, &resolved.api_base)
+                    && !has_available_native_openai_route(routes, &route.model)
+            });
+        }
         added_any |= !profile_routes.is_empty();
         routes.extend(profile_routes);
     }
@@ -497,6 +511,54 @@ fn append_openai_compatible_profile_routes(
         routes.extend(named_routes);
     }
     added_any
+}
+
+/// Only the built-in profile with the native endpoint and credential binding
+/// is redundant. Named profiles and alternate endpoint/account bindings remain
+/// distinct, even when they advertise the same model IDs.
+fn is_default_native_openai_profile(
+    profile: &crate::provider_catalog::ResolvedOpenAiCompatibleProfile,
+    native_api_base: &str,
+) -> bool {
+    let builtin = crate::provider_catalog::OPENAI_NATIVE_OPENAI_COMPAT_PROFILE;
+    profile.id == builtin.id
+        && profile.api_base.trim_end_matches('/') == builtin.api_base
+        && native_api_base.trim_end_matches('/') == builtin.api_base
+        && profile.api_key_env == builtin.api_key_env
+        && profile.env_file == builtin.env_file
+        && profile.requires_api_key
+}
+
+fn has_available_native_openai_route(routes: &[ModelRoute], model: &str) -> bool {
+    routes.iter().any(|route| {
+        route.model == model && route.api_method == "openai-api-key" && route.available
+    })
+}
+
+/// Exclude known specialized OpenAI families, not arbitrary substrings or
+/// multimodal chat models. Custom endpoints and namespaced model IDs are left
+/// alone. This is picker policy, not a restriction on explicit model selection.
+fn native_openai_coding_model_allowed(model: &str, api_base: &str) -> bool {
+    if api_base.trim_end_matches('/') != "https://api.openai.com/v1" || model.contains('/') {
+        return true;
+    }
+    let model = model.to_ascii_lowercase();
+    if [
+        "whisper-",
+        "tts-",
+        "dall-e-",
+        "text-embedding-",
+        "gpt-image-",
+    ]
+    .iter()
+    .any(|prefix| model.starts_with(prefix))
+    {
+        return false;
+    }
+    !(model.starts_with("gpt-")
+        && model
+            .split('-')
+            .any(|part| matches!(part, "realtime" | "audio" | "transcribe" | "tts")))
 }
 
 /// Picker routes for one user-defined named provider profile from config.
@@ -1337,6 +1399,94 @@ pub fn remote_model_is_server_copilot_only(model: &str) -> bool {
 mod tests {
     use super::*;
     use crate::auth::{AuthState, ProviderAuth};
+
+    #[test]
+    fn coding_catalog_only_filters_known_specialized_native_models() {
+        let base = "https://api.openai.com/v1";
+        for model in [
+            "gpt-4o-realtime-preview",
+            "gpt-audio",
+            "gpt-4o-mini-transcribe",
+            "gpt-4o-mini-tts",
+            "whisper-1",
+            "tts-1-hd",
+            "dall-e-3",
+            "gpt-image-1",
+            "text-embedding-3-large",
+        ] {
+            assert!(!native_openai_coding_model_allowed(model, base), "{model}");
+            assert!(native_openai_coding_model_allowed(
+                model,
+                "https://custom.example/v1"
+            ));
+        }
+        for model in [
+            "gpt-4o",
+            "gpt-4o-mini",
+            "gpt-5.4",
+            "o3",
+            "org/gpt-audio",
+            "custom-audio-coder",
+            "claude-sonnet-4-6",
+        ] {
+            assert!(native_openai_coding_model_allowed(model, base), "{model}");
+        }
+    }
+
+    #[test]
+    fn native_duplicate_requires_default_profile_identity_and_available_route() {
+        let builtin = crate::provider_catalog::OPENAI_NATIVE_OPENAI_COMPAT_PROFILE;
+        let profile = crate::provider_catalog::ResolvedOpenAiCompatibleProfile {
+            id: builtin.id.into(),
+            display_name: builtin.display_name.into(),
+            api_base: builtin.api_base.into(),
+            api_key_env: builtin.api_key_env.into(),
+            env_file: builtin.env_file.into(),
+            setup_url: builtin.setup_url.into(),
+            default_model: None,
+            requires_api_key: true,
+        };
+        assert!(is_default_native_openai_profile(&profile, builtin.api_base));
+        assert!(!is_default_native_openai_profile(
+            &profile,
+            "https://proxy.example/v1"
+        ));
+        let mut custom = profile.clone();
+        custom.id = "work-openai".into();
+        assert!(!is_default_native_openai_profile(&custom, builtin.api_base));
+        custom = profile.clone();
+        custom.api_key_env = "WORK_OPENAI_KEY".into();
+        assert!(!is_default_native_openai_profile(&custom, builtin.api_base));
+        custom = profile.clone();
+        custom.env_file = "work.env".into();
+        assert!(!is_default_native_openai_profile(&custom, builtin.api_base));
+        custom = profile;
+        custom.api_base = "https://proxy.example/v1".into();
+        assert!(!is_default_native_openai_profile(&custom, builtin.api_base));
+        let mut route = ModelRoute {
+            model: "gpt-4o".into(),
+            provider: "OpenAI".into(),
+            api_method: "openai-api-key".into(),
+            available: false,
+            detail: String::new(),
+            cheapness: None,
+        };
+        assert!(!has_available_native_openai_route(
+            &[route.clone()],
+            "gpt-4o"
+        ));
+        route.available = true;
+        assert!(has_available_native_openai_route(
+            &[route.clone()],
+            "gpt-4o"
+        ));
+        assert!(!has_available_native_openai_route(
+            &[route.clone()],
+            "gpt-5.4"
+        ));
+        route.api_method = "openai-oauth".into();
+        assert!(!has_available_native_openai_route(&[route], "gpt-4o"));
+    }
 
     struct EnvGuard {
         vars: Vec<(&'static str, Option<std::ffi::OsString>)>,
