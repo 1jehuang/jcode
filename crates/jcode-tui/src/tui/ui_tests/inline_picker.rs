@@ -28,6 +28,7 @@ fn render_inline_picker(state: &TestState, width: u16, height: u16) -> Vec<Strin
 
 fn model_picker_entry() -> crate::tui::PickerEntry {
     crate::tui::PickerEntry {
+        model_variants: Vec::new(),
         name: "gpt-5.4".to_string(),
         options: vec![crate::tui::PickerOption {
             provider: "openai".to_string(),
@@ -74,7 +75,7 @@ fn model_picker_hotkey_hint_renders_above_the_box() {
     // the rounded top border of the picker box (which starts with '╭').
     let hint_row = lines
         .iter()
-        .position(|line| line.contains("Ctrl+N favorite"))
+        .position(|line| line.contains("Ctrl+E effort"))
         .unwrap_or_else(|| panic!("hotkey hint should be rendered:\n{}", lines.join("\n")));
     let border_row = lines
         .iter()

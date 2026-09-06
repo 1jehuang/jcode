@@ -103,10 +103,11 @@ fn test_refresh_model_list_command_shows_summary_and_status_notice() {
     assert!(last.content.contains("cerebras-fast"));
     assert!(last.content.contains("cerebras-large"));
     assert!(last.content.contains("cerebras-reasoning"));
-    assert!(!app
-        .display_messages
-        .iter()
-        .any(|message| message.role == "background_task"));
+    assert!(
+        !app.display_messages
+            .iter()
+            .any(|message| message.role == "background_task")
+    );
     assert!(app.background_task_rows_ref().iter().any(|row| {
         row.task_id == "refresh-model-list"
             && row.status == crate::tui::BackgroundTaskRowStatus::Completed
@@ -525,7 +526,7 @@ fn test_model_picker_preserves_recommendation_priority_order() {
         .entries
         .iter()
         .position(|model| {
-            model.name == "gpt-5.5 (high)"
+            model.name == "gpt-5.5"
                 && model
                     .active_option()
                     .map(|route| route.api_method == "openai-oauth" && route.provider == "OpenAI")
@@ -535,44 +536,44 @@ fn test_model_picker_preserves_recommendation_priority_order() {
     let gpt54 = picker
         .entries
         .iter()
-        .position(|model| model.name.starts_with("gpt-5.4 "))
+        .position(|model| model.name == "gpt-5.4")
         .expect("gpt-5.4 should be present");
     let gpt54_pro = picker
         .entries
         .iter()
-        .position(|model| model.name.starts_with("gpt-5.4-pro "))
+        .position(|model| model.name == "gpt-5.4-pro")
         .expect("gpt-5.4-pro should be present");
     let claude_oauth = picker
         .entries
         .iter()
         .position(|model| {
-            model.name == "claude-opus-4-8 (high)"
+            model.name == "claude-opus-4-8"
                 && model
-                    .active_option()
-                    .map(|route| route.api_method == "claude-oauth")
-                    .unwrap_or(false)
+                    .options
+                    .iter()
+                    .any(|route| route.api_method == "claude-oauth")
         })
         .expect("claude-opus-4-8 oauth should be present");
     let claude_api = picker
         .entries
         .iter()
         .position(|model| {
-            model.name == "claude-opus-4-8 (high)"
+            model.name == "claude-opus-4-8"
                 && model
-                    .active_option()
-                    .map(|route| route.api_method == "claude-api")
-                    .unwrap_or(false)
+                    .options
+                    .iter()
+                    .any(|route| route.api_method == "claude-api")
         })
         .expect("claude-opus-4-8 api key should be present");
     let spark = picker
         .entries
         .iter()
-        .position(|model| model.name.starts_with("gpt-5.3-codex-spark "))
+        .position(|model| model.name == "gpt-5.3-codex-spark")
         .expect("gpt-5.3-codex-spark should be present");
     let codex = picker
         .entries
         .iter()
-        .position(|model| model.name.starts_with("gpt-5.3-codex "))
+        .position(|model| model.name == "gpt-5.3-codex")
         .expect("gpt-5.3-codex should be present");
 
     assert!(
@@ -618,27 +619,15 @@ fn test_model_picker_preserves_recommendation_priority_order() {
         !picker.entries[codex].recommended,
         "gpt-5.3-codex should not be recommended"
     );
-    let recommended_routes: Vec<_> = picker
+    let recommended_models: Vec<_> = picker
         .entries
         .iter()
         .filter(|entry| entry.recommended)
-        .map(|entry| {
-            let route = entry.active_option().expect("recommended entry has route");
-            (
-                entry.name.as_str(),
-                route.provider.as_str(),
-                route.api_method.as_str(),
-            )
-        })
+        .map(|entry| entry.name.as_str())
         .collect();
+    assert_eq!(recommended_models, vec!["gpt-5.5", "claude-opus-4-8"]);
     assert_eq!(
-        recommended_routes,
-        vec![
-            ("gpt-5.5 (high)", "OpenAI", "openai-oauth"),
-            ("claude-opus-4-8 (high)", "Anthropic", "claude-api"),
-            ("claude-opus-4-8 (high)", "Anthropic", "claude-oauth"),
-        ],
-        "only the exact requested routes should be recommended; got {:?}",
-        recommended_routes
+        claude_api, claude_oauth,
+        "connections must share a model row"
     );
 }
