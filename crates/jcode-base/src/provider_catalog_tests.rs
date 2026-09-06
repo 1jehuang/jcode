@@ -91,6 +91,31 @@ fn generic_catalog_auth_uses_bearer_header() {
 }
 
 #[test]
+fn active_named_profile_does_not_mask_builtin_profile_credentials() {
+    let _lock = crate::storage::lock_test_env();
+    let _guard = EnvGuard::save(&[
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_OPENROUTER_API_KEY_NAME",
+        "JCODE_OPENROUTER_ENV_FILE",
+        "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+        "META_MUSE_API_KEY",
+        "REMOVED_PROFILE_API_KEY",
+    ]);
+
+    crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "removed-profile");
+    crate::env::set_var("JCODE_OPENROUTER_API_KEY_NAME", "REMOVED_PROFILE_API_KEY");
+    crate::env::set_var("JCODE_OPENROUTER_ENV_FILE", "removed-profile.env");
+    crate::env::remove_var("JCODE_OPENROUTER_ALLOW_NO_AUTH");
+    crate::env::remove_var("REMOVED_PROFILE_API_KEY");
+    crate::env::set_var("META_MUSE_API_KEY", "test-meta-key");
+
+    assert!(openai_compatible_profile_is_configured(META_MUSE_PROFILE));
+    assert!(!openai_compatible_profile_is_configured(
+        OPENAI_COMPAT_PROFILE
+    ));
+}
+
+#[test]
 fn matrix_profiles_have_unique_ids_and_safe_metadata() {
     let mut ids = HashSet::new();
     for profile in openai_compatible_profiles() {
