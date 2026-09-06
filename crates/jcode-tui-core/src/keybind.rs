@@ -2,10 +2,11 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 /// Fallback step for incremental scrolling when no configured value applies.
 ///
-/// One line is the least surprising unit: `scroll_up` / `scroll_down` are
-/// documented as "one step", and a multi-line step reads as a jump rather than
-/// a scroll. Users who want coarser travel set `keybindings.scroll_lines`.
-pub const LINE_SCROLL_AMOUNT: i32 = 1;
+/// Three lines is the least surprising unit for Ctrl+Shift+J/K style travel:
+/// one line feels sluggish on long transcripts, while a full page reads as a
+/// jump rather than a scroll. Users who want finer or coarser travel set
+/// `keybindings.scroll_lines`.
+pub const LINE_SCROLL_AMOUNT: i32 = 3;
 
 /// The macOS keycap for the Option/Alt modifier. Mac keyboards have no key
 /// labelled "Alt", so hints must show `⌥` there instead.
@@ -753,8 +754,8 @@ mod tests {
     fn test_line_scroll_keys_use_the_configured_step() {
         let keys = test_scroll_keys();
 
-        // The default is a single line: "scroll one step" should move one row.
-        assert_eq!(LINE_SCROLL_AMOUNT, 1);
+        // The default is three lines: "scroll one step" moves three rows.
+        assert_eq!(LINE_SCROLL_AMOUNT, 3);
 
         // `test_scroll_keys` configures a 3-line step, which must win.
         assert_eq!(

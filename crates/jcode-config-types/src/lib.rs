@@ -949,7 +949,7 @@ pub struct AutoJudgeConfig {
 }
 
 /// How many transcript lines one incremental scroll step moves by default.
-pub const DEFAULT_SCROLL_LINES: u16 = 1;
+pub const DEFAULT_SCROLL_LINES: u16 = 3;
 
 /// Keybinding configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1026,7 +1026,7 @@ pub struct KeybindingsConfig {
     /// Ctrl+Enter performs the alternate action.
     pub session_picker_enter: SessionPickerResumeAction,
     /// How many transcript lines one incremental scroll step moves
-    /// (`scroll_up` / `scroll_down`, default: 1). Raise it for coarser,
+    /// (`scroll_up` / `scroll_down`, default: 3). Raise it for coarser,
     /// faster travel. Values below 1 are clamped to 1.
     pub scroll_lines: u16,
 }

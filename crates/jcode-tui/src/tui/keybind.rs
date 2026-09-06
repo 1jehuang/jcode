@@ -132,7 +132,7 @@ pub fn load_workspace_navigation_keys() -> WorkspaceNavigationKeys {
 pub fn load_scroll_keys() -> ScrollKeys {
     let cfg = config();
 
-    // Default to Ctrl+Shift+K/J for incremental scroll (one line per press,
+    // Default to Ctrl+Shift+K/J for incremental scroll (three lines per press,
     // configurable via `keybindings.scroll_lines`); Ctrl+K/J (un-shifted)
     // move by prompt. Alt+U/D for page scroll.
     let default_up = KeyBinding {
