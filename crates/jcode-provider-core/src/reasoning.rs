@@ -67,6 +67,27 @@ pub fn inferred_reasoning_efforts(
     let provider = provider_name.unwrap_or_default().to_ascii_lowercase();
     let model = model_name.unwrap_or_default().to_ascii_lowercase();
 
+    // Provider identity alone is not evidence of reasoning support. In
+    // particular, the platform catalog also contains realtime/audio/image
+    // models and legacy GPT chat models. Do not invent effort variants for
+    // those, including when they are exposed through a gateway.
+    let base = model.rsplit('/').next().unwrap_or(&model);
+    if base.starts_with("gpt-realtime")
+        || base.starts_with("gpt-audio")
+        || base.starts_with("gpt-image")
+        || base.starts_with("gpt-4")
+        || base.starts_with("gpt-3")
+        || base.starts_with("chatgpt-4o")
+        || base.starts_with("text-embedding-")
+        || base.starts_with("whisper-")
+        || base.starts_with("tts-")
+        || base.starts_with("dall-e-")
+        || base.starts_with("omni-moderation-")
+        || base.starts_with("text-moderation-")
+    {
+        return Vec::new();
+    }
+
     if provider.contains("openrouter") {
         return OPENROUTER_SELECTABLE_EFFORTS.to_vec();
     }
@@ -122,6 +143,31 @@ pub fn inferred_reasoning_efforts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_reasoning_models_do_not_inherit_provider_effort_ladders() {
+        for provider in ["openai-api-key", "openrouter", "openai-compatible:custom"] {
+            for model in [
+                "gpt-realtime-translate",
+                "gpt-audio",
+                "gpt-image-1",
+                "gpt-4.1",
+                "gpt-4o-audio-preview",
+                "gpt-3.5-turbo",
+                "openai/gpt-4o",
+                "text-embedding-3-large",
+                "whisper-1",
+                "tts-1",
+                "dall-e-3",
+                "omni-moderation-latest",
+            ] {
+                assert!(
+                    inferred_reasoning_efforts(Some(provider), Some(model)).is_empty(),
+                    "{provider}/{model} must not advertise inferred effort levels"
+                );
+            }
+        }
+    }
 
     #[test]
     fn provider_ladders_preserve_distinct_max_semantics() {

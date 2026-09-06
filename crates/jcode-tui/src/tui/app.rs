@@ -76,6 +76,7 @@ mod input_help;
 mod local;
 mod misc_ui;
 mod model_context;
+mod model_picker_search;
 mod navigation;
 mod observe;
 pub(crate) mod onboarding_flow;
