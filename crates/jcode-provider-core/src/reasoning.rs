@@ -43,6 +43,37 @@ pub const DEEPSEEK_SELECTABLE_EFFORTS: &[&str] = &[
     "swarm-deep",
 ];
 
+/// https://dev.meta.ai/docs/reasoning.md: all Spark models support
+/// minimal through xhigh. Only Standard-tier 1.3 additionally supports max.
+/// `none` is rejected by Meta. Swarm entries are local orchestration modes.
+pub fn meta_muse_efforts(model: &str) -> &'static [&'static str] {
+    let model = model.trim().to_ascii_lowercase();
+    if model == "muse-spark-1.3" {
+        &[
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "swarm",
+            "swarm-deep",
+        ]
+    } else if model.starts_with("muse-spark-") {
+        &[
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "swarm",
+            "swarm-deep",
+        ]
+    } else {
+        &[]
+    }
+}
+
 /// Convert a provider-advertised OpenAI/OpenRouter effort into the canonical
 /// static value used by the provider trait.
 pub fn canonical_reasoning_effort(value: &str) -> Option<&'static str> {
@@ -88,8 +119,13 @@ pub fn inferred_reasoning_efforts(
         return Vec::new();
     }
 
-    if provider.contains("openrouter") {
+    if provider.contains("openrouter") || model.starts_with("openrouter:") {
         return OPENROUTER_SELECTABLE_EFFORTS.to_vec();
+    }
+
+    let muse_model = model.rsplit(':').next().unwrap_or(&model);
+    if muse_model.starts_with("muse-spark-") {
+        return meta_muse_efforts(muse_model).to_vec();
     }
 
     if provider.contains("deepseek") || model.contains("deepseek") {
@@ -143,6 +179,45 @@ pub fn inferred_reasoning_efforts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn muse_remote_picker_matches_model_specific_meta_efforts() {
+        for provider in [
+            "meta-muse",
+            "muse",
+            "Meta Model API",
+            "openai-compatible:meta-muse",
+            "Jcode",
+        ] {
+            for model in [
+                "muse-spark-1.3",
+                "muse-spark-1.3-contributor",
+                "muse-spark-1.2",
+                "muse-spark-1.2-contributor",
+                "muse-spark-1.1",
+            ] {
+                let mut expected = vec!["minimal", "low", "medium", "high", "xhigh"];
+                if model == "muse-spark-1.3" {
+                    expected.push("max");
+                }
+                expected.extend(["swarm", "swarm-deep"]);
+                assert_eq!(
+                    inferred_reasoning_efforts(Some(provider), Some(model)),
+                    expected,
+                    "{provider}/{model}"
+                );
+                assert_eq!(
+                    inferred_reasoning_efforts(Some(provider), Some(&format!("meta-muse:{model}"))),
+                    expected
+                );
+            }
+        }
+        assert_eq!(
+            inferred_reasoning_efforts(Some("openrouter"), Some("meta/muse-spark-1.3")),
+            OPENROUTER_SELECTABLE_EFFORTS
+        );
+        assert!(meta_muse_efforts("muse-image").is_empty());
+    }
 
     #[test]
     fn non_reasoning_models_do_not_inherit_provider_effort_ladders() {

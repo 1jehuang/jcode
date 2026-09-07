@@ -914,6 +914,18 @@ impl OpenRouterProvider {
 
     fn profile_supports_openai_reasoning_effort(profile_id: Option<&str>) -> bool {
         matches!(profile_id, Some(id) if id.eq_ignore_ascii_case("zai"))
+            || Self::profile_is_meta_muse(profile_id)
+    }
+
+    fn profile_is_meta_muse(profile_id: Option<&str>) -> bool {
+        matches!(profile_id, Some(id) if id.eq_ignore_ascii_case("meta-muse") || id.eq_ignore_ascii_case("muse"))
+    }
+
+    fn normalize_meta_muse_effort(model: &str, effort: &str) -> Option<String> {
+        let effort = effort.trim().to_ascii_lowercase();
+        jcode_provider_core::reasoning::meta_muse_efforts(model)
+            .contains(&effort.as_str())
+            .then_some(effort)
     }
 
     /// DeepSeek-family models accept the DeepSeek-style top-level
@@ -929,6 +941,9 @@ impl OpenRouterProvider {
     /// deepseek profile, then the active model family for direct compat
     /// endpoints (never for real OpenRouter, which uses unified reasoning).
     pub(crate) fn supports_deepseek_reasoning_effort(&self) -> bool {
+        if Self::profile_is_meta_muse(self.profile_id.as_deref()) {
+            return false;
+        }
         if self.model_reasoning_support() == Some(false) {
             return false;
         }
@@ -1020,7 +1035,9 @@ impl OpenRouterProvider {
     }
 
     pub(crate) fn normalize_reasoning_effort_for_self(&self, effort: &str) -> Option<String> {
-        if self.supports_deepseek_reasoning_effort() {
+        if Self::profile_is_meta_muse(self.profile_id.as_deref()) {
+            Self::normalize_meta_muse_effort(&self.model_snapshot(), effort)
+        } else if self.supports_deepseek_reasoning_effort() {
             Self::normalize_reasoning_effort(effort)
         } else if self.supports_openai_reasoning_effort() {
             Self::normalize_openai_reasoning_effort(effort)
@@ -1054,6 +1071,16 @@ impl OpenRouterProvider {
                     Self::normalize_reasoning_effort(effort)
                 }
             })
+    }
+
+    fn initial_reasoning_effort_for_model(profile_id: Option<&str>, model: &str) -> Option<String> {
+        Self::initial_reasoning_effort(None, profile_id).and_then(|effort| {
+            if Self::profile_is_meta_muse(profile_id) {
+                Self::normalize_meta_muse_effort(model, &effort)
+            } else {
+                Some(effort)
+            }
+        })
     }
 
     fn profile_rejects_image_input(profile_id: Option<&str>) -> bool {
@@ -1615,14 +1642,13 @@ impl OpenRouterProvider {
         };
         let max_tokens = Self::configured_max_tokens(profile_id.as_deref());
         let extra_body = Self::resolve_extra_body(None, &configured_env_file_name());
+        let reasoning_effort =
+            Self::initial_reasoning_effort_for_model(profile_id.as_deref(), &model);
 
         Ok(Self {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(RwLock::new(model)),
-            reasoning_effort: Arc::new(RwLock::new(Self::initial_reasoning_effort(
-                None,
-                profile_id.as_deref(),
-            ))),
+            reasoning_effort: Arc::new(RwLock::new(reasoning_effort)),
             api_base,
             auth,
             supports_provider_features,
@@ -1729,14 +1755,12 @@ impl OpenRouterProvider {
             .default_model
             .clone()
             .unwrap_or_else(|| DEFAULT_MODEL.to_string());
+        let reasoning_effort = Self::initial_reasoning_effort_for_model(Some(&resolved.id), &model);
 
         Ok(Self {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(RwLock::new(model)),
-            reasoning_effort: Arc::new(RwLock::new(Self::initial_reasoning_effort(
-                None,
-                Some(&resolved.id),
-            ))),
+            reasoning_effort: Arc::new(RwLock::new(reasoning_effort)),
             api_base,
             auth,
             supports_provider_features: false,
@@ -2761,6 +2785,9 @@ mod openrouter_pricing_deadlock_tests;
 #[cfg(test)]
 #[path = "issue_1056_tests.rs"]
 mod issue_1056_tests;
+
+#[cfg(test)]
+mod meta_muse_effort_tests;
 
 #[cfg(test)]
 mod profile_catalog_backoff_tests {

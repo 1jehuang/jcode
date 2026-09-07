@@ -155,7 +155,15 @@ impl Provider for OpenRouterProvider {
                 // GPT-family models on direct compat gateways (e.g. OpenCode
                 // Zen serving gpt-5.3-codex-spark) take the standard OpenAI
                 // `reasoning_effort` field with OpenAI's effort vocabulary.
-                let effort = if strict_openai_schema
+                let effort = if Self::profile_is_meta_muse(self.profile_id.as_deref())
+                    && jcode_base::prompt::is_swarm_effort(effort)
+                {
+                    if jcode_provider_core::reasoning::meta_muse_efforts(&model).contains(&"max") {
+                        "max"
+                    } else {
+                        "xhigh"
+                    }
+                } else if strict_openai_schema
                     && (jcode_base::prompt::is_swarm_effort(effort) || effort == "max")
                 {
                     // Strict OpenAI-schema endpoints such as Mistral document
@@ -503,7 +511,13 @@ impl Provider for OpenRouterProvider {
     }
 
     fn available_efforts(&self) -> Vec<&'static str> {
-        if self.supports_deepseek_reasoning_effort() {
+        if Self::profile_is_meta_muse(self.profile_id.as_deref()) {
+            if self.supports_openai_reasoning_effort() {
+                jcode_provider_core::reasoning::meta_muse_efforts(&self.model_snapshot()).to_vec()
+            } else {
+                vec![]
+            }
+        } else if self.supports_deepseek_reasoning_effort() {
             jcode_provider_core::DEEPSEEK_SELECTABLE_EFFORTS.to_vec()
         } else if self.supports_openai_reasoning_effort() {
             jcode_provider_core::OPENAI_SELECTABLE_EFFORTS.to_vec()
