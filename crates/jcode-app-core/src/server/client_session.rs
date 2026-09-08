@@ -326,7 +326,25 @@ async fn ensure_client_swarm_member(
     event_counter: &Arc<std::sync::atomic::AtomicU64>,
     swarm_event_tx: &broadcast::Sender<SwarmEvent>,
 ) -> bool {
-    let (working_dir, derived_swarm_id, fallback_name) = {
+    // The generic fork's Agent can predate the TUI's role preparation. Read
+    // the prepared metadata even when that live Agent is available.
+    let startup_stub = crate::session::Session::load_startup_stub(client_session_id).ok();
+    let feedback_parent_id = startup_stub.as_ref().and_then(|session| {
+        if swarm_enabled
+            && matches!(
+                session.title.as_deref(),
+                Some("review" | "autoreview" | "judge" | "autojudge")
+            )
+        {
+            session
+                .parent_id
+                .as_deref()
+                .filter(|parent| !parent.trim().is_empty() && *parent != client_session_id)
+        } else {
+            None
+        }
+    });
+    let (working_dir, mut derived_swarm_id, fallback_name) = {
         // A target-aware subscribe can attach to an agent that is in the middle
         // of a turn. Never wait for that turn's agent lock just to populate
         // connection metadata: doing so prevents the subscribe request from
@@ -345,8 +363,14 @@ async fn ensure_client_swarm_member(
                     "Subscribe metadata for busy session {} is using the persisted startup stub",
                     client_session_id
                 ));
-                crate::session::Session::load_startup_stub(client_session_id)
-                    .map(|session| (session.working_dir.map(PathBuf::from), session.short_name))
+                startup_stub
+                    .as_ref()
+                    .map(|session| {
+                        (
+                            session.working_dir.as_ref().map(PathBuf::from),
+                            session.short_name.clone(),
+                        )
+                    })
                     .unwrap_or((None, None))
             }
         };
@@ -364,9 +388,49 @@ async fn ensure_client_swarm_member(
     // resumed session and corrupt swarm metadata.
     let member_name = fallback_name.or_else(|| friendly_name.clone());
     let mut inserted = false;
+    let mut reassigned = false;
+    let mut previous_swarm_id = None;
     {
         let mut members = swarm_members.write().await;
+        let feedback_membership = feedback_parent_id.and_then(|parent_id| {
+            if super::swarm_is_self_or_ancestor(&members, client_session_id, parent_id) {
+                return None;
+            }
+            let parent = members
+                .get(parent_id)
+                .filter(|parent| parent.swarm_enabled)?;
+            let parent_swarm = parent.swarm_id.as_ref()?;
+            let default_swarm = format!("session:{client_session_id}");
+            let current = members.get(client_session_id);
+            let current_swarm = current
+                .and_then(|member| member.swarm_id.as_ref())
+                .or(derived_swarm_id.as_ref());
+            // Repair an early singleton registration, but never steal a
+            // deliberately assigned swarm or strand its other participants.
+            let can_join = current_swarm.is_none_or(|swarm| {
+                swarm == parent_swarm
+                    || (swarm == &default_swarm
+                        && !members.values().any(|member| {
+                            member.session_id != client_session_id
+                                && member.swarm_id.as_ref() == Some(swarm)
+                        }))
+            }) && current
+                .and_then(|member| member.report_back_to_session_id.as_deref())
+                .is_none_or(|target| target == parent_id);
+            can_join.then(|| (parent_id.to_string(), parent_swarm.clone()))
+        });
+        if let Some((_, parent_swarm)) = &feedback_membership {
+            derived_swarm_id = Some(parent_swarm.clone());
+        }
         if let Some(member) = members.get_mut(client_session_id) {
+            if let Some((parent_id, parent_swarm)) = feedback_membership {
+                if member.swarm_id.as_ref() != Some(&parent_swarm) {
+                    previous_swarm_id = member.swarm_id.clone();
+                    member.swarm_id = Some(parent_swarm);
+                    reassigned = true;
+                }
+                member.report_back_to_session_id = Some(parent_id);
+            }
             member.event_tx = client_event_tx.clone();
             member
                 .event_txs
@@ -394,7 +458,7 @@ async fn ensure_client_swarm_member(
                     detail: None,
                     task_label: None,
                     friendly_name: member_name.clone(),
-                    report_back_to_session_id: None,
+                    report_back_to_session_id: feedback_membership.map(|(parent_id, _)| parent_id),
                     latest_completion_report: None,
                     role: "agent".to_string(),
                     joined_at: now,
@@ -410,8 +474,18 @@ async fn ensure_client_swarm_member(
         }
     }
 
-    if inserted && let Some(ref swarm_id_ref) = derived_swarm_id {
+    if (inserted || reassigned)
+        && let Some(ref swarm_id_ref) = derived_swarm_id
+    {
         let mut swarms = swarms_by_id.write().await;
+        if let Some(previous) = previous_swarm_id {
+            if let Some(sessions) = swarms.get_mut(&previous) {
+                sessions.remove(client_session_id);
+                if sessions.is_empty() {
+                    swarms.remove(&previous);
+                }
+            }
+        }
         swarms
             .entry(swarm_id_ref.to_string())
             .or_insert_with(HashSet::new)
@@ -446,7 +520,7 @@ async fn ensure_client_swarm_member(
         ],
     );
 
-    inserted
+    inserted || reassigned
 }
 
 /// Resolve the working directory a subscribe should actually bind to.
@@ -629,7 +703,7 @@ pub(super) async fn handle_subscribe(
             ("swarm_enabled", swarm_enabled.to_string()),
         ],
     );
-    let inserted_swarm_member = ensure_client_swarm_member(
+    ensure_client_swarm_member(
         client_session_id,
         client_connection_id,
         friendly_name,
@@ -664,18 +738,13 @@ pub(super) async fn handle_subscribe(
             let mut members = swarm_members.write().await;
             if let Some(member) = members.get_mut(client_session_id) {
                 old_swarm_id = member.swarm_id.clone();
-                // Existing members include reconnects and daemon-restored
-                // sessions. Keep their persisted swarm id so an intentional
-                // resume retains its workers and plan. Only a newly inserted
-                // root receives the new session-scoped identity.
-                let new_swarm_id = if inserted_swarm_member {
-                    swarm_id_for_session(client_session_id)
-                } else {
-                    member
-                        .swarm_id
-                        .clone()
-                        .or_else(|| swarm_id_for_session(client_session_id))
-                };
+                // Registration already chose an independent root identity or
+                // the feedback role's parent swarm. Binding a working directory
+                // must not replace either assignment.
+                let new_swarm_id = member
+                    .swarm_id
+                    .clone()
+                    .or_else(|| swarm_id_for_session(client_session_id));
                 member.working_dir = Some(new_path);
                 member.swarm_id = if member.swarm_enabled {
                     new_swarm_id.clone()

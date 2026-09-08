@@ -440,6 +440,8 @@ async fn apply_subscribe_working_dir_keeps_project_when_client_reports_home() {
 
 #[path = "client_session_tests/clear.rs"]
 mod clear_tests;
+#[path = "client_session_tests/feedback_roles.rs"]
+mod feedback_role_tests;
 #[path = "client_session_tests/reload.rs"]
 mod reload_tests;
 #[path = "client_session_tests/resume.rs"]
