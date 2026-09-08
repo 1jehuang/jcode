@@ -698,7 +698,10 @@ pub(super) fn prepare_review_spawned_session(
         apply_judge_visible_context_if_needed(&mut session, title_override.as_deref());
         let _ = session.save();
     }
-    App::save_startup_message_for_session(session_id, startup_message);
+    // A role fork needs a fresh task after the generic fork boundary. Sending
+    // only a hidden system reminder leaves an empty user turn, which some
+    // providers interpret as waiting for the next request rather than review.
+    App::save_startup_submission_for_session(session_id, startup_message, vec![]);
 }
 
 pub(super) fn launch_prompt_in_new_session_local(

@@ -136,6 +136,62 @@ fn test_startup_message_restore_uses_hidden_system_queue() {
 }
 
 #[test]
+fn test_analysis_role_startup_restores_a_fresh_nonempty_submission() {
+    with_temp_jcode_home(|| {
+        for title in ["review", "autoreview", "judge", "autojudge"] {
+            let mut parent = crate::session::Session::create(None, Some("parent".to_string()));
+            parent.add_message(
+                Role::User,
+                vec![ContentBlock::Text {
+                    text: "Check that the native feedback role starts its task.".to_string(),
+                    cache_control: None,
+                }],
+            );
+            parent.save().expect("save parent");
+            let mut child =
+                crate::session::Session::create(Some(parent.id.clone()), Some(title.to_string()));
+            child.replace_messages(parent.messages.clone());
+            child.append_fork_notice(&parent.id, parent.display_name());
+            child.save().expect("save role fork");
+            let startup = match title {
+                "review" => super::commands::build_review_startup_message(&parent.id),
+                "autoreview" => super::commands::build_autoreview_startup_message(&parent.id),
+                "judge" => super::commands::build_judge_startup_message(&parent.id),
+                "autojudge" => super::commands::build_autojudge_startup_message(&parent.id),
+                _ => unreachable!(),
+            };
+
+            super::commands::prepare_review_spawned_session(
+                &child.id,
+                startup.clone(),
+                None,
+                None,
+                Some(title.to_string()),
+                Some(parent.id.clone()),
+            );
+
+            let restored = super::App::restore_input_for_reload(&child.id)
+                .expect("role startup should restore");
+            assert_eq!(restored.input, startup, "{title} must submit its task");
+            assert!(
+                restored.submit_on_restore,
+                "{title} must start automatically"
+            );
+            assert!(restored.hidden_queued_system_messages.is_empty());
+            assert!(restored.queued_messages.is_empty());
+
+            let prepared = crate::session::Session::load(&child.id).expect("load prepared role");
+            assert_eq!(prepared.parent_id.as_deref(), Some(parent.id.as_str()));
+            assert_eq!(prepared.autoreview_enabled, Some(false));
+            assert_eq!(prepared.autojudge_enabled, Some(false));
+            if matches!(title, "review" | "autoreview") {
+                assert_eq!(prepared.messages.len(), child.messages.len());
+            }
+        }
+    });
+}
+
+#[test]
 fn test_review_and_judge_startup_prompts_are_analysis_only() {
     let prompts = [
         super::commands::build_autoreview_startup_message("session_parent"),
