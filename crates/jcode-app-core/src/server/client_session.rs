@@ -427,6 +427,7 @@ async fn ensure_client_swarm_member(
                 if member.swarm_id.as_ref() != Some(&parent_swarm) {
                     previous_swarm_id = member.swarm_id.clone();
                     member.swarm_id = Some(parent_swarm);
+                    member.role = "agent".to_string();
                     reassigned = true;
                 }
                 member.report_back_to_session_id = Some(parent_id);
@@ -703,6 +704,11 @@ pub(super) async fn handle_subscribe(
             ("swarm_enabled", swarm_enabled.to_string()),
         ],
     );
+    let swarm_before_registration = swarm_members
+        .read()
+        .await
+        .get(client_session_id)
+        .and_then(|member| member.swarm_id.clone());
     ensure_client_swarm_member(
         client_session_id,
         client_connection_id,
@@ -717,6 +723,24 @@ pub(super) async fn handle_subscribe(
         swarm_event_tx,
     )
     .await;
+
+    // Feedback registration can migrate a pre-existing singleton before the
+    // cwd binding below observes it. Clean its old channels even without a cwd.
+    if swarm_before_registration.is_some() {
+        let swarm_after_registration = swarm_members
+            .read()
+            .await
+            .get(client_session_id)
+            .and_then(|member| member.swarm_id.clone());
+        if swarm_before_registration != swarm_after_registration {
+            remove_session_channel_subscriptions(
+                client_session_id,
+                channel_subscriptions,
+                channel_subscriptions_by_session,
+            )
+            .await;
+        }
+    }
 
     if let Some(ref dir) = subscribe_working_dir {
         apply_or_defer_subscribe_working_dir(agent, dir, client_session_id);

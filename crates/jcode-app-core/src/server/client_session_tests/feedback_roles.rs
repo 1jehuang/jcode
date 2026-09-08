@@ -1,3 +1,4 @@
+use super::super::ChannelSubscriptions;
 use super::*;
 use crate::session::Session;
 use std::sync::atomic::AtomicU64;
@@ -42,6 +43,8 @@ struct Registration {
     agent: Arc<Mutex<Agent>>,
     members: Arc<RwLock<HashMap<String, SwarmMember>>>,
     swarms: Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    channels: ChannelSubscriptions,
+    channels_by_session: ChannelSubscriptions,
     history: Arc<RwLock<VecDeque<SwarmEvent>>>,
     counter: Arc<AtomicU64>,
     events: broadcast::Sender<SwarmEvent>,
@@ -77,6 +80,8 @@ impl Registration {
                 "swarm-test".to_string(),
                 HashSet::from(["parent".to_string()]),
             )]))),
+            channels: Arc::new(RwLock::new(HashMap::new())),
+            channels_by_session: Arc::new(RwLock::new(HashMap::new())),
             history: Arc::new(RwLock::new(VecDeque::new())),
             counter: Arc::new(AtomicU64::new(0)),
             events,
@@ -125,11 +130,15 @@ impl Registration {
     }
 
     async fn subscribe(&self) {
+        self.subscribe_with_cwd(true).await;
+    }
+
+    async fn subscribe_with_cwd(&self, with_cwd: bool) {
         let registry = Registry::new(Arc::new(MockProvider)).await;
         let mut selfdev = false;
         handle_subscribe(
             2,
-            Some(std::env::var("JCODE_HOME").expect("test home")),
+            with_cwd.then(|| std::env::var("JCODE_HOME").expect("test home")),
             None,
             false,
             &mut selfdev,
@@ -141,8 +150,8 @@ impl Registration {
             true,
             &self.members,
             &self.swarms,
-            &Arc::new(RwLock::new(HashMap::new())),
-            &Arc::new(RwLock::new(HashMap::new())),
+            &self.channels,
+            &self.channels_by_session,
             &Arc::new(RwLock::new(HashMap::new())),
             &Arc::new(RwLock::new(HashMap::new())),
             &self.child_tx,
@@ -152,6 +161,61 @@ impl Registration {
             &self.events,
         )
         .await;
+    }
+}
+
+#[tokio::test]
+async fn feedback_role_migration_clears_old_channels_and_coordinator_role() {
+    let _environment = TestEnvironment::new();
+    for with_cwd in [false, true] {
+        let mut case = Registration::new().await;
+        let old_swarm = format!("session:{}", case.session.id);
+        case.existing(&old_swarm, None).await;
+        case.members
+            .write()
+            .await
+            .get_mut(&case.session.id)
+            .unwrap()
+            .role = "coordinator".to_string();
+        crate::server::swarm_channels::subscribe_session_to_channel(
+            &case.session.id,
+            &old_swarm,
+            "old-channel",
+            &case.channels,
+            &case.channels_by_session,
+        )
+        .await;
+        crate::server::swarm_channels::subscribe_session_to_channel(
+            "parent",
+            "swarm-test",
+            "parent-channel",
+            &case.channels,
+            &case.channels_by_session,
+        )
+        .await;
+        case.prepare(Some("judge"), Some("parent"));
+        case.subscribe_with_cwd(with_cwd).await;
+        assert!(!case.channels.read().await.contains_key(&old_swarm));
+        assert!(
+            !case
+                .channels_by_session
+                .read()
+                .await
+                .contains_key(&case.session.id)
+        );
+        assert!(case.channels_by_session.read().await.contains_key("parent"));
+        assert_eq!(case.members.read().await[&case.session.id].role, "agent");
+
+        crate::server::swarm_channels::subscribe_session_to_channel(
+            &case.session.id,
+            "swarm-test",
+            "feedback",
+            &case.channels,
+            &case.channels_by_session,
+        )
+        .await;
+        case.subscribe_with_cwd(with_cwd).await;
+        assert!(case.channels.read().await["swarm-test"]["feedback"].contains(&case.session.id));
     }
 }
 
