@@ -1,7 +1,7 @@
 #[tokio::test]
 async fn handle_resume_session_allows_reconnect_takeover_with_local_history() -> Result<()> {
     let _guard = crate::storage::lock_test_env();
-    let (_runtime, prev_runtime) = setup_runtime_dir()?;
+    let _environment = ResumeTestEnvironment::new()?;
 
     let target_session_id = "session_existing_live_takeover";
     let temp_session_id = "session_temp_connecting_takeover";
@@ -155,6 +155,5 @@ async fn handle_resume_session_allows_reconnect_takeover_with_local_history() ->
         Some(target_session_id)
     );
 
-    restore_runtime_dir(prev_runtime);
     Ok(())
 }

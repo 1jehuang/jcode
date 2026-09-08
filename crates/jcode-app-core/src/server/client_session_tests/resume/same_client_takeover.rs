@@ -2,7 +2,7 @@
 async fn handle_resume_session_allows_same_client_instance_takeover_without_local_history()
 -> Result<()> {
     let _guard = crate::storage::lock_test_env();
-    let (_runtime, prev_runtime) = setup_runtime_dir()?;
+    let _environment = ResumeTestEnvironment::new()?;
 
     let target_session_id = "session_existing_live_same_instance_takeover";
     let temp_session_id = "session_temp_connecting_same_instance_takeover";
@@ -172,6 +172,5 @@ async fn handle_resume_session_allows_same_client_instance_takeover_without_loca
     ));
     assert!(!sessions_guard.contains_key(temp_session_id));
 
-    restore_runtime_dir(prev_runtime);
     Ok(())
 }
