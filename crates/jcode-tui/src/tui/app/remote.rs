@@ -125,6 +125,15 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         && let Some(id) = app.deferred_stream_done_id.take()
     {
         needs_redraw |= app.handle_server_event(crate::protocol::ServerEvent::Done { id }, remote);
+        // A deferred Done settles the turn to idle on the tick path, where no
+        // server event follows to wake `process_remote_followups`. Drain it
+        // here so a review/judge split queued mid-turn cannot strand at idle
+        // ("Review queued" forever). This mirrors `handle_remote_event`, which
+        // runs followups after every server event including a direct Done.
+        if !app.is_processing {
+            process_remote_followups(app, remote).await;
+            needs_redraw = true;
+        }
     }
 
     needs_redraw |= app.refresh_todos_view_if_needed();

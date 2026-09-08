@@ -139,10 +139,11 @@ fn test_remote_error_with_retryable_pending_schedules_retry() {
         .expect("retry should surface a connection status message");
     assert_eq!(retry_notice.role, "system");
     assert!(retry_notice.content.contains("Connection lost - retrying"));
-    assert!(retry_notice.content.contains(&format!(
-        "attempt 1/{}",
-        App::AUTO_RETRY_MAX_ATTEMPTS
-    )));
+    assert!(
+        retry_notice
+            .content
+            .contains(&format!("attempt 1/{}", App::AUTO_RETRY_MAX_ATTEMPTS))
+    );
     assert!(retry_notice.content.contains("Remote request failed"));
 }
 
@@ -1212,10 +1213,7 @@ fn test_tui_grok_build_login_starts_managed_oauth_flow() {
 
     app.start_login_provider(crate::provider_catalog::GROK_BUILD_LOGIN_PROVIDER);
 
-    assert!(matches!(
-        app.pending_login,
-        Some(PendingLogin::GrokBuild)
-    ));
+    assert!(matches!(app.pending_login, Some(PendingLogin::GrokBuild)));
     let rendered = app
         .display_messages()
         .iter()
@@ -1916,7 +1914,9 @@ fn test_debug_command_side_panel_latency_bench_reports_immediate_redraw() {
     // against 16.0ms purely from machine load, while passing in isolation. The
     // behavioral assertions above are the real subject, so gate only the timing
     // (refs #592).
-    let p95 = value["summary"]["latency_ms"]["p95"].as_f64().unwrap_or(0.0);
+    let p95 = value["summary"]["latency_ms"]["p95"]
+        .as_f64()
+        .unwrap_or(0.0);
     assert_perf_budget(p95 < 16.0, || {
         format!("side-panel p95 should stay within a 60fps frame budget: {result}")
     });
@@ -2203,7 +2203,10 @@ fn test_externally_started_turn_adopts_processing_state_and_settles_on_done() {
         app.status
     );
 
-    app.handle_server_event(crate::protocol::ServerEvent::MessageEnd { stop_reason: None }, &mut remote);
+    app.handle_server_event(
+        crate::protocol::ServerEvent::MessageEnd { stop_reason: None },
+        &mut remote,
+    );
     app.handle_server_event(crate::protocol::ServerEvent::Done { id: 0 }, &mut remote);
 
     // Streaming text is revealed at a paced rate, so a `Done` that arrives with
@@ -2347,6 +2350,83 @@ fn test_remote_fork_without_prompt_splits_immediately() {
             .any(|msg| msg.content.contains("Forking session...")),
         "bare /fork should split immediately like /split"
     );
+}
+
+#[test]
+fn test_queued_review_launches_after_deferred_done_drains_on_tick() {
+    // /review issued while the Astra turn is still finishing queues the split.
+    // When Done arrives with a paced stream backlog it defers; the tick replays
+    // that Done to idle and must then drain the queued review split. Without
+    // the drain the TUI sits idle at "Review queued" forever.
+    let mut app = create_test_app();
+    app.is_remote = true;
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    remote.mark_history_loaded();
+
+    app.current_message_id = Some(42);
+    app.is_processing = true;
+    app.status = ProcessingStatus::Streaming;
+    let response = "finishing turn text";
+    let ops = app.stream_buffer.push_text(response);
+    app.apply_stream_ops(ops);
+    assert!(!app.stream_buffer.is_empty());
+
+    // Stage the same state the /review key path stores via
+    // queue_review_spawn_remote while the turn is still finishing.
+    app.pending_split_parent_session_id = Some("session_parent_review_drain".to_string());
+    app.pending_split_startup_message = Some("review startup".to_string());
+    app.pending_split_model_override = None;
+    app.pending_split_provider_key_override = None;
+    app.pending_split_label = Some("Review".to_string());
+    app.pending_split_started_at = Some(std::time::Instant::now());
+    app.pending_split_request = true;
+    app.set_status_notice("Review queued");
+    assert!(app.pending_split_request);
+
+    app.handle_server_event(
+        crate::protocol::ServerEvent::MessageEnd { stop_reason: None },
+        &mut remote,
+    );
+    app.handle_server_event(crate::protocol::ServerEvent::Done { id: 42 }, &mut remote);
+    assert_eq!(app.deferred_stream_done_id, Some(42));
+    assert!(app.is_processing);
+
+    // Mirror the production event path: after the deferred Done event the
+    // run loop runs followups, which must leave the review queued while the
+    // turn is still settling.
+    rt.block_on(crate::tui::app::remote::process_remote_followups(
+        &mut app,
+        &mut remote,
+    ));
+    assert!(
+        app.pending_split_request,
+        "queued review must wait while the deferred turn is still settling"
+    );
+
+    // Drive the production tick path only (no manual followups): ticks drain
+    // the paced backlog, replay the deferred Done to idle, and must then
+    // drain the queued review split. Pre-fix the last step never happens.
+    let mut drained = false;
+    for _ in 0..500 {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        rt.block_on(crate::tui::app::remote::handle_tick(&mut app, &mut remote));
+        if !app.pending_split_request {
+            drained = true;
+            break;
+        }
+    }
+    assert!(
+        drained,
+        "tick-settled turn must drain the queued review split (still queued at idle)"
+    );
+    assert_eq!(app.pending_split_label.as_deref(), Some("Review"));
+    assert!(
+        app.is_processing,
+        "drained review split must enter the launching state"
+    );
+    assert!(matches!(app.status, ProcessingStatus::Sending));
 }
 
 #[test]
