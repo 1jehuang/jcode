@@ -2993,7 +2993,14 @@ impl Provider for MultiProvider {
         // in-flight helper work but stale for a brand-new session. Reconstruct the
         // orchestrator so the reloadable config cache and current auth state choose
         // the provider/model again.
-        let provider = Self::new_fast();
+        // Auth activation in any session can change process-wide provider hints.
+        // Only this template's original startup selection is a daemon-level
+        // override. Do not promote a later login into a pin for every new pane,
+        // and do not clear shared environment state while other sessions run.
+        let provider = Self::new_with_auth_status_and_initial_provider(
+            auth::AuthStatus::check_fast(),
+            self.initial_provider,
+        );
 
         // An explicit CLI initial provider/model remains the starting selection
         // for new sessions, while each session can switch freely afterward.

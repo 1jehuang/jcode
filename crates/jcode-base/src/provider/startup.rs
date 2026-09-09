@@ -83,10 +83,16 @@ impl MultiProvider {
     }
 
     pub(super) fn new_with_auth_status(auth_status: auth::AuthStatus) -> Self {
+        Self::new_with_auth_status_and_initial_provider(auth_status, Self::initial_provider_from_env())
+    }
+
+    pub(super) fn new_with_auth_status_and_initial_provider(
+        auth_status: auth::AuthStatus,
+        initial_provider: Option<ActiveProvider>,
+    ) -> Self {
         let provider_init_start = std::time::Instant::now();
         let cfg = crate::config::config();
         let provider_state = ProviderState::from_parts(cfg, &auth_status);
-        let initial_provider = Self::initial_provider_from_env();
         let mut default_named_provider_profile: Option<String> = None;
         if initial_provider.is_none()
             && std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
