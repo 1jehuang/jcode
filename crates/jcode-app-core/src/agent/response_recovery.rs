@@ -53,6 +53,146 @@ impl Agent {
         fallback
     }
 
+    /// Keys local/small models commonly use for the tool name when they emit a
+    /// tool call as bare JSON text instead of a structured tool_call block.
+    const BARE_CALL_NAME_KEYS: [&'static str; 5] =
+        ["name", "tool", "tool_name", "function", "action"];
+    /// Keys commonly used for the arguments object in bare-JSON tool calls.
+    const BARE_CALL_ARGS_KEYS: [&'static str; 6] =
+        ["arguments", "parameters", "params", "input", "args", "tool_input"];
+
+    fn is_plausible_tool_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.len() <= 64
+            && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    }
+
+    /// Extract `(tool_name, arguments)` from a JSON object shaped like a tool
+    /// call. Strict on purpose: the object must contain exactly one recognized
+    /// name key, at most one recognized args key, and no other keys besides
+    /// harmless wrappers (`type`, `id`, `index`). This keeps false positives
+    /// (e.g. the model quoting example JSON) out of the recovery path.
+    fn extract_bare_call_from_object(
+        obj: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<(String, serde_json::Value)> {
+        // OpenAI-style nested shape: {"type":"function","function":{"name":...,"arguments":...}}
+        if let Some(serde_json::Value::Object(func)) = obj.get("function")
+            && obj
+                .keys()
+                .all(|k| matches!(k.as_str(), "function" | "type" | "id" | "index"))
+            && let Some(result) = Self::extract_bare_call_from_object(func)
+        {
+            return Some(result);
+        }
+
+        let name_key = Self::BARE_CALL_NAME_KEYS
+            .iter()
+            .find(|k| obj.get(**k).is_some_and(serde_json::Value::is_string))?;
+        let name = obj.get(*name_key)?.as_str()?.trim().to_string();
+        if !Self::is_plausible_tool_name(&name) {
+            return None;
+        }
+
+        let args_key = Self::BARE_CALL_ARGS_KEYS
+            .iter()
+            .find(|k| obj.contains_key(**k))
+            .copied();
+        let arguments = match args_key.and_then(|k| obj.get(k)) {
+            None => serde_json::Value::Object(serde_json::Map::new()),
+            Some(serde_json::Value::Object(map)) => serde_json::Value::Object(map.clone()),
+            // Some models double-encode arguments as a JSON string.
+            Some(serde_json::Value::String(s)) => match serde_json::from_str(s) {
+                Ok(parsed @ serde_json::Value::Object(_)) => parsed,
+                _ => return None,
+            },
+            Some(_) => return None,
+        };
+
+        let recognized = |k: &str| {
+            k == *name_key || Some(k) == args_key || matches!(k, "type" | "id" | "index")
+        };
+        if !obj.keys().all(|k| recognized(k)) {
+            return None;
+        }
+
+        Some((name, arguments))
+    }
+
+    fn strip_bare_call_openers(text: &str) -> &str {
+        let mut out = text.trim_end();
+        loop {
+            let before = out;
+            for opener in ["```json", "```", "<tool_call>", "[TOOL_CALL]"] {
+                if out
+                    .to_ascii_lowercase()
+                    .ends_with(&opener.to_ascii_lowercase())
+                {
+                    out = out[..out.len() - opener.len()].trim_end();
+                }
+            }
+            if out == before {
+                return out;
+            }
+        }
+    }
+
+    fn strip_bare_call_closers(text: &str) -> &str {
+        let mut out = text.trim();
+        loop {
+            let before = out;
+            for closer in ["```", "</tool_call>", "[/TOOL_CALL]"] {
+                if out
+                    .to_ascii_lowercase()
+                    .starts_with(&closer.to_ascii_lowercase())
+                {
+                    out = out[closer.len()..].trim();
+                }
+            }
+            if out == before {
+                return out;
+            }
+        }
+    }
+
+    /// Fallback for local/small models (e.g. clique-routed Qwen/Dolphin) that
+    /// emit a tool call as plain JSON text like
+    /// `{ "action": "open", "arguments": { "path": "README.md" } }`
+    /// with no `to=functions.` marker. Only recovers when the JSON call is the
+    /// final content of the message, so JSON quoted mid-answer is left alone.
+    fn parse_bare_json_tool_call(
+        text: &str,
+    ) -> Option<(String, String, serde_json::Value, String)> {
+        for (idx, ch) in text.char_indices() {
+            if ch != '{' {
+                continue;
+            }
+            let slice = &text[idx..];
+            let mut stream =
+                serde_json::Deserializer::from_str(slice).into_iter::<serde_json::Value>();
+            let parsed = match stream.next() {
+                Some(Ok(value)) => value,
+                Some(Err(_)) | None => continue,
+            };
+            let consumed = stream.byte_offset();
+            let serde_json::Value::Object(obj) = &parsed else {
+                continue;
+            };
+            let Some((name, arguments)) = Self::extract_bare_call_from_object(obj) else {
+                continue;
+            };
+            // Everything after the object must be ignorable wrapper syntax.
+            if !Self::strip_bare_call_closers(&text[idx + consumed..]).is_empty() {
+                continue;
+            }
+            let prefix = Self::strip_bare_call_openers(&text[..idx]).to_string();
+            return Some((prefix, name, arguments, String::new()));
+        }
+        None
+    }
+
     pub(super) fn recover_text_wrapped_tool_call(
         &self,
         text_content: &mut String,
@@ -64,6 +204,7 @@ impl Agent {
 
         let Some((prefix, tool_name, arguments, suffix)) =
             Self::parse_text_wrapped_tool_call(text_content)
+                .or_else(|| Self::parse_bare_json_tool_call(text_content))
         else {
             return false;
         };
@@ -404,5 +545,101 @@ impl Agent {
                 self.persist_session_best_effort("truncated tool-call repair");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Option<(String, String, serde_json::Value, String)> {
+        Agent::parse_bare_json_tool_call(text)
+    }
+
+    #[test]
+    fn bare_json_action_arguments_shape() {
+        // Exact shape observed from clique-routed Dolphin in the tcj demo.
+        let text = r#"{ "action": "open", "arguments": { "path": "README.md" } }"#;
+        let (prefix, name, args, suffix) = parse(text).expect("should recover");
+        assert_eq!(prefix, "");
+        assert_eq!(name, "open");
+        assert_eq!(args["path"], "README.md");
+        assert_eq!(suffix, "");
+    }
+
+    #[test]
+    fn bare_json_name_and_params() {
+        let text = r#"I'll read the file.
+{"name": "read", "parameters": {"file_path": "SPEC.md"}}"#;
+        let (prefix, name, args, _) = parse(text).expect("should recover");
+        assert_eq!(prefix, "I'll read the file.");
+        assert_eq!(name, "read");
+        assert_eq!(args["file_path"], "SPEC.md");
+    }
+
+    #[test]
+    fn bare_json_in_code_fence() {
+        let text = "Let me check.\n```json\n{\"tool\": \"bash\", \"input\": {\"command\": \"ls\"}}\n```";
+        let (prefix, name, args, _) = parse(text).expect("should recover");
+        assert_eq!(prefix, "Let me check.");
+        assert_eq!(name, "bash");
+        assert_eq!(args["command"], "ls");
+    }
+
+    #[test]
+    fn bare_json_tool_call_tags() {
+        let text = "<tool_call>\n{\"name\": \"ls\", \"arguments\": {\"path\": \".\"}}\n</tool_call>";
+        let (prefix, name, _, _) = parse(text).expect("should recover");
+        assert_eq!(prefix, "");
+        assert_eq!(name, "ls");
+    }
+
+    #[test]
+    fn openai_nested_function_shape() {
+        let text = r#"{"type": "function", "function": {"name": "read", "arguments": {"file_path": "a.txt"}}}"#;
+        let (_, name, args, _) = parse(text).expect("should recover");
+        assert_eq!(name, "read");
+        assert_eq!(args["file_path"], "a.txt");
+    }
+
+    #[test]
+    fn string_encoded_arguments() {
+        let text = r#"{"name": "read", "arguments": "{\"file_path\": \"a.txt\"}"}"#;
+        let (_, name, args, _) = parse(text).expect("should recover");
+        assert_eq!(name, "read");
+        assert_eq!(args["file_path"], "a.txt");
+    }
+
+    #[test]
+    fn rejects_json_quoted_mid_answer() {
+        // JSON example followed by prose must not be treated as a call.
+        let text = r#"The config looks like {"name": "read", "arguments": {}} which you can edit."#;
+        assert!(parse(text).is_none());
+    }
+
+    #[test]
+    fn rejects_object_with_extra_keys() {
+        let text = r#"{"name": "clique", "arguments": {}, "version": "1.0", "author": "x"}"#;
+        assert!(parse(text).is_none());
+    }
+
+    #[test]
+    fn rejects_plain_prose_and_non_call_json() {
+        assert!(parse("Just a normal answer with no JSON.").is_none());
+        assert!(parse(r#"{"status": "ok", "count": 3}"#).is_none());
+        assert!(parse(r#"{"name": "not a tool!", "arguments": {}}"#).is_none());
+    }
+
+    #[test]
+    fn rejects_non_object_arguments() {
+        assert!(parse(r#"{"name": "read", "arguments": [1, 2]}"#).is_none());
+        assert!(parse(r#"{"name": "read", "arguments": "not json"}"#).is_none());
+    }
+
+    #[test]
+    fn existing_marker_parser_still_works() {
+        let text = r#"to=functions.read {"file_path": "a.txt"}"#;
+        let parsed = Agent::parse_text_wrapped_tool_call(text).expect("marker parse");
+        assert_eq!(parsed.1, "read");
     }
 }
