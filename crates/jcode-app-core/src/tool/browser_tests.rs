@@ -291,6 +291,20 @@ mod hwatu_live {
     async fn hwatu_live_end_to_end() {
         let tool = BrowserTool::new();
 
+        // auto must prefer hwatu while its socket exists (no explicit
+        // browser passed): the backend metadata proves the routing.
+        let out = tool
+            .execute(json!({"action": "status"}), ctx())
+            .await
+            .expect("auto status");
+        let backend = out
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("backend"))
+            .and_then(|b| b.as_str())
+            .unwrap_or("");
+        assert_eq!(backend, "hwatu", "auto did not route to hwatu: {backend}");
+
         // status must identify the hwatu backend as ready
         let out = tool
             .execute(json!({"action": "status", "browser": "hwatu"}), ctx())
