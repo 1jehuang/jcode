@@ -25,25 +25,172 @@ use tokio::net::UnixStream;
 
 /// Where the hwatu daemon listens. Mirrors hwatu-ipc's resolution:
 /// `HWATU_SOCKET` overrides, then `$XDG_RUNTIME_DIR/hwatu.sock`, then
-/// the uid-scoped tmp path.
+/// the uid-scoped tmp path. On macOS a native daemon socket
+/// (`HWATU_NATIVE_SOCKET` or `~/.hwatu/hwatu.sock`) is preferred when it
+/// answers; the Docker-relay socket stays the fallback.
 pub fn socket_path() -> PathBuf {
+    endpoint().path
+}
+
+/// One candidate daemon endpoint: where to connect plus how to label it.
+struct Endpoint {
+    path: PathBuf,
+    transport: &'static str,
+}
+
+/// Ordered candidate endpoints. Explicit config wins; on macOS the native
+/// socket is probed before the Docker-relay default. Never empty.
+fn endpoints() -> Vec<Endpoint> {
+    let mut out = Vec::new();
     if let Ok(path) = std::env::var("HWATU_SOCKET") {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+            out.push(Endpoint {
+                path: PathBuf::from(trimmed),
+                transport: "explicit",
+            });
+            return out;
         }
     }
-    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
-        return PathBuf::from(dir).join("hwatu.sock");
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(path) = std::env::var("HWATU_NATIVE_SOCKET") {
+            if !path.trim().is_empty() {
+                out.push(Endpoint {
+                    path: PathBuf::from(path.trim()),
+                    transport: "native",
+                });
+            }
+        }
+        if let Some(home) = std::env::var("HOME").ok() {
+            out.push(Endpoint {
+                path: PathBuf::from(home).join(".hwatu").join("hwatu.sock"),
+                transport: "native",
+            });
+        }
+        if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+            out.push(Endpoint {
+                path: PathBuf::from(dir).join("hwatu.sock"),
+                transport: "relay",
+            });
+        }
+        let uid = unsafe { libc::geteuid() };
+        out.push(Endpoint {
+            path: PathBuf::from(format!("/tmp/hwatu-{uid}.sock")),
+            transport: "relay",
+        });
+        return out;
     }
-    let uid = unsafe { libc::geteuid() };
-    PathBuf::from(format!("/tmp/hwatu-{uid}.sock"))
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+            out.push(Endpoint {
+                path: PathBuf::from(dir).join("hwatu.sock"),
+                transport: "direct",
+            });
+        }
+        let uid = unsafe { libc::geteuid() };
+        out.push(Endpoint {
+            path: PathBuf::from(format!("/tmp/hwatu-{uid}.sock")),
+            transport: "direct",
+        });
+        out
+    }
+}
+
+/// Pick the first endpoint whose socket file exists, else the default.
+/// Headless invariant: the transport never changes window visibility;
+/// every open is forced to headless in `hwatu_request` regardless of
+/// which endpoint answers.
+fn endpoint() -> Endpoint {
+    let mut candidates = endpoints();
+    let fallback = candidates.pop().expect("endpoints never empty");
+    for candidate in &candidates {
+        if candidate.path.exists() {
+            return Endpoint {
+                path: candidate.path.clone(),
+                transport: candidate.transport,
+            };
+        }
+    }
+    fallback
+}
+
+/// Device class for status reporting: mac model when detectable.
+fn device() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(output) = std::process::Command::new("sysctl")
+            .arg("-n")
+            .arg("hw.model")
+            .output()
+        {
+            let model = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !model.is_empty() {
+                return model;
+            }
+        }
+        return "mac".to_string();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return "linux".to_string();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return "windows".to_string();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        return std::env::consts::OS.to_string();
+    }
+}
+
+/// Headless is the invariant: agent windows must never steal focus.
+/// Reject raw verbs that materialize windows; humans opt in through
+/// hwatu's own `focus` CLI, never through the agent tool.
+fn reject_focus_stealing(cmd: &str) -> Result<()> {
+    match cmd {
+        "focus" | "jump" => bail!(
+            "hwatu: {cmd} would steal focus; agent windows stay headless. Use `hwatu focus` from a human shell for hand-off."
+        ),
+        "handoff" => {
+            // Queued hand-offs are focus-safe; immediate ones are not.
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Force an open-style request headless regardless of caller params.
+fn force_headless(req: &mut Map<String, Value>) {
+    req.insert("mode".into(), json!("headless"));
 }
 
 /// One request/response roundtrip on a fresh connection.
+/// Tries the preferred endpoint first, then any other answering
+/// endpoint (native before relay on macOS). Headless is enforced at
+/// request-build time, so fallback never changes visibility.
 async fn transact(request: Value) -> Result<Value> {
-    let path = socket_path();
-    let stream = UnixStream::connect(&path).await.with_context(|| {
+    let first = endpoint();
+    match transact_path(&first.path, &request).await {
+        Ok(value) => Ok(value),
+        Err(first_err) => {
+            for candidate in endpoints() {
+                if candidate.path == first.path {
+                    continue;
+                }
+                if let Ok(value) = transact_path(&candidate.path, &request).await {
+                    return Ok(value);
+                }
+            }
+            Err(first_err)
+        }
+    }
+}
+
+async fn transact_path(path: &PathBuf, request: &Value) -> Result<Value> {
+    let stream = UnixStream::connect(path).await.with_context(|| {
         format!(
             "hwatu daemon not reachable at {} (start it with `hwatu ping`, or set HWATU_SOCKET)",
             path.display()
@@ -76,7 +223,21 @@ async fn transact(request: Value) -> Result<Value> {
 
 /// True when a daemon is answering right now.
 pub async fn daemon_alive() -> bool {
-    transact(json!({"cmd": "ping"})).await.is_ok()
+    first_answering().await.is_some()
+}
+
+async fn ping_path(path: &PathBuf) -> Result<Value> {
+    transact_path(path, &json!({"cmd": "ping"})).await
+}
+
+/// First endpoint that answers a ping, in preference order.
+async fn first_answering() -> Option<Endpoint> {
+    for candidate in endpoints() {
+        if ping_path(&candidate.path).await.is_ok() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 /// Spawn the daemon via the hwatu CLI if the socket is dead and the
@@ -128,7 +289,9 @@ pub fn hwatu_request(
             if let Some(url) = &input.url {
                 req.insert("url".into(), json!(url));
             }
-            req.insert("mode".into(), json!("headless"));
+            // Headless invariant: the agent tool can never open a
+            // focus-stealing window, regardless of params.
+            force_headless(&mut req);
             if let Ok(profile) = std::env::var("HWATU_PROFILE") {
                 if !profile.trim().is_empty() {
                     req.insert("profile".into(), json!(profile));
@@ -382,11 +545,25 @@ pub fn hwatu_request(
                 .provider_action
                 .as_deref()
                 .ok_or_else(|| anyhow!("provider_command needs provider_action"))?;
+            // Headless invariant: raw verbs cannot smuggle a visible
+            // open or a focus grab through the escape hatch.
+            reject_focus_stealing(cmd)?;
             req.insert("cmd".into(), json!(cmd));
             if let Some(Value::Object(params)) = &input.params {
                 for (k, v) in params {
+                    // Never let params override the visibility invariant.
+                    if cmd == "open" && k == "mode" {
+                        continue;
+                    }
+                    // Queued hand-off is focus-safe; `now` materializes.
+                    if cmd == "handoff" && k == "now" {
+                        bail!("hwatu: handoff with now=true would steal focus; queue it instead and use `hwatu focus` from a human shell.");
+                    }
                     req.insert(k.clone(), v.clone());
                 }
+            }
+            if cmd == "open" {
+                force_headless(&mut req);
             }
             title = format!("hwatu {cmd}");
         }
@@ -471,18 +648,38 @@ fn render_response(action: &str, response: &Value) -> String {
 
 /// Status summary for `action: "status"`.
 pub async fn status() -> Result<ToolOutput> {
-    let alive = daemon_alive().await;
+    let ep = endpoint();
+    let path = ep.path.clone();
+    let transport = ep.transport;
+    let ping_ok = ping_path(&path).await.is_ok();
     let bin = std::env::var("HWATU_BIN").unwrap_or_else(|_| "hwatu".to_string());
     let binary_installed = which_ok(&bin).await;
+    // On macOS the native socket may not exist yet while the Docker
+    // relay does; report the live one, not just the preferred one.
+    let (alive_socket, alive_transport) = if ping_ok {
+        (path.display().to_string(), transport.to_string())
+    } else {
+        match first_answering().await {
+            Some(found) => (found.path.display().to_string(), found.transport.to_string()),
+            None => (path.display().to_string(), transport.to_string()),
+        }
+    };
+    let alive = ping_ok || first_answering().await.is_some();
     let metadata = json!({
         "backend": "hwatu",
         "daemon_alive": alive,
         "binary_installed": binary_installed,
-        "socket": socket_path().display().to_string(),
+        "socket": alive_socket,
+        "transport": alive_transport,
+        "device": device(),
+        "headless": true,
         "ready": alive || binary_installed,
     });
     let body = if alive {
-        "hwatu daemon is running (headless, focus-safe).".to_string()
+        format!(
+            "hwatu daemon is running (headless, focus-safe). device={} transport={alive_transport}.",
+            device()
+        )
     } else if binary_installed {
         "hwatu installed; daemon will auto-start on first use.".to_string()
     } else {

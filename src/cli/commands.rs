@@ -2011,12 +2011,31 @@ pub async fn run_browser(action: &str) -> Result<()> {
 }
 
 /// Mirror of the hwatu provider's socket resolution (HWATU_SOCKET,
-/// then XDG_RUNTIME_DIR, then the uid-scoped tmp path).
+/// then the native macOS socket, then XDG_RUNTIME_DIR, then the
+/// uid-scoped tmp path). Reports the first socket that exists so the
+/// status line matches the provider's actual routing.
 fn hwatu_socket_path() -> std::path::PathBuf {
     if let Ok(path) = std::env::var("HWATU_SOCKET") {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
             return std::path::PathBuf::from(trimmed);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(path) = std::env::var("HWATU_NATIVE_SOCKET") {
+            if !path.trim().is_empty() {
+                let native = std::path::PathBuf::from(path.trim());
+                if native.exists() {
+                    return native;
+                }
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let native = std::path::PathBuf::from(home).join(".hwatu").join("hwatu.sock");
+            if native.exists() {
+                return native;
+            }
         }
     }
     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
