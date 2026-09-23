@@ -144,8 +144,9 @@ var nextId: UInt64 = 1
 
 func jsonError(_ message: String) -> String {
     let obj: [String: Any] = ["status": "err", "message": message]
-    let data = try! JSONSerialization.data(withJSONObject: obj)
-    return String(data: data, encoding: .utf8)!
+    if let data = try? JSONSerialization.data(withJSONObject: obj),
+       let s = String(data: data, encoding: .utf8) { return s }
+    return "{\"status\":\"err\",\"message\":\"serialization failed\"}"
 }
 
 func jsonOk(window: [String: Any]? = nil, windows ws: [[String: Any]]? = nil,
@@ -156,8 +157,12 @@ func jsonOk(window: [String: Any]? = nil, windows ws: [[String: Any]]? = nil,
     if let v = value { obj["value"] = v }
     if let p = path { obj["path"] = p }
     if let d = data { obj["data"] = d }
-    let out = try! JSONSerialization.data(withJSONObject: obj)
-    return String(data: out, encoding: .utf8)!
+    // Never crash the daemon on an unserializable page value (NaN /
+    // Infinity from animation timings): answer err instead.
+    if JSONSerialization.isValidJSONObject(obj),
+       let out = try? JSONSerialization.data(withJSONObject: obj),
+       let s = String(data: out, encoding: .utf8) { return s }
+    return jsonError("unserializable page value (non-finite number in result)")
 }
 
 func info(_ id: UInt64) -> [String: Any] {
@@ -274,6 +279,31 @@ func interactables(_ view: WKWebView) -> [[String: Any]] {
     return (v as? [[String: Any]]) ?? []
 }
 
+/// Decode a PNG file to RGBA bytes + size via CoreGraphics.
+func decodePNG(_ path: String) -> (w: Int, h: Int, px: [UInt8])? {
+    guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+          let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+    let w = img.width, h = img.height
+    var px = [UInt8](repeating: 0, count: w * h * 4)
+    guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8,
+                              bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+    return (w, h, px)
+}
+
+func decodePNGData(_ data: Data) -> (w: Int, h: Int, px: [UInt8])? {
+    guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+          let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+    let w = img.width, h = img.height
+    var px = [UInt8](repeating: 0, count: w * h * 4)
+    guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8,
+                              bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+    return (w, h, px)
+}
+
 func handle(_ req: [String: Any]) -> String {
     guard let cmd = req["cmd"] as? String else {
         return jsonError("missing cmd")
@@ -288,7 +318,8 @@ func handle(_ req: [String: Any]) -> String {
                               "caps": ["ping", "open", "list", "close", "eval",
                                        "navigate", "wait_load", "snapshot",
                                        "get_content", "screenshot", "check",
-                                       "click", "type", "scroll", "press", "console"]])
+                                       "click", "type", "scroll", "press", "console",
+                                       "motion", "seek", "expect", "resize", "diff"]])
     case "open":
         let wid = nextId; nextId += 1
         let pair: (WKWebView, NavDelegate) = mainSync { makeView(wid: wid) }
@@ -590,8 +621,364 @@ func handle(_ req: [String: Any]) -> String {
         }
         if clear { mainSync { consoleLog[id] = []; return () } }
         return jsonOk(value: entries)
+    case "motion":
+        // M4: declared animation inventory, same JS as Linux hwatud
+        // verify.rs so shapes match. observe mode is unsupported
+        // (needs virtual-time sampling; rAF throttles offscreen).
+        guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
+        if ((req["observe"] as? Bool) == true) || ((req["observe"] as? NSNumber)?.boolValue == true) {
+            return jsonError("motion --observe unsupported on mac native (rAF throttles offscreen); declared inventory only")
+        }
+        let motionJS = """
+        (() => {
+        const MAX = 200;
+        const sel = (el) => {
+          if (!el || !el.tagName) return null;
+          let s = el.tagName.toLowerCase();
+          if (el.id) return s + '#' + el.id;
+          if (el.classList && el.classList.length) s += '.' + [...el.classList].slice(0, 3).join('.');
+          return s;
+        };
+        const animations = document.getAnimations().slice(0, MAX).map(a => {
+          const out = { state: a.playState };
+          if (a.animationName) out.name = a.animationName;
+          if (a.transitionProperty) out.property = a.transitionProperty;
+          const ef = a.effect;
+          if (ef) {
+            const t = ef.getTiming();
+            const fin = (v) => (typeof v === 'number' && !isFinite(v)) ? String(v) : v;
+            out.duration_ms = fin(t.duration);
+            out.delay_ms = fin(t.delay);
+            out.easing = t.easing;
+            out.iterations = fin(t.iterations);
+            out.direction = t.direction;
+            out.fill = t.fill;
+            if (ef.target) out.target = sel(ef.target);
+            try {
+              out.keyframes = ef.getKeyframes().map(k => {
+                const kf = {};
+                for (const [key, v] of Object.entries(k)) {
+                  if (key === 'composite' || key === 'computedOffset') continue;
+                  kf[key] = v;
+                }
+                return kf;
+              });
+            } catch (e) {}
+          }
+          out.current_time_ms = (typeof a.currentTime === 'number' && !isFinite(a.currentTime)) ? String(a.currentTime) : a.currentTime;
+          return out;
+        });
+        const keyframes = {};
+        const kfSeen = new Set();
+        for (const sheet of document.styleSheets) {
+          let rules;
+          try { rules = sheet.cssRules; } catch (e) { continue; }
+          const walk = (list) => {
+            for (const r of list) {
+              if (r.type === CSSRule.KEYFRAMES_RULE && !kfSeen.has(r.name)) {
+                kfSeen.add(r.name);
+                keyframes[r.name] = [...r.cssRules].map(k => ({ offset: k.keyText, style: k.style.cssText }));
+              } else if (r.cssRules) {
+                walk(r.cssRules);
+              }
+            }
+          };
+          walk(rules);
+        }
+        const declared = [];
+        const els = document.querySelectorAll('*');
+        for (const el of els) {
+          if (declared.length >= MAX) break;
+          const st = getComputedStyle(el);
+          const tp = st.transitionProperty;
+          const td = st.transitionDuration;
+          const hasTransition = tp && tp !== 'all' || (td && td.split(',').some(d => parseFloat(d) > 0));
+          const hasAnimation = st.animationName && st.animationName !== 'none';
+          if (!hasTransition && !hasAnimation) continue;
+          const d = { target: sel(el) };
+          if (hasTransition) {
+            d.transition = { property: tp, duration: td, timing: st.transitionTimingFunction, delay: st.transitionDelay };
+          }
+          if (hasAnimation) {
+            d.animation = { name: st.animationName, duration: st.animationDuration, timing: st.animationTimingFunction,
+                            delay: st.animationDelay, iterations: st.animationIterationCount,
+                            direction: st.animationDirection, fill: st.animationFillMode, state: st.animationPlayState };
+          }
+          declared.push(d);
+        }
+        return { animations: animations, keyframes: keyframes, declared: declared };
+        })()
+        """
+        let (mv, merr) = runJS(w.view, motionJS, timeoutMs: timeout)
+        if let merr = merr { return jsonError(merr) }
+        return jsonOk(value: (mv as? [String: Any]) ?? [:])
+    case "seek":
+        // M4: pause + pin currentTime, same semantics as Linux seek.
+        // Probe-proven to render correctly offscreen on WKWebView.
+        guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
+        let timeMs = (req["time_ms"] as? NSNumber)?.doubleValue
+        let progress = (req["progress"] as? NSNumber)?.doubleValue
+        let resume = ((req["resume"] as? Bool) == true) || ((req["resume"] as? NSNumber)?.boolValue == true)
+        if !resume && timeMs == nil && progress == nil {
+            return jsonError("pass one of time_ms, progress (0..1), or resume")
+        }
+        let tms = timeMs.map { String($0) } ?? "null"
+        let prog = progress.map { String($0) } ?? "null"
+        let seekJS = """
+        (() => {
+        const timeMs = \(tms);
+        const progress = \(prog);
+        const resume = \(resume ? "true" : "false");
+        const anims = document.getAnimations();
+        let touched = 0;
+        for (const a of anims) {
+          try {
+            if (resume) { a.play(); touched++; continue; }
+            a.pause();
+            let t = timeMs;
+            if (t === null) {
+              const timing = a.effect ? a.effect.getTiming() : null;
+              const dur = timing && typeof timing.duration === 'number' ? timing.duration : 0;
+              const delay = timing ? timing.delay : 0;
+              t = delay + dur * progress;
+            }
+            a.currentTime = t;
+            touched++;
+          } catch (e) {}
+        }
+        return { animations: anims.length, touched: touched, resumed: resume };
+        })()
+        """
+        let (sv3, serr3) = runJS(w.view, seekJS, timeoutMs: timeout)
+        if let serr3 = serr3 { return jsonError(serr3) }
+        return jsonOk(value: (sv3 as? [String: Any]) ?? [:])
+    case "expect":
+        // M4: poll until the assertion holds or timeout fires. visible
+        // uses layout hit-testing (box, opacity chain, elementFromPoint
+        // at center + corners) like Linux, minus scroll-restore.
+        guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
+        guard let selector = req["selector"] as? String else { return jsonError("expect needs selector") }
+        if ((req["watch"] as? Bool) == true) || ((req["watch"] as? NSNumber)?.boolValue == true) {
+            return jsonError("expect --watch unsupported on mac native (no resident watchers); poll instead")
+        }
+        let escope = "\"\(selector.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\""
+        let enth = (req["nth"] as? NSNumber)?.intValue ?? 0
+        let econt = req["contains"] as? String
+        let etext = req["text"] as? String
+        let absent = ((req["absent"] as? Bool) == true) || ((req["absent"] as? NSNumber)?.boolValue == true)
+        let visible = ((req["visible"] as? Bool) == true) || ((req["visible"] as? NSNumber)?.boolValue == true)
+        let esub = econt != nil ? "\"\(econt!.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\"" : "null"
+        let etxt = etext != nil ? "\"\(etext!.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\"" : "null"
+        let expectJS = """
+        (() => {
+          let els = [...document.querySelectorAll(\(escope))];
+          const sub = \(esub);
+          if (sub) els = els.filter(e => (e.innerText || e.value || '').includes(sub));
+          const wantAbsent = \(absent ? "true" : "false");
+          const wantVisible = \(visible ? "true" : "false");
+          const txt = \(etxt);
+          if (wantAbsent) {
+            if (els.length === 0) return {pass: true};
+            return {pass: false, reason: "present", matches: els.length};
+          }
+          const e = els[\(enth)];
+          if (!e) return {pass: false, reason: "no match", matches: els.length};
+          if (txt !== null) {
+            const actual = (e.innerText || e.value || '');
+            if (!actual.includes(txt)) return {pass: false, reason: "text mismatch", actual: actual.slice(0, 200)};
+          }
+          if (wantVisible) {
+            const r = e.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) return {pass: false, reason: "zero box"};
+            let o = e;
+            while (o) {
+              const st = getComputedStyle(o);
+              if (st.display === 'none') return {pass: false, reason: "display:none"};
+              if (st.visibility === 'hidden' || st.visibility === 'collapse') return {pass: false, reason: "visibility"};
+              if (parseFloat(st.opacity) === 0) return {pass: false, reason: "opacity:0"};
+              o = o.parentElement;
+            }
+            const pts = [[r.x + r.width/2, r.y + r.height/2],
+                         [r.x + 2, r.y + 2], [r.x + r.width - 2, r.y + 2],
+                         [r.x + 2, r.y + r.height - 2], [r.x + r.width - 2, r.y + r.height - 2]];
+            for (const [x, y] of pts) {
+              if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight)
+                return {pass: false, reason: "off viewport"};
+              const hit = document.elementFromPoint(x, y);
+              if (!hit || !(e === hit || e.contains(hit) || hit.contains(e)))
+                return {pass: false, reason: "covered", cover: hit ? hit.tagName.toLowerCase() : "none"};
+            }
+          }
+          return {pass: true, matches: els.length, tag: e.tagName.toLowerCase()};
+        })()
+        """
+        let waitMs = (req["timeout_ms"] as? NSNumber)?.intValue ?? 5000
+        let deadline = Date().addingTimeInterval(Double(max(waitMs, 0)) / 1000.0)
+        var last: [String: Any] = ["pass": false, "reason": "timeout"]
+        while true {
+            let (ev, eerr) = runJS(w.view, expectJS, timeoutMs: 5000)
+            if eerr == nil, let d = ev as? [String: Any] {
+                last = d
+                if (d["pass"] as? Bool) == true { break }
+            }
+            if Date() >= deadline { break }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        if (last["pass"] as? Bool) == true {
+            return jsonOk(value: last)
+        }
+        return jsonError("expect failed: \(last["reason"] as? String ?? "timeout")")
+    case "resize":
+        // M4: set the offscreen view frame on main, measure what the
+        // page sees, report dpr like Linux resize.
+        guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
+        guard let size = req["size"] as? String ?? (req["viewport"] as? String) else {
+            // Also accept width/height fields.
+            if let ww = (req["width"] as? NSNumber)?.doubleValue,
+               let hh = (req["height"] as? NSNumber)?.doubleValue {
+                mainSync {
+                    w.view.setFrameSize(NSMakeSize(CGFloat(ww), CGFloat(hh)))
+                    if let win = w.view.window {
+                        win.setContentSize(NSMakeSize(CGFloat(ww), CGFloat(hh)))
+                    }
+                }
+                let (rv, _) = runJS(w.view, "({w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio})", timeoutMs: 5000)
+                let rd = (rv as? [String: Any]) ?? [:]
+                return jsonOk(value: ["width": (rd["w"] as? NSNumber)?.intValue ?? Int(ww),
+                                      "height": (rd["h"] as? NSNumber)?.intValue ?? Int(hh),
+                                      "dpr": (rd["dpr"] as? NSNumber)?.doubleValue ?? 1])
+            }
+            return jsonError("resize needs size WxH (or width+height)")
+        }
+        let parts = size.lowercased().replacingOccurrences(of: " ", with: "").split(separator: "x")
+        guard parts.count == 2, let ww = Double(parts[0]), let hh = Double(parts[1]) else {
+            return jsonError("resize needs size WxH, got \(size)")
+        }
+        mainSync {
+            w.view.setFrameSize(NSMakeSize(CGFloat(ww), CGFloat(hh)))
+            if let win = w.view.window {
+                win.setContentSize(NSMakeSize(CGFloat(ww), CGFloat(hh)))
+            }
+        }
+        let (rv2, _) = runJS(w.view, "({w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio})", timeoutMs: 5000)
+        let rd2 = (rv2 as? [String: Any]) ?? [:]
+        return jsonOk(value: ["width": (rd2["w"] as? NSNumber)?.intValue ?? Int(ww),
+                              "height": (rd2["h"] as? NSNumber)?.intValue ?? Int(hh),
+                              "dpr": (rd2["dpr"] as? NSNumber)?.doubleValue ?? 1])
+    case "diff":
+        // M4: pixel diff of two windows or a window vs a baseline PNG.
+        // match_percent + connected mismatch regions (flood fill on a
+        // 32px cell grid) + optional heatmap. Gate on
+        // significant_regions == 0 like Linux.
+        guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
+        guard let other = snapshotPNG(w.view), let aImg = decodePNGData(other) else {
+            return jsonError("diff: screenshot failed")
+        }
+        var bImg: (w: Int, h: Int, px: [UInt8])?
+        if let oid = (req["other"] as? NSNumber)?.uint64Value, let ow = windows[oid],
+           let opng = snapshotPNG(ow.view) {
+            bImg = decodePNGData(opng)
+        } else if let b64 = req["baseline_data"] as? String,
+                  let data = Data(base64Encoded: b64) {
+            bImg = decodePNGData(data)
+        } else if let bpath = req["baseline"] as? String {
+            bImg = decodePNG(bpath)
+        }
+        guard let b = bImg else {
+            return jsonError("diff needs other (window id) or baseline (PNG path)")
+        }
+        let tol = Int((req["tolerance"] as? NSNumber)?.uint8Value ?? 8)
+        let minRegion = Int((req["min_region_px"] as? NSNumber)?.uint32Value ?? 1024)
+        let W = min(aImg.w, b.w), H = min(aImg.h, b.h)
+        if W <= 0 || H <= 0 { return jsonError("diff: empty overlap") }
+        var mismatch = [Bool](repeating: false, count: W * H)
+        var diffCount = 0
+        for y in 0..<H {
+            for x in 0..<W {
+                let ai = (y * aImg.w + x) * 4, bi = (y * b.w + x) * 4
+                let dr = abs(Int(aImg.px[ai]) - Int(b.px[bi]))
+                let dg = abs(Int(aImg.px[ai+1]) - Int(b.px[bi+1]))
+                let db = abs(Int(aImg.px[ai+2]) - Int(b.px[bi+2]))
+                if max(dr, max(dg, db)) > tol {
+                    mismatch[y * W + x] = true
+                    diffCount += 1
+                }
+            }
+        }
+        let total = W * H
+        let matchPercent = Double(total - diffCount) / Double(total) * 100.0
+        // Connected regions via flood fill on the pixel mask.
+        var seen = [Bool](repeating: false, count: W * H)
+        var regions: [[String: Any]] = []
+        for i in 0..<(W * H) where mismatch[i] && !seen[i] {
+            var stack = [i]; seen[i] = true
+            var minX = W, minY = H, maxX = 0, maxY = 0, count = 0
+            while let p = stack.popLast() {
+                let px = p % W, py = p / W
+                count += 1
+                if px < minX { minX = px }; if px > maxX { maxX = px }
+                if py < minY { minY = py }; if py > maxY { maxY = py }
+                for (dx, dy) in [(1,0),(-1,0),(0,1),(0,-1)] {
+                    let nx = px + dx, ny = py + dy
+                    if nx >= 0 && nx < W && ny >= 0 && ny < H {
+                        let ni = ny * W + nx
+                        if mismatch[ni] && !seen[ni] { seen[ni] = true; stack.append(ni) }
+                    }
+                }
+            }
+            regions.append(["x": minX, "y": minY, "w": maxX - minX + 1, "h": maxY - minY + 1,
+                            "pixels": count, "density": Double(count) / Double((maxX - minX + 1) * (maxY - minY + 1))])
+        }
+        regions.sort { (($0["pixels"] as? Int) ?? 0) > (($1["pixels"] as? Int) ?? 0) }
+        let significant = regions.filter { (($0["pixels"] as? Int) ?? 0) >= minRegion }
+        var val: [String: Any] = ["match_percent": matchPercent,
+                                  "mismatched_pixels": diffCount,
+                                  "regions": Array(regions.prefix(10)),
+                                  "significant_regions": significant.count]
+        if let worst = significant.first { val["worst_region"] = worst }
+        if let heatPath = req["heatmap"] as? String {
+            var heatPx = [UInt8](repeating: 0, count: W * H * 4)
+            for y in 0..<H {
+                for x in 0..<W {
+                    let o = (y * W + x) * 4
+                    let ai = (y * aImg.w + x) * 4
+                    if mismatch[y * W + x] {
+                        heatPx[o] = 255; heatPx[o+1] = 0; heatPx[o+2] = 0; heatPx[o+3] = 255
+                    } else {
+                        heatPx[o] = aImg.px[ai] / 3; heatPx[o+1] = aImg.px[ai+1] / 3
+                        heatPx[o+2] = aImg.px[ai+2] / 3; heatPx[o+3] = 255
+                    }
+                }
+            }
+            var out = heatPx
+            if let ctx = CGContext(data: &out, width: W, height: H, bitsPerComponent: 8,
+                                   bytesPerRow: W * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+               let img = ctx.makeImage() {
+                let dest = URL(fileURLWithPath: heatPath) as CFURL
+                if let d = CGImageDestinationCreateWithURL(dest, "public.png" as CFString, 1, nil) {
+                    CGImageDestinationAddImage(d, img, nil)
+                    CGImageDestinationFinalize(d)
+                    val["heatmap"] = heatPath
+                }
+            }
+            if ((req["heatmap_data"] as? Bool) == true) || ((req["heatmap_data"] as? NSNumber)?.boolValue == true) {
+                if let ctx = CGContext(data: &heatPx, width: W, height: H, bitsPerComponent: 8,
+                                       bytesPerRow: W * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                   let img = ctx.makeImage() {
+                    let m = NSMutableData()
+                    if let d = CGImageDestinationCreateWithData(m, "public.png" as CFString, 1, nil) {
+                        CGImageDestinationAddImage(d, img, nil)
+                        CGImageDestinationFinalize(d)
+                        val["heatmap_data"] = (m as Data).base64EncodedString()
+                    }
+                }
+            }
+        }
+        return jsonOk(value: val)
     default:
-        return jsonError("unsupported on mac native M2: \(cmd) (input is JS-synthesized/untrusted; net/motion/seek/profiles unwired)")
+        return jsonError("unsupported on mac native M4: \(cmd) (net/profiles/clock/subscribe unwired)")
     }
 }
 

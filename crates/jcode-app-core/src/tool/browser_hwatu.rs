@@ -690,9 +690,9 @@ pub fn hwatu_request(
         "provider_command" => {
             // Raw escape hatch: provider_action names the hwatu cmd,
             // params carries the wire fields verbatim. This exposes
-            // everything else (check, diff, fork, try_until, scout,
-            // auth_context, fill_login, handoff, ...) without schema
-            // churn.
+            // everything else (check, diff, motion, seek, expect,
+            // resize, console, fork, try_until, scout, auth_context,
+            // fill_login, handoff, ...) without schema churn.
             let cmd = input
                 .provider_action
                 .as_deref()

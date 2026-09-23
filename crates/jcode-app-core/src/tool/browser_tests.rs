@@ -892,3 +892,44 @@ fn hwatu_console_maps_clear_and_limit() {
     assert_eq!(req["limit"], 10);
     assert_eq!(title, "console");
 }
+
+#[test]
+fn hwatu_m4_verbs_pass_through_escape_hatch() {
+    for cmd in ["motion", "seek", "expect", "resize", "diff"] {
+        let input = BrowserInput {
+            action: "provider_command".into(),
+            browser: Some("hwatu".into()),
+            provider_action: Some(cmd.into()),
+            params: Some(json!({})),
+            url: None,
+            tab_id: None,
+            window_id: Some(1),
+            frame_id: None,
+            all_frames: None,
+            selector: None,
+            text: None,
+            contains: None,
+            script: None,
+            key: None,
+            x: None,
+            y: None,
+            format: None,
+            wait: None,
+            new_tab: None,
+            focus: None,
+            clear: None,
+            submit: None,
+            page_world: None,
+            position: None,
+            behavior: None,
+            timeout_ms: None,
+            limit: None,
+            path: None,
+            fields: None,
+            scroll_to: None,
+        };
+        let (req, _) =
+            crate::tool::browser_hwatu::hwatu_request("provider_command", &input).unwrap();
+        assert_eq!(req["cmd"], cmd, "{cmd} must pass through");
+    }
+}

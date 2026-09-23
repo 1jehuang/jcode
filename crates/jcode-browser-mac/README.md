@@ -18,14 +18,14 @@ own browser or through the Linux relay's `focus` verb, never here.
 - `scripts/build.sh`: compile to `dist/hwatu-mac`.
 - `scripts/install.sh`: install binary + launchd plist, kickstart.
 
-## M1/M2/M3 verbs
+## M1/M2/M3/M4 verbs
 
 `ping` (reports `engine: wkwebview, transport: native, headless: true`
 plus `caps`), `open`, `list`, `close`, `eval`, `navigate`, `wait_load`,
 `snapshot`, `get_content`, `screenshot`, `check`, M2 input verbs
-`click`, `type`, `scroll`, `press`, and M3 `console`. Everything else is
-an `err` naming what is missing, so agents degrade cleanly to the relay
-daemon.
+`click`, `type`, `scroll`, `press`, M3 `console`, and M4 `motion`,
+`seek`, `expect`, `resize`, `diff`. Everything else is an `err` naming
+what is missing, so agents degrade cleanly to the relay daemon.
 
 M2 input is JS-synthesized and therefore untrusted
 (`isTrusted === false`): click dispatches the full pointer sequence
@@ -42,6 +42,21 @@ to a per-window 500-entry buffer; navigation failures and HTTP >= 400
 come from the navigation delegate. `clear` drains, `limit` tails. The
 jcode browser tool exposes it as first-class `action: console`
 (hwatu-only; Firefox errors honestly).
+
+M4 verification verbs close the measurement loop: `motion` reads the
+declared animation inventory with the same JS as Linux verify.rs
+(`observe` honestly rejected: rAF throttles offscreen); `seek` pauses
+and pins `currentTime` (probe-proven to render correctly offscreen);
+`expect` polls existence/text/absence plus layout visibility
+hit-testing; `resize` sets the offscreen frame and reports measured
+size plus dpr; `diff` compares window-vs-window or window-vs-baseline
+with tolerance, match percent, flood-filled regions, worst region, and
+optional heatmap. Gate on `significant_regions == 0`.
+
+Crash lesson: animation timings can be non-finite (`iterations:
+Infinity`), and `try! JSONSerialization` turns that into a daemon
+SIGABRT. Motion sanitizes non-finite values to strings, and the reply
+encoder answers err instead of crashing on anything unserializable.
 
 ## Measured latency (2026-09-23, Mac17,8, n=10 warm, same method)
 
@@ -68,8 +83,9 @@ plus Docker/Xvfb hops. Page loads remain network-bound on both.
 
 - `trusted: true` input needs compositor injection; JS synthesis covers
   the untrusted default the agent tool sends.
-- No `net` capture, no persistent profiles, no `motion`/`seek`
-  (WAAPI seek renders correctly offscreen per probes; just unwired).
+- No `net` capture, no persistent profiles, no virtual `clock`
+  (script-driven motion needs time control; declarative animation is
+  covered by seek).
 - `check` with `shot_data` writes a daemon-side PNG path instead of
   returning inline base64 (fine locally; remote TCP needs the inline
   form).
