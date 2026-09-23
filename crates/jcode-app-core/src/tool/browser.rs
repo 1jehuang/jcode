@@ -21,82 +21,82 @@ fn browser_tool_description_text() -> &'static str {
     "Control the browser. Check action='status' first; run setup only if not ready."
 }
 
-#[derive(Debug, Deserialize)]
-struct BrowserInput {
-    action: String,
+#[derive(Debug, serde::Serialize, Deserialize)]
+pub(crate) struct BrowserInput {
+    pub(crate) action: String,
     #[serde(default)]
-    browser: Option<String>,
+    pub(crate) browser: Option<String>,
     #[serde(default)]
-    provider_action: Option<String>,
+    pub(crate) provider_action: Option<String>,
     #[serde(default)]
-    params: Option<Value>,
+    pub(crate) params: Option<Value>,
     #[serde(default)]
-    url: Option<String>,
+    pub(crate) url: Option<String>,
     #[serde(default)]
-    tab_id: Option<i64>,
+    pub(crate) tab_id: Option<i64>,
     #[serde(default)]
-    window_id: Option<i64>,
+    pub(crate) window_id: Option<i64>,
     #[serde(default)]
-    frame_id: Option<i64>,
+    pub(crate) frame_id: Option<i64>,
     #[serde(default)]
-    all_frames: Option<bool>,
+    pub(crate) all_frames: Option<bool>,
     #[serde(default)]
-    selector: Option<String>,
+    pub(crate) selector: Option<String>,
     #[serde(default)]
-    text: Option<String>,
+    pub(crate) text: Option<String>,
     #[serde(default)]
-    contains: Option<String>,
+    pub(crate) contains: Option<String>,
     #[serde(default)]
-    script: Option<String>,
+    pub(crate) script: Option<String>,
     #[serde(default)]
-    key: Option<String>,
+    pub(crate) key: Option<String>,
     #[serde(default)]
-    x: Option<f64>,
+    pub(crate) x: Option<f64>,
     #[serde(default)]
-    y: Option<f64>,
+    pub(crate) y: Option<f64>,
     #[serde(default)]
-    format: Option<String>,
+    pub(crate) format: Option<String>,
     #[serde(default)]
-    wait: Option<bool>,
+    pub(crate) wait: Option<bool>,
     #[serde(default)]
-    new_tab: Option<bool>,
+    pub(crate) new_tab: Option<bool>,
     #[serde(default)]
-    focus: Option<bool>,
+    pub(crate) focus: Option<bool>,
     #[serde(default)]
-    clear: Option<bool>,
+    pub(crate) clear: Option<bool>,
     #[serde(default)]
-    submit: Option<bool>,
+    pub(crate) submit: Option<bool>,
     #[serde(default)]
-    page_world: Option<bool>,
+    pub(crate) page_world: Option<bool>,
     #[serde(default)]
-    position: Option<String>,
+    pub(crate) position: Option<String>,
     #[serde(default)]
-    behavior: Option<String>,
+    pub(crate) behavior: Option<String>,
     #[serde(default)]
-    timeout_ms: Option<u64>,
+    pub(crate) timeout_ms: Option<u64>,
     #[serde(default)]
-    path: Option<String>,
+    pub(crate) path: Option<String>,
     #[serde(default)]
-    fields: Option<Vec<BrowserField>>,
+    pub(crate) fields: Option<Vec<BrowserField>>,
     #[serde(default)]
-    scroll_to: Option<ScrollTo>,
+    pub(crate) scroll_to: Option<ScrollTo>,
 }
 
-#[derive(Debug, Deserialize)]
-struct BrowserField {
-    selector: String,
+#[derive(Debug, serde::Serialize, Deserialize)]
+pub(crate) struct BrowserField {
+    pub(crate) selector: String,
     #[serde(default)]
-    value: Option<String>,
+    pub(crate) value: Option<String>,
     #[serde(default)]
-    checked: Option<bool>,
+    pub(crate) checked: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
-struct ScrollTo {
+#[derive(Debug, serde::Serialize, Deserialize)]
+pub(crate) struct ScrollTo {
     #[serde(default)]
-    x: Option<f64>,
+    pub(crate) x: Option<f64>,
     #[serde(default)]
-    y: Option<f64>,
+    pub(crate) y: Option<f64>,
 }
 
 #[async_trait]
@@ -116,6 +116,55 @@ trait BrowserProvider: Send + Sync {
 }
 
 struct FirefoxBridgeProvider;
+static HWATU_PROVIDER: HwatuProvider = HwatuProvider;
+
+/// Headless WebKit daemon provider (hwatu). Never steals focus:
+/// windows are headless by construction and only materialize through
+/// hwatu's queued handoff when a human factor is required.
+struct HwatuProvider;
+
+#[async_trait]
+impl BrowserProvider for HwatuProvider {
+    fn id(&self) -> &'static str {
+        "hwatu"
+    }
+
+    fn supported_browsers(&self) -> &'static [&'static str] {
+        &["hwatu"]
+    }
+
+    async fn status(&self, _ctx: &ToolContext) -> Result<ToolOutput> {
+        Ok(attach_browser_metadata(
+            super::browser_hwatu::status().await?,
+            self.id(),
+            "hwatu",
+        ))
+    }
+
+    async fn setup(&self) -> Result<ToolOutput> {
+        match super::browser_hwatu::ensure_daemon().await? {
+            Some(note) => Ok(ToolOutput::new(note).with_title("hwatu setup")),
+            None => Ok(ToolOutput::new("hwatu daemon already running").with_title("hwatu setup")),
+        }
+    }
+
+    async fn ensure_ready(&self) -> Result<Option<String>> {
+        super::browser_hwatu::ensure_daemon().await
+    }
+
+    async fn execute(
+        &self,
+        action: &str,
+        input: &BrowserInput,
+        ctx: &ToolContext,
+    ) -> Result<ToolOutput> {
+        Ok(attach_browser_metadata(
+            super::browser_hwatu::execute(action, input, ctx).await?,
+            self.id(),
+            "hwatu",
+        ))
+    }
+}
 
 #[async_trait]
 impl BrowserProvider for FirefoxBridgeProvider {
@@ -191,7 +240,7 @@ impl Tool for BrowserTool {
             "browser".into(),
             json!({
                 "type": "string",
-                "enum": ["auto", "firefox", "chrome", "safari", "edge"],
+                "enum": ["auto", "hwatu", "firefox", "chrome", "safari", "edge"],
                 "description": "Browser."
             }),
         );
@@ -340,14 +389,37 @@ fn attach_browser_metadata(
 
 fn resolve_provider(browser: Option<&str>) -> Result<&'static dyn BrowserProvider> {
     let browser = browser.unwrap_or("auto");
+    if HWATU_PROVIDER.supported_browsers().contains(&browser) {
+        return Ok(&HWATU_PROVIDER);
+    }
+    if browser == "auto" {
+        // Prefer the headless, focus-safe backend whenever its daemon
+        // is answering; the extension bridge remains the fallback.
+        // The env override forces a choice either way.
+        match std::env::var("JCODE_BROWSER_BACKEND").as_deref() {
+            Ok("hwatu") => return Ok(&HWATU_PROVIDER),
+            Ok("firefox") => return Ok(&FIREFOX_PROVIDER),
+            _ => {
+                if hwatu_socket_answers() {
+                    return Ok(&HWATU_PROVIDER);
+                }
+            }
+        }
+    }
     if FIREFOX_PROVIDER.supported_browsers().contains(&browser) {
         return Ok(&FIREFOX_PROVIDER);
     }
 
     anyhow::bail!(
-        "Browser backend '{}' is not wired into the built-in browser tool yet. Use auto/firefox for now.",
+        "Browser backend '{}' is not wired into the built-in browser tool yet. Use auto, hwatu, or firefox.",
         browser
     )
+}
+
+/// Cheap synchronous liveness probe for provider selection: does the
+/// hwatu socket exist? (The async ping happens in ensure_ready.)
+fn hwatu_socket_answers() -> bool {
+    super::browser_hwatu::socket_path().exists()
 }
 
 async fn firefox_status(

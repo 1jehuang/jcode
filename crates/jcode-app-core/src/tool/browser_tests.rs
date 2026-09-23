@@ -262,3 +262,115 @@ async fn readiness_does_not_trust_a_stale_setup_marker() {
         jcode_base::env::remove_var("JCODE_BROWSER_AUTOLAUNCH");
     }
 }
+
+/// Live acceptance against a real hwatu daemon. Ignored by default:
+/// requires HWATU_SOCKET pointing at a running hwatud (see
+/// docs or the container bridge). Run with:
+///   HWATU_SOCKET=... cargo test -p jcode-app-core hwatu_live -- --ignored
+#[cfg(test)]
+mod hwatu_live {
+    use crate::tool::{Tool, ToolContext};
+    use crate::tool::browser::BrowserTool;
+    use jcode_tool_core::ToolExecutionMode;
+    use serde_json::json;
+
+    fn ctx() -> ToolContext {
+        ToolContext {
+            session_id: "hwatu-live".into(),
+            message_id: "m".into(),
+            tool_call_id: "t".into(),
+            working_dir: Some(std::env::temp_dir()),
+            stdin_request_tx: None,
+            graceful_shutdown_signal: None,
+            execution_mode: ToolExecutionMode::Direct,
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a live hwatu daemon (HWATU_SOCKET)"]
+    async fn hwatu_live_end_to_end() {
+        let tool = BrowserTool::new();
+
+        // status must identify the hwatu backend as ready
+        let out = tool
+            .execute(json!({"action": "status", "browser": "hwatu"}), ctx())
+            .await
+            .expect("status");
+        assert!(
+            out.output.contains("running"),
+            "daemon not running: {}",
+            out.output
+        );
+
+        // open a real page headless
+        let out = tool
+            .execute(
+                json!({"action": "open", "browser": "hwatu", "url": "https://example.com"}),
+                ctx(),
+            )
+            .await
+            .expect("open");
+        let meta = out.metadata.clone().expect("metadata");
+        let wid = meta["window"]["id"].as_u64().expect("window id");
+
+        // wait for load, then extract content through the public tool API
+        tool.execute(
+            json!({"action": "wait", "browser": "hwatu", "window_id": wid}),
+            ctx(),
+        )
+        .await
+        .expect("wait");
+        let out = tool
+            .execute(
+                json!({"action": "get_content", "browser": "hwatu", "window_id": wid, "format": "title"}),
+                ctx(),
+            )
+            .await
+            .expect("get_content");
+        assert!(
+            out.output.contains("Example Domain"),
+            "unexpected content: {}",
+            out.output
+        );
+
+        // snapshot (interactables) and eval
+        let out = tool
+            .execute(
+                json!({"action": "eval", "browser": "hwatu", "window_id": wid, "script": "return document.title"}),
+                ctx(),
+            )
+            .await
+            .expect("eval");
+        assert!(out.output.contains("Example Domain"), "{}", out.output);
+
+        // screenshot returns an inline image
+        let out = tool
+            .execute(
+                json!({"action": "screenshot", "browser": "hwatu", "window_id": wid}),
+                ctx(),
+            )
+            .await
+            .expect("screenshot");
+        assert!(!out.images.is_empty(), "no screenshot image attached");
+
+        // provider_command escape hatch reaches the coverage verbs
+        let out = tool
+            .execute(
+                json!({"action": "provider_command", "browser": "hwatu",
+                       "provider_action": "auth_context", "params": {"id": wid}}),
+                ctx(),
+            )
+            .await
+            .expect("auth_context");
+        assert!(out.output.contains("cookie"), "{}", out.output);
+
+        // close through the escape hatch too
+        tool.execute(
+            json!({"action": "provider_command", "browser": "hwatu",
+                   "provider_action": "close", "params": {"id": wid}}),
+            ctx(),
+        )
+        .await
+        .expect("close");
+    }
+}
