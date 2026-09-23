@@ -188,7 +188,8 @@ func handle(_ req: [String: Any]) -> String {
                               "headless": true,
                               "caps": ["ping", "open", "list", "close", "eval",
                                        "navigate", "wait_load", "snapshot",
-                                       "get_content", "screenshot", "check"]])
+                                       "get_content", "screenshot", "check",
+                                       "click", "type", "scroll", "press"]])
     case "open":
         let pair: (WKWebView, NavDelegate) = mainSync { makeView() }
         let (view, d) = pair
@@ -297,8 +298,185 @@ func handle(_ req: [String: Any]) -> String {
         var val: [String: Any] = ["url": finalUrl, "title": title, "eval": evalResult as Any]
         if let s = shotPath { val["shot"] = s }
         return jsonOk(value: val)
+    case "click":
+        // M2 JS synthesis (untrusted: isTrusted === false). trusted:true
+        // needs compositor input injection, honestly rejected.
+        if (req["trusted"] as? Bool) == true || (req["trusted"] as? NSNumber)?.boolValue == true {
+            return jsonError("trusted click unsupported on mac native (JS synthesis is untrusted); use the relay")
+        }
+        guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
+        let sel = req["selector"] as? String
+        let nth = (req["nth"] as? NSNumber)?.intValue
+        let cont = req["contains"] as? String
+        let rf = (req["ref"] as? NSNumber)?.intValue
+        guard sel != nil || rf != nil else { return jsonError("click needs selector or ref") }
+        // Resolve target, scroll into view, dispatch pointer sequence.
+        let clickJS = """
+        (() => {
+          const scope = \(sel != nil ? "\"\(sel!.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\"" : "null");
+          const sub = \(cont != nil ? "\"\(cont!.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\"" : "null");
+          const nth = \(nth ?? 0);
+          const ref = \(rf ?? -1);
+          let els;
+          if (ref >= 0) {
+            els = [...document.querySelectorAll('a,button,input,select,textarea,[role=button],[contenteditable]')];
+          } else {
+            els = scope ? [...document.querySelectorAll(scope)] : [];
+          }
+          if (sub) els = els.filter(e => (e.innerText || e.value || '').includes(sub));
+          const e = ref >= 0 ? els[ref] : els[nth];
+          if (!e) return {error: "stale target", matches: els.length};
+          e.scrollIntoView({block: "center"});
+          const r = e.getBoundingClientRect();
+          const cx = r.x + r.width/2, cy = r.y + r.height/2;
+          const opts = {bubbles: true, cancelable: true, clientX: cx, clientY: cy};
+          e.dispatchEvent(new PointerEvent('pointerdown', opts));
+          e.dispatchEvent(new MouseEvent('mousedown', opts));
+          e.focus && e.focus();
+          e.dispatchEvent(new PointerEvent('pointerup', opts));
+          e.dispatchEvent(new MouseEvent('mouseup', opts));
+          e.dispatchEvent(new MouseEvent('click', opts));
+          return {clicked: {matches: els.length, tag: e.tagName.toLowerCase(),
+                            text: (e.innerText || e.value || '').slice(0, 120)}};
+        })()
+        """
+        let (v, err) = runJS(w.view, clickJS, timeoutMs: timeout)
+        if let err = err { return jsonError(err) }
+        let d = (v as? [String: Any]) ?? [:]
+        if let em = d["error"] as? String {
+            return jsonError("click \(em) (matches: \((d["matches"] as? NSNumber)?.intValue ?? 0))")
+        }
+        return jsonOk(value: ["clicked": d["clicked"] ?? [:],
+                              "url": mainSync({ w.view.url?.absoluteString ?? "" })])
+    case "type":
+        if (req["trusted"] as? Bool) == true || (req["trusted"] as? NSNumber)?.boolValue == true {
+            return jsonError("trusted type unsupported on mac native (JS synthesis is untrusted); use the relay")
+        }
+        guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
+        guard let text = req["text"] as? String else { return jsonError("type needs text") }
+        let tsel = req["selector"] as? String
+        let tnth = (req["nth"] as? NSNumber)?.intValue
+        let tcont = req["contains"] as? String
+        let trf = (req["ref"] as? NSNumber)?.intValue
+        guard tsel != nil || trf != nil else { return jsonError("type needs selector or ref") }
+        let escaped = text.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n")
+        let clearV = ((req["clear"] as? NSNumber)?.boolValue) ?? true
+        let enterV = ((req["enter"] as? Bool) == true) || ((req["enter"] as? NSNumber)?.boolValue == true)
+        let tscope = tsel != nil ? "\"\(tsel!.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\"" : "null"
+        let tsub = tcont != nil ? "\"\(tcont!.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\"" : "null"
+        let typeJS = """
+        (() => {
+          const scope = \(tscope);
+          const sub = \(tsub);
+          const nth = \(tnth ?? 0);
+          const ref = \(trf ?? -1);
+          let els;
+          if (ref >= 0) {
+            els = [...document.querySelectorAll('a,button,input,select,textarea,[role=button],[contenteditable]')];
+          } else {
+            els = scope ? [...document.querySelectorAll(scope)] : [];
+          }
+          if (sub) els = els.filter(e => (e.innerText || e.value || '').includes(sub));
+          const e = ref >= 0 ? els[ref] : els[nth];
+          if (!e) return {error: "no match", matches: els.length};
+          const tag = e.tagName.toLowerCase();
+          if (tag === 'select') {
+            const opt = [...e.options].find(o => o.text.includes("\(escaped)") || o.value === "\(escaped)");
+            if (!opt) return {error: "no matching option", matches: els.length};
+            e.value = opt.value;
+          } else if (tag === 'input' && (e.type === 'checkbox' || e.type === 'radio')) {
+            e.checked = true;
+          } else if (e.isContentEditable) {
+            e.focus();
+            document.execCommand('selectAll', false, null);
+            document.execCommand('insertText', false, "\(escaped)");
+          } else {
+            e.focus();
+            \(clearV ? "e.value = \"\";" : "")
+            const setter = Object.getOwnPropertyDescriptor(
+              e instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value')?.set
+              || Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value')?.set;
+            if (setter) setter.call(e, e.value + "\(escaped)");
+            else e.value = (e.value || "") + "\(escaped)";
+          }
+          e.dispatchEvent(new Event('input', {bubbles: true}));
+          e.dispatchEvent(new Event('change', {bubbles: true}));
+          \(enterV ? "e.dispatchEvent(new KeyboardEvent('keydown', {bubbles: true, cancelable: true, key: 'Enter'}));" : "")
+          return {typed: {matches: els.length, tag: tag}};
+        })()
+        """
+        let (tv, terr) = runJS(w.view, typeJS, timeoutMs: timeout)
+        if let terr = terr { return jsonError(terr) }
+        let td = (tv as? [String: Any]) ?? [:]
+        if let em = td["error"] as? String { return jsonError("type \(em)") }
+        return jsonOk(value: ["typed": td["typed"] ?? [:]])
+    case "scroll":
+        guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
+        let ssel = req["selector"] as? String
+        let snth = (req["nth"] as? NSNumber)?.intValue
+        let scont = req["contains"] as? String
+        let scrollJS: String
+        if let toY = (req["to_y"] as? NSNumber)?.doubleValue {
+            scrollJS = "window.scrollTo(0, \(toY)); ({x: window.scrollX, y: window.scrollY, max_y: Math.max(0, document.body.scrollHeight - window.innerHeight), at_bottom: false})"
+        } else if let by = (req["by_pages"] as? NSNumber)?.doubleValue {
+            scrollJS = "window.scrollBy(0, window.innerHeight * \(by)); ({x: window.scrollX, y: window.scrollY, max_y: Math.max(0, document.body.scrollHeight - window.innerHeight), at_bottom: (window.scrollY + window.innerHeight) >= document.body.scrollHeight - 1})"
+        } else if ssel != nil {
+            let sscope = "\"\(ssel!.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\""
+            let ssub = scont != nil ? "\"\(scont!.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\"" : "null"
+            scrollJS = """
+            (() => {
+              let els = [...document.querySelectorAll(\(sscope))];
+              const sub = \(ssub);
+              if (sub) els = els.filter(e => (e.innerText || '').includes(sub));
+              const e = els[\(snth ?? 0)];
+              if (!e) return {error: "no match", matches: els.length};
+              e.scrollIntoView({block: "center"});
+              return {matched: {matches: els.length, tag: e.tagName.toLowerCase(),
+                                text: (e.innerText || '').slice(0, 120)},
+                      x: window.scrollX, y: window.scrollY,
+                      max_y: Math.max(0, document.body.scrollHeight - window.innerHeight)};
+            })()
+            """
+        } else {
+            scrollJS = "window.scrollBy(0, window.innerHeight); ({x: window.scrollX, y: window.scrollY, max_y: Math.max(0, document.body.scrollHeight - window.innerHeight), at_bottom: (window.scrollY + window.innerHeight) >= document.body.scrollHeight - 1})"
+        }
+        let (sv2, serr) = runJS(w.view, scrollJS, timeoutMs: timeout)
+        if let serr = serr { return jsonError(serr) }
+        let sd2 = (sv2 as? [String: Any]) ?? [:]
+        if let em = sd2["error"] as? String { return jsonError("scroll \(em)") }
+        return jsonOk(value: sd2)
+    case "press":
+        guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
+        guard let key = req["key"] as? String else { return jsonError("press needs key") }
+        let kl = key.lowercased()
+        let pressJS: String
+        switch kl {
+        case "tab":
+            pressJS = """
+            (() => {
+              const els = [...document.querySelectorAll('a[href],button,input,select,textarea,[tabindex]')].filter(e => !e.disabled && e.tabIndex >= 0);
+              const i = els.indexOf(document.activeElement);
+              const n = els[(i + 1) % Math.max(els.length, 1)];
+              if (n) n.focus();
+              return {pressed: "tab"};
+            })()
+            """
+        case "enter", "return":
+            pressJS = "(() => { const e = document.activeElement; if (e) { e.dispatchEvent(new KeyboardEvent('keydown', {bubbles: true, cancelable: true, key: 'Enter'})); if (e.tagName.toLowerCase() === 'a' && e.href) { e.click(); } } return {pressed: 'enter'}; })()"
+        case "escape", "esc":
+            pressJS = "(() => { const e = document.activeElement; if (e) e.dispatchEvent(new KeyboardEvent('keydown', {bubbles: true, cancelable: true, key: 'Escape'})); const d = document.querySelector('dialog[open]'); if (d && d.close) d.close(); return {pressed: 'escape'}; })()"
+        case "arrowleft", "left", "arrowright", "right":
+            pressJS = "(() => { const e = document.activeElement || document.body; e.dispatchEvent(new KeyboardEvent('keydown', {bubbles: true, cancelable: true, key: '\(kl == "arrowleft" || kl == "left" ? "ArrowLeft" : "ArrowRight")'})); return {pressed: '\(kl)'}; })()"
+        default:
+            return jsonError("press supports Tab/Enter/Escape/ArrowLeft/ArrowRight, not \(key)")
+        }
+        let (pv, perr) = runJS(w.view, pressJS, timeoutMs: timeout)
+        if let perr = perr { return jsonError(perr) }
+        return jsonOk(value: (pv as? [String: Any]) ?? ["pressed": kl])
     default:
-        return jsonError("unsupported on mac native M1: \(cmd) (use open/eval/snapshot/screenshot/check)")
+        return jsonError("unsupported on mac native M2: \(cmd) (input is JS-synthesized/untrusted; console/net/motion/seek/profiles unwired)")
     }
 }
 

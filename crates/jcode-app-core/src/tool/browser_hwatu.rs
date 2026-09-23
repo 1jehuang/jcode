@@ -221,7 +221,8 @@ async fn remember_live(path: PathBuf) {
 /// unimplemented verb, as opposed to a dead socket or a real
 /// page-level failure.
 pub(crate) fn is_native_gap_err(err: &anyhow::Error) -> bool {
-    err.to_string().contains("unsupported on mac native M1")
+    let msg = err.to_string();
+    msg.contains("unsupported on mac native M1") || msg.contains("unsupported on mac native M2")
 }
 
 /// One request/response roundtrip on a fresh connection.

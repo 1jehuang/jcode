@@ -16,12 +16,22 @@ humans hand off through the Linux daemon's `focus` verb, never here.
 - `scripts/build.sh`: compile to `dist/hwatu-mac`.
 - `scripts/install.sh`: install binary + launchd plist, kickstart.
 
-## M1 verbs
+## M1/M2 verbs
 
 `ping` (reports `engine: wkwebview, transport: native, headless: true`
 plus `caps`), `open`, `list`, `close`, `eval`, `navigate`, `wait_load`,
-`snapshot`, `get_content`, `screenshot`, `check`. Everything else is an
-`err` naming the M1 set, so agents degrade cleanly to the relay daemon.
+`snapshot`, `get_content`, `screenshot`, `check`, plus M2 input verbs
+`click`, `type`, `scroll`, `press`. Everything else is an `err` naming
+what is missing, so agents degrade cleanly to the relay daemon.
+
+M2 input is JS-synthesized and therefore untrusted
+(`isTrusted === false`): click dispatches the full pointer sequence
+after scrollIntoView, type sets values through the native setter with
+`input`/`change` events (select/checkbox/contenteditable handled),
+scroll supports selector/to_y/by_pages with landing reports, press
+covers Tab/Enter/Escape/ArrowLeft/ArrowRight with DOM focus semantics.
+`trusted: true` is honestly rejected (needs compositor injection);
+use the relay for trusted input.
 
 ## Measured latency (2026-09-23, Mac17,8, n=10 warm, same method)
 
@@ -44,18 +54,14 @@ plus Docker/Xvfb hops. Page loads remain network-bound on both.
   (`EXC_BREAKPOINT` in `runInitializationCode` otherwise), hence the
   prewarm view at startup.
 
-## Known M1 gaps (fall back to relay)
+## Known gaps (fall back to relay)
 
-- No `click`/`type`/`scroll`/`press` yet (JS-synthesized input is next),
-  no `console`/`net` capture, no persistent profiles, no `motion`/`seek`
+- `trusted: true` input needs compositor injection; JS synthesis covers
+  the untrusted default the agent tool sends.
+- No `console`/`net` capture, no persistent profiles, no `motion`/`seek`
   (WAAPI seek renders correctly offscreen per probes; just unwired).
 - `check` with `shot_data` writes a daemon-side PNG path instead of
   returning inline base64 (fine locally; remote TCP needs the inline
   form).
-- Gap fallback is honest but narrow: a native "unsupported" err on an
-  input verb attempts the relay once, but window ids are daemon-scoped,
-  so input bound to a native window id still fails (relay answers
-  unknown window) and the original native err is surfaced. Full
-  input flows need M2 native input verbs, not routing tricks.
 - `motion.realtime` is degraded: rAF throttles to 0-1fps offscreen.
 - Windows are in-memory only; a daemon restart drops them.
