@@ -387,4 +387,199 @@ mod hwatu_live {
         .await
         .expect("close");
     }
+
+    /// Whole-surface pass: every mapped browser-tool action plus every
+    /// coverage verb, through the public Tool::execute interface, on
+    /// the daemon-side fixture. Requires HWATU_SOCKET and the fixture
+    /// server the daemon can reach at 127.0.0.1:8900.
+    #[tokio::test]
+    #[ignore = "needs a live hwatu daemon (HWATU_SOCKET) plus fixture on daemon-side 127.0.0.1:8900"]
+    async fn hwatu_live_whole_surface() {
+        let tool = BrowserTool::new();
+        let run = |args: serde_json::Value| {
+            let tool = BrowserTool::new();
+            async move { tool.execute(args, ctx()).await }
+        };
+
+        // open fixture headless
+        let out = run(json!({"action": "open", "browser": "hwatu", "url": "http://127.0.0.1:8900/index.html"}))
+            .await
+            .expect("open");
+        let wid = out.metadata.as_ref().unwrap()["window"]["id"]
+            .as_u64()
+            .expect("window id");
+        run(json!({"action": "wait", "browser": "hwatu", "window_id": wid}))
+            .await
+            .expect("wait_load");
+
+        // list_tabs
+        let out = run(json!({"action": "list_tabs", "browser": "hwatu"})).await.expect("list_tabs");
+        assert!(out.output.contains("index.html"), "list_tabs: {}", out.output);
+
+        // snapshot + interactables
+        let out = run(json!({"action": "snapshot", "browser": "hwatu", "window_id": wid}))
+            .await
+            .expect("snapshot");
+        assert!(out.output.contains("hello coverage"), "snapshot: {}", out.output);
+        run(json!({"action": "interactables", "browser": "hwatu", "window_id": wid}))
+            .await
+            .expect("interactables");
+
+        // get_content in all four formats
+        for (format, needle) in [
+            ("text", "hello coverage"),
+            ("html", "<h1>"),
+            ("title", "Coverage Fixture"),
+            ("links", "page2.html"),
+        ] {
+            let out = run(json!({"action": "get_content", "browser": "hwatu", "window_id": wid, "format": format}))
+                .await
+                .unwrap_or_else(|e| panic!("get_content {format}: {e}"));
+            assert!(out.output.contains(needle), "get_content {format}: {}", out.output);
+        }
+
+        // type + click + wait(selector) + press
+        run(json!({"action": "type", "browser": "hwatu", "window_id": wid,
+                   "selector": "#user", "text": "surface-test"}))
+            .await
+            .expect("type");
+        let out = run(json!({"action": "eval", "browser": "hwatu", "window_id": wid,
+                             "script": "return document.getElementById('user').value"}))
+            .await
+            .expect("eval");
+        assert!(out.output.contains("surface-test"), "typed value: {}", out.output);
+        run(json!({"action": "wait", "browser": "hwatu", "window_id": wid, "selector": "h1"}))
+            .await
+            .expect("wait selector");
+        run(json!({"action": "press", "browser": "hwatu", "window_id": wid, "key": "Tab"}))
+            .await
+            .expect("press");
+
+        // fill_form via the schema's fields shape (select + checkbox)
+        let out = run(json!({"action": "fill_form", "browser": "hwatu", "window_id": wid,
+                             "fields": [
+                                 {"selector": "#color", "value": "Green"},
+                                 {"selector": "#agree", "checked": true}
+                             ]}))
+            .await
+            .expect("fill_form");
+        assert!(out.output.contains("\"filled\": 2") || out.output.contains("\"filled\":2"),
+                "fill_form: {}", out.output);
+
+        // scroll (position + default)
+        run(json!({"action": "scroll", "browser": "hwatu", "window_id": wid, "position": "bottom"}))
+            .await
+            .expect("scroll bottom");
+        run(json!({"action": "scroll", "browser": "hwatu", "window_id": wid}))
+            .await
+            .expect("scroll page");
+
+        // upload into the hidden file input (daemon-side path)
+        run(json!({"action": "upload", "browser": "hwatu", "window_id": wid,
+                   "selector": "#hidden-input", "path": "/tmp/up.txt"}))
+            .await
+            .expect("upload");
+        let out = run(json!({"action": "eval", "browser": "hwatu", "window_id": wid,
+                             "script": "return document.getElementById('hidden-input').files.length"}))
+            .await
+            .expect("upload check");
+        assert!(out.output.contains('1'), "upload landed: {}", out.output);
+
+        // list_frames on the two-origin fixture
+        run(json!({"action": "goto", "browser": "hwatu", "window_id": wid,
+                   "url": "http://127.0.0.1:8900/frames.html"}))
+            .await
+            .expect("goto frames");
+        let out = run(json!({"action": "list_frames", "browser": "hwatu", "window_id": wid}))
+            .await
+            .expect("list_frames");
+        assert!(out.output.contains("\"accessible\": true") || out.output.contains("\"accessible\":true"),
+                "frames same-origin: {}", out.output);
+        assert!(out.output.contains("\"accessible\": false") || out.output.contains("\"accessible\":false"),
+                "frames cross-origin: {}", out.output);
+
+        // coverage verbs through provider_command: drop_file, fork,
+        // list_forks, try_until, scout, list_downloads, fill_login otp
+        run(json!({"action": "goto", "browser": "hwatu", "window_id": wid,
+                   "url": "http://127.0.0.1:8900/index.html"}))
+            .await
+            .expect("goto back");
+        let out = run(json!({"action": "provider_command", "browser": "hwatu",
+                             "provider_action": "drop_file",
+                             "params": {"id": wid, "selector": "#dropzone", "path": "/tmp/dp.txt"}}))
+            .await
+            .expect("drop_file");
+        assert!(out.output.contains("dp.txt"), "drop_file: {}", out.output);
+
+        let out = run(json!({"action": "provider_command", "browser": "hwatu",
+                             "provider_action": "fork",
+                             "params": {"id": wid, "name": "surface-fork"}}))
+            .await
+            .expect("fork");
+        assert!(out.output.contains("surface-fork"), "fork: {}", out.output);
+        let out = run(json!({"action": "provider_command", "browser": "hwatu",
+                             "provider_action": "list_forks", "params": {}}))
+            .await
+            .expect("list_forks");
+        assert!(out.output.contains("surface-fork"), "list_forks: {}", out.output);
+        let fork_id = out.metadata.as_ref().unwrap()["value"]["forks"][0]["id"]
+            .as_u64()
+            .expect("fork id");
+        run(json!({"action": "provider_command", "browser": "hwatu",
+                   "provider_action": "close", "params": {"id": fork_id}}))
+            .await
+            .expect("close fork");
+
+        let out = run(json!({"action": "provider_command", "browser": "hwatu",
+                             "provider_action": "try_until",
+                             "params": {"id": wid, "alternatives": [
+                                 {"cmd": "click", "selector": "#missing"},
+                                 {"cmd": "expect", "selector": "h1"}
+                             ]}}))
+            .await
+            .expect("try_until");
+        assert!(out.output.contains("\"success\": true") || out.output.contains("\"success\":true"),
+                "try_until: {}", out.output);
+
+        let out = run(json!({"action": "provider_command", "browser": "hwatu",
+                             "provider_action": "scout",
+                             "params": {"url": "http://127.0.0.1:8900/index.html", "max_pages": 2}}))
+            .await
+            .expect("scout");
+        assert!(out.output.contains("visited"), "scout: {}", out.output);
+
+        let out = run(json!({"action": "provider_command", "browser": "hwatu",
+                             "provider_action": "list_downloads", "params": {}}))
+            .await
+            .expect("list_downloads");
+        assert!(out.output.contains("downloads") || out.metadata.is_some(),
+                "list_downloads: {}", out.output);
+
+        let out = run(json!({"action": "provider_command", "browser": "hwatu",
+                             "provider_action": "fill_login",
+                             "params": {"id": wid, "kind": "otp"}}))
+            .await
+            .expect("fill_login otp");
+        assert!(out.output.contains("filled"), "fill_login: {}", out.output);
+        let out = run(json!({"action": "eval", "browser": "hwatu", "window_id": wid,
+                             "script": "return document.getElementById('otp').value"}))
+            .await
+            .expect("otp landed");
+        assert!(out.output.contains("123456"), "otp value: {}", out.output);
+
+        // the verification moat through the same public interface:
+        // one-call check with screenshot
+        let out = run(json!({"action": "provider_command", "browser": "hwatu",
+                             "provider_action": "check",
+                             "params": {"url": "http://127.0.0.1:8900/page3.html", "shot_data": true}}))
+            .await
+            .expect("check");
+        assert!(out.output.contains("Page Three") || out.output.contains("page3"),
+                "check: {}", out.output);
+
+        run(json!({"action": "provider_command", "browser": "hwatu",
+                   "provider_action": "close", "params": {"id": wid}}))
+            .await
+            .expect("close");
+    }
 }
