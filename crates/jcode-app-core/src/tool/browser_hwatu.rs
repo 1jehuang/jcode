@@ -1,8 +1,9 @@
 //! Hwatu browser provider: drives the hwatu daemon (headless WebKit)
 //! over its newline-delimited JSON Unix socket. No focus is ever
-//! stolen: hwatu windows are headless by construction, and promotion
-//! to a visible window only happens through hwatu's own handoff
-//! machinery when a human factor is genuinely required.
+//! stolen: hwatu windows are headless by construction. Promotion to a
+//! visible window only happens through the Linux relay's queued handoff
+//! when a human factor is genuinely required; the native macOS daemon
+//! has no focus verb at all and answers auth pages as data.
 //!
 //! Selection: `browser: "hwatu"` forces this provider; `auto` prefers
 //! it whenever a daemon socket answers a ping (or `hwatu`/`hwatud` is
@@ -606,6 +607,21 @@ pub fn hwatu_request(
             }
             req.insert("data".into(), json!(true));
             title = "screenshot".into();
+        }
+        "console" => {
+            req.insert("cmd".into(), json!("console"));
+            if let Some(id) = id {
+                req.insert("id".into(), json!(id));
+            }
+            if input.clear.unwrap_or(false) {
+                req.insert("clear".into(), json!(true));
+            }
+            if let Some(limit) = input.limit {
+                if let Ok(n) = u64::try_from(limit) {
+                    req.insert("limit".into(), json!(n));
+                }
+            }
+            title = "console".into();
         }
         "scroll" => {
             req.insert("cmd".into(), json!("scroll"));

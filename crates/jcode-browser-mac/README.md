@@ -1,11 +1,13 @@
-# jcode-browser-mac: native macOS hwatu daemon (M1)
+# jcode-browser-mac: native macOS hwatu daemon (M1 read path, M2 input)
 
 Offscreen `WKWebView` speaking the same newline-delimited JSON socket
 protocol as Linux `hwatud`, so jcode's `browser_hwatu` provider routes to
 it with zero protocol changes. Headless by construction: activation
 policy `.prohibited`, every window a borderless `NSWindow` at
-(-10000,-10000) never ordered front. There is no focus/hand-off path;
-humans hand off through the Linux daemon's `focus` verb, never here.
+(-10000,-10000) never ordered front. There is no focus/hand-off verb;
+a page that needs a human (MIT Touchstone, CAPTCHA, Duo) is answered
+with the SSO/login page as data, and the human completes auth in their
+own browser or through the Linux relay's `focus` verb, never here.
 
 ## Layout
 
@@ -16,13 +18,14 @@ humans hand off through the Linux daemon's `focus` verb, never here.
 - `scripts/build.sh`: compile to `dist/hwatu-mac`.
 - `scripts/install.sh`: install binary + launchd plist, kickstart.
 
-## M1/M2 verbs
+## M1/M2/M3 verbs
 
 `ping` (reports `engine: wkwebview, transport: native, headless: true`
 plus `caps`), `open`, `list`, `close`, `eval`, `navigate`, `wait_load`,
-`snapshot`, `get_content`, `screenshot`, `check`, plus M2 input verbs
-`click`, `type`, `scroll`, `press`. Everything else is an `err` naming
-what is missing, so agents degrade cleanly to the relay daemon.
+`snapshot`, `get_content`, `screenshot`, `check`, M2 input verbs
+`click`, `type`, `scroll`, `press`, and M3 `console`. Everything else is
+an `err` naming what is missing, so agents degrade cleanly to the relay
+daemon.
 
 M2 input is JS-synthesized and therefore untrusted
 (`isTrusted === false`): click dispatches the full pointer sequence
@@ -32,6 +35,13 @@ scroll supports selector/to_y/by_pages with landing reports, press
 covers Tab/Enter/Escape/ArrowLeft/ArrowRight with DOM focus semantics.
 `trusted: true` is honestly rejected (needs compositor injection);
 use the relay for trusted input.
+
+M3 console capture closes the verify loop: a document-start user script
+wraps `console.*` and listens for errors/unhandled rejections, posting
+to a per-window 500-entry buffer; navigation failures and HTTP >= 400
+come from the navigation delegate. `clear` drains, `limit` tails. The
+jcode browser tool exposes it as first-class `action: console`
+(hwatu-only; Firefox errors honestly).
 
 ## Measured latency (2026-09-23, Mac17,8, n=10 warm, same method)
 
@@ -58,10 +68,20 @@ plus Docker/Xvfb hops. Page loads remain network-bound on both.
 
 - `trusted: true` input needs compositor injection; JS synthesis covers
   the untrusted default the agent tool sends.
-- No `console`/`net` capture, no persistent profiles, no `motion`/`seek`
+- No `net` capture, no persistent profiles, no `motion`/`seek`
   (WAAPI seek renders correctly offscreen per probes; just unwired).
 - `check` with `shot_data` writes a daemon-side PNG path instead of
   returning inline base64 (fine locally; remote TCP needs the inline
   form).
 - `motion.realtime` is degraded: rAF throttles to 0-1fps offscreen.
 - Windows are in-memory only; a daemon restart drops them.
+
+## Proven boundary: canvas.mit.edu (2026-09-23)
+
+Public pages work headless in one call: `check` on canvas.mit.edu
+returns the login page title plus link structure as JSON, no window.
+Clicking the MIT Students entry drives the flow natively to the
+Touchstone SSO landing (`Touchstone@MIT : Please Authenticate`), where
+headless ends: personal certificates are retired and auth needs the
+human. Authenticated Canvas remains relay plus human cert flow or a
+logged-in profile, which does not exist yet on native.

@@ -42,6 +42,7 @@ fn snapshot_maps_to_annotated_get_content() {
         position: None,
         behavior: None,
         timeout_ms: None,
+        limit: None,
         path: None,
         fields: None,
         scroll_to: None,
@@ -84,6 +85,7 @@ fn eval_maps_script_and_page_world() {
         position: None,
         behavior: None,
         timeout_ms: None,
+        limit: None,
         path: None,
         fields: None,
         scroll_to: None,
@@ -124,6 +126,7 @@ fn interactables_maps_to_bridge_action() {
         position: None,
         behavior: None,
         timeout_ms: None,
+        limit: None,
         path: None,
         fields: None,
         scroll_to: None,
@@ -613,6 +616,7 @@ fn hwatu_open_forces_headless() {
         position: None,
         behavior: None,
         timeout_ms: None,
+        limit: None,
         path: None,
         fields: None,
         scroll_to: None,
@@ -651,6 +655,7 @@ fn hwatu_raw_open_cannot_override_mode() {
         position: None,
         behavior: None,
         timeout_ms: None,
+        limit: None,
         path: None,
         fields: None,
         scroll_to: None,
@@ -689,6 +694,7 @@ fn hwatu_rejects_focus_stealing_verbs() {
             position: None,
             behavior: None,
             timeout_ms: None,
+        limit: None,
             path: None,
             fields: None,
             scroll_to: None,
@@ -729,6 +735,7 @@ fn hwatu_rejects_immediate_handoff() {
         position: None,
         behavior: None,
         timeout_ms: None,
+        limit: None,
         path: None,
         fields: None,
         scroll_to: None,
@@ -768,6 +775,7 @@ fn hwatu_nested_batch_open_forced_headless() {
         position: None,
         behavior: None,
         timeout_ms: None,
+        limit: None,
         path: None,
         fields: None,
         scroll_to: None,
@@ -805,6 +813,7 @@ fn hwatu_nested_batch_rejects_focus() {
         position: None,
         behavior: None,
         timeout_ms: None,
+        limit: None,
         path: None,
         fields: None,
         scroll_to: None,
@@ -839,4 +848,47 @@ fn hwatu_gap_verbs_are_input_only() {
     assert!(!is_native_gap_err(&dead));
     let page: anyhow::Error = anyhow::anyhow!("hwatu: click matched 0 elements");
     assert!(!is_native_gap_err(&page));
+}
+
+#[test]
+fn hwatu_console_maps_clear_and_limit() {
+    let input = BrowserInput {
+        action: "console".into(),
+        browser: Some("hwatu".into()),
+        provider_action: None,
+        params: None,
+        url: None,
+        tab_id: None,
+        window_id: Some(3),
+        frame_id: None,
+        all_frames: None,
+        selector: None,
+        text: None,
+        contains: None,
+        script: None,
+        key: None,
+        x: None,
+        y: None,
+        format: None,
+        wait: None,
+        new_tab: None,
+        focus: None,
+        clear: Some(true),
+        submit: None,
+        page_world: None,
+        position: None,
+        behavior: None,
+        timeout_ms: None,
+        limit: Some(10),
+        path: None,
+        fields: None,
+        scroll_to: None,
+    };
+    let (req, title) =
+        crate::tool::browser_hwatu::hwatu_request("console", &input).unwrap();
+    assert_eq!(req["cmd"], "console");
+    assert_eq!(req["id"], 3);
+    assert_eq!(req["clear"], true);
+    assert_eq!(req["limit"], 10);
+    assert_eq!(title, "console");
 }

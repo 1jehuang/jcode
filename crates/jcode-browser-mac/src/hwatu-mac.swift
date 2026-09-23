@@ -19,14 +19,104 @@ let build = "mac-m1"
 final class NavDelegate: NSObject, WKNavigationDelegate {
     var onFinish: (() -> Void)?
     var onFail: ((String) -> Void)?
+    var wid: UInt64 = 0
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) { onFinish?() }
     func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) {
+        appendNetworkErr(wid: wid, text: "navigation failed: \(e.localizedDescription)",
+                         page: w.url?.absoluteString ?? "")
         onFail?(e.localizedDescription)
     }
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
+        appendNetworkErr(wid: wid, text: "navigation failed: \(e.localizedDescription)",
+                         page: w.url?.absoluteString ?? "")
         onFail?(e.localizedDescription)
     }
+    func webView(_ w: WKWebView, decidePolicyFor r: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if let resp = r.response as? HTTPURLResponse, resp.statusCode >= 400 {
+            appendNetworkErr(wid: wid, text: "HTTP \(resp.statusCode) \(resp.url?.absoluteString ?? "")",
+                             page: w.url?.absoluteString ?? "")
+        }
+        decisionHandler(.allow)
+    }
 }
+
+/// Append a network-level failure from outside the message handler.
+/// Always called on main (delegate callbacks are main-thread).
+func appendNetworkErr(wid: UInt64, text: String, page: String) {
+    var buf = consoleLog[wid] ?? []
+    buf.append(ConsoleEntry(kind: "network", level: "error", text: text, page: page))
+    if buf.count > 500 { buf.removeFirst(buf.count - 500) }
+    consoleLog[wid] = buf
+}
+
+/// One console/error entry per window. Appended on the main thread by the
+/// script message handler; read via mainSync. Bounded at 500 entries.
+struct ConsoleEntry {
+    let kind: String
+    let level: String
+    let text: String
+    let page: String
+    func dict() -> [String: Any] {
+        ["kind": kind, "level": level, "text": text, "page": page]
+    }
+}
+
+var consoleLog: [UInt64: [ConsoleEntry]] = [:]
+
+/// Routes page console/error messages to the owning window's buffer.
+/// The window id is captured per view at creation.
+final class ConsoleHandler: NSObject, WKScriptMessageHandler {
+    let wid: UInt64
+    init(_ wid: UInt64) { self.wid = wid }
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        guard let body = m.body as? [String: Any] else { return }
+        let page = (m.webView?.url?.absoluteString) ?? ""
+        var buf = consoleLog[wid] ?? []
+        buf.append(ConsoleEntry(
+            kind: (body["kind"] as? String) ?? "console",
+            level: (body["level"] as? String) ?? "log",
+            text: (body["text"] as? String) ?? "",
+            page: page))
+        if buf.count > 500 { buf.removeFirst(buf.count - 500) }
+        consoleLog[wid] = buf
+    }
+}
+
+/// Injected at document start, before any page code runs. Wraps
+/// console.* and captures errors/rejections; posts to the native handler.
+/// Deliberately stringifies args (structured-clone would cross the bridge
+/// as opaque); 4KB cap per entry keeps the buffer bounded.
+let consoleScript = """
+(function() {
+  if (window.__hwatu_console) return;
+  window.__hwatu_console = true;
+  function send(kind, level, text) {
+    try { window.webkit.messageHandlers.hwatuConsole.postMessage(
+      {kind: kind, level: level, text: String(text).slice(0, 4096)}); } catch (e) {}
+  }
+  function fmt(args) {
+    return args.map(function(a) {
+      if (typeof a === 'string') return a;
+      try { return JSON.stringify(a); } catch (e) { return String(a); }
+    }).join(' ');
+  }
+  ['log','info','warn','error','debug'].forEach(function(m) {
+    var orig = console[m];
+    console[m] = function() {
+      send('console', m === 'warn' ? 'warn' : (m === 'error' ? 'error' : 'log'), fmt([].slice.call(arguments)));
+      return orig.apply(console, arguments);
+    };
+  });
+  window.addEventListener('error', function(e) {
+    send('exception', 'error', (e.message || 'script error') + (e.filename ? ' @ ' + e.filename + ':' + e.lineno : ''));
+  });
+  window.addEventListener('unhandledrejection', function(e) {
+    var r = e.reason;
+    send('exception', 'error', 'unhandled rejection: ' + (r && r.stack ? r.stack : (r ? String(r).slice(0, 1000) : 'unknown')));
+  });
+})();
+"""
 
 /// Run `work` on the main thread and block for its result. The main
 /// runloop stays free (app.run drives it), so WebKit IPC, navigation
@@ -79,17 +169,26 @@ func info(_ id: UInt64) -> [String: Any] {
             "suspended": false, "mode": "headless"]
 }
 
-func makeView() -> (WKWebView, NavDelegate) {
-    let view = WKWebView(frame: NSMakeRect(0, 0, 1024, 768))
+func makeView(wid: UInt64) -> (WKWebView, NavDelegate) {
+    let cfg = WKWebViewConfiguration()
+    let script = WKUserScript(source: consoleScript,
+                              injectionTime: .atDocumentStart,
+                              forMainFrameOnly: false)
+    cfg.userContentController.addUserScript(script)
+    let console = ConsoleHandler(wid)
+    cfg.userContentController.add(console, name: "hwatuConsole")
+    let view = WKWebView(frame: NSMakeRect(0, 0, 1024, 768), configuration: cfg)
     let d = NavDelegate()
+    d.wid = wid
     view.navigationDelegate = d
     let win = NSWindow(contentRect: NSMakeRect(-10000, -10000, 1024, 768),
                        styleMask: [.borderless], backing: .buffered, defer: false)
     win.contentView = view
     // orderBack keeps it in the hierarchy (JS runs) without ever mapping.
     win.orderBack(nil)
-    // Retain the window via the view's window association for process life.
+    // Retain the window and handler via the view for process life.
     objc_setAssociatedObject(view, "hwatu-win", win, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    objc_setAssociatedObject(view, "hwatu-console", console, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     return (view, d)
 }
 
@@ -189,11 +288,11 @@ func handle(_ req: [String: Any]) -> String {
                               "caps": ["ping", "open", "list", "close", "eval",
                                        "navigate", "wait_load", "snapshot",
                                        "get_content", "screenshot", "check",
-                                       "click", "type", "scroll", "press"]])
+                                       "click", "type", "scroll", "press", "console"]])
     case "open":
-        let pair: (WKWebView, NavDelegate) = mainSync { makeView() }
-        let (view, d) = pair
         let wid = nextId; nextId += 1
+        let pair: (WKWebView, NavDelegate) = mainSync { makeView(wid: wid) }
+        let (view, d) = pair
         windows[wid] = Window(id: wid, view: view, delegate: d)
         if let url = req["url"] as? String, !url.isEmpty {
             let u = url
@@ -206,6 +305,7 @@ func handle(_ req: [String: Any]) -> String {
     case "close":
         guard let id = id, windows[id] != nil else { return jsonError("unknown window") }
         windows.removeValue(forKey: id)
+        mainSync { consoleLog.removeValue(forKey: id); return () }
         return jsonOk()
     case "eval":
         guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
@@ -269,9 +369,9 @@ func handle(_ req: [String: Any]) -> String {
     case "check":
         // One-roundtrip verify: open headless, load, eval, shot, close.
         guard let url = req["url"] as? String else { return jsonError("check needs url") }
-        let pair: (WKWebView, NavDelegate) = mainSync { makeView() }
-        let (view, d) = pair
         let wid = nextId; nextId += 1
+        let pair: (WKWebView, NavDelegate) = mainSync { makeView(wid: wid) }
+        let (view, d) = pair
         windows[wid] = Window(id: wid, view: view, delegate: d)
         mainSync { _ = view.load(URLRequest(url: URL(string: url)!)) }
         var w = windows[wid]!
@@ -475,8 +575,23 @@ func handle(_ req: [String: Any]) -> String {
         let (pv, perr) = runJS(w.view, pressJS, timeoutMs: timeout)
         if let perr = perr { return jsonError(perr) }
         return jsonOk(value: (pv as? [String: Any]) ?? ["pressed": kl])
+    case "console":
+        // M3: entries captured from document start by the injected
+        // wrapper (console.*, exceptions, unhandled rejections).
+        // `clear` drains; `limit` tails. Matches Linux shape.
+        guard let id = id, windows[id] != nil else { return jsonError("unknown window") }
+        let clear = ((req["clear"] as? Bool) == true) || ((req["clear"] as? NSNumber)?.boolValue == true)
+        let limit = (req["limit"] as? NSNumber)?.intValue
+        var entries: [[String: Any]] = mainSync {
+            (consoleLog[id] ?? []).map { $0.dict() }
+        }
+        if let limit = limit, limit >= 0, entries.count > limit {
+            entries = Array(entries.suffix(limit))
+        }
+        if clear { mainSync { consoleLog[id] = []; return () } }
+        return jsonOk(value: entries)
     default:
-        return jsonError("unsupported on mac native M2: \(cmd) (input is JS-synthesized/untrusted; console/net/motion/seek/profiles unwired)")
+        return jsonError("unsupported on mac native M2: \(cmd) (input is JS-synthesized/untrusted; net/motion/seek/profiles unwired)")
     }
 }
 
@@ -546,6 +661,6 @@ app.setActivationPolicy(.prohibited)
 // Pre-warm WebKit on the main thread: the first WKWebView init must run
 // on main (EXC_BREAKPOINT in runInitializationCode otherwise), and ping
 // never creates a view, so a first open would otherwise init off-main.
-let (_warmView, _) = makeView()
+let (_warmView, _) = makeView(wid: 0)
 DispatchQueue.global().async { serve() }
 app.run()

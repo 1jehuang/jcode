@@ -75,6 +75,8 @@ pub(crate) struct BrowserInput {
     #[serde(default)]
     pub(crate) timeout_ms: Option<u64>,
     #[serde(default)]
+    pub(crate) limit: Option<i64>,
+    #[serde(default)]
     pub(crate) path: Option<String>,
     #[serde(default)]
     pub(crate) fields: Option<Vec<BrowserField>>,
@@ -231,7 +233,7 @@ impl Tool for BrowserTool {
                     "status", "setup", "list_tabs", "new_tab", "select_tab", "get_active_tab",
                     "list_frames", "open", "snapshot", "get_content", "interactables", "click", "type",
                     "fill_form", "select", "wait", "screenshot", "eval", "scroll", "upload",
-                    "press", "provider_command"
+                    "press", "console", "provider_command"
                 ],
                 "description": "Action. Check 'status' first; run 'setup' only when the bridge is not ready."
             }),
@@ -283,6 +285,7 @@ impl Tool for BrowserTool {
             ("position", json!({"type": "string"})),
             ("behavior", json!({"type": "string"})),
             ("timeout_ms", json!({"type": "integer"})),
+            ("limit", json!({"type": "integer"})),
             ("path", json!({"type": "string"})),
         ] {
             properties.insert(name.into(), schema);
@@ -593,6 +596,9 @@ fn bridge_request(action: &str, input: &BrowserInput) -> Result<(String, Value, 
         "scroll" => "scroll",
         "upload" => "uploadFile",
         "press" => "evaluate",
+        "console" => anyhow::bail!(
+            "console capture is a hwatu-only action; use browser: \"hwatu\""
+        ),
         "provider_command" => input.provider_action.as_deref().ok_or_else(|| {
             anyhow::anyhow!("provider_action is required when action='provider_command'")
         })?,
