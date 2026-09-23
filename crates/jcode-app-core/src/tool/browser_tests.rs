@@ -811,3 +811,32 @@ fn hwatu_nested_batch_rejects_focus() {
     };
     assert!(crate::tool::browser_hwatu::hwatu_request("provider_command", &input).is_err());
 }
+
+#[test]
+fn hwatu_gap_verbs_are_input_only() {
+    use crate::tool::browser_hwatu::{is_gap_verb, is_native_gap_err};
+    for verb in [
+        "click",
+        "type",
+        "fill_form",
+        "press",
+        "paste",
+        "upload",
+        "drop_file",
+        "scroll",
+    ] {
+        assert!(is_gap_verb(verb), "{verb} should be a gap verb");
+    }
+    for verb in [
+        "open", "eval", "snapshot", "screenshot", "check", "navigate", "list",
+    ] {
+        assert!(!is_gap_verb(verb), "{verb} must not route gap fallback");
+    }
+    let gap: anyhow::Error =
+        anyhow::anyhow!("hwatu: unsupported on mac native M1: click (use open/eval/...)");
+    assert!(is_native_gap_err(&gap));
+    let dead: anyhow::Error = anyhow::anyhow!("hwatu daemon not reachable at /tmp/x");
+    assert!(!is_native_gap_err(&dead));
+    let page: anyhow::Error = anyhow::anyhow!("hwatu: click matched 0 elements");
+    assert!(!is_native_gap_err(&page));
+}

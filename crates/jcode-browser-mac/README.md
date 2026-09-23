@@ -23,6 +23,16 @@ plus `caps`), `open`, `list`, `close`, `eval`, `navigate`, `wait_load`,
 `snapshot`, `get_content`, `screenshot`, `check`. Everything else is an
 `err` naming the M1 set, so agents degrade cleanly to the relay daemon.
 
+## Measured latency (2026-09-23, Mac17,8, n=10 warm, same method)
+
+| verb | native (`~/.hwatu/hwatu.sock`) | relay (`/tmp/hwatu-501.sock` via Docker) |
+|---|---|---|
+| `eval` | median 0.3ms | median 39.2ms |
+| `snapshot` | median 0.6ms | median 31.8ms |
+
+The gap is transport, not engine: direct Unix socket versus socat relay
+plus Docker/Xvfb hops. Page loads remain network-bound on both.
+
 ## Threading (load-bearing)
 
 - The socket accept loop runs on a GCD worker; `handle()` runs there.
@@ -36,11 +46,16 @@ plus `caps`), `open`, `list`, `close`, `eval`, `navigate`, `wait_load`,
 
 ## Known M1 gaps (fall back to relay)
 
-- `check` with `shot_data` writes a daemon-side PNG path instead of
-  returning inline base64 (fine locally; remote TCP needs the inline
-  form).
 - No `click`/`type`/`scroll`/`press` yet (JS-synthesized input is next),
   no `console`/`net` capture, no persistent profiles, no `motion`/`seek`
   (WAAPI seek renders correctly offscreen per probes; just unwired).
+- `check` with `shot_data` writes a daemon-side PNG path instead of
+  returning inline base64 (fine locally; remote TCP needs the inline
+  form).
+- Gap fallback is honest but narrow: a native "unsupported" err on an
+  input verb attempts the relay once, but window ids are daemon-scoped,
+  so input bound to a native window id still fails (relay answers
+  unknown window) and the original native err is surfaced. Full
+  input flows need M2 native input verbs, not routing tricks.
 - `motion.realtime` is degraded: rAF throttles to 0-1fps offscreen.
 - Windows are in-memory only; a daemon restart drops them.

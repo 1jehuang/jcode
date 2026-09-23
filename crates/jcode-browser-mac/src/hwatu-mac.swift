@@ -94,7 +94,10 @@ func makeView() -> (WKWebView, NavDelegate) {
 }
 
 /// Block (off the main thread) until the window's load settles.
-/// Delegate callbacks fire on the free main runloop and wake us.
+/// Delegate callbacks fire on the free main runloop and wake us. The
+/// hook install and the settled recheck run atomically on main, so a
+/// load that finishes between the early check and the hook cannot be
+/// missed: the recheck sees isLoading == false and wakes immediately.
 func waitForLoad(_ w: Window, timeoutMs: Int) -> Bool {
     if mainSync({ !w.view.isLoading }) && w.lastLoaded { return true }
     let sem = DispatchSemaphore(value: 0)
@@ -105,8 +108,10 @@ func waitForLoad(_ w: Window, timeoutMs: Int) -> Bool {
         let prevFail = d.onFail
         d.onFinish = { d.onFinish = prevFinish; d.onFail = prevFail; sem.signal() }
         d.onFail = { msg in failed = msg; d.onFinish = prevFinish; d.onFail = prevFail; sem.signal() }
-        // If the load already settled between the check and the hook, wake now.
-        if !w.view.isLoading && w.lastLoaded { sem.signal() }
+        // Atomic with the hook install: a load that settled in the gap
+        // wakes now instead of sleeping the full timeout. lastLoaded is
+        // not required here; isLoading == false means settled.
+        if !w.view.isLoading { sem.signal() }
     })
     let ok = sem.wait(timeout: .now() + .milliseconds(timeoutMs)) == .success
     let settled = mainSync({ !w.view.isLoading })
@@ -191,7 +196,7 @@ func handle(_ req: [String: Any]) -> String {
         windows[wid] = Window(id: wid, view: view, delegate: d)
         if let url = req["url"] as? String, !url.isEmpty {
             let u = url
-            mainSync { view.load(URLRequest(url: URL(string: u)!)) }
+            mainSync { _ = view.load(URLRequest(url: URL(string: u)!)) }
         }
         // mode is forced headless client-side; ignore anything else.
         return jsonOk(window: info(wid))
@@ -210,7 +215,7 @@ func handle(_ req: [String: Any]) -> String {
     case "navigate":
         guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
         guard let url = req["url"] as? String else { return jsonError("navigate needs url") }
-        mainSync { w.view.load(URLRequest(url: URL(string: url)!)) }
+        mainSync { _ = w.view.load(URLRequest(url: URL(string: url)!)) }
         var mw = w; mw.lastLoaded = false; windows[id] = mw
         let ok = waitForLoad(mw, timeoutMs: timeout)
         if ok { var done = mw; done.lastLoaded = true; windows[id] = done }
@@ -222,11 +227,15 @@ func handle(_ req: [String: Any]) -> String {
         return jsonOk()
     case "snapshot":
         guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
+        let (sv, _) = runJS(w.view, "({y: window.scrollY, max_y: Math.max(0, document.body ? document.body.scrollHeight - window.innerHeight : 0)})", timeoutMs: 5000)
+        let sd = sv as? [String: Any]
+        let sy = (sd?["y"] as? NSNumber)?.doubleValue ?? 0
+        let smax = (sd?["max_y"] as? NSNumber)?.doubleValue ?? 0
         return jsonOk(value: ["url": w.view.url?.absoluteString ?? "",
                               "title": w.view.title ?? "",
                               "text": snapshotText(w.view),
                               "interactables": interactables(w.view),
-                              "scroll": ["y": 0, "max_y": 0]])
+                              "scroll": ["y": sy, "max_y": smax]])
     case "get_content":
         guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
         let format = (req["format"] as? String) ?? "text"
@@ -263,7 +272,7 @@ func handle(_ req: [String: Any]) -> String {
         let (view, d) = pair
         let wid = nextId; nextId += 1
         windows[wid] = Window(id: wid, view: view, delegate: d)
-        mainSync { view.load(URLRequest(url: URL(string: url)!)) }
+        mainSync { _ = view.load(URLRequest(url: URL(string: url)!)) }
         var w = windows[wid]!
         let ok = waitForLoad(w, timeoutMs: timeout)
         w.lastLoaded = ok; windows[wid] = w

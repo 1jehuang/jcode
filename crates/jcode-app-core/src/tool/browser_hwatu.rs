@@ -19,9 +19,11 @@ use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
+use tokio::sync::Mutex;
 
 /// Where the hwatu daemon listens. Mirrors hwatu-ipc's resolution:
 /// `HWATU_SOCKET` overrides, then `$XDG_RUNTIME_DIR/hwatu.sock`, then
@@ -198,26 +200,105 @@ fn sanitize_nested(req: &mut Map<String, Value>, key: &str) -> Result<()> {
     Ok(())
 }
 
+/// The endpoint that answered most recently. Window ids are only valid
+/// on the daemon that issued them, so once a session is live every
+/// request stays on that daemon instead of re-resolving per call.
+static LIVE_ENDPOINT: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+
+fn live_store() -> &'static Mutex<Option<PathBuf>> {
+    LIVE_ENDPOINT.get_or_init(|| Mutex::new(None))
+}
+
+async fn sticky_endpoint() -> Option<PathBuf> {
+    live_store().lock().await.clone()
+}
+
+async fn remember_live(path: PathBuf) {
+    *live_store().lock().await = Some(path);
+}
+
+/// True when this error is the native M1 daemon declining an
+/// unimplemented verb, as opposed to a dead socket or a real
+/// page-level failure.
+pub(crate) fn is_native_gap_err(err: &anyhow::Error) -> bool {
+    err.to_string().contains("unsupported on mac native M1")
+}
+
 /// One request/response roundtrip on a fresh connection.
-/// Tries the preferred endpoint first, then any other answering
-/// endpoint (native before relay on macOS). Headless is enforced at
-/// request-build time, so fallback never changes visibility.
+/// Uses the sticky live endpoint when one is set (window ids are only
+/// valid on the daemon that issued them); otherwise the preferred
+/// endpoint, then gap fallback: verbs the native M1 daemon does not
+/// implement yet (click/type/press/input) retry once on the relay.
+/// Headless is enforced at request-build time, so the hop never
+/// changes visibility.
 async fn transact(request: Value) -> Result<Value> {
+    let cmd = request
+        .get("cmd")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if let Some(path) = sticky_endpoint().await {
+        match transact_path(&path, &request).await {
+            Ok(value) => return Ok(value),
+            Err(e) => {
+                // Sticky endpoint died mid-session; forget it so the
+                // next call re-resolves instead of failing forever.
+                // Native-gap errs also clear sticky so the retry below
+                // can hop to the relay for input verbs.
+                let gap_retry = is_gap_verb(&cmd) && is_native_gap_err(&e);
+                *live_store().lock().await = None;
+                if !gap_retry {
+                    return Err(e);
+                }
+                for candidate in endpoints() {
+                    if candidate.path == path || candidate.transport == "native" {
+                        continue;
+                    }
+                    if let Ok(value) = transact_path(&candidate.path, &request).await {
+                        return Ok(value);
+                    }
+                }
+                return Err(e);
+            }
+        }
+    }
     let first = endpoint();
     match transact_path(&first.path, &request).await {
-        Ok(value) => Ok(value),
+        Ok(value) => {
+            remember_live(first.path.clone()).await;
+            Ok(value)
+        }
         Err(first_err) => {
-            for candidate in endpoints() {
-                if candidate.path == first.path {
-                    continue;
-                }
-                if let Ok(value) = transact_path(&candidate.path, &request).await {
-                    return Ok(value);
+            // Gap fallback: native M1 is alive but lacks input verbs
+            // (deterministic err message, no extra probe roundtrip).
+            // Anything else (dead socket, real page error) returns
+            // immediately so relay state never mixes silently.
+            let gap = first.transport == "native"
+                && is_gap_verb(&cmd)
+                && is_native_gap_err(&first_err);
+            if gap {
+                for candidate in endpoints() {
+                    if candidate.path == first.path || candidate.transport == "native" {
+                        continue;
+                    }
+                    if let Ok(value) = transact_path(&candidate.path, &request).await {
+                        return Ok(value);
+                    }
                 }
             }
             Err(first_err)
         }
     }
+}
+
+/// Verbs the native M1 daemon will not implement yet: real input events.
+/// Everything else either exists natively or is self-contained enough
+/// that the daemon's own err is the honest answer.
+pub(crate) fn is_gap_verb(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "click" | "type" | "fill_form" | "press" | "paste" | "upload" | "drop_file" | "scroll"
+    )
 }
 
 async fn transact_path(path: &PathBuf, request: &Value) -> Result<Value> {
@@ -271,11 +352,34 @@ async fn first_answering() -> Option<Endpoint> {
     None
 }
 
-/// Spawn the daemon via the hwatu CLI if the socket is dead and the
-/// binary exists. Returns a human-readable setup note.
+/// Spawn the daemon if no socket answers. On macOS the native
+/// launchd service is kickstarted first (it owns the preferred
+/// socket); otherwise the hwatu CLI spawns the Linux daemon.
+/// Returns a human-readable setup note.
 pub async fn ensure_daemon() -> Result<Option<String>> {
     if daemon_alive().await {
         return Ok(None);
+    }
+    // A remembered endpoint whose socket is gone is stale (daemon
+    // restart drops in-memory windows); forget it so resolution runs fresh.
+    *live_store().lock().await = None;
+    #[cfg(target_os = "macos")]
+    {
+        let _ = tokio::process::Command::new("launchctl")
+            .arg("kickstart")
+            .arg("-k")
+            .arg(format!(
+                "gui/{}/com.jcode.hwatu-mac",
+                unsafe { libc::geteuid() }
+            ))
+            .output()
+            .await;
+        for _ in 0..20 {
+            if daemon_alive().await {
+                return Ok(Some("started hwatu-mac native daemon".to_string()));
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
     }
     let bin = std::env::var("HWATU_BIN").unwrap_or_else(|_| "hwatu".to_string());
     let output = tokio::process::Command::new(&bin)
