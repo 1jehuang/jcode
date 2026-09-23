@@ -106,6 +106,49 @@ var netInflight: [UInt64: [String: Double]] = [:]
 /// Last requested URL per window (provisional failures have no committed URL).
 var netPending: [UInt64: String] = [:]
 
+/// M6 profiles: per-name persistent data stores. Same name shares
+/// cookies/storage; different names isolate; absent is the persistent
+/// default. Matches the Linux profile contract. Must be touched on
+/// main (WebKit objects).
+var profileStores: [String: WKWebsiteDataStore] = [:]
+
+/// Window id to profile name, for clear-site-data scoping.
+var windowProfile: [UInt64: String] = [:]
+
+func storeForProfile(_ name: String?) -> WKWebsiteDataStore {
+    let key = (name?.isEmpty == false) ? name! : "default"
+    if let s = profileStores[key] { return s }
+    // Stable identifier per profile name so cookies/storage survive
+    // daemon restarts. Manifest maps name to UUID string.
+    let fm = FileManager.default
+    let dir = NSHomeDirectory() + "/.hwatu/profiles"
+    try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let manifest = dir + "/manifest.json"
+    var map: [String: String] = [:]
+    if let data = try? Data(contentsOf: URL(fileURLWithPath: manifest)),
+       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
+        map = obj
+    }
+    let idStr: String
+    if let existing = map[key] {
+        idStr = existing
+    } else {
+        idStr = UUID().uuidString
+        map[key] = idStr
+        if let data = try? JSONSerialization.data(withJSONObject: map) {
+            try? data.write(to: URL(fileURLWithPath: manifest))
+        }
+    }
+    let store: WKWebsiteDataStore
+    if let uuid = UUID(uuidString: idStr) {
+        store = WKWebsiteDataStore(forIdentifier: uuid)
+    } else {
+        store = WKWebsiteDataStore.default()
+    }
+    profileStores[key] = store
+    return store
+}
+
 func netNowMs() -> Double { Date().timeIntervalSince1970 * 1000.0 }
 
 func netRecordStart(wid: UInt64, method: String, url: String) {
@@ -269,8 +312,9 @@ func info(_ id: UInt64) -> [String: Any] {
             "suspended": false, "mode": "headless"]
 }
 
-func makeView(wid: UInt64) -> (WKWebView, NavDelegate) {
+func makeView(wid: UInt64, profile: String?) -> (WKWebView, NavDelegate) {
     let cfg = WKWebViewConfiguration()
+    cfg.websiteDataStore = storeForProfile(profile)
     let script = WKUserScript(source: consoleScript,
                               injectionTime: .atDocumentStart,
                               forMainFrameOnly: false)
@@ -414,12 +458,15 @@ func handle(_ req: [String: Any]) -> String {
                                        "navigate", "wait_load", "snapshot",
                                        "get_content", "screenshot", "check",
                                        "click", "type", "scroll", "press", "console",
-                                       "motion", "seek", "expect", "resize", "diff", "net"]])
+                                       "motion", "seek", "expect", "resize", "diff", "net",
+                                       "clear_site_data"]])
     case "open":
         let wid = nextId; nextId += 1
-        let pair: (WKWebView, NavDelegate) = mainSync { makeView(wid: wid) }
+        let prof = req["profile"] as? String
+        let pair: (WKWebView, NavDelegate) = mainSync { makeView(wid: wid, profile: prof) }
         let (view, d) = pair
         windows[wid] = Window(id: wid, view: view, delegate: d)
+        if let p = prof, !p.isEmpty { mainSync { windowProfile[wid] = p; return () } }
         if let url = req["url"] as? String, !url.isEmpty {
             let u = url
             mainSync { _ = view.load(URLRequest(url: URL(string: u)!)) }
@@ -431,7 +478,7 @@ func handle(_ req: [String: Any]) -> String {
     case "close":
         guard let id = id, windows[id] != nil else { return jsonError("unknown window") }
         windows.removeValue(forKey: id)
-        mainSync { consoleLog.removeValue(forKey: id); netLog.removeValue(forKey: id); netPending.removeValue(forKey: id); return () }
+        mainSync { consoleLog.removeValue(forKey: id); netLog.removeValue(forKey: id); netPending.removeValue(forKey: id); windowProfile.removeValue(forKey: id); return () }
         return jsonOk()
     case "eval":
         guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
@@ -496,7 +543,8 @@ func handle(_ req: [String: Any]) -> String {
         // One-roundtrip verify: open headless, load, eval, shot, close.
         guard let url = req["url"] as? String else { return jsonError("check needs url") }
         let wid = nextId; nextId += 1
-        let pair: (WKWebView, NavDelegate) = mainSync { makeView(wid: wid) }
+        let cprof = req["profile"] as? String
+        let pair: (WKWebView, NavDelegate) = mainSync { makeView(wid: wid, profile: cprof) }
         let (view, d) = pair
         windows[wid] = Window(id: wid, view: view, delegate: d)
         mainSync { _ = view.load(URLRequest(url: URL(string: url)!)) }
@@ -1007,8 +1055,40 @@ func handle(_ req: [String: Any]) -> String {
         return jsonOk(value: ["width": (rd2["w"] as? NSNumber)?.intValue ?? Int(ww),
                               "height": (rd2["h"] as? NSNumber)?.intValue ?? Int(hh),
                               "dpr": (rd2["dpr"] as? NSNumber)?.doubleValue ?? 1])
-    case "diff":
-        // M4: pixel diff of two windows or a window vs a baseline PNG.
+    case "clear_site_data":
+        // M6: wipe a profile's site data (or one host). No id needed;
+        // host scopes to one origin when given.
+        let target: String? = (req["host"] as? String) ?? (req["profile"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let sem = DispatchSemaphore(value: 0)
+        if let host = req["host"] as? String, !host.isEmpty {
+            let store: WKWebsiteDataStore = mainSync { storeForProfile(target) }
+            mainSync {
+                store.fetchDataRecords(ofTypes: types) { recs in
+                    let mine = recs.filter { $0.displayName.contains(host) }
+                    store.removeData(ofTypes: types, for: mine) { sem.signal() }
+                }
+            }
+            if sem.wait(timeout: .now() + .seconds(30)) == .timedOut {
+                return jsonError("clear-site-data timed out")
+            }
+            return jsonOk(value: ["cleared": host])
+        }
+        // Whole profile (or default): fresh identifier = empty store.
+        let cleared: String = mainSync {
+            let key = (target?.isEmpty == false) ? target! : "default"
+            profileStores.removeValue(forKey: key)
+            if var map = (try? Data(contentsOf: URL(fileURLWithPath: NSHomeDirectory() + "/.hwatu/profiles/manifest.json")))
+                .flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: String] }) {
+                map.removeValue(forKey: key)
+                if let data = try? JSONSerialization.data(withJSONObject: map) {
+                    try? data.write(to: URL(fileURLWithPath: NSHomeDirectory() + "/.hwatu/profiles/manifest.json"))
+                }
+            }
+            return key
+        }
+        return jsonOk(value: ["cleared": cleared])
+    case "diff":        // M4: pixel diff of two windows or a window vs a baseline PNG.
         // match_percent + connected mismatch regions (flood fill on a
         // 32px cell grid) + optional heatmap. Gate on
         // significant_regions == 0 like Linux.
@@ -1190,6 +1270,6 @@ app.setActivationPolicy(.prohibited)
 // Pre-warm WebKit on the main thread: the first WKWebView init must run
 // on main (EXC_BREAKPOINT in runInitializationCode otherwise), and ping
 // never creates a view, so a first open would otherwise init off-main.
-let (_warmView, _) = makeView(wid: 0)
+let (_warmView, _) = makeView(wid: 0, profile: nil)
 DispatchQueue.global().async { serve() }
 app.run()
