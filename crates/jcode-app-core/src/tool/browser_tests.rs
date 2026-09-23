@@ -933,3 +933,44 @@ fn hwatu_m4_verbs_pass_through_escape_hatch() {
         assert_eq!(req["cmd"], cmd, "{cmd} must pass through");
     }
 }
+
+#[test]
+fn hwatu_net_maps_clear_and_limit() {
+    let input = BrowserInput {
+        action: "net".into(),
+        browser: Some("hwatu".into()),
+        provider_action: None,
+        params: None,
+        url: None,
+        tab_id: None,
+        window_id: Some(2),
+        frame_id: None,
+        all_frames: None,
+        selector: None,
+        text: None,
+        contains: None,
+        script: None,
+        key: None,
+        x: None,
+        y: None,
+        format: None,
+        wait: None,
+        new_tab: None,
+        focus: None,
+        clear: None,
+        submit: None,
+        page_world: None,
+        position: None,
+        behavior: None,
+        timeout_ms: None,
+        limit: Some(5),
+        path: None,
+        fields: None,
+        scroll_to: None,
+    };
+    let (req, title) = crate::tool::browser_hwatu::hwatu_request("net", &input).unwrap();
+    assert_eq!(req["cmd"], "net");
+    assert_eq!(req["id"], 2);
+    assert_eq!(req["limit"], 5);
+    assert_eq!(title, "net");
+}

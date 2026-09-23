@@ -623,6 +623,21 @@ pub fn hwatu_request(
             }
             title = "console".into();
         }
+        "net" => {
+            req.insert("cmd".into(), json!("net"));
+            if let Some(id) = id {
+                req.insert("id".into(), json!(id));
+            }
+            if input.clear.unwrap_or(false) {
+                req.insert("clear".into(), json!(true));
+            }
+            if let Some(limit) = input.limit {
+                if let Ok(n) = u64::try_from(limit) {
+                    req.insert("limit".into(), json!(n));
+                }
+            }
+            title = "net".into();
+        }
         "scroll" => {
             req.insert("cmd".into(), json!("scroll"));
             if let Some(id) = id {

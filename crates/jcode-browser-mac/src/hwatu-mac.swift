@@ -24,18 +24,35 @@ final class NavDelegate: NSObject, WKNavigationDelegate {
     func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) {
         appendNetworkErr(wid: wid, text: "navigation failed: \(e.localizedDescription)",
                          page: w.url?.absoluteString ?? "")
+        netRecordFail(wid: wid, url: w.url?.absoluteString ?? "",
+                      text: e.localizedDescription)
         onFail?(e.localizedDescription)
     }
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
+        let pending = netPending[wid] ?? w.url?.absoluteString ?? ""
         appendNetworkErr(wid: wid, text: "navigation failed: \(e.localizedDescription)",
-                         page: w.url?.absoluteString ?? "")
+                         page: pending)
+        netRecordFail(wid: wid, url: pending, text: e.localizedDescription)
         onFail?(e.localizedDescription)
+    }
+    func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if let url = a.request.url?.absoluteString {
+            netRecordStart(wid: wid, method: a.request.httpMethod ?? "GET", url: url)
+            netPending[wid] = url
+        }
+        decisionHandler(.allow)
     }
     func webView(_ w: WKWebView, decidePolicyFor r: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         if let resp = r.response as? HTTPURLResponse, resp.statusCode >= 400 {
             appendNetworkErr(wid: wid, text: "HTTP \(resp.statusCode) \(resp.url?.absoluteString ?? "")",
                              page: w.url?.absoluteString ?? "")
+        }
+        if let resp = r.response as? HTTPURLResponse,
+           let url = resp.url?.absoluteString {
+            netRecordResponse(wid: wid, url: url, status: resp.statusCode,
+                              mime: resp.mimeType)
         }
         decisionHandler(.allow)
     }
@@ -48,6 +65,84 @@ func appendNetworkErr(wid: UInt64, text: String, page: String) {
     buf.append(ConsoleEntry(kind: "network", level: "error", text: text, page: page))
     if buf.count > 500 { buf.removeFirst(buf.count - 500) }
     consoleLog[wid] = buf
+}
+
+/// One structured network log entry per window. navigationStartMs is
+/// wall-clock ms; entries complete when the response arrives or the
+/// navigation fails. Bounded at 500 entries like Linux.
+struct NetEntry {
+    var method: String
+    var url: String
+    var status: Int?
+    var mime: String?
+    var startMs: Double
+    var durationMs: Double?
+    var failed: String?
+    func dict(isMain: Bool) -> [String: Any] {
+        var d: [String: Any] = ["method": method, "url": url,
+                                "type": isMain ? "document" : mimeType(),
+                                "start_ms": startMs]
+        if let s = status { d["status"] = s }
+        if let m = mime { d["mime"] = m }
+        if let t = durationMs { d["duration_ms"] = t }
+        if let f = failed { d["failed"] = f }
+        return d
+    }
+    func mimeType() -> String {
+        let m = (mime ?? "").lowercased()
+        if m.contains("css") { return "stylesheet" }
+        if m.contains("javascript") || m.contains("ecmascript") { return "script" }
+        if m.hasPrefix("image/") { return "image" }
+        if m.hasPrefix("font/") || m.contains("font-") { return "font" }
+        if m.contains("json") || m.contains("xml") { return "xhr" }
+        if m.hasPrefix("video/") || m.hasPrefix("audio/") { return "media" }
+        return "other"
+    }
+}
+
+var netLog: [UInt64: [NetEntry]] = [:]
+/// Start timestamps for in-flight navigations, keyed by window then URL.
+var netInflight: [UInt64: [String: Double]] = [:]
+/// Last requested URL per window (provisional failures have no committed URL).
+var netPending: [UInt64: String] = [:]
+
+func netNowMs() -> Double { Date().timeIntervalSince1970 * 1000.0 }
+
+func netRecordStart(wid: UInt64, method: String, url: String) {
+    var buf = netLog[wid] ?? []
+    buf.append(NetEntry(method: method, url: url, status: nil, mime: nil,
+                        startMs: netNowMs(), durationMs: nil, failed: nil))
+    if buf.count > 500 { buf.removeFirst(buf.count - 500) }
+    netLog[wid] = buf
+    var fl = netInflight[wid] ?? [:]
+    fl[url] = netNowMs()
+    netInflight[wid] = fl
+}
+
+func netRecordResponse(wid: UInt64, url: String, status: Int, mime: String?) {
+    guard var buf = netLog[wid] else { return }
+    if let i = buf.lastIndex(where: { $0.url == url && $0.status == nil && $0.failed == nil }) {
+        buf[i].status = status
+        buf[i].mime = mime
+        buf[i].durationMs = netNowMs() - buf[i].startMs
+        netLog[wid] = buf
+    }
+    netInflight[wid]?.removeValue(forKey: url)
+}
+
+func netRecordFail(wid: UInt64, url: String, text: String) {
+    guard var buf = netLog[wid] else { return }
+    if let i = buf.lastIndex(where: { $0.url == url && $0.status == nil && $0.failed == nil }) {
+        buf[i].failed = text
+        buf[i].durationMs = netNowMs() - buf[i].startMs
+        netLog[wid] = buf
+    } else {
+        buf.append(NetEntry(method: "GET", url: url, status: nil, mime: nil,
+                            startMs: netNowMs(), durationMs: 0, failed: text))
+        if buf.count > 500 { buf.removeFirst(buf.count - 500) }
+        netLog[wid] = buf
+    }
+    netInflight[wid]?.removeValue(forKey: url)
 }
 
 /// One console/error entry per window. Appended on the main thread by the
@@ -319,7 +414,7 @@ func handle(_ req: [String: Any]) -> String {
                                        "navigate", "wait_load", "snapshot",
                                        "get_content", "screenshot", "check",
                                        "click", "type", "scroll", "press", "console",
-                                       "motion", "seek", "expect", "resize", "diff"]])
+                                       "motion", "seek", "expect", "resize", "diff", "net"]])
     case "open":
         let wid = nextId; nextId += 1
         let pair: (WKWebView, NavDelegate) = mainSync { makeView(wid: wid) }
@@ -336,7 +431,7 @@ func handle(_ req: [String: Any]) -> String {
     case "close":
         guard let id = id, windows[id] != nil else { return jsonError("unknown window") }
         windows.removeValue(forKey: id)
-        mainSync { consoleLog.removeValue(forKey: id); return () }
+        mainSync { consoleLog.removeValue(forKey: id); netLog.removeValue(forKey: id); netPending.removeValue(forKey: id); return () }
         return jsonOk()
     case "eval":
         guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
@@ -606,8 +701,55 @@ func handle(_ req: [String: Any]) -> String {
         let (pv, perr) = runJS(w.view, pressJS, timeoutMs: timeout)
         if let perr = perr { return jsonError(perr) }
         return jsonOk(value: (pv as? [String: Any]) ?? ["pressed": kl])
-    case "console":
-        // M3: entries captured from document start by the injected
+    case "net":
+        // M5: delegate navigation log (method/url/status/MIME/timing)
+        // plus Performance API subresources WKWebView never reports to
+        // the delegate. `clear` drains; `limit` tails. Document entries
+        // come from the delegate; subresources are marked type by MIME.
+        guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
+        let nclear = ((req["clear"] as? Bool) == true) || ((req["clear"] as? NSNumber)?.boolValue == true)
+        let nlimit = (req["limit"] as? NSNumber)?.intValue
+        let mainUrl: String = mainSync { w.view.url?.absoluteString ?? "" }
+        var nentries: [[String: Any]] = mainSync {
+            (netLog[id] ?? []).map { $0.dict(isMain: $0.url == mainUrl) }
+        }
+        let perfJS = """
+        (() => {
+          try {
+            return performance.getEntriesByType('resource').slice(-200).map(e => ({
+              url: e.name, ms: Math.round(e.startTime), dur: Math.round(e.duration),
+              size: e.transferSize || 0, kind: e.initiatorType || 'other'
+            }));
+          } catch (err) { return []; }
+        })()
+        """
+        let (perfV, _) = runJS(w.view, perfJS, timeoutMs: 5000)
+        if let arr = perfV as? [[String: Any]] {
+            let seen = Set(nentries.compactMap { $0["url"] as? String })
+            for r in arr {
+                guard let u = r["url"] as? String, !seen.contains(u) else { continue }
+                let kind = (r["kind"] as? String) ?? "other"
+                let t: String
+                switch kind {
+                case "css": t = "stylesheet"
+                case "script": t = "script"
+                case "img": t = "image"
+                case "font": t = "font"
+                case "xmlhttprequest", "fetch": t = "xhr"
+                case "media": t = "media"
+                default: t = "other"
+                }
+                nentries.append(["method": "GET", "url": u, "type": t,
+                                 "start_ms": r["ms"] ?? 0, "duration_ms": r["dur"] ?? 0,
+                                 "transfer_size": r["size"] ?? 0, "source": "performance"])
+            }
+        }
+        if let nlimit = nlimit, nlimit >= 0, nentries.count > nlimit {
+            nentries = Array(nentries.suffix(nlimit))
+        }
+        if nclear { mainSync { netLog[id] = []; return () } }
+        return jsonOk(value: nentries)
+    case "console":        // M3: entries captured from document start by the injected
         // wrapper (console.*, exceptions, unhandled rejections).
         // `clear` drains; `limit` tails. Matches Linux shape.
         guard let id = id, windows[id] != nil else { return jsonError("unknown window") }

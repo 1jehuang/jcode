@@ -233,7 +233,7 @@ impl Tool for BrowserTool {
                     "status", "setup", "list_tabs", "new_tab", "select_tab", "get_active_tab",
                     "list_frames", "open", "snapshot", "get_content", "interactables", "click", "type",
                     "fill_form", "select", "wait", "screenshot", "eval", "scroll", "upload",
-                    "press", "console", "provider_command"
+                    "press", "console", "net", "provider_command"
                 ],
                 "description": "Action. Check 'status' first; run 'setup' only when the bridge is not ready."
             }),
@@ -598,6 +598,9 @@ fn bridge_request(action: &str, input: &BrowserInput) -> Result<(String, Value, 
         "press" => "evaluate",
         "console" => anyhow::bail!(
             "console capture is a hwatu-only action; use browser: \"hwatu\""
+        ),
+        "net" => anyhow::bail!(
+            "net log is a hwatu-only action; use browser: \"hwatu\""
         ),
         "provider_command" => input.provider_action.as_deref().ok_or_else(|| {
             anyhow::anyhow!("provider_action is required when action='provider_command'")

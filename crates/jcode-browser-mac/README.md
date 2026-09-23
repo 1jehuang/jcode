@@ -18,14 +18,14 @@ own browser or through the Linux relay's `focus` verb, never here.
 - `scripts/build.sh`: compile to `dist/hwatu-mac`.
 - `scripts/install.sh`: install binary + launchd plist, kickstart.
 
-## M1/M2/M3/M4 verbs
+## M1/M2/M3/M4/M5 verbs
 
 `ping` (reports `engine: wkwebview, transport: native, headless: true`
 plus `caps`), `open`, `list`, `close`, `eval`, `navigate`, `wait_load`,
 `snapshot`, `get_content`, `screenshot`, `check`, M2 input verbs
-`click`, `type`, `scroll`, `press`, M3 `console`, and M4 `motion`,
-`seek`, `expect`, `resize`, `diff`. Everything else is an `err` naming
-what is missing, so agents degrade cleanly to the relay daemon.
+`click`, `type`, `scroll`, `press`, M3 `console`, M4 `motion`, `seek`,
+`expect`, `resize`, `diff`, and M5 `net`. Everything else is an `err`
+naming what is missing, so agents degrade cleanly to the relay daemon.
 
 M2 input is JS-synthesized and therefore untrusted
 (`isTrusted === false`): click dispatches the full pointer sequence
@@ -58,6 +58,15 @@ Infinity`), and `try! JSONSerialization` turns that into a daemon
 SIGABRT. Motion sanitizes non-finite values to strings, and the reply
 encoder answers err instead of crashing on anything unserializable.
 
+M5 net answers "did the request fire": the navigation delegate logs
+every navigation (method, URL, start) and completes entries on
+response (status, MIME, duration) or failure; Performance API resource
+entries merge typed subresources (stylesheet, script, image, xhr) that
+WKWebView never reports to the delegate. `clear` drains, `limit`
+tails. First-class `action: net` in the browser tool. Honest limit:
+redirect-chain entries may lack status when the response URL no longer
+matches the request URL; documents always carry status.
+
 ## Measured latency (2026-09-23, Mac17,8, n=10 warm, same method)
 
 | verb | native (`~/.hwatu/hwatu.sock`) | relay (`/tmp/hwatu-501.sock` via Docker) |
@@ -83,7 +92,7 @@ plus Docker/Xvfb hops. Page loads remain network-bound on both.
 
 - `trusted: true` input needs compositor injection; JS synthesis covers
   the untrusted default the agent tool sends.
-- No `net` capture, no persistent profiles, no virtual `clock`
+- No persistent profiles, no virtual `clock`
   (script-driven motion needs time control; declarative animation is
   covered by seek).
 - `check` with `shot_data` writes a daemon-side PNG path instead of
