@@ -167,6 +167,37 @@ fn force_headless(req: &mut Map<String, Value>) {
     req.insert("mode".into(), json!("headless"));
 }
 
+/// Walk nested daemon verbs inside batch/try_until params and enforce the
+/// headless invariant: nested opens are forced headless, focus grabs and
+/// immediate hand-offs are rejected. Unknown nested shapes pass through
+/// for the daemon to validate.
+fn sanitize_nested(req: &mut Map<String, Value>, key: &str) -> Result<()> {
+    let Some(actions) = req.get_mut(key).and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    for action in actions.iter_mut() {
+        let Some(obj) = action.as_object_mut() else {
+            continue;
+        };
+        let cmd = obj
+            .get("cmd")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if cmd.is_empty() {
+            continue;
+        }
+        reject_focus_stealing(&cmd)?;
+        if cmd == "open" {
+            obj.insert("mode".into(), json!("headless"));
+        }
+        if cmd == "handoff" && obj.get("now").and_then(Value::as_bool) == Some(true) {
+            bail!("hwatu: nested handoff with now=true would steal focus; queue it instead.");
+        }
+    }
+    Ok(())
+}
+
 /// One request/response roundtrip on a fresh connection.
 /// Tries the preferred endpoint first, then any other answering
 /// endpoint (native before relay on macOS). Headless is enforced at
@@ -565,6 +596,15 @@ pub fn hwatu_request(
             if cmd == "open" {
                 force_headless(&mut req);
             }
+            // Nested verbs ride inside batch/try_until params using daemon
+            // cmd names. The daemon re-validates, but fail fast here with
+            // a headless-specific error instead of a roundtrip.
+            if cmd == "batch" {
+                sanitize_nested(&mut req, "actions")?;
+            }
+            if cmd == "try_until" {
+                sanitize_nested(&mut req, "alternatives")?;
+            }
             title = format!("hwatu {cmd}");
         }
         other => bail!(
@@ -648,37 +688,29 @@ fn render_response(action: &str, response: &Value) -> String {
 
 /// Status summary for `action: "status"`.
 pub async fn status() -> Result<ToolOutput> {
-    let ep = endpoint();
-    let path = ep.path.clone();
-    let transport = ep.transport;
-    let ping_ok = ping_path(&path).await.is_ok();
+    let preferred = endpoint();
+    // Single pass: the first answering endpoint wins, so status costs
+    // one ping per candidate instead of pinging everything twice.
+    let live = first_answering().await;
+    let alive = live.is_some();
+    let shown = live.as_ref().unwrap_or(&preferred);
     let bin = std::env::var("HWATU_BIN").unwrap_or_else(|_| "hwatu".to_string());
     let binary_installed = which_ok(&bin).await;
-    // On macOS the native socket may not exist yet while the Docker
-    // relay does; report the live one, not just the preferred one.
-    let (alive_socket, alive_transport) = if ping_ok {
-        (path.display().to_string(), transport.to_string())
-    } else {
-        match first_answering().await {
-            Some(found) => (found.path.display().to_string(), found.transport.to_string()),
-            None => (path.display().to_string(), transport.to_string()),
-        }
-    };
-    let alive = ping_ok || first_answering().await.is_some();
     let metadata = json!({
         "backend": "hwatu",
         "daemon_alive": alive,
         "binary_installed": binary_installed,
-        "socket": alive_socket,
-        "transport": alive_transport,
+        "socket": shown.path.display().to_string(),
+        "transport": shown.transport,
         "device": device(),
         "headless": true,
         "ready": alive || binary_installed,
     });
     let body = if alive {
         format!(
-            "hwatu daemon is running (headless, focus-safe). device={} transport={alive_transport}.",
-            device()
+            "hwatu daemon is running (headless, focus-safe). device={} transport={}.",
+            device(),
+            shown.transport
         )
     } else if binary_installed {
         "hwatu installed; daemon will auto-start on first use.".to_string()

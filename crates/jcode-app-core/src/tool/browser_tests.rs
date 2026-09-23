@@ -735,3 +735,79 @@ fn hwatu_rejects_immediate_handoff() {
     };
     assert!(crate::tool::browser_hwatu::hwatu_request("provider_command", &input).is_err());
 }
+
+#[test]
+fn hwatu_nested_batch_open_forced_headless() {
+    let input = BrowserInput {
+        action: "provider_command".into(),
+        browser: Some("hwatu".into()),
+        provider_action: Some("batch".into()),
+        params: Some(json!({"actions": [
+            {"cmd": "open", "url": "https://example.com", "mode": "normal"},
+            {"cmd": "snapshot"},
+        ]})),
+        url: None,
+        tab_id: None,
+        window_id: None,
+        frame_id: None,
+        all_frames: None,
+        selector: None,
+        text: None,
+        contains: None,
+        script: None,
+        key: None,
+        x: None,
+        y: None,
+        format: None,
+        wait: None,
+        new_tab: None,
+        focus: None,
+        clear: None,
+        submit: None,
+        page_world: None,
+        position: None,
+        behavior: None,
+        timeout_ms: None,
+        path: None,
+        fields: None,
+        scroll_to: None,
+    };
+    let (req, _) = crate::tool::browser_hwatu::hwatu_request("provider_command", &input).unwrap();
+    assert_eq!(req["actions"][0]["mode"], "headless");
+}
+
+#[test]
+fn hwatu_nested_batch_rejects_focus() {
+    let input = BrowserInput {
+        action: "provider_command".into(),
+        browser: Some("hwatu".into()),
+        provider_action: Some("batch".into()),
+        params: Some(json!({"actions": [{"cmd": "focus", "id": 1}]})),
+        url: None,
+        tab_id: None,
+        window_id: None,
+        frame_id: None,
+        all_frames: None,
+        selector: None,
+        text: None,
+        contains: None,
+        script: None,
+        key: None,
+        x: None,
+        y: None,
+        format: None,
+        wait: None,
+        new_tab: None,
+        focus: None,
+        clear: None,
+        submit: None,
+        page_world: None,
+        position: None,
+        behavior: None,
+        timeout_ms: None,
+        path: None,
+        fields: None,
+        scroll_to: None,
+    };
+    assert!(crate::tool::browser_hwatu::hwatu_request("provider_command", &input).is_err());
+}
