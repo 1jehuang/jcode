@@ -1928,6 +1928,21 @@ pub async fn run_browser(action: &str) -> Result<()> {
     match action {
         "setup" => browser::run_setup_command().await?,
         "status" => {
+            // hwatu (headless, focus-safe) is preferred by the browser
+            // tool's auto-routing whenever its daemon socket exists;
+            // report the same reality here.
+            let hwatu_socket = hwatu_socket_path();
+            if hwatu_socket.exists() {
+                println!("Browser automation");
+                println!("  backend: hwatu (headless daemon, focus-safe)");
+                println!("  socket: {}", hwatu_socket.display());
+                println!(
+                    "\nBuilt-in browser tool routes to hwatu automatically. \
+                     The Firefox bridge remains available with browser: \"firefox\" \
+                     or JCODE_BROWSER_BACKEND=firefox."
+                );
+                return Ok(());
+            }
             let status = browser::ensure_browser_ready_noninteractive().await?;
             println!("Browser automation");
             println!("  backend: {}", status.backend);
@@ -1993,6 +2008,22 @@ pub async fn run_browser(action: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Mirror of the hwatu provider's socket resolution (HWATU_SOCKET,
+/// then XDG_RUNTIME_DIR, then the uid-scoped tmp path).
+fn hwatu_socket_path() -> std::path::PathBuf {
+    if let Ok(path) = std::env::var("HWATU_SOCKET") {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return std::path::PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+        return std::path::PathBuf::from(dir).join("hwatu.sock");
+    }
+    let uid = unsafe { libc::geteuid() };
+    std::path::PathBuf::from(format!("/tmp/hwatu-{uid}.sock"))
 }
 
 #[derive(Debug, Serialize)]
