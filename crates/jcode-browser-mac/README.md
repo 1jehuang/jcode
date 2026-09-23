@@ -18,15 +18,15 @@ own browser or through the Linux relay's `focus` verb, never here.
 - `scripts/build.sh`: compile to `dist/hwatu-mac`.
 - `scripts/install.sh`: install binary + launchd plist, kickstart.
 
-## M1/M2/M3/M4/M5/M6 verbs
+## M1/M2/M3/M4/M5/M6/M7 verbs
 
 `ping` (reports `engine: wkwebview, transport: native, headless: true`
 plus `caps`), `open`, `list`, `close`, `eval`, `navigate`, `wait_load`,
 `snapshot`, `get_content`, `screenshot`, `check`, M2 input verbs
 `click`, `type`, `scroll`, `press`, M3 `console`, M4 `motion`, `seek`,
-`expect`, `resize`, `diff`, M5 `net`, and M6 `clear_site_data`.
-Everything else is an `err` naming what is missing, so agents degrade
-cleanly to the relay daemon.
+`expect`, `resize`, `diff`, M5 `net`, M6 `clear_site_data`, and M7
+`clock`. Everything else is an `err` naming what is missing, so agents
+degrade cleanly to the relay daemon.
 
 M2 input is JS-synthesized and therefore untrusted
 (`isTrusted === false`): click dispatches the full pointer sequence
@@ -77,6 +77,16 @@ wipes a whole profile or one host. Live verified: profA/profB cookie
 isolation, same-name sharing, post-clear empty, post-restart
 persistence with `max-age`.
 
+M7 virtual clock ports Linux hwatud clock.rs verbatim: the wrapper
+(src/clock.js, embedded at build time) is installed document-start on
+every view, dormant passthrough until first pause/step/set. pause,
+resume, step, set, status, and seedRandom dispatch to
+`window.__hwatu_clock`. Live verified: step 1000ms fired exactly 60
+rAF ticks offscreen (native rAF never ticks headless; the clock drives
+it), timers fired, performance.now tracked virtual, seed 42 fixed
+Math.random. This is also what makes script-driven animation testable
+headless where seek cannot reach.
+
 ## Measured latency (2026-09-23, Mac17,8, n=10 warm, same method)
 
 | verb | native (`~/.hwatu/hwatu.sock`) | relay (`/tmp/hwatu-501.sock` via Docker) |
@@ -102,9 +112,6 @@ plus Docker/Xvfb hops. Page loads remain network-bound on both.
 
 - `trusted: true` input needs compositor injection; JS synthesis covers
   the untrusted default the agent tool sends.
-- No virtual `clock`
-  (script-driven motion needs time control; declarative animation is
-  covered by seek).
 - `check` with `shot_data` writes a daemon-side PNG path instead of
   returning inline base64 (fine locally; remote TCP needs the inline
   form).

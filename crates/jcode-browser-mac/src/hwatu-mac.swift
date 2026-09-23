@@ -319,6 +319,13 @@ func makeView(wid: UInt64, profile: String?) -> (WKWebView, NavDelegate) {
                               injectionTime: .atDocumentStart,
                               forMainFrameOnly: false)
     cfg.userContentController.addUserScript(script)
+    // M7 virtual clock: same wrapper as Linux hwatud clock.rs, embedded
+    // at build time from src/clock.js. Dormant passthrough until first
+    // pause/step/set, so ordinary pages behave natively.
+    let clock = WKUserScript(source: clockJS,
+                             injectionTime: .atDocumentStart,
+                             forMainFrameOnly: false)
+    cfg.userContentController.addUserScript(clock)
     let console = ConsoleHandler(wid)
     cfg.userContentController.add(console, name: "hwatuConsole")
     let view = WKWebView(frame: NSMakeRect(0, 0, 1024, 768), configuration: cfg)
@@ -459,7 +466,7 @@ func handle(_ req: [String: Any]) -> String {
                                        "get_content", "screenshot", "check",
                                        "click", "type", "scroll", "press", "console",
                                        "motion", "seek", "expect", "resize", "diff", "net",
-                                       "clear_site_data"]])
+                                       "clear_site_data", "clock"]])
     case "open":
         let wid = nextId; nextId += 1
         let prof = req["profile"] as? String
@@ -811,6 +818,46 @@ func handle(_ req: [String: Any]) -> String {
         }
         if clear { mainSync { consoleLog[id] = []; return () } }
         return jsonOk(value: entries)
+    case "clock":
+        // M7: dispatch to the installed wrapper control surface.
+        // Same call shapes as Linux hwatud clock.rs. The wrapper must
+        // exist (document-start install); navigations keep it because
+        // user scripts persist per view.
+        guard let id = id, let w = windows[id] else { return jsonError("unknown window") }
+        guard let action = req["action"] as? String else {
+            return jsonError("usage: clock needs action pause|resume|step|set|seed|status")
+        }
+        let ms = (req["ms"] as? NSNumber)?.doubleValue
+        let call: String
+        switch action {
+        case "pause": call = "c.pause()"
+        case "resume": call = "c.resume()"
+        case "status": call = "c.status()"
+        case "step":
+            guard let ms = ms, ms.isFinite, ms >= 0 else {
+                return jsonError("usage: hwatu clock step <ms>")
+            }
+            call = "c.step(\(ms))"
+        case "set":
+            guard let ms = ms, ms.isFinite, ms >= 0 else {
+                return jsonError("usage: hwatu clock set <ms>")
+            }
+            call = "c.set(\(ms))"
+        case "seed":
+            guard let seed = (req["seed"] as? NSNumber)?.uint64Value,
+                  seed <= (1 << 53) else {
+                return jsonError("usage: hwatu clock seed <u64> (<= 2^53)")
+            }
+            call = "c.seedRandom(\(seed))"
+        default:
+            return jsonError("unknown clock action \(action): pause|resume|step|set|seed|status")
+        }
+        let clockCall = "(function(){ var c = window.__hwatu_clock; if (!c) return {error: 'clock not installed (page loaded before M7 build?)'}; return (\(call)); })()"
+        let (cv, cerr) = runJS(w.view, clockCall, timeoutMs: timeout)
+        if let cerr = cerr { return jsonError(cerr) }
+        let cd = (cv as? [String: Any]) ?? [:]
+        if let em = cd["error"] as? String { return jsonError(em) }
+        return jsonOk(value: cv ?? [:])
     case "motion":
         // M4: declared animation inventory, same JS as Linux hwatud
         // verify.rs so shapes match. observe mode is unsupported

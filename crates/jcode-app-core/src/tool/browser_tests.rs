@@ -1014,3 +1014,43 @@ fn hwatu_clear_site_data_passes_through() {
     assert_eq!(req["cmd"], "clear_site_data");
     assert_eq!(req["profile"], "profA");
 }
+
+#[test]
+fn hwatu_clock_passes_through_escape_hatch() {
+    let input = BrowserInput {
+        action: "provider_command".into(),
+        browser: Some("hwatu".into()),
+        provider_action: Some("clock".into()),
+        params: Some(json!({"action": "status"})),
+        url: None,
+        tab_id: None,
+        window_id: Some(1),
+        frame_id: None,
+        all_frames: None,
+        selector: None,
+        text: None,
+        contains: None,
+        script: None,
+        key: None,
+        x: None,
+        y: None,
+        format: None,
+        wait: None,
+        new_tab: None,
+        focus: None,
+        clear: None,
+        submit: None,
+        page_world: None,
+        position: None,
+        behavior: None,
+        timeout_ms: None,
+        limit: None,
+        path: None,
+        fields: None,
+        scroll_to: None,
+    };
+    let (req, _) =
+        crate::tool::browser_hwatu::hwatu_request("provider_command", &input).unwrap();
+    assert_eq!(req["cmd"], "clock");
+    assert_eq!(req["action"], "status");
+}
