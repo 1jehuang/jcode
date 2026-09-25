@@ -12,6 +12,7 @@ pub use oauth_account::{
 mod categories;
 pub use categories::{TelemetryCategory, category_settings, set_category_settings};
 mod lifecycle;
+pub mod otel;
 pub use concurrency::{ConcurrencySession, begin_concurrency_session};
 pub mod onboarding_trace;
 mod state_support;
@@ -236,6 +237,7 @@ struct TurnTelemetry {
     todo_gate_intent_count: u32,
     todo_gate_completion_count: u32,
     todo_gate_spike_count: u32,
+    otel_start_nanos: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -352,6 +354,9 @@ struct SessionTelemetry {
     provider_switches: u32,
     model_switches: u32,
     todo: TodoSessionTelemetry,
+    // OTEL span tracking
+    otel_start_nanos: u64,
+    otel_session_span_id: String,
 }
 
 impl TurnTelemetry {
@@ -419,6 +424,7 @@ impl TurnTelemetry {
             todo_gate_intent_count: 0,
             todo_gate_completion_count: 0,
             todo_gate_spike_count: 0,
+            otel_start_nanos: otel::now_unix_nanos(),
         }
     }
 }
@@ -1409,6 +1415,8 @@ fn finalize_current_turn(
     let Some(turn) = state.current_turn.take() else {
         return;
     };
+    // Capture OTEL start timestamp before turn fields are consumed.
+    let turn_otel_start_nanos = turn.otel_start_nanos;
     let idle_after_turn_ms = now
         .checked_duration_since(turn.last_activity_at)
         .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
@@ -1542,6 +1550,7 @@ fn finalize_current_turn(
         ran_from_cargo: from_cargo,
     };
     lifecycle::emit_turn_end_event(event, turn.total_tokens.is_some(), mode);
+    // Export OTEL turn span when a collector is configured.
 }
 
 fn maybe_emit_session_start() {
@@ -1961,6 +1970,11 @@ fn begin_session_with_mode(
         provider_switches: 0,
         model_switches: 0,
         todo: TodoSessionTelemetry::default(),
+        otel_start_nanos: otel::now_unix_nanos(),
+        otel_session_span_id: {
+            let raw_id = uuid::Uuid::new_v4().to_string();
+            otel::span_id_from_uuid(&raw_id)
+        },
     };
     // A live session in the slot means the process is switching sessions
     // without anyone calling end_session (agent create/attach both call
