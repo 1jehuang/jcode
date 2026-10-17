@@ -1257,10 +1257,39 @@ func socketPath() -> String {
     return NSHomeDirectory() + "/.hwatu/hwatu.sock"
 }
 
+/// True when a live daemon is accepting connections on `path`. A stale
+/// socket file (daemon crashed) answers ECONNREFUSED and reads false.
+func socketAlive(_ path: String) -> Bool {
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    if fd < 0 { return false }
+    defer { close(fd) }
+    var addr = sockaddr_un()
+    addr.sun_family = sa_family_t(AF_UNIX)
+    withUnsafeMutableBytes(of: &addr.sun_path) { ptr in
+        path.withCString { c in _ = strncpy(ptr.baseAddress!.assumingMemoryBound(to: CChar.self), c, 103) }
+    }
+    let len = socklen_t(MemoryLayout<sockaddr_un>.size(ofValue: addr))
+    return withUnsafePointer(to: addr) { p in
+        p.withMemoryRebound(to: sockaddr.self, capacity: 1) { s in connect(fd, s, len) == 0 }
+    }
+}
+
+/// Keeps the socket watchdog timer alive for the process lifetime.
+var socketWatchdog: DispatchSourceTimer?
+
 func serve() {
     let path = socketPath()
     try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent,
                                              withIntermediateDirectories: true)
+    // Single-instance gate: never steal a live daemon's socket.
+    // Unconditionally removing it orphans the previous daemon, which
+    // keeps its WebKit processes and windows but can never be reached
+    // or told to quit again (and launchd KeepAlive makes this race
+    // real). A stale socket file (no listener) is still removed.
+    if FileManager.default.fileExists(atPath: path), socketAlive(path) {
+        FileHandle.standardError.write(Data("hwatu-mac: another daemon is live on \(path); exiting\n".utf8))
+        exit(0)
+    }
     try? FileManager.default.removeItem(atPath: path)
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     var addr = sockaddr_un()
@@ -1277,6 +1306,24 @@ func serve() {
     }
     print("hwatu-mac listening on \(path)")
     fflush(stdout)
+    // Socket watchdog: exit when the socket file is removed or replaced
+    // (a second daemon raced past the gate, or the dir was cleaned). An
+    // unreachable daemon can never be told to quit; with launchd
+    // KeepAlive, exiting also triggers a clean respawn that rebinds.
+    var boundStat = stat()
+    if stat(path, &boundStat) == 0 {
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
+        timer.schedule(deadline: .now() + 5, repeating: 5)
+        timer.setEventHandler {
+            var now = stat()
+            if stat(path, &now) != 0 || now.st_ino != boundStat.st_ino || now.st_dev != boundStat.st_dev {
+                FileHandle.standardError.write(Data("hwatu-mac: socket \(path) was removed or replaced; exiting\n".utf8))
+                exit(0)
+            }
+        }
+        timer.activate()
+        socketWatchdog = timer
+    }
     while true {
         let cfd = accept(fd, nil, nil)
         if cfd < 0 { continue }
