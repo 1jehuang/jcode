@@ -83,7 +83,10 @@ impl MultiProvider {
     }
 
     pub(super) fn new_with_auth_status(auth_status: auth::AuthStatus) -> Self {
-        Self::new_with_auth_status_and_initial_provider(auth_status, Self::initial_provider_from_env())
+        Self::new_with_auth_status_and_initial_provider(
+            auth_status,
+            Self::initial_provider_from_env(),
+        )
     }
 
     pub(super) fn new_with_auth_status_and_initial_provider(
@@ -342,7 +345,9 @@ impl MultiProvider {
             omniroute: RwLock::new({
                 // OmniRoute reuses the OpenRouter runtime with the OmniRoute profile
                 match external::instantiate_openrouter_runtime(
-                    external::OpenRouterRuntimeSpec::CompatibleProfile(crate::provider_catalog::OMNIROUTE_PROFILE),
+                    external::OpenRouterRuntimeSpec::CompatibleProfile(
+                        crate::provider_catalog::OMNIROUTE_PROFILE,
+                    ),
                 ) {
                     Ok(p) => Some(p),
                     Err(_) => None,

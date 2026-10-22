@@ -740,7 +740,8 @@ pub(super) fn prepare_messages(
 /// by one blank line) when there are entries to show; otherwise this is empty.
 fn build_top_pad_lines(width: u16) -> Vec<Line<'static>> {
     let boxed = header::build_updates_box_lines(width, 8);
-    let mut lines: Vec<Line<'static>> = Vec::with_capacity(boxed.len() + usize::from(!boxed.is_empty()));
+    let mut lines: Vec<Line<'static>> =
+        Vec::with_capacity(boxed.len() + usize::from(!boxed.is_empty()));
     if !boxed.is_empty() {
         lines.extend(boxed);
         lines.push(Line::from(""));

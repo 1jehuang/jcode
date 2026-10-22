@@ -3357,7 +3357,9 @@ fn spawn_omniroute_decision_server(decision: &'static str) -> String {
             body.len(),
             body
         );
-        stream.write_all(response.as_bytes()).expect("write response");
+        stream
+            .write_all(response.as_bytes())
+            .expect("write response");
     });
 
     format!("http://{addr}/v1")

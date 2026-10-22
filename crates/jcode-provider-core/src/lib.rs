@@ -656,7 +656,9 @@ pub fn with_safe_proxy_detection(builder: reqwest::ClientBuilder) -> reqwest::Cl
         ("HTTP_PROXY", false),
         ("http_proxy", false),
     ] {
-        let Ok(url) = std::env::var(var) else { continue };
+        let Ok(url) = std::env::var(var) else {
+            continue;
+        };
         if url.trim().is_empty() {
             continue;
         }

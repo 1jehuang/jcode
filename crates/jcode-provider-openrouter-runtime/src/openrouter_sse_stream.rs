@@ -390,7 +390,8 @@ mod tests {
 
     #[test]
     fn omniroute_decision_annotates_combo_strategy() {
-        let headers = headers_with_decision("strategy=round-robin; provider=mistral; latency_ms=88");
+        let headers =
+            headers_with_decision("strategy=round-robin; provider=mistral; latency_ms=88");
         assert_eq!(
             omniroute_decision_provider(&headers).as_deref(),
             Some("mistral (round-robin)")

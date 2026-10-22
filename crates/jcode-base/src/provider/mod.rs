@@ -1531,7 +1531,9 @@ impl MultiProvider {
             // OmniRoute is a local gateway (requires_api_key=false) – always try to
             // instantiate when not present so it appears as first-class.
             if let Ok(provider) = external::instantiate_openrouter_runtime(
-                external::OpenRouterRuntimeSpec::CompatibleProfile(crate::provider_catalog::OMNIROUTE_PROFILE),
+                external::OpenRouterRuntimeSpec::CompatibleProfile(
+                    crate::provider_catalog::OMNIROUTE_PROFILE,
+                ),
             ) {
                 crate::logging::info("Hot-initialized OmniRoute provider");
                 *self
@@ -2469,9 +2471,9 @@ impl Provider for MultiProvider {
             ActiveProvider::OpenRouter => self
                 .active_openrouter_execution_provider()
                 .and_then(|o| o.reasoning_effort()),
-            ActiveProvider::OmniRoute => self
-                .omniroute_provider()
-                .and_then(|o| o.reasoning_effort()),
+            ActiveProvider::OmniRoute => {
+                self.omniroute_provider().and_then(|o| o.reasoning_effort())
+            }
             _ => None,
         }
     }

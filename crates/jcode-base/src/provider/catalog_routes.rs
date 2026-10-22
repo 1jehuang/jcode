@@ -685,12 +685,19 @@ fn append_omniroute_routes(provider: &MultiProvider, routes: &mut Vec<ModelRoute
             route.provider = "OmniRoute".to_string();
             route.api_method = "omniroute".to_string();
             // Keep detail (api_base or fallback note) as is
-            if !routes.iter().any(|existing| existing.model == route.model && existing.api_method == route.api_method) {
+            if !routes.iter().any(|existing| {
+                existing.model == route.model && existing.api_method == route.api_method
+            }) {
                 routes.push(route);
             }
         }
         // If no live models yet, show placeholder as unavailable
-        if routes.iter().filter(|r| r.api_method == "omniroute").count() == 0 {
+        if routes
+            .iter()
+            .filter(|r| r.api_method == "omniroute")
+            .count()
+            == 0
+        {
             // Check if the profile is configured (always true for local gateway) or if we should show unavailable
             // For local gateway with no live catalog, show a single placeholder
             routes.push(ModelRoute {
