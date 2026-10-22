@@ -594,10 +594,11 @@ mod macos {
                 let title = format_menubar_title(counts);
                 let attributed = attributed_title(&title, &title_font);
                 button.setAttributedTitle(&attributed);
-                // Force the template icon white so it stays visible on dark
-                // menu bars regardless of streaming state.
-                let tint: Option<Retained<NSColor>> = Some(NSColor::whiteColor());
-                button.setContentTintColor(tint.as_deref());
+                // Leave the template icon untinted. On macOS 26 the menu bar
+                // renders untinted template images and default-colored titles
+                // with the correct contrast, while an explicit white tint or
+                // foreground color makes the whole item render invisible.
+                button.setContentTintColor(None);
             }
             summary_item.setTitle(&NSString::from_str(&format_menubar_summary(counts)));
 
@@ -647,18 +648,15 @@ mod macos {
         app.setAppearance(appearance.as_deref());
     }
 
-    /// Build the colored menu bar title. The count is always drawn white so
-    /// it stays visible on the (dark) menu bar regardless of streaming
-    /// state. The monospaced-digit font keeps the width stable.
+    /// Build the menu bar title with a monospaced-digit font so the width stays
+    /// stable. No foreground color is set: the system picks the right contrast
+    /// for the menu bar, and forcing white makes the item invisible on
+    /// macOS 26.
     fn attributed_title(title: &str, font: &NSFont) -> Retained<NSAttributedString> {
         let string = NSString::from_str(title);
-        let color = NSColor::whiteColor();
-        let keys: [&NSString; 2] = [unsafe { NSForegroundColorAttributeName }, unsafe {
-            NSFontAttributeName
-        }];
-        let color_obj: &AnyObject = &color;
+        let keys: [&NSString; 1] = [unsafe { NSFontAttributeName }];
         let font_obj: &AnyObject = font;
-        let values: [&AnyObject; 2] = [color_obj, font_obj];
+        let values: [&AnyObject; 1] = [font_obj];
         let attrs = NSDictionary::from_slices(&keys, &values);
         unsafe { NSAttributedString::new_with_attributes(&string, &attrs) }
     }
