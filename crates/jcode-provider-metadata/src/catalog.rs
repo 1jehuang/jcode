@@ -468,7 +468,7 @@ pub const META_MUSE_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
     api_key_env: "META_MUSE_API_KEY",
     env_file: "meta-muse.env",
     setup_url: "https://dev.meta.ai/",
-    default_model: Some("muse-spark-1.2"),
+    default_model: Some("muse-spark-1.3"),
     requires_api_key: true,
 };
 

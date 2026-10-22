@@ -948,7 +948,7 @@ fn openai_compatible_profiles_with_unverified_live_catalogs_have_static_fallback
             "accounts/fireworks/routers/kimi-k2p5-turbo",
         ),
         (jcode_provider_metadata::XIAOMI_MIMO_PROFILE, "mimo-v2.5"),
-        (jcode_provider_metadata::META_MUSE_PROFILE, "muse-spark-1.2"),
+        (jcode_provider_metadata::META_MUSE_PROFILE, "muse-spark-1.3"),
         (
             jcode_provider_metadata::ALIBABA_CODING_PLAN_PROFILE,
             "qwen3-coder-plus",

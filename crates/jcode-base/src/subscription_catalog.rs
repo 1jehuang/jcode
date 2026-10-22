@@ -312,6 +312,15 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         min_tier: JcodeTier::Plus,
         note: "Efficient recent general model; routed server-side to Amazon Bedrock by the jcode router.",
     },
+    CuratedModel {
+        id: "muse-spark-1.3",
+        display_name: "Muse Spark 1.3",
+        aliases: &["muse-spark-1.3", "muse spark 1.3", "meta muse spark 1.3"],
+        default_enabled: false,
+        routing_policy: UpstreamRoutingPolicy::ServerManaged,
+        min_tier: JcodeTier::Plus,
+        note: "Agentic coding model; routed server-side to Meta by the jcode router.",
+    },
 ];
 
 pub fn curated_models() -> &'static [CuratedModel] {
@@ -543,6 +552,7 @@ mod tests {
         "qwen3-next-80b",
         "glm-5",
         "glm-4.7-flash",
+        "muse-spark-1.3",
     ];
 
     #[test]
@@ -584,6 +594,8 @@ mod tests {
             ("Qwen 3 Next 80B A3B", "qwen3-next-80b"),
             ("ZAI GLM 5", "glm-5"),
             ("ZAI GLM 4.7 Flash", "glm-4.7-flash"),
+            ("Muse Spark 1.3", "muse-spark-1.3"),
+            ("Meta Muse Spark 1.3", "muse-spark-1.3"),
         ] {
             assert_eq!(canonical_model_id(alias), Some(expected), "alias {alias}");
         }
@@ -628,7 +640,7 @@ mod tests {
                 .iter()
                 .all(|model| model.min_tier != JcodeTier::Flagship)
         );
-        assert_eq!(CURATED_MODELS.len(), 20);
+        assert_eq!(CURATED_MODELS.len(), 21);
         assert!(find_curated_model("magistral-small-1.2").is_none());
         assert!(find_curated_model("gemma-3-27b").is_none());
         assert!(find_curated_model("llama-4-maverick").is_none());

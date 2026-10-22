@@ -379,6 +379,7 @@ mod tests {
             "qwen3-next-80b",
             "glm-5",
             "glm-4.7-flash",
+            "muse-spark-1.3",
         ];
 
         assert_eq!(
@@ -410,7 +411,7 @@ mod tests {
         assert_eq!(route_selection.api_method, "jcode-subscription");
         assert_eq!(route_selection.provider_label, "Jcode Subscription");
         assert_eq!(plus_routes, flagship_routes);
-        assert_eq!(flagship_routes.len(), 20);
+        assert_eq!(flagship_routes.len(), 21);
         assert!(
             flagship_routes
                 .iter()
