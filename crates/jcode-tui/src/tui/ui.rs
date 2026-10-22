@@ -1517,6 +1517,11 @@ pub(crate) fn render_state_test_lock() -> RenderStateTestGuard {
 /// Guard for [`render_state_test_lock`] that also records ownership on this
 /// thread, so a nested `clear_test_render_state_for_tests` can tell it is
 /// already inside the lock instead of deadlocking on it.
+///
+/// Lock order: when a test also needs `crate::storage::lock_test_env()`, take
+/// the env lock first. `create_test_app` acquires this lock internally, so any
+/// test holding the env lock and building an app takes env then render; a test
+/// that takes render then env deadlocks against it.
 #[cfg(test)]
 pub(crate) struct RenderStateTestGuard {
     _guard: std::sync::MutexGuard<'static, ()>,
