@@ -592,16 +592,11 @@ mod macos {
             let counts = counts_for_presence(&sessions);
             if let Some(button) = status_item.button(mtm) {
                 let title = format_menubar_title(counts);
-                let attributed = attributed_title(&title, &title_font, counts.streaming > 0);
+                let attributed = attributed_title(&title, &title_font);
                 button.setAttributedTitle(&attributed);
-                // Tint the template icon to match: accent green while any
-                // session is streaming, forced white when idle so it is
-                // visible on dark menu bars.
-                let tint: Option<Retained<NSColor>> = if counts.streaming > 0 {
-                    Some(streaming_color())
-                } else {
-                    Some(NSColor::whiteColor())
-                };
+                // Force the template icon white so it stays visible on dark
+                // menu bars regardless of streaming state.
+                let tint: Option<Retained<NSColor>> = Some(NSColor::whiteColor());
                 button.setContentTintColor(tint.as_deref());
             }
             summary_item.setTitle(&NSString::from_str(&format_menubar_summary(counts)));
@@ -652,27 +647,12 @@ mod macos {
         app.setAppearance(appearance.as_deref());
     }
 
-    /// Color used for the count (and icon tint) while any session is actively
-    /// streaming a response. A slightly muted system green that reads well in
-    /// both light and dark menu bars.
-    fn streaming_color() -> Retained<NSColor> {
-        NSColor::systemGreenColor()
-    }
-
-    /// Build the colored menu bar title. While streaming, the count is drawn in
-    /// the streaming color; when idle it is forced white to stay visible on
-    /// the (dark) menu bar. The monospaced-digit font keeps the width stable.
-    fn attributed_title(
-        title: &str,
-        font: &NSFont,
-        streaming: bool,
-    ) -> Retained<NSAttributedString> {
+    /// Build the colored menu bar title. The count is always drawn white so
+    /// it stays visible on the (dark) menu bar regardless of streaming
+    /// state. The monospaced-digit font keeps the width stable.
+    fn attributed_title(title: &str, font: &NSFont) -> Retained<NSAttributedString> {
         let string = NSString::from_str(title);
-        let color = if streaming {
-            streaming_color()
-        } else {
-            NSColor::whiteColor()
-        };
+        let color = NSColor::whiteColor();
         let keys: [&NSString; 2] = [unsafe { NSForegroundColorAttributeName }, unsafe {
             NSFontAttributeName
         }];
