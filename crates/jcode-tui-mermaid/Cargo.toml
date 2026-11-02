@@ -27,6 +27,7 @@ usvg = "0.46"
 [dev-dependencies]
 jcode-plan = { path = "../jcode-plan" }
 tempfile = "3"
+libc = "0.2"
 
 [lints]
 workspace = true
