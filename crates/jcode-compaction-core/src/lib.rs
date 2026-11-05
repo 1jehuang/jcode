@@ -345,12 +345,15 @@ pub fn content_char_count(content: &[ContentBlock]) -> usize {
             ContentBlock::OpenAIReasoning {
                 id,
                 summary,
-                encrypted_content,
+                encrypted_content: _,
                 status,
             } => {
+                // Ciphertext is a transport artifact, not model-visible text.
+                // Provider-observed usage accounts for replayed reasoning. Raw
+                // base64 length can otherwise overwhelm even a 1M window and
+                // cannot be reduced by summarizing the surrounding prose.
                 id.len()
                     + summary.iter().map(String::len).sum::<usize>()
-                    + encrypted_content.as_ref().map(String::len).unwrap_or(0)
                     + status.as_ref().map(String::len).unwrap_or(0)
             }
             ContentBlock::ToolUse { input, .. } => input.to_string().len() + 50,
