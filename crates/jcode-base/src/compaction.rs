@@ -890,7 +890,7 @@ impl CompactionManager {
             return false;
         }
         if let Some(tokens) = self.ineffective_compaction_tokens
-            && self.effective_token_count_with(all_messages)
+            && self.token_estimate_with(all_messages)
                 < tokens.saturating_add((self.token_budget / 20).max(1))
         {
             return false;
@@ -1253,6 +1253,11 @@ impl CompactionManager {
                 }
 
                 let pre_tokens = self.effective_token_count_with(all_messages) as u64;
+                // Compare like-for-like local estimates when measuring progress.
+                // Observed input includes fixed instructions/tools and is cleared
+                // below, so comparing it with the post-compaction estimate would
+                // incorrectly credit compaction for removing that fixed overhead.
+                let pre_estimate = self.token_estimate_with(all_messages);
                 let compacted_chars: usize = self
                     .active_messages(all_messages)
                     .iter()
@@ -1281,9 +1286,10 @@ impl CompactionManager {
                 self.discard_oversized_openai_native_compaction();
                 self.observed_input_tokens = None;
                 let post_tokens = self.effective_token_count_with(all_messages) as u64;
-                self.ineffective_compaction_tokens = (pre_tokens.saturating_sub(post_tokens)
-                    < pre_tokens / 20)
-                    .then_some(post_tokens as usize);
+                self.ineffective_compaction_tokens = (pre_estimate
+                    .saturating_sub(post_tokens as usize)
+                    < (pre_estimate / 20).max(1))
+                .then_some(post_tokens as usize);
                 self.last_compaction = Some(CompactionEvent {
                     trigger: trigger.clone(),
                     pre_tokens: Some(pre_tokens),
