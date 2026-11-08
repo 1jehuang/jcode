@@ -26,6 +26,7 @@ mod usage_recording;
 mod tenant_native_tests;
 
 mod catalog;
+mod key_pool;
 
 use jcode_base::auth;
 use jcode_base::auth::oauth;
@@ -498,9 +499,8 @@ pub struct AnthropicProvider {
     oauth_session_id: String,
     oauth_preflight_done: Arc<AtomicBool>,
     direct_transport: DirectTransportConfig,
-    /// Named profiles pin their credential at runtime construction so another
-    /// session/profile cannot redirect this runtime to a different process env.
-    profile_api_key: Option<std::result::Result<String, String>>,
+    /// Named profile keys, resolved at construction. Each session pins one key of the pool.
+    key_pool: key_pool::KeyPool,
     profile_models: Option<Vec<String>>,
 }
 
@@ -628,7 +628,7 @@ impl AnthropicProvider {
                 auth_mode: "header".to_owned(),
                 auth_header: "x-api-key".to_owned(),
             },
-            profile_api_key: None,
+            key_pool: key_pool::KeyPool::without_env(),
             profile_models: None,
             tenant: Some(spec),
         })
@@ -678,8 +678,7 @@ impl AnthropicProvider {
             .map(|effort| Self::store_effort_for_model(&model, &effort));
 
         let direct_transport = DirectTransportConfig::from_env();
-        let profile_api_key = jcode_env::var_os("JCODE_ANTHROPIC_API_BASE")
-            .map(|_| load_anthropic_api_key().map_err(|err| format!("{err:#}")));
+        let key_pool = key_pool::KeyPool::from_env();
         let profile_models = active_anthropic_profile_models();
 
         Self {
@@ -698,7 +697,7 @@ impl AnthropicProvider {
             oauth_session_id: Uuid::new_v4().to_string(),
             oauth_preflight_done: Arc::new(AtomicBool::new(false)),
             direct_transport,
-            profile_api_key,
+            key_pool,
             profile_models,
         }
     }
@@ -708,11 +707,7 @@ impl AnthropicProvider {
             anyhow::ensure!(!spec.oauth, "tenant credential is OAuth, not API key");
             return Ok(spec.access_token.clone());
         }
-        match &self.profile_api_key {
-            Some(Ok(key)) => Ok(key.clone()),
-            Some(Err(err)) => anyhow::bail!(err.clone()),
-            None => load_anthropic_api_key(),
-        }
+        self.key_pool.key()
     }
 
     fn normalized_model_key(model: &str) -> String {
@@ -1847,6 +1842,10 @@ impl Provider for AnthropicProvider {
         self.tenant.is_some() || self.direct_transport.api_url == API_URL
     }
 
+    fn set_session_id(&self, session_id: &str) {
+        self.key_pool.bind(session_id);
+    }
+
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
             tenant: self.tenant.clone(),
@@ -1869,7 +1868,7 @@ impl Provider for AnthropicProvider {
                 self.oauth_preflight_done.load(Ordering::Relaxed),
             )),
             direct_transport: self.direct_transport.clone(),
-            profile_api_key: self.profile_api_key.clone(),
+            key_pool: self.key_pool.fork(),
             profile_models: self.profile_models.clone(),
         })
     }
