@@ -1064,20 +1064,8 @@ impl MultiProvider {
 
         match provider {
             ActiveProvider::Claude => {
-<<<<<<< HEAD
-                let switching_from_named_anthropic = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
-                    .ok()
-                    .and_then(|name| crate::config::config().providers.get(&name))
-                    .is_some_and(|profile| {
-                        matches!(
-                            profile.provider_type,
-                            crate::config::NamedProviderType::AnthropicCompatible
-                        )
-                    });
-=======
                 let switching_from_named_anthropic =
                     Self::active_named_anthropic_profile().is_some();
->>>>>>> 81874dce3 (fix(provider): keep an anthropic-compatible profile when forking a session)
                 if switching_from_named_anthropic {
                     crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
                     crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
@@ -1647,10 +1635,6 @@ impl MultiProvider {
         }
         let prefix = match active {
             ActiveProvider::Claude => {
-                // The fork must reopen this profile to keep its base URL and key.
-                if let Some(profile_id) = Self::active_named_anthropic_profile() {
-                    return format!("{profile_id}:{current_model}");
-                }
                 if let Some(anthropic) = self.anthropic_provider() {
                     // OAuth/ApiKey emit their canonical model prefix; Auto keeps
                     // the bare provider key (route without pinning a credential).
@@ -2844,11 +2828,9 @@ impl Provider for MultiProvider {
             lap = std::time::Instant::now();
         };
         mark("model_active", &mut laps);
-        let anthropic = if self.anthropic_provider().is_some() {
-            external::instantiate_expected_external_provider(external::ANTHROPIC_RUNTIME)
-        } else {
-            None
-        };
+        // Copy the runtime. Rebuilding it reads the process env that other sessions share.
+        let anthropic = self.anthropic_provider().map(|runtime| runtime.fork());
+        let keeps_claude = active == ActiveProvider::Claude && anthropic.is_some();
         mark("anthropic", &mut laps);
         let openai = if self.openai_provider().is_some() {
             external::instantiate_expected_external_provider(external::OPENAI_RUNTIME)
@@ -2925,7 +2907,8 @@ impl Provider for MultiProvider {
         let set_model_start = std::time::Instant::now();
         // Copilot's fork already copied its pin or automatic selection. Replaying
         // its current model would turn a temporary offline default into a pin.
-        if active != ActiveProvider::Copilot {
+        // Re-selecting Claude would rebind the profile env that other sessions share.
+        if active != ActiveProvider::Copilot && !keeps_claude {
             let switch_request = self.fork_model_switch_request(active, &current_model);
             let _ = provider.set_model(&switch_request);
         }
@@ -2960,11 +2943,17 @@ impl Provider for MultiProvider {
         if self.initial_provider.is_some() && !self.automatic_model_fallback() {
             let active = self.active_provider();
             let current_model = self.model();
-            let switch_request = self.fork_model_switch_request(active, &current_model);
-            if let Err(error) = provider.set_model(&switch_request) {
+            let selected = match Self::active_named_anthropic_profile() {
+                // Bind by name. The prefix `claude` would reach the built-in provider.
+                Some(profile) if active == ActiveProvider::Claude => {
+                    provider.set_model_on_named_provider_profile(&profile, &current_model)
+                }
+                _ => provider.set_model(&self.fork_model_switch_request(active, &current_model)),
+            };
+            if let Err(error) = selected {
                 crate::logging::warn(&format!(
                     "Failed to preserve initial provider model '{}' for new session: {}",
-                    switch_request, error
+                    current_model, error
                 ));
             }
         }
