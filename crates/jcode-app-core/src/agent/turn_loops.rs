@@ -315,8 +315,15 @@ impl Agent {
             while let Some(event) = stream.next().await {
                 let event = match event {
                     Ok(event) => event,
-                    Err(e) if self.provider.owns_agent_loop() => return Err(e),
+                    // Both error arms can return early, so finish any partial
+                    // reasoning line first. A stdout failure here must not
+                    // replace the stream error the caller needs to see.
+                    Err(e) if self.provider.owns_agent_loop() => {
+                        let _ = reasoning_line.close_stdout();
+                        return Err(e);
+                    }
                     Err(e) => {
+                        let _ = reasoning_line.close_stdout();
                         let err_str = crate::util::format_error_chain(&e);
                         usage_recorder.finish();
                         if self.try_auto_compact_after_context_limit(&err_str) {
@@ -841,7 +848,7 @@ impl Agent {
                         message,
                         retry_after_secs,
                     } => {
-                        reasoning_line.close_stdout()?;
+                        let _ = reasoning_line.close_stdout();
                         if trace {
                             eprintln!("[trace] stream_error {}", message);
                         }
