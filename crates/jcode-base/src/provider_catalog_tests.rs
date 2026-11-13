@@ -3,12 +3,12 @@ use super::*;
 #[path = "provider_catalog/model_ranking_tests.rs"]
 mod model_ranking_tests;
 
-struct EnvGuard {
+pub(super) struct EnvGuard {
     vars: Vec<(String, Option<String>)>,
 }
 
 impl EnvGuard {
-    fn save(keys: &[&str]) -> Self {
+    pub(super) fn save(keys: &[&str]) -> Self {
         let vars = keys
             .iter()
             .map(|key| (key.to_string(), jcode_env::var(key).ok()))
