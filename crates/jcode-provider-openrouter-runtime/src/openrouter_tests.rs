@@ -1,4 +1,5 @@
 use super::*;
+use http::HeaderMap;
 use bytes::Bytes;
 use futures::StreamExt;
 use jcode_provider_openrouter::stream::OpenRouterStream;
