@@ -1,4 +1,5 @@
 use super::*;
+use http::HeaderMap;
 use bytes::Bytes;
 use futures::StreamExt;
 use jcode_provider_openrouter::stream::OpenRouterStream;
@@ -1284,10 +1285,11 @@ pub(super) fn make_provider() -> OpenRouterProvider {
         provider_routing: Arc::new(RwLock::new(ProviderRouting::default())),
         provider_pin: Arc::new(Mutex::new(None)),
         endpoints_cache: Arc::new(RwLock::new(HashMap::new())),
+        http_header_overrides: HeaderMap::new(),
     }
 }
 
-fn make_custom_compatible_provider() -> OpenRouterProvider {
+pub(super) fn make_custom_compatible_provider() -> OpenRouterProvider {
     OpenRouterProvider {
         client: jcode_provider_core::shared_http_client(),
         model: Arc::new(RwLock::new(DEFAULT_MODEL.to_string())),
@@ -1326,6 +1328,7 @@ fn make_custom_compatible_provider() -> OpenRouterProvider {
         provider_routing: Arc::new(RwLock::new(ProviderRouting::default())),
         provider_pin: Arc::new(Mutex::new(None)),
         endpoints_cache: Arc::new(RwLock::new(HashMap::new())),
+        http_header_overrides: HeaderMap::new(),
     }
 }
 
