@@ -1,5 +1,6 @@
 {
   "threshold_loc": 1200,
+  "total": 93437,
   "tracked_files": {
     "crates/jcode-app-core/src/agent_tests.rs": 3156,
     "crates/jcode-app-core/src/server/client_lifecycle_tests.rs": 1519,
