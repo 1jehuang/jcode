@@ -4060,3 +4060,7 @@ fn named_provider_cost_config_converts_to_route_cheapness() {
 
 #[path = "openrouter_tests/per_model_extra_body_tests.rs"]
 mod per_model_extra_body_tests;
+||||||| parent of 4bc0e992a (fix: restore SharedContent conversion and the openrouter additional tests module)
+
+#[path = "openrouter_tests_additional_tests.rs"]
+mod additional_cache_breakpoint_preserves_shared_payload_when_already_marked;
