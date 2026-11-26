@@ -1,9 +1,9 @@
 {
-  "total": 3980,
+  "total": 4018,
   "totals_by_pattern": {
-    "dot_ok": 1595,
-    "let_underscore": 1433,
-    "unwrap_or_default": 952
+    "dot_ok": 1612,
+    "let_underscore": 1445,
+    "unwrap_or_default": 961
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -938,7 +938,7 @@
     },
     "crates/jcode-base/src/config/env_overrides.rs": {
       "dot_ok": 1,
-      "let_underscore": 0,
+      "let_underscore": 1,
       "unwrap_or_default": 0
     },
     "crates/jcode-base/src/copilot_usage.rs": {
@@ -1169,7 +1169,7 @@
     "crates/jcode-base/src/provider/mod.rs": {
       "dot_ok": 3,
       "let_underscore": 1,
-      "unwrap_or_default": 15
+      "unwrap_or_default": 17
     },
     "crates/jcode-base/src/provider/model_catalog_service.rs": {
       "dot_ok": 7,
@@ -1715,6 +1715,11 @@
       "dot_ok": 2,
       "let_underscore": 0,
       "unwrap_or_default": 0
+    },
+    "crates/jcode-provider-cursor-acp-runtime/src/lib.rs": {
+      "dot_ok": 17,
+      "let_underscore": 7,
+      "unwrap_or_default": 7
     },
     "crates/jcode-provider-cursor-runtime/src/agent_transport.rs": {
       "dot_ok": 6,
@@ -3013,7 +3018,7 @@
     },
     "src/cli/commands.rs": {
       "dot_ok": 13,
-      "let_underscore": 1,
+      "let_underscore": 5,
       "unwrap_or_default": 5
     },
     "src/cli/commands/menubar.rs": {
