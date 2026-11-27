@@ -784,6 +784,7 @@ mod tests {
                 enabled: Some(false),
                 disabled: None,
                 timeout_secs: None,
+                oauth: None,
             },
         );
         let manager = McpManager::with_config(config);
@@ -819,6 +820,7 @@ mod tests {
                 enabled: None,
                 disabled: None,
                 timeout_secs: None,
+                oauth: None,
             },
         );
         let manager = McpManager::with_config(config);
@@ -931,6 +933,7 @@ done
                 enabled: None,
                 disabled: None,
                 timeout_secs: Some(10),
+                oauth: None,
             },
         );
         let config = config
@@ -1053,6 +1056,7 @@ done
                 enabled: None,
                 disabled: None,
                 timeout_secs: None,
+                oauth: None,
             },
         );
         let manager = McpManager::with_config(config.clone());
