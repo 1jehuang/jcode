@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod display;
+mod work_mode;
+pub use work_mode::*;
 mod update_policy;
 pub use update_policy::{CrossProviderFailoverMode, UpdateChannel};
 mod menubar;
@@ -592,6 +594,8 @@ pub struct AuthConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentsConfig {
+    /// Persistent orchestration policy. Team preserves legacy behavior.
+    pub work_mode: WorkModeConfig,
     /// Optional default model override for spawned swarm/subagent sessions.
     ///
     /// Leave unset (or use `"inherit"` / `"coordinator"`) to have spawned swarm

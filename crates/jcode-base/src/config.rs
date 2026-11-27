@@ -13,7 +13,8 @@ pub use jcode_config_types::{
     NotificationsConfig, PowerConfig, ProviderCompactionConfig, ProviderConfig,
     ReasoningDisplayMode, ResumeOpenElsewhere, ResumeTimeMode, SafetyConfig, SessionConfig,
     SessionPickerResumeAction, SponsorsConfig, SwarmSpawnMode, TerminalConfig, UpdateChannel,
-    WebSearchConfig, WebSearchEngine,
+    WORK_MODE_HELP, WebSearchConfig, WebSearchEngine, WorkBilling, WorkDirect, WorkMode,
+    WorkModeCommandResult, WorkModeConfig, WorkProfile, WorkRouting,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};

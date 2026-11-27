@@ -1,6 +1,6 @@
 use super::*;
 use crate::storage::jcode_dir;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 type TrustedExternalAuthKey = (
     Option<PathBuf>,
@@ -8,6 +8,103 @@ type TrustedExternalAuthKey = (
     Option<u64>,
     Option<String>,
 );
+
+#[cfg(test)]
+mod work_mode_tests {
+    use super::*;
+
+    #[test]
+    fn work_mode_edit_round_trips_and_preserves_unrelated_config() {
+        let original =
+            "# Keep my comments\n[agents]\nswarm_model = 'legacy'\n[future]\nenabled=true\n";
+        let routes = vec!["openai-api:future-model".to_string()];
+        let (edited, notice) =
+            Config::work_mode_config_edit(original, &["multi"], &routes).unwrap();
+        let edited = edited.unwrap();
+        assert!(notice.contains("Saved work mode"));
+        assert!(edited.contains("# Keep my comments"));
+        assert!(edited.contains("[future]\nenabled=true"));
+        let mode = toml::from_str::<Config>(&edited).unwrap().agents;
+        assert_eq!(mode.work_mode.mode, WorkMode::Multi);
+        assert_eq!(mode.swarm_model.as_deref(), Some("legacy"));
+
+        let (selected, _) = Config::work_mode_config_edit(
+            &edited,
+            &["set", "lead", "openai-api:future-model"],
+            &routes,
+        )
+        .unwrap();
+        let selected = selected.unwrap();
+        let (cleared, _) =
+            Config::work_mode_config_edit(&selected, &["set", "lead", "current"], &routes).unwrap();
+        let cleared = cleared.unwrap();
+        assert_eq!(
+            toml::from_str::<Config>(&cleared)
+                .unwrap()
+                .agents
+                .work_mode
+                .lead,
+            None
+        );
+        assert!(!cleared.contains("openai-api:future-model"));
+        assert!(
+            Config::work_mode_config_edit(&cleared, &["status"], &routes)
+                .unwrap()
+                .0
+                .is_none()
+        );
+        assert!(
+            Config::work_mode_config_edit(&cleared, &["multi"], &routes)
+                .unwrap()
+                .0
+                .is_none()
+        );
+        assert!(
+            Config::work_mode_config_edit(&cleared, &["set", "lead", "future-model"], &routes)
+                .is_err()
+        );
+        assert!(Config::work_mode_config_edit("[bad", &["multi"], &routes).is_err());
+    }
+
+    #[test]
+    fn work_mode_edit_preserves_inline_and_dotted_tables() {
+        for content in [
+            "agents = { work_mode = { profile = 'quality' }, swarm_model = 'legacy' }\n",
+            "agents = { swarm_model = 'legacy' }\n",
+            "agents.swarm_model = 'legacy'\n",
+            "agents.work_mode.mode = 'team'\nagents.swarm_model = 'legacy'\n",
+        ] {
+            let (updated, _) = Config::work_mode_config_edit(content, &["multi"], &[]).unwrap();
+            let updated = updated.unwrap();
+            let agents = toml::from_str::<Config>(&updated)
+                .unwrap_or_else(|err| panic!("{updated}: {err}"))
+                .agents;
+            assert_eq!(agents.work_mode.mode, WorkMode::Multi);
+            assert_eq!(agents.swarm_model.as_deref(), Some("legacy"));
+        }
+    }
+
+    #[test]
+    fn default_file_documents_legacy_work_mode() {
+        let config: Config = toml::from_str(&Config::default_config_file_contents()).unwrap();
+        assert_eq!(config.agents.work_mode, WorkModeConfig::default());
+    }
+
+    #[test]
+    fn work_mode_file_is_created_only_after_a_valid_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        let command = |args: &[&str]| Config::work_mode_command_at(&path, args, &[]);
+        assert!(command(&[]).unwrap().contains("Work mode: team"));
+        assert!(command(&["set", "max-workers", "0"]).is_err());
+        assert!(!path.exists());
+        assert!(command(&["multi"]).unwrap().contains("Saved work mode"));
+        assert!(command(&[]).unwrap().contains("Work mode: multi"));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(command(&["set", "lead", "unavailable:fake"]).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+    }
+}
 type TrustedExternalAuthLists = std::sync::Arc<(Vec<String>, Vec<String>)>;
 static TRUSTED_EXTERNAL_AUTH_MEMO: std::sync::Mutex<
     Option<(TrustedExternalAuthKey, TrustedExternalAuthLists)>,
@@ -51,6 +148,132 @@ impl Config {
     /// are not baked into the file as a side effect of changing one preference.
     fn load_for_update() -> anyhow::Result<Self> {
         Ok(Self::load_from_file_strict()?.unwrap_or_default())
+    }
+
+    /// Run a work-mode command against the current file, saving only requested changes.
+    pub fn work_mode_command(args: &[&str], selectors: &[String]) -> anyhow::Result<String> {
+        // Help and catalog discovery do not depend on readable config.
+        if matches!(args, ["help" | "--help" | "routes"]) {
+            return match WorkModeConfig::default().command(args, selectors) {
+                Ok(WorkModeCommandResult::ReadOnly(message)) => Ok(message),
+                Ok(WorkModeCommandResult::Changed(_)) => {
+                    unreachable!("read-only work-mode command")
+                }
+                Err(error) => Err(anyhow::Error::msg(error)),
+            };
+        }
+
+        let path = Self::path().ok_or_else(|| anyhow::anyhow!("No config path"))?;
+        Self::work_mode_command_at(&path, args, selectors)
+    }
+
+    fn work_mode_command_at(
+        path: &Path,
+        args: &[&str],
+        selectors: &[String],
+    ) -> anyhow::Result<String> {
+        static WORK_MODE_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        // The daemon may receive setters concurrently from different sessions.
+        let _guard = WORK_MODE_WRITES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let content = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.into()),
+        };
+        let (replacement, message) = Self::work_mode_config_edit(&content, args, selectors)?;
+        if let Some(replacement) = replacement {
+            use std::io::Write;
+            // Preserve the semantics of existing symlinked configs.
+            let path = if path.is_symlink() {
+                path.canonicalize()?
+            } else {
+                path.to_owned()
+            };
+            let parent = path
+                .parent()
+                .ok_or_else(|| anyhow::anyhow!("No config directory"))?;
+            std::fs::create_dir_all(parent)?;
+            let mut file = tempfile::NamedTempFile::new_in(parent)?;
+            file.write_all(replacement.as_bytes())?;
+            file.persist(path)?;
+            Self::invalidate_cache();
+        }
+        Ok(message)
+    }
+
+    fn work_mode_config_edit(
+        content: &str,
+        args: &[&str],
+        selectors: &[String],
+    ) -> anyhow::Result<(Option<String>, String)> {
+        // Verify the whole typed config before saving. Never replace an invalid file
+        // with defaults, and don't echo TOML errors that can contain credentials.
+        let mut mode = toml::from_str::<Self>(content)
+            .map_err(|_| anyhow::anyhow!("Invalid config.toml. Fix it before using /work-mode."))?
+            .agents
+            .work_mode;
+        let previous = mode.clone();
+        match mode.command(args, selectors).map_err(anyhow::Error::msg)? {
+            WorkModeCommandResult::ReadOnly(message) => Ok((None, message)),
+            WorkModeCommandResult::Changed(message) => {
+                let mut document = content.parse::<toml_edit::Document>()?;
+                let encoded = toml::to_string(&mode)?.parse::<toml_edit::Document>()?;
+                let previous = toml::to_string(&previous)?.parse::<toml_edit::Document>()?;
+                // Inline tables and dotted keys need document-aware table access.
+                let agents = document
+                    .as_table_mut()
+                    .entry("agents")
+                    .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+                let inline = agents.as_inline_table().is_some();
+                let agents = agents
+                    .as_table_like_mut()
+                    .ok_or_else(|| anyhow::anyhow!("Invalid agents table"))?;
+                let work_mode = agents.entry("work_mode").or_insert_with(|| {
+                    if inline {
+                        toml_edit::Item::Value(toml_edit::Value::InlineTable(
+                            toml_edit::InlineTable::new(),
+                        ))
+                    } else {
+                        toml_edit::Item::Table(toml_edit::Table::new())
+                    }
+                });
+                let table = work_mode
+                    .as_table_like_mut()
+                    .ok_or_else(|| anyhow::anyhow!("Invalid work_mode table"))?;
+                for (key, value) in encoded.iter() {
+                    if previous
+                        .get(key)
+                        .is_none_or(|before| before.to_string() != value.to_string())
+                    {
+                        if let (Some(old), Some(mut replacement)) = (
+                            table.get(key).and_then(toml_edit::Item::as_value),
+                            value.as_value().cloned(),
+                        ) {
+                            *replacement.decor_mut() = old.decor().clone();
+                            table.insert(key, toml_edit::Item::Value(replacement));
+                        } else {
+                            table.insert(key, value.clone());
+                        }
+                    }
+                }
+                for unset in ["lead", "max_worker_tokens"] {
+                    if !encoded.contains_key(unset) {
+                        table.remove(unset);
+                    }
+                }
+                let updated = document.to_string();
+                let checked = toml::from_str::<Self>(&updated).map_err(|_| {
+                    anyhow::anyhow!("Could not safely edit the work-mode config table")
+                })?;
+                anyhow::ensure!(
+                    checked.agents.work_mode == mode,
+                    "Could not preserve the requested work-mode settings"
+                );
+                Ok((Some(updated), format!("Saved work mode.\n{message}")))
+            }
+        }
     }
 
     /// Load config from file only (no env overrides)

@@ -40,6 +40,7 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/?", "Show help and keyboard shortcuts"),
     RegisteredCommand::public("/commands", "Alias for /help"),
     RegisteredCommand::public("/model", "List or switch models"),
+    RegisteredCommand::public("/work-mode", "Show or configure orchestration mode"),
     RegisteredCommand::public("/models", "Alias for /model"),
     RegisteredCommand::public(
         "/provider-test-coverage",

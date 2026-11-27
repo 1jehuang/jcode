@@ -322,9 +322,9 @@ pub(in crate::tui::app) async fn submit_remote_slash_input(
 ) -> Result<()> {
     let raw_input = prepared.raw_input.clone();
 
-    if crate::tui::is_ssh_remote() {
+    if crate::tui::is_ssh_remote() || app_mod::work_mode::args(raw_input.trim()).is_some() {
         // Box the shared dispatcher because its non-SSH fallback can call
-        // this entry point. The SSH branch terminates in a wire send instead.
+        // this entry point. SSH and work-mode branches terminate in a wire send.
         return Box::pin(super::key_handling::submit_prepared_remote_enter_input(
             app, remote, prepared,
         ))

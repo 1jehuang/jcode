@@ -706,6 +706,23 @@ swarm_stall_after_secs = 600
 # Legacy memory_rerank_* and memory_embedding_* settings are accepted for
 # backwards compatibility, but have no effect on Jev recall.
 
+[agents.work_mode]
+# Team preserves the legacy session behavior. Multi must be chosen explicitly.
+# Use /work-mode help for setters and /work-mode routes for exact model selectors.
+mode = "team"
+profile = "balanced"
+# lead = "openai-oauth:gpt-5.6-luna"  # Omit to use the current session route.
+worker_pool = []
+routing = "automatic"
+max_workers = 3
+direct = "adaptive"
+retries = 1
+max_worker_turns = 8
+# max_worker_tokens = 10000  # Omit for no additional token limit.
+billing = "authorized"
+fallback_leads = []
+allow_escalation = false
+
 [terminal]
 # Without a hook, clients inside tmux automatically use a right-side pane.
 # Set JCODE_TERMINAL to force a supported terminal emulator instead.

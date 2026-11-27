@@ -3,6 +3,7 @@ use super::*;
 impl Default for AgentsConfig {
     fn default() -> Self {
         Self {
+            work_mode: WorkModeConfig::default(),
             swarm_model: None,
             swarm_model_selection: false,
             swarm_model_allowlist: Vec::new(),

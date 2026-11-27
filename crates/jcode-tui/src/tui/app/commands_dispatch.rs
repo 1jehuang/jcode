@@ -263,6 +263,16 @@ fn dispatch_command_sequence(
 }
 
 fn dispatch_single_local_command(app: &mut App, trimmed: &str) -> bool {
+    if (app.is_remote || crate::tui::is_ssh_remote()) && super::work_mode::args(trimmed).is_some() {
+        if matches!(trimmed, "/work-mode help" | "/work-mode --help") {
+            app.push_display_message(super::DisplayMessage::system(crate::config::WORK_MODE_HELP));
+            return true;
+        }
+        app.push_display_message(super::DisplayMessage::system(
+            "Reconnect to the daemon before reading or changing its work mode. The local configuration was not changed.",
+        ));
+        return true;
+    }
     if handle_ssh_unsupported_command(app, trimmed) {
         return true;
     }
@@ -288,6 +298,7 @@ fn dispatch_single_local_command(app: &mut App, trimmed: &str) -> bool {
         || super::commands_desktop::handle_desktop_command(app, trimmed)
         || super::commands::handle_dictation_command(app, trimmed)
         || super::commands::handle_config_command(app, trimmed)
+        || super::work_mode::handle(app, trimmed)
         || super::commands::handle_latex_command(app, trimmed)
         || super::commands_colors::handle_colors_command(app, trimmed)
         || super::commands::handle_log_command(app, trimmed)

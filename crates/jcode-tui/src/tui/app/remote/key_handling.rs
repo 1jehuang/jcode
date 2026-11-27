@@ -14,6 +14,43 @@ use crate::tui::core;
 
 #[cfg(test)]
 mod ssh_runtime_routing_tests {
+    use super::*;
+
+    #[test]
+    fn work_mode_is_a_daemon_control_request_not_a_prompt() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let mut app = app_mod::tests::create_test_app();
+        app.is_remote = true;
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let mut remote = RemoteConnection::dummy();
+            let peer = remote.take_dummy_peer().unwrap();
+            let (reader, _writer) = peer.into_split();
+            let mut reader = BufReader::new(reader);
+            let input = r#"/work-mode set lead "org/model@Provider Name""#;
+            submit_prepared_remote_enter_input(
+                &mut app,
+                &mut remote,
+                input::PreparedInput {
+                    raw_input: input.into(),
+                    expanded: input.into(),
+                    images: vec![],
+                },
+            )
+            .await
+            .unwrap();
+
+            let mut line = String::new();
+            tokio::time::timeout(std::time::Duration::from_secs(1), reader.read_line(&mut line))
+                .await.unwrap().unwrap();
+            let request: crate::protocol::Request = serde_json::from_str(&line).unwrap();
+            assert!(matches!(request, crate::protocol::Request::RuntimeCommand { command, args, .. }
+                if command == "work_mode" && args == ["set", "lead", "org/model@Provider Name"]));
+            assert!(!app.is_processing && !app.pending_turn);
+        });
+    }
+
     #[test]
     fn ssh_runtime_aliases_preserve_arguments_and_confirmation() {
         for (input, command, args) in [
@@ -325,6 +362,19 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             return Ok(());
         }
         if super::ssh_sessions::handle_command(app, remote, trimmed).await? {
+            return Ok(());
+        }
+        if let Some(args) = app_mod::work_mode::args(trimmed) {
+            match args {
+                Ok(args) if matches!(args.as_slice(), [flag] if matches!(flag.as_str(), "help" | "--help")) => {
+                    app.push_display_message(DisplayMessage::system(crate::config::WORK_MODE_HELP));
+                }
+                Ok(args) => {
+                    remote.runtime_command("work_mode", args).await?;
+                    app.set_status_notice("Requested remote work mode");
+                }
+                Err(error) => app.push_display_message(DisplayMessage::error(error)),
+            }
             return Ok(());
         }
         if let Some((command, args)) = ssh_runtime_command(trimmed)
