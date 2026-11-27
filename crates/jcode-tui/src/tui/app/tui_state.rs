@@ -1756,6 +1756,16 @@ impl crate::tui::TuiState for App {
             None
         };
 
+        // Derive the compact-chrome count from the same ownership-scoped
+        // members the swarm widgets already gathered, instead of cloning the
+        // worker snapshot a second time on every frame.
+        let active_agents = swarm_info.as_ref().map_or(0, |info| {
+            info.managed_members
+                .iter()
+                .filter(|member| jcode_tui_render::swarm_gallery::is_active_status(&member.status))
+                .count()
+        });
+
         crate::tui::info_widget::InfoWidgetData {
             startup_runtime_pending: self.is_remote && self.remote_startup_phase.is_some(),
             startup_usage_pending: startup_usage_slot_pending(
@@ -1814,7 +1824,7 @@ impl crate::tui::TuiState for App {
             // Memory remains available through commands and tools, but no longer
             // occupies a dedicated info widget.
             memory_info: None,
-            active_agents: Some(self.active_swarm_agent_count()),
+            active_agents: Some(active_agents),
             swarm_info,
             background_info,
             usage_info,
