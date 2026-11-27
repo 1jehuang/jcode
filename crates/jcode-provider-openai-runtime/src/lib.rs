@@ -951,7 +951,9 @@ impl OpenAIProvider {
         // Keep the runtime provider identity in sync with the explicit credential
         // choice so UI surfaces report the auth method requests will actually use.
         // `Auto` leaves the existing identity untouched.
-        if let Some(route) = mode.auth_route(jcode_provider_core::DualAuthProvider::OpenAI) {
+        if !jcode_provider_core::pinned_route_required()
+            && let Some(route) = mode.auth_route(jcode_provider_core::DualAuthProvider::OpenAI)
+        {
             jcode_base::env::set_var("JCODE_RUNTIME_PROVIDER", route.runtime_provider_key());
         }
         // Drop any cached auth snapshot so surfaces that still consult the cheap
@@ -1335,6 +1337,9 @@ impl OpenAIProvider {
 
     async fn model_id(&self) -> String {
         let current = self.model.read().await.clone();
+        if jcode_provider_core::pinned_route_required() {
+            return current;
+        }
         let scope = self.catalog_scope_async().await;
         let availability = jcode_base::provider::model_availability_for_scope(&scope, &current);
 

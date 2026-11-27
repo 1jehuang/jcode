@@ -15,7 +15,8 @@ impl Agent {
             .route_api_method
             .as_deref()
             .or(self.session.provider_key.as_deref());
-        if let Some(expected) = account_route.and_then(jcode_provider_core::oauth_account_label)
+        if !jcode_provider_core::pinned_route_required()
+            && let Some(expected) = account_route.and_then(jcode_provider_core::oauth_account_label)
             && self.provider.oauth_account_label().as_deref() != Some(expected)
         {
             anyhow::bail!(
@@ -69,7 +70,11 @@ impl Agent {
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("run");
-        let result = self.run_turn(true).await.map(|_| ());
+        let result = if self.work_mode_applies() {
+            self.run_work_mode_headless(true).await.map(|_| ())
+        } else {
+            self.run_turn(true).await.map(|_| ())
+        };
         // `jcode run` uses this path, so headless turns fire the same
         // lifecycle hooks as streaming turns (docs/HOOKS.md).
         self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
@@ -109,7 +114,11 @@ impl Agent {
         if trace_enabled() {
             eprintln!("[trace] session_id {}", self.session.id);
         }
-        self.run_turn(false).await
+        if self.work_mode_applies() {
+            self.run_work_mode_headless(false).await
+        } else {
+            self.run_turn(false).await
+        }
     }
 
     /// Run one conversation turn with streaming events via mpsc channel (per-client)
@@ -231,7 +240,7 @@ impl Agent {
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("chat");
-        let result = self.run_turn_streaming_mpsc(event_tx).await;
+        let result = self.run_interactive_or_work_mode(event_tx).await;
         self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
         result
     }
@@ -312,7 +321,7 @@ impl Agent {
 
     /// Persist a model-visible `<system-reminder>` message at the tail
     /// of the transcript so it does not disturb the cached prompt prefix.
-    fn append_turn_system_reminder(&mut self, reminder: &str) -> Result<()> {
+    pub(super) fn append_turn_system_reminder(&mut self, reminder: &str) -> Result<()> {
         let reminder = reminder.trim();
         if reminder.is_empty() {
             return Ok(());
@@ -729,7 +738,7 @@ impl Agent {
     /// Filtered definitions before MCP exposure: includes per-server
     /// `mcp__*` definitions (with policy filters applied) even when the
     /// provider sees only the fixed search/call surface.
-    async fn build_filtered_tool_definitions_raw(&self) -> Vec<ToolDefinition> {
+    pub(super) async fn build_filtered_tool_definitions_raw(&self) -> Vec<ToolDefinition> {
         self.build_filtered_tool_definitions_with(false).await
     }
 
@@ -744,6 +753,12 @@ impl Agent {
             .map(|names| names.iter().cloned().collect());
         let allowed = enabled.as_ref().or(self.allowed_tools.as_ref());
         let mut tools = self.registry.definitions(allowed).await;
+        let adaptive = crate::work_mode::active(&self.session.id).is_some();
+        let work_mode = crate::config::config().agents.work_mode.mode;
+        tools.retain(|tool| {
+            (adaptive || tool.name != "work_mode")
+                && (!(adaptive || work_mode == crate::config::WorkMode::Single) || tool.name != "swarm")
+        });
         if sdk
             .as_ref()
             .is_some_and(|config| self.is_jarvis_root(config))

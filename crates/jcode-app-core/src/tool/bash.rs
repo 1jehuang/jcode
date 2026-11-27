@@ -1022,7 +1022,8 @@ impl BashTool {
                     output.push_str(&stderr);
                 }
                 let output = format_command_output(output, status.code());
-                Ok(ToolOutput::new(output).with_title(title_for_work))
+                Ok(ToolOutput::new(output).with_title(title_for_work)
+                    .with_metadata(json!({"exit_code": status.code()})))
             });
 
         match tokio::time::timeout(timeout_duration, &mut work_handle).await {
@@ -1137,7 +1138,7 @@ impl BashTool {
                             .intent
                             .clone()
                             .unwrap_or_else(|| params.command.clone()),
-                    ),
+                    ).with_metadata(json!({"exit_code": status.code()})),
                 );
             }
 

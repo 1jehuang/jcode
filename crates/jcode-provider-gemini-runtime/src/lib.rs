@@ -121,6 +121,10 @@ impl GeminiProvider {
     /// cloudcode-pa tier. Set `JCODE_GEMINI_FORCE_OAUTH=1` to pin OAuth even when
     /// a key is present.
     fn auth_mode() -> GeminiAuthMode {
+        // Published Code Assist routes identify OAuth, never Developer API billing.
+        if jcode_provider_core::pinned_route_required() {
+            return GeminiAuthMode::Oauth;
+        }
         if !gemini_auth::force_oauth()
             && let Some(api_key) = gemini_auth::api_key()
         {

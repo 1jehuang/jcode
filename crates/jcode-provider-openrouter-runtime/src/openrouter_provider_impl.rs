@@ -65,6 +65,16 @@ impl Provider for OpenRouterProvider {
             return self.complete_azure_responses(messages, tools, system).await;
         }
         let model = self.model.read().await.clone();
+        let pinned_upstream = if jcode_provider_core::pinned_route_required()
+            && self.supports_provider_features
+        {
+            Some(
+                self.explicit_provider_pin_for_current_model()
+                    .context("Pinned OpenRouter completion requires an exact upstream provider")?,
+            )
+        } else {
+            None
+        };
         let responses_api =
             model_uses_responses_api(&self.api_base, self.profile_id.as_deref(), &model);
         let reasoning_effort = self.reasoning_effort();
@@ -193,7 +203,7 @@ impl Provider for OpenRouterProvider {
         let mut provider_obj = None;
         if self.supports_provider_features {
             let routing = self.effective_routing(&model).await;
-            if !routing.is_empty() {
+            if !routing.is_empty() || pinned_upstream.is_some() {
                 let mut obj = serde_json::json!({});
                 if let Some(ref order) = routing.order {
                     obj["order"] = serde_json::json!(order);
@@ -215,6 +225,10 @@ impl Provider for OpenRouterProvider {
                 }
                 if let Some(require_parameters) = routing.require_parameters {
                     obj["require_parameters"] = serde_json::json!(require_parameters);
+                }
+                if let Some(upstream) = pinned_upstream {
+                    obj["only"] = serde_json::json!([upstream]);
+                    obj["allow_fallbacks"] = serde_json::json!(false);
                 }
                 provider_obj = Some(obj);
             }

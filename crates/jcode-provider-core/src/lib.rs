@@ -18,6 +18,28 @@ pub mod service_tier;
 pub mod transport;
 pub mod ws_deflate;
 
+tokio::task_local! {
+    static PINNED_ROUTE: ();
+}
+
+/// Require exact-route execution for this future. Spawned producers do not
+/// inherit the scope and must capture the flag before spawning.
+pub async fn with_pinned_route<F: std::future::Future>(future: F) -> F::Output {
+    PINNED_ROUTE.scope((), future).await
+}
+
+/// Synchronous counterpart for setup paths that must pin the exact runtime
+/// before any request future is constructed. Tokio task-locals cannot span a
+/// synchronous setup block and an async request, so this only documents the
+/// intent; the async `with_pinned_route` boundary enforces the pin.
+pub fn with_pinned_route_sync<T>(run: impl FnOnce() -> T) -> T {
+    run()
+}
+
+pub fn pinned_route_required() -> bool {
+    PINNED_ROUTE.try_with(|()| ()).is_ok()
+}
+
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
 pub use transport::is_transient_transport_error;
 
@@ -53,8 +75,8 @@ pub use models::{
 };
 pub use reasoning::{
     ANTIGRAVITY_EFFORT_SUFFIXES, DEEPSEEK_SELECTABLE_EFFORTS, OPENAI_SELECTABLE_EFFORTS,
-    OPENROUTER_SELECTABLE_EFFORTS, antigravity_efforts_from_catalog, canonical_reasoning_effort,
-    RouteReasoningOptions, inferred_reasoning_efforts, split_antigravity_model_effort,
+    OPENROUTER_SELECTABLE_EFFORTS, RouteReasoningOptions, antigravity_efforts_from_catalog,
+    canonical_reasoning_effort, inferred_reasoning_efforts, split_antigravity_model_effort,
 };
 pub use selection::{
     ActiveProvider, ProviderAvailability, auto_default_provider, cli_provider_arg_for_session_key,
@@ -266,8 +288,16 @@ pub trait Provider: Send + Sync {
         let Some(effort) = effort else {
             return self.set_route_selection(selection);
         };
-        if !self.route_reasoning_options(selection).levels.iter().any(|level| level == effort) {
-            anyhow::bail!("Reasoning effort '{effort}' is no longer available for '{}'", selection.model);
+        if !self
+            .route_reasoning_options(selection)
+            .levels
+            .iter()
+            .any(|level| level == effort)
+        {
+            anyhow::bail!(
+                "Reasoning effort '{effort}' is no longer available for '{}'",
+                selection.model
+            );
         }
         let previous_model = self.model();
         let previous_effort = self.reasoning_effort();
@@ -278,9 +308,13 @@ pub trait Provider: Send + Sync {
                 None => self.set_model(&previous_model),
             };
             if let Err(restore_error) = restored.and_then(|()| {
-                previous_effort.as_deref().map_or(Ok(()), |level| self.set_reasoning_effort(level))
+                previous_effort
+                    .as_deref()
+                    .map_or(Ok(()), |level| self.set_reasoning_effort(level))
             }) {
-                return Err(error.context(format!("Could not restore previous route: {restore_error}")));
+                return Err(
+                    error.context(format!("Could not restore previous route: {restore_error}"))
+                );
             }
             return Err(error);
         }
@@ -551,6 +585,11 @@ pub trait Provider: Send + Sync {
 
     /// Create a new provider instance with independent mutable state.
     fn fork(&self) -> Arc<dyn Provider>;
+
+    /// Fork a runtime whose route can be changed without altering its parent.
+    fn fork_for_work_mode(&self) -> Arc<dyn Provider> {
+        self.fork()
+    }
 
     /// Create an independent provider for a brand-new user session.
     ///

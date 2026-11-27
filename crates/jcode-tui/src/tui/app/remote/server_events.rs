@@ -724,6 +724,10 @@ fn handle_server_event_inner(
         }
         ServerEvent::Pong { .. } => false,
         ServerEvent::ConnectionPhase { phase } => {
+            if let Some(notice) = app_mod::work_mode::progress_notice(&phase) {
+                app.set_status_notice(notice);
+                return true;
+            }
             if let Some(listener) =
                 crate::network_retry::parse_waiting_for_network_connection_phase(&phase)
             {
@@ -1132,6 +1136,7 @@ fn handle_server_event_inner(
             retry_after_secs,
             ..
         } => {
+            let work_mode_stopped = app_mod::work_mode::is_terminal_error(&message);
             if app.pending_agent_model_request_id == Some(id) {
                 app.pending_agent_model_request_id = None;
                 app.push_display_message(DisplayMessage::error(format!(
@@ -1143,7 +1148,7 @@ fn handle_server_event_inner(
             // Exhaustion can be reported again while the route switch is staged
             // or awaiting acknowledgement. It belongs to the failed route, not
             // a new turn: do not print it again or replace the held payload.
-            if (app.pending_provider_failover.is_some()
+            if !work_mode_stopped && (app.pending_provider_failover.is_some()
                 || app.automatic_failover_stopped
                 || app.pending_automatic_failover_route.is_some()
                 || app.pending_automatic_failover_request_id.is_some()
@@ -1154,7 +1159,9 @@ fn handle_server_event_inner(
             {
                 return false;
             }
-            app.refresh_openai_usage_after_quota_error(&message);
+            if !work_mode_stopped {
+                app.refresh_openai_usage_after_quota_error(&message);
+            }
             // The server rejects a Message request with this error while its
             // previous turn is still running. This typically happens when a
             // reload/reconnect raced the turn-end dispatch: the history
@@ -1209,7 +1216,7 @@ fn handle_server_event_inner(
             let is_definitive_exhaustion =
                 jcode_provider_core::is_definitive_usage_exhaustion(&message);
             let reset_duration =
-                if is_failover_prompt || is_permanent_refresh_rejection || is_definitive_exhaustion
+                if work_mode_stopped || is_failover_prompt || is_permanent_refresh_rejection || is_definitive_exhaustion
                 {
                     None
                 } else {
@@ -1271,7 +1278,7 @@ fn handle_server_event_inner(
             if !is_failover_prompt {
                 app.push_display_message(DisplayMessage {
                     role: "error".to_string(),
-                    content: App::compact_provider_failure(&message),
+                    content: if work_mode_stopped { message.clone() } else { App::compact_provider_failure(&message) },
                     tool_calls: vec![],
                     duration_secs: None,
                     title: None,
@@ -1294,6 +1301,16 @@ fn handle_server_event_inner(
             }
             remote.clear_pending();
             remote.reset_call_output_tokens_seen();
+            if work_mode_stopped {
+                app_mod::work_mode::stop_terminal_recovery(app);
+                app.current_message_id = None;
+                app.processing_started = None;
+                app.remote_resume_activity = None;
+                app.connection_phase_started = None;
+                app.batch_progress = None;
+                app.clear_visible_turn_started();
+                return true;
+            }
             // Account quota exhaustion (e.g. OpenAI `usage_limit_reached`):
             // the error line above is the whole explanation. Offer the next
             // pool account as one line and skip retry/poke chatter, since

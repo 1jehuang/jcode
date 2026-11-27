@@ -168,6 +168,8 @@ impl Agent {
         let mut empty_post_tool_continuations = 0u32;
         let mut fable_guardrail_reconsiderations = 0u32;
         let mut consecutive_malformed_tool_rounds = 0u32;
+        let work_turn = crate::work_mode::active(&self.session.id);
+        let mut work_completion_reminder_used = false;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
 
         'turn_loop: loop {
@@ -1139,7 +1141,9 @@ impl Agent {
                         // the user lands in an empty new session while the
                         // real transcript sits untouched on disk.
                         self.provider_session_id = Some(sid.clone());
-                        self.session.provider_session_id = Some(sid);
+                        if work_turn.is_none() {
+                            self.session.provider_session_id = Some(sid);
+                        }
                     }
                     StreamEvent::OpenAIReasoning {
                         id,
@@ -1431,6 +1435,13 @@ impl Agent {
                 cache_read_input_tokens: usage_cache_read,
                 cache_creation_input_tokens: usage_cache_creation,
             };
+            if let Some(turn) = &work_turn {
+                turn.record_lead_usage(usage_input, usage_output);
+                anyhow::ensure!(self.provider.model() == model_at_request_start
+                    && self.provider.active_resolved_credential() == credential_at_request_start
+                    && self.provider.serving_oauth_account_label() == oauth_account_label_at_request_start,
+                    "The provider did not preserve the pinned Lead identity");
+            }
 
             // Detect a transparent mid-request model switch (e.g. Anthropic's
             // retired `claude-fable-5` falling back to `claude-opus-4-8`). The
@@ -1608,6 +1619,14 @@ impl Agent {
                     &mut incomplete_continuations,
                 )? {
                     NoToolCallOutcome::Break => {
+                        if !self.is_graceful_shutdown()
+                            && !work_completion_reminder_used
+                            && let Some(turn) = &work_turn
+                            && let Some(problem) = turn.completion_problem().await? {
+                            work_completion_reminder_used = true;
+                            self.append_turn_system_reminder(&format!("Work Mode has not accepted completion: {problem}. Continue implementing or run the required review and quality gates. If blocked, clearly report incomplete work."))?;
+                            continue 'turn_loop;
+                        }
                         if saw_message_end
                             && !self.is_graceful_shutdown()
                             && let Some(event) = incomplete_turn_stop(stop_reason.as_deref())

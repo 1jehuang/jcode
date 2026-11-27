@@ -1,5 +1,30 @@
 use super::{App, DisplayMessage};
 
+pub(super) fn is_terminal_error(message: &str) -> bool {
+    message.starts_with("Multi-Agent stopped: ")
+}
+
+pub(super) fn progress_notice(phase: &str) -> Option<String> {
+    let (phase, review) = phase.rsplit_once(" · ")?;
+    let (phase, running) = phase.rsplit_once(" · ")?;
+    let (lead, _) = phase.split_once(" · ")?;
+    let activity = lead.strip_prefix("Lead ")?;
+    if activity.is_empty() || activity.chars().any(char::is_control) {
+        return None;
+    }
+    let running: usize = running.strip_suffix(" running")?.parse().ok()?;
+    let review: usize = review.strip_suffix(" review")?.parse().ok()?;
+    Some(format!("Lead {activity} · {running} running · {review} review"))
+}
+
+pub(super) fn stop_terminal_recovery(app: &mut App) {
+    app.restore_terminal_remote_retry_input();
+    app.clear_pending_remote_retry();
+    super::commands::disable_auto_poke(app);
+    app.overnight_auto_poke = None;
+    app.set_status_notice("Multi-Agent stopped");
+}
+
 /// Preserve exact route specs containing spaces, e.g. OpenRouter provider names.
 /// Double-quoted arguments use JSON string escaping. Unquoted words are literal.
 pub(super) fn args(input: &str) -> Option<Result<Vec<String>, &'static str>> {
@@ -48,17 +73,7 @@ pub(super) fn handle(app: &mut App, input: &str) -> bool {
                     ..
                 ]
         ) {
-            let routes = app.provider.model_routes();
-            routes
-                .iter()
-                .filter(|route| {
-                    route.available
-                        && !matches!(route.api_method.as_str(), "remote-catalog" | "current")
-                })
-                .map(|route| {
-                    crate::provider::RouteSelection::from_model_route(route).routed_model_spec()
-                })
-                .collect::<Vec<_>>()
+            crate::config::Config::work_mode_catalog_selectors(&app.provider.model_routes())
         } else {
             Vec::new()
         };

@@ -167,6 +167,16 @@ impl Config {
         Self::work_mode_command_at(&path, args, selectors)
     }
 
+    /// Exact work-mode selectors from concrete, available `/model` catalog routes.
+    pub fn work_mode_catalog_selectors(routes: &[crate::provider::ModelRoute]) -> Vec<String> {
+        routes.iter().filter(|route| {
+            route.available && !matches!(route.api_method.as_str(), "remote-catalog" | "current")
+        }).map(|route| {
+            let selection = crate::provider::RouteSelection::from_model_route(route);
+            format!("{}::{}", selection.api_method, selection.routed_model_spec())
+        }).collect()
+    }
+
     fn work_mode_command_at(
         path: &Path,
         args: &[&str],

@@ -395,6 +395,9 @@ pub(super) async fn spawn_swarm_agent(
     client_connections: &ClientConnections,
 ) -> anyhow::Result<String> {
     let agents_config = &crate::config::config().agents;
+    anyhow::ensure!(agents_config.work_mode.mode == crate::config::WorkMode::Team
+        && crate::work_mode::active(req_session_id).is_none(),
+        "Legacy swarm spawning requires /work-mode team. Use bounded work_mode delegation in Multi-Agent mode.");
     agents_config
         .validate_swarm_model_request(requested_model.as_deref())
         .map_err(anyhow::Error::msg)?;

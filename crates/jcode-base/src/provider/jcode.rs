@@ -274,6 +274,13 @@ impl Provider for JcodeProvider {
         Arc::new(forked)
     }
 
+    fn fork_for_work_mode(&self) -> Arc<dyn Provider> {
+        // The wrapper's regular fork/selection rewrites process-wide hosted
+        // routing settings. The isolated inner router already has the exact
+        // managed runtime and can select a route without touching those settings.
+        self.inner.fork_for_work_mode()
+    }
+
     fn native_result_sender(&self) -> Option<NativeToolResultSender> {
         self.inner.native_result_sender()
     }

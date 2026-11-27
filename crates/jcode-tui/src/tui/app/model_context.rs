@@ -1288,6 +1288,12 @@ impl App {
 
     pub(super) fn handle_turn_error(&mut self, error: impl Into<String>) {
         let error = error.into();
+        if super::work_mode::is_terminal_error(&error) {
+            self.last_stream_error = Some(error.clone());
+            super::work_mode::stop_terminal_recovery(self);
+            self.push_display_message(DisplayMessage::error(error));
+            return;
+        }
         self.refresh_openai_usage_after_quota_error(&error);
         self.last_stream_error = Some(error.clone());
 

@@ -39,6 +39,40 @@ fn test_openai_supports_codex_models() {
     assert_eq!(provider.model(), "gpt-5.1-codex-mini");
 }
 
+#[tokio::test]
+async fn pinned_openai_model_id_does_not_apply_catalog_fallback() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let home = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
+    let _model = EnvVarGuard::remove("JCODE_OPENAI_MODEL");
+    let provider = OpenAIProvider::new(CodexCredentials {
+        access_token: "pin-model-test".to_string(),
+        refresh_token: String::new(),
+        id_token: None,
+        account_id: None,
+        expires_at: None,
+    });
+    let selected = "gpt-99.7-pinned";
+    let alternate = "gpt-5.6-sol";
+    let scope = provider.catalog_scope();
+    jcode_base::provider::populate_account_models_for_scope(
+        &scope,
+        vec![selected.into(), alternate.into()],
+    );
+    provider.set_model(selected).unwrap();
+    jcode_base::provider::record_model_unavailable_for_scope(
+        &scope,
+        selected,
+        "pinned test quota exhausted",
+    );
+    assert_eq!(
+        jcode_provider_core::with_pinned_route(provider.model_id()).await,
+        selected
+    );
+    assert_eq!(provider.model(), selected);
+    assert_eq!(provider.model_id().await, alternate);
+}
+
 #[test]
 fn test_openai_switching_models_include_dynamic_catalog_entries() {
     let _guard = jcode_base::storage::lock_test_env();

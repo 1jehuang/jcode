@@ -586,6 +586,7 @@ impl Registry {
         // definition (and provider KV cache), while newly created agents see
         // prompt edits immediately.
         Self::insert_tool(&mut tools, "swarm", communicate::CommunicateTool::new());
+        Self::insert_tool(&mut tools, "work_mode", crate::work_mode::WorkModeTool);
         tools
     }
 
@@ -931,6 +932,21 @@ impl Registry {
             }
         }
 
+        let work_turn = crate::work_mode::active(&ctx.session_id);
+        let isolated = work_turn.is_some()
+            || crate::config::config().agents.work_mode.mode == crate::config::WorkMode::Single;
+        if isolated {
+            anyhow::ensure!(resolved_name != "swarm", "Legacy swarm is disabled in this work mode");
+            anyhow::ensure!(resolved_name != "todo" || !crate::work_mode::requests_worker_lane(&input),
+                "Worker-owned todo lanes are disabled in this work mode");
+        }
+        let observation = work_turn.as_ref().map(|turn| {
+            let paths = if matches!(resolved_name, "write" | "edit" | "apply_patch" | "replace") {
+                Self::touched_paths(&input, &ctx)
+            } else { Vec::new() };
+            turn.before_tool(resolved_name, &input, &paths)
+        }).transpose()?;
+
         crate::logging::event_info(
             "TOOL_LIFECYCLE",
             Self::tool_lifecycle_fields("start", name, resolved_name, &input, &ctx),
@@ -944,6 +960,9 @@ impl Registry {
         } else {
             tool.execute(input.clone(), ctx.clone()).await
         };
+        if let Some((turn, observation)) = work_turn.as_ref().zip(observation) {
+            turn.after_tool(observation, &ctx, &result);
+        }
         let latency_ms = started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
 
         crate::telemetry::record_tool_execution(resolved_name, &input, result.is_ok(), latency_ms);
@@ -985,6 +1004,11 @@ impl Registry {
         output = self.guard_context_overflow(name, output, accepted).await;
         if !already_marked && output.output.starts_with(OUTPUT_WITHHELD_MARKER) {
             remember_withheld_call(&ctx.session_id, call_key);
+        }
+        if resolved_name == "work_mode" && !is_custom && !output.output.starts_with(OUTPUT_WITHHELD_MARKER)
+            && input["action"] == "inspect" && let Some(turn) = work_turn
+            && let Some(task) = input["id"].as_str() {
+            turn.record_diff_exposed(task, &ctx.message_id)?;
         }
 
         let mut fields = Self::tool_lifecycle_fields("done", name, resolved_name, &input, &ctx);

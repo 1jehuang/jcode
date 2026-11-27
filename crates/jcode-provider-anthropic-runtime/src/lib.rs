@@ -538,15 +538,22 @@ impl AnthropicProvider {
         token: &str,
         is_oauth: bool,
         selected_model: String,
-    ) -> String {
+    ) -> Result<String> {
         if !is_oauth || !selected_model.to_ascii_lowercase().contains("fable") {
-            return selected_model;
+            return Ok(selected_model);
         }
         let Ok(usage) = jcode_base::usage::fetch_usage_for_access_token(token).await else {
-            return selected_model;
+            return Ok(selected_model);
         };
+        if jcode_provider_core::pinned_route_required() {
+            anyhow::ensure!(
+                !usage.model_scoped_exhausted(&selected_model),
+                "Pinned Anthropic model '{selected_model}' has exhausted its OAuth usage"
+            );
+            return Ok(selected_model);
+        }
         let Some(fallback) = Self::fallback_for_model_scoped_usage(&selected_model, &usage) else {
-            return selected_model;
+            return Ok(selected_model);
         };
         jcode_base::logging::warn(&format!(
             "Anthropic OAuth model-scoped weekly quota for '{}' is exhausted; routing to '{}'",
@@ -556,7 +563,7 @@ impl AnthropicProvider {
             .model
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = fallback.clone();
-        fallback
+        Ok(fallback)
     }
 
     /// Resolve a usable access token (OAuth or API key) and whether it is OAuth.
@@ -959,6 +966,12 @@ impl AnthropicProvider {
         // Explicit API-key mode: use the direct API key and surface an error if
         // one is not configured (never silently fall back to OAuth).
         if matches!(mode, AnthropicCredentialMode::ApiKey) {
+            if jcode_provider_core::pinned_route_required() {
+                anyhow::ensure!(
+                    self.first_party_api() && self.profile_api_key.is_none(),
+                    "Pinned Anthropic API-key route does not identify this custom gateway"
+                );
+            }
             let key = self.direct_api_key()?;
             return Ok((key, false)); // false = not OAuth
         }
@@ -970,6 +983,10 @@ impl AnthropicProvider {
         // prevented the configured API key from ever being tried and made
         // imported Claude Code sessions fail with a 401 on their first turn.
         if matches!(mode, AnthropicCredentialMode::Auto) {
+            anyhow::ensure!(
+                !jcode_provider_core::pinned_route_required(),
+                "Pinned Anthropic calls require an explicit credential mode"
+            );
             match self.get_oauth_access_token().await {
                 Ok(token) => return Ok(token),
                 Err(oauth_err) => match self.direct_api_key() {
@@ -1151,7 +1168,9 @@ impl AnthropicProvider {
         // choice so UI surfaces (model picker, header widget) report the auth
         // method that requests will actually use, instead of inferring it from
         // credential presence. `Auto` leaves the existing identity untouched.
-        if let Some(route) = mode.auth_route(jcode_provider_core::DualAuthProvider::Anthropic) {
+        if !jcode_provider_core::pinned_route_required()
+            && let Some(route) = mode.auth_route(jcode_provider_core::DualAuthProvider::Anthropic)
+        {
             jcode_base::env::set_var("JCODE_RUNTIME_PROVIDER", route.runtime_provider_key());
         }
         // Drop any cached auth snapshot so surfaces that still consult the cheap
@@ -1367,9 +1386,10 @@ impl Provider for AnthropicProvider {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
+        let pinned_route = jcode_provider_core::pinned_route_required();
         let model = self
             .model_after_oauth_quota_check(&token, is_oauth, selected_model)
-            .await;
+            .await?;
         let api_model = strip_1m_suffix(&model).to_string();
 
         // Format request
@@ -1448,6 +1468,7 @@ impl Provider for AnthropicProvider {
                 model_state,
                 direct_transport,
                 retry_settings,
+                pinned_route,
             )
             .await;
         });
@@ -1813,9 +1834,10 @@ impl Provider for AnthropicProvider {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
+        let pinned_route = jcode_provider_core::pinned_route_required();
         let model = self
             .model_after_oauth_quota_check(&token, is_oauth, selected_model)
-            .await;
+            .await?;
         let api_model = strip_1m_suffix(&model).to_string();
 
         // Format request
@@ -1893,6 +1915,7 @@ impl Provider for AnthropicProvider {
                 model_state,
                 direct_transport,
                 retry_settings,
+                pinned_route,
             )
             .await;
         });

@@ -159,11 +159,21 @@ impl Provider for OpenAIProvider {
         system: &str,
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
+        if jcode_provider_core::pinned_route_required() {
+            anyhow::ensure!(
+                self.credential_mode() != jcode_provider_core::CredentialMode::Auto,
+                "Pinned OpenAI calls require an explicit credential mode"
+            );
+        }
         if let Some(label) = self.oauth_account_label() {
             jcode_base::auth::codex::load_credentials_for_account(&label)?;
         }
-        let selected_model = self.model();
+        let selected_model = self.model.read().await.clone();
         if is_chatgpt_web_model(&selected_model) {
+            anyhow::ensure!(
+                !jcode_provider_core::pinned_route_required(),
+                "ChatGPT web requires separate browser authentication and cannot serve this pinned route"
+            );
             return Arc::clone(&self.chatgpt_web)
                 .complete(messages, tools, system, &selected_model)
                 .await;

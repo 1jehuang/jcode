@@ -21,11 +21,11 @@ pub mod gemini;
 mod image_clamp;
 pub mod jcode;
 pub mod models;
-mod picker_reasoning;
 mod multi_provider;
 pub mod openai;
 pub mod openai_request;
 pub mod openrouter;
+mod picker_reasoning;
 pub mod pricing;
 mod registry;
 mod route_builders;
@@ -35,6 +35,7 @@ mod startup;
 mod state;
 mod stream_start;
 mod stream_timeout;
+mod work_route;
 
 use crate::auth;
 use crate::message::{Message, ToolDefinition};
@@ -483,9 +484,12 @@ impl MultiProvider {
         mode: CompletionMode<'_>,
         resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
-        self.bind_auto_account_for_request(self.active_provider())?;
-        self.spawn_anthropic_catalog_refresh_if_needed();
-        self.spawn_openai_catalog_refresh_if_needed();
+        let pinned = jcode_provider_core::pinned_route_required();
+        if !pinned {
+            self.bind_auto_account_for_request(self.active_provider())?;
+            self.spawn_anthropic_catalog_refresh_if_needed();
+            self.spawn_openai_catalog_refresh_if_needed();
+        }
 
         // Provider capabilities are authoritative at this request chokepoint.
         // Keep images in persisted history, but replace them in the ephemeral
@@ -514,6 +518,29 @@ impl MultiProvider {
             };
 
         let active = self.active_provider();
+        if pinned {
+            self.validate_pinned_account(active)?;
+            return match mode {
+                CompletionMode::Unified { system } => {
+                    self.complete_on_provider(active, messages, tools, system, resume_session_id)
+                        .await
+                }
+                CompletionMode::Split {
+                    system_static,
+                    system_dynamic,
+                } => {
+                    self.complete_split_on_provider(
+                        active,
+                        messages,
+                        tools,
+                        system_static,
+                        system_dynamic,
+                        resume_session_id,
+                    )
+                    .await
+                }
+            };
+        }
         // Saved account requests remain session-local. Only configured pool
         // members may propose another exact account after a startup failure.
         if let Some(bound_label) = self.selected_account_for_provider(active) {
@@ -2215,6 +2242,9 @@ impl Provider for MultiProvider {
     }
 
     fn set_route_selection(&self, selection: &RouteSelection) -> Result<()> {
+        if jcode_provider_core::pinned_route_required() {
+            return self.set_pinned_work_route(selection);
+        }
         if selection.model.trim().is_empty() {
             anyhow::bail!("Model cannot be empty");
         }
@@ -2910,6 +2940,10 @@ impl Provider for MultiProvider {
             fork_start.elapsed().as_millis()
         ));
         Arc::new(provider)
+    }
+
+    fn fork_for_work_mode(&self) -> Arc<dyn Provider> {
+        Arc::new(self.isolated_work_router())
     }
 
     fn fork_for_new_session(&self) -> Arc<dyn Provider> {

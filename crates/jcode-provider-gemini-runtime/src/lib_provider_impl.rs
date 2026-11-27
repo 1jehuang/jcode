@@ -198,7 +198,8 @@ impl Provider for GeminiProvider {
         let provider = self.clone();
         let (tx, rx) = mpsc::channel::<Result<StreamEvent>>(100);
 
-        tokio::spawn(async move {
+        let pinned = jcode_provider_core::pinned_route_required();
+        let producer = async move {
             let _ = tx
                 .send(Ok(StreamEvent::ConnectionType {
                     connection: "https".to_string(),
@@ -371,6 +372,13 @@ impl Provider for GeminiProvider {
                     }
                     let _ = tx.send(Err(anyhow::anyhow!(message))).await;
                 }
+            }
+        };
+        tokio::spawn(async move {
+            if pinned {
+                jcode_provider_core::with_pinned_route(producer).await;
+            } else {
+                producer.await;
             }
         });
 

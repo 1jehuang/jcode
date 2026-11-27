@@ -586,6 +586,7 @@ fn http_retry_decision_with_policy(
                 Arc::new(std::sync::RwLock::new("claude-sonnet-4-6".into())),
                 transport,
                 retry_settings,
+                false,
             ));
             let result = tokio::time::timeout(std::time::Duration::from_secs(3), async {
                 let mut rolled_back = false;

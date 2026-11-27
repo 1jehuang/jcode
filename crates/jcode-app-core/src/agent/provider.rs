@@ -65,6 +65,9 @@ impl Agent {
     }
 
     pub(super) fn sync_bound_account_route(&mut self) {
+        if jcode_provider_core::pinned_route_required() {
+            return; // The Work Mode Lead must not overwrite the main session route.
+        }
         let Some(label) = self.provider.oauth_account_label() else {
             return;
         };
@@ -207,7 +210,7 @@ impl Agent {
         Ok(manager.token_budget())
     }
 
-    fn refresh_compaction_budget(&self) {
+    pub(crate) fn refresh_compaction_budget(&self) {
         let compaction = self.registry.compaction();
         match compaction.try_write() {
             Ok(mut manager) => manager

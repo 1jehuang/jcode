@@ -737,6 +737,12 @@ impl Provider for AntigravityProvider {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
+        if jcode_provider_core::pinned_route_required() {
+            anyhow::ensure!(
+                self.resolve_model_for_request(&model) == model,
+                "Antigravity cannot serve '{model}' without substituting a different model"
+            );
+        }
         let messages = messages.to_vec();
         // A saved session or manual route can name a model from another
         // provider. Confirm cache misses against this account before sending

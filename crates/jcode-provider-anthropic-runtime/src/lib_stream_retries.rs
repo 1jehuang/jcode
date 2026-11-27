@@ -17,6 +17,7 @@ pub(super) async fn run_stream_with_retries(
     model_state: Arc<std::sync::RwLock<String>>,
     direct_transport: DirectTransportConfig,
     retry_settings: reasoning_request::RetrySettings,
+    pinned_route: bool,
 ) {
     let usage_label = usage_recording::credential_label(is_oauth, &initial_token);
     let mut token = initial_token;
@@ -145,7 +146,8 @@ pub(super) async fn run_stream_with_retries(
                 // recommendation, then the curated flagship-first quality order,
                 // and never downgrades to a cheaper tier when a stronger model is
                 // available (see `anthropic_fallback_model`).
-                if is_model_not_found_error(&error_str)
+                if !pinned_route
+                    && is_model_not_found_error(&error_str)
                     && !saw_output
                     && let Some(fallback) = anthropic_fallback_model(&tried_models, &error_str)
                 {
@@ -177,7 +179,8 @@ pub(super) async fn run_stream_with_retries(
                 // Anthropic OAuth can reject Fable with a model-scoped weekly
                 // quota error before the usage cache observes the exhausted
                 // window. This is terminal for Fable, not a transient 429.
-                if is_oauth
+                if !pinned_route
+                    && is_oauth
                     && !saw_output
                     && is_fable_scoped_limit_error(&model_name, &error_str)
                     && let Some(fallback) =

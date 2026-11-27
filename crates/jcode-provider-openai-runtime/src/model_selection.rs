@@ -49,6 +49,10 @@ impl OpenAIProvider {
                 .map(|creds| Self::is_chatgpt_mode(&creds))
                 .unwrap_or(false);
             if is_chatgpt_shaped {
+                anyhow::ensure!(
+                    !jcode_provider_core::pinned_route_required(),
+                    "Pinned OAuth cannot serve API-only OpenAI model '{model}'"
+                );
                 self.set_credential_mode(OpenAICredentialMode::ApiKey)
                     .map_err(|err| {
                         anyhow::anyhow!(

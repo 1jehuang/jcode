@@ -29,32 +29,32 @@ pub(super) struct Edit {
     pub new: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Snapshot {
     repo: Repo,
     files: BTreeMap<String, ScopedFile>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct ScopedFile {
     baseline: Baseline,
     writable: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Repo {
     root: PathBuf,
     metadata: [PathBuf; 2],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Baseline {
     // Directory identities also protect an absent file's parent from replacement.
     directories: Vec<(u64, u64)>,
     file: Option<FileBaseline>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct FileBaseline {
     identity: (u64, u64),
     mode: u32,

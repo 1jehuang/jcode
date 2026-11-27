@@ -2304,6 +2304,9 @@ pub(super) async fn handle_client(
 
             Request::RuntimeCommand { id, command, args } => {
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
+                    if command == "work_mode" {
+                        return crate::work_mode::runtime_command(&client_session_id, provider.as_ref(), &args);
+                    }
                     // Stop/status must remain available while a loop's model or
                     // tool turn owns the Agent mutex.
                     if let Some(result) = super::runtime_ssh_loops::control(&client_session_id, &command, &args)? {

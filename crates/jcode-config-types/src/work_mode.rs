@@ -110,7 +110,8 @@ impl WorkModeConfig {
             "Work mode: {} · profile: {} · routing: {} · direct: {}\n\
              Lead: {} · fallback leads: {}\n\
              Worker pool: {}\n\
-             Limits: {} workers, {} retries, {} turns/worker, {} tokens/worker\n\
+             Limits: {} concurrent Workers, {} retries/task\n\
+             Worker budget per Lead turn: {} total requests, {} total tokens\n\
              Billing: {} · escalation: {}",
             self.mode,
             self.profile,

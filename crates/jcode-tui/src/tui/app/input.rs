@@ -4111,7 +4111,9 @@ impl App {
                 }
                 Err(e) => {
                     let err_str = crate::util::format_error_chain(&e);
-                    if is_request_payload_too_large_error(&err_str) {
+                    if super::work_mode::is_terminal_error(&err_str) {
+                        self.handle_turn_error(err_str);
+                    } else if is_request_payload_too_large_error(&err_str) {
                         if !self
                             .try_recover_payload_too_large_and_retry(terminal, event_stream)
                             .await

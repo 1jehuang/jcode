@@ -50,6 +50,13 @@ impl Agent {
             split_prompt = self.build_system_prompt_split(None);
         }
 
+        if crate::work_mode::active(&self.session.id).is_some() {
+            split_prompt.static_part.push_str("\n\n");
+            split_prompt.static_part.push_str(crate::work_mode::lead_instructions());
+        }
+        if crate::config::config().agents.work_mode.mode == crate::config::WorkMode::Single {
+            tools.retain(|tool| tool.name != "swarm");
+        }
         (tools, split_prompt, messages)
     }
 }
