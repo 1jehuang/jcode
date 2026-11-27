@@ -1050,6 +1050,14 @@ pub trait TuiState {
     fn inline_swarm_members(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
         Vec::new()
     }
+    /// Number of active workers owned by the current session. Kept separate
+    /// from full member snapshots so compact chrome need not render worker detail.
+    fn active_swarm_agent_count(&self) -> usize {
+        self.inline_swarm_members()
+            .iter()
+            .filter(|member| jcode_tui_render::swarm_gallery::is_active_status(&member.status))
+            .count()
+    }
     /// Whether ownership-scoped gallery members exist, without requiring a list.
     fn has_inline_swarm_members(&self) -> bool {
         !self.inline_swarm_members().is_empty()

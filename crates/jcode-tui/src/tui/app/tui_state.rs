@@ -1965,6 +1965,16 @@ impl crate::tui::TuiState for App {
         self_id.is_some_and(|id| has_inline_swarm_descendants(&self.remote_swarm_members, id))
     }
 
+    fn active_swarm_agent_count(&self) -> usize {
+        if !self.swarm_enabled {
+            return 0;
+        }
+        self.inline_swarm_members_unticked()
+            .iter()
+            .filter(|member| jcode_tui_render::swarm_gallery::is_active_status(&member.status))
+            .count()
+    }
+
     fn inline_swarm_members(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
         let mut members = self.inline_swarm_members_unticked();
         // Server snapshots only arrive on state changes, so advance active

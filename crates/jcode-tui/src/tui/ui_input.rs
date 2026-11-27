@@ -1096,7 +1096,23 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         .clone()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| app.provider_name());
+    let agent_mode = if app.is_replay() {
+        "Replay"
+    } else if let Some(effort) = data.reasoning_effort.as_deref() {
+        if crate::prompt::is_swarm_effort(effort) {
+            "Swarm"
+        } else {
+            crate::tui::app::effort_display_label(effort)
+        }
+    } else {
+        "Default"
+    };
+    let active_agent_count = app.active_swarm_agent_count();
     let facts = OverscrollFacts {
+        agent_status: Some(AgentStatusFact {
+            mode: agent_mode.to_string(),
+            active_count: active_agent_count,
+        }),
         machine: app.remote_machine(),
         dir: overscroll_directory_transition(
             data.original_working_dir.as_deref(),
@@ -1149,6 +1165,9 @@ pub(crate) fn preview_overscroll_line_for_host(
     host: Option<&str>,
 ) -> Line<'static> {
     let facts = OverscrollFacts {
+        // Historical previews deliberately do not borrow the live session's
+        // worker count or mode. Only the active TUI status line owns this fact.
+        agent_status: None,
         machine: host
             .filter(|host| !host.trim().is_empty())
             .map(str::to_owned),
@@ -1193,8 +1212,18 @@ pub(crate) fn preview_overscroll_line_for_host(
 /// Model name color on the overscroll status line.
 const OVERSCROLL_MODEL_PINK: Color = Color::Rgb(255, 135, 200);
 
+#[derive(Clone)]
+struct AgentStatusFact {
+    mode: String,
+    active_count: usize,
+}
+
 /// Raw facts for the overscroll status line, before width fitting.
+#[derive(Clone)]
 struct OverscrollFacts {
+    /// Current agent execution mode and active owned-worker count. This is
+    /// derived from the live reasoning effort and swarm snapshot, never a model call.
+    agent_status: Option<AgentStatusFact>,
     /// Remote machine this session runs on (cloud VM or SSH host).
     machine: Option<String>,
     dir: Option<String>,
@@ -1366,6 +1395,9 @@ fn overscroll_fact_spans(
             Style::default().fg(OVERSCROLL_MODEL_PINK).bold(),
         )];
         if levels.model == 0
+            // The dedicated Agent Mode fact owns the current effort/mode. Do not
+            // repeat it as a model suffix on the same row.
+            && facts.agent_status.is_none()
             && let Some(effort) = &facts.effort
             && !overscroll_model_already_includes_effort(model, effort)
         {
@@ -1374,6 +1406,54 @@ fn overscroll_fact_spans(
         out.push(group);
     }
 
+    out
+}
+
+/// Render the permanent Agent Mode badge at a given verbosity. The badge is
+/// fitted separately from the session facts so narrow terminals can drop
+/// secondary facts without ever dropping the mode or active-agent count.
+fn overscroll_agent_spans(status: &AgentStatusFact, level: u8) -> Vec<Span<'static>> {
+    let mode = &status.mode;
+    let count = status.active_count;
+    let mode_style = Style::default().fg(rgb(120, 200, 255)).bold();
+    let muted = Style::default().fg(rgb(140, 140, 150));
+    match level {
+        0 => vec![
+            Span::styled("Agent Mode: ", muted),
+            Span::styled(mode.clone(), mode_style),
+            Span::styled(format!(" · {count} active"), muted),
+        ],
+        1 => vec![
+            Span::styled(mode.clone(), mode_style),
+            Span::styled(format!(" · {count} active"), muted),
+        ],
+        2 => vec![
+            Span::styled(mode.clone(), mode_style),
+            Span::styled(format!(" · {count}"), muted),
+        ],
+        _ => {
+            let initial = match mode.as_str() {
+                "Swarm" => "S",
+                "Replay" => "R",
+                "Default" => "·",
+                other => other.get(..1).unwrap_or("·"),
+            };
+            vec![Span::styled(format!("{initial}{count}"), mode_style)]
+        }
+    }
+}
+
+fn overscroll_join_groups(groups: Vec<Vec<Span<'static>>>) -> Vec<Span<'static>> {
+    let mut out: Vec<Span<'static>> = Vec::new();
+    for group in groups {
+        if group.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(Span::raw(" "));
+        }
+        out.extend(group);
+    }
     out
 }
 
@@ -1407,16 +1487,65 @@ fn overscroll_model_already_includes_effort(model: &str, effort: &str) -> bool {
 /// the spans and whether they fit without last-resort character truncation.
 fn overscroll_fit_facts(facts: &OverscrollFacts, max_width: usize) -> (Vec<Span<'static>>, bool) {
     use unicode_width::UnicodeWidthStr;
-    let render = |levels: OverscrollLevels| {
-        let mut out: Vec<Span<'static>> = Vec::new();
-        for group in overscroll_fact_spans(facts, levels) {
-            if !out.is_empty() {
-                out.push(Span::raw(" "));
-            }
-            out.extend(group);
-        }
-        out
+    let render = |facts: &OverscrollFacts, levels: OverscrollLevels| {
+        overscroll_join_groups(overscroll_fact_spans(facts, levels))
     };
+    let width = |spans: &[Span<'static>]| spans.iter().map(|s| s.content.width()).sum::<usize>();
+
+    let Some(agent) = facts.agent_status.as_ref() else {
+        return overscroll_fit_plain(facts, max_width);
+    };
+
+    // Fully compacted session facts establish the most room the badge can ever
+    // have. Choose the richest badge that still leaves room for them.
+    let mut base = facts.clone();
+    base.agent_status = None;
+    let mut min_levels = OverscrollLevels::default();
+    for step in OVERSCROLL_LADDER {
+        step(&mut min_levels);
+    }
+    let min_other = render(&base, min_levels);
+    let min_other_width = width(&min_other);
+
+    let mut badge = overscroll_agent_spans(agent, 3);
+    let mut badge_level = 3;
+    for level in 0..=3 {
+        let candidate = overscroll_agent_spans(agent, level);
+        let separator = usize::from(min_other_width > 0);
+        if width(&candidate) + separator + min_other_width <= max_width {
+            badge = candidate;
+            badge_level = level;
+            break;
+        }
+    }
+    let badge_width = width(&badge);
+    if badge_width >= max_width {
+        return (overscroll_truncate_spans(badge, max_width), false);
+    }
+
+    let other_budget = max_width.saturating_sub(badge_width + 1);
+    let (mut other, other_fits) = overscroll_fit_plain(&base, other_budget);
+    if !other.is_empty() {
+        other.push(Span::raw(" "));
+    }
+    other.extend(badge);
+    if width(&other) <= max_width {
+        return (other, other_fits);
+    }
+
+    // Last resort: keep the badge and only truncate the session facts.
+    let mut facts_only = overscroll_truncate_spans(min_other, other_budget);
+    if !facts_only.is_empty() {
+        facts_only.push(Span::raw(" "));
+    }
+    facts_only.extend(overscroll_agent_spans(agent, badge_level));
+    (facts_only, false)
+}
+
+fn overscroll_fit_plain(facts: &OverscrollFacts, max_width: usize) -> (Vec<Span<'static>>, bool) {
+    use unicode_width::UnicodeWidthStr;
+    let render =
+        |levels: OverscrollLevels| overscroll_join_groups(overscroll_fact_spans(facts, levels));
     let width = |spans: &[Span<'static>]| spans.iter().map(|s| s.content.width()).sum::<usize>();
 
     let mut levels = OverscrollLevels::default();

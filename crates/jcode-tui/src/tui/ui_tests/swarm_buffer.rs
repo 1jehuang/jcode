@@ -80,6 +80,60 @@ fn fact_test_state(input: String, scheduled: bool) -> TestState {
 }
 
 #[test]
+fn agent_mode_badge_stays_visible_on_narrow_bottom_status_bars() {
+    crate::tui::info_widget::clear_widget_placements_for_tests();
+    let mut state = fact_test_state(String::new(), false);
+    state.info_widget_data.reasoning_effort = Some("swarm".to_string());
+    state.swarm_members = vec![
+        strip_member("s1", "researcher", "running"),
+        strip_member("s2", "reviewer", "thinking"),
+    ];
+    for width in [20, 30, 40, 60] {
+        let row = overscroll_line_row(&state, width);
+        assert!(
+            row.contains("Swarm") || row.contains("S2"),
+            "mode badge dropped at width {width}: {row}"
+        );
+        assert!(!row.contains("researcher"), "width {width}: {row}");
+        assert!(
+            unicode_width::UnicodeWidthStr::width(row.trim()) <= width as usize,
+            "row overflows at width {width}: {row}"
+        );
+    }
+}
+
+#[test]
+fn bottom_status_line_always_shows_agent_mode_and_live_active_worker_count() {
+    // `overscroll_line_row` takes the shared render-state lock and clears the
+    // flicker history itself, so this test must not hold that same
+    // non-reentrant lock (doing so deadlocks the whole test binary).
+    crate::tui::info_widget::clear_widget_placements_for_tests();
+
+    let mut state = fact_test_state(String::new(), false);
+    state.info_widget_data.reasoning_effort = Some("swarm".to_string());
+    state.swarm_members = vec![
+        strip_member("s1", "researcher", "running"),
+        strip_member("s2", "reviewer", "thinking"),
+        strip_member("s3", "writer", "completed"),
+    ];
+    let row = overscroll_line_row(&state, 200);
+    assert!(row.contains("Agent Mode: Swarm"), "{row}");
+    assert!(row.contains("2 active"), "{row}");
+    assert!(
+        !row.contains("researcher"),
+        "worker details stay in panel: {row}"
+    );
+
+    // Runtime state changes repaint the same always-visible status row without
+    // requiring a keypress or model call.
+    state.info_widget_data.reasoning_effort = Some("high".to_string());
+    state.swarm_members[0].status = "completed".to_string();
+    let row = overscroll_line_row(&state, 200);
+    assert!(row.contains("Agent Mode: High"), "{row}");
+    assert!(row.contains("1 active"), "{row}");
+}
+
+#[test]
 fn swarm_full_draw_has_no_bottom_worker_strip_even_when_focused_without_todos() {
     let _lock = viewport_snapshot_test_lock();
     clear_flicker_frame_history_for_tests();

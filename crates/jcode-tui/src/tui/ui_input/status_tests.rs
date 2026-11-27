@@ -236,6 +236,7 @@ fn overscroll_merges_cloud_machine_with_dir_and_fits_narrow() {
     let text =
         |spans: &[Span<'static>]| spans.iter().map(|s| s.content.as_ref()).collect::<String>();
     let facts = OverscrollFacts {
+        agent_status: None,
         machine: Some("jcode-cloud".into()),
         dir: Some("~/jcode".into()),
         branch: None,
@@ -264,6 +265,7 @@ fn overscroll_merges_cloud_machine_with_dir_and_fits_narrow() {
 #[test]
 fn overscroll_context_shows_small_bar_and_counts_and_compacts_when_narrow() {
     let facts = OverscrollFacts {
+        agent_status: None,
         machine: None,
         dir: Some("~/jcode".into()),
         branch: None,
@@ -915,6 +917,7 @@ fn voice_ghost_text_wraps_after_input_without_moving_cursor() {
 #[test]
 fn overscroll_omits_duplicate_trailing_effort_suffix_but_keeps_swarm() {
     let mut facts = OverscrollFacts {
+        agent_status: None,
         machine: None,
         dir: None,
         branch: None,
