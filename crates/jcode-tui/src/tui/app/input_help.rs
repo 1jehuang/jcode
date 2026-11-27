@@ -34,7 +34,7 @@ impl App {
             "model" => {
                 "/model\nOpen model picker.\n\n/model <name>\nSwitch model.\n\n/model <name>@<provider>\nPin OpenRouter routing (@auto clears pin)."
             }
-            "work-mode" => crate::config::WORK_MODE_HELP,
+            "work-mode" | "mode" => crate::config::WORK_MODE_HELP,
             "provider-test-coverage"
             | "provider test coverage"
             | "model-status"

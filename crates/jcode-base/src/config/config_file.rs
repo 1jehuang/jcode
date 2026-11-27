@@ -153,7 +153,7 @@ impl Config {
     /// Run a work-mode command against the current file, saving only requested changes.
     pub fn work_mode_command(args: &[&str], selectors: &[String]) -> anyhow::Result<String> {
         // Help and catalog discovery do not depend on readable config.
-        if matches!(args, ["help" | "--help" | "routes"]) {
+        if matches!(args, ["help" | "--help"] | ["routes", ..]) {
             return match WorkModeConfig::default().command(args, selectors) {
                 Ok(WorkModeCommandResult::ReadOnly(message)) => Ok(message),
                 Ok(WorkModeCommandResult::Changed(_)) => {

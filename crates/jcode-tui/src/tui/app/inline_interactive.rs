@@ -21,6 +21,8 @@ mod openers;
 mod preview;
 #[path = "inline_interactive/preview_request.rs"]
 mod preview_request;
+#[path = "inline_interactive/work_mode_picker.rs"]
+pub(super) mod work_mode_picker;
 use helpers::{
     agent_model_default_summary, agent_model_target_label, agent_model_target_slug,
     catchup_candidates, catchup_queue_position, model_entry_base_name, model_entry_saved_spec,
@@ -3736,6 +3738,43 @@ impl App {
                         }
                         let _ = self.session.save();
                     }
+                    PickerAction::WorkMode(ref action) => match action {
+                        crate::tui::WorkModePickerAction::BackToMenu => {
+                            self.open_work_mode_picker();
+                        }
+                        crate::tui::WorkModePickerAction::OpenSetting(target) => {
+                            self.open_work_mode_setting_picker(*target);
+                        }
+                        crate::tui::WorkModePickerAction::ApplyArgs(args) => {
+                            let args = args.clone();
+                            self.inline_interactive_state = None;
+                            if self.is_remote {
+                                self.set_status_notice("Applying work mode…");
+                                return Ok(());
+                            }
+                            super::work_mode::execute_args(self, &args);
+                        }
+                        crate::tui::WorkModePickerAction::ClearRoute(target) => {
+                            let target = *target;
+                            self.inline_interactive_state = None;
+                            if self.is_remote {
+                                self.set_status_notice("Applying work mode…");
+                                return Ok(());
+                            }
+                            let args = work_mode_picker::work_mode_clear_args(target);
+                            super::work_mode::execute_args(self, &args);
+                        }
+                        crate::tui::WorkModePickerAction::PickModelRoute(target) => {
+                            let args =
+                                work_mode_picker::work_mode_route_args_from_entry(*target, &entry);
+                            self.inline_interactive_state = None;
+                            if self.is_remote {
+                                self.set_status_notice("Applying work mode…");
+                                return Ok(());
+                            }
+                            super::work_mode::execute_args(self, &args);
+                        }
+                    },
                     PickerAction::Model | PickerAction::ModelVariants(_) => {
                         self.select_model_picker_entry(entry);
                     }

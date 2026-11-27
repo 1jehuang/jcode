@@ -268,7 +268,10 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
         "Show details for one command",
     ));
     lines.push(help_entry("/model", "List or switch models"));
-    lines.push(help_entry("/work-mode", "Show or configure orchestration mode"));
+    lines.push(help_entry(
+        "/work-mode",
+        "Open work mode picker or switch (single/multi/team)",
+    ));
     lines.push(help_entry("/model <name>", "Switch to a different model"));
     lines.push(help_entry(
         "/provider-test-coverage",

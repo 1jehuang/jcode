@@ -366,6 +366,9 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
         }
         if let Some(args) = app_mod::work_mode::args(trimmed) {
             match args {
+                Ok(args) if args.is_empty() && !crate::tui::is_ssh_remote() => {
+                    app.open_work_mode_picker();
+                }
                 Ok(args) if matches!(args.as_slice(), [flag] if matches!(flag.as_str(), "help" | "--help")) => {
                     app.push_display_message(DisplayMessage::system(crate::config::WORK_MODE_HELP));
                 }

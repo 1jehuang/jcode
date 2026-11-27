@@ -1798,6 +1798,28 @@ pub enum PickerAction {
     SubagentModelChoice {
         inherit: bool,
     },
+    WorkMode(WorkModePickerAction),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkModeSettingTarget {
+    Profile,
+    Lead,
+    WorkerPool,
+    FallbackLeads,
+    Routing,
+    Billing,
+    Direct,
+    AllowEscalation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkModePickerAction {
+    BackToMenu,
+    OpenSetting(WorkModeSettingTarget),
+    ApplyArgs(Vec<String>),
+    ClearRoute(WorkModeSettingTarget),
+    PickModelRoute(WorkModeSettingTarget),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1860,6 +1882,15 @@ fn estimate_picker_action_bytes(action: &PickerAction) -> usize {
         | PickerAction::AgentModelChoice { .. }
         | PickerAction::SubagentModelChoice { .. }
         | PickerAction::LogoutAll => 0,
+        PickerAction::WorkMode(action) => match action {
+            WorkModePickerAction::ApplyArgs(args) => {
+                args.iter().map(|value| value.capacity()).sum()
+            }
+            WorkModePickerAction::BackToMenu
+            | WorkModePickerAction::OpenSetting(_)
+            | WorkModePickerAction::ClearRoute(_)
+            | WorkModePickerAction::PickModelRoute(_) => 0,
+        },
         PickerAction::Account(AccountPickerAction::Switch { provider_id, label }) => {
             provider_id.capacity() + label.capacity()
         }
@@ -1939,6 +1970,30 @@ impl InlineInteractiveState {
                 shows_default_shortcut_hint: false,
                 preview_activation_column: 2,
             }
+        } else if self.is_work_mode_menu_picker() {
+            InlineInteractiveSchema {
+                layout: InlineInteractiveLayout::ThreeColumn,
+                primary_label: "WORK MODE",
+                secondary_label: "VALUE",
+                secondary_preview_label: "VALUE",
+                tertiary_label: "DETAILS",
+                preview_submit_hint: "  ↵ select",
+                active_submit_hint: "  ↑↓ ↵ Esc",
+                shows_default_shortcut_hint: false,
+                preview_activation_column: 2,
+            }
+        } else if self.is_work_mode_route_picker() {
+            InlineInteractiveSchema {
+                layout: InlineInteractiveLayout::ThreeColumn,
+                primary_label: "MODEL",
+                secondary_label: "PROVIDER",
+                secondary_preview_label: "PROVIDER",
+                tertiary_label: "ROUTE",
+                preview_submit_hint: "  ↵ select",
+                active_submit_hint: "  ↑↓ ←→ ↵ Esc",
+                shows_default_shortcut_hint: false,
+                preview_activation_column: 2,
+            }
         } else {
             self.kind.schema()
         }
@@ -1965,6 +2020,35 @@ impl InlineInteractiveState {
                 .entries
                 .iter()
                 .all(|entry| matches!(entry.action, PickerAction::AgentTarget(_)))
+    }
+
+    pub fn is_work_mode_menu_picker(&self) -> bool {
+        self.kind == PickerKind::Model
+            && !self.entries.is_empty()
+            && self.entries.iter().all(|entry| {
+                matches!(
+                    entry.action,
+                    PickerAction::WorkMode(
+                        WorkModePickerAction::BackToMenu
+                            | WorkModePickerAction::OpenSetting(_)
+                            | WorkModePickerAction::ApplyArgs(_)
+                    )
+                )
+            })
+    }
+
+    pub fn is_work_mode_route_picker(&self) -> bool {
+        self.kind == PickerKind::Model
+            && !self.entries.is_empty()
+            && self.entries.iter().any(|entry| {
+                matches!(
+                    entry.action,
+                    PickerAction::WorkMode(
+                        WorkModePickerAction::ClearRoute(_)
+                            | WorkModePickerAction::PickModelRoute(_)
+                    )
+                )
+            })
     }
 
     pub fn uses_compact_navigation(&self) -> bool {

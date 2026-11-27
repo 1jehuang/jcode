@@ -286,7 +286,7 @@ pub(crate) fn stored_status(session: &str) -> Result<Value> {
 
 pub(crate) fn runtime_command(session: &str, provider: &dyn Provider, args: &[String]) -> Result<(Value, String)> {
     let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-    let selectors = if matches!(args.as_slice(), ["routes"] | ["set", "lead" | "worker-pool" | "worker_pool" | "fallback-leads" | "fallback_leads", ..]) {
+    let selectors = if matches!(args.as_slice(), ["routes", ..] | ["set", "lead" | "worker-pool" | "worker_pool" | "fallback-leads" | "fallback_leads", ..]) {
         crate::config::Config::work_mode_catalog_selectors(&provider.model_routes())
     } else { Vec::new() };
     let mut message = crate::config::Config::work_mode_command(&args, &selectors)?;

@@ -159,6 +159,33 @@ pub(super) async fn handle_remote_key_internal(
                 app.pending_agent_model_request_id =
                     Some(remote.set_agent_model(target, model, global).await?);
             }
+            if let Some(work_mode_args) = picker
+                .filtered
+                .get(picker.selected)
+                .and_then(|index| picker.entries.get(*index))
+                .and_then(|entry| match &entry.action {
+                    crate::tui::PickerAction::WorkMode(
+                        crate::tui::WorkModePickerAction::ApplyArgs(args),
+                    ) => Some(args.clone()),
+                    crate::tui::PickerAction::WorkMode(
+                        crate::tui::WorkModePickerAction::ClearRoute(target),
+                    ) => Some(
+                        crate::tui::app::inline_interactive::work_mode_picker::work_mode_clear_args(
+                            *target,
+                        ),
+                    ),
+                    crate::tui::PickerAction::WorkMode(
+                        crate::tui::WorkModePickerAction::PickModelRoute(target),
+                    ) => Some(
+                        crate::tui::app::inline_interactive::work_mode_picker::work_mode_route_args_from_entry(
+                            *target, entry,
+                        ),
+                    ),
+                    _ => None,
+                })
+            {
+                remote.runtime_command("work_mode", work_mode_args).await?;
+            }
         }
         return app.handle_inline_interactive_key(code, modifiers);
     }

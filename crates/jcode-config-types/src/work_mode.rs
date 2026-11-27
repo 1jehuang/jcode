@@ -76,22 +76,25 @@ impl Default for WorkModeConfig {
 }
 
 pub const WORK_MODE_HELP: &str = "\
-/work-mode [status|help|routes]\n\
-/work-mode <single|multi|team>  (team is legacy, multi is opt-in)\n\
+/work-mode  (or /mode)  Open interactive work-mode picker\n\
+/work-mode <single|multi|team>  Switch mode right away\n\
+  single : Solo agent (one session, no background workers)\n\
+  multi  : Adaptive Multi-Agent (Lead + scoped Workers + auto failover)\n\
+  team   : Legacy swarm team (swarm + todo lanes)\n\
+/work-mode status  Show current mode, routes, and limits\n\
+/work-mode routes [filter]  List exact model routes (filter by provider/model)\n\
 /work-mode set <key> <value>\n\
-  mode: single | multi | team\n\
   profile: economy | balanced | quality\n\
   lead: current | <route>\n\
   worker-pool, fallback-leads: clear | <route> [<route> …]\n\
   routing: automatic | manual\n\
   direct: adaptive | lead-only\n\
+  billing: authorized | subscription-only | free-only\n\
   max-workers, max-worker-turns: positive integer\n\
   retries, max-handoffs: nonnegative integer\n\
   max-worker-tokens: none | positive integer\n\
-  billing: authorized | subscription-only | free-only\n\
   allow-escalation: true | false\n\
-Use /work-mode routes to list exact selectors from /model. Quote selectors with spaces.\n\
-Settings persist for this host.";
+Quote selectors containing spaces. Settings persist for this host.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkModeCommandResult {
@@ -144,12 +147,30 @@ impl WorkModeConfig {
         let (key, values) = match args {
             [] | ["status"] | ["show"] => return Ok(ReadOnly(self.status())),
             ["help"] | ["--help"] => return Ok(ReadOnly(WORK_MODE_HELP.into())),
-            ["routes"] => {
+            ["routes", filters @ ..] => {
+                let filters: Vec<String> = filters
+                    .iter()
+                    .map(|item| item.trim().to_ascii_lowercase())
+                    .filter(|item| !item.is_empty())
+                    .collect();
                 let mut routes = selectors.to_vec();
                 routes.sort();
                 routes.dedup();
+                if !filters.is_empty() {
+                    routes.retain(|route| {
+                        let lower = route.to_ascii_lowercase();
+                        filters.iter().all(|term| lower.contains(term))
+                    });
+                }
                 return Ok(ReadOnly(if routes.is_empty() {
-                    "No available model routes. Check /model or refresh the model catalog.".into()
+                    if filters.is_empty() {
+                        "No available model routes. Check /model or refresh the model catalog.".into()
+                    } else {
+                        format!(
+                            "No model routes matched '{}'. Try `/work-mode routes` to see all.",
+                            filters.join(" ")
+                        )
+                    }
                 } else {
                     let routes = routes
                         .into_iter()
@@ -366,5 +387,23 @@ mod tests {
             );
             assert_eq!(config, WorkModeConfig::default());
         }
+    }
+
+    #[test]
+    fn routes_command_supports_case_insensitive_filters() {
+        let selectors = [
+            "https::antigravity:gemini-4-hydrogen-high".to_string(),
+            "openai-oauth::openai:gpt-5.4".to_string(),
+            "claude-oauth::claude-sonnet-4".to_string(),
+        ];
+        let mut config = WorkModeConfig::default();
+        let Ok(WorkModeCommandResult::ReadOnly(out)) =
+            config.command(&["routes", "ANTIGRAVITY", "hydrogen"], &selectors)
+        else {
+            panic!("expected ReadOnly routes output");
+        };
+        assert!(out.contains("gemini-4-hydrogen-high"));
+        assert!(!out.contains("gpt-5.4"));
+        assert!(!out.contains("claude-sonnet-4"));
     }
 }

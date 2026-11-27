@@ -263,8 +263,11 @@ fn dispatch_command_sequence(
 }
 
 fn dispatch_single_local_command(app: &mut App, trimmed: &str) -> bool {
-    if (app.is_remote || crate::tui::is_ssh_remote()) && super::work_mode::args(trimmed).is_some() {
-        if matches!(trimmed, "/work-mode help" | "/work-mode --help") {
+    if (app.is_remote || crate::tui::is_ssh_remote())
+        && let Some(parsed) = super::work_mode::args(trimmed)
+    {
+        if matches!(parsed, Ok(ref args) if matches!(args.as_slice(), [flag] if matches!(flag.as_str(), "help" | "--help")))
+        {
             app.push_display_message(super::DisplayMessage::system(crate::config::WORK_MODE_HELP));
             return true;
         }

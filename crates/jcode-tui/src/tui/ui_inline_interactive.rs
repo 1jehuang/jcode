@@ -230,6 +230,9 @@ fn model_picker_top_hint(picker: &crate::tui::InlineInteractiveState) -> Option<
         });
     }
 
+    if picker.is_work_mode_menu_picker() || picker.is_work_mode_route_picker() {
+        return Some(" /work-mode (or /mode) · Enter select · Type to filter · Esc close");
+    }
     // The favorite/default hotkeys now work in both the focused picker and the
     // as-you-type preview, so the hint is shown whenever this is a runtime model
     // picker (i.e. it has selectable model rows).

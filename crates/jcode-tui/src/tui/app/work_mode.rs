@@ -38,7 +38,7 @@ pub(super) fn stop_terminal_recovery(app: &mut App) {
 /// Double-quoted arguments use JSON string escaping. Unquoted words are literal.
 pub(super) fn args(input: &str) -> Option<Result<Vec<String>, &'static str>> {
     let (command, mut rest) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
-    if command != "/work-mode" {
+    if !matches!(command, "/work-mode" | "/mode") {
         return None;
     }
     let mut args = Vec::new();
@@ -65,34 +65,47 @@ pub(super) fn args(input: &str) -> Option<Result<Vec<String>, &'static str>> {
     Some(Ok(args))
 }
 
+pub(super) fn execute_args(app: &mut App, args: &[String]) {
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    // Most commands don't need catalog data. A connected remote session
+    // handles this on the daemon using its own catalog and credentials.
+    let selectors = if matches!(
+        args.as_slice(),
+        ["routes", ..]
+            | [
+                "set",
+                "lead" | "worker-pool" | "worker_pool" | "fallback-leads" | "fallback_leads",
+                ..
+            ]
+    ) {
+        crate::config::Config::work_mode_catalog_selectors(&app.provider.model_routes())
+    } else {
+        Vec::new()
+    };
+    let result = crate::config::Config::work_mode_command(&args, &selectors);
+    let message = match result {
+        Ok(message) => {
+            if matches!(args.as_slice(), ["single" | "multi" | "team"]) {
+                app.set_status_notice(format!("Work mode → {}", args[0]));
+            }
+            DisplayMessage::system(message)
+        }
+        Err(error) => DisplayMessage::error(format!("Work mode: {error}")),
+    };
+    app.push_display_message(message);
+}
+
 pub(super) fn handle(app: &mut App, input: &str) -> bool {
     let Some(args) = args(input) else {
         return false;
     };
-    let result = args.map_err(anyhow::Error::msg).and_then(|args| {
-        let args: Vec<_> = args.iter().map(String::as_str).collect();
-        // Most commands don't need catalog data. A connected remote session
-        // handles this on the daemon using its own catalog and credentials.
-        let selectors = if matches!(
-            args.as_slice(),
-            ["routes"]
-                | [
-                    "set",
-                    "lead" | "worker-pool" | "worker_pool" | "fallback-leads" | "fallback_leads",
-                    ..
-                ]
-        ) {
-            crate::config::Config::work_mode_catalog_selectors(&app.provider.model_routes())
-        } else {
-            Vec::new()
-        };
-        crate::config::Config::work_mode_command(&args, &selectors)
-    });
-    let message = match result {
-        Ok(message) => DisplayMessage::system(message),
-        Err(error) => DisplayMessage::error(format!("Work mode: {error}")),
-    };
-    app.push_display_message(message);
+    match args {
+        Ok(args) if args.is_empty() => {
+            app.open_work_mode_picker();
+        }
+        Ok(args) => execute_args(app, &args),
+        Err(error) => app.push_display_message(DisplayMessage::error(format!("Work mode: {error}"))),
+    }
     true
 }
 
@@ -103,7 +116,10 @@ mod tests {
     #[test]
     fn arguments_preserve_quoted_model_routes() {
         assert!(args("/work-mode-extra").is_none());
+        assert!(args("/mode-extra").is_none());
         assert_eq!(args("/work-mode").unwrap().unwrap(), Vec::<String>::new());
+        assert_eq!(args("/mode").unwrap().unwrap(), Vec::<String>::new());
+        assert_eq!(args("/mode multi").unwrap().unwrap(), ["multi"]);
         assert_eq!(
             args(r#"/work-mode set worker-pool "org/model@Provider Name" copilot:future"#)
                 .unwrap()
@@ -131,6 +147,7 @@ mod tests {
     fn registered_work_mode_help_is_handled_without_a_turn() {
         let mut app = super::super::tests::create_test_app();
         assert!(super::super::registered_command_names().any(|name| name == "/work-mode"));
+        assert!(super::super::registered_command_names().any(|name| name == "/mode"));
         assert!(super::super::commands_dispatch::dispatch_local_command(
             &mut app,
             "/work-mode help"
@@ -140,9 +157,61 @@ mod tests {
                 .last()
                 .unwrap()
                 .content
-                .contains("multi is opt-in")
+                .contains("Adaptive Multi-Agent")
         );
         assert!(!app.is_processing && !app.pending_turn);
+    }
+
+    #[test]
+    fn bare_work_mode_and_mode_open_interactive_picker() {
+        let mut app = super::super::tests::create_test_app();
+        assert!(super::super::commands_dispatch::dispatch_local_command(
+            &mut app,
+            "/mode"
+        ));
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("/mode should open work-mode picker");
+        assert!(picker.is_work_mode_menu_picker());
+        assert!(!app.is_processing && !app.pending_turn);
+
+        app.open_work_mode_setting_picker(crate::tui::WorkModeSettingTarget::Profile);
+        let sub_picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("profile setting should open sub-picker");
+        assert!(sub_picker.is_work_mode_menu_picker());
+        assert!(sub_picker.entries.iter().any(|entry| entry.name == "balanced"));
+
+        app.open_work_mode_setting_picker(crate::tui::WorkModeSettingTarget::Lead);
+        let route_picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("lead setting should open route picker");
+        assert!(route_picker.is_work_mode_route_picker());
+        assert!(
+            route_picker
+                .entries
+                .iter()
+                .any(|entry| entry.name == "use current session model")
+        );
+    }
+
+    #[test]
+    fn work_mode_and_mode_provide_argument_completions() {
+        let app = super::super::tests::create_test_app();
+        assert!(super::super::App::command_accepts_args("/work-mode"));
+        assert!(super::super::App::command_accepts_args("/mode"));
+
+        let top = app.get_suggestions_for("/mode ");
+        assert!(top.iter().any(|(cmd, _)| cmd == "/mode multi"));
+        assert!(top.iter().any(|(cmd, _)| cmd == "/mode single"));
+        assert!(top.iter().any(|(cmd, _)| cmd == "/mode team"));
+
+        let profile = app.get_suggestions_for("/work-mode set profile ");
+        assert!(profile.iter().any(|(cmd, _)| cmd == "/work-mode set profile balanced"));
+        assert!(profile.iter().any(|(cmd, _)| cmd == "/work-mode set profile quality"));
     }
 
     #[test]

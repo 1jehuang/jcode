@@ -40,7 +40,11 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/?", "Show help and keyboard shortcuts"),
     RegisteredCommand::public("/commands", "Alias for /help"),
     RegisteredCommand::public("/model", "List or switch models"),
-    RegisteredCommand::public("/work-mode", "Show or configure orchestration mode"),
+    RegisteredCommand::public(
+        "/work-mode",
+        "Open work mode picker or switch (single/multi/team)",
+    ),
+    RegisteredCommand::hidden("/mode", "Alias for /work-mode"),
     RegisteredCommand::public("/models", "Alias for /model"),
     RegisteredCommand::public(
         "/provider-test-coverage",
@@ -768,6 +772,177 @@ impl App {
 
         if prefix_trimmed == "/agents" {
             return vec![("/agents".into(), "Open agent model config picker")];
+        }
+
+        if prefix_trimmed == "/work-mode" || prefix_trimmed == "/mode" {
+            let base = prefix_trimmed;
+            return vec![
+                (base.into(), "Open interactive work-mode picker".into()),
+                (
+                    format!("{base} multi"),
+                    "Adaptive Multi-Agent (Lead + Workers + failover)".into(),
+                ),
+                (
+                    format!("{base} single"),
+                    "Solo agent (one session, no workers)".into(),
+                ),
+                (
+                    format!("{base} team"),
+                    "Legacy swarm team (swarm + todo lanes)".into(),
+                ),
+                (
+                    format!("{base} status"),
+                    "Show current mode, routes, and limits".into(),
+                ),
+            ];
+        }
+
+        if prefix.starts_with("/work-mode ") || prefix.starts_with("/mode ") {
+            let base = if prefix.starts_with("/mode ") {
+                "/mode"
+            } else {
+                "/work-mode"
+            };
+            let rest = prefix.strip_prefix(base).unwrap_or("").trim_start();
+            let suggestions = if rest.starts_with("set profile ") {
+                vec![
+                    (
+                        format!("{base} set profile balanced"),
+                        "Balance cost, reliability, and latency".into(),
+                    ),
+                    (
+                        format!("{base} set profile economy"),
+                        "Prefer free and lowest-cost healthy routes".into(),
+                    ),
+                    (
+                        format!("{base} set profile quality"),
+                        "Prefer highest-capability routes".into(),
+                    ),
+                ]
+            } else if rest.starts_with("set routing ") {
+                vec![
+                    (
+                        format!("{base} set routing automatic"),
+                        "Lead chooses healthy worker routes automatically".into(),
+                    ),
+                    (
+                        format!("{base} set routing manual"),
+                        "Require explicit route per delegated task".into(),
+                    ),
+                ]
+            } else if rest.starts_with("set billing ") {
+                vec![
+                    (
+                        format!("{base} set billing authorized"),
+                        "Allow any authenticated provider route".into(),
+                    ),
+                    (
+                        format!("{base} set billing subscription-only"),
+                        "Restrict workers to subscription/included-quota routes".into(),
+                    ),
+                    (
+                        format!("{base} set billing free-only"),
+                        "Restrict workers to zero-cost routes".into(),
+                    ),
+                ]
+            } else if rest.starts_with("set direct ") {
+                vec![
+                    (
+                        format!("{base} set direct adaptive"),
+                        "Lead handles simple tasks directly and delegates parallel work".into(),
+                    ),
+                    (
+                        format!("{base} set direct lead-only"),
+                        "Keep direct edits on Lead unless delegated".into(),
+                    ),
+                ]
+            } else if rest.starts_with("set allow-escalation ") {
+                vec![
+                    (
+                        format!("{base} set allow-escalation false"),
+                        "Keep workers inside configured worker pool".into(),
+                    ),
+                    (
+                        format!("{base} set allow-escalation true"),
+                        "Allow fallback outside worker pool when needed".into(),
+                    ),
+                ]
+            } else if rest.starts_with("set lead ") {
+                vec![(
+                    format!("{base} set lead current"),
+                    "Follow the active session model".into(),
+                )]
+            } else if rest.starts_with("set worker-pool ") {
+                vec![(
+                    format!("{base} set worker-pool clear"),
+                    "Clear pool and pick workers automatically".into(),
+                )]
+            } else if rest.starts_with("set fallback-leads ") {
+                vec![(
+                    format!("{base} set fallback-leads clear"),
+                    "Clear fallback lead routes".into(),
+                )]
+            } else if rest.starts_with("set ") {
+                vec![
+                    (format!("{base} set profile "), "balanced | economy | quality".into()),
+                    (format!("{base} set lead "), "current | <route>".into()),
+                    (
+                        format!("{base} set worker-pool "),
+                        "clear | <route> [<route> …]".into(),
+                    ),
+                    (
+                        format!("{base} set fallback-leads "),
+                        "clear | <route> [<route> …]".into(),
+                    ),
+                    (format!("{base} set routing "), "automatic | manual".into()),
+                    (
+                        format!("{base} set billing "),
+                        "authorized | subscription-only | free-only".into(),
+                    ),
+                    (format!("{base} set direct "), "adaptive | lead-only".into()),
+                    (format!("{base} set allow-escalation "), "true | false".into()),
+                    (format!("{base} set max-workers "), "Positive integer (default 3)".into()),
+                    (format!("{base} set retries "), "Nonnegative integer (default 1)".into()),
+                    (format!("{base} set max-handoffs "), "Nonnegative integer (default 4)".into()),
+                    (
+                        format!("{base} set max-worker-turns "),
+                        "Positive integer (default 8)".into(),
+                    ),
+                    (
+                        format!("{base} set max-worker-tokens "),
+                        "none | positive integer".into(),
+                    ),
+                ]
+            } else {
+                vec![
+                    (
+                        format!("{base} multi"),
+                        "Adaptive Multi-Agent (Lead + Workers + failover)".into(),
+                    ),
+                    (
+                        format!("{base} single"),
+                        "Solo agent (one session, no workers)".into(),
+                    ),
+                    (
+                        format!("{base} team"),
+                        "Legacy swarm team (swarm + todo lanes)".into(),
+                    ),
+                    (
+                        format!("{base} status"),
+                        "Show current mode, routes, and limits".into(),
+                    ),
+                    (
+                        format!("{base} routes "),
+                        "List exact routes (optional filter, e.g. routes antigravity)".into(),
+                    ),
+                    (
+                        format!("{base} set "),
+                        "Configure profile, lead, worker-pool, routing, billing…".into(),
+                    ),
+                    (format!("{base} help"), "Show all /work-mode commands".into()),
+                ]
+            };
+            return self.rank_suggestions(input, suggestions);
         }
 
         if prefix.starts_with("/help ") || prefix.starts_with("/? ") {
@@ -1675,6 +1850,8 @@ impl App {
                 | "/splitview"
                 | "/split-view"
                 | "/model"
+                | "/work-mode"
+                | "/mode"
                 | "/agents"
                 | "/effort"
                 | "/fast"
