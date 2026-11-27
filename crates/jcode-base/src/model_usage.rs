@@ -352,7 +352,7 @@ pub fn serving_route(provider: &dyn Provider, selected_method: Option<&str>) -> 
         ("cursor", _) => Some("cursor"),
         ("bedrock", _) => Some("bedrock"),
         ("gemini", _) => Some("code-assist-oauth"),
-        ("antigravity", _) => Some("antigravity-https"),
+        ("antigravity", _) => Some("https"),
         _ => None,
     };
     let expected_method = expected_method.map(ModelRouteApiMethod::parse);

@@ -255,6 +255,43 @@ fn exact_parity_aliases_pins_models_credentials_and_ambiguity() {
     );
 }
 
+/// The live Antigravity catalog publishes `api_method = "https"`. The expected
+/// method table names the same runtime identity, so a selected Antigravity
+/// model must resolve to its exact catalog row instead of reporting that no
+/// catalog route exists (which stopped `/work-mode` Multi-Agent startup).
+#[test]
+fn antigravity_live_catalog_route_resolves_by_runtime_identity() {
+    let mut p = probe();
+    p.name = "antigravity".into();
+    p.display = "antigravity".into();
+    p.model = "gemini-4-hydrogen-high".into();
+    p.routes = vec![
+        row("gemini-4-hydrogen-low", "Antigravity", "https"),
+        row("gemini-4-hydrogen-high", "Antigravity", "https"),
+        row("gemini-3-flash", "Antigravity", "https"),
+    ];
+    let route = serving_route(&p, None).expect("Antigravity live route");
+    assert_eq!(route.model, "gemini-4-hydrogen-high");
+    assert_eq!(route.api_method, "https");
+}
+
+/// Persisted session routes and older remote catalogs may still carry the
+/// provider-qualified label; it must parse to the same Antigravity identity.
+#[test]
+fn legacy_antigravity_https_label_resolves_to_same_route() {
+    let mut p = probe();
+    p.name = "antigravity".into();
+    p.display = "Antigravity".into();
+    p.model = "gemini-4-hydrogen-high".into();
+    p.routes = vec![row(
+        "gemini-4-hydrogen-high",
+        "Antigravity",
+        "antigravity-https",
+    )];
+    let route = serving_route(&p, None).expect("legacy Antigravity route label");
+    assert_eq!(route.api_method, "antigravity-https");
+}
+
 #[test]
 #[ignore = "paired timing benchmark, run explicitly with --profile selfdev --ignored --nocapture"]
 fn paired_serving_route_benchmark() {

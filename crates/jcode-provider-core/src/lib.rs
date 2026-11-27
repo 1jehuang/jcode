@@ -1256,7 +1256,10 @@ impl ModelRouteApiMethod {
             "cursor" => Self::Cursor,
             "bedrock" => Self::Bedrock,
             "code-assist-oauth" => Self::CodeAssistOAuth,
-            "https" => Self::AntigravityHttps,
+            // `https` is the canonical Antigravity route vocabulary. The
+            // provider-qualified form is accepted for persisted session routes
+            // and older remote catalogs that recorded the runtime identity.
+            "https" | "antigravity-https" => Self::AntigravityHttps,
             "remote-catalog" => Self::RemoteCatalog,
             "current" => Self::Current,
             _ => {

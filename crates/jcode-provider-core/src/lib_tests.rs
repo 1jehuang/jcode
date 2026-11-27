@@ -282,6 +282,16 @@ fn model_route_api_method_parser_keeps_profile_identity() {
         ModelRouteApiMethod::parse("grok-build"),
         ModelRouteApiMethod::GrokBuild
     );
+    // Antigravity's canonical route value is `https`; the provider-qualified
+    // form survives in persisted session routes and older remote catalogs.
+    assert_eq!(
+        ModelRouteApiMethod::parse("https"),
+        ModelRouteApiMethod::AntigravityHttps
+    );
+    assert_eq!(
+        ModelRouteApiMethod::parse("antigravity-https"),
+        ModelRouteApiMethod::AntigravityHttps
+    );
 }
 
 #[test]
