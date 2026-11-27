@@ -1,6 +1,13 @@
 use super::*;
 use crate::config::{WorkBilling, WorkMode, WorkModeConfig};
-use jcode_provider_core::{ModelRoute, RouteCheapnessEstimate, RouteCostConfidence, RouteCostSource};
+use crate::message::{Message, StreamEvent, ToolDefinition};
+use async_trait::async_trait;
+use jcode_provider_core::{
+    AuthRoute, EventStream, ModelRoute, ResolvedCredential, RouteCheapnessEstimate,
+    RouteCostConfidence, RouteCostSource, RouteSelection,
+};
+use std::collections::VecDeque;
+use std::process::Command;
 
 fn route(model: &str, method: &str, available: bool, price_micros: Option<u64>) -> ModelRoute {
     ModelRoute {
@@ -29,27 +36,209 @@ fn resolve_ok(config: &WorkModeConfig, routes: &[ModelRoute], spec: &str) -> Mod
     super::routing::resolve(routes, spec, config.billing).expect("authorized route")
 }
 
+fn make_task(contract: Contract, route_spec: &str) -> Task {
+    Task {
+        contract,
+        route: route_spec.into(),
+        status: TaskStatus::Pending,
+        attempts: 0,
+        snapshot: None,
+        report: None,
+        note: None,
+        inspected: false,
+        inspected_in_message: None,
+        usage: Default::default(),
+        reserved: 0,
+        in_flight: false,
+        tried_routes: Vec::new(),
+        limit_hops: 0,
+        retry_count: 0,
+        handoff_count: 0,
+        reassigned_from: None,
+        recovery_strategy: None,
+        handoff: None,
+        estimated_cost_micros: None,
+    }
+}
+
 fn state_with_task(contract: Contract) -> State {
     let mut state = State::default();
-    state.tasks.insert(contract.id.clone(), Task {
-        contract, route: "openai-api-key::openai-api:cheap".into(), status: TaskStatus::Pending,
-        attempts: 0, snapshot: None, report: None, note: None, inspected: false,
-        inspected_in_message: None, usage: Default::default(), reserved: 0, in_flight: false,
-        estimated_cost_micros: None,
-    });
+    state.tasks.insert(
+        contract.id.clone(),
+        make_task(contract, "openai-api-key::openai-api:cheap"),
+    );
     state
 }
 
 fn contract(id: &str, writable: &[&str], complexity: u8) -> Contract {
     Contract {
-        id: id.into(), objective: "Implement the module".into(), context: "context".into(),
-        role: "implementation".into(), complexity,
+        id: id.into(),
+        objective: "Implement the module".into(),
+        context: "context".into(),
+        role: "implementation".into(),
+        complexity,
         writable: writable.iter().map(|path| path.to_string()).collect(),
-        readable: Vec::new(), forbidden: Vec::new(), dependencies: Vec::new(),
-        constraints: "exact edits only".into(), deliverables: "module".into(),
-        acceptance: "acceptance".into(), verification: "verification".into(),
+        readable: Vec::new(),
+        forbidden: Vec::new(),
+        dependencies: Vec::new(),
+        constraints: "exact edits only".into(),
+        deliverables: "module".into(),
+        acceptance: "acceptance".into(),
+        verification: "verification".into(),
         budget_tokens: None,
+        librarycu_evidence: Vec::new(),
+        split_from: None,
     }
+}
+
+#[derive(Clone)]
+enum MockReply {
+    Success {
+        text: String,
+        input_tokens: u64,
+        output_tokens: u64,
+    },
+    Fail(String),
+}
+
+struct MockWorkProvider {
+    routes: Vec<ModelRoute>,
+    selected: std::sync::Mutex<RouteSelection>,
+    replies: Arc<std::sync::Mutex<HashMap<String, VecDeque<MockReply>>>>,
+    seen_requests: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    context_windows: HashMap<String, usize>,
+}
+
+impl MockWorkProvider {
+    fn new(routes: Vec<ModelRoute>, initial: &ModelRoute) -> Self {
+        Self {
+            routes,
+            selected: std::sync::Mutex::new(RouteSelection::from_model_route(initial)),
+            replies: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            seen_requests: Arc::new(std::sync::Mutex::new(Vec::new())),
+            context_windows: HashMap::new(),
+        }
+    }
+
+    fn push_reply(&self, route: &ModelRoute, reply: MockReply) {
+        let sel = super::routing::selector(route);
+        self.replies
+            .lock()
+            .unwrap()
+            .entry(sel)
+            .or_default()
+            .push_back(reply);
+    }
+
+    fn current_selector(&self) -> String {
+        let sel = self.selected.lock().unwrap();
+        format!("{}::{}", sel.api_method, sel.routed_model_spec())
+    }
+}
+
+#[async_trait]
+impl Provider for MockWorkProvider {
+    async fn complete(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        let sel = self.current_selector();
+        let req_text = messages
+            .iter()
+            .flat_map(|m| m.content.iter())
+            .filter_map(|b| match b {
+                crate::message::ContentBlock::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.seen_requests.lock().unwrap().push((sel.clone(), req_text));
+
+        let next = self
+            .replies
+            .lock()
+            .unwrap()
+            .get_mut(&sel)
+            .and_then(|q| q.pop_front())
+            .unwrap_or_else(|| MockReply::Fail(format!("429 no scripted reply for {sel}")));
+
+        let events: Vec<Result<StreamEvent>> = match next {
+            MockReply::Success {
+                text,
+                input_tokens,
+                output_tokens,
+            } => vec![
+                Ok(StreamEvent::TokenUsage {
+                    input_tokens: Some(input_tokens),
+                    output_tokens: Some(output_tokens),
+                    cache_read_input_tokens: None,
+                    cache_creation_input_tokens: None,
+                }),
+                Ok(StreamEvent::TextDelta(text)),
+                Ok(StreamEvent::MessageEnd { stop_reason: None }),
+            ],
+            MockReply::Fail(err) => return Err(anyhow::anyhow!(err)),
+        };
+        Ok(Box::pin(futures::stream::iter(events)))
+    }
+
+    fn name(&self) -> &str {
+        "mock"
+    }
+
+    fn model(&self) -> String {
+        self.selected.lock().unwrap().model.clone()
+    }
+
+    fn set_route_selection(&self, selection: &RouteSelection) -> Result<()> {
+        *self.selected.lock().unwrap() = selection.clone();
+        Ok(())
+    }
+
+    fn active_explicit_credential(&self) -> Option<ResolvedCredential> {
+        let method = self.selected.lock().unwrap().api_method.clone();
+        AuthRoute::parse(method.split('@').next().unwrap_or(&method))
+            .map(|route| route.mode.resolved_credential())
+    }
+
+    fn model_routes(&self) -> Vec<ModelRoute> {
+        self.routes.clone()
+    }
+
+    fn context_window(&self) -> usize {
+        let sel = self.current_selector();
+        self.context_windows.get(&sel).copied().unwrap_or(200_000)
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self {
+            routes: self.routes.clone(),
+            selected: std::sync::Mutex::new(self.selected.lock().unwrap().clone()),
+            replies: Arc::clone(&self.replies),
+            seen_requests: Arc::clone(&self.seen_requests),
+            context_windows: self.context_windows.clone(),
+        })
+    }
+}
+
+fn init_temp_git_repo(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    Command::new("git")
+        .current_dir(dir.path())
+        .args(["init", "--quiet"])
+        .status()
+        .expect("git init");
+    for (path, contents) in files {
+        let full = dir.path().join(path);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&full, contents).unwrap();
+    }
+    dir
 }
 
 #[test]
@@ -57,8 +246,6 @@ fn resolve_requires_available_authorized_routes() {
     assert!(super::routing::resolve(&catalog(), "openai-api-key::openai-api:lead", WorkBilling::Authorized).is_ok());
     assert!(super::routing::resolve(&catalog(), "openai-api::test::missing", WorkBilling::Authorized).is_err());
     assert!(super::routing::resolve(&[route("x", "m", false, Some(1))], "m::test::x", WorkBilling::Authorized).is_err());
-    // Billing policy admits subscription routes without known prices, but
-    // never treats unknown pricing as free.
     let subscription = route("s", "claude-oauth", true, None);
     assert!(super::routing::check(&subscription, WorkBilling::SubscriptionOnly).is_ok());
     assert!(super::routing::check(&subscription, WorkBilling::FreeOnly).is_err());
@@ -70,20 +257,18 @@ fn resolve_requires_available_authorized_routes() {
 fn worker_routing_prefers_authorized_costs_without_fabricating_capability() {
     let mut config = config(WorkMode::Multi);
     let routes = catalog();
+    let state = State::default();
     let lead = resolve_ok(&config, &routes, "openai-api-key::openai-api:lead");
-    // Unknown pool entries are rejected before any Worker starts.
     config.worker_pool = vec!["openai-api-key::openai-api:ghost".into()];
-    assert!(super::routing::worker_route(&config, &routes, &lead, None, None, 2).is_err());
+    assert!(super::routing::worker_route(&config, &routes, &lead, &state, None, None, 2).is_err());
     config.worker_pool = vec!["openai-api-key::openai-api:cheap".into()];
-    let selected = super::routing::worker_route(&config, &routes, &lead, None, None, 2).unwrap();
+    let selected = super::routing::worker_route(&config, &routes, &lead, &state, None, None, 2).unwrap();
     assert_eq!(super::routing::selector(&selected), "openai-api-key::openai-api:cheap");
-    // Explicit per-task requests stay inside the authorized pool.
-    assert!(super::routing::worker_route(&config, &routes, &lead, Some("openai-api-key::openai-api:lead"), None, 2).is_err());
-    // Retries keep their route unless escalation is permitted.
-    let same = super::routing::worker_route(&config, &routes, &lead, None, Some("openai-api-key::openai-api:cheap"), 2).unwrap();
+    assert!(super::routing::worker_route(&config, &routes, &lead, &state, Some("openai-api-key::openai-api:lead"), None, 2).is_err());
+    let same = super::routing::worker_route(&config, &routes, &lead, &state, None, Some("openai-api-key::openai-api:cheap"), 2).unwrap();
     assert_eq!(super::routing::selector(&same), "openai-api-key::openai-api:cheap");
     config.allow_escalation = true;
-    let escalated = super::routing::worker_route(&config, &routes, &lead, Some("openai-api-key::openai-api:lead"), Some("openai-api-key::openai-api:cheap"), 2).unwrap();
+    let escalated = super::routing::worker_route(&config, &routes, &lead, &state, Some("openai-api-key::openai-api:lead"), Some("openai-api-key::openai-api:cheap"), 2).unwrap();
     assert_eq!(super::routing::selector(&escalated), "openai-api-key::openai-api:lead");
 }
 
@@ -92,10 +277,10 @@ fn contracts_reject_unsafe_scope_and_complexity() {
     let mut config = config(WorkMode::Multi);
     config.worker_pool = vec!["openai-api-key::openai-api:cheap".into()];
     let routes = catalog();
-    assert!(super::routing::worker_route(&config, &routes, &resolve_ok(&config, &routes, "openai-api-key::openai-api:lead"), None, None, 2).is_ok());
+    let state = State::default();
+    assert!(super::routing::worker_route(&config, &routes, &resolve_ok(&config, &routes, "openai-api-key::openai-api:lead"), &state, None, None, 2).is_ok());
     let outside = contract("outside", &["../../secrets.txt"], 2);
     assert!(outside.validate().is_ok());
-    // Path validation happens against the real project root in Turn::check_scope.
     for complexity in [1u8, 4] {
         let simple = contract("simple", &["src/lib.rs"], complexity);
         assert!(simple.validate().is_ok());
@@ -110,11 +295,9 @@ fn contracts_reject_unsafe_scope_and_complexity() {
 async fn state_requires_reviewed_evidence_and_observed_gates() {
     let contract = contract("demo", &["src/lib.rs"], 2);
     let mut state = state_with_task(contract);
-    // Unreviewed tasks block completion.
     assert!(state.verification_problem().is_some());
     let task = state.tasks.get_mut("demo").unwrap();
     task.status = TaskStatus::Cancelled;
-    // No tasks left, but changes without gates block completion.
     state.changed = true;
     assert_eq!(state.verification_problem(), Some("No mandatory quality gates have been declared; use work_mode plan"));
     state.gates.insert("tests".into(), Gate { command: "cargo test".into(), exit: None, call: None, background: None, workspace: None });
@@ -125,7 +308,6 @@ async fn state_requires_reviewed_evidence_and_observed_gates() {
     assert!(state.verification_problem().is_none());
     state.finish().unwrap();
     assert!(state.finished);
-    // A later change invalidates the accepted result.
     state.invalidate_gates();
     assert!(!state.finished);
     assert!(state.verification_problem().is_some());
@@ -160,6 +342,599 @@ fn worker_reports_and_usage_are_bounded() {
     let usage = worker::Usage { input: Some(100), output: Some(50), cache_read: Some(10), cache_write: Some(5) };
     assert_eq!(usage.observed_total(), 165);
     assert_eq!(worker::Usage::default().observed_total(), 0);
-    // Unknown fields are rejected so Worker output cannot smuggle state.
     assert!(serde_json::from_str::<worker::Report>(r#"{"summary":"x","edits":[],"unresolved":[],"risks":[],"status":"proposed","extra":1}"#).is_err());
+}
+
+#[test]
+fn limit_detection_distinguishes_all_categories() {
+    use super::quota::{LimitKind, classify_error};
+
+    assert_eq!(classify_error("429 rate_limit_exceeded\n{\"retry_after_seconds\": 7}").unwrap().kind, LimitKind::RateLimit);
+    assert_eq!(classify_error("429 rate_limit_exceeded\n{\"retry_after_seconds\": 7}").unwrap().retry_after_secs, Some(7));
+    assert_eq!(classify_error("usage_limit_reached: OAuth usage exhausted").unwrap().kind, LimitKind::SubscriptionQuota);
+    assert_eq!(classify_error("You have reached your weekly limit. Resets in 2h15m.").unwrap().kind, LimitKind::WeeklyOrWindowLimit);
+    assert_eq!(classify_error("You have reached your weekly limit. Resets in 2h15m.").unwrap().retry_after_secs, Some(3600));
+    assert_eq!(classify_error("413 payload too large: context_length_exceeded").unwrap().kind, LimitKind::ContextWindow);
+    assert_eq!(classify_error("503 service unavailable: overloaded, retry in 5 seconds").unwrap().kind, LimitKind::TransientProviderFailure);
+    assert_eq!(classify_error("401 unauthorized: refresh token was previously rejected").unwrap().kind, LimitKind::AuthFailure);
+    assert_eq!(classify_error("402 payment required: credit balance is too low").unwrap().kind, LimitKind::InsufficientCredits);
+    assert!(classify_error("JSON schema mismatch on field edits").is_none());
+}
+
+#[test]
+fn shared_quota_exhaustion_blocks_sibling_models_on_same_account_only() {
+    let cfg = config(WorkMode::Multi);
+    let claude_work_sonnet = route("claude-sonnet-4-6", "claude-oauth@work", true, None);
+    let claude_work_opus = route("claude-opus-4-6", "claude-oauth@work", true, None);
+    let claude_personal = route("claude-sonnet-4-6", "claude-oauth@personal", true, None);
+    let gemini = route("gemini-2.5-pro", "gemini-oauth", true, None);
+    let non_chat_instruct = route("gpt-3.5-turbo-instruct", "openai-api-key", true, Some(1));
+    let routes = vec![
+        claude_work_sonnet.clone(),
+        claude_work_opus.clone(),
+        claude_personal.clone(),
+        gemini.clone(),
+        non_chat_instruct,
+    ];
+
+    let mut state = State::default();
+    let now = super::quota::now_unix_secs();
+    super::quota::record_limit(&mut state, &claude_work_sonnet, "usage_limit_reached: You have reached your weekly limit", now);
+
+    // Sibling model on same @work OAuth account MUST be blocked via shared quota!
+    assert!(super::quota::is_route_blocked(&state, &claude_work_opus, now).is_some());
+    // Independent @personal account and Gemini remain eligible.
+    let candidates = super::routing::fallback_worker_candidates(&cfg, &routes, &claude_work_sonnet, &state, &[], 2, None);
+    let selectors = candidates.iter().map(super::routing::selector).collect::<Vec<_>>();
+    assert!(!selectors.contains(&super::routing::selector(&claude_work_opus)));
+    assert!(selectors.contains(&super::routing::selector(&claude_personal)));
+    assert!(selectors.contains(&super::routing::selector(&gemini)));
+}
+
+#[tokio::test]
+async fn cross_provider_worker_failover_preserves_progress_and_enforces_gates() {
+    let repo = init_temp_git_repo(&[("src/lib.rs", "pub fn add(a: i32, b: i32) -> i32 { 0 }\n")]);
+    let lead_route = route("claude-opus-4-6", "claude-oauth", true, None);
+    let worker_a = route("gpt-5.4", "openai-oauth", true, None);
+    let worker_b = route("deepseek-chat", "openrouter", true, Some(100));
+    let worker_c = route("gemini-2.5-pro", "gemini-oauth", true, None);
+    let routes = vec![lead_route.clone(), worker_a.clone(), worker_b.clone(), worker_c.clone()];
+
+    let mock = Arc::new(MockWorkProvider::new(routes.clone(), &lead_route));
+    // worker_a hits subscription quota; worker_b hits 429 rate limit; worker_c succeeds!
+    mock.push_reply(&worker_a, MockReply::Fail("usage_limit_reached: OAuth usage exhausted".into()));
+    mock.push_reply(&worker_b, MockReply::Fail("429 Too Many Requests: rate_limit_exceeded".into()));
+    mock.push_reply(
+        &worker_c,
+        MockReply::Success {
+            text: serde_json::json!({
+                "summary": "Implemented add() in src/lib.rs",
+                "edits": [{
+                    "path": "src/lib.rs",
+                    "old": "pub fn add(a: i32, b: i32) -> i32 { 0 }",
+                    "new": "pub fn add(a: i32, b: i32) -> i32 { a + b }"
+                }],
+                "unresolved": [],
+                "risks": [],
+                "status": "proposed"
+            }).to_string(),
+            input_tokens: 420,
+            output_tokens: 95,
+        },
+    );
+
+    let mut cfg = config(WorkMode::Multi);
+    cfg.lead = Some(super::routing::selector(&lead_route));
+    cfg.worker_pool = vec![
+        super::routing::selector(&worker_a),
+        super::routing::selector(&worker_b),
+        super::routing::selector(&worker_c),
+    ];
+
+    let session_id = format!("test-failover-{}", uuid::Uuid::new_v4());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (turn, _lead_provider) = Turn::begin(&session_id, cfg, mock.clone(), None, Some(repo.path()), tx).unwrap();
+
+    turn.execute(json!({
+        "action": "plan",
+        "lead_tasks": ["Integrate and run cargo test"],
+        "gates": [{"id": "tests", "command": "cargo test"}]
+    }), "m1").await.unwrap();
+
+    turn.execute(json!({
+        "action": "delegate",
+        "contract": {
+            "id": "impl-add",
+            "objective": "Implement add()",
+            "context": "lib.rs",
+            "role": "implementation",
+            "complexity": 2,
+            "writable": ["src/lib.rs"],
+            "constraints": "exact edit",
+            "deliverables": "working add()",
+            "acceptance": "a + b",
+            "verification": "cargo test",
+            "librarycu_evidence": ["src-doc-123: integer addition policy"]
+        }
+    }), "m1").await.unwrap();
+
+    // Wait up to 3s for background worker failovers to settle in AwaitingReview.
+    for _ in 0..60 {
+        if turn.run.lock().tasks["impl-add"].status == TaskStatus::AwaitingReview {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    let status_snap = turn.run.lock().status();
+    assert_eq!(status_snap["tasks"][0]["state"], "awaiting_review");
+    assert_eq!(status_snap["tasks"][0]["route"], super::routing::selector(&worker_c));
+    assert_eq!(status_snap["tasks"][0]["reassigned_from"], super::routing::selector(&worker_b));
+    assert_eq!(status_snap["handoff_count"], 2);
+    // Ensure LibraryCU evidence & unresolved errors were transferred in handoff_context to worker_c.
+    let seen = mock.seen_requests.lock().unwrap();
+    let (_, req_to_c) = seen.iter().find(|(sel, _)| sel == &super::routing::selector(&worker_c)).unwrap();
+    assert!(req_to_c.contains("src-doc-123: integer addition policy"));
+    assert!(req_to_c.contains("handoff_context"));
+
+    // Inspect -> Review -> Integrate -> Gate enforcement.
+    turn.execute(json!({"action": "inspect", "id": "impl-add"}), "m2").await.unwrap();
+    turn.record_diff_exposed("impl-add", "m2").unwrap();
+    turn.execute(json!({"action": "review", "id": "impl-add", "decision": "approve", "note": "Verified diff"}), "m3").await.unwrap();
+    turn.execute(json!({"action": "integrate", "id": "impl-add"}), "m3").await.unwrap();
+
+    let updated = std::fs::read_to_string(repo.path().join("src/lib.rs")).unwrap();
+    assert!(updated.contains("a + b"));
+
+    // Finish must fail before gate passes, then fail if gate exited non-zero, then pass when gate == 0.
+    assert!(turn.execute(json!({"action": "finish"}), "m3").await.is_err());
+    {
+        let mut s = turn.run.lock();
+        s.gates.get_mut("tests").unwrap().exit = Some(1);
+    }
+    assert!(turn.execute(json!({"action": "finish"}), "m3").await.is_err());
+    {
+        let mut s = turn.run.lock();
+        s.gates.get_mut("tests").unwrap().exit = Some(0);
+    }
+    turn.execute(json!({"action": "finish"}), "m3").await.unwrap();
+    assert!(turn.completion_problem().await.unwrap().is_none());
+
+    let _ = std::fs::remove_file(state_path(&session_id).unwrap());
+}
+
+#[tokio::test]
+async fn all_models_unavailable_hands_to_lead_and_budget_bounds_recovery() {
+    let repo = init_temp_git_repo(&[("src/lib.rs", "pub fn f() -> i32 { 0 }\n")]);
+    let lead_route = route("claude-opus-4-6", "claude-oauth", true, None);
+    let worker_a = route("gpt-5.4", "openai-oauth", true, None);
+    let routes = vec![lead_route.clone(), worker_a.clone()];
+
+    let mock = Arc::new(MockWorkProvider::new(routes.clone(), &lead_route));
+    mock.push_reply(&worker_a, MockReply::Fail("402 insufficient credit balance".into()));
+    mock.push_reply(&lead_route, MockReply::Fail("429 rate_limit_exceeded".into()));
+
+    let mut cfg = config(WorkMode::Multi);
+    cfg.lead = Some(super::routing::selector(&lead_route));
+    cfg.worker_pool = vec![super::routing::selector(&worker_a)];
+    cfg.max_worker_turns = 2;
+
+    let session_id = format!("test-handoff-{}", uuid::Uuid::new_v4());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (turn, _p) = Turn::begin(&session_id, cfg, mock, None, Some(repo.path()), tx).unwrap();
+
+    turn.execute(json!({
+        "action": "plan",
+        "lead_tasks": ["Verify"],
+        "gates": [{"id": "tests", "command": "cargo test"}]
+    }), "m1").await.unwrap();
+    turn.execute(json!({
+        "action": "delegate",
+        "contract": {
+            "id": "t1",
+            "objective": "Update f()",
+            "context": "lib.rs",
+            "role": "implementation",
+            "complexity": 2,
+            "writable": ["src/lib.rs"],
+            "constraints": "exact",
+            "deliverables": "f()",
+            "acceptance": "returns 1",
+            "verification": "cargo test"
+        }
+    }), "m1").await.unwrap();
+
+    for _ in 0..40 {
+        if turn.run.lock().tasks["t1"].status == TaskStatus::HandedToLead {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    assert_eq!(turn.run.lock().tasks["t1"].status, TaskStatus::HandedToLead);
+    assert!(turn.completion_problem().await.unwrap().is_some());
+
+    // Lead implements and passes gate -> completion accepted.
+    std::fs::write(repo.path().join("src/lib.rs"), "pub fn f() -> i32 { 1 }\n").unwrap();
+    {
+        let mut s = turn.run.lock();
+        s.changed = true;
+        s.gates.get_mut("tests").unwrap().exit = Some(0);
+    }
+    turn.execute(json!({"action": "finish"}), "m2").await.unwrap();
+    assert!(turn.completion_problem().await.unwrap().is_none());
+
+    let _ = std::fs::remove_file(state_path(&session_id).unwrap());
+}
+
+#[tokio::test]
+async fn lead_quota_exhaustion_transfers_to_fallback_lead_or_stops_safely() {
+    let repo = init_temp_git_repo(&[("src/lib.rs", "pub fn g() -> i32 { 0 }\n")]);
+    let lead_a = route("claude-opus-4-6", "claude-oauth@primary", true, None);
+    let lead_b = route("gpt-5.4", "openai-oauth@backup", true, None);
+    let routes = vec![lead_a.clone(), lead_b.clone()];
+    let mock = Arc::new(MockWorkProvider::new(routes, &lead_a));
+
+    let mut cfg = config(WorkMode::Multi);
+    cfg.lead = Some(super::routing::selector(&lead_a));
+    cfg.fallback_leads = vec![super::routing::selector(&lead_b)];
+
+    let session_id = format!("test-lead-failover-{}", uuid::Uuid::new_v4());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (turn, _p) = Turn::begin(&session_id, cfg.clone(), mock.clone(), None, Some(repo.path()), tx.clone()).unwrap();
+
+    turn.execute(json!({
+        "action": "plan",
+        "lead_tasks": ["Complete g()"],
+        "gates": [{"id": "tests", "command": "cargo test"}]
+    }), "m1").await.unwrap();
+
+    // Primary Lead hits quota exhaustion -> fallback selects backup Lead from independent quota group.
+    assert!(turn.record_lead_limit("usage_limit_reached: OAuth usage exhausted"));
+    turn.suspend_or_drain_for_lead_failover().await.unwrap();
+    let (next_sel, _next_provider) = turn.fallback().expect("authorized fallback lead");
+    assert_eq!(next_sel, super::routing::selector(&lead_b));
+    turn.note_fallback(next_sel.clone()).unwrap();
+    let summary = turn.failover_handoff_summary(&next_sel, &super::routing::selector(&lead_a));
+    assert!(summary.contains("Complete g()"));
+    assert!(summary.contains("cargo test"));
+    assert_eq!(turn.run.lock().lead_takeovers.len(), 1);
+
+    // If backup Lead also hits quota exhaustion and no other fallback exists -> stops safely!
+    assert!(turn.record_lead_limit("usage_limit_reached: weekly limit"));
+    assert!(turn.fallback().is_none());
+    turn.failure("All authorized Leads exhausted");
+    assert!(turn.run.lock().incomplete.is_some());
+
+    let _ = std::fs::remove_file(state_path(&session_id).unwrap());
+}
+
+#[tokio::test]
+async fn mocked_recovery_benchmark_measures_overhead_cost_and_success_rate() {
+    let repo = init_temp_git_repo(&[
+        ("src/a.rs", "pub fn a() -> i32 { 0 }\n"),
+        ("src/b.rs", "pub fn b() -> i32 { 0 }\n"),
+    ]);
+    let lead_route = route("claude-opus-4-6", "claude-oauth", true, None);
+    let limited_worker = route("gpt-5.4", "openai-oauth", true, None);
+    let healthy_worker = route("deepseek-chat", "openrouter", true, Some(500));
+    let routes = vec![lead_route.clone(), limited_worker.clone(), healthy_worker.clone()];
+
+    let mock = Arc::new(MockWorkProvider::new(routes, &lead_route));
+    for (task_file, body) in [("src/a.rs", "pub fn a() -> i32 { 1 }"), ("src/b.rs", "pub fn b() -> i32 { 2 }")] {
+        mock.push_reply(&limited_worker, MockReply::Fail("429 rate_limit_exceeded".into()));
+        mock.push_reply(
+            &healthy_worker,
+            MockReply::Success {
+                text: serde_json::json!({
+                    "summary": format!("Updated {task_file}"),
+                    "edits": [{"path": task_file, "old": format!("pub fn {}() -> i32 {{ 0 }}", if task_file.ends_with("a.rs") {"a"} else {"b"}), "new": body}],
+                    "unresolved": [],
+                    "risks": [],
+                    "status": "proposed"
+                }).to_string(),
+                input_tokens: 300,
+                output_tokens: 80,
+            },
+        );
+    }
+
+    let mut cfg = config(WorkMode::Multi);
+    cfg.lead = Some(super::routing::selector(&lead_route));
+    cfg.worker_pool = vec![
+        super::routing::selector(&limited_worker),
+        super::routing::selector(&healthy_worker),
+    ];
+
+    let session_id = format!("bench-mock-{}", uuid::Uuid::new_v4());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let started = std::time::Instant::now();
+    let (turn, _p) = Turn::begin(&session_id, cfg, mock, None, Some(repo.path()), tx).unwrap();
+
+    turn.execute(json!({
+        "action": "plan",
+        "lead_tasks": [],
+        "gates": [{"id": "tests", "command": "cargo test"}]
+    }), "m1").await.unwrap();
+
+    for (id, path) in [("task-a", "src/a.rs"), ("task-b", "src/b.rs")] {
+        turn.execute(json!({
+            "action": "delegate",
+            "contract": {
+                "id": id, "objective": format!("Update {path}"), "context": path,
+                "role": "implementation", "complexity": 2, "writable": [path],
+                "constraints": "exact", "deliverables": path, "acceptance": "works", "verification": "cargo test"
+            }
+        }), "m1").await.unwrap();
+    }
+
+    for _ in 0..80 {
+        let ready = {
+            let s = turn.run.lock();
+            s.tasks.values().all(|t| t.status == TaskStatus::AwaitingReview)
+        };
+        if ready { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    for id in ["task-a", "task-b"] {
+        turn.execute(json!({"action": "inspect", "id": id}), "m2").await.unwrap();
+        turn.record_diff_exposed(id, "m2").unwrap();
+        turn.execute(json!({"action": "review", "id": id, "decision": "approve", "note": "ok"}), "m3").await.unwrap();
+        turn.execute(json!({"action": "integrate", "id": id}), "m3").await.unwrap();
+    }
+    turn.run.lock().gates.get_mut("tests").unwrap().exit = Some(0);
+    turn.execute(json!({"action": "finish"}), "m3").await.unwrap();
+
+    let elapsed_ms = started.elapsed().as_millis();
+    let s = turn.run.lock();
+    let completed = s.tasks.values().filter(|t| t.status == TaskStatus::Completed).count();
+    let total_cost_micros: u64 = s.tasks.values().filter_map(|t| t.estimated_cost_micros).sum();
+    let success_rate = (completed as f64 / s.tasks.len() as f64) * 100.0;
+    assert_eq!(completed, 2);
+    assert!((success_rate - 100.0).abs() < f64::EPSILON);
+    assert!(s.charged_tokens > 0);
+    assert!(s.total_handoff_overhead_tokens > 0);
+    eprintln!(
+        "[MOCKED PROVIDER BENCHMARK] tasks={} completed={} success_rate={:.1}% total_ms={} tokens={} handoff_overhead_tokens={} handoff_overhead_ms={} cost_per_task_micros={}",
+        s.tasks.len(),
+        completed,
+        success_rate,
+        elapsed_ms,
+        s.charged_tokens,
+        s.total_handoff_overhead_tokens,
+        s.total_handoff_overhead_ms,
+        total_cost_micros / completed as u64
+    );
+
+    drop(s);
+    let _ = std::fs::remove_file(state_path(&session_id).unwrap());
+}
+
+#[tokio::test]
+async fn partial_implementation_recovery_preserves_edits_and_remaining_work() {
+    let repo = init_temp_git_repo(&[(
+        "src/lib.rs",
+        "pub fn step1() -> i32 { 0 }\npub fn step2() -> i32 { 0 }\n",
+    )]);
+    let lead_route = route("claude-opus-4-6", "claude-oauth", true, None);
+    let worker_a = route("gpt-5.4", "openai-oauth", true, None);
+    let worker_b = route("gemini-2.5-pro", "gemini-oauth", true, None);
+    let routes = vec![lead_route.clone(), worker_a.clone(), worker_b.clone()];
+
+    let mock = Arc::new(MockWorkProvider::new(routes, &lead_route));
+    mock.push_reply(
+        &worker_a,
+        MockReply::Success {
+            text: serde_json::json!({
+                "summary": "Completed step1(); step2() still pending",
+                "edits": [{
+                    "path": "src/lib.rs",
+                    "old": "pub fn step1() -> i32 { 0 }",
+                    "new": "pub fn step1() -> i32 { 1 }"
+                }],
+                "unresolved": ["Implement step2() to return 2"],
+                "risks": [],
+                "status": "blocked"
+            }).to_string(),
+            input_tokens: 250,
+            output_tokens: 90,
+        },
+    );
+    mock.push_reply(
+        &worker_b,
+        MockReply::Success {
+            text: serde_json::json!({
+                "summary": "Finished both steps",
+                "edits": [
+                    {"path": "src/lib.rs", "old": "pub fn step1() -> i32 { 0 }", "new": "pub fn step1() -> i32 { 1 }"},
+                    {"path": "src/lib.rs", "old": "pub fn step2() -> i32 { 0 }", "new": "pub fn step2() -> i32 { 2 }"}
+                ],
+                "unresolved": [],
+                "risks": [],
+                "status": "proposed"
+            }).to_string(),
+            input_tokens: 320,
+            output_tokens: 110,
+        },
+    );
+
+    let mut cfg = config(WorkMode::Multi);
+    cfg.lead = Some(super::routing::selector(&lead_route));
+    cfg.worker_pool = vec![super::routing::selector(&worker_a), super::routing::selector(&worker_b)];
+    cfg.allow_escalation = true;
+    cfg.retries = 2;
+
+    let session_id = format!("test-partial-{}", uuid::Uuid::new_v4());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (turn, _p) = Turn::begin(&session_id, cfg, mock.clone(), None, Some(repo.path()), tx).unwrap();
+
+    turn.execute(json!({"action": "plan", "lead_tasks": [], "gates": [{"id": "tests", "command": "cargo test"}]}), "m1").await.unwrap();
+    turn.execute(json!({
+        "action": "delegate",
+        "contract": {
+            "id": "steps", "objective": "Implement step1 and step2", "context": "lib.rs",
+            "role": "implementation", "complexity": 2, "writable": ["src/lib.rs"],
+            "constraints": "exact", "deliverables": "step1 and step2", "acceptance": "1 and 2", "verification": "cargo test"
+        }
+    }), "m1").await.unwrap();
+
+    for _ in 0..40 {
+        if turn.run.lock().tasks["steps"].status == TaskStatus::Failed { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(turn.run.lock().tasks["steps"].status, TaskStatus::Failed);
+    let preserved = turn.run.lock().tasks["steps"].handoff.clone().expect("preserved partial progress");
+    assert_eq!(preserved.modified_files, vec!["src/lib.rs".to_string()]);
+    assert_eq!(preserved.partial_edits.len(), 1);
+    assert_eq!(preserved.remaining_work, vec!["Implement step2() to return 2".to_string()]);
+
+    turn.execute(json!({
+        "action": "retry",
+        "id": "steps",
+        "route": super::routing::selector(&worker_b),
+        "note": "Continue from partial edits and implement step2()"
+    }), "m2").await.unwrap();
+
+    for _ in 0..40 {
+        if turn.run.lock().tasks["steps"].status == TaskStatus::AwaitingReview { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(turn.run.lock().tasks["steps"].status, TaskStatus::AwaitingReview);
+    let seen = mock.seen_requests.lock().unwrap();
+    let (_, req_b) = seen.iter().find(|(sel, _)| sel == &super::routing::selector(&worker_b)).unwrap();
+    assert!(req_b.contains("Completed step1(); step2() still pending"));
+    assert!(req_b.contains("Implement step2() to return 2"));
+
+    let _ = std::fs::remove_file(state_path(&session_id).unwrap());
+}
+
+#[tokio::test]
+async fn multiple_workers_sharing_exhausted_account_skip_shared_bucket() {
+    let repo = init_temp_git_repo(&[
+        ("src/x.rs", "pub fn x() -> i32 { 0 }\n"),
+        ("src/y.rs", "pub fn y() -> i32 { 0 }\n"),
+    ]);
+    let lead_route = route("gpt-5.4", "openai-oauth", true, None);
+    let work_sonnet = route("claude-sonnet-4-6", "claude-oauth@work", true, None);
+    let work_opus = route("claude-opus-4-6", "claude-oauth@work", true, None);
+    let gemini = route("gemini-2.5-pro", "gemini-oauth", true, None);
+    let routes = vec![lead_route.clone(), work_sonnet.clone(), work_opus.clone(), gemini.clone()];
+
+    let mock = Arc::new(MockWorkProvider::new(routes, &lead_route));
+    mock.push_reply(&work_sonnet, MockReply::Fail("usage_limit_reached: OAuth usage exhausted".into()));
+    mock.push_reply(
+        &gemini,
+        MockReply::Success {
+            text: serde_json::json!({
+                "summary": "Updated x",
+                "edits": [{"path": "src/x.rs", "old": "pub fn x() -> i32 { 0 }", "new": "pub fn x() -> i32 { 1 }"}],
+                "unresolved": [], "risks": [], "status": "proposed"
+            }).to_string(),
+            input_tokens: 200, output_tokens: 60,
+        },
+    );
+    mock.push_reply(
+        &gemini,
+        MockReply::Success {
+            text: serde_json::json!({
+                "summary": "Updated y",
+                "edits": [{"path": "src/y.rs", "old": "pub fn y() -> i32 { 0 }", "new": "pub fn y() -> i32 { 2 }"}],
+                "unresolved": [], "risks": [], "status": "proposed"
+            }).to_string(),
+            input_tokens: 200, output_tokens: 60,
+        },
+    );
+
+    let mut cfg = config(WorkMode::Multi);
+    cfg.lead = Some(super::routing::selector(&lead_route));
+    cfg.worker_pool = vec![
+        super::routing::selector(&work_sonnet),
+        super::routing::selector(&work_opus),
+        super::routing::selector(&gemini),
+    ];
+    cfg.max_workers = 1; // Sequential execution so first failure establishes shared exhaustion.
+
+    let session_id = format!("test-shared-quota-{}", uuid::Uuid::new_v4());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (turn, _p) = Turn::begin(&session_id, cfg, mock.clone(), None, Some(repo.path()), tx).unwrap();
+
+    turn.execute(json!({"action": "plan", "lead_tasks": [], "gates": [{"id": "tests", "command": "cargo test"}]}), "m1").await.unwrap();
+    for (id, path) in [("tx", "src/x.rs"), ("ty", "src/y.rs")] {
+        turn.execute(json!({
+            "action": "delegate",
+            "contract": {
+                "id": id, "objective": id, "context": path, "role": "implementation",
+                "complexity": 2, "writable": [path], "constraints": "exact",
+                "deliverables": path, "acceptance": "ok", "verification": "cargo test"
+            }
+        }), "m1").await.unwrap();
+    }
+
+    for _ in 0..80 {
+        let ready = {
+            let s = turn.run.lock();
+            s.tasks["tx"].status == TaskStatus::AwaitingReview && s.tasks["ty"].status == TaskStatus::AwaitingReview
+        };
+        if ready { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    assert_eq!(turn.run.lock().tasks["tx"].status, TaskStatus::AwaitingReview);
+    assert_eq!(turn.run.lock().tasks["ty"].status, TaskStatus::AwaitingReview);
+    // work_opus shares claude-oauth@work quota with work_sonnet, so it must NEVER be called!
+    let seen = mock.seen_requests.lock().unwrap();
+    assert!(!seen.iter().any(|(sel, _)| sel == &super::routing::selector(&work_opus)));
+    assert!(turn.run.lock().shared_quotas["claude-oauth@work"].exhausted);
+
+    let _ = std::fs::remove_file(state_path(&session_id).unwrap());
+}
+
+#[tokio::test]
+async fn max_handoffs_and_token_budget_bound_failover_loops() {
+    let repo = init_temp_git_repo(&[("src/lib.rs", "pub fn z() -> i32 { 0 }\n")]);
+    let lead_route = route("claude-opus-4-6", "claude-oauth", true, None);
+    let w1 = route("gpt-5.4", "openai-oauth", true, None);
+    let w2 = route("gemini-2.5-pro", "code-assist-oauth", true, None);
+    let w3 = route("deepseek-chat", "openrouter", true, Some(10));
+    let routes = vec![lead_route.clone(), w1.clone(), w2.clone(), w3.clone()];
+
+    let mock = Arc::new(MockWorkProvider::new(routes, &lead_route));
+    mock.push_reply(&w1, MockReply::Fail("429 rate_limit".into()));
+    mock.push_reply(&w2, MockReply::Fail("429 rate_limit".into()));
+
+    let mut cfg = config(WorkMode::Multi);
+    cfg.lead = Some(super::routing::selector(&lead_route));
+    cfg.worker_pool = vec![
+        super::routing::selector(&w1),
+        super::routing::selector(&w2),
+        super::routing::selector(&w3),
+    ];
+    cfg.max_handoffs = 1;
+
+    let session_id = format!("test-bound-{}", uuid::Uuid::new_v4());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (turn, _p) = Turn::begin(&session_id, cfg, mock.clone(), None, Some(repo.path()), tx).unwrap();
+
+    turn.execute(json!({"action": "plan", "lead_tasks": [], "gates": [{"id": "tests", "command": "cargo test"}]}), "m1").await.unwrap();
+    turn.execute(json!({
+        "action": "delegate",
+        "contract": {
+            "id": "tz", "objective": "z", "context": "lib.rs", "role": "implementation",
+            "complexity": 2, "writable": ["src/lib.rs"], "constraints": "exact",
+            "deliverables": "z", "acceptance": "ok", "verification": "cargo test"
+        }
+    }), "m1").await.unwrap();
+
+    for _ in 0..40 {
+        if turn.run.lock().tasks["tz"].status == TaskStatus::HandedToLead { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(turn.run.lock().tasks["tz"].status, TaskStatus::HandedToLead);
+    // Bounded at max_handoffs=1: at most 2 total attempts (w1 + 1 handoff), never w3.
+    let seen = mock.seen_requests.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(!seen.iter().any(|(sel, _)| sel == &super::routing::selector(&w3)));
+
+    let _ = std::fs::remove_file(state_path(&session_id).unwrap());
 }

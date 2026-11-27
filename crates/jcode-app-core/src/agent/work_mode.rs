@@ -16,6 +16,7 @@ impl Agent {
         if !self.work_mode_applies() { return self.run_turn_streaming_mpsc(events).await; }
         anyhow::ensure!(!self.session_lease_blocked(), "Session cannot run on this host");
         let config = crate::config::config().agents.work_mode.clone();
+        let max_lead_failovers = config.fallback_leads.len();
         let session = self.session.id.clone();
         let (turn, provider) = crate::work_mode::Turn::begin(
             &session, config, self.provider_handle(), self.session.route_api_method.as_deref(),
@@ -37,20 +38,35 @@ impl Agent {
             let tools = self.build_filtered_tool_definitions_raw().await;
             anyhow::ensure!(tools.iter().any(|tool| tool.name == "work_mode"),
                 "The work_mode tool is disabled by the active tool policy. Enable it or select Single/Team.");
-            let result = jcode_provider_core::with_pinned_route(self.run_turn_streaming_mpsc(events.clone())).await;
-            if let Err(error) = &result
-                && !self.is_graceful_shutdown()
-                && self.last_message_role() == Some(Role::User)
-                && jcode_provider_core::classify_failover_error_message(&format!("{error:#}")).should_failover()
-                && let Some((selector, replacement)) = turn.fallback() {
-                turn.note_fallback(selector)?;
-                self.provider = replacement;
-                self.provider_session_id = None;
-                self.locked_tools = None;
-                self.refresh_compaction_budget();
-                jcode_provider_core::with_pinned_route(self.run_turn_streaming_mpsc(events.clone())).await?;
-            } else {
-                result?;
+            let mut failovers_used = 0usize;
+            loop {
+                let result = jcode_provider_core::with_pinned_route(self.run_turn_streaming_mpsc(events.clone())).await;
+                match result {
+                    Ok(()) => break,
+                    Err(error) => {
+                        let reason = format!("{error:#}");
+                        if !self.is_graceful_shutdown()
+                            && failovers_used < max_lead_failovers
+                            && crate::work_mode::is_limit_error_message(&reason)
+                        {
+                            let previous_lead = turn.active_lead_route();
+                            turn.record_lead_limit(&reason);
+                            turn.suspend_or_drain_for_lead_failover().await?;
+                            if let Some((selector, replacement)) = turn.fallback() {
+                                failovers_used += 1;
+                                turn.note_fallback(selector.clone())?;
+                                let handoff_msg = turn.failover_handoff_summary(&selector, &previous_lead);
+                                self.provider = replacement;
+                                self.provider_session_id = None;
+                                self.locked_tools = None;
+                                self.refresh_compaction_budget();
+                                self.append_turn_system_reminder(&handoff_msg)?;
+                                continue;
+                            }
+                        }
+                        return Err(error);
+                    }
+                }
             }
             if let Some(problem) = turn.completion_problem().await? { anyhow::bail!("{problem}"); }
             turn.finish_turn()?;

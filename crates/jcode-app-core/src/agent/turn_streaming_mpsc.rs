@@ -169,7 +169,7 @@ impl Agent {
         let mut fable_guardrail_reconsiderations = 0u32;
         let mut consecutive_malformed_tool_rounds = 0u32;
         let work_turn = crate::work_mode::active(&self.session.id);
-        let mut work_completion_reminder_used = false;
+        let mut work_completion_reminders = 0u8;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
 
         'turn_loop: loop {
@@ -1620,10 +1620,10 @@ impl Agent {
                 )? {
                     NoToolCallOutcome::Break => {
                         if !self.is_graceful_shutdown()
-                            && !work_completion_reminder_used
+                            && work_completion_reminders < 2
                             && let Some(turn) = &work_turn
                             && let Some(problem) = turn.completion_problem().await? {
-                            work_completion_reminder_used = true;
+                            work_completion_reminders += 1;
                             self.append_turn_system_reminder(&format!("Work Mode has not accepted completion: {problem}. Continue implementing or run the required review and quality gates. If blocked, clearly report incomplete work."))?;
                             continue 'turn_loop;
                         }

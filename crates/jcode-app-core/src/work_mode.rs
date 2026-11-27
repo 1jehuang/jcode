@@ -1,6 +1,7 @@
 //! Durable coordinator state. A Worker can only produce a proposal; only the
 //! Lead can review it, apply it against its original baseline, and verify it.
 mod proposal;
+mod quota;
 mod routing;
 mod scheduling;
 mod verification;
@@ -43,6 +44,8 @@ struct Contract {
     acceptance: String,
     verification: String,
     #[serde(default)] budget_tokens: Option<u64>,
+    #[serde(default)] librarycu_evidence: Vec<String>,
+    #[serde(default)] split_from: Option<String>,
 }
 
 impl Contract {
@@ -53,6 +56,7 @@ impl Contract {
             ensure!(!value.trim().is_empty() && value.len() <= 2_000, "Contract {name} must be focused and nonempty");
         }
         ensure!(self.context.len() <= 8_000 && self.dependencies.len() <= MAX_TASKS, "Worker contract is too large");
+        ensure!(self.librarycu_evidence.len() <= 8 && self.librarycu_evidence.iter().all(|item| item.len() <= 1_000), "Too many or oversized LibraryCU evidence items");
         ensure!(!self.dependencies.contains(&self.id), "A task cannot depend on itself");
         ensure!(self.budget_tokens != Some(0), "Worker token budget must be positive");
         Ok(())
@@ -61,10 +65,10 @@ impl Contract {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum TaskStatus { Pending, Ready, Running, AwaitingReview, Approved, NeedsChanges, Failed, Completed, Cancelled }
+enum TaskStatus { Pending, Ready, Running, AwaitingReview, Approved, NeedsChanges, Failed, HandedToLead, Completed, Cancelled }
 
 impl TaskStatus {
-    fn terminal(self) -> bool { matches!(self, Self::Completed | Self::Cancelled) }
+    fn terminal(self) -> bool { matches!(self, Self::Completed | Self::Cancelled | Self::HandedToLead) }
     fn owns_files(self) -> bool { matches!(self, Self::Pending | Self::Ready | Self::Running | Self::AwaitingReview | Self::Approved) }
 }
 
@@ -84,6 +88,20 @@ struct Task {
     reserved: u64,
     #[serde(default)]
     in_flight: bool,
+    #[serde(default)]
+    tried_routes: Vec<String>,
+    #[serde(default)]
+    limit_hops: usize,
+    #[serde(default)]
+    retry_count: usize,
+    #[serde(default)]
+    handoff_count: usize,
+    #[serde(default)]
+    reassigned_from: Option<String>,
+    #[serde(default)]
+    recovery_strategy: Option<String>,
+    #[serde(default)]
+    handoff: Option<worker::HandoffContext>,
     estimated_cost_micros: Option<u64>,
 }
 
@@ -112,6 +130,26 @@ struct State {
     lead_route: String,
     lead_usage: Option<(u64, u64)>,
     incomplete: Option<String>,
+    #[serde(default)]
+    limited_routes: BTreeMap<String, String>,
+    #[serde(default)]
+    handoffs: Vec<String>,
+    #[serde(default)]
+    model_health: BTreeMap<String, quota::ModelHealth>,
+    #[serde(default)]
+    shared_quotas: BTreeMap<String, quota::SharedQuotaState>,
+    #[serde(default)]
+    handoff_count: usize,
+    #[serde(default)]
+    retry_count: usize,
+    #[serde(default)]
+    lead_takeovers: Vec<String>,
+    #[serde(default)]
+    fallback_events: Vec<String>,
+    #[serde(default)]
+    total_handoff_overhead_tokens: u64,
+    #[serde(default)]
+    total_handoff_overhead_ms: u64,
 }
 
 impl State {
@@ -129,6 +167,8 @@ impl State {
     fn verification_problem(&self) -> Option<&'static str> {
         if self.tasks.values().any(|task| task.in_flight || !task.status.terminal()) {
             Some("Worker tasks still need review, integration, recovery, or explicit cancellation")
+        } else if !self.handoffs.is_empty() && !self.changed && self.gates.is_empty() {
+            Some("Handed-off Worker task(s) require Lead implementation and mandatory quality gates")
         } else if (self.changed || !self.tasks.is_empty()) && self.gates.is_empty() {
             Some("No mandatory quality gates have been declared; use work_mode plan")
         } else if self.gates.values().any(|gate| gate.exit != Some(0)) {
@@ -141,20 +181,47 @@ impl State {
     fn finish(&mut self) -> Result<()> {
         if let Some(reason) = self.verification_problem() { bail!("{reason}"); }
         self.finished = true;
+        self.handoffs.clear();
         self.incomplete = None;
         self.activity = "verified".into();
         Ok(())
     }
 
     fn status(&self) -> Value {
+        let now = quota::now_unix_secs();
         json!({
             "lead": self.lead_route, "activity": self.activity, "lead_tasks": self.lead_tasks,
             "lead_usage_this_run": self.lead_usage.map(|(input, output)| json!({"input": input, "output": output})),
             "incomplete": self.incomplete, "finished": self.finished, "worker_attempts": self.attempts,
-            "escalations": self.escalations, "routing_basis": "heuristic; prices/quota only when known",
+            "escalations": self.escalations, "retry_count": self.retry_count, "handoff_count": self.handoff_count,
+            "routing_basis": "heuristic; prices/quota only when known",
+            "limited_routes": self.limited_routes,
+            "handed_to_lead": self.handoffs,
+            "lead_takeovers": self.lead_takeovers,
+            "fallback_events": self.fallback_events,
+            "handoff_overhead": {"tokens": self.total_handoff_overhead_tokens, "ms": self.total_handoff_overhead_ms},
+            "shared_quotas": self.shared_quotas.values().map(|sq| json!({
+                "group": sq.group, "status": sq.status, "exhausted": sq.exhausted,
+                "cooldown_remaining_secs": sq.cooldown_until_unix_secs.map(|u| u.saturating_sub(now)),
+                "limit_kind": sq.last_limit_kind, "reason": sq.reason,
+            })).collect::<Vec<_>>(),
+            "model_availability": self.model_health.values().map(|mh| json!({
+                "route": mh.route, "shared_group": mh.shared_group, "available": mh.available,
+                "quota_status": mh.quota_status,
+                "cooldown_remaining_secs": mh.cooldown_until_unix_secs.map(|u| u.saturating_sub(now)),
+                "limit_kind": mh.last_limit_kind, "failures": mh.failure_count, "successes": mh.success_count,
+                "avg_latency_ms": mh.avg_latency_ms(), "observed_context_window": mh.observed_context_window,
+            })).collect::<Vec<_>>(),
             "tasks": self.tasks.values().map(|task| json!({"id":task.contract.id, "objective":task.contract.objective,
                 "role":task.contract.role, "complexity": task.contract.complexity, "route":task.route,
+                "reassigned_from": task.reassigned_from, "recovery_strategy": task.recovery_strategy,
                 "state":task.status, "dependencies":task.contract.dependencies, "attempts": task.attempts,
+                "retry_count": task.retry_count, "handoff_count": task.handoff_count,
+                "tried_routes": task.tried_routes,
+                "preserved_progress": task.handoff.as_ref().map(|h| json!({
+                    "modified_files": h.modified_files, "partial_edits": h.partial_edits.len(),
+                    "remaining_work": h.remaining_work, "unresolved_errors": h.unresolved_errors,
+                })),
                 "provider_reported_usage_last_attempt":task.usage,
                 "estimated_cost_last_attempt_micros":task.estimated_cost_micros, "note":task.note})).collect::<Vec<_>>(),
             "quality_gates": self.gates.iter().map(|(id, gate)| json!({"id": id, "command": gate.command,
@@ -227,10 +294,38 @@ pub(crate) fn runtime_command(session: &str, provider: &dyn Provider, args: &[St
     if matches!(args.as_slice(), [] | ["status"] | ["show"]) {
         let status = stored_status(session)?;
         if let Some(lead) = status["lead"].as_str().filter(|lead| !lead.is_empty()) {
-            message.push_str(&format!("\nLast/active Lead: {lead} · {}", status["activity"].as_str().unwrap_or("unknown")));
+            message.push_str(&format!(
+                "\nLast/active Lead: {lead} · {} · retries {} · handoffs {}",
+                status["activity"].as_str().unwrap_or("unknown"),
+                status["retry_count"].as_u64().unwrap_or(0),
+                status["handoff_count"].as_u64().unwrap_or(0),
+            ));
+            if let Some(takeovers) = status["lead_takeovers"].as_array().filter(|t| !t.is_empty()) {
+                for event in takeovers {
+                    if let Some(text) = event.as_str() {
+                        message.push_str(&format!("\n  Lead takeover: {text}"));
+                    }
+                }
+            }
+            if let Some(quotas) = status["shared_quotas"].as_array().filter(|q| !q.is_empty()) {
+                for sq in quotas {
+                    let group = sq["group"].as_str().unwrap_or_default();
+                    let st = sq["status"].as_str().unwrap_or("unknown");
+                    message.push_str(&format!("\n  Shared quota {group}: {st}"));
+                }
+            }
+            if let Some(models) = status["model_availability"].as_array().filter(|m| !m.is_empty()) {
+                for mh in models {
+                    let route = mh["route"].as_str().unwrap_or_default();
+                    let qst = mh["quota_status"].as_str().unwrap_or("unknown");
+                    let avail = if mh["available"].as_bool().unwrap_or(true) { "available" } else { "unavailable" };
+                    message.push_str(&format!("\n  Model {route}: {avail} ({qst})"));
+                }
+            }
             if let Some(tasks) = status["tasks"].as_array() {
                 for task in tasks {
-                    message.push_str(&format!("\n  {} · {} · {} · {}", task["id"].as_str().unwrap_or_default(),
+                    let from = task["reassigned_from"].as_str().map(|f| format!(" (from {f})")).unwrap_or_default();
+                    message.push_str(&format!("\n  {} · {} · {} · {}{from}", task["id"].as_str().unwrap_or_default(),
                         task["state"].as_str().unwrap_or_default(), task["role"].as_str().unwrap_or_default(), task["route"].as_str().unwrap_or_default()));
                 }
             }
@@ -288,6 +383,10 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
+pub(crate) fn is_limit_error_message(error: &str) -> bool {
+    quota::classify_error(error).is_some()
+}
+
 pub(crate) fn lead_instructions() -> &'static str { LEAD_INSTRUCTIONS }
 
 impl Turn {
@@ -321,18 +420,100 @@ impl Turn {
         Ok((turn, provider))
     }
 
+    pub(crate) fn active_lead_route(&self) -> String {
+        self.run.lock().lead_route.clone()
+    }
+
     pub(crate) fn fallback(&self) -> Option<(String, Arc<dyn Provider>)> {
-        if !self.config.allow_escalation { return None; }
-        self.config.fallback_leads.iter().filter_map(|spec| routing::resolve(&self.routes, spec, self.config.billing).ok())
-            .filter(|route| routing::selector(route) != routing::selector(&self.lead))
-            .find_map(|route| routing::isolated_route(self.template.as_ref(), &route, &self.session).ok().map(|provider| (routing::selector(&route), provider)))
+        let state = self.run.lock();
+        let current = state.lead_route.clone();
+        routing::select_fallback_lead(&self.config, &self.routes, &current, &state, self.template.as_ref(), &self.session)
+            .map(|(route, provider)| (routing::selector(&route), provider))
+    }
+
+    pub(crate) fn record_lead_limit(&self, error: &str) -> bool {
+        let now = quota::now_unix_secs();
+        let mut state = self.run.lock();
+        let active_sel = state.lead_route.clone();
+        let active_route = routing::resolve(&self.routes, &active_sel, self.config.billing)
+            .unwrap_or_else(|_| self.lead.clone());
+        let recorded = quota::record_limit(&mut state, &active_route, error, now).is_some();
+        if let Err(err) = self.run.save(&state) {
+            crate::logging::warn(&format!("Work Mode Lead limit save: {err:#}"));
+        }
+        drop(state);
+        self.publish();
+        recorded
+    }
+
+    pub(crate) async fn suspend_or_drain_for_lead_failover(&self) -> Result<()> {
+        // Give active independent Workers a brief window to finish and preserve proposals.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let has_running = self.run.lock().tasks.values().any(|task| task.in_flight);
+            if !has_running || tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            let notify = self.run.changed.notified();
+            tokio::pin!(notify);
+            notify.as_mut().enable();
+            let _ = tokio::time::timeout_at(deadline, notify).await;
+        }
+        let mut state = self.run.lock();
+        let mut suspended = Vec::new();
+        for (id, task) in state.tasks.iter_mut() {
+            if task.in_flight {
+                if let Some(cancel) = self.run.jobs.lock().unwrap_or_else(|e| e.into_inner()).remove(id) {
+                    let _ = cancel.send(());
+                }
+                task.in_flight = false;
+                task.reserved = 0;
+                task.status = TaskStatus::Pending;
+                task.note = Some("Paused during Lead failover; ready for replacement Lead".into());
+                suspended.push(id.clone());
+            }
+        }
+        if !suspended.is_empty() {
+            state.fallback_events.push(format!("Paused running Worker(s) [{}] for Lead failover", suspended.join(", ")));
+        }
+        self.run.save(&state)?;
+        drop(state);
+        self.publish();
+        Ok(())
+    }
+
+    pub(crate) fn failover_handoff_summary(&self, new_lead: &str, previous_lead: &str) -> String {
+        let state = self.run.lock();
+        let pending_review = state.tasks.values()
+            .filter(|t| t.status == TaskStatus::AwaitingReview)
+            .map(|t| t.contract.id.as_str())
+            .collect::<Vec<_>>();
+        let pending_handoffs = state.handoffs.join(", ");
+        let open_gates = state.gates.iter()
+            .filter(|(_, g)| g.exit != Some(0))
+            .map(|(id, g)| format!("{id}: {}", g.command))
+            .collect::<Vec<_>>();
+        format!(
+            "Lead quota failover: switched from {previous_lead} to {new_lead}. Preserve prior planning decisions and complete remaining work: \
+            reviewable proposals=[{}], handed-off tasks=[{}], pending quality gates=[{}], lead_tasks=[{}]. \
+            You must inspect/review/integrate any proposals, finish incomplete work, pass all mandatory gates, and call work_mode finish.",
+            pending_review.join(", "),
+            pending_handoffs,
+            open_gates.join("; "),
+            state.lead_tasks.join("; ")
+        )
     }
 
     pub(crate) fn note_fallback(&self, selector: String) -> Result<()> {
         let mut state = self.run.lock();
+        let previous = state.lead_route.clone();
         state.escalations += 1;
-        state.lead_route = selector;
+        state.handoff_count += 1;
+        state.lead_route = selector.clone();
         state.activity = "authorized Lead fallback".into();
+        let event = format!("{previous} -> {selector}");
+        state.lead_takeovers.push(event.clone());
+        state.fallback_events.push(format!("Lead takeover: {event}"));
         self.run.save(&state)?;
         drop(state);
         self.publish();
@@ -353,6 +534,12 @@ impl Turn {
         self.refresh_gates().await?;
         let state = self.run.lock();
         if state.finished { return Ok(None); }
+        if !state.handoffs.is_empty() {
+            return Ok(Some(format!(
+                "Worker task(s) [{}] hit provider limits and were handed to the Lead. Implement them directly, pass all quality gates, and call work_mode finish",
+                state.handoffs.join(", ")
+            )));
+        }
         Ok(state.verification_problem().map(str::to_owned).or_else(|| {
             (state.changed || !state.tasks.is_empty() || !state.gates.is_empty()).then(|| "Run work_mode finish after reviewing combined changes and verifying the original request".into())
         }))
@@ -376,9 +563,15 @@ impl Turn {
 
     fn publish(&self) {
         let state = self.run.lock();
+        let now = quota::now_unix_secs();
         let running = state.tasks.values().filter(|task| task.status == TaskStatus::Running).count();
         let review = state.tasks.values().filter(|task| task.status == TaskStatus::AwaitingReview).count();
-        let _ = self.events.send(ServerEvent::ConnectionPhase { phase: format!("Lead {} · {} · {running} running · {review} review", state.activity, state.lead_route) });
+        let handoffs = state.handoffs.len();
+        let cooldowns = state.model_health.values().filter(|h| !h.available && h.cooldown_until_unix_secs.is_some_and(|u| u > now)).count();
+        let mut phase = format!("Lead {} · {} · {running} running · {review} review", state.activity, state.lead_route);
+        if handoffs > 0 { phase.push_str(&format!(" · {handoffs} handoff")); }
+        if cooldowns > 0 { phase.push_str(&format!(" · {cooldowns} cooldown")); }
+        let _ = self.events.send(ServerEvent::ConnectionPhase { phase });
     }
 }
 
@@ -400,7 +593,7 @@ impl Tool for WorkModeTool {
             "contract":{"type":"object","properties":{
                 "id":{"type":"string"},"objective":{"type":"string"},"context":{"type":"string"},"role":{"type":"string"},"complexity":{"type":"integer"},
                 "writable":{"type":"array","items":{"type":"string"}},"readable":{"type":"array","items":{"type":"string"}},"forbidden":{"type":"array","items":{"type":"string"}},
-                "dependencies":{"type":"array","items":{"type":"string"}},"constraints":{"type":"string"},"deliverables":{"type":"string"},"acceptance":{"type":"string"},"verification":{"type":"string"},"budget_tokens":{"type":"integer"}
+                "dependencies":{"type":"array","items":{"type":"string"}},"constraints":{"type":"string"},"deliverables":{"type":"string"},"acceptance":{"type":"string"},"verification":{"type":"string"},"budget_tokens":{"type":"integer"},"librarycu_evidence":{"type":"array","items":{"type":"string"}},"split_from":{"type":"string"}
             },"required":["id","objective","context","role","complexity","constraints","deliverables","acceptance","verification"]}
         },"required":["action"]})
     }
@@ -556,9 +749,9 @@ impl Turn {
             ensure!(state.tasks.contains_key(dependency), "Declare dependency '{dependency}' first");
         }
         self.check_scope(state, &contract)?;
-        let route = routing::worker_route(&self.config, &self.routes, &self.lead, input["route"].as_str(), None, contract.complexity)?;
+        let route = routing::worker_route(&self.config, &self.routes, &self.lead, state, input["route"].as_str(), None, contract.complexity)?;
         let id = contract.id.clone();
-        state.tasks.insert(id, Task { contract, route: routing::selector(&route), status: TaskStatus::Pending, attempts: 0, snapshot: None, report: None, note: None, inspected: false, inspected_in_message: None, usage: Default::default(), reserved: 0, in_flight: false, estimated_cost_micros: None });
+        state.tasks.insert(id, Task { contract, route: routing::selector(&route), status: TaskStatus::Pending, attempts: 0, snapshot: None, report: None, note: None, inspected: false, inspected_in_message: None, usage: Default::default(), reserved: 0, in_flight: false, tried_routes: Vec::new(), limit_hops: 0, retry_count: 0, handoff_count: 0, reassigned_from: None, recovery_strategy: None, handoff: None, estimated_cost_micros: None });
         state.finished = false;
         Ok(())
     }
@@ -583,10 +776,17 @@ impl Turn {
         ensure!(matches!(task.status, TaskStatus::Failed | TaskStatus::NeedsChanges), "Only failed or rejected proposals can be retried");
         ensure!(task.attempts <= self.config.retries, "Worker retries exhausted; keep useful evidence and complete directly");
         self.check_scope(state, &task.contract)?;
-        let route = routing::worker_route(&self.config, &self.routes, &self.lead, input["route"].as_str(), Some(&task.route), task.contract.complexity)?;
+        let route = routing::worker_route(&self.config, &self.routes, &self.lead, state, input["route"].as_str(), Some(&task.route), task.contract.complexity)?;
         let route = routing::selector(&route);
         let task = state.tasks.get_mut(id).unwrap();
-        if route != task.route { state.escalations += 1; }
+        if route != task.route {
+            task.reassigned_from = Some(task.route.clone());
+            task.handoff_count += 1;
+            state.handoff_count += 1;
+            state.escalations += 1;
+        }
+        task.retry_count += 1;
+        state.retry_count += 1;
         task.route = route;
         task.status = TaskStatus::Pending;
         task.note = Some(note.into());

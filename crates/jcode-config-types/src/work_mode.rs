@@ -46,6 +46,7 @@ pub struct WorkModeConfig {
     pub max_workers: usize,
     pub direct: WorkDirect,
     pub retries: usize,
+    pub max_handoffs: usize,
     pub max_worker_turns: usize,
     pub max_worker_tokens: Option<u64>,
     pub billing: WorkBilling,
@@ -64,6 +65,7 @@ impl Default for WorkModeConfig {
             max_workers: 3,
             direct: WorkDirect::default(),
             retries: 1,
+            max_handoffs: 4,
             max_worker_turns: 8,
             max_worker_tokens: None,
             billing: WorkBilling::default(),
@@ -84,7 +86,7 @@ pub const WORK_MODE_HELP: &str = "\
   routing: automatic | manual\n\
   direct: adaptive | lead-only\n\
   max-workers, max-worker-turns: positive integer\n\
-  retries: nonnegative integer\n\
+  retries, max-handoffs: nonnegative integer\n\
   max-worker-tokens: none | positive integer\n\
   billing: authorized | subscription-only | free-only\n\
   allow-escalation: true | false\n\
@@ -110,7 +112,7 @@ impl WorkModeConfig {
             "Work mode: {} · profile: {} · routing: {} · direct: {}\n\
              Lead: {} · fallback leads: {}\n\
              Worker pool: {}\n\
-             Limits: {} concurrent Workers, {} retries/task\n\
+             Limits: {} concurrent Workers, {} retries/task, {} max handoffs\n\
              Worker budget per Lead turn: {} total requests, {} total tokens\n\
              Billing: {} · escalation: {}",
             self.mode,
@@ -122,6 +124,7 @@ impl WorkModeConfig {
             list(&self.worker_pool),
             self.max_workers,
             self.retries,
+            self.max_handoffs,
             self.max_worker_turns,
             self.max_worker_tokens
                 .map_or_else(|| "unlimited".into(), |value| value.to_string()),
@@ -213,6 +216,7 @@ impl WorkModeConfig {
             "max-workers" => next.max_workers = integer()?,
             "direct" => next.direct = one()?.parse()?,
             "retries" => next.retries = integer()?,
+            "max-handoffs" => next.max_handoffs = integer()?,
             "max-worker-turns" => next.max_worker_turns = integer()?,
             "max-worker-tokens" => {
                 next.max_worker_tokens = match one()? {
@@ -250,7 +254,7 @@ impl WorkModeConfig {
         if self.max_worker_tokens == Some(0) {
             return Err("max-worker-tokens must be positive or none".into());
         }
-        if [self.max_workers, self.max_worker_turns, self.retries]
+        if [self.max_workers, self.max_worker_turns, self.retries, self.max_handoffs]
             .into_iter()
             .any(|value| i64::try_from(value).is_err())
             || self
@@ -299,6 +303,7 @@ mod tests {
             "set max-workers 2",
             "set direct lead-only",
             "set retries 0",
+            "set max-handoffs 3",
             "set max_worker_turns 5",
             "set max-worker-tokens 900",
             "set billing free-only",

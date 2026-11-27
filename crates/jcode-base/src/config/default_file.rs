@@ -717,6 +717,7 @@ routing = "automatic"
 max_workers = 3
 direct = "adaptive"
 retries = 1
+max_handoffs = 4
 max_worker_turns = 8
 # max_worker_tokens = 10000  # Omit for no additional token limit.
 billing = "authorized"

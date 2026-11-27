@@ -5,16 +5,25 @@ pub(super) fn is_terminal_error(message: &str) -> bool {
 }
 
 pub(super) fn progress_notice(phase: &str) -> Option<String> {
-    let (phase, review) = phase.rsplit_once(" · ")?;
-    let (phase, running) = phase.rsplit_once(" · ")?;
-    let (lead, _) = phase.split_once(" · ")?;
-    let activity = lead.strip_prefix("Lead ")?;
+    let parts = phase.split(" · ").collect::<Vec<_>>();
+    if parts.len() < 4 {
+        return None;
+    }
+    let activity = parts[0].strip_prefix("Lead ")?;
     if activity.is_empty() || activity.chars().any(char::is_control) {
         return None;
     }
-    let running: usize = running.strip_suffix(" running")?.parse().ok()?;
-    let review: usize = review.strip_suffix(" review")?.parse().ok()?;
-    Some(format!("Lead {activity} · {running} running · {review} review"))
+    let running: usize = parts[2].strip_suffix(" running")?.parse().ok()?;
+    let review: usize = parts[3].strip_suffix(" review")?.parse().ok()?;
+    let mut out = format!("Lead {activity} · {running} running · {review} review");
+    for extra in &parts[4..] {
+        if let Some(count) = extra.strip_suffix(" handoff").and_then(|s| s.parse::<usize>().ok()) {
+            out.push_str(&format!(" · {count} handoff"));
+        } else if let Some(count) = extra.strip_suffix(" cooldown").and_then(|s| s.parse::<usize>().ok()) {
+            out.push_str(&format!(" · {count} cooldown"));
+        }
+    }
+    Some(out)
 }
 
 pub(super) fn stop_terminal_recovery(app: &mut App) {
@@ -134,5 +143,18 @@ mod tests {
                 .contains("multi is opt-in")
         );
         assert!(!app.is_processing && !app.pending_turn);
+    }
+
+    #[test]
+    fn progress_notice_surfaces_handoff_and_cooldown_counters() {
+        assert_eq!(
+            progress_notice("Lead reviewing · openai-oauth:gpt-5.4 · 1 running · 2 review · 1 handoff · 1 cooldown").as_deref(),
+            Some("Lead reviewing · 1 running · 2 review · 1 handoff · 1 cooldown")
+        );
+        assert_eq!(
+            progress_notice("Lead coding · claude-oauth:claude-opus-4-6 · 0 running · 0 review").as_deref(),
+            Some("Lead coding · 0 running · 0 review")
+        );
+        assert!(progress_notice("Connecting...").is_none());
     }
 }
