@@ -243,4 +243,12 @@ impl Provider for CopilotApiProvider {
             .filter(|e| supported.iter().any(|s| s == e))
             .collect()
     }
+
+    fn route_reasoning_options(
+        &self,
+        selection: &jcode_provider_core::RouteSelection,
+    ) -> jcode_provider_core::RouteReasoningOptions {
+        let levels = self.efforts_for(&selection.model);
+        jcode_provider_core::RouteReasoningOptions::new(levels.iter().map(String::as_str), None)
+    }
 }

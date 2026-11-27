@@ -5,6 +5,7 @@ use super::*;
 impl PickerKind {
     pub fn filter_text(&self, entry: &PickerEntry) -> String {
         match self {
+            Self::Effort => entry.effort.clone().unwrap_or_default(),
             Self::Account => {
                 let provider = entry
                     .active_option()

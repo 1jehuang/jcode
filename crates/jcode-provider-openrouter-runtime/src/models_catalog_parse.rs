@@ -194,6 +194,14 @@ pub(crate) fn parse_model_info_value(value: &Value) -> Option<ModelInfo> {
         pricing: parse_model_pricing(object.get("pricing")),
         created: object.get("created").and_then(value_as_u64),
         input: parse_input_modalities(object),
+        supported_parameters: object
+            .get("supported_parameters")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
     })
 }
 

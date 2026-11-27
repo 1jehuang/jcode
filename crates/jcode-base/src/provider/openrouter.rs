@@ -40,6 +40,24 @@ pub fn standard_catalog_lists_model(model_id: &str) -> Option<bool> {
     Some(cache.models.iter().any(|model| model.id == model_id))
 }
 
+/// Use the exact endpoint's declaration for pinned routes. An absent or old
+/// cached capability is unknown, not permission to offer speculative levels.
+pub(super) fn catalog_route_supports_reasoning(model: &str, provider: &str) -> bool {
+    let supports = |parameters: &[String]| parameters.iter().any(|p| p == "reasoning");
+    if provider.eq_ignore_ascii_case("auto") || provider.eq_ignore_ascii_case("openrouter") {
+        return jcode_provider_openrouter::load_disk_cache_entry_for_namespace("openrouter")
+            .is_some_and(|cache| {
+                cache.models.iter().any(|m| m.id == model && supports(&m.supported_parameters))
+            });
+    }
+    load_endpoints_disk_cache_public(model).is_some_and(|(endpoints, _)| {
+        endpoints.iter().any(|endpoint| {
+            endpoint.provider_name.eq_ignore_ascii_case(provider)
+                && supports(&endpoint.supported_parameters)
+        })
+    })
+}
+
 /// Schedule a background catalog refresh for a direct OpenAI-compatible
 /// profile through the composition-root hook (implemented by the runtime
 /// crate). Kept at its historical path for callers.

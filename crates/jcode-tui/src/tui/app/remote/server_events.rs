@@ -333,6 +333,9 @@ fn handle_server_event_inner(
     let call_output_tokens_seen = remote.call_output_tokens_seen();
 
     match event {
+        ServerEvent::RouteReasoning { id, options } => {
+            app.finish_model_effort_options(Some(id), options)
+        }
         ServerEvent::TextDelta { text } => {
             if !text.is_empty() {
                 app.usage_reset.openai_quota_rejected = false;
@@ -2545,6 +2548,12 @@ fn handle_server_event_inner(
             context_window,
             ..
         } => {
+            if app.pending_manual_route_ack.as_ref().is_some_and(|(expected, _)| *expected == id)
+                && let Some((_, method)) = app.pending_manual_route_ack.take()
+                && error.is_none()
+            {
+                app.session.route_api_method = Some(method);
+            }
             // A resume/catalog acknowledgement can arrive before the staged
             // route request has even been sent. It cannot authorize a resend.
             if app.pending_automatic_failover_request_id.is_none()

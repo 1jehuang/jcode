@@ -223,7 +223,7 @@ pub(super) fn draw_prompt_history_search_overlay(
 /// palette floats over existing rows instead of reserving layout height.
 pub(super) fn draw_command_suggestions_overlay(frame: &mut Frame, app: &dyn TuiState, area: Rect) {
     if let Some(picker) = app.inline_interactive_state()
-        && picker.kind == crate::tui::PickerKind::Model
+        && matches!(picker.kind, crate::tui::PickerKind::Model | crate::tui::PickerKind::Effort)
     {
         // Use the command palette surface, not a separate bordered picker.
         // Keep it above the composer and size the window before building rows

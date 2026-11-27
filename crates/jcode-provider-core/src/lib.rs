@@ -54,7 +54,7 @@ pub use models::{
 pub use reasoning::{
     ANTIGRAVITY_EFFORT_SUFFIXES, DEEPSEEK_SELECTABLE_EFFORTS, OPENAI_SELECTABLE_EFFORTS,
     OPENROUTER_SELECTABLE_EFFORTS, antigravity_efforts_from_catalog, canonical_reasoning_effort,
-    inferred_reasoning_efforts, split_antigravity_model_effort,
+    RouteReasoningOptions, inferred_reasoning_efforts, split_antigravity_model_effort,
 };
 pub use selection::{
     ActiveProvider, ProviderAvailability, auto_default_provider, cli_provider_arg_for_session_key,
@@ -245,6 +245,46 @@ pub trait Provider: Send + Sync {
     /// by [`RouteSelection::runtime_key`] instead of reparsing a lossy model string.
     fn set_route_selection(&self, selection: &RouteSelection) -> Result<()> {
         self.set_model(&selection.routed_model_spec())
+    }
+
+    /// Inspect a model without selecting it or making a provider request.
+    fn route_reasoning_options(&self, selection: &RouteSelection) -> RouteReasoningOptions {
+        if self.model() != selection.model {
+            return RouteReasoningOptions::default();
+        }
+        RouteReasoningOptions::new(self.available_efforts(), self.reasoning_effort().as_deref())
+    }
+
+    /// Apply a confirmed picker selection. The caller persists the session only
+    /// after both changes succeed. The previous route is used for rollback.
+    fn set_route_with_effort(
+        &self,
+        selection: &RouteSelection,
+        effort: Option<&str>,
+        previous: Option<&RouteSelection>,
+    ) -> Result<()> {
+        let Some(effort) = effort else {
+            return self.set_route_selection(selection);
+        };
+        if !self.route_reasoning_options(selection).levels.iter().any(|level| level == effort) {
+            anyhow::bail!("Reasoning effort '{effort}' is no longer available for '{}'", selection.model);
+        }
+        let previous_model = self.model();
+        let previous_effort = self.reasoning_effort();
+        self.set_route_selection(selection)?;
+        if let Err(error) = self.set_reasoning_effort(effort) {
+            let restored = match previous {
+                Some(route) => self.set_route_selection(route),
+                None => self.set_model(&previous_model),
+            };
+            if let Err(restore_error) = restored.and_then(|()| {
+                previous_effort.as_deref().map_or(Ok(()), |level| self.set_reasoning_effort(level))
+            }) {
+                return Err(error.context(format!("Could not restore previous route: {restore_error}")));
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// List available models for this provider.

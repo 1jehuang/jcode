@@ -75,6 +75,8 @@ struct ModelPickerUsageEntry {
 struct ModelPickerUsageStore {
     version: u8,
     selections: HashMap<String, ModelPickerUsageEntry>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    last_efforts: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -103,7 +105,11 @@ fn model_picker_favorites_path() -> Option<std::path::PathBuf> {
 
 #[path = "inline_interactive_placeholder_routes.rs"]
 mod placeholder_routes;
+#[cfg(test)]
 use placeholder_routes::route_supports_reasoning_effort;
+#[path = "inline_interactive/effort_picker.rs"]
+mod effort_picker;
+pub(super) use effort_picker::ModelEffortPicker;
 
 /// Apply the `provider.model_picker_providers` allowlist (issue #460).
 ///
@@ -216,12 +222,7 @@ fn save_model_picker_usage_store(store: &ModelPickerUsageStore) {
     let Some(path) = model_picker_usage_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(json) = serde_json::to_vec_pretty(store) {
-        let _ = std::fs::write(path, json);
-    }
+    let _ = crate::storage::write_json(&path, store);
 }
 
 fn model_picker_usage_score(
@@ -230,11 +231,22 @@ fn model_picker_usage_score(
     route: &PickerOption,
     effort: Option<&str>,
 ) -> u32 {
-    store
-        .selections
-        .get(&model_picker_usage_key(model_name, route, effort))
-        .map(|entry| entry.count.saturating_mul(100).saturating_add(50))
-        .unwrap_or(0)
+    let key = model_picker_usage_key(model_name, route, effort);
+    let count: u32 = if effort.is_some() {
+        store.selections.get(&key).map(|entry| entry.count).unwrap_or(0)
+    } else {
+        store
+            .selections
+            .iter()
+            .filter(|(k, _)| *k == &key || k.starts_with(&key))
+            .map(|(_, entry)| entry.count)
+            .fold(0u32, u32::saturating_add)
+    };
+    if count == 0 {
+        0
+    } else {
+        count.saturating_mul(100).saturating_add(50)
+    }
 }
 
 fn record_model_picker_selection(model_name: &str, route: &PickerOption, effort: Option<&str>) {
@@ -244,7 +256,23 @@ fn record_model_picker_selection(model_name: &str, route: &PickerOption, effort:
     let entry = store.selections.entry(key).or_default();
     entry.count = entry.count.saturating_add(1);
     entry.last_selected_unix_secs = remote_model_catalog_observed_at_unix_secs();
+    if let Some(effort) = effort {
+        store.last_efforts.insert(model_picker_usage_key(model_name, route, None), effort.to_string());
+    }
     save_model_picker_usage_store(&store);
+}
+
+fn last_model_picker_effort(model: &str, route: &PickerOption, supported: &[String]) -> Option<String> {
+    let store = load_model_picker_usage_store();
+    let key = model_picker_usage_key(model, route, None);
+    if let Some(effort) = store.last_efforts.get(&key).filter(|effort| supported.contains(effort)) {
+        return Some(effort.clone());
+    }
+    // Upgrade older histories in place: their keys already include the effort.
+    supported.iter().filter_map(|level| {
+        store.selections.get(&model_picker_usage_key(model, route, Some(level)))
+            .map(|entry| (entry.last_selected_unix_secs, entry.count, level))
+    }).max().map(|(_, _, level)| level.clone())
 }
 
 fn load_model_picker_favorites_store() -> ModelPickerFavoritesStore {
@@ -282,9 +310,12 @@ fn model_picker_is_favorite(
     route: &PickerOption,
     effort: Option<&str>,
 ) -> bool {
-    store
-        .favorites
-        .contains(&model_picker_usage_key(model_name, route, effort))
+    let key = model_picker_usage_key(model_name, route, effort);
+    if effort.is_some() {
+        store.favorites.contains(&key)
+    } else {
+        store.favorites.iter().any(|favorite| favorite.starts_with(&key))
+    }
 }
 
 /// Return the filtered position of the favorite after the current model in a
@@ -298,10 +329,13 @@ fn next_model_favorite_after_current(picker: &InlineInteractiveState) -> Option<
         .enumerate()
         .filter_map(|(filtered_pos, &entry_idx)| {
             let entry = picker.entries.get(entry_idx)?;
-            if !entry.is_favorite || !matches!(entry.action, PickerAction::Model) {
+            if !entry.is_favorite || !entry.action.is_runtime_model() {
                 return None;
             }
             let route = entry.active_option()?;
+            if !route.available {
+                return None;
+            }
             Some((
                 model_picker_usage_key(
                     &model_entry_base_name(entry),
@@ -330,7 +364,7 @@ fn picker_is_runtime_model_picker(picker: &InlineInteractiveState) -> bool {
         && picker
             .entries
             .iter()
-            .any(|entry| matches!(entry.action, PickerAction::Model))
+            .any(|entry| entry.action.is_runtime_model())
 }
 
 /// Which `/agents` view is open, if any.
@@ -546,6 +580,7 @@ fn model_picker_route_provider_matches_key(
 /// match. When no effort is persisted for the family, every variant matches
 /// (legacy model-level behavior) so we never hide the `default` marker
 /// entirely (issue #675).
+#[cfg(test)]
 fn model_picker_effort_matches_default(
     provider_key: Option<&str>,
     entry_effort: Option<&str>,
@@ -635,10 +670,83 @@ fn model_picker_route_is_default(
 }
 
 impl App {
+    fn apply_model_picker_entry(
+        &mut self,
+        entry: &PickerEntry,
+        target_model: &str,
+        effort: Option<&str>,
+        remembered_effort: Option<&str>,
+    ) {
+        let Some(route) = entry.active_option().filter(|route| route.available) else { return };
+        let mut selection = picker_route_selection(entry, route);
+        selection.model = target_model.to_string();
+        let mut exact = entry.clone();
+        exact.name = target_model.to_string();
+        exact.effort = None;
+        let method = crate::provider::ModelRouteApiMethod::parse(&route.api_method);
+        let spec = if method.is_openrouter() && route.provider == "auto" {
+            openrouter_route_model_id(target_model)
+        } else {
+            picker_route_model_spec(&exact, route)
+        };
+        if self.is_remote {
+            self.pending_route_selection = Some(selection.clone());
+            self.pending_model_switch = Some(spec.clone());
+            self.pending_reasoning_effort = effort.map(str::to_string);
+        } else {
+            let previous = effort.and_then(|_| {
+                crate::model_usage::serving_route(self.provider.as_ref(), self.session.route_api_method.as_deref())
+                    .map(|route| crate::provider::RouteSelection::from_model_route(&route))
+            });
+            if let Err(error) = self.provider.set_route_with_effort(&selection, effort, previous.as_ref()) {
+                self.push_display_message(DisplayMessage::error(
+                    super::model_context::model_switch_failure_message(&error.to_string(), false),
+                ));
+                self.set_status_notice("Model switch failed");
+                return;
+            }
+            self.provider_session_id = None;
+            self.session.provider_session_id = None;
+            self.invalidate_model_picker_cache();
+            let active_model = self.provider.model();
+            self.update_context_limit_for_model(&active_model, None);
+            self.session.provider_key = Some(selection.runtime_key.stable_id());
+            self.session.model = Some(active_model);
+            self.session.route_api_method = Some(selection.api_method.clone());
+            self.session.reasoning_effort = self.provider.reasoning_effort();
+            let _ = self.session.save();
+        }
+        self.inline_interactive_state = None;
+        self.upstream_provider = None;
+        self.status_detail = None;
+        record_model_picker_selection(&entry.name, route, remembered_effort);
+        let placeholder = placeholder_routes::is_placeholder_route_method(&route.api_method);
+        let mut notice = if placeholder {
+            format!("Model → {}", entry.name)
+        } else {
+            format!("Model → {} via {} ({})", entry.name, route.provider, method.display_label())
+        };
+        if let Some(level) = remembered_effort {
+            notice.push_str(&format!(" · {level} effort"));
+        }
+        if !placeholder && !route.detail.trim().is_empty() {
+            self.push_display_message(DisplayMessage::system(format!("{notice}\n{}", route.detail.trim())));
+            notice.push_str(&format!(" · {}", route.detail.trim()));
+        }
+        self.set_status_notice(notice);
+        crate::logging::event_info("model_picker_select", vec![
+            ("spec", spec), ("route_model", selection.model), ("route_provider", selection.provider_label),
+            ("route_api_method", selection.api_method), ("effort", effort.unwrap_or("").to_string()),
+            ("remote", self.is_remote.to_string()),
+        ]);
+        self.onboarding_after_model_select();
+    }
+
     fn configure_subagent_model_picker(
         picker: &mut InlineInteractiveState,
         configured: Option<&str>,
     ) {
+        picker.entries = effort_picker::expand_antigravity_assignments(std::mem::take(&mut picker.entries));
         picker.entries.retain(|entry| {
             !matches!(
                 entry.action,
@@ -1070,6 +1178,7 @@ impl App {
         }
 
         let entries = cache.entries.clone();
+        let selected = entries.iter().position(|entry| entry.active_option().is_some_and(|r| r.available)).unwrap_or(0);
         let entry_count = entries.len();
         let route_count = cache.route_count;
         let model_count = cache.model_count;
@@ -1078,7 +1187,7 @@ impl App {
             kind: PickerKind::Model,
             filtered: (0..entry_count).collect(),
             entries,
-            selected: 0,
+            selected,
             column: 0,
             filter: String::new(),
             preview: false,
@@ -1416,11 +1525,6 @@ impl App {
             },
             remote_provider_name: self.remote_provider_name.clone(),
             current_api_method: self.current_route_api_method(),
-            current_effort: if self.is_remote {
-                self.remote_reasoning_effort.clone()
-            } else {
-                self.provider.reasoning_effort()
-            },
             recent_authenticated_provider: self
                 .recent_authenticated_provider
                 .as_ref()
@@ -1442,7 +1546,6 @@ impl App {
             current_provider,
             remote_provider_name,
             current_api_method,
-            current_effort,
             recent_authenticated_provider,
         } = ctx;
         // UI preferences may be local, but provider defaults must not be.
@@ -1454,31 +1557,6 @@ impl App {
         };
         let config_default_model = config.provider.default_model.clone();
         let config_default_provider = config.provider.default_provider.clone();
-        let config_anthropic_effort = config.provider.anthropic_reasoning_effort.clone();
-        let config_openai_effort = config.provider.openai_reasoning_effort.clone();
-
-        let is_config_default = |name: &str, route: &PickerOption, effort: Option<&str>| -> bool {
-            if !model_picker_route_is_default(
-                name,
-                route,
-                config_default_model.as_deref(),
-                config_default_provider.as_deref(),
-            ) {
-                return false;
-            }
-            let selection = crate::provider::MultiProvider::default_model_selection_from_route(
-                name,
-                &route.api_method,
-                &route.provider,
-            );
-            model_picker_effort_matches_default(
-                selection.provider_key.as_deref(),
-                effort,
-                config_anthropic_effort.as_deref(),
-                config_openai_effort.as_deref(),
-            )
-        };
-
         let routes = if routes.is_empty() && is_remote && current_model != "unknown" {
             vec![crate::provider::ModelRoute {
                 model: current_model.clone(),
@@ -1626,126 +1704,32 @@ impl App {
                 }
             }
 
-            // Expand each route only across the effort ladder its runtime can
-            // actually apply. The same model can be reachable through native
-            // OpenAI (where `max` is real) and OpenRouter (where `max` aliases
-            // `xhigh`), so model-id-only inference over-advertises values.
-            let mut effort_routes = Vec::new();
-            let mut plain_routes = Vec::new();
-            let mut model_efforts = Vec::new();
+            let or_created = openrouter_created_timestamp(name);
+            let is_old = old_threshold_secs > 0
+                && or_created.is_some_and(|t| t < old_threshold_secs);
             for route in entry_routes {
-                let efforts = if route_supports_reasoning_effort(&route.api_method) {
-                    inferred_reasoning_efforts(Some(&route.api_method), Some(name))
-                } else {
-                    Vec::new()
-                };
-                if efforts.is_empty() {
-                    plain_routes.push(route);
-                } else {
-                    for effort in &efforts {
-                        if !model_efforts.contains(effort) {
-                            model_efforts.push(*effort);
-                        }
-                    }
-                    effort_routes.push((route, efforts));
-                }
-            }
-
-            if !effort_routes.is_empty() {
-                for effort in &model_efforts {
-                    // Swarm mode is an orchestration rung on the effort
-                    // ladder, not a per-model reasoning variant. It must not
-                    // generate `model (swarm)` picker rows.
-                    if crate::prompt::is_swarm_mode_effort(effort) {
-                        continue;
-                    }
-                    let effort_label = match *effort {
-                        "xhigh" => "xhigh",
-                        "max" => "max",
-                        "high" => "high",
-                        "medium" => "med",
-                        "low" => "low",
-                        "none" => "none",
-                        other => other,
-                    };
-                    let display_name = format!("{} ({})", name, effort_label);
-                    let effort_matches_current =
-                        *name == current_model && current_effort.as_deref() == Some(*effort);
-                    let or_created = openrouter_created_timestamp(name);
-                    for (route, route_efforts) in &effort_routes {
-                        if !route_efforts.contains(effort) {
-                            continue;
-                        }
-                        let is_this_current = effort_matches_current
-                            && model_picker_route_is_current(
-                                name,
-                                route,
-                                &current_model,
-                                &current_provider,
-                                current_api_method.as_deref(),
-                            );
-                        entries.push(PickerEntry {
-                            name: display_name.clone(),
-                            options: vec![route.clone()],
-                            action: PickerAction::Model,
-                            selected_option: 0,
-                            is_current: is_this_current,
-                            recommended: *effort == "high"
-                                && model_picker_route_is_recommended(name, route),
-                            recommendation_rank: model_picker_recommendation_rank(name),
-                            usage_score: model_picker_usage_score(
-                                &usage_store,
-                                name,
-                                route,
-                                Some(effort),
-                            ),
-                            old: old_threshold_secs > 0
-                                && or_created.map(|t| t < old_threshold_secs).unwrap_or(false),
-                            created_date: or_created.map(format_created),
-                            effort: Some(effort.to_string()),
-                            is_default: is_config_default(name, route, Some(effort)),
-                            is_favorite: model_picker_is_favorite(
-                                &favorites_store,
-                                name,
-                                route,
-                                Some(effort),
-                            ),
-                        });
-                    }
-                }
-            }
-            {
-                let or_created = openrouter_created_timestamp(name);
-                let is_old = old_threshold_secs > 0
-                    && or_created.map(|t| t < old_threshold_secs).unwrap_or(false);
-                for route in plain_routes {
-                    let is_recommended = model_picker_route_is_recommended(name, &route);
-                    let is_current = model_picker_route_is_current(
-                        name,
-                        &route,
-                        &current_model,
-                        &current_provider,
-                        current_api_method.as_deref(),
-                    );
-                    let is_default = is_config_default(name, &route, None);
-                    entries.push(PickerEntry {
-                        name: name.clone(),
-                        options: vec![route.clone()],
-                        action: PickerAction::Model,
-                        selected_option: 0,
-                        is_current,
-                        recommended: is_recommended,
-                        recommendation_rank: model_picker_recommendation_rank(name),
-                        usage_score: model_picker_usage_score(&usage_store, name, &route, None),
-                        old: is_old,
-                        created_date: or_created.map(format_created),
-                        effort: None,
-                        is_default,
-                        is_favorite: model_picker_is_favorite(&favorites_store, name, &route, None),
-                    });
-                }
+                entries.push(PickerEntry {
+                    name: name.clone(),
+                    action: PickerAction::Model,
+                    selected_option: 0,
+                    is_current: model_picker_route_is_current(
+                        name, &route, &current_model, &current_provider, current_api_method.as_deref(),
+                    ),
+                    recommended: model_picker_route_is_recommended(name, &route),
+                    recommendation_rank: model_picker_recommendation_rank(name),
+                    usage_score: model_picker_usage_score(&usage_store, name, &route, None),
+                    old: is_old,
+                    created_date: or_created.map(format_created),
+                    effort: None,
+                    is_default: model_picker_route_is_default(
+                        name, &route, config_default_model.as_deref(), config_default_provider.as_deref(),
+                    ),
+                    is_favorite: model_picker_is_favorite(&favorites_store, name, &route, None),
+                    options: vec![route],
+                });
             }
         }
+        let entries = effort_picker::collapse_antigravity_entries(entries);
 
         // Precompute every sort key once. The comparator used to rebuild an
         // owned (model, provider, api_method) lookup key for both sides of
@@ -1957,11 +1941,12 @@ impl App {
         } else {
             self.model_picker_cache = None;
         }
+        let selected = entries.iter().position(|entry| entry.active_option().is_some_and(|r| r.available)).unwrap_or(0);
         self.inline_interactive_state = Some(InlineInteractiveState {
             kind: PickerKind::Model,
             filtered: (0..entries.len()).collect(),
             entries,
-            selected: 0,
+            selected,
             column: 0,
             filter: String::new(),
             preview: false,
@@ -3179,7 +3164,7 @@ impl App {
             }
             let idx = picker.filtered[picker.selected];
             let entry = picker.entries.get_mut(idx)?;
-            if !matches!(entry.action, PickerAction::Model) {
+            if !entry.action.is_runtime_model() {
                 return None;
             }
             let base_name = model_entry_base_name(entry);
@@ -3188,7 +3173,10 @@ impl App {
             let key = model_picker_usage_key(&base_name, &route, effort.as_deref());
             let mut store = load_model_picker_favorites_store();
             store.version = MODEL_PICKER_FAVORITES_VERSION;
-            let is_favorite = if store.favorites.remove(&key) {
+            let is_favorite = if model_picker_is_favorite(&store, &base_name, &route, effort.as_deref()) {
+                store.favorites.retain(|favorite| {
+                    if effort.is_some() { favorite != &key } else { !favorite.starts_with(&key) }
+                });
                 false
             } else {
                 store.favorites.insert(key);
@@ -3222,7 +3210,7 @@ impl App {
                 if picker
                     .entries
                     .get(entry_idx)
-                    .map(|entry| entry.is_favorite)
+                    .map(|entry| entry.is_favorite && entry.active_option().is_some_and(|r| r.available))
                     .unwrap_or(false)
                 {
                     picker.selected = next;
@@ -3297,6 +3285,10 @@ impl App {
         code: KeyCode,
         modifiers: KeyModifiers,
     ) -> Result<()> {
+        if self.inline_interactive_state.as_ref().is_some_and(|p| p.kind == PickerKind::Effort) {
+            self.handle_model_effort_key(code);
+            return Ok(());
+        }
         if self
             .inline_interactive_state
             .as_ref()
@@ -3467,12 +3459,15 @@ impl App {
                     }
                     let idx = picker.filtered[picker.selected];
                     let entry = &picker.entries[idx];
-                    if !matches!(entry.action, PickerAction::Model) {
+                    if !entry.action.is_runtime_model() {
                         return Ok(());
                     }
                     let route = entry.options.get(entry.selected_option);
+                    if !route.is_some_and(|r| r.available) {
+                        return Ok(());
+                    }
 
-                    let bare_name = model_entry_base_name(entry);
+                    let bare_name = effort_picker::default_model_id(entry);
                     let entry_effort = entry.effort.clone();
 
                     let (model_spec, provider_key) = if let Some(r) = route {
@@ -3562,6 +3557,7 @@ impl App {
                     && !matches!(
                         entry.action,
                         PickerAction::Model
+                            | PickerAction::ModelVariants(_)
                             | PickerAction::Account(AccountPickerAction::Switch { .. })
                             | PickerAction::Usage { .. }
                             | PickerAction::RemoteLogin { .. }
@@ -3576,7 +3572,7 @@ impl App {
                     return Ok(());
                 }
 
-                if matches!(entry.action, PickerAction::Model) {
+                if entry.action.is_runtime_model() {
                     if picker.column == 0 && entry.options.len() > 1 {
                         picker.column = 1;
                         return Ok(());
@@ -3740,168 +3736,8 @@ impl App {
                         }
                         let _ = self.session.save();
                     }
-                    PickerAction::Model => {
-                        if !route.available {
-                            self.push_display_message(DisplayMessage::error(
-                                crate::tui::app::model_context::unavailable_model_route_message(
-                                    &entry.name,
-                                    &route.provider,
-                                    &route.detail,
-                                    self.is_remote,
-                                ),
-                            ));
-                            self.set_status_notice("Model unavailable");
-                            return Ok(());
-                        }
-
-                        let bare_name = model_entry_base_name(&entry);
-                        let spec = if crate::provider::ModelRouteApiMethod::parse(&route.api_method)
-                            .is_openrouter()
-                            && route.provider == "auto"
-                        {
-                            openrouter_route_model_id(&bare_name)
-                        } else {
-                            picker_route_model_spec(&entry, route)
-                        };
-                        let route_selection = picker_route_selection(&entry, route);
-
-                        let effort = entry.effort.clone();
-                        record_model_picker_selection(&bare_name, route, effort.as_deref());
-                        let method_label =
-                            crate::provider::ModelRouteApiMethod::parse(&route.api_method)
-                                .display_label();
-                        // Placeholder routes ("remote-catalog"/"current") are
-                        // catalog-refresh stand-ins, not real provider routes:
-                        // surfacing them produced confusing notices like
-                        // "Model → x via Claude (remote-catalog) · refreshing
-                        // route details…" right before the real switch
-                        // confirmation. Show just the model in that case.
-                        let placeholder_route =
-                            placeholder_routes::is_placeholder_route_method(&route.api_method);
-                        let notice = if placeholder_route {
-                            format!("Model → {}", entry.name)
-                        } else {
-                            format!(
-                                "Model → {} via {} ({})",
-                                entry.name, route.provider, method_label
-                            )
-                        };
-                        let route_detail = if placeholder_route {
-                            String::new()
-                        } else {
-                            route.detail.trim().to_string()
-                        };
-
-                        // Record exactly which model spec + route the user chose
-                        // and how it will be applied. Pairs with the server-side
-                        // model-switch logs so we can trace a `/model` choice all
-                        // the way to the provider endpoint that ends up serving it
-                        // (issues #292/#278: switch routes to wrong endpoint).
-                        crate::logging::event_info(
-                            "model_picker_select",
-                            vec![
-                                ("entry", entry.name.clone()),
-                                ("spec", spec.clone()),
-                                ("provider", route.provider.clone()),
-                                ("api_method", route.api_method.clone()),
-                                ("route_provider", route_selection.provider_label.clone()),
-                                ("route_model", route_selection.model.clone()),
-                                ("route_api_method", route_selection.api_method.clone()),
-                                (
-                                    "effort",
-                                    effort.clone().unwrap_or_else(|| "none".to_string()),
-                                ),
-                                ("remote", self.is_remote.to_string()),
-                            ],
-                        );
-
-                        if self.is_remote {
-                            self.inline_interactive_state = None;
-                            self.upstream_provider = None;
-                            self.status_detail = None;
-                            // Track the chosen method client-side so post-error
-                            // fallback picks know which credential path the
-                            // active route uses (remote sessions have no other
-                            // route bookkeeping).
-                            self.session.route_api_method =
-                                Some(route_selection.api_method.clone());
-                            self.pending_route_selection = Some(route_selection);
-                            self.pending_model_switch = Some(spec);
-                            // In remote mode `self.provider` is a local
-                            // stand-in, so applying the picked effort variant
-                            // to it does not reach the server. Stage it so the
-                            // remote dispatcher forwards it right after the
-                            // model switch; otherwise the server keeps its
-                            // configured default (low) and silently runs e.g.
-                            // "gpt-5.5 (high)" at low effort (issue #427).
-                            self.pending_reasoning_effort = effort.clone();
-                        } else {
-                            match self.provider.set_route_selection(&route_selection) {
-                                Ok(()) => {
-                                    self.inline_interactive_state = None;
-                                    self.provider_session_id = None;
-                                    self.session.provider_session_id = None;
-                                    self.upstream_provider = None;
-                                    self.status_detail = None;
-                                    self.invalidate_model_picker_cache();
-                                    let active_model = self.provider.model();
-                                    self.update_context_limit_for_model(&active_model, None);
-                                    self.session.provider_key = crate::provider::MultiProvider::session_provider_key_after_model_switch(
-                                        &spec,
-                                        self.provider.name(),
-                                        self.session.provider_key.as_deref(),
-                                    );
-                                    self.session.model = Some(active_model.clone());
-                                    self.session.route_api_method =
-                                        Some(route_selection.api_method.clone());
-                                    let _ = self.session.save();
-                                    crate::logging::event_info(
-                                        "model_picker_select_applied",
-                                        vec![
-                                            ("spec", spec.clone()),
-                                            ("active_model", active_model),
-                                            ("provider", self.provider.name().to_string()),
-                                            ("api_method", route_selection.api_method.clone()),
-                                        ],
-                                    );
-                                }
-                                Err(error) => {
-                                    crate::logging::event_error(
-                                        "model_picker_select_failed",
-                                        vec![
-                                            ("spec", spec.clone()),
-                                            ("provider", route.provider.clone()),
-                                            ("api_method", route_selection.api_method.clone()),
-                                            ("error", error.to_string()),
-                                        ],
-                                    );
-                                    self.push_display_message(DisplayMessage::error(
-                                        crate::tui::app::model_context::model_switch_failure_message(
-                                            &error.to_string(),
-                                            self.is_remote,
-                                        ),
-                                    ));
-                                    self.set_status_notice("Model switch failed");
-                                    return Ok(());
-                                }
-                            }
-                        }
-                        if let Some(effort) = effort {
-                            let _ = self.provider.set_reasoning_effort(&effort);
-                        }
-                        if !route_detail.is_empty() {
-                            self.push_display_message(DisplayMessage::system(format!(
-                                "{}\n{}",
-                                notice, route_detail
-                            )));
-                        }
-                        self.set_status_notice(if route_detail.is_empty() {
-                            notice
-                        } else {
-                            format!("{} · {}", notice, route_detail)
-                        });
-                        // First-run onboarding: a model choice advances the flow.
-                        self.onboarding_after_model_select();
+                    PickerAction::Model | PickerAction::ModelVariants(_) => {
+                        self.select_model_picker_entry(entry);
                     }
                 }
             }

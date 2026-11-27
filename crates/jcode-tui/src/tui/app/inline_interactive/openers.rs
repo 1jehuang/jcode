@@ -360,6 +360,7 @@ impl App {
         }
 
         if let Some(ref mut picker) = self.inline_interactive_state {
+            picker.entries = super::effort_picker::expand_antigravity_assignments(std::mem::take(&mut picker.entries));
             if target == AgentModelTarget::Memory {
                 picker.entries.retain(|entry| {
                     matches!(

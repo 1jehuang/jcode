@@ -56,6 +56,8 @@ pub struct ModelInfo {
     /// rather than inferring a capability the source never claimed.
     #[serde(default)]
     pub input: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_parameters: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -120,6 +122,8 @@ pub struct EndpointInfo {
     pub supports_implicit_caching: Option<bool>,
     #[serde(default)]
     pub status: Option<i32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_parameters: Vec<String>,
 }
 
 impl EndpointInfo {
@@ -882,6 +886,7 @@ mod tests {
             throughput_last_30m: Some(serde_json::json!({"p50": throughput})),
             supports_implicit_caching: Some(cache),
             status: Some(0),
+            supported_parameters: Vec::new(),
         }
     }
 
@@ -915,6 +920,7 @@ mod tests {
             throughput_last_30m: Some(serde_json::json!({"p50": 14.2})),
             supports_implicit_caching: Some(true),
             status: Some(0),
+            supported_parameters: Vec::new(),
         };
 
         let detail = ep.detail_string();

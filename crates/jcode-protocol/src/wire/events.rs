@@ -805,6 +805,13 @@ pub enum ServerEvent {
         effective_budget: usize,
     },
 
+    /// Cached/native capabilities for a route, without changing the session.
+    #[serde(rename = "route_reasoning")]
+    RouteReasoning {
+        id: u64,
+        options: jcode_provider_core::RouteReasoningOptions,
+    },
+
     /// Model changed (response to cycle_model)
     #[serde(rename = "model_changed")]
     ModelChanged {

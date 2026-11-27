@@ -250,6 +250,19 @@ impl Agent {
         self.set_route_selection_from_provider_state_event(
             selection,
             crate::provider::ProviderModelSelectionSource::User,
+            None,
+        )
+    }
+
+    pub(crate) fn set_route_selection_with_effort(
+        &mut self,
+        selection: &crate::provider::RouteSelection,
+        effort: &str,
+    ) -> Result<()> {
+        self.set_route_selection_from_provider_state_event(
+            selection,
+            crate::provider::ProviderModelSelectionSource::User,
+            Some(effort),
         )
     }
 
@@ -260,6 +273,7 @@ impl Agent {
         self.set_route_selection_from_provider_state_event(
             selection,
             crate::provider::ProviderModelSelectionSource::Auth,
+            None,
         )
     }
 
@@ -267,12 +281,22 @@ impl Agent {
         &mut self,
         selection: &crate::provider::RouteSelection,
         source: crate::provider::ProviderModelSelectionSource,
+        effort: Option<&str>,
     ) -> Result<()> {
-        self.provider.set_route_selection(selection)?;
+        let previous_route = effort.and_then(|_| {
+            crate::model_usage::serving_route(self.provider.as_ref(), self.session.route_api_method.as_deref())
+                .map(|route| crate::provider::RouteSelection::from_model_route(&route))
+        });
+        self.provider.set_route_with_effort(selection, effort, previous_route.as_ref())?;
         let resolved_model = self.provider.model();
         self.session.provider_key = Some(selection.runtime_key.stable_id());
         self.session.route_api_method = Some(selection.api_method.clone());
         self.session.model = Some(self.provider_model());
+        self.session.reasoning_effort = self.provider.reasoning_effort();
+        crate::session_effort::record_session_effort(
+            &self.session.id,
+            self.session.reasoning_effort.as_deref(),
+        );
         let event = crate::provider::ProviderStateEvent::selected_model(source, resolved_model);
         self.provider_runtime_state.apply(event);
         self.refresh_compaction_budget();

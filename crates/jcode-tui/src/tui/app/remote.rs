@@ -628,6 +628,69 @@ async fn forward_pending_reasoning_effort(app: &mut App, remote: &mut RemoteConn
     }
 }
 
+async fn dispatch_pending_model_route(app: &mut App, remote: &mut RemoteConnection) {
+    if let Some(selection) = app.pending_model_effort_query() {
+        if remote.supports_route_reasoning() {
+            match remote.request_route_reasoning(selection).await {
+                Ok(id) => app.mark_model_effort_query_sent(id),
+                Err(error) => {
+                    let _ = app.handle_inline_interactive_key(KeyCode::Esc, KeyModifiers::NONE);
+                    app.set_status_notice(format!("Could not load reasoning options: {error}"));
+                }
+            }
+        } else {
+            // Older daemons still support model switching and the standalone
+            // /effort command, but cannot guarantee a combined selection.
+            app.finish_model_effort_options(None, Default::default());
+        }
+    }
+    if let Some(selection) = app.pending_route_selection.take() {
+        app.cancel_pending_provider_failover("Provider auto-switch canceled");
+        app.pending_model_switch = None;
+        let effort = app.pending_reasoning_effort.take();
+        match remote.set_route_with_effort(selection.clone(), effort).await {
+            Ok(id) => {
+                // Manual fallback offers retain their existing acknowledgement fence.
+                if app.pending_fallback_resend.is_some() {
+                    app.pending_automatic_failover_route = Some(selection);
+                    app.pending_automatic_failover_request_id = Some(id);
+                    app.pending_automatic_failover_started = Some(Instant::now());
+                } else {
+                    app.pending_manual_route_ack = Some((id, selection.api_method));
+                }
+                app.remote_model_switch_in_flight = true;
+            }
+            Err(error) => {
+                app.pending_reasoning_effort = None;
+                if let Some(payload) = app.pending_fallback_resend.take() {
+                    app.restore_failover_payload(payload);
+                }
+                app.push_display_message(DisplayMessage::error(format!(
+                    "Failed to request model switch: {}",
+                    error
+                )));
+                app.set_status_notice("Model switch failed");
+            }
+        }
+    } else if let Some(spec) = app.pending_model_switch.take() {
+        app.cancel_pending_provider_failover("Provider auto-switch canceled");
+        match remote.set_model(&spec).await {
+            Ok(_) => {
+                app.remote_model_switch_in_flight = true;
+                forward_pending_reasoning_effort(app, remote).await;
+            }
+            Err(error) => {
+                app.pending_reasoning_effort = None;
+                app.push_display_message(DisplayMessage::error(format!(
+                    "Failed to request model switch: {}",
+                    error
+                )));
+                app.set_status_notice("Model switch failed");
+            }
+        }
+    }
+}
+
 pub(super) async fn handle_terminal_event(
     app: &mut App,
     terminal: &mut DefaultTerminal,
@@ -696,51 +759,7 @@ async fn apply_terminal_event<B: Backend>(
                 && matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
             {
                 handle_remote_key_event(app, key, remote).await?;
-                if let Some(selection) = app.pending_route_selection.take() {
-                    app.cancel_pending_provider_failover("Provider auto-switch canceled");
-                    app.pending_model_switch = None;
-                    match remote.set_route_selection(selection.clone()).await {
-                        Ok(id) => {
-                            // Manual fallback offers use unrestricted SetRoute,
-                            // but need the same exact acknowledgement fence as
-                            // automatic failover before releasing their resend.
-                            if app.pending_fallback_resend.is_some() {
-                                app.pending_automatic_failover_route = Some(selection);
-                                app.pending_automatic_failover_request_id = Some(id);
-                                app.pending_automatic_failover_started = Some(Instant::now());
-                            }
-                            app.remote_model_switch_in_flight = true;
-                            forward_pending_reasoning_effort(app, remote).await;
-                        }
-                        Err(error) => {
-                            app.pending_reasoning_effort = None;
-                            if let Some(payload) = app.pending_fallback_resend.take() {
-                                app.restore_failover_payload(payload);
-                            }
-                            app.push_display_message(DisplayMessage::error(format!(
-                                "Failed to request model switch: {}",
-                                error
-                            )));
-                            app.set_status_notice("Model switch failed");
-                        }
-                    }
-                } else if let Some(spec) = app.pending_model_switch.take() {
-                    app.cancel_pending_provider_failover("Provider auto-switch canceled");
-                    match remote.set_model(&spec).await {
-                        Ok(_) => {
-                            app.remote_model_switch_in_flight = true;
-                            forward_pending_reasoning_effort(app, remote).await;
-                        }
-                        Err(error) => {
-                            app.pending_reasoning_effort = None;
-                            app.push_display_message(DisplayMessage::error(format!(
-                                "Failed to request model switch: {}",
-                                error
-                            )));
-                            app.set_status_notice("Model switch failed");
-                        }
-                    }
-                }
+                dispatch_pending_model_route(app, remote).await;
                 if let Some(selection) = app.pending_account_picker_action.take() {
                     if let crate::tui::AccountPickerAction::Switch { provider_id, label } =
                         selection
@@ -1213,7 +1232,11 @@ pub(super) async fn handle_remote_event<B: Backend>(
             if ssh_sessions::handle_event(app, remote, &server_event).await? {
                 return Ok((RemoteEventOutcome::Continue, true));
             }
+            let route_reasoning = matches!(server_event, ServerEvent::RouteReasoning { .. });
             let needs_redraw = handle_server_event(app, server_event, remote);
+            if route_reasoning && needs_redraw {
+                dispatch_pending_model_route(app, remote).await;
+            }
             ssh_sessions::after_event(app, remote).await?;
             process_remote_followups(app, remote).await;
             Ok((RemoteEventOutcome::Continue, needs_redraw))

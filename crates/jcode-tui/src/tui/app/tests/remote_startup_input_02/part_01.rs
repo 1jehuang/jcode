@@ -2072,149 +2072,295 @@ fn test_handle_input_shell_completed_renders_markdown_blocks() {
     );
 }
 
-/// Regression for issue #427: selecting an effort-variant model row (e.g.
-/// "gpt-5.5 (high)") in the remote model picker must stage the chosen effort
-/// alongside the pending model switch. Previously only the model spec was
-/// staged, so the server kept its configured default effort (low) and the
-/// session silently ran gpt-5.5 at low effort.
-#[test]
-fn test_model_picker_effort_variant_selection_stages_effort_in_remote_mode() {
-    let mut app = create_test_app();
-    configure_test_remote_models_with_openai_recommendations(&mut app);
-
-    app.open_model_picker();
-
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should be open");
-
-    let entry_idx = picker
-        .entries
-        .iter()
-        .position(|m| m.name == "gpt-5.5 (high)")
-        .expect("gpt-5.5 (high) should be in picker");
-    assert_eq!(
-        picker.entries[entry_idx].effort.as_deref(),
-        Some("high"),
-        "effort variant rows must carry their effort"
-    );
-
-    let filtered_pos = picker
-        .filtered
-        .iter()
-        .position(|&i| i == entry_idx)
-        .expect("gpt-5.5 (high) should be in filtered list");
-    app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
-
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .unwrap();
-
-    assert!(
-        app.inline_interactive_state.is_none(),
-        "picker should close"
-    );
-    assert!(
-        app.pending_route_selection.is_some(),
-        "model switch should be staged for the remote dispatcher"
-    );
-    assert_eq!(
-        app.pending_reasoning_effort.as_deref(),
-        Some("high"),
-        "the picked effort variant must be staged so it reaches the server (issue #427)"
-    );
+fn select_test_picker_route(app: &mut App, model: &str, method: &str) {
+    let picker = app.inline_interactive_state.as_mut().unwrap();
+    picker.selected = picker.filtered.iter().position(|&index| {
+        let row = &picker.entries[index];
+        row.name == model && row.active_option().is_some_and(|route| route.api_method == method)
+    }).expect("expected filtered route");
 }
 
 #[test]
-fn test_model_picker_effort_variants_follow_each_route_vocabulary() {
-    let mut app = create_test_app();
-    configure_test_remote_models_with_openai_recommendations(&mut app);
-    app.remote_model_options.push(crate::provider::ModelRoute {
-        model: "gpt-5.5".to_string(),
-        provider: "OpenRouter".to_string(),
-        api_method: "openrouter".to_string(),
-        available: true,
-        detail: String::new(),
-        usage: None,
-        cheapness: None,
+fn test_model_picker_two_step_keeps_routes_unique_and_confirms_only_after_enter() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        configure_test_remote_models_with_openai_recommendations(&mut app);
+        let extra = crate::provider::ModelRoute {
+            model: "gpt-5.5".into(), provider: "OpenRouter".into(), api_method: "openrouter".into(),
+            available: true, detail: String::new(), usage: None, cheapness: None,
+        };
+        app.remote_model_options.extend([extra.clone(), extra]);
+        app.open_model_picker();
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        assert_eq!(picker.entries.iter().filter(|e| e.name == "gpt-5.5").count(), 2);
+        assert!(picker.entries.iter().all(|e| e.effort.is_none()));
+        select_test_picker_route(&mut app, "gpt-5.5", "openai-oauth");
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        let query = app.pending_model_effort_query().unwrap();
+        assert_eq!(query.runtime_key, jcode_provider_core::RuntimeKey::OpenAIOAuth);
+        assert_eq!(query.model, "gpt-5.5");
+        assert!(app.pending_route_selection.is_none());
+        app.mark_model_effort_query_sent(12);
+        assert!(app.finish_model_effort_options(Some(12), jcode_provider_core::RouteReasoningOptions::new(["minimal", "medium", "high", "swarm"], Some("medium"))));
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        assert_eq!(picker.kind, crate::tui::PickerKind::Effort);
+        assert_eq!(picker.entries.iter().filter_map(|e| e.effort.as_deref()).collect::<Vec<_>>(), ["minimal", "medium", "high"]);
+        assert!(picker.entries[picker.selected].is_default);
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(app.inline_interactive_state.is_none());
+        assert_eq!(app.pending_route_selection.as_ref(), Some(&query));
+        assert_eq!(app.pending_reasoning_effort.as_deref(), Some("high"));
+
+        // Remember the route's selection across new TUI state and don't reuse
+        // it for a different provider carrying the same model ID.
+        let mut reopened = create_test_app();
+        configure_test_remote_models_with_openai_recommendations(&mut reopened);
+        reopened.open_model_picker();
+        select_test_picker_route(&mut reopened, "gpt-5.5", "openai-oauth");
+        reopened.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        reopened.finish_model_effort_options(None, jcode_provider_core::RouteReasoningOptions::new(["minimal", "medium", "high"], Some("medium")));
+        let picker = reopened.inline_interactive_state.as_ref().unwrap();
+        assert_eq!(picker.entries[picker.selected].effort.as_deref(), Some("high"));
+        assert!(picker.entries[1].is_default);
     });
-
-    app.open_model_picker();
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should be open");
-    let has_route_effort = |api_method: &str, effort: &str| {
-        picker.entries.iter().any(|entry| {
-            entry.name.starts_with("gpt-5.5 (")
-                && entry.effort.as_deref() == Some(effort)
-                && entry
-                    .options
-                    .first()
-                    .is_some_and(|route| route.api_method == api_method)
-        })
-    };
-
-    assert!(has_route_effort("openai-oauth", "max"));
-    assert!(has_route_effort("openai-oauth", "minimal"));
-    assert!(has_route_effort("openrouter", "xhigh"));
-    assert!(has_route_effort("openrouter", "minimal"));
-    assert!(
-        !has_route_effort("openrouter", "max"),
-        "OpenRouter must not advertise max as a distinct rung because it aliases xhigh"
-    );
 }
 
-/// Plain model rows (no effort suffix) must not stage a reasoning effort.
-/// Routes whose runtime cannot apply a reasoning effort (e.g. Copilot) get
-/// plain rows even for models that have an effort ladder elsewhere.
+#[test]
+fn test_model_picker_effort_escape_preserves_filter_and_ignores_stale_reply() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        configure_test_remote_models_with_openai_recommendations(&mut app);
+        app.open_model_picker();
+        for c in "gpt-5.5".chars() {
+            app.handle_key(KeyCode::Char(c), KeyModifiers::NONE).unwrap();
+        }
+        select_test_picker_route(&mut app, "gpt-5.5", "openai-oauth");
+        let before = app.inline_interactive_state.as_ref().unwrap().clone();
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        app.mark_model_effort_query_sent(31);
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert!(!app.finish_model_effort_options(Some(31), Default::default()));
+        let after = app.inline_interactive_state.as_ref().unwrap();
+        assert_eq!(after.kind, before.kind);
+        assert_eq!(after.filter, before.filter);
+        assert_eq!(after.filtered, before.filtered);
+        assert_eq!(after.selected, before.selected);
+        assert!(app.pending_route_selection.is_none());
+        assert!(app.pending_reasoning_effort.is_none());
+    });
+}
+
 #[test]
 fn test_model_picker_plain_selection_stages_no_effort_in_remote_mode() {
-    let mut app = create_test_app();
-    configure_test_remote_models_with_openai_recommendations(&mut app);
-    // A Copilot-backed route cannot apply per-request reasoning effort, so it
-    // must render as a plain row (issue #458 route gating).
-    app.remote_model_options.push(crate::provider::ModelRoute {
-        model: "claude-opus-4-8".to_string(),
-        provider: "Copilot".to_string(),
-        api_method: "copilot".to_string(),
-        available: true,
-        detail: String::new(),
-        usage: None,
-        cheapness: None,
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        configure_test_remote_models_with_openai_recommendations(&mut app);
+        app.remote_model_options.push(crate::provider::ModelRoute {
+            model: "claude-opus-4-8".into(), provider: "Copilot".into(), api_method: "copilot".into(),
+            available: true, detail: String::new(), usage: None, cheapness: None,
+        });
+        app.open_model_picker();
+        select_test_picker_route(&mut app, "claude-opus-4-8", "copilot");
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(app.finish_model_effort_options(None, Default::default()));
+        assert!(app.inline_interactive_state.is_none());
+        assert!(app.pending_reasoning_effort.is_none());
+        assert_eq!(app.pending_route_selection.unwrap().runtime_key, jcode_provider_core::RuntimeKey::Copilot);
     });
+}
 
-    app.open_model_picker();
+#[test]
+fn test_model_picker_hides_unavailable_from_auto_selection_and_preserves_legacy_usage() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_provider_name = Some("OpenAI".to_string());
+        app.remote_provider_model = Some("unrelated".to_string());
+        app.remote_available_entries = vec!["gpt-6-alpha".to_string(), "gpt-6-beta".to_string()];
+        app.remote_model_options = vec![
+            crate::provider::ModelRoute {
+                model: "gpt-6-alpha".into(),
+                provider: "OpenAI".into(),
+                api_method: "openai-oauth".into(),
+                available: false,
+                detail: "not logged in".into(),
+                usage: None,
+                cheapness: None,
+            },
+            crate::provider::ModelRoute {
+                model: "gpt-6-beta".into(),
+                provider: "OpenAI".into(),
+                api_method: "openai-oauth".into(),
+                available: true,
+                detail: String::new(),
+                usage: None,
+                cheapness: None,
+            },
+        ];
 
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should be open");
-
-    let entry_idx = picker
-        .entries
-        .iter()
-        .position(|m| m.name == "claude-opus-4-8" && m.effort.is_none())
-        .expect("claude-opus-4-8 should be in picker without an effort variant");
-
-    let filtered_pos = picker
-        .filtered
-        .iter()
-        .position(|&i| i == entry_idx)
-        .expect("claude-opus-4-8 should be in filtered list");
-    app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
-
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+        // Seed legacy effort-qualified usage for both models.
+        let usage_path = crate::storage::app_config_dir()
+            .unwrap()
+            .join("model_picker_usage.json");
+        std::fs::create_dir_all(usage_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &usage_path,
+            serde_json::json!({
+                "version": 1,
+                "selections": {
+                    "gpt-6-alpha\u{1f}OpenAI\u{1f}openai-oauth\u{1f}high": {
+                        "count": 5,
+                        "last_selected_unix_secs": 100
+                    },
+                    "gpt-6-beta\u{1f}OpenAI\u{1f}openai-oauth\u{1f}medium": {
+                        "count": 2,
+                        "last_selected_unix_secs": 100
+                    }
+                }
+            })
+            .to_string(),
+        )
         .unwrap();
 
-    assert!(
-        app.inline_interactive_state.is_none(),
-        "picker should close"
-    );
-    assert!(
-        app.pending_reasoning_effort.is_none(),
-        "plain rows must not override the server's effort"
-    );
+        app.open_model_picker();
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        let alpha = picker.entries.iter().find(|e| e.name == "gpt-6-alpha").unwrap();
+        let beta = picker.entries.iter().find(|e| e.name == "gpt-6-beta").unwrap();
+        assert_eq!(alpha.usage_score, 550);
+        assert_eq!(beta.usage_score, 250);
+        // Unavailable model sorted first due to usage, but initial automatic
+        // selection must land on the first available model instead.
+        let selected_entry = &picker.entries[picker.filtered[picker.selected]];
+        assert!(selected_entry.active_option().unwrap().available);
+        assert_eq!(selected_entry.name, "gpt-6-beta");
+
+        // Filtering must also avoid automatically selecting an unavailable entry
+        // when an available match exists.
+        for c in "gpt-6".chars() {
+            app.handle_key(KeyCode::Char(c), KeyModifiers::NONE).unwrap();
+        }
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        let selected_after_filter = &picker.entries[picker.filtered[picker.selected]];
+        assert!(selected_after_filter.active_option().unwrap().available);
+        assert_eq!(selected_after_filter.name, "gpt-6-beta");
+    });
+}
+
+#[test]
+fn test_model_picker_antigravity_collapses_variants_and_expands_for_agents() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_provider_name = Some("Antigravity".to_string());
+        app.remote_provider_model = Some("gemini-4-neon-low".to_string());
+        app.remote_available_entries = vec![
+            "gemini-4-neon-low".to_string(),
+            "gemini-4-neon-medium".to_string(),
+            "gemini-4-neon-high".to_string(),
+        ];
+        app.remote_model_options = vec![
+            crate::provider::ModelRoute {
+                model: "gemini-4-neon-low".into(),
+                provider: "Antigravity".into(),
+                api_method: "https".into(),
+                available: true,
+                detail: String::new(),
+                usage: None,
+                cheapness: None,
+            },
+            crate::provider::ModelRoute {
+                model: "gemini-4-neon-medium".into(),
+                provider: "Antigravity".into(),
+                api_method: "https".into(),
+                available: true,
+                detail: String::new(),
+                usage: None,
+                cheapness: None,
+            },
+            crate::provider::ModelRoute {
+                model: "gemini-4-neon-high".into(),
+                provider: "Antigravity".into(),
+                api_method: "https".into(),
+                available: true,
+                detail: String::new(),
+                usage: None,
+                cheapness: None,
+            },
+        ];
+
+        app.open_model_picker();
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        assert_eq!(
+            picker
+                .entries
+                .iter()
+                .filter(|e| e.name.starts_with("gemini-4-neon"))
+                .count(),
+            1,
+            "Antigravity effort suffixes must collapse into a single Step 1 row"
+        );
+
+        select_test_picker_route(&mut app, "gemini-4-neon", "https");
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+
+        // Step 2 opens immediately without waiting on remote GetRouteReasoning.
+        let step2 = app.inline_interactive_state.as_ref().unwrap();
+        assert_eq!(step2.kind, crate::tui::PickerKind::Effort);
+        assert!(app.pending_model_effort_query().is_none());
+        assert_eq!(
+            step2
+                .entries
+                .iter()
+                .filter_map(|e| e.effort.as_deref())
+                .collect::<Vec<_>>(),
+            ["low", "medium", "high"]
+        );
+        assert!(step2.entries[0].is_default);
+        assert!(step2.entries[0].is_current);
+
+        // Navigate with End / j / k and confirm `high`.
+        app.handle_key(KeyCode::End, KeyModifiers::NONE).unwrap();
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(app.inline_interactive_state.is_none());
+        assert_eq!(
+            app.pending_route_selection.as_ref().map(|r| r.model.as_str()),
+            Some("gemini-4-neon-high")
+        );
+        assert!(app.pending_reasoning_effort.is_none());
+
+        // Agent assignment picker expands collapsed variants back to exact model IDs.
+        app.open_agent_model_picker(crate::tui::AgentModelTarget::Swarm);
+        let agent_picker = app.inline_interactive_state.as_ref().unwrap();
+        for variant in [
+            "gemini-4-neon-low",
+            "gemini-4-neon-medium",
+            "gemini-4-neon-high",
+        ] {
+            assert!(
+                agent_picker.entries.iter().any(|e| e.name == variant),
+                "expected {variant} in /agents picker"
+            );
+        }
+    });
+}
+
+#[test]
+fn test_model_picker_single_effort_skips_step2_and_applies_effort() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        configure_test_remote_models_with_openai_recommendations(&mut app);
+        app.open_model_picker();
+        select_test_picker_route(&mut app, "gpt-5.5", "openai-oauth");
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(app.finish_model_effort_options(
+            None,
+            jcode_provider_core::RouteReasoningOptions::new(["high"], None),
+        ));
+        assert!(app.inline_interactive_state.is_none());
+        assert_eq!(app.pending_reasoning_effort.as_deref(), Some("high"));
+        assert!(app.pending_route_selection.is_some());
+    });
 }
 
 #[test]

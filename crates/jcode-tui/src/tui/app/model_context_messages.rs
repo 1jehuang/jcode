@@ -91,6 +91,7 @@ pub(in crate::tui::app) fn model_switch_failure_message(error: &str, is_remote: 
     lines.join("\n")
 }
 
+#[allow(dead_code)]
 pub(in crate::tui::app) fn unavailable_model_route_message(
     model: &str,
     provider: &str,

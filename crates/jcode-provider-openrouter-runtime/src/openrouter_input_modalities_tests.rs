@@ -29,6 +29,7 @@ fn catalog_declared_image_modality_enables_image_input() {
             name: "vision model".to_string(),
             context_length: Some(128_000),
             input: vec!["text".to_string(), "image".to_string()],
+            supported_parameters: Vec::new(),
             ..Default::default()
         }];
         cache.fetched = true;
@@ -61,6 +62,7 @@ fn catalog_without_image_modality_keeps_legacy_behaviour() {
             name: "text only model".to_string(),
             context_length: Some(128_000),
             input: vec!["text".to_string()],
+            supported_parameters: Vec::new(),
             ..Default::default()
         }];
         cache.fetched = true;

@@ -32,6 +32,13 @@ fn test_model_picker_copilot_selection_prefixes_model() {
     // Press Enter to select
     app.handle_key(KeyCode::Enter, KeyModifiers::empty())
         .unwrap();
+    if app
+        .inline_interactive_state
+        .as_ref()
+        .is_some_and(|p| p.kind == crate::tui::PickerKind::Effort)
+    {
+        assert!(app.finish_model_effort_options(None, Default::default()));
+    }
 
     // In remote mode, selection should produce a pending_model_switch with copilot: prefix
     if let Some(ref spec) = app.pending_model_switch {

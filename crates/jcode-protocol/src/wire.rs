@@ -403,6 +403,15 @@ pub enum Request {
         /// Automatic retries must revalidate the server's current account pool.
         #[serde(default, skip_serializing_if = "is_false")]
         automatic_failover: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning_effort: Option<String>,
+    },
+
+    /// Read cached/native effort options without activating the selected route.
+    #[serde(rename = "get_route_reasoning")]
+    GetRouteReasoning {
+        id: u64,
+        selection: jcode_provider_core::RouteSelection,
     },
 
     /// Set or clear the session-scoped subagent model preference.

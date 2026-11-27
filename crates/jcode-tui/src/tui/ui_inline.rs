@@ -10,7 +10,7 @@ pub(super) fn inline_ui_height(app: &dyn TuiState) -> u16 {
     match app.inline_ui_state() {
         Some(crate::tui::InlineUiStateRef::Interactive(picker)) => {
             // Model choices replace the command suggestions, without reflowing chat.
-            if picker.kind == crate::tui::PickerKind::Model {
+            if matches!(picker.kind, crate::tui::PickerKind::Model | crate::tui::PickerKind::Effort) {
                 return 0;
             }
             let visible_rows = picker.filtered.len() as u16;
@@ -29,7 +29,7 @@ pub(super) fn inline_ui_height(app: &dyn TuiState) -> u16 {
 pub(super) fn draw_inline_ui(frame: &mut Frame, app: &dyn TuiState, area: Rect) {
     match app.inline_ui_state() {
         Some(crate::tui::InlineUiStateRef::Interactive(picker))
-            if picker.kind != crate::tui::PickerKind::Model =>
+            if !matches!(picker.kind, crate::tui::PickerKind::Model | crate::tui::PickerKind::Effort) =>
         {
             super::inline_interactive_ui::draw_inline_interactive(frame, app, area)
         }

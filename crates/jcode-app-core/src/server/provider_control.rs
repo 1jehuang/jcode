@@ -355,6 +355,7 @@ fn apply_set_route(
     id: u64,
     selection: crate::provider::RouteSelection,
     automatic_failover: bool,
+    reasoning_effort: Option<String>,
     agent: &mut Agent,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
@@ -391,6 +392,8 @@ fn apply_set_route(
         };
         let result = if let Some(why) = ineligible {
             Err(anyhow::anyhow!("Auto-switch canceled: {why}."))
+        } else if let Some(effort) = reasoning_effort.as_deref().filter(|_| !automatic_failover) {
+            agent.set_route_selection_with_effort(&selection, effort)
         } else {
             agent.set_route_selection(&selection)
         };
@@ -434,6 +437,7 @@ pub(super) async fn handle_set_route(
     id: u64,
     selection: crate::provider::RouteSelection,
     automatic_failover: bool,
+    reasoning_effort: Option<String>,
     agent: &Arc<Mutex<Agent>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
@@ -442,6 +446,7 @@ pub(super) async fn handle_set_route(
             id,
             selection,
             automatic_failover,
+            reasoning_effort,
             &mut agent_guard,
             client_event_tx,
         );
@@ -456,12 +461,28 @@ pub(super) async fn handle_set_route(
                     id,
                     selection,
                     automatic_failover,
+                    reasoning_effort,
                     agent_guard,
                     client_event_tx,
                 );
             },
         );
     }
+}
+
+pub(super) fn handle_get_route_reasoning(
+    id: u64,
+    selection: RouteSelection,
+    provider: &Arc<dyn Provider>,
+    agent: &Arc<Mutex<Agent>>,
+    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
+) {
+    let options = if let Ok(guard) = agent.try_lock() {
+        guard.provider_handle().route_reasoning_options(&selection)
+    } else {
+        provider.route_reasoning_options(&selection)
+    };
+    let _ = client_event_tx.send(ServerEvent::RouteReasoning { id, options });
 }
 
 pub(super) async fn handle_refresh_models(

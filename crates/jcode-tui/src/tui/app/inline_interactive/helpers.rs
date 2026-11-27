@@ -347,6 +347,14 @@ impl App {
             picker.selected = 0;
         } else {
             picker.selected = picker.selected.min(picker.filtered.len() - 1);
+            if super::picker_is_runtime_model_picker(picker)
+                && !picker.entries[picker.filtered[picker.selected]].active_option().is_some_and(|r| r.available)
+                && let Some(available) = picker.filtered.iter().position(|&i| {
+                    picker.entries[i].active_option().is_some_and(|r| r.available)
+                })
+            {
+                picker.selected = available;
+            }
         }
     }
 

@@ -127,6 +127,7 @@ pub const RECENT_HISTORY_MARKER_PREFIX: &str = "Earlier remote history - ";
 
 /// `Pong.capabilities` entry of servers that accept `Request::ClientFocus`.
 pub const CLIENT_FOCUS_CAPABILITY: &str = "client_focus";
+pub const ROUTE_REASONING_CAPABILITY: &str = "route_reasoning";
 
 impl HistoryBase {
     /// Request a bounded initial view. Older servers ignore this hint and
@@ -884,6 +885,7 @@ impl Request {
             Request::SetModel { id, .. } => *id,
             Request::SetContextCap { id, .. } => *id,
             Request::SetRoute { id, .. } => *id,
+            Request::GetRouteReasoning { id, .. } => *id,
             Request::SetSubagentModel { id, .. } | Request::SetAgentModel { id, .. } => *id,
             Request::RunSubagent { id, .. } => *id,
             Request::SetReasoningEffort { id, .. } => *id,

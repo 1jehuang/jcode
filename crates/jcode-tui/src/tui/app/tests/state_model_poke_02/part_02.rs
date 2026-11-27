@@ -484,7 +484,7 @@ fn test_model_picker_preview_stays_open_and_updates_filter() {
         picker
             .filtered
             .iter()
-            .any(|&i| picker.entries[i].name.starts_with("gpt-5.2-codex ("))
+            .any(|&i| picker.entries[i].name == "gpt-5.2-codex" && picker.entries[i].effort.is_none())
     );
     assert_eq!(app.input(), "/model g52c");
 }
@@ -501,8 +501,20 @@ fn test_model_picker_preview_enter_selects_model() {
     app.handle_key(KeyCode::Enter, KeyModifiers::empty())
         .unwrap();
 
-    // Enter from preview mode selects the model and closes the picker
-    assert!(app.inline_interactive_state.is_none());
+    // Enter from preview mode clears input and advances to Step 2 (effort picker)
+    // for reasoning-capable models, then confirms selection after Enter.
     assert!(app.input().is_empty());
     assert_eq!(app.cursor_pos(), 0);
+    assert_eq!(
+        app.inline_interactive_state.as_ref().map(|p| p.kind),
+        Some(crate::tui::PickerKind::Effort)
+    );
+    assert!(app.finish_model_effort_options(
+        None,
+        jcode_provider_core::RouteReasoningOptions::new(["low", "medium", "high"], Some("low")),
+    ));
+    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+        .unwrap();
+    assert!(app.inline_interactive_state.is_none());
+    assert!(app.pending_route_selection.is_some());
 }

@@ -4,6 +4,7 @@ use super::*;
 
 impl App {
     pub(super) fn open_model_picker_inner(&mut self, preserve_input: bool) {
+        self.model_effort_picker = None;
         let picker_started = std::time::Instant::now();
         const RECENT_AUTH_BOOST_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
         if self
@@ -142,8 +143,7 @@ impl App {
                 return;
             }
             if !self.remote_model_options.is_empty() {
-                // Normalizing ~2k routes and expanding them into ~10k effort
-                // rows takes hundreds of ms. Never do that on the UI thread:
+                // Normalize and rank large catalogs off the UI thread:
                 // show the picker immediately and build in the background.
                 // `poll_model_picker_load` stores the normalized routes back
                 // and re-signs the cache so the next open is instant.
@@ -186,7 +186,7 @@ impl App {
             // take seconds on a large catalog, so for big catalogs open
             // instantly with lightweight names-only routes and upgrade in the
             // background. Small catalogs stay synchronous so the first paint
-            // already has effort-expanded, provider-classified rows.
+            // already has provider-classified rows.
             const SYNC_REMOTE_FALLBACK_MAX_MODELS: usize = 64;
             if crate::tui::is_ssh_remote() {
                 self.build_remote_model_routes_lightweight_fallback(&current_model)

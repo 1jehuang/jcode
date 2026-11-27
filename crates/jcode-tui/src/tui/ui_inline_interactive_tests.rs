@@ -614,3 +614,54 @@ fn agent_target_picker_uses_specific_column_labels() {
     assert_eq!(picker.tertiary_label(), "CONFIG");
     assert!(!picker.shows_default_shortcut_hint());
 }
+
+#[test]
+fn reasoning_effort_step_renders_recommended_default_and_current_badges() {
+    let mut base = crate::tui::PickerEntry {
+        name: "gpt-5.5".to_string(),
+        options: vec![crate::tui::PickerOption {
+            provider: "OpenAI".to_string(),
+            api_method: "openai-oauth".to_string(),
+            available: true,
+            detail: String::new(),
+            estimated_reference_cost_micros: None,
+        }],
+        action: crate::tui::PickerAction::Model,
+        selected_option: 0,
+        is_current: false,
+        is_default: false,
+        is_favorite: false,
+        recommended: false,
+        recommendation_rank: usize::MAX,
+        usage_score: 0,
+        old: false,
+        created_date: None,
+        effort: None,
+    };
+    let mut low = base.clone();
+    low.effort = Some("low".to_string());
+    low.is_default = true;
+    let mut high = base.clone();
+    high.effort = Some("high".to_string());
+    high.is_current = true;
+    base.effort = Some("medium".to_string());
+
+    let picker = crate::tui::InlineInteractiveState {
+        kind: crate::tui::PickerKind::Effort,
+        filtered: vec![0, 1, 2],
+        entries: vec![low, base, high],
+        selected: 2,
+        column: 0,
+        filter: String::new(),
+        preview: false,
+    };
+
+    let rendered: Vec<String> = model_suggestion_lines(&picker, 10)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect();
+    assert!(rendered[0].contains("Reasoning effort · gpt-5.5 · OpenAI"));
+    assert!(rendered.iter().any(|l| l.contains("Low") && l.contains("★ recommended default")));
+    assert!(rendered.iter().any(|l| l.contains("▸ High") && l.contains("current")));
+    assert!(rendered.last().unwrap().contains("Esc back"));
+}

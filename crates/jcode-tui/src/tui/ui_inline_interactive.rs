@@ -119,7 +119,7 @@ fn picker_entry_display_name(entry: &crate::tui::PickerEntry) -> String {
 fn picker_entry_pretty_name(entry: &crate::tui::PickerEntry) -> String {
     if !matches!(
         entry.action,
-        crate::tui::PickerAction::Model | crate::tui::PickerAction::AgentModelChoice { .. }
+        crate::tui::PickerAction::Model | crate::tui::PickerAction::ModelVariants(_) | crate::tui::PickerAction::AgentModelChoice { .. }
     ) {
         return entry.name.clone();
     }
@@ -237,7 +237,7 @@ fn model_picker_top_hint(picker: &crate::tui::InlineInteractiveState) -> Option<
         && picker
             .entries
             .iter()
-            .any(|entry| matches!(entry.action, crate::tui::PickerAction::Model));
+            .any(|entry| entry.action.is_runtime_model());
     if is_runtime_model_picker {
         Some(
             " keys: Ctrl+O set default · Ctrl+N favorite · Shift+Tab switch active model to next favorite",
@@ -471,6 +471,9 @@ pub(super) fn model_suggestion_lines(
     if available_rows == 0 {
         return Vec::new();
     }
+    if picker.kind == crate::tui::PickerKind::Effort {
+        return reasoning_effort_lines(picker, available_rows);
+    }
     let dim = Style::default().fg(dim_color());
     if picker.filtered.is_empty() {
         let message = if picker.filter.is_empty() {
@@ -598,6 +601,56 @@ pub(super) fn model_suggestion_lines(
             format!("{filter}{navigation}{shortcuts}"),
             dim,
         )));
+    }
+    lines
+}
+
+fn reasoning_effort_lines(
+    picker: &crate::tui::InlineInteractiveState,
+    rows: usize,
+) -> Vec<Line<'static>> {
+    let dim = Style::default().fg(dim_color());
+    let accent = Style::default().fg(accent_color()).bold();
+    let Some(entry) = picker.entries.first() else { return Vec::new(); };
+    let title = if picker.filtered.is_empty() {
+        format!("Loading reasoning options for {}… · Esc back", entry.name)
+    } else {
+        let provider = entry.active_option().map_or("", |route| route.provider.as_str());
+        format!("Reasoning effort · {} · {}", entry.name, provider)
+    };
+    if picker.filtered.is_empty() {
+        return vec![Line::from(Span::styled(title, accent))];
+    }
+    let header = usize::from(rows > 1);
+    let footer = usize::from(rows > 3);
+    let visible = rows - header - footer;
+    let start = picker.selected.saturating_sub(visible.saturating_sub(1));
+    let mut lines = Vec::new();
+    if header > 0 {
+        lines.push(Line::from(Span::styled(title, accent)));
+    }
+    for (index, &i) in picker.filtered.iter().enumerate().skip(start).take(visible) {
+        let entry = &picker.entries[i];
+        let label = match entry.effort.as_deref() {
+            Some("none") => "None",
+            Some("minimal") => "Minimal",
+            Some("low") => "Low",
+            Some("medium") => "Medium",
+            Some("high") => "High",
+            Some("xhigh") => "XHigh",
+            Some("max") => "Max",
+            _ => continue,
+        };
+        let selected = index == picker.selected;
+        let recommended_style = Style::default().fg(rgb(128, 203, 196)).bold();
+        lines.push(Line::from(vec![
+            Span::styled(format!("{} {label}", if selected { "▸" } else { " " }), if selected { accent } else { Style::default() }),
+            Span::styled(if entry.is_default { "  ★ recommended default" } else { "" }, recommended_style),
+            Span::styled(if entry.is_current { "  current" } else { "" }, dim),
+        ]));
+    }
+    if footer > 0 {
+        lines.push(Line::from(Span::styled("↑↓ choose · Enter confirm · Esc back", dim)));
     }
     lines
 }

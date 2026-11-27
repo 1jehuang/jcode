@@ -276,7 +276,7 @@ async fn automatic_failover_revalidates_after_waiting_for_agent_lock() {
     let lock = agent.lock().await;
     timeout(
         Duration::from_millis(100),
-        handle_set_route(29, selection, true, &agent, &tx),
+        handle_set_route(29, selection, true, None, &agent, &tx),
     )
     .await
     .expect("route request must not block on the agent lock");

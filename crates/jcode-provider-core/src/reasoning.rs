@@ -4,6 +4,31 @@
 //! same ordered values. `swarm` is a Jcode UI sentinel rather than a
 //! wire-level provider value, but it belongs in the selectable ladder.
 
+/// Concrete choices for one route, not generic `/effort` command vocabulary.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RouteReasoningOptions {
+    pub levels: Vec<String>,
+    pub recommended: Option<String>,
+}
+
+impl RouteReasoningOptions {
+    pub fn new<'a>(levels: impl IntoIterator<Item = &'a str>, recommended: Option<&str>) -> Self {
+        let mut supported = Vec::new();
+        for level in levels.into_iter().filter_map(canonical_reasoning_effort) {
+            if !supported.contains(&level) {
+                supported.push(level);
+            }
+        }
+        let recommended = recommended
+            .and_then(canonical_reasoning_effort)
+            .filter(|level| supported.contains(level));
+        Self {
+            levels: supported.into_iter().map(str::to_string).collect(),
+            recommended: recommended.map(str::to_string),
+        }
+    }
+}
+
 /// OpenAI Responses API effort levels, followed by Jcode's swarm mode.
 pub const OPENAI_SELECTABLE_EFFORTS: &[&str] = &[
     "none", "minimal", "low", "medium", "high", "xhigh", "max", "swarm",

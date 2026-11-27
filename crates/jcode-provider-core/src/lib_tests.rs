@@ -592,3 +592,96 @@ fn grok_build_runtime_key_is_internally_tagged_wire_safe() {
     let decoded: RuntimeKey = serde_json::from_value(json).expect("GrokBuild must deserialize");
     assert_eq!(decoded, RuntimeKey::GrokBuild);
 }
+
+#[test]
+fn set_route_with_effort_validates_support_and_rolls_back_on_failure() {
+    use std::sync::Mutex;
+
+    struct RollbackProvider {
+        model: Mutex<String>,
+        effort: Mutex<Option<String>>,
+        reject_effort_on_apply: Mutex<bool>,
+    }
+
+    #[async_trait]
+    impl Provider for RollbackProvider {
+        async fn complete(
+            &self,
+            _messages: &[Message],
+            _tools: &[ToolDefinition],
+            _system: &str,
+            _resume_session_id: Option<&str>,
+        ) -> Result<EventStream> {
+            anyhow::bail!("unused")
+        }
+        fn name(&self) -> &str { "mock" }
+        fn model(&self) -> String { self.model.lock().unwrap().clone() }
+        fn set_model(&self, model: &str) -> Result<()> {
+            let model = model.strip_prefix("openai-oauth:").unwrap_or(model);
+            *self.model.lock().unwrap() = model.to_string();
+            Ok(())
+        }
+        fn reasoning_effort(&self) -> Option<String> { self.effort.lock().unwrap().clone() }
+        fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+            if *self.reject_effort_on_apply.lock().unwrap() && effort == "high" {
+                anyhow::bail!("simulated effort apply failure");
+            }
+            *self.effort.lock().unwrap() = Some(effort.to_string());
+            Ok(())
+        }
+        fn available_efforts(&self) -> Vec<&'static str> { vec!["low", "high"] }
+        fn route_reasoning_options(&self, selection: &RouteSelection) -> RouteReasoningOptions {
+            if selection.model == "target-model" || selection.model == "initial-model" {
+                RouteReasoningOptions::new(["low", "high"], Some("low"))
+            } else {
+                RouteReasoningOptions::default()
+            }
+        }
+        fn fork(&self) -> std::sync::Arc<dyn Provider> { unreachable!() }
+    }
+
+    let provider = RollbackProvider {
+        model: Mutex::new("initial-model".to_string()),
+        effort: Mutex::new(Some("low".to_string())),
+        reject_effort_on_apply: Mutex::new(false),
+    };
+    let prev = RouteSelection {
+        model: "initial-model".to_string(),
+        provider_label: "Mock".to_string(),
+        api_method: "openai-oauth".to_string(),
+        runtime_key: RuntimeKey::OpenAIOAuth,
+        detail: String::new(),
+    };
+    let target = RouteSelection {
+        model: "target-model".to_string(),
+        provider_label: "Mock".to_string(),
+        api_method: "openai-oauth".to_string(),
+        runtime_key: RuntimeKey::OpenAIOAuth,
+        detail: String::new(),
+    };
+
+    // Unsupported effort must fail BEFORE touching active model or effort.
+    let err = provider
+        .set_route_with_effort(&target, Some("xhigh"), Some(&prev))
+        .unwrap_err();
+    assert!(err.to_string().contains("no longer available"));
+    assert_eq!(provider.model(), "initial-model");
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+
+    // Failure during set_reasoning_effort must roll back to previous route & effort.
+    *provider.reject_effort_on_apply.lock().unwrap() = true;
+    let err = provider
+        .set_route_with_effort(&target, Some("high"), Some(&prev))
+        .unwrap_err();
+    assert!(err.to_string().contains("simulated effort apply failure"));
+    assert_eq!(provider.model(), "initial-model");
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+
+    // Valid route + effort updates both atomically.
+    *provider.reject_effort_on_apply.lock().unwrap() = false;
+    provider
+        .set_route_with_effort(&target, Some("high"), Some(&prev))
+        .unwrap();
+    assert_eq!(provider.model(), "target-model");
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
+}

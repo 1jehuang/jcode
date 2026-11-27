@@ -1450,6 +1450,7 @@ pub(crate) use cache_diagnostics::detect_kv_cache_problem;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerKind {
     Model,
+    Effort,
     Account,
     Login,
     Usage,
@@ -1684,6 +1685,17 @@ impl PickerKind {
                 shows_default_shortcut_hint: true,
                 preview_activation_column: 2,
             },
+            Self::Effort => InlineInteractiveSchema {
+                layout: InlineInteractiveLayout::Compact,
+                primary_label: "REASONING EFFORT",
+                secondary_label: "",
+                secondary_preview_label: "",
+                tertiary_label: "",
+                preview_submit_hint: "",
+                active_submit_hint: "  ↑↓ ↵ confirm · Esc back",
+                shows_default_shortcut_hint: false,
+                preview_activation_column: 0,
+            },
             Self::Account => InlineInteractiveSchema {
                 layout: InlineInteractiveLayout::Compact,
                 primary_label: "ACCOUNT",
@@ -1745,6 +1757,7 @@ pub enum AgentModelTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickerAction {
     Model,
+    ModelVariants(Vec<PickerModelVariant>),
     Account(AccountPickerAction),
     Login(crate::provider_catalog::LoginProviderDescriptor),
     /// Prompt to paste any API key and auto-detect the provider from its prefix.
@@ -1777,6 +1790,19 @@ pub enum PickerAction {
     SubagentModelChoice {
         inherit: bool,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickerModelVariant {
+    pub model: String,
+    pub effort: &'static str,
+    pub available: bool,
+}
+
+impl PickerAction {
+    pub fn is_runtime_model(&self) -> bool {
+        matches!(self, Self::Model | Self::ModelVariants(_))
+    }
 }
 
 /// Unified inline picker with three columns.
@@ -1816,6 +1842,7 @@ impl InlineInteractiveState {
 
 fn estimate_picker_action_bytes(action: &PickerAction) -> usize {
     match action {
+        PickerAction::ModelVariants(variants) => variants.iter().map(|v| v.model.capacity()).sum(),
         PickerAction::Model
         | PickerAction::AutoApiKey
         | PickerAction::ExpandLoginProviders

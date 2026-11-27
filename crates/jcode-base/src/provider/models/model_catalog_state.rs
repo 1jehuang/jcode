@@ -354,6 +354,33 @@ pub fn cached_openai_reasoning_efforts() -> Option<HashMap<String, Vec<String>>>
     cached_openai_reasoning_efforts_for_scope(&current_openai_account_scope())
 }
 
+pub(in crate::provider) fn cached_openai_reasoning_efforts_for_route(
+    route: &jcode_provider_core::RouteSelection,
+) -> Vec<String> {
+    use jcode_provider_core::ModelRouteApiMethod as Method;
+    let model = normalize_model_id(&route.model);
+    let scope = match Method::parse(&route.api_method) {
+        Method::OpenAIOAuth => Some(route.account_label().map_or_else(
+            current_openai_account_scope,
+            |label| openai_account_scope_from_label(Some(label.to_owned())),
+        )),
+        Method::OpenAIApiKey if jcode_provider_core::is_openai_api_only_pro_model(&model) => {
+            let levels = if model.starts_with("gpt-5-pro") {
+                &(["high"] as [&str; 1])[..]
+            } else {
+                &["medium", "high", "xhigh"]
+            };
+            return levels.iter().map(|level| (*level).to_string()).collect();
+        }
+        Method::OpenAIApiKey => configured_openai_api_key_catalog_scope(),
+        _ => None,
+    };
+    scope
+        .and_then(|scope| cached_openai_reasoning_efforts_for_scope(&scope))
+        .and_then(|mut efforts| efforts.remove(&model))
+        .unwrap_or_default()
+}
+
 pub fn cached_openai_reasoning_efforts_for_scope(
     scope: &str,
 ) -> Option<HashMap<String, Vec<String>>> {

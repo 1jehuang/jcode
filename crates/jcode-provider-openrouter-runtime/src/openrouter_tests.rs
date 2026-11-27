@@ -1248,6 +1248,7 @@ fn make_endpoint(name: &str, throughput: f64, uptime: f64, cache: bool, cost: f6
         throughput_last_30m: Some(serde_json::json!({"p50": throughput})),
         supports_implicit_caching: Some(cache),
         status: Some(0),
+        supported_parameters: Vec::new(),
     }
 }
 
@@ -2627,6 +2628,7 @@ fn test_endpoint_detail_string() {
         throughput_last_30m: Some(serde_json::json!({"p50": 42, "p75": 55})),
         supports_implicit_caching: Some(true),
         status: Some(0),
+        supported_parameters: Vec::new(),
     };
     let detail = ep.detail_string();
     assert!(

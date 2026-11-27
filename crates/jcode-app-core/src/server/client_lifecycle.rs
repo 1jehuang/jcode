@@ -1973,8 +1973,12 @@ pub(super) async fn handle_client(
                 handle_set_model(id, model, &agent, &client_event_tx).await;
             }
 
-            Request::SetRoute { id, selection, automatic_failover } => {
-                handle_set_route(id, selection, automatic_failover, &agent, &client_event_tx).await;
+            Request::SetRoute { id, selection, automatic_failover, reasoning_effort } => {
+                handle_set_route(id, selection, automatic_failover, reasoning_effort, &agent, &client_event_tx).await;
+            }
+
+            Request::GetRouteReasoning { id, selection } => {
+                super::provider_control::handle_get_route_reasoning(id, selection, &provider, &agent, &client_event_tx);
             }
 
             Request::SetAgentModel { id, target, model, global } => {

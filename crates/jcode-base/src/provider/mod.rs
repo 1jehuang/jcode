@@ -21,6 +21,7 @@ pub mod gemini;
 mod image_clamp;
 pub mod jcode;
 pub mod models;
+mod picker_reasoning;
 mod multi_provider;
 pub mod openai;
 pub mod openai_request;
@@ -2229,6 +2230,13 @@ impl Provider for MultiProvider {
         // so this orchestrator and every single-runtime provider agree on the
         // spec string. set_model then dispatches it to the right sub-provider.
         self.set_model(&selection.routed_model_spec())
+    }
+
+    fn route_reasoning_options(
+        &self,
+        selection: &RouteSelection,
+    ) -> jcode_provider_core::RouteReasoningOptions {
+        self.picker_reasoning_options(selection)
     }
 
     fn available_models(&self) -> Vec<&'static str> {

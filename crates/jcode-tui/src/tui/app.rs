@@ -356,7 +356,6 @@ struct ModelPickerBuildContext {
     current_provider: String,
     remote_provider_name: Option<String>,
     current_api_method: Option<String>,
-    current_effort: Option<String>,
     recent_authenticated_provider: Option<String>,
 }
 
@@ -1647,6 +1646,8 @@ pub struct App {
     inline_view_state: Option<super::InlineViewState>,
     // Interactive model/provider picker
     inline_interactive_state: Option<super::InlineInteractiveState>,
+    model_effort_picker: Option<inline_interactive::ModelEffortPicker>,
+    pending_manual_route_ack: Option<(u64, String)>,
     // Cached model picker entries. Building these can require hydrating large provider catalogs.
     model_picker_cache: Option<ModelPickerCache>,
     model_picker_catalog_revision: u64,

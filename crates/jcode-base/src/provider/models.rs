@@ -255,6 +255,7 @@ pub fn format_account_model_availability_detail(
 mod model_catalog_state;
 pub(crate) use model_catalog_state::normalize_model_id;
 pub(crate) use model_catalog_state::openai_route_context_limit_resolver;
+pub(super) use model_catalog_state::cached_openai_reasoning_efforts_for_route;
 pub use model_catalog_state::{
     anthropic_catalog_scope_for_route, cached_anthropic_model_ids,
     cached_anthropic_model_ids_for_scope, cached_context_limit_for_model, cached_openai_model_ids,

@@ -185,6 +185,7 @@ pub struct RemoteConnection {
     /// The connected server accepts `Request::ClientFocus`. Learned from its
     /// Pong, so an older server is never sent a request it would reject.
     server_accepts_focus: bool,
+    server_accepts_route_reasoning: bool,
     /// Last (focused, hidden) state reported to this server, if any.
     reported_focus: Option<(bool, bool)>,
     last_account_usage_poll: Option<Instant>,
@@ -383,6 +384,7 @@ impl RemoteConnection {
             protocol_bytes_scanned: 0,
             has_loaded_history: false,
             server_accepts_focus: false,
+            server_accepts_route_reasoning: false,
             reported_focus: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,
@@ -799,6 +801,23 @@ impl RemoteConnection {
         {
             self.server_accepts_focus = true;
         }
+        self.server_accepts_route_reasoning |= capabilities
+            .iter()
+            .any(|capability| capability == crate::protocol::ROUTE_REASONING_CAPABILITY);
+    }
+
+    pub fn supports_route_reasoning(&self) -> bool {
+        self.server_accepts_route_reasoning
+    }
+
+    pub async fn request_route_reasoning(
+        &mut self,
+        selection: crate::provider::RouteSelection,
+    ) -> Result<u64> {
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        self.send_request(Request::GetRouteReasoning { id, selection }).await?;
+        Ok(id)
     }
 
     /// Tell the server whether this window has focus, and whether an
@@ -974,11 +993,20 @@ impl RemoteConnection {
         &mut self,
         selection: crate::provider::RouteSelection,
     ) -> Result<u64> {
+        self.set_route_with_effort(selection, None).await
+    }
+
+    pub async fn set_route_with_effort(
+        &mut self,
+        selection: crate::provider::RouteSelection,
+        reasoning_effort: Option<String>,
+    ) -> Result<u64> {
         let id = self.next_request_id;
         let request = Request::SetRoute {
             id,
             selection,
             automatic_failover: false,
+            reasoning_effort,
         };
         self.next_request_id += 1;
         self.send_request(request).await?;
@@ -996,6 +1024,7 @@ impl RemoteConnection {
             id,
             selection,
             automatic_failover: true,
+            reasoning_effort: None,
         })
         .await?;
         Ok(id)
@@ -1382,6 +1411,7 @@ impl RemoteConnection {
             protocol_bytes_scanned: 0,
             has_loaded_history: false,
             server_accepts_focus: false,
+            server_accepts_route_reasoning: false,
             reported_focus: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,
