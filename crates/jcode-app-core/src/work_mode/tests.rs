@@ -102,6 +102,8 @@ enum MockReply {
 }
 
 struct MockWorkProvider {
+    name: &'static str,
+    display: String,
     routes: Vec<ModelRoute>,
     selected: std::sync::Mutex<RouteSelection>,
     replies: Arc<std::sync::Mutex<HashMap<String, VecDeque<MockReply>>>>,
@@ -112,12 +114,20 @@ struct MockWorkProvider {
 impl MockWorkProvider {
     fn new(routes: Vec<ModelRoute>, initial: &ModelRoute) -> Self {
         Self {
+            name: "mock",
+            display: "mock".into(),
             routes,
             selected: std::sync::Mutex::new(RouteSelection::from_model_route(initial)),
             replies: Arc::new(std::sync::Mutex::new(HashMap::new())),
             seen_requests: Arc::new(std::sync::Mutex::new(Vec::new())),
             context_windows: HashMap::new(),
         }
+    }
+
+    fn with_identity(mut self, name: &'static str, display: &str) -> Self {
+        self.name = name;
+        self.display = display.into();
+        self
     }
 
     fn push_reply(&self, route: &ModelRoute, reply: MockReply) {
@@ -186,7 +196,11 @@ impl Provider for MockWorkProvider {
     }
 
     fn name(&self) -> &str {
-        "mock"
+        self.name
+    }
+
+    fn display_name(&self) -> String {
+        self.display.clone()
     }
 
     fn model(&self) -> String {
@@ -215,6 +229,8 @@ impl Provider for MockWorkProvider {
 
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
+            name: self.name,
+            display: self.display.clone(),
             routes: self.routes.clone(),
             selected: std::sync::Mutex::new(self.selected.lock().unwrap().clone()),
             replies: Arc::clone(&self.replies),
@@ -936,5 +952,48 @@ async fn max_handoffs_and_token_budget_bound_failover_loops() {
     assert_eq!(seen.len(), 2);
     assert!(!seen.iter().any(|(sel, _)| sel == &super::routing::selector(&w3)));
 
+    let _ = std::fs::remove_file(state_path(&session_id).unwrap());
+}
+
+/// Regression: the live Antigravity catalog publishes `api_method = "https"`,
+/// so starting Multi-Agent on an Antigravity model must resolve the current
+/// serving route instead of failing with "no exact catalog route".
+#[test]
+fn antigravity_default_lead_resolves_live_catalog_route() {
+    let lead = ModelRoute {
+        model: "gemini-4-hydrogen-high".into(),
+        provider: "Antigravity".into(),
+        api_method: "https".into(),
+        available: true,
+        detail: String::new(),
+        cheapness: None,
+        usage: None,
+    };
+    let low = ModelRoute {
+        model: "gemini-4-hydrogen-low".into(),
+        ..lead.clone()
+    };
+    let mock = Arc::new(
+        MockWorkProvider::new(vec![low, lead.clone()], &lead)
+            .with_identity("antigravity", "Antigravity"),
+    );
+
+    let session_id = format!("test-antigravity-{}", uuid::Uuid::new_v4());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (turn, provider) = Turn::begin(
+        &session_id,
+        config(WorkMode::Multi),
+        mock,
+        None,
+        None,
+        tx,
+    )
+    .expect("Antigravity default lead must resolve its live catalog route");
+
+    assert_eq!(
+        turn.active_lead_route(),
+        "https::antigravity:gemini-4-hydrogen-high"
+    );
+    assert_eq!(provider.model(), "gemini-4-hydrogen-high");
     let _ = std::fs::remove_file(state_path(&session_id).unwrap());
 }
