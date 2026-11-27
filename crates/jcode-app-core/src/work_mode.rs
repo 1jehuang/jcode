@@ -388,7 +388,7 @@ pub(crate) struct WorkModeTool;
 #[async_trait::async_trait]
 impl Tool for WorkModeTool {
     fn name(&self) -> &str { "work_mode" }
-    fn description(&self) -> &str { "Multi-Agent Lead control. Plan gates, delegate bounded proposals, review real diffs, integrate, and finish only with passing gates; implement directly for simple work." }
+    fn description(&self) -> &str { "Multi-Agent Lead: plan gates, delegate, review, integrate, finish." }
     fn parameters_schema(&self) -> Value {
         json!({"type":"object", "properties":{
             "action":{"type":"string","enum":["status","plan","delegate","wait","inspect","review","integrate","retry","cancel","finish","activity"]},
