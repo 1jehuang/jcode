@@ -1098,16 +1098,10 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         .unwrap_or_else(|| app.provider_name());
     let agent_mode = if app.is_replay() {
         "Replay"
-    } else if let Some(effort) = data.reasoning_effort.as_deref() {
-        if crate::prompt::is_swarm_effort(effort) {
-            "Swarm"
-        } else {
-            crate::tui::app::effort_display_label(effort)
-        }
     } else {
-        "Default"
+        agent_mode_label(data.reasoning_effort.as_deref())
     };
-    let active_agent_count = app.active_swarm_agent_count();
+    let active_agent_count = data.active_agents;
     let facts = OverscrollFacts {
         agent_status: Some(AgentStatusFact {
             mode: agent_mode.to_string(),
@@ -1165,9 +1159,13 @@ pub(crate) fn preview_overscroll_line_for_host(
     host: Option<&str>,
 ) -> Line<'static> {
     let facts = OverscrollFacts {
-        // Historical previews deliberately do not borrow the live session's
-        // worker count or mode. Only the active TUI status line owns this fact.
-        agent_status: None,
+        // Historical previews know the persisted mode (from the effort), but
+        // no live worker count. `None` renders the mode without a fabricated
+        // number; the active TUI fills `active_agents` from its live snapshot.
+        agent_status: Some(AgentStatusFact {
+            mode: agent_mode_label(data.reasoning_effort.as_deref()).to_string(),
+            active_count: data.active_agents,
+        }),
         machine: host
             .filter(|host| !host.trim().is_empty())
             .map(str::to_owned),
@@ -1215,7 +1213,8 @@ const OVERSCROLL_MODEL_PINK: Color = Color::Rgb(255, 135, 200);
 #[derive(Clone)]
 struct AgentStatusFact {
     mode: String,
-    active_count: usize,
+    /// `None` = unknown (historical preview); `Some(0)` is a measured zero.
+    active_count: Option<usize>,
 }
 
 /// Raw facts for the overscroll status line, before width fitting.
@@ -1409,6 +1408,17 @@ fn overscroll_fact_spans(
     out
 }
 
+/// Display name for the current agent execution mode, derived from the live
+/// reasoning-effort state. Swarm is Jcode's parallel-agent mode; other efforts
+/// keep their own labels so chrome never invents a mode the runtime is not in.
+fn agent_mode_label(effort: Option<&str>) -> &str {
+    match effort {
+        Some(effort) if crate::prompt::is_swarm_effort(effort) => "Swarm",
+        Some(effort) => crate::tui::app::effort_display_label(effort),
+        None => "Default",
+    }
+}
+
 /// Render the permanent Agent Mode badge at a given verbosity. The badge is
 /// fitted separately from the session facts so narrow terminals can drop
 /// secondary facts without ever dropping the mode or active-agent count.
@@ -1417,20 +1427,33 @@ fn overscroll_agent_spans(status: &AgentStatusFact, level: u8) -> Vec<Span<'stat
     let count = status.active_count;
     let mode_style = Style::default().fg(rgb(120, 200, 255)).bold();
     let muted = Style::default().fg(rgb(140, 140, 150));
+    let active_suffix = count.map(|count| format!(" · {count} active"));
+    let compact_suffix = count.map(|count| format!(" · {count}"));
     match level {
-        0 => vec![
-            Span::styled("Agent Mode: ", muted),
-            Span::styled(mode.clone(), mode_style),
-            Span::styled(format!(" · {count} active"), muted),
-        ],
-        1 => vec![
-            Span::styled(mode.clone(), mode_style),
-            Span::styled(format!(" · {count} active"), muted),
-        ],
-        2 => vec![
-            Span::styled(mode.clone(), mode_style),
-            Span::styled(format!(" · {count}"), muted),
-        ],
+        0 => {
+            let mut spans = vec![
+                Span::styled("Agent Mode: ", muted),
+                Span::styled(mode.clone(), mode_style),
+            ];
+            if let Some(suffix) = active_suffix {
+                spans.push(Span::styled(suffix, muted));
+            }
+            spans
+        }
+        1 => {
+            let mut spans = vec![Span::styled(mode.clone(), mode_style)];
+            if let Some(suffix) = active_suffix {
+                spans.push(Span::styled(suffix, muted));
+            }
+            spans
+        }
+        2 => {
+            let mut spans = vec![Span::styled(mode.clone(), mode_style)];
+            if let Some(suffix) = compact_suffix {
+                spans.push(Span::styled(suffix, muted));
+            }
+            spans
+        }
         _ => {
             let initial = match mode.as_str() {
                 "Swarm" => "S",
@@ -1438,7 +1461,11 @@ fn overscroll_agent_spans(status: &AgentStatusFact, level: u8) -> Vec<Span<'stat
                 "Default" => "·",
                 other => other.get(..1).unwrap_or("·"),
             };
-            vec![Span::styled(format!("{initial}{count}"), mode_style)]
+            let label = match count {
+                Some(count) => format!("{initial}{count}"),
+                None => initial.to_string(),
+            };
+            vec![Span::styled(label, mode_style)]
         }
     }
 }

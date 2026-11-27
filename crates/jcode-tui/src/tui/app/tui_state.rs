@@ -1474,6 +1474,7 @@ impl crate::tui::TuiState for App {
                 provider_name: self.remote_provider_name.clone(),
                 session_name: self.session.short_name.clone(),
                 working_dir: self.session.working_dir.clone(),
+                active_agents: Some(self.active_swarm_agent_count()),
                 historical_context: true,
                 ..Default::default()
             };
@@ -1813,6 +1814,7 @@ impl crate::tui::TuiState for App {
             // Memory remains available through commands and tools, but no longer
             // occupies a dedicated info widget.
             memory_info: None,
+            active_agents: Some(self.active_swarm_agent_count()),
             swarm_info,
             background_info,
             usage_info,

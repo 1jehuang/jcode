@@ -84,6 +84,7 @@ fn agent_mode_badge_stays_visible_on_narrow_bottom_status_bars() {
     crate::tui::info_widget::clear_widget_placements_for_tests();
     let mut state = fact_test_state(String::new(), false);
     state.info_widget_data.reasoning_effort = Some("swarm".to_string());
+    state.info_widget_data.active_agents = Some(2);
     state.swarm_members = vec![
         strip_member("s1", "researcher", "running"),
         strip_member("s2", "reviewer", "thinking"),
@@ -111,6 +112,7 @@ fn bottom_status_line_always_shows_agent_mode_and_live_active_worker_count() {
 
     let mut state = fact_test_state(String::new(), false);
     state.info_widget_data.reasoning_effort = Some("swarm".to_string());
+    state.info_widget_data.active_agents = Some(2);
     state.swarm_members = vec![
         strip_member("s1", "researcher", "running"),
         strip_member("s2", "reviewer", "thinking"),
@@ -127,6 +129,7 @@ fn bottom_status_line_always_shows_agent_mode_and_live_active_worker_count() {
     // Runtime state changes repaint the same always-visible status row without
     // requiring a keypress or model call.
     state.info_widget_data.reasoning_effort = Some("high".to_string());
+    state.info_widget_data.active_agents = Some(1);
     state.swarm_members[0].status = "completed".to_string();
     let row = overscroll_line_row(&state, 200);
     assert!(row.contains("Agent Mode: High"), "{row}");

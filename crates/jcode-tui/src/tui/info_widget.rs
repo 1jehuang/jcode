@@ -686,6 +686,10 @@ pub struct InfoWidgetData {
     pub context_limit: Option<usize>,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
+    /// Active owned-worker count for compact chrome. `None` means a historical
+    /// preview cannot know the live worker state; `Some(0)` is a real
+    /// measurement, not an unknown.
+    pub active_agents: Option<usize>,
     pub service_tier: Option<String>,
     /// Initial remote runtime metadata has not arrived yet. Cleared by the owner
     /// once the initial snapshot is applied, never inferred from missing values.
