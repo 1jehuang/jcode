@@ -711,6 +711,15 @@ fn apply_login_provider_profile_env_preserves_compatible_profile_for_auto_spawn(
         "JCODE_OPENROUTER_TRANSPORT_STATE",
         "JCODE_OPENROUTER_ALLOW_NO_AUTH",
         "JCODE_OPENROUTER_STATIC_MODELS",
+        // apply_openai_compatible_profile_env_impl also clears these before
+        // reapplying the profile; they must be restored with the rest.
+        "JCODE_OPENROUTER_MODEL_CATALOG",
+        "JCODE_OPENROUTER_MODEL",
+        "JCODE_OPENROUTER_AUTH_HEADER",
+        "JCODE_OPENROUTER_AUTH_HEADER_NAME",
+        "JCODE_OPENROUTER_DYNAMIC_BEARER_PROVIDER",
+        "JCODE_OPENROUTER_PROVIDER",
+        "JCODE_OPENROUTER_NO_FALLBACK",
         "JCODE_PROVIDER_PROFILE_ACTIVE",
         "JCODE_PROVIDER_PROFILE_NAME",
         "JCODE_NAMED_PROVIDER_PROFILE",
@@ -803,10 +812,21 @@ async fn init_provider_for_ollama_reapplies_local_compat_runtime_env_after_disab
         "JCODE_RUNTIME_PROVIDER",
         "JCODE_INITIAL_PROVIDER_EXPLICIT",
         "JCODE_ACTIVE_PROVIDER",
+        "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_PROVIDER_PROFILE_NAME",
+        "JCODE_NAMED_PROVIDER_PROFILE",
     ]
     .iter()
     .map(|k| (k.to_string(), jcode_env::var(k).ok()))
     .collect();
+
+    for key in [
+        "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_PROVIDER_PROFILE_NAME",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+    ] {
+        crate::env::remove_var(key);
+    }
 
     crate::env::set_var("JCODE_HOME", dir.path());
     crate::subscription_catalog::apply_runtime_env();
@@ -993,15 +1013,17 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
         "JCODE_OPENROUTER_API_BASE",
         "JCODE_OPENROUTER_API_KEY_NAME",
         "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+        "JCODE_OPENROUTER_DEFAULT_MODEL",
         "JCODE_OPENROUTER_STATIC_MODELS",
         "JCODE_OPENROUTER_MODEL",
+        "JCODE_OPENROUTER_MODEL_CATALOG",
         "JCODE_OPENROUTER_CACHE_NAMESPACE",
         "JCODE_OPENROUTER_PROVIDER_FEATURES",
         "JCODE_OPENROUTER_TRANSPORT_STATE",
-        "JCODE_NAMED_PROVIDER_PROFILE",
         "JCODE_PROVIDER_PROFILE",
         "JCODE_PROVIDER_PROFILE_NAME",
         "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_NAMED_PROVIDER_PROFILE",
     ]
     .iter()
     .map(|k| (k.to_string(), jcode_env::var(k).ok()))
@@ -1010,9 +1032,26 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
     // leave the scrubbed provider env missing, which would change later
     // tests' settings.
     let _restore = SavedEnvRestore(saved);
+    // The dev shell can export real keys for OpenAI-compatible profiles
+    // (NVIDIA, Fireworks, Together, ...). Auto detection would treat any of
+    // them as direct credentials, so save and clear every catalog profile's
+    // key env for the duration of this test.
+    let compat_key_envs: Vec<String> = provider_catalog::openai_compatible_profiles()
+        .iter()
+        .map(|profile| profile.api_key_env.to_string())
+        .collect();
+    let saved_compat_keys: Vec<(String, Option<String>)> = compat_key_envs
+        .iter()
+        .map(|k| (k.clone(), std::env::var(k).ok()))
+        .collect();
 
     crate::env::set_var("JCODE_HOME", dir.path());
     crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+    // A previously cached config (from another test or the ambient shell)
+    // can carry a `default_provider` named profile with credentials, which
+    // would make auto init succeed instead of failing. The temp home has no
+    // config, so drop the cached one.
+    crate::config::invalidate_config_cache();
     for key in [
         "JCODE_DEFERRED_AUTH_BOOTSTRAP",
         "ANTHROPIC_API_KEY",
@@ -1031,17 +1070,22 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
         "JCODE_OPENROUTER_API_BASE",
         "JCODE_OPENROUTER_API_KEY_NAME",
         "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+        "JCODE_OPENROUTER_DEFAULT_MODEL",
         "JCODE_OPENROUTER_STATIC_MODELS",
         "JCODE_OPENROUTER_MODEL",
+        "JCODE_OPENROUTER_MODEL_CATALOG",
         "JCODE_OPENROUTER_CACHE_NAMESPACE",
         "JCODE_OPENROUTER_PROVIDER_FEATURES",
         "JCODE_OPENROUTER_TRANSPORT_STATE",
-        "JCODE_NAMED_PROVIDER_PROFILE",
         "JCODE_PROVIDER_PROFILE",
         "JCODE_PROVIDER_PROFILE_NAME",
         "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_NAMED_PROVIDER_PROFILE",
         "JCODE_INITIAL_PROVIDER_EXPLICIT",
     ] {
+        crate::env::remove_var(key);
+    }
+    for key in &compat_key_envs {
         crate::env::remove_var(key);
     }
 
@@ -1114,6 +1158,13 @@ impl Drop for SavedEnvRestore {
             }
         }
         crate::config::invalidate_config_cache();
+    }
+    for (key, value) in saved_compat_keys {
+        if let Some(value) = value {
+            crate::env::set_var(&key, value);
+        } else {
+            crate::env::remove_var(&key);
+        }
     }
 }
 
