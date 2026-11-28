@@ -19,7 +19,7 @@ impl BrowserFixture {
     fn with_temp(guard: std::sync::MutexGuard<'static, ()>, temp: tempfile::TempDir) -> Self {
         let previous_home = jcode_env::var_os("JCODE_HOME");
         let previous_session = jcode_env::var_os("BROWSER_SESSION");
-
+ (fix: isolate master test environment)
         // macOS temp paths can start with /var, a symlink to /private/var.
         // Private cloud environment state deliberately rejects symlink ancestors,
         // so pass the real fixture root rather than weakening that guard.
@@ -202,17 +202,15 @@ async fn browser_session_stalled_startup_keeps_healthy_calls_and_workers_respons
         .unwrap();
 
     // The external watchdog bounds failures even if all Tokio workers block.
-    // The arm wait is itself bounded so a wedge still releases the daemons
-    // instead of hanging the suite; the 3s release still only counts from arm.
+    // It is armed only once the measured window starts, so the 3s release
+    // cannot fire inside that window and hide a genuinely stalled healthy
+    // call behind setup and startup-poll time.
     let release_path = fixture.temp.path().join("release");
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let watchdog = std::thread::spawn(move || {
-        if arm_rx.recv_timeout(Duration::from_secs(30)).is_ok() {
-            let _ = release_rx.recv_timeout(Duration::from_secs(3));
-            std::fs::write(release_path, "ready").unwrap();
-        } else {
-            std::fs::write(release_path, "wedged").unwrap();
-        }
+        let _ = arm_rx.recv();
+        let _ = release_rx.recv_timeout(Duration::from_secs(3));
+        std::fs::write(release_path, "ready").unwrap();
     });
     let started = Instant::now();
     let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(5));
@@ -248,7 +246,7 @@ async fn browser_session_stalled_startup_keeps_healthy_calls_and_workers_respons
     // still make progress. Daemon-start observation time above is scheduling
     // noise under parallel load, not a stall, so it stays outside the window.
     let started = Instant::now();
-    let _ = arm_tx.send(());
+    arm_tx.send(()).unwrap();
     let healthy = tokio::spawn(async move {
         firefox_run_bridge_command("getActiveTab", json!({}), Some("chrome"), &healthy_ctx).await
     });
