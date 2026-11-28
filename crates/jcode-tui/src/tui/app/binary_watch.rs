@@ -23,6 +23,9 @@ pub(super) fn rearm() {
 }
 
 pub(super) fn ensure_started() {
+    // The Linux watcher setup below is the function tail on every target; an
+    // early `return;` here would become a needless_return lint where the cfg
+    // block compiles away, so invert the guard instead.
     if !STARTED.swap(true, Ordering::AcqRel) {
         #[cfg(all(target_os = "linux", not(test)))]
         {
