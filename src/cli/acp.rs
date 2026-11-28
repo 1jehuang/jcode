@@ -464,6 +464,7 @@ impl AcpRuntime {
             "session/prompt" => self.handle_session_prompt(message).await?,
             "session/cancel" => self.handle_session_cancel(message).await?,
             "session/close" => self.handle_session_close(message).await?,
+            "session/fork" => self.handle_session_fork(message).await?,
             "session/set_config_option" => self.handle_set_config_option(message).await?,
             "session/set_model" => {
                 self.handle_compat_config_option(
@@ -725,6 +726,103 @@ impl AcpRuntime {
             let _ = session.send(&Request::Cancel { id: cancel_id }).await;
         }
         self.write_result(id, json!({})).await?;
+        Ok(())
+    }
+
+    async fn handle_session_fork(&self, message: JsonRpcMessage) -> Result<()> {
+        let Some(id) = message.id else {
+            return Ok(());
+        };
+        let session_id = match required_session_id(&message.params) {
+            Ok(session_id) => session_id,
+            Err(err) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
+                    .await?;
+                return Ok(());
+            }
+        };
+        if let Err(err) = validate_session_fork_params(&message.params) {
+            self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
+                .await?;
+            return Ok(());
+        }
+        // The persisted snapshot is authoritative: a chat may still be writing its
+        // current turn, and a fork must copy a saved conversation, never half of one.
+        let working_dir = match optional_absolute_cwd(&message.params) {
+            Ok(cwd) => cwd.map(|cwd| cwd.to_string_lossy().into_owned()),
+            Err(err) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
+                    .await?;
+                return Ok(());
+            }
+        };
+        let forked = tokio::task::spawn_blocking(move || {
+            let (child_id, _name) =
+                crate::server::fork_session(&session_id, working_dir.as_deref())?;
+            // ACP forks are active on the requesting connection, so the attach below
+            // needs the copy's saved directory when the client omitted `cwd`.
+            let cwd = crate::session::Session::load(&child_id)?.working_dir;
+            anyhow::Ok((child_id, cwd))
+        })
+        .await
+        .map_err(|err| err.to_string())
+        .and_then(|result| result.map_err(|err| format!("{err:#}")));
+        match forked {
+            Ok((child_id, child_cwd)) => {
+                let cwd = child_cwd
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| {
+                        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+                    });
+                match self
+                    .attach_existing_session(child_id.clone(), cwd, false)
+                    .await
+                {
+                    Ok(session) => {
+                        // A fork must stay addressable by the id just returned. If the
+                        // daemon attached a different (for example transient) session,
+                        // the client would resume a conversation that never reached disk.
+                        if session.session_id != child_id {
+                            self.write_error_value(
+                                id,
+                                JSONRPC_INTERNAL_ERROR,
+                                format!(
+                                    "Fork attached as '{}', expected '{child_id}'",
+                                    session.session_id
+                                ),
+                            )
+                            .await?;
+                            return Ok(());
+                        }
+                        let state = session.ui_state.lock().await.clone();
+                        self.sessions
+                            .lock()
+                            .await
+                            .insert(child_id.clone(), Arc::new(session));
+                        let mut result = json!({ "sessionId": child_id });
+                        insert_session_configuration(&mut result, &state);
+                        self.write_result(id, result).await?;
+                        self.write_available_commands(&child_id).await?;
+                    }
+                    Err(err) => {
+                        self.write_error_value(
+                            id,
+                            JSONRPC_INTERNAL_ERROR,
+                            format!("Could not activate forked session '{child_id}': {err:#}"),
+                        )
+                        .await?;
+                    }
+                }
+            }
+            Err(err) => {
+                self.write_error_value(
+                    id,
+                    JSONRPC_INTERNAL_ERROR,
+                    format!("Could not fork session: {err}"),
+                )
+                .await?;
+            }
+        }
         Ok(())
     }
 
@@ -1807,6 +1905,7 @@ fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
         },
         "sessionCapabilities": {
             "close": {},
+            "fork": {},
             "resume": {},
         }
     });
