@@ -17,6 +17,7 @@ fn remote_multiple_known_slash_commands_use_the_local_command_boundary() {
             raw_input: "/help compact /test help".to_string(),
             expanded: "/help compact /test help".to_string(),
             images: vec![],
+            file_chips: vec![],
         },
     ))
     .expect("known built-in slash commands should stay local");
