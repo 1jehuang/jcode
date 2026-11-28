@@ -305,6 +305,32 @@ pub(super) fn render_cloud_widget(data: &InfoWidgetData, inner: Rect) -> Framed 
             .unwrap_or_else(|| "unknown".into()),
         w,
     ));
+    // A short pocket shows the essentials instead: identity, core resources,
+    // connection and session state lead. The workspace path rows and telemetry
+    // tail yield first, because the directories card owns the path listing when
+    // rail space is scarce.
+    let budget = usize::from(inner.height);
+    if budget > 0 && lines.len() > budget {
+        const ESSENTIAL: [usize; 5] = [0, 1, 2, 5, 7];
+        let mut compact: Vec<Line<'static>> = Vec::with_capacity(budget);
+        for &idx in ESSENTIAL.iter() {
+            if compact.len() >= budget {
+                break;
+            }
+            compact.push(lines[idx].clone());
+        }
+        for (idx, line) in lines.iter().enumerate() {
+            if compact.len() >= budget {
+                break;
+            }
+            // Row 4 repeats the RAM/disk facts the resource rows above carry.
+            if ESSENTIAL.contains(&idx) || idx == 4 {
+                continue;
+            }
+            compact.push(line.clone());
+        }
+        lines = compact;
+    }
     Framed::body(lines)
         .title(frame::label("Cloud VM"))
         .footer(frame::dim(format!("probe {probe}")))
@@ -486,10 +512,9 @@ mod tests {
             .find(|p| p.kind == WidgetKind::CloudVm)
             .expect("cloud card fits beside dual Git");
         assert_eq!(cloud.rect.height, 16);
-        assert_eq!(
-            compute_page_layout(&data, 40, 55).max_page_height,
-            super::super::info_widget::changes_section_height(&data) + 1
-        );
+        // Dual git keeps its standalone widget, so the compact Overview
+        // page carries only the cloud summary row.
+        assert_eq!(compute_page_layout(&data, 40, 55).max_page_height, 1);
     }
     #[test]
     fn cloud_capacity_fits_default_width() {

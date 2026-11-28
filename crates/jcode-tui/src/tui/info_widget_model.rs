@@ -3,7 +3,8 @@
 //! The overscroll status line owns the identity facts: model, reasoning
 //! effort, provider, auth method, directory, and branch. This widget never
 //! repeats those. It shows only the runtime facts the line has no room for:
-//! the OpenAI service tier, the upstream route, and live throughput.
+//! the OpenAI service tier, the upstream route, the transport, live
+//! throughput, and which session/swarm this is.
 
 use super::InfoWidgetData;
 use super::frame::{self, Framed};
@@ -16,13 +17,52 @@ pub(super) fn runtime_height(data: &InfoWidgetData) -> u16 {
     runtime_frame_rows(data).0.len() as u16
 }
 
-/// Content rows in the unframed overview, which retains every runtime fact.
-pub(super) fn overview_runtime_height(data: &InfoWidgetData) -> u16 {
-    runtime_rows(data).len() as u16
+/// Runtime facts the Overview's Models section carries: the identity rows
+/// only. Tier, live tok/s, and session identity moved to dedicated Overview
+/// sections (tier row, session-spend row, session-identity row), so they are
+/// filtered out here instead of rendering twice. Startup chrome placeholders
+/// (empty icon, "Loading…") are dropped too: the pending reservation lives
+/// in the tier and identity rows, not the models section.
+const OVERVIEW_EXCLUDED_ROW_ICONS: [&str; 3] = ["⚡", "⏱", "◆"];
+
+fn overview_model_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
+    runtime_rows(data)
+        .into_iter()
+        .filter(|row| !row.icon.is_empty() && !OVERVIEW_EXCLUDED_ROW_ICONS.contains(&row.icon))
+        .collect()
+}
+
+/// Overview Models section: model rows only, no border, wrapped not
+/// truncated.
+pub(super) fn render_model_info_overview(data: &InfoWidgetData, inner: Rect) -> Vec<Line<'static>> {
+    let max_len = inner.width.saturating_sub(2) as usize;
+    overview_model_rows(data)
+        .into_iter()
+        .flat_map(|row| row.into_wrapped_lines(max_len))
+        .collect()
+}
+
+/// Overview rows used by the Models section, mirroring
+/// [`render_model_info_overview`]. Width-aware for wrapped rows.
+pub(crate) fn overview_models_height(data: &InfoWidgetData, width: u16) -> u16 {
+    let max_len = width.saturating_sub(2) as usize;
+    overview_model_rows(data)
+        .into_iter()
+        .map(|row| row.into_wrapped_lines(max_len).len() as u16)
+        .sum()
 }
 
 pub(super) fn runtime_has_data(data: &InfoWidgetData) -> bool {
     !runtime_rows(data).is_empty()
+}
+
+/// Whether the runtime rows carry a fact beyond the queue-mode one.
+/// Availability counting treats queue mode as its own section (it rides
+/// the Models section visually but is a distinct fact), so the runtime
+/// bucket must not light up for the queue row alone. The ◆ session-identity
+/// row stays in this bucket: it is a runtime fact like the model rows.
+pub(super) fn runtime_has_data_beyond_queue(data: &InfoWidgetData) -> bool {
+    runtime_rows(data).iter().any(|row| row.icon != "⏳")
 }
 
 /// Keep a distinct runtime fact on the border without duplicating body facts.
@@ -30,36 +70,55 @@ pub(super) fn render_model_widget(data: &InfoWidgetData, inner: Rect) -> Framed 
     let max_len = inner.width as usize;
     let (rows, footer) = runtime_frame_rows(data);
     let lines = rows.into_iter().map(|row| row.into_line(max_len)).collect();
-    let framed = Framed::body(lines).title(frame::label("Runtime"));
-    match footer {
-        Some(footer) => framed.footer_right(footer.into_line(max_len)),
-        None => framed,
-    }
+    Framed::body(lines)
+        .title(frame::label("Runtime"))
+        .footer_right(footer.into_line(max_len))
 }
 
-/// Overview section: every runtime fact as a row, no border.
+/// Overview section: every runtime fact as a row, no border. Long rows wrap
+/// onto continuation lines instead of truncating, so no field is cut off.
+/// Full runtime rows for tests: the Overview now renders the identity rows
+/// through `render_model_info_overview`, so this full-facts renderer has no
+/// production caller.
+#[cfg(test)]
 pub(super) fn render_model_info(data: &InfoWidgetData, inner: Rect) -> Vec<Line<'static>> {
     let max_len = inner.width.saturating_sub(2) as usize;
     runtime_rows(data)
         .into_iter()
-        .map(|row| row.into_line(max_len))
+        .flat_map(|row| row.into_wrapped_lines(max_len))
         .collect()
 }
 
+const TPS_ICON: &str = "⏱";
+
 /// Only move a fact when another nonempty fact remains, never a startup spacer.
 /// The overview still uses the complete, unchanged runtime row list.
-fn runtime_frame_rows(data: &InfoWidgetData) -> (Vec<RuntimeRow>, Option<RuntimeRow>) {
+fn runtime_frame_rows(data: &InfoWidgetData) -> (Vec<RuntimeRow>, RuntimeRow) {
     let mut rows = runtime_rows(data);
     if rows.iter().filter(|row| !row.text.is_empty()).count() > 1 {
-        let index = ["⚡", "☁"]
+        let index = [TPS_ICON, "↔", "⚡", "◆", "☁"]
             .iter()
             .find_map(|icon| rows.iter().position(|row| row.icon == *icon));
         if let Some(index) = index {
             let footer = rows.remove(index);
-            return (rows, Some(footer));
+            return (rows, footer);
         }
     }
-    (rows, None)
+    let has_tps = rows.iter().any(|row| row.icon == TPS_ICON);
+    let footer = RuntimeRow {
+        icon: if has_tps { "↔" } else { TPS_ICON },
+        icon_color: rgb(140, 180, 255),
+        text: if has_tps {
+            "transport n/a".into()
+        } else if data.startup_runtime_pending {
+            "tok/s pending".into()
+        } else {
+            "tok/s n/a".into()
+        },
+        text_color: rgb(140, 140, 150),
+        wrap: true,
+    };
+    (rows, footer)
 }
 
 struct RuntimeRow {
@@ -67,6 +126,22 @@ struct RuntimeRow {
     icon_color: Color,
     text: String,
     text_color: Color,
+    /// Chrome placeholders (startup "Loading…" slots) truncate instead of
+    /// wrapping: they are transient filler, and repo TUI style keeps UI chrome
+    /// on one row.
+    wrap: bool,
+}
+
+impl Default for RuntimeRow {
+    fn default() -> Self {
+        Self {
+            icon: "",
+            icon_color: Color::Reset,
+            text: String::new(),
+            text_color: Color::Reset,
+            wrap: true,
+        }
+    }
 }
 
 impl RuntimeRow {
@@ -87,12 +162,126 @@ impl RuntimeRow {
         };
         jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, max_len)
     }
+
+    /// Same row, wrapped onto continuation lines instead of truncated. The
+    /// icon rides the first line; continuation lines are indented under it so
+    /// a wrapped row reads as one fact. A single source for render and height
+    /// mirrors keeps them in lockstep.
+    fn into_wrapped_lines(self, max_len: usize) -> Vec<Line<'static>> {
+        let line = if self.icon.is_empty() {
+            Line::from(Span::styled(
+                self.text,
+                Style::default().fg(self.text_color),
+            ))
+        } else {
+            Line::from(vec![
+                Span::styled(
+                    format!("{} ", self.icon),
+                    Style::default().fg(self.icon_color),
+                ),
+                Span::styled(self.text, Style::default().fg(self.text_color)),
+            ])
+        };
+        if max_len == 0 {
+            // Match the single-row path: a zero-width column still renders
+            // one (empty) row, so render and height stay in lockstep.
+            return vec![jcode_tui_render::truncate_line_with_ellipsis_to_width(
+                &line, 0,
+            )];
+        }
+        if !self.wrap {
+            return vec![jcode_tui_render::truncate_line_with_ellipsis_to_width(
+                &line, max_len,
+            )];
+        }
+        crate::tui::markdown::wrap_line(line, max_len)
+    }
 }
 
 fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
     let accent = rgb(140, 180, 255);
     let muted = rgb(140, 140, 150);
     let mut rows = Vec::new();
+
+    // Selected (default) model + effort first: the primary identity of the
+    // session. The home icon marks the default model the session runs on;
+    // the status line shows a shortened form, the panel carries the full name.
+    if let Some(model) = non_empty(data.model.as_deref()) {
+        let mut text = model.to_string();
+        if let Some(effort) = non_empty(data.reasoning_effort.as_deref()) {
+            text.push_str(&format!(" · {effort}"));
+        }
+        rows.push(RuntimeRow {
+            icon: "🏠",
+            icon_color: rgb(255, 135, 200),
+            text,
+            text_color: rgb(220, 220, 230),
+            wrap: true,
+        });
+    }
+
+    // Agent model overrides from config. A concrete override always shows;
+    // the explicit "inherit"/"coordinator" sentinels also render (as an
+    // inherit row) so users can verify the setting in the panel, matching
+    // the pickers' "inherit coordinator" entry. Like the memory row below,
+    // the swarm row also appears for an effort-only setting
+    // (`agents.swarm_effort` without `agents.swarm_model`), so users can
+    // verify the worker effort in the panel.
+    if let Some(model) = non_empty(data.swarm_model_override.as_deref()) {
+        let inherited = is_inherit_sentinel(model);
+        let mut text = if inherited {
+            "inherit coordinator".to_string()
+        } else {
+            model.to_string()
+        };
+        if !inherited && let Some(effort) = non_empty(data.swarm_model_effort.as_deref()) {
+            text.push_str(&format!(" · {effort}"));
+        }
+        rows.push(RuntimeRow {
+            icon: "🐝",
+            icon_color: rgb(255, 200, 100),
+            text,
+            text_color: muted,
+            wrap: true,
+        });
+    } else if let Some(effort) = non_empty(data.swarm_model_effort.as_deref()) {
+        rows.push(RuntimeRow {
+            icon: "🐝",
+            icon_color: rgb(255, 200, 100),
+            text: format!("· {effort}"),
+            text_color: muted,
+            wrap: true,
+        });
+    }
+    // The memory row also appears for an effort-only setting
+    // (`agents.memory_effort` without a model override), so users can
+    // verify the sidecar effort in the panel.
+    if let Some(model) = non_empty(data.memory_model_override.as_deref()) {
+        let inherited = is_inherit_sentinel(model);
+        let mut text = if inherited {
+            "inherit coordinator".to_string()
+        } else {
+            model.to_string()
+        };
+        if !inherited && let Some(effort) = non_empty(data.memory_model_effort.as_deref()) {
+            text.push_str(&format!(" · {effort}"));
+        }
+        rows.push(RuntimeRow {
+            icon: "🧠",
+            icon_color: rgb(200, 150, 255),
+            text,
+            text_color: muted,
+            wrap: true,
+        });
+    } else if let Some(effort) = non_empty(data.memory_model_effort.as_deref()) {
+        rows.push(RuntimeRow {
+            icon: "🧠",
+            icon_color: rgb(200, 150, 255),
+            text: format!("· {effort}"),
+            text_color: muted,
+            wrap: true,
+        });
+    }
 
     let is_openai = data
         .provider_name
@@ -108,6 +297,7 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
                 format!("{tier} tier")
             },
             text_color: rgb(200, 140, 255),
+            wrap: true,
         });
     }
 
@@ -117,10 +307,65 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
             icon_color: accent,
             text: format!("via {upstream}"),
             text_color: rgb(220, 190, 120),
+            wrap: true,
         });
     }
 
-    // The initial remote snapshot normally supplies the tier row.
+    if let Some(connection) = non_empty(data.connection_type.as_deref()) {
+        rows.push(RuntimeRow {
+            icon: "↔",
+            icon_color: accent,
+            text: connection.to_lowercase(),
+            text_color: muted,
+            wrap: true,
+        });
+    }
+
+    // Queue mode only changes behavior while it is on, so the row appears
+    // for Some(true) and not for the default Some(false): the panel carries
+    // active state, and the Overview's Models section counts the row toward
+    // availability only while it renders.
+    if data.queue_mode == Some(true) {
+        rows.push(RuntimeRow {
+            icon: "⏳",
+            icon_color: rgb(255, 193, 7),
+            text: "queue mode on".to_string(),
+            text_color: muted,
+            wrap: true,
+        });
+    }
+
+    if let Some(tps) = data.tokens_per_second
+        && tps.is_finite()
+        && tps > 0.1
+    {
+        rows.push(RuntimeRow {
+            icon: TPS_ICON,
+            icon_color: accent,
+            text: format!("{tps:.0} tok/s"),
+            text_color: muted,
+            wrap: true,
+        });
+    }
+
+    let mut session_parts = Vec::new();
+    if let Some(name) = non_empty(data.session_name.as_deref()) {
+        session_parts.push(name.to_string());
+    }
+    if let Some(sessions) = data.session_count.filter(|n| *n > 1) {
+        session_parts.push(format!("{sessions} sessions"));
+    }
+    if !session_parts.is_empty() {
+        rows.push(RuntimeRow {
+            icon: "◆",
+            icon_color: accent,
+            text: session_parts.join(" · "),
+            text_color: muted,
+            wrap: true,
+        });
+    }
+
+    // The initial remote snapshot normally supplies the tier and session rows.
     // Keep two transient slots so applying it does not push Changes down. Never
     // guess either value, and never retain slots after the owner clears pending.
     if data.startup_runtime_pending {
@@ -134,6 +379,7 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
                     String::new()
                 },
                 text_color: muted,
+                wrap: false,
             });
         }
     }
@@ -143,6 +389,14 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// The "inherit"/"coordinator" sentinels mean the worker takes the
+/// coordinator's model instead of a concrete override. Case-insensitive like
+/// the server's `is_inherit_sentinel` so a hand-edited config still matches.
+fn is_inherit_sentinel(model: &str) -> bool {
+    let trimmed = model.trim();
+    trimmed.eq_ignore_ascii_case("inherit") || trimmed.eq_ignore_ascii_case("coordinator")
 }
 
 fn short_service_tier(service_tier: &str) -> Option<&str> {
@@ -189,20 +443,24 @@ mod tests {
     }
 
     #[test]
-    fn runtime_widget_never_repeats_status_line_identity() {
+    fn runtime_widget_shows_model_and_effort_plus_runtime_detail() {
         let mut d = data();
         d.connection_type = Some("websocket".to_string());
         d.tokens_per_second = Some(61.7);
         let out = text(render_model_widget(&d, Rect::new(0, 0, 30, 8)).all_lines());
-        for owned in ["GPT", "codex", "high", "(hi)", "openai", "OAuth", "jcode"] {
+        // The panel leads with the selected model + effort (user-requested),
+        // then the runtime detail. Identity facts that only the status line
+        // owns (provider name, auth, dir) stay out.
+        for owned in ["openai", "OAuth", "jcode"] {
             assert!(
                 !out.contains(owned),
                 "{owned:?} belongs to the status line: {out}"
             );
         }
+        assert!(out.contains("gpt-5-codex · high"), "{out}");
         assert!(out.contains("fast tier"), "{out}");
-        assert!(!out.contains("websocket"), "{out}");
-        assert!(!out.contains("tok/s"), "{out}");
+        assert!(out.contains("websocket"), "{out}");
+        assert!(out.contains("62 tok/s"), "{out}");
     }
 
     #[test]
@@ -237,30 +495,36 @@ mod tests {
         for tier in [None, Some("off"), Some("default")] {
             let mut d = data();
             d.service_tier = tier.map(str::to_string);
-            assert!(!runtime_has_data(&d), "tier {tier:?}");
+            // The selected model row always renders, so the widget has data;
+            // the tier row must not.
+            assert!(runtime_has_data(&d), "tier {tier:?}");
+            let out = text(render_model_widget(&d, Rect::new(0, 0, 30, 8)).all_lines());
+            assert!(!out.contains("tier"), "tier {tier:?}: {out}");
         }
     }
 
     #[test]
-    fn identity_only_session_has_no_runtime_widget() {
+    fn identity_only_session_renders_just_the_model_row() {
         let mut d = data();
         d.service_tier = None;
-        assert!(!runtime_has_data(&d));
-        assert_eq!(runtime_height(&d), 0);
+        // With no runtime detail, the selected model + effort row still
+        // renders: the panel always shows what model the session runs on.
+        assert_eq!(runtime_height(&d), 1);
     }
 
     #[test]
     fn footer_moves_facts_once_and_preserves_overview() {
-        for (upstream, tps, expected) in [
-            (Some("fireworks"), None, "fast tier"),
-            (Some("fireworks"), Some(61.7), "fast tier"),
+        for (connection, tps, session, expected) in [
+            (Some("websocket"), None, None, "websocket"),
+            (None, None, Some("sauropod"), "fast tier"),
+            (Some("websocket"), Some(61.7), Some("sauropod"), "62 tok/s"),
         ] {
             let mut d = data();
-            d.upstream_provider = upstream.map(str::to_string);
+            d.connection_type = connection.map(str::to_string);
             d.tokens_per_second = tps;
+            d.session_name = session.map(str::to_string);
             let overview = text(render_model_info(&d, Rect::new(0, 0, 80, 8)));
             let (rows, footer) = runtime_frame_rows(&d);
-            let footer = footer.expect("multiple facts should populate footer");
             assert_eq!(footer.text, expected);
             assert!(!rows.is_empty());
             assert!(rows.iter().all(|row| row.text != expected));
@@ -272,75 +536,191 @@ mod tests {
     }
 
     #[test]
-    fn single_facts_keep_body_without_placeholder_footer() {
-        for icon in ["⚡", "☁"] {
+    fn single_facts_keep_body_and_use_distinct_unavailable_metric() {
+        for icon in ["⚡", "↔", "☁", "◆", TPS_ICON] {
             let mut d = data();
+            d.model = None;
+            d.reasoning_effort = None;
             d.service_tier = (icon == "⚡").then(|| "priority".into());
+            d.connection_type = (icon == "↔").then(|| "websocket".into());
             d.upstream_provider = (icon == "☁").then(|| "fireworks".into());
+            d.session_name = (icon == "◆").then(|| "sauropod".into());
+            d.tokens_per_second = (icon == TPS_ICON).then_some(61.7);
             let (rows, footer) = runtime_frame_rows(&d);
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].icon, icon);
-            assert!(footer.is_none());
+            assert_ne!(footer.icon, icon);
+            assert!(footer.text.ends_with("n/a"));
             assert_eq!(runtime_height(&d), 1);
         }
     }
 
     #[test]
-    fn startup_slots_keep_height_without_placeholder_footer() {
+    fn startup_slots_keep_height_and_report_pending_throughput() {
         for tier in [None, Some("priority")] {
             let mut d = data();
+            d.model = None;
+            d.reasoning_effort = None;
             d.service_tier = tier.map(str::to_string);
             d.startup_runtime_pending = true;
             let (rows, footer) = runtime_frame_rows(&d);
             assert_eq!(rows.len(), 2);
             assert_eq!(runtime_height(&d), 2);
-            assert!(footer.is_none());
+            assert_eq!(footer.text, "tok/s pending");
+            assert!(rows.iter().all(|row| row.text != footer.text));
         }
     }
 
     #[test]
-    fn invalid_throughput_is_omitted_without_placeholder_footer() {
+    fn invalid_throughput_is_unavailable_not_a_live_metric() {
         for tps in [0.0, 0.1, -1.0, f32::NAN, f32::INFINITY] {
             let mut d = data();
+            d.model = None;
+            d.reasoning_effort = None;
             d.tokens_per_second = Some(tps);
             let (rows, footer) = runtime_frame_rows(&d);
             assert_eq!(rows.len(), 1);
-            assert!(footer.is_none());
+            assert_eq!(footer.text, "tok/s n/a");
         }
     }
 
     #[test]
-    fn overview_height_counts_all_facts_including_moved_footer() {
+    fn overview_height_counts_identity_rows_only() {
         let mut d = data();
-        d.upstream_provider = Some("fireworks".into());
+        d.connection_type = Some("websocket".into());
         d.tokens_per_second = Some(61.7);
-        let overview = render_model_info(&d, Rect::new(0, 0, 80, 8));
-        assert_eq!(overview.len() as u16, overview_runtime_height(&d));
-        assert_eq!(overview_runtime_height(&d), runtime_height(&d) + 1);
-        d.startup_runtime_pending = true;
-        d.service_tier = None;
-        d.upstream_provider = None;
-        d.tokens_per_second = None;
+        d.session_name = Some("sauropod".into());
+        // Full-facts render (test-only) keeps every runtime row; the widget
+        // moves the throughput row to its footer, so body and full render
+        // differ.
         assert_eq!(
             render_model_info(&d, Rect::new(0, 0, 80, 8)).len() as u16,
-            overview_runtime_height(&d)
+            5
         );
-        assert_eq!(overview_runtime_height(&d), 2);
+        assert_eq!(runtime_height(&d), 4);
+        // The Overview's Models section carries the identity rows only:
+        // tier, live throughput, and session facts have their own Overview
+        // sections now.
+        let overview = render_model_info_overview(&d, Rect::new(0, 0, 80, 8));
+        assert_eq!(overview.len() as u16, overview_models_height(&d, 80));
+        assert_eq!(overview_models_height(&d, 80), 2);
+        // Startup placeholders never leak into the Models section: the
+        // "Loading…" reservation lives in the tier and identity rows.
+        d.startup_runtime_pending = true;
+        d.service_tier = None;
+        d.connection_type = None;
+        d.tokens_per_second = None;
+        d.session_name = None;
+        // Two transient slots even when the identity row exists: the remote
+        // snapshot replaces the "Loading…" slot without pushing rows down.
+        assert_eq!(
+            render_model_info(&d, Rect::new(0, 0, 80, 8)).len() as u16,
+            2
+        );
+        assert_eq!(overview_models_height(&d, 80), 1);
     }
 
     #[test]
-    fn height_matches_rendered_rows_and_omits_connection_and_session() {
+    fn height_matches_rendered_rows() {
         let mut d = data();
         d.upstream_provider = Some("fireworks".to_string());
-        d.connection_type = Some("websocket".to_string());
         d.session_name = Some("sauropod".to_string());
         d.session_count = Some(3);
         let framed = render_model_widget(&d, Rect::new(0, 0, 30, 8));
         assert_eq!(framed.lines.len() as u16, runtime_height(&d));
-        let rendered = text(framed.all_lines());
-        assert!(rendered.contains("via fireworks"), "{rendered}");
-        assert!(!rendered.contains("websocket"), "{rendered}");
-        assert!(!rendered.contains("sauropod"), "{rendered}");
-        assert!(!rendered.contains("3 sessions"), "{rendered}");
+        assert!(text(framed.all_lines()).contains("via fireworks"));
+    }
+
+    #[test]
+    fn swarm_and_memory_override_rows_render_when_set() {
+        let mut d = data();
+        d.service_tier = None;
+        d.swarm_model_override = Some("glm-5.2".to_string());
+        d.swarm_model_effort = Some("low".to_string());
+        d.memory_model_override = Some("gemini-3.8-flash".to_string());
+        d.memory_model_effort = Some("none".to_string());
+        let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
+        assert!(out.contains("🐝 glm-5.2 · low"), "{out}");
+        assert!(out.contains("🧠 gemini-3.8-flash · none"), "{out}");
+        // Selected model row plus the two override rows.
+        assert_eq!(runtime_height(&d), 3);
+    }
+
+    #[test]
+    fn memory_effort_only_still_renders_memory_row() {
+        // `agents.memory_effort` without a model override must still show the
+        // memory row, so an effort-only setting is verifiable in the panel.
+        let mut d = data();
+        d.service_tier = None;
+        d.memory_model_effort = Some("low".to_string());
+        let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
+        assert!(out.contains("🧠 · low"), "{out}");
+        assert_eq!(runtime_height(&d), 2);
+    }
+
+    #[test]
+    fn swarm_effort_only_still_renders_swarm_row() {
+        // `agents.swarm_effort` without `agents.swarm_model` must still show
+        // the swarm row, so an effort-only setting is verifiable in the panel
+        // (mirrors the memory row's effort-only branch).
+        let mut d = data();
+        d.service_tier = None;
+        d.swarm_model_effort = Some("low".to_string());
+        let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
+        assert!(out.contains("🐝 · low"), "{out}");
+        // The Overview section renders the same rows via render_model_info.
+        let overview = text(render_model_info(&d, Rect::new(0, 0, 40, 8)));
+        assert!(overview.contains("🐝 · low"), "{overview}");
+        assert_eq!(runtime_height(&d), 2);
+    }
+
+    #[test]
+    fn inherit_sentinels_render_explicit_inherit_rows() {
+        // `agents.swarm_model = "inherit"` (or "coordinator") is an explicit
+        // setting users must be able to verify in the panel, not a silent no-op:
+        // the row renders "inherit coordinator" and drops the effort suffix
+        // (inherited workers use the coordinator's settings wholesale).
+        let mut d = data();
+        d.service_tier = None;
+        d.swarm_model_override = Some(" Inherit ".to_string());
+        d.swarm_model_effort = Some("low".to_string());
+        d.memory_model_override = Some("coordinator".to_string());
+        let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
+        assert!(out.contains("🐝 inherit coordinator"), "{out}");
+        assert!(out.contains("🧠 inherit coordinator"), "{out}");
+        assert!(!out.contains("· low"), "{out}");
+        // The Overview section renders the same rows via render_model_info.
+        let overview = text(render_model_info(&d, Rect::new(0, 0, 40, 8)));
+        assert!(overview.contains("🐝 inherit coordinator"), "{overview}");
+        // Selected model row plus one inherit row per override target.
+        assert_eq!(runtime_height(&d), 3);
+    }
+
+    #[test]
+    fn inherit_overrides_render_no_row() {
+        let mut d = data();
+        d.service_tier = None;
+        assert_eq!(runtime_height(&d), 1);
+    }
+
+    #[test]
+    fn queue_mode_row_renders_when_on_and_hides_when_off() {
+        // Queue mode only changes behavior while it is on, so the row must
+        // appear for Some(true) and stay absent for Some(false)/None (the
+        // panel carries active state, not the default).
+        let mut d = data();
+        d.queue_mode = Some(true);
+        let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
+        assert!(out.contains("⏳ queue mode on"), "{out}");
+        // The Overview section renders the same rows via render_model_info.
+        let overview = text(render_model_info(&d, Rect::new(0, 0, 40, 8)));
+        assert!(overview.contains("⏳ queue mode on"), "{overview}");
+
+        for mode in [Some(false), None] {
+            let mut d = data();
+            d.queue_mode = mode;
+            let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
+            assert!(!out.contains("queue mode"), "mode {mode:?}: {out}");
+        }
     }
 }

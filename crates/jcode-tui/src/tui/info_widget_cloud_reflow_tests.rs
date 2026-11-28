@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn cloud_overview_reflows_when_git_loading_finishes_in_short_viewport() {
+fn cloud_overview_reflows_when_memory_rows_arrive_in_short_viewport() {
     use super::super::info_widget_layout::calculate_placements_anchored;
     let now = std::time::SystemTime::now();
     let mut data = InfoWidgetData {
@@ -43,27 +43,28 @@ fn cloud_overview_reflows_when_git_loading_finishes_in_short_viewport() {
         .iter()
         .find(|p| p.kind == WidgetKind::Overview)
         .unwrap();
-    assert_eq!(before.rect.height, 7);
+    assert_eq!(before.rect.height, 5);
     assert!(
         initial
             .visible
             .iter()
             .any(|p| p.kind == WidgetKind::CloudVm)
     );
-    let repo = |path: &str| {
-        RepoState::Ready(GitInfo {
-            branch: "main".into(),
-            untracked: 1,
-            dirty_total: 1,
-            dirty_files: vec![DirtyFile::new('?', path)],
-            ..Default::default()
+    // The tight rail hosts both cloud cards: CloudVm compacts and leaves the
+    // rows the pending directories card needs.
+    assert!(
+        initial
+            .visible
+            .iter()
+            .any(|p| p.kind == WidgetKind::CloudDirectories)
+    );
+    // Memory previews arrive asynchronously and grow the Overview's rows.
+    data.memory_items = (0..4)
+        .map(|i| MemoryRow {
+            preview: format!("memory note {i}"),
+            scope: MemoryScope::Project,
         })
-    };
-    data.dual_git_info = Some(DualGitInfo {
-        local_is_source: true,
-        local: repo("local-only.txt"),
-        cloud: repo("remote-only.txt"),
-    });
+        .collect();
     // Reproduce the regression: ordinary anchoring cannot grow into the cloud
     // card above it or past the messages viewport below it.
     let blocked = calculate_placements_anchored(area, &margins, &data, true, &initial.anchors);
@@ -75,7 +76,13 @@ fn cloud_overview_reflows_when_git_loading_finishes_in_short_viewport() {
             .unwrap()
             .rect
             .height,
-        7
+        before.rect.height
+    );
+    assert!(
+        blocked
+            .visible
+            .iter()
+            .any(|p| p.kind == WidgetKind::CloudVm)
     );
     let repaired =
         calculate_placements_with_cloud_reflow(area, &margins, &data, true, &initial.anchors);
@@ -84,23 +91,32 @@ fn cloud_overview_reflows_when_git_loading_finishes_in_short_viewport() {
         .iter()
         .find(|p| p.kind == WidgetKind::Overview)
         .unwrap();
+    assert!(overview.rect.height > before.rect.height);
     assert_eq!(overview.rect.height, 9);
     let cloud = repaired
         .visible
         .iter()
         .find(|p| p.kind == WidgetKind::CloudVm)
         .unwrap();
-    assert_eq!(cloud.rect.height, 16);
+    // The repack keeps the cloud rail shared: compact CloudVm beside the
+    // directories card, both below the grown Overview.
+    assert_eq!(cloud.rect.height, 7);
+    assert!(
+        repaired
+            .visible
+            .iter()
+            .any(|p| p.kind == WidgetKind::CloudDirectories)
+    );
     assert!(overview.rect.intersection(cloud.rect).is_empty());
     let inner = Rect::new(0, 0, overview.rect.width - 2, overview.rect.height - 2);
-    let lines = render_sections(&data, inner, None);
+    let lines = render_sections(&data, inner, now_secs());
     assert_eq!(lines.len(), inner.height as usize);
     let visible = lines
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
-    for expected in ["remote-only.txt", "local-only.txt", "Cloud: Ready"] {
+    for expected in ["memory note 0", "memory note 3", "Cloud: Ready"] {
         assert!(visible.contains(expected), "missing {expected}: {visible}");
     }
     // Once sized, the next frame keeps stable resident positions.

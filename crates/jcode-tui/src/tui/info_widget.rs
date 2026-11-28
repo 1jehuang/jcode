@@ -35,7 +35,7 @@ mod text;
 mod tips;
 #[path = "info_widget_usage.rs"]
 mod usage_render;
-use super::info_widget_overview::{InfoPageKind, compute_page_layout};
+use super::info_widget_overview::{InfoPageKind, compute_page_layout, section_visibility};
 use super::workspace_map::VisibleWorkspaceRow;
 use crate::ambient::AmbientStatus;
 pub use crate::memory_types::{
@@ -44,7 +44,7 @@ pub use crate::memory_types::{
 };
 use crate::prompt::ContextInfo;
 use crate::protocol::SwarmMemberStatus;
-use memory_render::{render_memory_compact, render_memory_expanded, render_memory_widget};
+use memory_render::render_memory_widget;
 use ratatui::{
     prelude::*,
     widgets::{Block, BorderType, Borders, Paragraph},
@@ -56,37 +56,25 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr;
 
-use commits::{commits_has_data, render_commits_widget};
+use commits::render_commits_widget;
+pub(crate) use commits::{commits_has_data, now_secs};
 use frame::Framed;
-use git::{
-    changes_has_data, changes_height, changes_legend, render_changes_framed, render_git_widget,
-};
+use git::{changes_has_data, changes_legend, render_changes_framed};
 pub(crate) use git::{edited_paths_from_tool_call, resolve_edited_path};
 pub use graph::{GraphEdge, GraphNode, build_graph_topology, graph_node_score};
 pub(crate) use memory_utils::is_traceworthy_memory_event;
 use memory_utils::{memory_active_summary, memory_last_trace_summary, memory_state_detail};
-use model::{overview_runtime_height, render_model_info, render_model_widget, runtime_has_data};
-use swarm_background::{render_background_compact, render_background_widget, render_swarm_widget};
+#[cfg(test)]
+use model::overview_models_height;
+use model::{render_model_widget, runtime_has_data};
+use swarm_background::{render_background_widget, render_swarm_widget};
 use text::clip;
 pub(crate) use tips::occasional_status_tip;
 use tips::render_tips_widget;
 pub(crate) use usage_render::render_inline_limit_bar;
 pub(crate) use usage_render::render_labeled_bar as render_usage_limit_bar;
-pub(crate) use usage_render::{LimitBar, limit_color as usage_limit_color};
-use usage_render::{render_usage_compact, render_usage_widget};
-
-/// Overview rows used by the Changes section, mirroring [`render_sections`].
-pub(super) fn changes_section_height(data: &InfoWidgetData) -> u16 {
-    if let Some(dual) = &data.dual_git_info {
-        return git::dual_git_height(dual);
-    }
-    data.git_info.as_ref().map(changes_height).unwrap_or(0)
-}
-
-/// Overview rows used by the Runtime section, mirroring [`render_sections`].
-pub(super) fn model_info_height(data: &InfoWidgetData) -> u16 {
-    overview_runtime_height(data)
-}
+use usage_render::render_usage_widget;
+pub(crate) use usage_render::{LimitBar, compact_usage_rows, limit_color as usage_limit_color};
 
 /// Types of info widgets that can be displayed
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -187,7 +175,10 @@ impl WidgetKind {
             WidgetKind::ModelInfo => 1,
             WidgetKind::Tips => 3,
             WidgetKind::GitStatus => 1,
-            WidgetKind::CloudVm => 16,
+            // Full card body is 14 rows; the essentials-only body is 5 rows
+            // (machine, CPU, RAM, connection, session) and renders whenever
+            // the pocket cannot host the full card.
+            WidgetKind::CloudVm => 5,
             WidgetKind::CloudDirectories => 3,
             WidgetKind::Commits => 1,
         }
@@ -203,6 +194,7 @@ impl WidgetKind {
             WidgetKind::MemoryActivity,
             WidgetKind::ModelInfo,
             WidgetKind::Compaction,
+            WidgetKind::KvCache,
             WidgetKind::BackgroundTasks,
             WidgetKind::GitStatus,
             WidgetKind::CloudVm,
@@ -260,9 +252,44 @@ pub(crate) fn is_overview_mergeable(kind: WidgetKind) -> bool {
             | WidgetKind::Compaction
             | WidgetKind::ModelInfo
             | WidgetKind::UsageLimits
-            | WidgetKind::KvCache
             | WidgetKind::GitStatus
+            | WidgetKind::Commits
+            | WidgetKind::KvCache
     )
+}
+
+/// Whether a placed Overview's rect can actually show the section that the
+/// standalone `kind` widget renders. The Overview folds sections in, but a
+/// small pocket truncates the tail (todos, background, usage) away; a caller
+/// must not treat such an Overview as covering `kind`'s content. Docks whose
+/// content the Overview only summarizes (Runtime, Changes) or never renders
+/// (Commits) are never covered, so they keep placing alongside it.
+pub(crate) fn overview_shows_section_of(
+    kind: WidgetKind,
+    data: &InfoWidgetData,
+    rect: Rect,
+) -> bool {
+    let vis = section_visibility(data, rect);
+    match kind {
+        // The dock carries the live runtime facts (throughput footer, queue
+        // mode, transport) that the identity-only Models section never
+        // renders, so it always places when it has data.
+        WidgetKind::ModelInfo => false,
+        WidgetKind::BackgroundTasks => vis.background,
+        WidgetKind::UsageLimits => vis.usage,
+        WidgetKind::Compaction => vis.compaction,
+        // The Overview's changes row is counts-only; the per-file rows and
+        // agent-edited marks live only in the dock.
+        WidgetKind::GitStatus => false,
+        // The Overview renders no commit rows: it never covers the Commits
+        // dock, so that dock always places when it has data.
+        WidgetKind::Commits => false,
+        // The Overview's cloud row is a status one-liner; the directory
+        // listing (agents/busy per path) lives only in the dock.
+        WidgetKind::CloudDirectories => false,
+        WidgetKind::KvCache => vis.kv_cache,
+        _ => true,
+    }
 }
 
 /// A placed widget with its location and type
@@ -298,6 +325,58 @@ pub struct SwarmInfo {
     pub focused: bool,
     /// Spinner frame for animating active agents' status glyphs.
     pub spinner_frame: usize,
+}
+
+/// Compact TODO list summary for the Overview: one row, no item rows.
+/// Counts mirror the status vocabulary of the todos view (`build_todos_view_markdown`).
+#[derive(Debug, Default, Clone)]
+pub struct TodosSummary {
+    pub total: usize,
+    pub completed: usize,
+    pub in_progress: usize,
+    pub pending: usize,
+    pub blocked: usize,
+}
+
+impl TodosSummary {
+    /// True when the row should render. A list with no items has no row.
+    pub fn should_render(&self) -> bool {
+        self.total > 0
+    }
+
+    pub fn percent(&self) -> u64 {
+        if self.total == 0 {
+            return 0;
+        }
+        ((self.completed as f64 / self.total as f64) * 100.0).round() as u64
+    }
+}
+
+/// One todo item for the Overview's closing todo list. Only the content
+/// text and status cross into the widget data; identity stays in the store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoRow {
+    pub content: String,
+    /// Status vocabulary of the todos view: pending/in_progress/completed
+    /// plus a `blocked_by` flag folded in by the producer.
+    pub status: String,
+    pub blocked: bool,
+}
+
+/// One stored memory preview for the Overview's memory list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryRow {
+    /// Short preview of the stored content, already clipped by the producer.
+    pub preview: String,
+    /// Which store the memory lives in.
+    pub scope: MemoryScope,
+}
+
+/// Store a `MemoryRow` preview comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryScope {
+    Project,
+    Global,
 }
 
 /// Background task status for the info widget
@@ -599,6 +678,9 @@ pub struct GitInfo {
     pub repo_root: Option<std::path::PathBuf>,
     /// Most recent commits on HEAD, newest first.
     pub recent_commits: Vec<RecentCommit>,
+    /// Total commits reachable from HEAD. `None` when the probe could not
+    /// count (shallow clone, unborn branch).
+    pub total_commits: Option<usize>,
 }
 
 /// One commit for the Commits widget.
@@ -677,6 +759,20 @@ const PAGE_SWITCH_SECONDS: u64 = 30;
 /// Data to display in the info widget
 #[derive(Debug, Default, Clone)]
 pub struct InfoWidgetData {
+    /// True when `display.single_overview = false`: the Overview never places
+    /// and each mergeable section docks on its own (classic layout). Inverted
+    /// so the derived default (false) keeps the Overview for test fixtures
+    /// built with `..Default::default()`. Snapshotted per frame, not read
+    /// live in `has_data_for`, so placement stays pure in the data.
+    pub overview_disabled: bool,
+    /// True when `display.overview_pinned` (default): the Overview takes a
+    /// fixed top-right HUD rect instead of floating in the transcript
+    /// margins, and the transcript reserves its column so no text renders
+    /// underneath. Snapshotted per frame like `overview_disabled` so
+    /// placement stays pure in the data. The derived default (false) keeps
+    /// legacy floating behavior for test fixtures built with
+    /// `..Default::default()`; live sessions set it from config.
+    pub overview_pinned: bool,
     pub context_info: Option<ContextInfo>,
     /// True when context state is being updated and no authoritative snapshot is available.
     pub context_info_stale: bool,
@@ -686,6 +782,13 @@ pub struct InfoWidgetData {
     pub context_limit: Option<usize>,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
+    /// Agent-specific model overrides from config: `agents.swarm_model` and
+    /// `agents.memory_model` (plus their efforts). `None` means "inherit the
+    /// coordinator/default model", which is not shown.
+    pub swarm_model_override: Option<String>,
+    pub swarm_model_effort: Option<String>,
+    pub memory_model_override: Option<String>,
+    pub memory_model_effort: Option<String>,
     pub service_tier: Option<String>,
     /// Initial remote runtime metadata has not arrived yet. Cleared by the owner
     /// once the initial snapshot is applied, never inferred from missing values.
@@ -704,6 +807,8 @@ pub struct InfoWidgetData {
     pub client_count: Option<usize>,
     /// Memory system statistics
     pub memory_info: Option<MemoryInfo>,
+    /// Compact TODO summary for the Overview row.
+    pub todos_summary: Option<TodosSummary>,
     /// Swarm/subagent status
     pub swarm_info: Option<SwarmInfo>,
     /// Background tasks status
@@ -751,6 +856,24 @@ pub struct InfoWidgetData {
     /// Absolute paths the agent edited this session (edit-style tool calls),
     /// used to mark agent changes in the Changes widget.
     pub agent_edited: std::sync::Arc<std::collections::HashSet<std::path::PathBuf>>,
+    /// Session token totals (all turns so far), for the Overview session row.
+    pub session_input_tokens: Option<u64>,
+    pub session_output_tokens: Option<u64>,
+    /// Session cost in USD, when the provider reports one (API-key routes).
+    pub session_cost: Option<f32>,
+    /// Average output tokens per second over the last few completed turns
+    /// (rolling window, most recent 10), not the live stream rate the
+    /// Runtime dock footer carries.
+    pub avg_tokens_per_second: Option<f32>,
+    /// Todo items for the Overview's closing list, capped by the renderer.
+    /// Order mirrors the todos view; only short content text crosses here.
+    pub todos_items: Vec<TodoRow>,
+    /// Stored memory previews for the Overview's memory list, newest first,
+    /// capped by the renderer. Each carries its scope (project/global).
+    pub memory_items: Vec<MemoryRow>,
+    /// Managed swarm agent names for the Overview's agent list,
+    /// capped by the renderer.
+    pub swarm_agent_names: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -789,10 +912,40 @@ impl InfoWidgetData {
             WidgetKind::Diagrams => !self.diagrams.is_empty(),
             WidgetKind::WorkspaceMap => !self.workspace_rows.is_empty(),
             WidgetKind::Overview => {
+                // Opt-out (`display.single_overview = false`): the Overview
+                // never places, so every mergeable widget docks on its own.
+                if self.overview_disabled {
+                    return false;
+                }
                 let mut sections = 0usize;
                 // Status-line facts (model, context %, branch) never count:
-                // the overview only joins detail sections.
-                if runtime_has_data(self) {
+                // the overview only joins detail sections. Runtime rows are
+                // one bucket (model identity, ◆ session identity, …), minus
+                // the ⏳ queue row, which counts as its own section below.
+                if model::runtime_has_data_beyond_queue(self) {
+                    sections += 1;
+                }
+                // Queue mode rides the Models section's ⏳ row (see
+                // `runtime_rows`) but is a distinct fact, so it counts as
+                // its own section while it is on. `Some(false)` renders
+                // nothing and contributes nothing.
+                if self.queue_mode == Some(true) {
+                    sections += 1;
+                }
+                // Summary rows (todos, memory previews, agent names) each
+                // count as a section: they are real Overview-only content,
+                // not detail behind status-line facts.
+                if self
+                    .todos_summary
+                    .as_ref()
+                    .is_some_and(|s| s.should_render())
+                {
+                    sections += 1;
+                }
+                if !self.memory_items.is_empty() {
+                    sections += 1;
+                }
+                if !self.swarm_agent_names.is_empty() {
                     sections += 1;
                 }
                 if self
@@ -803,9 +956,10 @@ impl InfoWidgetData {
                 {
                     sections += 1;
                 }
-                if self.queue_mode.is_some() {
-                    sections += 1;
-                }
+                // Queue mode rides the Models section's ⏳ row (see
+                // `runtime_rows`), so it must not count as a second section:
+                // `queue_mode = Some(false)` renders nothing and contributes
+                // nothing either.
                 if super::info_widget_overview::startup_usage_pending(self)
                     || self
                         .usage_info
@@ -815,10 +969,10 @@ impl InfoWidgetData {
                 {
                     sections += 1;
                 }
-                if self.cache_hit_info.is_some() {
+                if self.compaction_info.is_some() {
                     sections += 1;
                 }
-                if self.compaction_info.is_some() {
+                if self.cache_hit_info.is_some() {
                     sections += 1;
                 }
                 if self.dual_git_info.is_some()
@@ -831,6 +985,14 @@ impl InfoWidgetData {
                     sections += 1;
                 }
                 if self.cloud_info.is_some() {
+                    sections += 1;
+                }
+                if self
+                    .git_info
+                    .as_ref()
+                    .map(commits_has_data)
+                    .unwrap_or(false)
+                {
                     sections += 1;
                 }
                 // Only useful as a "join" mode when there are multiple sections.
@@ -1172,9 +1334,22 @@ pub(super) fn calculate_placements_with_cloud_reflow(
             && p.rect.height
                 >= calculate_widget_height(WidgetKind::Overview, data, p.rect.width, area.height)
     });
+    let fresh_overview_rect = fresh
+        .visible
+        .iter()
+        .find(|p| p.kind == WidgetKind::Overview)
+        .map(|p| p.rect);
+    // CloudDirectories is a standalone side widget, not an Overview section,
+    // so a resident one must survive the repack even though the fresh layout
+    // does not re-home it; everything else is preserved by kind or by
+    // folding back into a fresh Overview tall enough to show the section.
     let preserves = resident.visible.iter().all(|old| {
         old.kind == WidgetKind::CloudDirectories
             || fresh.visible.iter().any(|new| new.kind == old.kind)
+            || (is_overview_mergeable(old.kind)
+                && fresh_overview_rect
+                    .map(|rect| overview_shows_section_of(old.kind, data, rect))
+                    .unwrap_or(false))
     });
     if fits && preserves { fresh } else { resident }
 }
@@ -1588,10 +1763,7 @@ fn render_overview_framed(data: &InfoWidgetData, inner: Rect) -> Option<Framed> 
     }
     lines.truncate(inner.height as usize);
 
-    let title = match page.kind {
-        InfoPageKind::CompactOnly => "Overview",
-        InfoPageKind::MemoryExpanded => "Overview · memory",
-    };
+    let title = "Overview";
     let mut framed = Framed::body(lines).title(frame::label(title));
     // The Changes section marks agent-edited files; explain the dot here since
     // compact sections have no border of their own. Page dots keep the right.
@@ -1851,8 +2023,6 @@ fn render_compaction_widget(data: &InfoWidgetData, inner: Rect) -> Framed {
 
 #[path = "info_widget_cache.rs"]
 mod cache_render;
-#[cfg(test)]
-use cache_render::render_kv_cache_summary_line;
 use cache_render::render_kv_cache_widget;
 
 /// Render ambient mode status widget
@@ -2036,20 +2206,11 @@ pub fn render(frame: &mut Frame, rect: Rect, data: &InfoWidgetData) {
 }
 
 fn render_page(kind: InfoPageKind, data: &InfoWidgetData, inner: Rect) -> Vec<Line<'static>> {
-    match kind {
-        InfoPageKind::CompactOnly => render_sections(data, inner, None),
-        InfoPageKind::MemoryExpanded => {
-            render_sections(data, inner, Some(InfoPageKind::MemoryExpanded))
-        }
-    }
-}
-
-pub(super) fn compact_usage_rows(
-    info: &UsageInfo,
-    width: u16,
-    display_used: bool,
-) -> Vec<Line<'static>> {
-    render_usage_compact(info, width, display_used)
+    // One clock per page render: the commits section derives freshness from
+    // `now`, and a single read keeps ages from straddling a boundary mid-render.
+    let now = now_secs();
+    let _ = kind; // single page kind; kept for the layout's page contract
+    render_sections(data, inner, now)
 }
 
 pub(super) fn startup_usage_lines(width: u16) -> Vec<Line<'static>> {
@@ -2064,54 +2225,579 @@ pub(super) fn startup_usage_lines(width: u16) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn render_sections(
-    data: &InfoWidgetData,
-    inner: Rect,
-    focus: Option<InfoPageKind>,
-) -> Vec<Line<'static>> {
+fn render_sections(data: &InfoWidgetData, inner: Rect, now: i64) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
 
-    // Detail layer only: model identity, context %, and branch/counts live on
-    // the overscroll status line and are never repeated here.
-    lines.extend(render_model_info(data, inner));
+    // Section order follows the session's information flow:
+    // where (project) → who (models) → cost (session spend) → reuse (KV)
+    // → identity (session) → plan state (todos) → limits (usage) → context
+    // hygiene (compaction) → knowledge (memory) → work products (git)
+    // → helpers (agents) → the plan itself (todo list, last).
+    // Detail layer only: context % and agent-edited markers live on the
+    // overscroll status line and the Changes widget, never repeated here.
 
-    // Memory info
-    if let Some(info) = &data.memory_info
-        && (info.total_count > 0 || info.activity.is_some())
-    {
-        if matches!(focus, Some(InfoPageKind::MemoryExpanded)) {
-            lines.extend(render_memory_expanded(info, inner));
-        } else {
-            lines.extend(render_memory_compact(info, inner.width));
-        }
-    }
+    // 1. Project: directory + branch.
+    lines.extend(render_project_row(data, inner.width));
 
-    // Background tasks info
-    if let Some(info) = &data.background_info
-        && info.has_content()
-    {
-        lines.extend(render_background_compact(info, inner.width as usize));
-    }
+    // 2. Models: default, swarm, memory (name + effort each). Tier, tok/s,
+    // and session identity moved to their own sections below, so the model
+    // rows render without them.
+    lines.extend(model::render_model_info_overview(data, inner));
 
-    // Usage info (subscription limits)
+    // 3. Session spend: cost + tokens in/out + average tok/s.
+    lines.extend(render_session_usage_row(data, inner.width));
+
+    // 4. KV cache: one line (avg / last / session totals).
+    lines.extend(render_kv_cache_one_line(data, inner.width));
+
+    // 5. Session identity: name + session count.
+    lines.extend(render_session_identity_row(data, inner.width));
+
+    // 6. Todo counts (compact: one row).
+    lines.extend(render_todos_summary_row(data, inner.width));
+
+    // 6b. Background tasks: one row (running count + newest task label),
+    // so the panel keeps task visibility without the standalone list.
+    lines.extend(render_background_summary_row(data, inner.width));
+
+    // 7. Service tier + usage limits bars, when available.
+    lines.extend(render_service_tier_row(data, inner.width));
     lines.extend(super::info_widget_overview::render_overview_usage(
         data,
         inner.width,
     ));
 
-    // Changed files (the detail behind the line's git counts).
-    if data.dual_git_info.is_some() || data.git_info.as_ref().is_some_and(changes_has_data) {
-        lines.extend(render_git_widget(data, inner));
+    // 8. Compaction: one line, same detail the standalone widget carries.
+    if let Some(info) = data.compaction_info.as_ref() {
+        let summary_tokens = (info.summary_chars / crate::compaction::CHARS_PER_TOKEN)
+            .max(usize::from(info.summary_chars > 0));
+        let detail = format!(
+            "Compaction {} · {} old · {} active · ~{} summary tok · {}",
+            if info.is_compacting {
+                "compacting"
+            } else {
+                "compacted"
+            },
+            info.compacted_messages,
+            info.active_messages,
+            summary_tokens,
+            info.mode
+        );
+        let color = if info.is_compacting {
+            rgb(255, 220, 140)
+        } else {
+            rgb(110, 210, 140)
+        };
+        let compaction_line = icon_row("🗜", color, &detail, rgb(180, 180, 190), inner.width);
+        lines.push(frame::fit(&compaction_line, inner.width as usize).unwrap_or_default());
     }
+
+    // 9. Memory list: newest stored previews, capped.
+    lines.extend(render_memory_list(data, inner.width));
+
+    // 10. Git: unpushed commits (+/- summed), dirty tree (+/-), total commits.
+    lines.extend(render_git_summary_rows(data, inner.width, now));
+
+    // 11. Working swarm agent names, capped.
+    lines.extend(render_swarm_agent_names(data, inner.width));
+
+    // 12. Todo list at the end: items with status markers, capped.
+    lines.extend(render_todo_list(data, inner.width));
 
     lines.extend(super::info_widget_cloud::render_cloud_summary(
         data,
         inner.width,
     ));
+
     lines
 }
 
-// ---------------------------------------------------------------------------
+/// One-line icon row shared by the Overview's summary rows. The text budget
+/// subtracts the icon prefix's actual cell width (emoji render as 2 cells
+/// plus one space), so the row never writes past its border column. A width
+/// that cannot even hold the prefix clips to an empty line; a width that
+/// fits the text but not text-plus-icon drops the icon instead of truncating
+/// the facts (the count matters more than the glyph). The row always keeps
+/// its height slot, so estimate and render stay in lockstep.
+fn icon_row(
+    icon: &str,
+    icon_color: Color,
+    text: &str,
+    text_color: Color,
+    width: u16,
+) -> Line<'static> {
+    let prefix = (unicode_width::UnicodeWidthStr::width(icon) + 1) as u16;
+    let text_width = unicode_width::UnicodeWidthStr::width(text) as u16;
+    if width < prefix {
+        return Line::from("");
+    }
+    if width < prefix + text_width && text_width <= width {
+        return Line::from(Span::styled(
+            clip(text, width as usize),
+            Style::default().fg(text_color),
+        ));
+    }
+    Line::from(vec![
+        Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
+        Span::styled(
+            clip(text, width.saturating_sub(prefix) as usize),
+            Style::default().fg(text_color),
+        ),
+    ])
+}
+
+/// Background tasks as one Overview row: running count plus the newest task
+/// label, the same summary the standalone widget's title carries. The dock
+/// keeps per-task progress; this row is the panel's "what is running"
+/// reminder between the plan counts and the limits rows.
+fn render_background_summary_row(data: &InfoWidgetData, width: u16) -> Vec<Line<'static>> {
+    let Some(info) = data
+        .background_info
+        .as_ref()
+        .filter(|info| info.has_content())
+    else {
+        return Vec::new();
+    };
+    let running = if info.rows.is_empty() {
+        info.running_count
+    } else {
+        info.rows
+            .iter()
+            .filter(|row| row.status == crate::tui::BackgroundTaskRowStatus::Running)
+            .count()
+    };
+    // Counts only: task names and progress live in the BackgroundTasks dock,
+    // so the summary stays one short row even at narrow overview widths.
+    let detail = if running == 0 {
+        "idle".to_string()
+    } else {
+        format!("{running} running")
+    };
+    vec![icon_row(
+        "⏳",
+        rgb(180, 140, 255),
+        &format!("Background · {detail}"),
+        rgb(160, 160, 170),
+        width,
+    )]
+}
+
+/// Project row: directory + branch, the session's "where". Status-line
+/// semantics kept short so the panel leads with context, not identity facts
+/// the line already owns in abbreviated form.
+fn render_project_row(data: &InfoWidgetData, width: u16) -> Vec<Line<'static>> {
+    let dir = data
+        .working_dir
+        .as_deref()
+        .and_then(non_empty)
+        .map(std::path::Path::new)
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned());
+    let branch = data
+        .git_info
+        .as_ref()
+        .map(|git| git.branch.as_str())
+        .and_then(non_empty);
+    let (Some(dir), Some(branch)) = (dir, branch) else {
+        return Vec::new();
+    };
+    vec![icon_row(
+        "📁",
+        rgb(140, 180, 255),
+        &format!("{dir} · {branch}"),
+        rgb(180, 180, 190),
+        width,
+    )]
+}
+
+/// Session spend row: cost (when reported) + tokens in/out + average tok/s.
+/// OAuth sessions have no cost, so they show tokens and rate only.
+fn render_session_usage_row(data: &InfoWidgetData, width: u16) -> Vec<Line<'static>> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(cost) = data
+        .session_cost
+        .filter(|cost| cost.is_finite() && *cost > 0.0)
+    {
+        parts.push(format!("${cost:.2}"));
+    }
+    match (data.session_input_tokens, data.session_output_tokens) {
+        (Some(input), Some(output)) => {
+            parts.push(format!(
+                "{} in / {} out",
+                compact_token_count(input),
+                compact_token_count(output)
+            ));
+        }
+        (Some(input), None) => parts.push(format!("{} in", compact_token_count(input))),
+        (None, Some(output)) => parts.push(format!("{} out", compact_token_count(output))),
+        (None, None) => {}
+    }
+    if let Some(tps) = data
+        .avg_tokens_per_second
+        .filter(|tps| tps.is_finite() && *tps > 0.0)
+    {
+        parts.push(format!("{tps:.0} avg tok/s"));
+    }
+    if parts.is_empty() {
+        return Vec::new();
+    }
+    vec![icon_row(
+        "💰",
+        rgb(255, 200, 100),
+        &parts.join(" · "),
+        rgb(180, 180, 190),
+        width,
+    )]
+}
+
+/// Token counts compressed for one row: 12.3k / 1.2M instead of raw digits.
+fn compact_token_count(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        format!("{:.1}M", tokens as f64 / 1_000_000.0)
+    } else if tokens >= 1_000 {
+        format!("{:.1}k", tokens as f64 / 1_000.0)
+    } else {
+        tokens.to_string()
+    }
+}
+
+/// KV cache on one line: avg / last / session totals, dropping whatever is
+/// missing rather than a fixed three-slot format.
+fn render_kv_cache_one_line(data: &InfoWidgetData, width: u16) -> Vec<Line<'static>> {
+    let Some(cache) = data.cache_hit_info.as_ref() else {
+        return Vec::new();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(avg) = cache.hit_ratio() {
+        parts.push(format!("avg {}%", (avg * 100.0).round() as u32));
+    }
+    if let Some(last) = cache.last_ratio() {
+        parts.push(format!("last {}%", (last * 100.0).round() as u32));
+    }
+    if cache.read_tokens > 0 || cache.creation_tokens > 0 {
+        parts.push(format!(
+            "session {}r {}w",
+            compact_token_count(cache.read_tokens),
+            compact_token_count(cache.creation_tokens)
+        ));
+    }
+    if parts.is_empty() {
+        return Vec::new();
+    }
+    vec![icon_row(
+        "🗄",
+        rgb(140, 180, 255),
+        &parts.join(" · "),
+        rgb(180, 180, 190),
+        width,
+    )]
+}
+
+/// Session identity row: name plus sibling-session count when >1.
+/// Startup reservation: while `startup_runtime_pending` holds, the row
+/// renders a "Loading…" placeholder so the initial remote snapshot (which
+/// normally supplies the name and count) replaces it in place instead of
+/// pushing later sections down. Never guessed, dropped once pending clears.
+fn render_session_identity_row(data: &InfoWidgetData, width: u16) -> Vec<Line<'static>> {
+    let name = data.session_name.as_deref().and_then(non_empty);
+    let count = data.session_count.filter(|n| *n > 1);
+    if name.is_none() && count.is_none() {
+        if !data.startup_runtime_pending {
+            return Vec::new();
+        }
+        let line = Line::from(vec![
+            Span::styled("◆ ", Style::default().fg(rgb(140, 180, 255))),
+            Span::styled("Loading…", Style::default().fg(rgb(140, 140, 150))),
+        ]);
+        return vec![frame::fit(&line, width as usize).unwrap_or_default()];
+    }
+    let text = match (name, count) {
+        (Some(name), Some(count)) => format!("{name} · {count} sessions"),
+        (Some(name), None) => name.to_string(),
+        (None, Some(count)) => format!("{count} sessions"),
+        (None, None) => unreachable!(),
+    };
+    vec![icon_row(
+        "◆",
+        rgb(140, 180, 255),
+        &text,
+        rgb(180, 180, 190),
+        width,
+    )]
+}
+
+/// Service tier row: the provider-reported tier when it is a real, distinct
+/// tier (not "default"). Mirrors the runtime row's short label logic.
+/// Startup reservation: while `startup_runtime_pending` holds and no tier
+/// arrived yet, keep a "Loading…" row so the initial remote snapshot lands
+/// in place; dropped once pending clears.
+fn render_service_tier_row(data: &InfoWidgetData, width: u16) -> Vec<Line<'static>> {
+    let real = data.service_tier.as_deref().and_then(short_tier_label);
+    let Some(tier) = real
+        .as_deref()
+        .or_else(|| data.startup_runtime_pending.then_some("Loading…"))
+    else {
+        return Vec::new();
+    };
+    let line = icon_row("⚡", rgb(200, 140, 255), tier, rgb(200, 140, 255), width);
+    // The placeholder row must survive any width, even one where the label
+    // cannot fit: the reservation keeps its row, empty if needed.
+    if real.is_none() {
+        return vec![frame::fit(&line, width as usize).unwrap_or_default()];
+    }
+    vec![line]
+}
+
+/// Short tier label for the Overview row; `None` for default/absent tiers.
+/// Reuses the runtime row's confirmation shapes (`tier ← requested ?`,
+/// `reported ← requested`) and its short names (`priority` → `fast`), so both
+/// surfaces agree on the label.
+pub(super) fn short_tier_label(service_tier: &str) -> Option<String> {
+    let trimmed = service_tier.trim();
+    if trimmed.is_empty() || trimmed == "off" || trimmed == "default" {
+        return None;
+    }
+    if trimmed.contains(" ← ") || trimmed.ends_with(" ?") {
+        return Some(trimmed.to_string());
+    }
+    Some(match trimmed {
+        "priority" => "fast tier".to_string(),
+        "ultrafast" => "ultrafast tier".to_string(),
+        "flex" => "flex tier".to_string(),
+        other => format!("{other} tier"),
+    })
+}
+
+/// Memory list for the Overview: newest stored previews first, capped so the
+/// panel stays a HUD. Each row shows the scope marker and preview text.
+fn render_memory_list(data: &InfoWidgetData, width: u16) -> Vec<Line<'static>> {
+    if data.memory_items.is_empty() {
+        return Vec::new();
+    }
+    const MAX_ROWS: usize = 5;
+    let shown = data.memory_items.len().min(MAX_ROWS);
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(shown + 2);
+    for row in &data.memory_items[..shown] {
+        let scope_label = match row.scope {
+            MemoryScope::Project => "project",
+            MemoryScope::Global => "global",
+        };
+        let text = format!("{scope_label} · {}", row.preview);
+        lines.push(icon_row(
+            "🧠",
+            rgb(200, 150, 255),
+            &text,
+            rgb(180, 180, 190),
+            width,
+        ));
+    }
+    if data.memory_items.len() > shown {
+        lines.push(Line::from(Span::styled(
+            clip(
+                &format!("+{} more", data.memory_items.len() - shown),
+                width.saturating_sub(2) as usize,
+            ),
+            Style::default().fg(rgb(140, 140, 150)),
+        )));
+    }
+    lines
+}
+
+/// Git summary rows: unpushed commits (+/− summed) and dirty tree (+/−),
+/// plus the branch's total commit count.
+fn render_git_summary_rows(data: &InfoWidgetData, width: u16, _now: i64) -> Vec<Line<'static>> {
+    // Dual-repo (SSH attachment) keeps its richer standalone widget; the
+    // Overview row stays a summary.
+    if data.dual_git_info.is_some() {
+        return Vec::new();
+    }
+    let Some(git) = data.git_info.as_ref() else {
+        return Vec::new();
+    };
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    // Unpushed commits with summed +/− lines.
+    let unpushed: Vec<&RecentCommit> = git
+        .recent_commits
+        .iter()
+        .filter(|commit| commit.unpushed)
+        .collect();
+    if !unpushed.is_empty() {
+        let added: usize = unpushed
+            .iter()
+            .map(|commit| commit.added.unwrap_or(0))
+            .sum();
+        let removed: usize = unpushed
+            .iter()
+            .map(|commit| commit.removed.unwrap_or(0))
+            .sum();
+        let text = format!(
+            "{} unpushed · +{} −{}",
+            unpushed.len(),
+            compact_line_count(added),
+            compact_line_count(removed)
+        );
+        lines.push(icon_row(
+            "⬆",
+            rgb(255, 200, 100),
+            &text,
+            rgb(180, 180, 190),
+            width,
+        ));
+    } else if git.ahead > 0 {
+        let text = format!("{} unpushed", git.ahead);
+        lines.push(icon_row(
+            "⬆",
+            rgb(255, 200, 100),
+            &text,
+            rgb(180, 180, 190),
+            width,
+        ));
+    }
+
+    // Dirty tree totals with +/− lines.
+    if git.dirty_total > 0 {
+        let text = format!(
+            "{} dirty · +{} −{}",
+            git.dirty_total,
+            compact_line_count(git.added_total),
+            compact_line_count(git.removed_total)
+        );
+        lines.push(icon_row(
+            "🌲",
+            rgb(120, 220, 160),
+            &text,
+            rgb(180, 180, 190),
+            width,
+        ));
+    }
+
+    // Total commits on the branch.
+    if let Some(total) = git.total_commits
+        && total > 0
+    {
+        let text = format!("{} commits", compact_line_count(total));
+        lines.push(icon_row(
+            "Σ",
+            rgb(140, 180, 255),
+            &text,
+            rgb(180, 180, 190),
+            width,
+        ));
+    }
+
+    lines
+}
+
+/// Line/commit counts compressed like token counts: 12.3k / 1.2M.
+fn compact_line_count(count: usize) -> String {
+    compact_token_count(count as u64)
+}
+
+/// Working swarm agent names, capped. Only active/working agents appear:
+/// the full dock (idle included) stays in the dedicated swarm widget.
+fn render_swarm_agent_names(data: &InfoWidgetData, width: u16) -> Vec<Line<'static>> {
+    if data.swarm_agent_names.is_empty() {
+        return Vec::new();
+    }
+    const MAX_ROWS: usize = 6;
+    let shown = data.swarm_agent_names.len().min(MAX_ROWS);
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(shown + 1);
+    for name in &data.swarm_agent_names[..shown] {
+        lines.push(icon_row(
+            "🐝",
+            rgb(255, 200, 100),
+            name,
+            rgb(180, 180, 190),
+            width,
+        ));
+    }
+    if data.swarm_agent_names.len() > shown {
+        lines.push(Line::from(Span::styled(
+            clip(
+                &format!("+{} more", data.swarm_agent_names.len() - shown),
+                width.saturating_sub(2) as usize,
+            ),
+            Style::default().fg(rgb(140, 140, 150)),
+        )));
+    }
+    lines
+}
+
+/// Todo list at the panel's end: content text with status markers, capped.
+/// Mirrors the todos view's status vocabulary for the glyph per item.
+fn render_todo_list(data: &InfoWidgetData, width: u16) -> Vec<Line<'static>> {
+    if data.todos_items.is_empty() {
+        return Vec::new();
+    }
+    const MAX_ROWS: usize = 6;
+    let shown = data.todos_items.len().min(MAX_ROWS);
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(shown + 1);
+    for item in &data.todos_items[..shown] {
+        let (glyph, color) = if item.blocked {
+            ("⛔", rgb(255, 120, 120))
+        } else if item.status == "completed" {
+            ("☑", rgb(120, 220, 160))
+        } else if item.status == "in_progress" {
+            ("◐", rgb(255, 220, 140))
+        } else {
+            ("○", rgb(180, 180, 190))
+        };
+        let text = if item.blocked {
+            format!("{} (blocked)", item.content)
+        } else {
+            item.content.clone()
+        };
+        lines.push(icon_row(glyph, color, &text, rgb(180, 180, 190), width));
+    }
+    if data.todos_items.len() > shown {
+        lines.push(Line::from(Span::styled(
+            clip(
+                &format!("+{} more", data.todos_items.len() - shown),
+                width.saturating_sub(2) as usize,
+            ),
+            Style::default().fg(rgb(140, 140, 150)),
+        )));
+    }
+    lines
+}
+
+fn non_empty(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+/// One-row TODO summary for the Overview. Counts use the same status
+/// vocabulary as the todos view; blocked mirrors its rule (incomplete +
+/// `blocked_by` nonempty). Format: `☑ 3/7 done (43%) · 2 doing · 1 blocked`.
+fn render_todos_summary_row(data: &InfoWidgetData, width: u16) -> Vec<Line<'static>> {
+    let Some(summary) = data.todos_summary.as_ref().filter(|s| s.should_render()) else {
+        return Vec::new();
+    };
+    let mut text = format!(
+        "{}/{} done ({}%)",
+        summary.completed,
+        summary.total,
+        summary.percent()
+    );
+    if summary.in_progress > 0 {
+        text.push_str(&format!(" · {} doing", summary.in_progress));
+    }
+    if summary.pending > 0 {
+        text.push_str(&format!(" · {} pending", summary.pending));
+    }
+    if summary.blocked > 0 {
+        text.push_str(&format!(" · {} blocked", summary.blocked));
+    }
+    vec![icon_row(
+        "☑",
+        rgb(120, 220, 160),
+        &text,
+        rgb(180, 180, 190),
+        width,
+    )]
+}
+
 // Tips widget - rotating helpful tips and keyboard shortcuts
 // ---------------------------------------------------------------------------
 
