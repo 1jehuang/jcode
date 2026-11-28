@@ -31,6 +31,7 @@ async fn unknown_tool_error_lists_available_tools_and_suggestions() {
         tool_call_id: "test".to_string(),
         working_dir: None,
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };

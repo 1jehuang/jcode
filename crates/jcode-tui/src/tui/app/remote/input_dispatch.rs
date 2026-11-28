@@ -222,6 +222,13 @@ pub(in crate::tui::app) async fn submit_prepared_remote_input(
     remote: &mut RemoteConnection,
     prepared: input::PreparedInput,
 ) -> Result<()> {
+    // While the ask_user chooser is visible it owns the keyboard: the main
+    // input box is disabled and free-form answers live in the chooser's own
+    // "Your answer" row, so a stray submit must never start a new turn.
+    if app.pending_decision.is_some() {
+        app.set_status_notice("Answer the decision above (Esc dismisses it)");
+        return Ok(());
+    }
     submit_with_receipt_check(app, remote, prepared, None).await
 }
 

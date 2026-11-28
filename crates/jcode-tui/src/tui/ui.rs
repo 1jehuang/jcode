@@ -2903,8 +2903,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             input_ui::wrapped_input_line_count(app, input_width, next_prompt + pending_count);
         (lines.min(10) as u16, input_ui::input_hint_line_height(app))
     };
-    let inline_block_height: u16 = inline_ui_height(app);
-    let blocker_lines = messages::todo_blocker_footer(app.pinned_todos_payload(), chat_area.width);
+    let inline_block_height: u16 = inline_ui_height(app, chat_area.width);    let blocker_lines = messages::todo_blocker_footer(app.pinned_todos_payload(), chat_area.width);
     let blocker_height = blocker_lines
         .len()
         .min(usize::from(chat_area.height.saturating_sub(6))) as u16;
