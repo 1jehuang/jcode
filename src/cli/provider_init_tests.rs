@@ -340,6 +340,7 @@ fn test_init_provider_jcode_delegates_runtime_profile_to_wrapper() {
         "JCODE_OPENROUTER_PROVIDER",
         "JCODE_OPENROUTER_NO_FALLBACK",
     ]);
+
     crate::env::set_var("JCODE_HOME", dir.path());
     crate::subscription_catalog::clear_runtime_env();
     crate::env::remove_var("JCODE_OPENROUTER_MODEL");
