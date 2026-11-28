@@ -50,11 +50,14 @@ fn startup_slots_keep_changes_at_same_row_as_runtime_then_usage_arrive() {
             .into_iter()
             .map(|data| render_sections(data, inner, now_secs()))
             .collect();
+        // The changes section is counts-only now (per-file rows live in the
+        // GitStatus dock), so the row to track across frames is the dirty
+        // counts row.
         let row = |lines: &Vec<Line<'static>>| {
             lines
                 .iter()
-                .position(|line| line_text(line).contains("src/main.rs"))
-                .expect("changed file rendered")
+                .position(|line| line_text(line).contains("1 dirty"))
+                .expect("dirty counts row rendered")
         };
         assert_eq!(row(&frames[0]), row(&frames[1]));
         assert_eq!(row(&frames[1]), row(&frames[2]));
@@ -117,18 +120,18 @@ fn startup_runtime_slots_preserve_partial_and_extra_metadata() {
         startup_runtime_pending: true,
         ..Default::default()
     };
-    assert_eq!(model_info_height(&data, 30), 2);
+    assert_eq!(overview_models_height(&data, 30), 0);
     data.session_name = Some("otter".into());
-    assert_eq!(model_info_height(&data, 30), 2);
+    assert_eq!(overview_models_height(&data, 30), 0);
     data.connection_type = Some("websocket".into());
     data.upstream_provider = Some("upstream".into());
-    assert_eq!(model_info_height(&data, 30), 3);
+    assert_eq!(overview_models_height(&data, 30), 2);
     data.startup_runtime_pending = false;
-    assert_eq!(model_info_height(&data, 30), 3);
+    assert_eq!(overview_models_height(&data, 30), 2);
     data.session_name = None;
     data.connection_type = None;
     data.upstream_provider = None;
-    assert_eq!(model_info_height(&data, 30), 0);
+    assert_eq!(overview_models_height(&data, 30), 0);
 }
 
 #[test]
@@ -154,7 +157,7 @@ fn startup_usage_slots_are_only_for_pending_openai_oauth() {
         ..pending()
     };
     assert!(!data.has_data_for(WidgetKind::UsageLimits));
-    assert_eq!(model_info_height(&data, 30), 0);
+    assert_eq!(overview_models_height(&data, 30), 0);
     assert!(render_sections(&data, Rect::new(0, 0, 30, 10), now_secs()).is_empty());
 }
 

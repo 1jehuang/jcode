@@ -1,7 +1,6 @@
+use super::info_widget::model::overview_models_height;
 use super::info_widget::{
-    AuthMethod, InfoWidgetData, MemoryCounts, OVERVIEW_COMMITS_MAX_ROWS, SwarmSummary,
-    TodosSummary, changes_section_height, commit_row_lines, commits_has_data_at,
-    compact_usage_rows, model_info_height, now_secs,
+    AuthMethod, InfoWidgetData, TodosSummary, compact_usage_rows, short_tier_label,
 };
 use ratatui::layout::Rect;
 
@@ -13,6 +12,10 @@ pub(crate) enum InfoPageKind {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct InfoPage {
     pub kind: InfoPageKind,
+    /// Body rows the page renders at its section heights. Production code
+    /// sizes pockets from `max_page_height`; tests pin this against the
+    /// rendered line count.
+    #[allow(dead_code)]
     pub height: u16,
 }
 
@@ -23,109 +26,117 @@ pub(crate) struct PageLayout {
     pub show_dots: bool,
 }
 
-/// Which tail sections of the compact Overview page a placed rect can actually
-/// show. The compact page renders sections in a fixed order (Runtime → Todos
-/// → Swarm → Background → Memory counts → Usage → Compaction → Changes
-/// → Commits) and `render_overview_framed` truncates whatever the inner
-/// height cannot fit. A section that lands entirely in the truncated tail is
-/// *not* shown by that Overview, so its standalone fallback must stay
-/// available (greptile: a 10-row pocket whose front rows filled suppressed the
-/// Commits fallback while the placed Overview truncated the section away,
-/// hiding recent commits everywhere).
+/// Which sections of the compact Overview page a placed rect can actually
+/// show. The compact page renders sections in a fixed order (Project →
+/// Models → Session spend → KV one-liner → Session identity → Todos counts →
+/// Background → Service tier → Usage → Compaction → Memory list → Git
+/// summary → Agent names → Todo list → Cloud) and `render_overview_framed`
+/// truncates whatever the inner height cannot fit. A section that lands
+/// entirely in the truncated tail is *not* shown by that Overview.
+///
+/// Commits carry no flag: the Overview renders no commit rows at all, so it
+/// never covers the Commits dock and that dock keeps placing regardless of
+/// this rect. The `model_info` and `changes` flags still say whether those
+/// sections fit (tests pin the fold order), but placement no longer reads
+/// them: the Runtime and Changes docks always place alongside the Overview,
+/// which carries only their summary rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SectionVisibility {
-    /// The Runtime (model info) section fits fully in the rect.
+    /// The Models section fits fully in the rect. Placement no longer reads
+    /// this flag (the Runtime dock always places); tests pin the fold order.
+    #[allow(dead_code)]
     pub model_info: bool,
     /// The Todos summary row fits fully in the rect.
     pub todos: bool,
-    /// The Swarm summary row fits fully in the rect.
-    pub swarm: bool,
-    /// The Background section fits fully in the rect.
+    /// The Background summary row fits fully in the rect.
     pub background: bool,
-    /// The Memory counts row fits fully in the rect.
-    pub memory_counts: bool,
     /// The Usage section fits fully in the rect.
     pub usage: bool,
-    /// The Compaction section fits fully in the rect.
+    /// The Compaction row fits fully in the rect.
     pub compaction: bool,
-    /// The Changes (dirty files) section fits fully in the rect.
+    /// The git summary rows (dirty, unpushed, totals) fit fully in the rect.
+    /// Placement no longer reads this flag (the Changes dock always places);
+    /// tests pin the fold order.
+    #[allow(dead_code)]
     pub changes: bool,
-    /// The Commits section fits fully in the rect.
-    pub commits: bool,
-    /// The cache rates, miss reasons, and totals fit fully in the rect.
+    /// The KV-cache one-liner fits fully in the rect.
     pub kv_cache: bool,
+}
+
+/// Sections that stand in for a standalone mergeable widget. The variant
+/// order mirrors the `shown` array `section_visibility` fills.
+#[derive(Clone, Copy)]
+enum Flag {
+    Models,
+    Todos,
+    Background,
+    Usage,
+    Compaction,
+    Changes,
+    KvCache,
 }
 
 /// Which sections a placed Overview rect (outer rect, borders included) can
 /// show. Sections that would only be partially visible count as not shown:
-/// the render truncates at inner height, and a half-drawn section header is
+/// the render truncates at inner height, and a half-drawn section row is
 /// worse than the standalone fallback that shows the content in full.
-/// The rect "shows" a section only when every page it can rotate through
-/// shows it: the strip and fallback suppression span the whole widget, not
-/// one page, so a section truncated on any page must keep its fallback.
 pub(crate) fn section_visibility(data: &InfoWidgetData, rect: Rect) -> SectionVisibility {
-    // Compact sections do not render the memory graph or diagrams.
     let inner_height = rect.height.saturating_sub(2);
     let inner_width = rect.width.saturating_sub(2);
-    let model_h = model_info_height(data, inner_width);
-    let todos_h = compact_todos_summary_height(data);
-    let swarm_h = compact_swarm_summary_height(data);
-    let background_h = compact_background_height(data);
-    let memory_counts_h = compact_memory_counts_height(data);
-    let usage_h = compact_usage_height(data);
-    let compaction_h = compact_compaction_height(data);
-    let changes_h = changes_section_height(data, inner_width);
-    let commits_h = compact_commits_height_at(data, inner_width, now_secs());
-    let cache_h = compact_kv_cache_height(data);
-    let fits = |front: u16, section: u16| {
-        section > 0
-            && front
-                .checked_add(section)
-                .is_some_and(|end| end <= inner_height)
-    };
-    // Sections render front-to-back in a fixed order; a section is shown only
-    // when it and everything before it fits, exactly like the truncating render.
-    // Saturating accumulation matches the render's truncation, and `fits`
-    // refuses overflow the same way the loop above does.
-    let sections = [
-        (model_h, model_h > 0),
-        (todos_h, todos_h > 0),
-        (swarm_h, swarm_h > 0),
-        (background_h, background_h > 0),
-        (memory_counts_h, memory_counts_h > 0),
-        (usage_h, usage_h > 0),
-        (compaction_h, compaction_h > 0),
+    // One entry per rendered section, in render order, each height mirroring
+    // its renderer. `front` walks the same truncating render, so a flag is
+    // set only when the section and everything before it fits the rect.
+    let sections: [(u16, Option<Flag>); 15] = [
+        (compact_project_height(data), None),
+        (
+            overview_models_height(data, inner_width),
+            Some(Flag::Models),
+        ),
+        (compact_session_usage_height(data), None),
+        (compact_kv_one_line_height(data), Some(Flag::KvCache)),
+        (compact_session_identity_height(data), None),
+        (compact_todos_summary_height(data), Some(Flag::Todos)),
+        (
+            compact_background_summary_height(data),
+            Some(Flag::Background),
+        ),
+        (compact_service_tier_height(data), None),
+        (compact_usage_height(data), Some(Flag::Usage)),
+        (compact_compaction_height(data), Some(Flag::Compaction)),
+        (compact_memory_list_height(data), None),
+        (compact_git_summary_height(data), Some(Flag::Changes)),
+        (compact_agent_names_height(data), None),
+        (compact_todo_list_height(data), None),
+        (u16::from(data.cloud_info.is_some()), None),
     ];
+    let mut shown = [false; 7];
     let mut front = 0u16;
-    let mut flags = [false; 7];
-    for (idx, (height, present)) in sections.iter().enumerate() {
-        flags[idx] = *present
-            && front
-                .checked_add(*height)
-                .is_some_and(|end| end <= inner_height);
-        front = front.saturating_add(*height);
+    for (height, flag) in sections {
+        if let Some(flag) = flag {
+            shown[flag as usize] = height > 0
+                && front
+                    .checked_add(height)
+                    .is_some_and(|end| end <= inner_height);
+        }
+        front = front.saturating_add(height);
     }
     let [
-        model_info,
+        models,
         todos,
-        swarm,
         background,
-        memory_counts,
         usage,
         compaction,
-    ] = flags;
-    let changes_end = front.saturating_add(changes_h);
+        changes,
+        kv_cache,
+    ] = shown;
     SectionVisibility {
-        model_info,
+        model_info: models,
         todos,
-        swarm,
         background,
-        memory_counts,
         usage,
         compaction,
-        changes: fits(front, changes_h),
-        commits: fits(changes_end, commits_h),
-        kv_cache: fits(changes_end.saturating_add(commits_h), cache_h),
+        changes,
+        kv_cache,
     }
 }
 
@@ -135,42 +146,20 @@ pub(crate) fn compute_page_layout(
     inner_height: u16,
 ) -> PageLayout {
     let compact_height = compact_overview_height(data, inner_width as u16);
-    if compact_height == 0 {
+    if compact_height == 0 || compact_height > inner_height {
         return PageLayout {
             pages: Vec::new(),
             max_page_height: 0,
             show_dots: false,
         };
     }
-
-    // Memory content has no Overview page: the dedicated MemoryActivity widget
-    // owns the graph and activity, and callers strip `memory_info` before
-    // layout, so a MemoryExpanded offer here was never reachable in
-    // production. The counts row is a plain compact section.
-    let mut pages: Vec<InfoPage> = Vec::new();
-
-    if pages.is_empty() {
-        if compact_height <= inner_height {
-            pages.push(InfoPage {
-                kind: InfoPageKind::CompactOnly,
-                height: compact_height,
-            });
-        } else {
-            return PageLayout {
-                pages,
-                max_page_height: 0,
-                show_dots: false,
-            };
-        }
-    }
-
-    let show_dots = pages.len() > 1;
-    let max_page_height = pages.iter().map(|page| page.height).max().unwrap_or(0);
-
     PageLayout {
-        pages,
-        max_page_height,
-        show_dots,
+        pages: vec![InfoPage {
+            kind: InfoPageKind::CompactOnly,
+            height: compact_height,
+        }],
+        max_page_height: compact_height,
+        show_dots: false,
     }
 }
 
@@ -184,39 +173,15 @@ pub(super) fn compact_todos_summary_height(data: &InfoWidgetData) -> u16 {
     )
 }
 
-/// Overview rows used by the Swarm summary section, mirroring
-/// [`render_swarm_summary_row`].
-pub(super) fn compact_swarm_summary_height(data: &InfoWidgetData) -> u16 {
+/// Overview rows used by the Background summary row, mirroring
+/// [`render_background_summary_row`]: one row whenever any task content
+/// exists, the dock keeps the per-task detail.
+pub(super) fn compact_background_summary_height(data: &InfoWidgetData) -> u16 {
     u16::from(
-        data.swarm_summary
+        data.background_info
             .as_ref()
-            .is_some_and(SwarmSummary::should_render),
+            .is_some_and(|info| info.has_content()),
     )
-}
-
-/// Overview rows used by the Memory counts section, mirroring
-/// [`render_memory_counts_row`].
-pub(super) fn compact_memory_counts_height(data: &InfoWidgetData) -> u16 {
-    u16::from(
-        data.memory_counts
-            .is_some_and(|counts: MemoryCounts| counts.total_count > 0),
-    )
-}
-
-fn compact_background_height(data: &InfoWidgetData) -> u16 {
-    if let Some(info) = &data.background_info
-        && info.has_content()
-    {
-        let total = if info.rows.is_empty() {
-            info.running_tasks.len()
-        } else {
-            info.rows.len()
-        };
-        let task_lines = total.min(3) as u16;
-        let overflow_line = u16::from(total > 3);
-        return 1 + task_lines + overflow_line;
-    }
-    0
 }
 
 /// Only a genuine pending first snapshot reserves space. An absent snapshot
@@ -282,65 +247,156 @@ fn compact_compaction_height(data: &InfoWidgetData) -> u16 {
     u16::from(data.compaction_info.is_some())
 }
 
-/// Overview rows used by the Commits section, mirroring [`render_sections`].
-/// Must mirror `render_commits_compact_at` exactly: header + shown commits +
-/// overflow row. Callers that also render the section in the same frame must
-/// pass the same `now` they render with, so freshness (`COMMITS_FRESH_SECS`)
-/// cannot flip between measurement and draw. Wrapped commit rows count their
-/// continuation lines.
-fn compact_commits_height_at(data: &InfoWidgetData, width: u16, now: i64) -> u16 {
-    let Some(info) = data.git_info.as_ref() else {
-        return 0;
-    };
-    if !commits_has_data_at(info, now) || info.recent_commits.is_empty() {
-        return 0;
-    }
-    // Match the full inner width used by render_sections.
-    let w = width as usize;
-    let rows = OVERVIEW_COMMITS_MAX_ROWS.min(info.recent_commits.len());
-    let wrapped: u16 = info.recent_commits[..rows]
-        .iter()
-        .map(|commit| commit_row_lines(commit, w, now) as u16)
-        .sum();
-    let overflow = u16::from(info.recent_commits.len() > rows);
-    1 + wrapped + overflow
+/// Overview rows used by the Project row, mirroring [`render_project_row`].
+pub(super) fn compact_project_height(data: &InfoWidgetData) -> u16 {
+    u16::from(
+        data.working_dir
+            .as_deref()
+            .map(|dir| std::path::Path::new(dir).file_name().is_some())
+            .unwrap_or(false)
+            && data
+                .git_info
+                .as_ref()
+                .is_some_and(|git| !git.branch.trim().is_empty()),
+    )
 }
 
-fn compact_commits_height(data: &InfoWidgetData, width: u16) -> u16 {
-    compact_commits_height_at(data, width, now_secs())
+/// Overview rows used by the session spend row, mirroring
+/// [`render_session_usage_row`]. Zero and non-finite costs render nothing,
+/// so they reserve nothing.
+pub(super) fn compact_session_usage_height(data: &InfoWidgetData) -> u16 {
+    u16::from(
+        data.session_cost
+            .is_some_and(|cost| cost.is_finite() && cost > 0.0)
+            || data.session_input_tokens.is_some()
+            || data.session_output_tokens.is_some()
+            || data
+                .avg_tokens_per_second
+                .is_some_and(|tps| tps.is_finite() && tps > 0.0),
+    )
 }
 
-fn compact_kv_cache_height(data: &InfoWidgetData) -> u16 {
+/// Overview rows used by the KV-cache one-liner, mirroring
+/// [`render_kv_cache_one_line`]. Drops the row when no ratio and no session
+/// totals exist.
+pub(super) fn compact_kv_one_line_height(data: &InfoWidgetData) -> u16 {
     let Some(cache) = data.cache_hit_info.as_ref() else {
         return 0;
     };
-    // Title, optional rates, up to five miss rows, and both footer slots.
-    2 + u16::from(cache.hit_ratio().is_some())
-        + cache.miss_attributions.len().min(5) as u16
-        + u16::from(cache.miss_attributions.len() > 5)
+    u16::from(
+        cache.hit_ratio().is_some()
+            || cache.last_ratio().is_some()
+            || cache.read_tokens > 0
+            || cache.creation_tokens > 0,
+    )
 }
 
-/// Overview height. Status-line facts (model identity, context %, branch and
-/// counts) are not sections here, only the detail behind them. Width-aware
-/// because wrapped rows (runtime, changes, commits) occupy continuation lines.
-fn compact_overview_height(data: &InfoWidgetData, width: u16) -> u16 {
-    model_info_height(data, width)
+/// Overview rows used by the session identity row, mirroring
+/// [`render_session_identity_row`], including its "Loading…" reservation
+/// while the startup runtime snapshot is pending.
+pub(super) fn compact_session_identity_height(data: &InfoWidgetData) -> u16 {
+    u16::from(
+        data.session_name
+            .as_deref()
+            .is_some_and(|name| !name.trim().is_empty())
+            || data.session_count.is_some_and(|count| count > 1)
+            || data.startup_runtime_pending,
+    )
+}
+
+/// Overview rows used by the service tier row, mirroring
+/// [`render_service_tier_row`]: a real, distinct tier label (never
+/// "default"/"off"), or the "Loading…" reservation while the startup
+/// runtime snapshot is pending.
+pub(super) fn compact_service_tier_height(data: &InfoWidgetData) -> u16 {
+    u16::from(
+        data.service_tier
+            .as_deref()
+            .and_then(short_tier_label)
+            .is_some()
+            || data.startup_runtime_pending,
+    )
+}
+
+/// Overview rows used by the memory list, mirroring [`render_memory_list`].
+pub(super) fn compact_memory_list_height(data: &InfoWidgetData) -> u16 {
+    let len = data.memory_items.len();
+    if len > 0 {
+        len.min(5) as u16 + u16::from(len > 5)
+    } else {
+        0
+    }
+}
+
+/// Overview rows used by the git summary rows, mirroring
+/// [`render_git_summary_rows`]. Dual-repo (SSH attachment) keeps its richer
+/// standalone widget and renders no summary here.
+pub(super) fn compact_git_summary_height(data: &InfoWidgetData) -> u16 {
+    if data.dual_git_info.is_some() {
+        return 0;
+    }
+    let Some(git) = data.git_info.as_ref() else {
+        return 0;
+    };
+    let unpushed = git
+        .recent_commits
+        .iter()
+        .filter(|commit| commit.unpushed)
+        .count();
+    u16::from(unpushed > 0 || git.ahead > 0)
+        + u16::from(git.dirty_total > 0)
+        + u16::from(git.total_commits.is_some_and(|total| total > 0))
+}
+
+/// Overview rows used by the agent-name list, mirroring
+/// [`render_swarm_agent_names`].
+pub(super) fn compact_agent_names_height(data: &InfoWidgetData) -> u16 {
+    let len = data.swarm_agent_names.len();
+    if len > 0 {
+        len.min(6) as u16 + u16::from(len > 6)
+    } else {
+        0
+    }
+}
+
+/// Overview rows used by the closing todo list, mirroring [`render_todo_list`].
+pub(super) fn compact_todo_list_height(data: &InfoWidgetData) -> u16 {
+    let len = data.todos_items.len();
+    if len > 0 {
+        len.min(6) as u16 + u16::from(len > 6)
+    } else {
+        0
+    }
+}
+
+/// Overview height. Mirrors [`render_sections`] row-for-row in the fixed
+/// section order: project row, models, session spend, KV one-liner, session
+/// identity, todos counts, background summary, service tier, usage,
+/// compaction, memory list, git summary, agent names, todo list, cloud.
+/// Width-aware because wrapped model rows occupy continuation lines.
+pub(super) fn compact_overview_height(data: &InfoWidgetData, width: u16) -> u16 {
+    compact_project_height(data)
+        + overview_models_height(data, width)
+        + compact_session_usage_height(data)
+        + compact_kv_one_line_height(data)
+        + compact_session_identity_height(data)
         + compact_todos_summary_height(data)
-        + compact_swarm_summary_height(data)
-        + compact_background_height(data)
-        + compact_memory_counts_height(data)
+        + compact_background_summary_height(data)
+        + compact_service_tier_height(data)
         + compact_usage_height(data)
         + compact_compaction_height(data)
-        + changes_section_height(data, width)
-        + compact_commits_height(data, width)
-        + compact_kv_cache_height(data)
+        + compact_memory_list_height(data)
+        + compact_git_summary_height(data)
+        + compact_agent_names_height(data)
+        + compact_todo_list_height(data)
         + u16::from(data.cloud_info.is_some())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{InfoPageKind, compute_page_layout};
-    use crate::tui::info_widget::{InfoWidgetData, MemoryCounts, MemoryInfo};
+    use crate::tui::info_widget::MemoryScope;
+    use crate::tui::info_widget::{BackgroundInfo, InfoWidgetData, MemoryInfo, MemoryRow};
     use std::collections::HashMap;
 
     #[test]
@@ -356,52 +412,6 @@ mod tests {
         assert_eq!(layout.pages.len(), 1);
         assert_eq!(layout.pages[0].kind, InfoPageKind::CompactOnly);
         assert!(!layout.show_dots);
-    }
-
-    #[test]
-    fn commits_height_and_render_agree_on_one_clock() {
-        // A commit 24h old is stale (`COMMITS_FRESH_SECS`); 23h old is fresh.
-        // The height mirror and the renderer must agree for the same `now`:
-        // disagreeing either reserves a blank row or truncates a neighbor.
-        // The wall-clock wrapper reads the clock once for both consumers.
-        use crate::tui::info_widget::{GitInfo, RecentCommit};
-
-        let commit = |ago: i64| RecentCommit {
-            hash: "abc1234".into(),
-            subject: "wip".into(),
-            timestamp: 1_700_000_000 - ago,
-            unpushed: false,
-            added: None,
-            removed: None,
-        };
-        let data = |ago: i64| InfoWidgetData {
-            git_info: Some(GitInfo {
-                recent_commits: vec![commit(ago)],
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-
-        let now = 1_700_000_000;
-        // Fresh commit: height counts the section, render draws it.
-        let fresh = data(23 * 3600);
-        assert_eq!(super::compact_commits_height_at(&fresh, 40, now), 2);
-        let rendered = crate::tui::info_widget::render_commits_compact_at(
-            fresh.git_info.as_ref().expect("git info"),
-            40,
-            now,
-        );
-        assert_eq!(rendered.len(), 2, "header + one commit row");
-
-        // Stale pushed commit: height 0, render empty, same `now`.
-        let stale = data(25 * 3600);
-        assert_eq!(super::compact_commits_height_at(&stale, 40, now), 0);
-        let rendered = crate::tui::info_widget::render_commits_compact_at(
-            stale.git_info.as_ref().expect("git info"),
-            40,
-            now,
-        );
-        assert!(rendered.is_empty());
     }
 
     #[test]
@@ -435,9 +445,9 @@ mod tests {
     #[test]
     fn compute_page_layout_offers_no_memory_page() {
         // Memory lives in the dedicated MemoryActivity widget plus the
-        // compact counts row (`memory_counts`), not a `memory_info` page.
-        // Every production caller strips `memory_info` before layout, so
-        // memory-only data must offer no Overview page at all.
+        // Overview's preview list, not a `memory_info` page. Every production
+        // caller strips `memory_info` before layout, so memory-only data
+        // must offer no Overview page at all.
         let data = InfoWidgetData {
             memory_info: Some(MemoryInfo {
                 total_count: 3,
@@ -456,19 +466,47 @@ mod tests {
         assert!(!layout.show_dots);
         assert_eq!(layout.max_page_height, 0);
 
-        // The stored-counts row is the Overview's only memory surface, and it
-        // comes from `memory_counts`, not `memory_info`.
+        // The preview list is the Overview's only memory surface, and it
+        // comes from `memory_items`, not `memory_info`.
         let data = InfoWidgetData {
-            memory_counts: Some(MemoryCounts {
-                total_count: 3,
-                project_count: 2,
-                global_count: 1,
-            }),
+            memory_items: vec![MemoryRow {
+                preview: "prefers tabs".to_string(),
+                scope: MemoryScope::Project,
+            }],
             ..Default::default()
         };
         let layout = compute_page_layout(&data, 40, 8);
         assert_eq!(layout.pages.len(), 1);
         assert_eq!(layout.pages[0].kind, InfoPageKind::CompactOnly);
-        assert_eq!(layout.pages[0].height, 1, "counts row only");
+        assert_eq!(layout.pages[0].height, 1, "one preview row");
+    }
+
+    #[test]
+    fn startup_reservations_and_empty_values_keep_height_honest() {
+        // The identity and tier "Loading…" rows reserve layout space while
+        // the first remote snapshot is pending, so it lands in place.
+        let mut data = InfoWidgetData {
+            startup_runtime_pending: true,
+            ..Default::default()
+        };
+        assert_eq!(super::compact_overview_height(&data, 40), 2);
+
+        // Zero spend facts render nothing, so they reserve nothing.
+        data.session_cost = Some(0.0);
+        data.avg_tokens_per_second = Some(0.0);
+        assert_eq!(super::compact_session_usage_height(&data), 0);
+        assert_eq!(super::compact_overview_height(&data, 40), 2);
+
+        // Any background task content is exactly one summary row.
+        data.background_info = Some(BackgroundInfo {
+            running_count: 4,
+            ..Default::default()
+        });
+        assert_eq!(super::compact_background_summary_height(&data), 1);
+        assert_eq!(super::compact_overview_height(&data, 40), 3);
+
+        // Clearing pending drops both reservations; nothing lingers.
+        data.startup_runtime_pending = false;
+        assert_eq!(super::compact_overview_height(&data, 40), 1);
     }
 }

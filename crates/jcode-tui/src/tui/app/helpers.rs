@@ -328,73 +328,163 @@ pub(super) fn overview_todos_summary(
     }
 }
 
-/// Memory counts for the Overview row, cached off the frame thread. Project
-/// counts read the same store the memory tool writes (issue #491), scoped to
-/// the session working dir like the removed `gather_memory_info` loader did.
-pub(super) fn overview_memory_counts_cached(
+/// TODO rows for the Overview's closing list, from the same stale-while-revalidate
+/// `TODOS_CACHE` as the summary row. Only content text and status cross into
+/// the widget data; identity stays in the store.
+pub(super) fn overview_todo_rows(
+    session_id: Option<&str>,
+) -> Vec<crate::tui::info_widget::TodoRow> {
+    if crate::tui::is_ssh_remote() {
+        return Vec::new();
+    }
+    let Some(session_id) = session_id else {
+        return Vec::new();
+    };
+    let todos = TODOS_CACHE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(session_id).map(|(_, todos, _, _)| todos.clone()));
+    let Some(todos) = todos else {
+        return Vec::new();
+    };
+    todos
+        .into_iter()
+        .map(|todo: TodoItem| {
+            let blocked = todo.status != "completed" && !todo.blocked_by.is_empty();
+            crate::tui::info_widget::TodoRow {
+                content: todo.content,
+                status: todo.status,
+                blocked,
+            }
+        })
+        .collect()
+}
+
+/// Memory preview rows for the Overview list, cached off the frame thread
+/// (issue #491). Project rows read the same store the memory tool writes,
+/// scoped to the session working dir like the removed `gather_memory_info`
+/// loader did.
+pub(super) fn overview_memory_rows_cached(
     working_dir: Option<&str>,
-) -> Option<crate::tui::info_widget::MemoryCounts> {
+) -> Vec<crate::tui::info_widget::MemoryRow> {
+    overview_memory_snapshot(working_dir)
+        .map(|snapshot| snapshot.rows)
+        .unwrap_or_default()
+}
+
+/// Cap for the Overview memory list: five previews plus a `+N more` row.
+const OVERVIEW_MEMORY_ROWS_MAX: usize = 5;
+
+/// Preview length for one Overview memory row.
+const OVERVIEW_MEMORY_PREVIEW_CHARS: usize = 60;
+
+struct MemorySnapshot {
+    rows: Vec<crate::tui::info_widget::MemoryRow>,
+}
+
+// Rows clone per frame; cheap enough for a five-row HUD list.
+impl Clone for MemorySnapshot {
+    fn clone(&self) -> Self {
+        Self {
+            rows: self.rows.clone(),
+        }
+    }
+}
+
+fn overview_memory_snapshot(working_dir: Option<&str>) -> Option<MemorySnapshot> {
     use std::time::Instant;
 
-    static CACHE: Mutex<Option<(Instant, Option<crate::tui::info_widget::MemoryCounts>)>> =
-        Mutex::new(None);
+    static CACHE: Mutex<Option<(Instant, MemorySnapshot)>> = Mutex::new(None);
     const TTL: Duration = Duration::from_secs(5);
 
-    fn fetch(working_dir: Option<&str>) -> Option<crate::tui::info_widget::MemoryCounts> {
+    fn fetch(working_dir: Option<&str>) -> MemorySnapshot {
         let manager = match working_dir.map(str::trim).filter(|dir| !dir.is_empty()) {
             Some(dir) => crate::memory::MemoryManager::new().with_project_dir(dir),
             None => crate::memory::MemoryManager::new(),
         };
-        let project_count = manager
-            .load_project_graph()
-            .map(|graph| graph.memory_count())
-            .unwrap_or(0);
-        let global_count = manager
-            .load_global_graph()
-            .map(|graph| graph.memory_count())
-            .unwrap_or(0);
-        let total = project_count + global_count;
-        (total > 0).then_some(crate::tui::info_widget::MemoryCounts {
-            total_count: total,
-            project_count,
-            global_count,
-        })
+        // Load each graph once; preview rows come straight from the loaded
+        // graph, never a second read.
+        let project_graph = manager.load_project_graph().ok();
+        let global_graph = manager.load_global_graph().ok();
+        // Newest-first preview rows, capped. Both scopes' entries feed the
+        // list, project first so locally relevant memories lead.
+        let mut rows: Vec<crate::tui::info_widget::MemoryRow> = Vec::new();
+        for (scope, graph) in [
+            (
+                crate::tui::info_widget::MemoryScope::Project,
+                project_graph.as_ref(),
+            ),
+            (
+                crate::tui::info_widget::MemoryScope::Global,
+                global_graph.as_ref(),
+            ),
+        ] {
+            let Some(graph) = graph else {
+                continue;
+            };
+            let mut scoped: Vec<_> = graph
+                .memories
+                .values()
+                .filter(|entry| entry.active)
+                .collect();
+            scoped.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            for entry in scoped.into_iter().take(OVERVIEW_MEMORY_ROWS_MAX) {
+                let preview: String = entry
+                    .content
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let preview = clip_chars(&preview, OVERVIEW_MEMORY_PREVIEW_CHARS);
+                rows.push(crate::tui::info_widget::MemoryRow { preview, scope });
+            }
+        }
+        rows.truncate(OVERVIEW_MEMORY_ROWS_MAX);
+        MemorySnapshot { rows }
     }
 
+    // Test binaries never touch the frame-thread refresh path: background
+    // threads would make the suite parallel-unsafe (see
+    // `spawn_ambient_info_refresh`). Tests seed the cache explicitly.
     #[cfg(test)]
     {
-        // Tests never spawn refresh threads; they see the cached value only.
         let _ = (TTL, fetch, working_dir);
         CACHE
             .lock()
             .ok()
-            .and_then(|guard| guard.as_ref().map(|(_, cached)| *cached))
-            .flatten()
+            .and_then(|guard| guard.as_ref().map(|(_, snapshot)| snapshot.clone()))
     }
 
     #[cfg(not(test))]
     {
-        if let Ok(mut guard) = CACHE.lock() {
-            if let Some((ts, cached)) = guard.as_mut()
+        if let Ok(guard) = CACHE.lock() {
+            if let Some((ts, snapshot)) = guard.as_ref()
                 && ts.elapsed() < TTL
             {
-                return *cached;
+                return Some(snapshot.clone());
             }
-            let stale = guard
-                .as_ref()
-                .map(|(_, cached)| *cached)
-                .unwrap_or_default();
+            let stale = guard.as_ref().map(|(_, snapshot)| snapshot.clone());
             let working_dir = working_dir.map(str::to_string);
             std::thread::spawn(move || {
-                let result = fetch(working_dir.as_deref());
+                let snapshot = fetch(working_dir.as_deref());
                 if let Ok(mut guard) = CACHE.lock() {
-                    *guard = Some((Instant::now(), result));
+                    *guard = Some((Instant::now(), snapshot));
                 }
             });
             return stale;
         }
         None
     }
+}
+
+/// Clip a string to `max_chars` visible chars, appending an ellipsis when
+/// truncation happened. Cheap char-boundary clip for already-short previews.
+fn clip_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut clipped: String = text.chars().take(max_chars).collect();
+    clipped.push('…');
+    clipped
 }
 
 #[derive(Clone)]

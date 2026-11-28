@@ -132,6 +132,7 @@ pub(super) fn render_kv_cache_rates_line(cache: &CacheHitInfo) -> Line<'static> 
     Line::from(spans)
 }
 
+#[cfg(test)]
 pub(super) fn render_kv_cache_compact(data: &InfoWidgetData, inner: Rect) -> Vec<Line<'static>> {
     // Border facts need body rows when the cache is folded into Overview.
     let framed = render_kv_cache_widget(data, inner);

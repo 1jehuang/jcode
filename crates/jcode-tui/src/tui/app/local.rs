@@ -673,6 +673,12 @@ pub(super) fn finish_turn(app: &mut App) {
     let turn_duration_secs = app.display_turn_duration_secs();
     app.token_accounting.total_input_tokens += app.streaming.streaming_input_tokens;
     app.token_accounting.total_output_tokens += app.streaming.streaming_output_tokens;
+    // Window-average tok/s: record this turn's observed stream window
+    // (tokens plus streaming-only time), then reset the per-turn window.
+    app.token_accounting.record_stream_window(
+        app.streaming.streaming_tps_observed_output_tokens,
+        app.streaming.streaming_tps_observed_elapsed,
+    );
     app.update_cost_impl();
     app.is_processing = false;
     app.status = ProcessingStatus::Idle;

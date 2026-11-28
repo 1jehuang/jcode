@@ -302,7 +302,17 @@ pub fn undelivered_goal_message(todos: &[TodoItem], goals: &[TodoGoal]) -> Optio
         let Some(state) = goal.delivery_state else {
             continue;
         };
-        if state == DeliveryState::Delivered || goal_cannot_complete(goal).is_some() {
+        // A requested-only goal with a documented stop retires the gap:
+        // the agent never promised follow-through beyond the request, and
+        // more autonomous work cannot lift an exhausted constraint, so
+        // demanding a reopened action only contradicts the recorded stopping
+        // evidence. Goals with broader autonomy keep the gap: their follow-
+        // through promise still stands, and the ownership nudge rewords it.
+        if state == DeliveryState::Delivered
+            || (goal.autonomy == Some(crate::Autonomy::RequestedOnly)
+                && goal_has_documented_stop(goal))
+            || goal_cannot_complete(goal).is_some()
+        {
             continue;
         }
         let group = normalized_group(goal.group.as_deref());

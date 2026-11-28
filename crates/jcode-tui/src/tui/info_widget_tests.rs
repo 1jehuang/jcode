@@ -1249,13 +1249,18 @@ fn background_widget_handles_empty_and_large_task_lists() {
     let data = InfoWidgetData::default();
     assert!(super::render_background_widget(&data, Rect::new(0, 0, 40, 4)).is_empty());
 
-    // running_count == 0: summary is suppressed even if stale task names linger.
+    // running_count == 0: the summary row is suppressed even if stale task
+    // names linger.
     let info = BackgroundInfo {
         running_count: 0,
         running_tasks: vec!["stale".to_string()],
         ..Default::default()
     };
-    assert!(super::render_background_compact(&info, 40).is_empty());
+    let zero = InfoWidgetData {
+        background_info: Some(info),
+        ..Default::default()
+    };
+    assert!(super::render_background_summary_row(&zero, 40).is_empty());
 
     // Large task list: summary + 3 rows + overflow line, no panic at tiny width.
     let info = BackgroundInfo {
@@ -1358,9 +1363,12 @@ fn background_widget_renders_session_task_rows_with_progress() {
     let framed = super::render_background_widget(&finished, Rect::new(0, 0, 40, 4));
     assert_eq!(lines_text(framed.title.as_slice()), "⏳ \nBackground");
 
-    // Compact (overview) form mirrors its computed height.
-    let compact = super::render_background_compact(&info, 40);
-    assert_eq!(compact.len(), 4);
+    // Overview form: exactly one summary row, height mirror agrees.
+    assert_eq!(super::render_background_summary_row(&data, 40).len(), 1);
+    assert_eq!(
+        crate::tui::info_widget_overview::compact_background_summary_height(&data),
+        1
+    );
 }
 
 #[test]
@@ -1398,7 +1406,7 @@ fn running_background_task_outranks_passive_stat_widgets() {
 }
 
 #[test]
-fn background_widget_and_compact_share_summary_format() {
+fn background_widget_and_overview_row_share_summary_format() {
     let info = BackgroundInfo {
         running_count: 4,
         running_tasks: vec![
@@ -1420,23 +1428,32 @@ fn background_widget_and_compact_share_summary_format() {
 
     let framed = super::render_background_widget(&data, Rect::new(0, 0, 40, 1));
     let widget_text = lines_text(&framed.all_lines());
-    let compact = super::render_background_compact(&info, 40);
 
-    // The framed widget carries the summary on its top border and the compact
-    // (Overview) form carries it inline on its first row: same summary text.
+    // The framed widget carries the summary on its top border and the task
+    // rows in its body; the Overview carries the same summary as one row.
     let title = lines_text(framed.title.as_slice());
-    let compact_head = lines_text(&compact[..1]);
-    assert_eq!(title, compact_head);
+    assert!(title.contains("Background · 4 running"), "got: {title}");
+    let summary_row = super::render_background_summary_row(&data, 40);
+    assert_eq!(summary_row.len(), 1, "one summary row in the Overview");
+    let summary_text = lines_text(&summary_row);
+    assert!(
+        summary_text.contains("Background · 4 running"),
+        "got: {summary_text}"
+    );
     assert!(widget_text.contains("+3 more"), "got: {widget_text}");
-    assert!(lines_text(&compact).contains("+1 more"));
     assert!(widget_text.contains("Background"), "got: {widget_text}");
     assert!(widget_text.contains("4"), "got: {widget_text}");
     assert!(!widget_text.contains("mem:"), "got: {widget_text}");
     assert!(widget_text.contains("selfdev build"), "got: {widget_text}");
     assert!(widget_text.contains("[#####-------]"), "got: {widget_text}");
-    let compact_text = lines_text(&compact);
-    assert!(compact_text.contains("train.py"), "got: {compact_text}");
-    assert!(compact_text.contains("cargo test"), "got: {compact_text}");
+    // Task names and the progress bar stay in the standalone widget: the
+    // Overview row is a one-row summary.
+    assert!(!summary_text.contains("train.py"), "got: {summary_text}");
+    assert!(!summary_text.contains("cargo test"), "got: {summary_text}");
+    assert!(
+        !summary_text.contains("[#####-------]"),
+        "got: {summary_text}"
+    );
 }
 
 #[test]
@@ -2030,11 +2047,23 @@ fn narrow_overview_background_row_keeps_progress_visible() {
         }
         out.push('\n');
     }
-    assert!(out.contains("◌ Live"), "{out}");
+    // The Overview carries the one-row background summary; per-task names
+    // and progress bars live in the dedicated BackgroundTasks dock.
+    assert!(out.contains("Background"), "{out}");
     assert!(
-        out.contains("20%"),
-        "progress must fit at overview width:\n{out}"
+        out.contains("1 running"),
+        "running count must fit at overview width:\n{out}"
     );
+    // Every rendered row stays inside the panel: the summary row keeps the
+    // right border column intact.
+    for line in out.lines() {
+        if line.contains("Background") {
+            assert!(
+                line.ends_with('│'),
+                "summary row must keep the right border column: {line:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2175,8 +2204,9 @@ fn mergeable_anchor_yields_when_overview_arrives() {
     );
 
     // Frame B: a deep pocket opens (terminal scrolled / wide lines gone) and
-    // usage data arrives. The Overview must take over the deep pocket and
-    // the mergeable Commits dock must fold in.
+    // usage data arrives. The Overview takes over the deep pocket. The
+    // Commits dock keeps its anchored slot: the Overview renders no commit
+    // rows, so the dock always places alongside when it has data.
     let mut data2 = data.clone();
     data2.usage_info = Some(super::UsageInfo {
         provider: super::UsageProvider::CostBased,
@@ -2191,8 +2221,8 @@ fn mergeable_anchor_yields_when_overview_arrives() {
     let pb = calculate_placements(area, &deep, &data2);
     assert_eq!(
         kinds(&pb),
-        vec![WidgetKind::Overview],
-        "frame B: overview must reclaim, commits fold in, got: {:?}",
+        vec![WidgetKind::Overview, WidgetKind::Commits],
+        "frame B: overview reclaims the deep pocket and the commits dock keeps its slot, got: {:?}",
         kinds(&pb)
     );
 }
@@ -2228,9 +2258,9 @@ fn anchored_overview_outgrown_by_new_activity_yields_or_reflows() {
         removed: None,
     };
 
-    // Frame A: a two-section Overview (model row + background header +
-    // task row + borders = 5 rows). The KV cache section no longer folds
-    // into the overview (upstream moved KV rendering to its own widget).
+    // Frame A: a two-section Overview (model identity row + background
+    // summary row + borders = 4 rows). Task names live in the dedicated
+    // BackgroundTasks dock; the panel keeps the one-row summary.
     let data = super::InfoWidgetData {
         model: Some("gpt-test".to_string()),
         background_info: Some(super::BackgroundInfo {
@@ -2255,8 +2285,8 @@ fn anchored_overview_outgrown_by_new_activity_yields_or_reflows() {
         .find(|p| p.kind == WidgetKind::Overview)
         .expect("frame A: model-only overview should anchor in the wide margin");
     assert_eq!(
-        overview_a.rect.height, 5,
-        "frame A: two-section overview is a 5-row panel"
+        overview_a.rect.height, 4,
+        "frame A: two-section overview is a 4-row panel"
     );
 
     // Frame B: commits arrive. The same geometry keeps a 30-row pocket, but
@@ -2336,12 +2366,15 @@ fn overview_truncated_tail_keeps_fallbacks_and_strip() {
         removed: None,
     };
 
-    // Front sections: runtime rows (model) + background (1 header + 1 task
-    // row) + usage (label + primary + secondary) + compaction (1).
-    // Together they leave 1 free row of the 10-row pocket's 8 body rows,
-    // so only the tail (Commits) is truncated away.
+    // Front sections: models (1) + session identity (1) + background
+    // summary (1) + tier (1) + usage (label + primary + secondary) +
+    // compaction (1) fill the 10-row pocket's 8 body rows exactly, so
+    // the tail (Changes) is truncated away.
     let data = super::InfoWidgetData {
         model: Some("gpt-test".to_string()),
+        session_name: Some("overview-tail".to_string()),
+        provider_name: Some("openai".to_string()),
+        service_tier: Some("priority".to_string()),
         background_info: Some(super::BackgroundInfo {
             running_count: 1,
             running_tasks: vec!["bash".to_string()],
@@ -2397,7 +2430,7 @@ fn overview_truncated_tail_keeps_fallbacks_and_strip() {
         .expect("the overview should anchor in the 10-row pocket");
     let vis = section_visibility(&data, overview.rect);
     assert!(
-        !vis.commits,
+        !vis.changes,
         "pocket must truncate the tail sections before the fix's scenario, got {:?} for {:?}",
         vis, overview.rect
     );
@@ -2439,7 +2472,7 @@ fn overview_truncated_tail_keeps_fallbacks_and_strip() {
 
 #[test]
 fn overview_todos_summary_row_renders_counts_and_gates_on_content() {
-    use super::{MemoryCounts, TodosSummary};
+    use super::TodosSummary;
 
     let summary = |total, completed, in_progress, pending, blocked| TodosSummary {
         total,
@@ -2478,91 +2511,90 @@ fn overview_todos_summary_row_renders_counts_and_gates_on_content() {
     let vis = crate::tui::info_widget_overview::section_visibility(&data, Rect::new(0, 0, 40, 30));
     assert!(vis.todos, "30-row rect must fit the single todos row");
 
-    // Memory counts row: total + scope split, hidden when zero.
+    // Memory preview rows: scope label + preview text, capped at five.
     let zero = InfoWidgetData {
         queue_mode: Some(true),
-        memory_counts: Some(MemoryCounts {
-            total_count: 0,
-            project_count: 0,
-            global_count: 0,
-        }),
+        memory_items: Vec::new(),
         ..Default::default()
     };
-    let vis = crate::tui::info_widget_overview::section_visibility(&zero, Rect::new(0, 0, 40, 30));
-    assert!(!vis.memory_counts);
+    assert_eq!(
+        crate::tui::info_widget_overview::compact_memory_list_height(&zero),
+        0,
+        "no previews: no rows"
+    );
 
     let memory = InfoWidgetData {
         queue_mode: Some(true),
-        memory_counts: Some(MemoryCounts {
-            total_count: 5,
-            project_count: 2,
-            global_count: 3,
-        }),
+        memory_items: vec![
+            super::MemoryRow {
+                preview: "prefers tabs".into(),
+                scope: super::MemoryScope::Project,
+            },
+            super::MemoryRow {
+                preview: "ships on fridays".into(),
+                scope: super::MemoryScope::Global,
+            },
+        ],
         ..Default::default()
     };
     let framed = super::render_overview_framed(&memory, Rect::new(0, 0, 60, 30))
-        .expect("overview renders with memory counts");
+        .expect("overview renders with memory previews");
     let text = lines_text(&framed.all_lines());
-    assert!(text.contains("5 memories"), "{text}");
-    assert!(text.contains("2 project"), "{text}");
-    assert!(text.contains("3 global"), "{text}");
+    assert!(text.contains("project · prefers tabs"), "{text}");
+    assert!(text.contains("global · ships on fridays"), "{text}");
 
-    // Single scope: only that scope suffix renders.
-    let project_only = InfoWidgetData {
+    // Cap: five preview rows plus one "+N more" row.
+    let many = InfoWidgetData {
         queue_mode: Some(true),
-        memory_counts: Some(MemoryCounts {
-            total_count: 4,
-            project_count: 4,
-            global_count: 0,
-        }),
+        memory_items: (0..7)
+            .map(|i| super::MemoryRow {
+                preview: format!("memory-{i}"),
+                scope: super::MemoryScope::Project,
+            })
+            .collect(),
         ..Default::default()
     };
-    let framed = super::render_overview_framed(&project_only, Rect::new(0, 0, 60, 30))
-        .expect("overview renders with project-only counts");
+    let framed = super::render_overview_framed(&many, Rect::new(0, 0, 60, 30))
+        .expect("overview renders with capped memory previews");
     let text = lines_text(&framed.all_lines());
-    assert!(text.contains("4 memories · 4 project"), "{text}");
-    assert!(!text.contains("global"), "{text}");
+    assert!(text.contains("memory-4"), "{text}");
+    assert!(text.contains("+2 more"), "{text}");
+    assert!(!text.contains("memory-5"), "{text}");
 }
 
 #[test]
-fn overview_swarm_summary_row_renders_managed_agent_counts() {
-    use super::SwarmSummary;
-
+fn overview_swarm_agent_names_rows_render_names_and_cap() {
     let data = InfoWidgetData {
         queue_mode: Some(true),
-        swarm_summary: Some(SwarmSummary {
-            agents: 3,
-            active: 2,
-        }),
+        swarm_agent_names: vec!["worker-1".into(), "worker-2".into(), "reviewer".into()],
         ..Default::default()
     };
     assert!(data.has_data_for(WidgetKind::Overview));
     let framed = super::render_overview_framed(&data, Rect::new(0, 0, 60, 30))
-        .expect("overview renders with swarm summary");
+        .expect("overview renders with swarm agents");
     let text = lines_text(&framed.all_lines());
-    assert!(text.contains("3 agents · 2 active"), "{text}");
+    assert!(text.contains("worker-1"), "{text}");
+    assert!(text.contains("worker-2"), "{text}");
+    assert!(text.contains("reviewer"), "{text}");
 
-    // All idle: count only, no active suffix.
-    let idle = InfoWidgetData {
+    // Cap: six name rows plus one "+N more" row.
+    let many = InfoWidgetData {
         queue_mode: Some(true),
-        swarm_summary: Some(SwarmSummary {
-            agents: 1,
-            active: 0,
-        }),
+        swarm_agent_names: (0..9).map(|i| format!("agent-{i}")).collect(),
         ..Default::default()
     };
-    let framed = super::render_overview_framed(&idle, Rect::new(0, 0, 60, 30))
-        .expect("overview renders with idle swarm summary");
+    let framed = super::render_overview_framed(&many, Rect::new(0, 0, 60, 30))
+        .expect("overview renders with many swarm agents");
     let text = lines_text(&framed.all_lines());
-    assert!(text.contains("1 agent"), "{text}");
-    assert!(!text.contains("active"), "{text}");
+    assert!(text.contains("agent-5"), "{text}");
+    assert!(text.contains("+3 more"), "{text}");
+    assert!(!text.contains("agent-6"), "{text}");
 
-    // Zero managed agents: no row, no availability contribution.
+    // No managed agents: no rows, no availability contribution.
     let none = InfoWidgetData {
         queue_mode: Some(true),
-        swarm_summary: Some(SwarmSummary::default()),
+        swarm_agent_names: Vec::new(),
         ..Default::default()
     };
-    let vis = crate::tui::info_widget_overview::section_visibility(&none, Rect::new(0, 0, 40, 30));
-    assert!(!vis.swarm);
+    assert!(!none.has_data_for(WidgetKind::Overview));
 }

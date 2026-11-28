@@ -1706,23 +1706,36 @@ impl crate::tui::TuiState for App {
         let auth_method = self.widget_auth_method(route);
         let usage_info = self.widget_usage_info(route, auth_method);
 
-        // Overview summary rows. The TODO list and memory counts come from
+        // Overview summary rows. The TODO list and memory previews come from
         // disk-backed stores with their own refresh cadence (1s throttle, same
         // as the pinned todo band), so the frame snapshot reads a cache, not the
-        // store. Swarm derives from the already-gathered `swarm_info`.
+        // store.
         let todos_summary = self.overview_todos_summary();
-        let memory_counts = self.overview_memory_counts();
-        let swarm_summary = swarm_info.as_ref().map(|info| {
-            let active = info
-                .managed_members
-                .iter()
-                .filter(|member| jcode_tui_render::swarm_gallery::is_active_status(&member.status))
-                .count();
-            crate::tui::info_widget::SwarmSummary {
-                agents: info.managed_members.len(),
-                active,
-            }
-        });
+        // The closing todo list, memory list, and agent-name list derive
+        // from the same already-gathered sources as the summary rows: no
+        // extra reads. Memory rows render whenever the store has entries;
+        // the list is the Overview's memory surface, so no separate count
+        // gate.
+        let todos_items = todos_summary.as_ref().map(|_| self.overview_todo_rows());
+        let todos_items = todos_items.unwrap_or_default();
+        let memory_items = self.overview_memory_rows();
+        let swarm_agent_names = swarm_info
+            .as_ref()
+            .map(|info| {
+                info.managed_members
+                    .iter()
+                    .filter(|member| {
+                        jcode_tui_render::swarm_gallery::is_active_status(&member.status)
+                    })
+                    .filter_map(|member| {
+                        member
+                            .friendly_name
+                            .clone()
+                            .or_else(|| Some(member.session_id.clone()))
+                    })
+                    .collect::<Vec<String>>()
+            })
+            .unwrap_or_default();
 
         let tokens_per_second = if matches!(self.status, ProcessingStatus::Streaming) {
             self.compute_streaming_tps()
@@ -1891,9 +1904,7 @@ impl crate::tui::TuiState for App {
             // Memory remains available through commands and tools, but no longer
             // occupies a dedicated info widget.
             memory_info: None,
-            memory_counts,
             todos_summary,
-            swarm_summary,
             swarm_info,
             background_info,
             usage_info,
@@ -1934,6 +1945,20 @@ impl crate::tui::TuiState for App {
             cloud_working: self.is_processing,
             dual_git_info: crate::tui::cloud_git::gather(),
             agent_edited: self.agent_edited_paths(),
+            session_input_tokens: (self.token_accounting.total_input_tokens > 0)
+                .then_some(self.token_accounting.total_input_tokens),
+            session_output_tokens: (self.token_accounting.total_output_tokens > 0)
+                .then_some(self.token_accounting.total_output_tokens),
+            session_cost: self
+                .cost
+                .total_cost
+                .is_finite()
+                .then_some(self.cost.total_cost)
+                .filter(|cost| *cost > 0.0),
+            avg_tokens_per_second: self.token_accounting.avg_tokens_per_second(),
+            todos_items,
+            memory_items,
+            swarm_agent_names,
         }
     }
 
@@ -2388,12 +2413,29 @@ impl App {
         super::helpers::overview_todos_summary(session_id)
     }
 
-    /// Memory counts for the Overview row, cached off the frame thread.
-    /// Mirrors the old `gather_memory_info` loader (issue #491): project
-    /// counts read the same store the memory tool writes, scoped to the
-    /// session working dir.
-    pub(super) fn overview_memory_counts(&self) -> Option<crate::tui::info_widget::MemoryCounts> {
-        super::helpers::overview_memory_counts_cached(self.session.working_dir.as_deref())
+    /// Todo items for the Overview's closing list. Same store and cache as
+    /// the summary row, so the two never disagree on item set or order.
+    pub(super) fn overview_todo_rows(&self) -> Vec<crate::tui::info_widget::TodoRow> {
+        let session_id = self
+            .active_client_session_id()
+            .or(self.resume_session_id.as_deref());
+        if crate::tui::is_ssh_remote() || self.remote_todos_payload.is_some() {
+            // Remote sessions: derive from the cached payload, same as the
+            // summary. Item rows keep the payload's order.
+            return self
+                .remote_todos_cache
+                .borrow()
+                .items
+                .clone()
+                .unwrap_or_default();
+        }
+        super::helpers::overview_todo_rows(session_id)
+    }
+
+    /// Memory preview rows for the Overview list, cached off the frame
+    /// thread.
+    pub(super) fn overview_memory_rows(&self) -> Vec<crate::tui::info_widget::MemoryRow> {
+        super::helpers::overview_memory_rows_cached(self.session.working_dir.as_deref())
     }
 
     /// Cycle chat → inline controls → full live swarm page → chat.
