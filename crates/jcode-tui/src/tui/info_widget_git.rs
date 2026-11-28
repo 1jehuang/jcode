@@ -127,6 +127,7 @@ pub(super) fn changes_has_data(info: &GitInfo) -> bool {
 /// Width-aware: wrapped paths count their continuation lines. `data` supplies
 /// the agent-edited set, which the wrapped rows check the same way the render
 /// does.
+#[cfg(test)]
 pub(super) fn changes_height(data: &InfoWidgetData, info: &GitInfo, width: u16) -> u16 {
     if !changes_has_data(info) {
         return 0;
@@ -353,6 +354,7 @@ fn repo_rows(state: &super::super::cloud_git::RepoState) -> u16 {
     }
 }
 
+#[cfg(test)]
 pub(super) fn dual_git_height(dual: &super::super::cloud_git::DualGitInfo) -> u16 {
     repo_rows(&dual.cloud) + repo_rows(&dual.local)
 }
@@ -475,8 +477,9 @@ fn changes_file_lines_wrapped(
     super::frame::wrap_row_lines(line, width, indent)
 }
 
-/// Rows the file takes in the Overview Changes section after wrapping, shared
-/// by the render and the height mirror so they can never drift.
+/// Rows the file takes after wrapping. Only the test-side height mirror
+/// calls this; the render uses [`changes_file_lines_wrapped`] directly.
+#[cfg(test)]
 pub(crate) fn changes_file_row_lines(
     file: &DirtyFile,
     agent: bool,
@@ -752,15 +755,16 @@ mod tests {
                 ..Default::default()
             }),
         ] {
+            let dual = DualGitInfo {
+                local_is_source: true,
+                cloud,
+                local: RepoState::Unavailable,
+            };
+            assert_eq!(super::dual_git_height(&dual), 2);
             let data = InfoWidgetData {
-                dual_git_info: Some(DualGitInfo {
-                    local_is_source: true,
-                    cloud,
-                    local: RepoState::Unavailable,
-                }),
+                dual_git_info: Some(dual),
                 ..Default::default()
             };
-            assert_eq!(super::super::changes_section_height(&data, 70), 2);
             let rows = render_git_widget(&data, Rect::new(0, 0, 70, 2));
             assert_eq!(rows.len(), 2);
             let text: String = rows

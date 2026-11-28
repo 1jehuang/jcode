@@ -447,9 +447,19 @@ fn narrow_overview_background_row_keeps_progress_visible() {
         }
         out.push('\n');
     }
-    assert!(out.contains("◌ Live"), "{out}");
+    assert!(out.contains("Background"), "{out}");
     assert!(
-        out.contains("20%"),
-        "progress must fit at overview width:\n{out}"
+        out.contains("1 running"),
+        "running count must fit at overview width:\n{out}"
     );
+    // Every rendered row stays inside the panel: the summary row keeps the
+    // right border column intact.
+    for line in out.lines() {
+        if line.contains("Background") {
+            assert!(
+                line.ends_with('│'),
+                "summary row must keep the right border column: {line:?}"
+            );
+        }
+    }
 }

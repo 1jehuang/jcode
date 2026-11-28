@@ -35,20 +35,18 @@ fn kv_cache_widget_shows_session_hit_ratio() {
     let overview = widget::render_overview_framed(&data, Rect::new(0, 0, 60, 30))
         .expect("cache information in Overview");
     let overview_text = lines_text_concat(&overview.all_lines());
-    for fact in [
-        "KV cache 90% yield",
-        "last 94%",
-        "session 39%",
-        "20>",
-        "69k miss",
-        "provider switch",
-        "69k missed",
-    ] {
+    // The Overview carries the KV summary row: avg / last / session totals.
+    // Miss details (which turn, why) live in the dedicated KV widget.
+    for fact in ["🗄", "avg 39%", "last 94%", "15.0kr", "3.0kw"] {
         assert!(
             overview_text.contains(fact),
             "missing {fact}: {overview_text}"
         );
     }
+    assert!(
+        !overview_text.contains("provider switch"),
+        "miss attribution belongs to the dedicated KV widget: {overview_text}"
+    );
     let framed = render_kv_cache_widget(&data, Rect::new(0, 0, 40, 5));
     let text = lines_text(&framed.all_lines());
 
