@@ -534,6 +534,8 @@ pub(super) async fn handle_client(
                     prompt: req.prompt,
                     is_password: req.is_password,
                     tool_call_id: tool_call_id.clone(),
+                    options: req.options,
+                    allow_custom: req.allow_custom,
                 });
             }
         })

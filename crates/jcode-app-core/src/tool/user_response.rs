@@ -117,6 +117,7 @@ mod tests {
         );
         desktop.set_desktop_ui_enabled(true).await;
         let defs = desktop.definitions(None).await;
+        assert!(!defs.iter().any(|d| d.name == "ask_user"));
         let def = defs.iter().find(|d| d.name == "user_response").unwrap();
         assert_eq!(def.input_schema["required"], json!(["content", "intent"]));
         assert_eq!(def.input_schema["additionalProperties"], false);
@@ -133,7 +134,14 @@ mod tests {
         assert_eq!(output.output, "# Hello");
         assert_eq!(output.title.as_deref(), Some("Hi"));
         desktop.set_desktop_ui_enabled(false).await;
-        assert!(desktop.definitions(None).await.is_empty());
+        // Leaving Desktop restores the terminal-only picker question tool.
+        let names: Vec<String> = desktop
+            .definitions(None)
+            .await
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(names, vec!["ask_user".to_string()]);
         assert!(
             desktop
                 .execute("user_response", json!({"content": "no"}), context())

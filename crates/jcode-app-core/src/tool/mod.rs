@@ -3,6 +3,7 @@ pub(crate) const BACKGROUND_WAIT_GUIDANCE: &str = "While this task runs, try to 
 mod agentgrep;
 pub mod ambient;
 mod apply_patch;
+mod ask_user;
 mod bash;
 mod batch;
 mod bg;
@@ -404,6 +405,9 @@ impl Registry {
     /// and codemode.
     pub(crate) async fn set_desktop_ui_enabled(&self, enabled: bool) {
         if enabled {
+            // Desktop renders stdin requests as plain notices, so a picker
+            // question would wait unanswered until it timed out.
+            self.unregister(ask_user::ASK_USER_NAME).await;
             self.register(
                 "user_response".into(),
                 Arc::new(user_response::UserResponseTool),
@@ -414,6 +418,11 @@ impl Registry {
         } else {
             self.unregister("user_response").await;
             self.unregister("applet").await;
+            self.register(
+                ask_user::ASK_USER_NAME.into(),
+                Arc::new(ask_user::AskUserTool::new()),
+            )
+            .await;
         }
     }
 
@@ -497,6 +506,12 @@ impl Registry {
             Self::insert_tool_timed(&mut m, &mut timings, "bash", bash::BashTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "browser", browser::BrowserTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "open", open::OpenTool::new);
+            Self::insert_tool_timed(
+                &mut m,
+                &mut timings,
+                ask_user::ASK_USER_NAME,
+                ask_user::AskUserTool::new,
+            );
             Self::insert_tool_timed(
                 &mut m,
                 &mut timings,

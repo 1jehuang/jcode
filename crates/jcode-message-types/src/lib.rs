@@ -1,6 +1,7 @@
 pub mod content_capacity;
 pub mod provider_native;
 mod shared_content;
+pub mod user_question;
 pub use shared_content::SharedContent;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

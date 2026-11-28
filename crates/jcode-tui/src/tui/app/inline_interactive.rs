@@ -3297,6 +3297,9 @@ impl App {
         code: KeyCode,
         modifiers: KeyModifiers,
     ) -> Result<()> {
+        if self.handle_question_picker_key(code, modifiers) {
+            return Ok(());
+        }
         if self
             .inline_interactive_state
             .as_ref()
@@ -3634,6 +3637,8 @@ impl App {
                     PickerAction::RemoteImportDecision { accept } => {
                         self.select_ssh_import_decision(accept);
                     }
+                    // Question pickers are handled before generic picker keys.
+                    PickerAction::QuestionAnswer { .. } => {}
                     PickerAction::Logout(provider) => {
                         self.inline_interactive_state = None;
                         self.start_logout_provider(provider);

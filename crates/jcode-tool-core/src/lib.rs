@@ -69,11 +69,17 @@ pub fn ensure_intent_in_schema(mut schema: Value) -> Value {
     schema
 }
 
-/// A request for stdin input from a running command.
+/// A request for input from the attached client: stdin for a running command,
+/// or an agent question when `options` is non-empty.
 pub struct StdinInputRequest {
     pub request_id: String,
     pub prompt: String,
     pub is_password: bool,
+    /// Selectable answers. When non-empty the client shows a picker and replies
+    /// with an encoded `UserQuestionAnswer` instead of a raw stdin line.
+    pub options: Vec<jcode_message_types::user_question::UserQuestionOption>,
+    /// Whether the picker offers a typed free-text answer.
+    pub allow_custom: bool,
     pub response_tx: tokio::sync::oneshot::Sender<String>,
 }
 

@@ -1457,6 +1457,8 @@ pub enum PickerKind {
     Account,
     Login,
     Usage,
+    /// An agent `ask_user` question answered by picking an option.
+    Question,
 }
 
 /// Live voice input shown inside the composer: a waveform row above the
@@ -1721,6 +1723,17 @@ impl PickerKind {
                 shows_default_shortcut_hint: false,
                 preview_activation_column: 2,
             },
+            Self::Question => InlineInteractiveSchema {
+                layout: InlineInteractiveLayout::ThreeColumn,
+                primary_label: "ANSWER",
+                secondary_label: "",
+                secondary_preview_label: "",
+                tertiary_label: "",
+                preview_submit_hint: "  ↵ select",
+                active_submit_hint: "  ↑↓ ↵ Esc",
+                shows_default_shortcut_hint: false,
+                preview_activation_column: 0,
+            },
         }
     }
 
@@ -1781,6 +1794,11 @@ pub enum PickerAction {
     SubagentModelChoice {
         inherit: bool,
     },
+    /// Answer an agent question: an option index, or `None` to type a reply.
+    QuestionAnswer {
+        request_id: String,
+        index: Option<usize>,
+    },
 }
 
 /// Unified inline picker with three columns.
@@ -1829,6 +1847,7 @@ fn estimate_picker_action_bytes(action: &PickerAction) -> usize {
         | PickerAction::AgentModelChoice { .. }
         | PickerAction::SubagentModelChoice { .. }
         | PickerAction::LogoutAll => 0,
+        PickerAction::QuestionAnswer { request_id, .. } => request_id.capacity(),
         PickerAction::Account(AccountPickerAction::Switch { provider_id, label }) => {
             provider_id.capacity() + label.capacity()
         }

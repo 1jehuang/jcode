@@ -113,6 +113,10 @@ pub(super) async fn handle_remote_key_internal(
         }
     }
 
+    if app.handle_question_typing_key(code, modifiers) {
+        return Ok(());
+    }
+
     if let Some(ref picker) = app.inline_interactive_state
         && !picker.preview
     {
