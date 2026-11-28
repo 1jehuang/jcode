@@ -60,7 +60,7 @@ pub use models::{
 };
 pub use reasoning::{
     ANTIGRAVITY_EFFORT_SUFFIXES, DEEPSEEK_SELECTABLE_EFFORTS, OPENAI_SELECTABLE_EFFORTS,
-    OPENROUTER_SELECTABLE_EFFORTS, anthropic_selectable_efforts, antigravity_efforts_from_catalog,
+    OPENROUTER_SELECTABLE_EFFORTS, anthropic_selectable_efforts, SWARM_EFFORTS, antigravity_efforts_from_catalog,
     canonical_reasoning_effort, inferred_reasoning_efforts, split_antigravity_model_effort,
 };
 pub use selection::{
@@ -394,6 +394,20 @@ pub trait Provider: Send + Sync {
     /// Get the reasoning effort level (if applicable).
     fn reasoning_effort(&self) -> Option<String> {
         None
+    }
+
+    /// The reasoning effort to display for this provider (info widget,
+    /// /context, remote metadata). Same as [`Provider::reasoning_effort`]
+    /// unless the provider injects an effort into request bodies outside the
+    /// switchable `/effort` state (e.g. OpenAI-compatible `extra_body`).
+    /// When both exist, the switchable `/effort` value wins here by design;
+    /// note `extra_body` is still merged last into requests, so a config that
+    /// sets both is ambiguous and should be avoided.
+    ///
+    /// Must not drive `/effort` switching, session restore, or prompt directives:
+    /// those keep using [`Provider::reasoning_effort`] / [`Provider::set_reasoning_effort`].
+    fn effective_reasoning_effort(&self) -> Option<String> {
+        self.reasoning_effort()
     }
 
     /// Set the reasoning effort level (if applicable).

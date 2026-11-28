@@ -93,7 +93,17 @@ impl Provider for TestEffortProvider {
     }
 
     fn set_model(&self, model: &str) -> anyhow::Result<()> {
-        *self.model.lock().expect("model lock") = Some(model.to_string());
+        let mut model_slot = self.model.lock().expect("model lock");
+        // Mirror named OpenAI-compatible runtimes: switching models
+        // re-evaluates the effective reasoning effort. "test-model-b"
+        // stands in for a plain model that cannot reason, so the stored
+        // effort must clear; other models restore the cycled value.
+        if model == "test-model-b" {
+            *self.effort.lock().expect("effort lock") = None;
+        } else {
+            *self.effort.lock().expect("effort lock") = Some("high".to_string());
+        }
+        *model_slot = Some(model.to_string());
         Ok(())
     }
 
@@ -375,6 +385,125 @@ async fn automatic_failover_source_respects_current_api_pool_membership() {
     assert!(
         !automatic_failover_source_is_pool_member(&agent),
         "a source moved below the boundary must stay manual"
+    );
+}
+
+#[tokio::test]
+async fn cycle_model_pushes_the_new_effective_reasoning_effort_to_clients() {
+    let _guard = crate::storage::lock_test_env();
+    let _runtime = IsolatedRuntimeDir::new();
+
+    let (_provider, agent, client_event_tx, mut client_event_rx) =
+        test_agent("session_cycle_model_effort_push").await;
+
+    agent
+        .lock()
+        .await
+        .set_reasoning_effort("medium")
+        .expect("reasoning model accepts effort changes");
+
+    // Cycle forward: test-model-a -> test-model-b (the plain stand-in).
+    handle_cycle_model(21, 1, &agent, &client_event_tx).await;
+
+    let model_event = timeout(Duration::from_secs(1), client_event_rx.recv())
+        .await
+        .expect("model change event should arrive");
+    assert!(
+        matches!(
+            model_event,
+            Some(ServerEvent::ModelChanged {
+                id: 21,
+                reasoning_effort: None,
+                error: None,
+                ..
+            })
+        ),
+        "cycling to a plain model must report effort: None on ModelChanged, got {model_event:?}"
+    );
+
+    // Cycle forward again wraps back to the reasoning model.
+    handle_cycle_model(22, 1, &agent, &client_event_tx).await;
+    let model_event = timeout(Duration::from_secs(1), client_event_rx.recv())
+        .await
+        .expect("model change event should arrive");
+    assert!(
+        matches!(
+            model_event,
+            Some(ServerEvent::ModelChanged {
+                id: 22,
+                reasoning_effort: Some(ref effort),
+                error: None,
+                ..
+            }) if effort == "high"
+        ),
+        "cycling back to the reasoning model must report its restored effort on ModelChanged, got {model_event:?}"
+    );
+}
+
+#[tokio::test]
+async fn set_model_pushes_the_new_effective_reasoning_effort_to_clients() {
+    let _guard = crate::storage::lock_test_env();
+    let _runtime = IsolatedRuntimeDir::new();
+
+    let (provider, agent, client_event_tx, mut client_event_rx) =
+        test_agent("session_set_model_effort_push").await;
+
+    // Give the reasoning model a non-default effort so the later clear is
+    // observable on the wire events.
+    agent
+        .lock()
+        .await
+        .set_reasoning_effort("medium")
+        .expect("reasoning model accepts effort changes");
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("medium"));
+
+    // Switch to the plain model: the provider clears the stored effort.
+    handle_set_model(11, "test-model-b".to_string(), &agent, &client_event_tx).await;
+
+    let model_event = timeout(Duration::from_secs(1), client_event_rx.recv())
+        .await
+        .expect("model change event should arrive");
+    assert!(
+        matches!(
+            model_event,
+            Some(ServerEvent::ModelChanged {
+                id: 11,
+                reasoning_effort: None,
+                error: None,
+                ..
+            })
+        ),
+        "switching to a plain model must report effort: None on ModelChanged, got {model_event:?}"
+    );
+
+    // The agent-side effort view must not keep the stale value either.
+    assert_eq!(
+        agent.lock().await.provider_reasoning_effort(),
+        None,
+        "agent effort view must clear after switching to a plain model"
+    );
+
+    // Switching back restores the reasoning model's effort and pushes it.
+    handle_set_model(12, "test-model-a".to_string(), &agent, &client_event_tx).await;
+    let model_event = timeout(Duration::from_secs(1), client_event_rx.recv())
+        .await
+        .expect("model change event should arrive");
+    assert!(
+        matches!(
+            model_event,
+            Some(ServerEvent::ModelChanged {
+                id: 12,
+                reasoning_effort: Some(ref effort),
+                error: None,
+                ..
+            }) if effort == "high"
+        ),
+        "switching back must report the restored effort on ModelChanged, got {model_event:?}"
+    );
+    assert_eq!(
+        agent.lock().await.provider_reasoning_effort().as_deref(),
+        Some("high"),
+        "agent effort view must follow the restored provider effort"
     );
 }
 
