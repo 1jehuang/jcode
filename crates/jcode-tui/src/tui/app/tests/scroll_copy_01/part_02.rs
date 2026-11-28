@@ -487,6 +487,9 @@ fn test_remote_escape_interrupt_pauses_auto_poke_while_processing() {
     assert!(!app.auto_poke_incomplete_todos);
     assert!(!app.auto_poke_default_on);
     assert!(app.queued_messages.is_empty());
+    // Remote Esc pauses daemon-owned continuation (a `poke pause` control
+    // precedes the cancel) rather than switching the feature off, so the
+    // notice names the pause; the local Esc path is the one that says OFF.
     assert_eq!(
         app.status_notice(),
         Some("Interrupting... Auto-poke paused".to_string())

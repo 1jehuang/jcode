@@ -70,6 +70,10 @@ pub(crate) fn gather_git_info_in(dir: Option<&std::path::Path>) -> Option<GitInf
         "--shortstat",
         "--format=%x1e%h%x1f%ct%x1f%s",
     ]);
+    // Total commits reachable from HEAD, for the Overview's summary row.
+    // One extra process in the existing concurrent batch, latency-bound by
+    // the slowest child.
+    let total_child = spawn(&["rev-list", "--count", "HEAD"]);
 
     let branch = collect(branch_child)
         .map(|b| b.trim().to_string())
@@ -167,6 +171,10 @@ pub(crate) fn gather_git_info_in(dir: Option<&std::path::Path>) -> Option<GitInf
         .map(|text| parse_recent_commits(&text, ahead))
         .unwrap_or_default();
 
+    let total_commits = collect(total_child)
+        .and_then(|text| text.trim().parse::<usize>().ok())
+        .filter(|count| *count > 0);
+
     Some(GitInfo {
         branch,
         modified,
@@ -180,6 +188,7 @@ pub(crate) fn gather_git_info_in(dir: Option<&std::path::Path>) -> Option<GitInf
         removed_total,
         repo_root,
         recent_commits,
+        total_commits,
     })
 }
 

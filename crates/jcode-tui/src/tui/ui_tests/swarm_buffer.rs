@@ -538,14 +538,20 @@ fn widgets_render_detail_layer_without_repeating_status_line_facts() {
     let rows = buffer_rows(&terminal);
     let frame = rows.join("\n");
     // Text inside rounded widget boxes only: every column from a box's left
-    // edge `╭`/`│`/`╰` to its right edge on the same row.
+    // edge `╭`/`│`/`╰` to its right edge on the same row. A border row with no
+    // right-side neighbour box (a lone `╰` footer or `╭` top with header or
+    // transcript text to its left) still belongs to a box, so the run from the
+    // edge to the row's end counts; rows with two edges keep capturing only
+    // the columns between them.
     let widgets: String = rows
         .iter()
         .filter_map(|row| {
             let start = row.rfind(['╭', '│', '╰'])?;
             let head = &row[..start];
-            let left = head.rfind(['╭', '│', '╰'])?;
-            Some(row[left..].to_string())
+            match head.rfind(['╭', '│', '╰']) {
+                Some(left) => Some(row[left..].to_string()),
+                None => Some(row[start..].to_string()),
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");
