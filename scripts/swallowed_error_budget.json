@@ -1,9 +1,9 @@
 {
-  "total": 3980,
+  "total": 3984,
   "totals_by_pattern": {
-    "dot_ok": 1595,
-    "let_underscore": 1433,
-    "unwrap_or_default": 952
+    "dot_ok": 1596,
+    "let_underscore": 1435,
+    "unwrap_or_default": 953
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -1057,9 +1057,9 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-base/src/memory.rs": {
-      "dot_ok": 1,
-      "let_underscore": 3,
-      "unwrap_or_default": 2
+      "dot_ok": 2,
+      "let_underscore": 5,
+      "unwrap_or_default": 3
     },
     "crates/jcode-base/src/memory/activity.rs": {
       "dot_ok": 1,
