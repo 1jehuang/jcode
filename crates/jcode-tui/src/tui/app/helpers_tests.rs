@@ -429,7 +429,14 @@ fn gather_ambient_info_filters_to_session_reminders_when_ambient_disabled() {
     // Read synchronously while the temporary JCODE_HOME and its files are pinned:
     // an unrelated in-flight cache refresh can otherwise overwrite the cleared
     // process-global cache with data loaded under another test's JCODE_HOME.
-    let info = gather_ambient_info_inner(false).expect("ambient info");
+    let info = gather_ambient_info_inner(false).unwrap_or_else(|| {
+        panic!(
+            "ambient info gathered no widget: JCODE_HOME={:?} (expected {:?}), queue.json={:?}",
+            std::env::var_os("JCODE_HOME"),
+            temp.path(),
+            std::fs::read_to_string(temp.path().join("ambient").join("queue.json")).ok()
+        );
+    });
     assert!(info.show_widget);
     assert_eq!(info.queue_count, 3);
     assert_eq!(info.reminder_count, 2);

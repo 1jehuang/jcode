@@ -509,6 +509,60 @@ fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
     result
 }
 
+/// Removes the named-provider-profile runtime env vars for the duration of
+/// the guard and restores them on drop.
+///
+/// When a named `[providers.<name>]` profile is active
+/// (`JCODE_NAMED_PROVIDER_PROFILE` set, e.g. inherited by the test process from
+/// a session launched with `--provider-profile`),
+/// `openai_compatible_profile_is_configured` reports every built-in
+/// OpenAI-compatible profile as configured, so their static model lists claim
+/// models that should otherwise fall through to a Copilot route. Model-picker
+/// tests that assert Copilot fallback routing must scrub these vars.
+struct NamedProfileEnvGuard {
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+
+impl NamedProfileEnvGuard {
+    fn new() -> Self {
+        let keys = [
+            "JCODE_NAMED_PROVIDER_PROFILE",
+            "JCODE_PROVIDER_PROFILE_ACTIVE",
+            "JCODE_PROVIDER_PROFILE_NAME",
+            "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+            "JCODE_OPENROUTER_API_KEY_NAME",
+            "JCODE_OPENROUTER_ENV_FILE",
+            "JCODE_OPENROUTER_CACHE_NAMESPACE",
+        ];
+        let saved = keys
+            .iter()
+            .map(|key| (*key, std::env::var_os(key)))
+            .collect();
+        for key in keys {
+            crate::env::remove_var(key);
+        }
+        // Auth and config caches may hold state computed while a named
+        // profile was active; drop them so the scrubbed env is observed.
+        crate::auth::AuthStatus::invalidate_cache();
+        crate::config::invalidate_config_cache();
+        Self { saved }
+    }
+}
+
+impl Drop for NamedProfileEnvGuard {
+    fn drop(&mut self) {
+        for (key, value) in self.saved.drain(..) {
+            if let Some(value) = value {
+                crate::env::set_var(key, value);
+            } else {
+                crate::env::remove_var(key);
+            }
+        }
+        crate::auth::AuthStatus::invalidate_cache();
+        crate::config::invalidate_config_cache();
+    }
+}
+
 /// Run `f` in a hermetic `JCODE_HOME` with reasoning display pinned to
 /// `current`.
 ///

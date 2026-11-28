@@ -8,7 +8,7 @@ impl EnvGuard {
     fn save(keys: &[&str]) -> Self {
         let vars = keys
             .iter()
-            .map(|key| (key.to_string(), jcode_env::var(key).ok()))
+            .map(|k| (k.to_string(), jcode_env::var(k).ok()))
             .collect();
         Self { vars }
     }
@@ -324,6 +324,13 @@ fn auth_issue_runtime_display_name_tracks_direct_compatible_profiles() {
         "JCODE_NAMED_PROVIDER_PROFILE",
         "JCODE_PROVIDER_PROFILE_ACTIVE",
     ]);
+    // A named-profile shell exports the profile lock, and
+    // apply_openai_compatible_profile_env skips env rewrites while it is held;
+    // without this scrub the test asserts against the shell's profile instead
+    // of the one applied below. EnvGuard restores on drop.
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
 
     crate::env::set_var("JCODE_RUNTIME_PROVIDER", "azure-openai");
     assert_eq!(runtime_provider_display_name("openrouter"), "Azure OpenAI");

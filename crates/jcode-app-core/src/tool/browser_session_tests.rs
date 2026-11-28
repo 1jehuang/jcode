@@ -19,6 +19,7 @@ impl BrowserFixture {
     fn with_temp(guard: std::sync::MutexGuard<'static, ()>, temp: tempfile::TempDir) -> Self {
         let previous_home = jcode_env::var_os("JCODE_HOME");
         let previous_session = jcode_env::var_os("BROWSER_SESSION");
+
         // macOS temp paths can start with /var, a symlink to /private/var.
         // Private cloud environment state deliberately rejects symlink ancestors,
         // so pass the real fixture root rather than weakening that guard.
