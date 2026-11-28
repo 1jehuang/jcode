@@ -429,7 +429,7 @@ fn test_remote_fallback_provider_suggestions_normalize_bare_openai_openrouter_ro
             guard
         };
         let prev_api_key = jcode_env::var_os("OPENROUTER_API_KEY");
-
+ (fix: isolate master test environment)
         crate::env::set_var("OPENROUTER_API_KEY", "test-openrouter-key");
         crate::auth::AuthStatus::invalidate_cache();
 
