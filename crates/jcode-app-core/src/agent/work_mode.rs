@@ -24,7 +24,13 @@ impl Agent {
         } else {
             "Multi-Agent"
         };
-        let max_lead_failovers = config.fallback_leads.len();
+        let max_lead_failovers = if config.mode == crate::config::WorkMode::Auto {
+            // Auto Mode owns quota recovery: attempt catalog fallbacks even when
+            // no explicit fallback Lead was configured.
+            config.fallback_leads.len().max(2)
+        } else {
+            config.fallback_leads.len()
+        };
         let session = self.session.id.clone();
         let initial_prompt = self.latest_user_prompt_snippet();
         let (turn, provider) = crate::work_mode::Turn::begin_with_prompt(
@@ -73,6 +79,14 @@ impl Agent {
                                 self.append_turn_system_reminder(&handoff_msg)?;
                                 continue;
                             }
+                        }
+                        if crate::work_mode::is_limit_error_message(&reason) && failovers_used == 0 {
+                            // Keep the provider detail, but make the next step explicit
+                            // instead of surfacing only a raw quota payload.
+                            return Err(anyhow::anyhow!(
+                                "{mode_label} stopped: no eligible Lead route remains for this billing policy (detail: {}). Run /model to pick an available model, /mode set fallback-leads <route> to pin one, or retry after the provider quota resets.",
+                                crate::work_mode::compact_error_detail(&reason)
+                            ));
                         }
                         return Err(error);
                     }

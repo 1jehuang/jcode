@@ -1837,3 +1837,173 @@ fn auto_mode_mocked_comparative_benchmark_suite() {
     assert!(auto.known_cost_micros.is_some());
     eprintln!("[MOCKED BENCHMARK] {:?}", rows);
 }
+
+#[test]
+fn auto_single_direct_completion_does_not_require_mandatory_gates() {
+    // Auto Mode selecting Single means the Lead implemented and verified the
+    // work itself; demanding `work_mode plan` gates would reject a finished turn.
+    let mut state = State::default();
+    state.changed = true;
+    state.auto_state.enabled = true;
+    state.auto_state.selected_mode = super::auto::AutoExecutionMode::Single;
+    assert_eq!(state.verification_problem(), None);
+    state.finish().unwrap();
+    assert!(state.finished);
+    assert!(state.activity.contains("single, direct"));
+}
+
+#[test]
+fn auto_multi_and_team_selection_still_require_mandatory_gates() {
+    for mode in [
+        super::auto::AutoExecutionMode::Multi,
+        super::auto::AutoExecutionMode::Team,
+    ] {
+        let mut state = State::default();
+        state.changed = true;
+        state.auto_state.enabled = true;
+        state.auto_state.selected_mode = mode;
+        let problem = state.verification_problem().expect("gates are mandatory");
+        assert!(problem.contains("No mandatory quality gates"), "{problem}");
+        assert!(state.finish().is_err());
+    }
+}
+
+#[test]
+fn non_auto_multi_mode_still_requires_mandatory_gates() {
+    let mut state = State::default();
+    state.changed = true;
+    assert!(!state.auto_state.enabled);
+    let problem = state.verification_problem().expect("gates are mandatory");
+    assert!(problem.contains("No mandatory quality gates"), "{problem}");
+}
+
+#[test]
+fn auto_single_selection_with_delegated_tasks_still_requires_gates() {
+    // Any delegated Worker work keeps the gate requirement even if Auto later
+    // collapses back to Single while recovering those tasks.
+    let mut state = State::default();
+    state.changed = true;
+    state.auto_state.enabled = true;
+    state.auto_state.selected_mode = super::auto::AutoExecutionMode::Single;
+    state.tasks.insert(
+        "t1".into(),
+        make_task(contract("t1", &["src/a.rs"], 2), "openai-api-key::openai-api:cheap"),
+    );
+    assert!(state.verification_problem().is_some());
+}
+
+#[tokio::test]
+async fn auto_mode_direct_single_turn_completes_without_work_mode_finish() {
+    let repo = init_temp_git_repo(&[("src/a.rs", "pub fn a() -> i32 { 1 }\n")]);
+    let lead_route = route("lead", "claude-oauth", true, None);
+    let routes = vec![lead_route.clone()];
+    let mock = Arc::new(MockWorkProvider::new(routes, &lead_route));
+
+    let mut cfg = config(WorkMode::Auto);
+    cfg.lead = Some(super::routing::selector(&lead_route));
+    cfg.retries = 0;
+
+    let session_id = format!("test-auto-direct-{}", uuid::Uuid::new_v4());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (turn, _provider) = Turn::begin_with_prompt(
+        &session_id,
+        cfg,
+        mock,
+        None,
+        Some(repo.path()),
+        tx,
+        Some("Explain what src/a.rs does"),
+    )
+    .unwrap();
+
+    assert_eq!(
+        turn.run.lock().auto_state.selected_mode,
+        super::auto::AutoExecutionMode::Single
+    );
+
+    // The Lead edits directly without calling work_mode plan/finish.
+    turn.run.lock().changed = true;
+
+    let problem = turn.completion_problem().await.unwrap();
+    assert_eq!(problem, None, "unexpected completion problem: {problem:?}");
+    turn.finish_turn().unwrap();
+    assert!(turn.run.lock().finished);
+
+    let _ = std::fs::remove_file(state_path(&session_id).unwrap());
+}
+
+#[test]
+fn auto_mode_recovers_lead_from_authenticated_catalog_only_when_auto() {
+    let lead = route("claude-opus-4-6", "claude-oauth", true, None);
+    let included = route("gpt-5.4", "openai-oauth", true, None);
+    let free = route("free-model", "openai-api-key", true, Some(0));
+    let paid = route("paid-model", "openai-api-key", true, Some(500));
+    let routes = vec![lead.clone(), paid.clone(), included.clone(), free.clone()];
+    let mock = MockWorkProvider::new(routes.clone(), &lead);
+    let state = State::default();
+    let lead_sel = super::routing::selector(&lead);
+
+    // Multi-Agent mode never silently replaces the session Lead.
+    let mut multi = config(WorkMode::Multi);
+    multi.lead = Some(lead_sel.clone());
+    assert!(
+        super::routing::select_fallback_lead(&multi, &routes, &lead_sel, &state, &mock, "s1")
+            .is_none()
+    );
+
+    // Auto Mode owns quota recovery and prefers already-included quota routes.
+    let mut auto = config(WorkMode::Auto);
+    auto.lead = Some(lead_sel.clone());
+    let (chosen, _provider) =
+        super::routing::select_fallback_lead(&auto, &routes, &lead_sel, &state, &mock, "s1")
+            .expect("auto lead recovery");
+    assert_eq!(super::routing::selector(&chosen), super::routing::selector(&free));
+}
+
+#[test]
+fn auto_mode_lead_recovery_respects_billing_and_blocked_routes() {
+    let lead = route("claude-opus-4-6", "claude-oauth", true, None);
+    let paid = route("paid-model", "openai-api-key", true, Some(500));
+    let routes = vec![lead.clone(), paid.clone()];
+    let mock = MockWorkProvider::new(routes.clone(), &lead);
+    let lead_sel = super::routing::selector(&lead);
+
+    // Subscription-only billing must not escalate onto a metered API key route.
+    let mut subscription_only = config(WorkMode::Auto);
+    subscription_only.billing = WorkBilling::SubscriptionOnly;
+    subscription_only.lead = Some(lead_sel.clone());
+    assert!(
+        super::routing::select_fallback_lead(
+            &subscription_only,
+            &routes,
+            &lead_sel,
+            &State::default(),
+            &mock,
+            "s1",
+        )
+        .is_none()
+    );
+
+    // A quota-blocked candidate is skipped, never assumed healthy.
+    let mut state = State::default();
+    state.limited_routes.insert(
+        super::routing::selector(&paid),
+        "usage_limit_reached".into(),
+    );
+    let mut auto = config(WorkMode::Auto);
+    auto.lead = Some(lead_sel.clone());
+    assert!(
+        super::routing::select_fallback_lead(&auto, &routes, &lead_sel, &state, &mock, "s1")
+            .is_none()
+    );
+}
+
+#[test]
+fn compact_error_detail_stays_one_bounded_line() {
+    let raw = "Antigravity streamGenerateContent failed (HTTP 429 Too Many Requests): {\n  \"error\": {\"code\": 429,\n \"message\": \"Individual quota reached.\"\n}";
+    let compact = super::compact_error_detail(raw);
+    assert!(!compact.contains('\n'), "{compact}");
+    assert!(compact.len() <= 200, "{compact}");
+    assert!(compact.contains("429"), "{compact}");
+    assert!(super::is_limit_error_message(raw));
+}

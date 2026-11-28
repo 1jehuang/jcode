@@ -4,6 +4,8 @@
 
 Use `/mode auto`, `/mode single`, `/mode multi`, or `/mode team` to switch modes directly, or `/mode` to open the interactive picker. Use `/mode set dynamic-switching <true|false>` to control checkpoint mode transitions. The Lead always owns review, integration and verification, and small or tightly coupled tasks run directly with no Workers.
 
+When Auto selects `single`, the Lead implements the task itself and the turn completes without `work_mode plan`, because no Worker proposals need review. Auto selections of `multi` or `team`, and every explicit `multi`/`team` run, still require mandatory quality gates before the run can be verified. If Auto selects `single` but delegated Worker tasks exist, the gate requirement stays in force until those tasks are resolved.
+
 ## Which models ran?
 
 - `/mode status` separates the configured Lead, fallback Leads, and Worker pool from the active or last Lead and each Worker's selected and last attempted route. A selected route is not proof a request ran. A Worker with no attempts can be pending, cancelled, or handed back to the Lead.

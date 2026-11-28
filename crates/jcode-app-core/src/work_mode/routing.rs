@@ -336,7 +336,7 @@ pub(super) fn select_fallback_lead(
     session_id: &str,
 ) -> Option<(ModelRoute, Arc<dyn Provider>)> {
     let now = quota::now_unix_secs();
-    config
+    let from_explicit = config
         .fallback_leads
         .iter()
         .filter_map(|spec| resolve(routes, spec, config.billing).ok())
@@ -346,7 +346,55 @@ pub(super) fn select_fallback_lead(
             isolated_route(template, &route, session_id)
                 .ok()
                 .map(|provider| (route, provider))
-        })
+        });
+    if from_explicit.is_some() {
+        return from_explicit;
+    }
+    if config.mode != crate::config::WorkMode::Auto {
+        return None;
+    }
+    // Auto Mode owns quota recovery for the Lead: when the current Lead hits a
+    // provider limit and no fallback was configured, choose an already
+    // authenticated, billing-compatible catalog route. Unknown prices and
+    // unauthorized providers are never invented; pinned routes that cannot be
+    // constructed are skipped rather than assumed healthy.
+    let mut candidates = routes
+        .iter()
+        .filter(|route| selector(route) != current_lead_selector)
+        .filter(|route| is_worker_candidate(route, config.billing))
+        .filter(|route| quota::is_route_blocked(state, route, now).is_none())
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|route| (auto_recovery_tier(route), selector(route)));
+    candidates.into_iter().find_map(|route| {
+        isolated_route(template, route, session_id)
+            .ok()
+            .map(|provider| (route.clone(), provider))
+    })
+}
+
+/// Lower tiers are preferred for automatic Lead recovery: already-included
+/// quota first, then known-price metered routes, then unknown price.
+fn auto_recovery_tier(route: &ModelRoute) -> u8 {
+    if is_free(route) {
+        0
+    } else if is_subscription(route) {
+        1
+    } else {
+        match route
+            .cheapness
+            .as_ref()
+            .filter(|cost| {
+                matches!(
+                    cost.confidence,
+                    RouteCostConfidence::Exact | RouteCostConfidence::High
+                )
+            })
+            .and_then(|cost| cost.input_price_per_mtok_micros)
+        {
+            Some(_) => 2,
+            None => 3,
+        }
+    }
 }
 
 pub(super) fn isolated_route(provider: &dyn Provider, route: &ModelRoute, session_id: &str) -> Result<Arc<dyn Provider>> {

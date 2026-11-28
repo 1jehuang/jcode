@@ -223,23 +223,33 @@ impl State {
         }
     }
 
+    /// Auto Mode may select Single for trivial or tightly coupled work. In that
+    /// case the Lead implements and verifies directly, so demanding
+    /// `work_mode plan` gates would reject an otherwise complete turn.
+    fn auto_single_direct(&self) -> bool {
+        self.auto_state.enabled
+            && self.auto_state.selected_mode == auto::AutoExecutionMode::Single
+            && self.tasks.is_empty()
+    }
+
     fn verification_problem(&self) -> Option<String> {
         let open_tasks = self.tasks.values()
             .filter(|task| task.in_flight || !task.status.terminal())
             .map(|task| task.contract.id.as_str())
             .collect::<Vec<_>>();
         if !open_tasks.is_empty() {
-            Some(format!("Worker tasks still need review, integration, recovery, or cancellation: {}", open_tasks.join(", ")))
-        } else if !self.handoffs.is_empty() && !self.changed && self.gates.is_empty() {
-            Some("Handed-off Worker task(s) require Lead implementation and mandatory quality gates".into())
-        } else if (self.changed || !self.tasks.is_empty()) && self.gates.is_empty() {
-            Some("No mandatory quality gates have been declared; use work_mode plan".into())
-        } else {
-            let open_gates = self.gates.iter().filter(|(_, gate)| gate.status() != "passed")
-                .map(|(id, gate)| format!("{id}: {}", gate_detail(gate.status(), gate.exit.map(i64::from), gate.background.as_deref())))
-                .collect::<Vec<_>>();
-            (!open_gates.is_empty()).then(|| format!("Mandatory quality gates not passed: {}. See work_mode status for exact commands", open_gates.join(", ")))
+            return Some(format!("Worker tasks still need review, integration, recovery, or cancellation: {}", open_tasks.join(", ")));
         }
+        if !self.handoffs.is_empty() && !self.changed && self.gates.is_empty() {
+            return Some("Handed-off Worker task(s) require Lead implementation and mandatory quality gates".into());
+        }
+        if (self.changed || !self.tasks.is_empty()) && self.gates.is_empty() && !self.auto_single_direct() {
+            return Some("No mandatory quality gates have been declared; use work_mode plan".into());
+        }
+        let open_gates = self.gates.iter().filter(|(_, gate)| gate.status() != "passed")
+            .map(|(id, gate)| format!("{id}: {}", gate_detail(gate.status(), gate.exit.map(i64::from), gate.background.as_deref())))
+            .collect::<Vec<_>>();
+        (!open_gates.is_empty()).then(|| format!("Mandatory quality gates not passed: {}. See work_mode status for exact commands", open_gates.join(", ")))
     }
 
     fn finish(&mut self) -> Result<()> {
@@ -248,7 +258,7 @@ impl State {
         self.blocked = false;
         self.handoffs.clear();
         self.incomplete = None;
-        self.activity = "verified".into();
+        self.activity = if self.auto_single_direct() { "verified (single, direct)".into() } else { "verified".into() };
         Ok(())
     }
 
@@ -578,6 +588,26 @@ pub(crate) fn is_limit_error_message(error: &str) -> bool {
     quota::classify_error(error).is_some()
 }
 
+/// Collapse a provider error into one bounded line so a quota payload does not
+/// flood the transcript. Never rewrites the underlying cause.
+pub(crate) fn compact_error_detail(error: &str) -> String {
+    let flattened = error
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let first_line = flattened.split("{").next().unwrap_or(&flattened).trim();
+    let detail = if first_line.is_empty() { flattened.as_str() } else { first_line };
+    let mut out = String::new();
+    for (index, ch) in detail.chars().enumerate() {
+        if index >= 180 {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 pub(crate) fn is_completion_error(error: &str) -> bool {
     error.starts_with("Multi-Agent blocked: ")
         || error.starts_with("Multi-Agent incomplete: ")
@@ -824,7 +854,7 @@ impl Turn {
             )));
         }
         Ok(state.verification_problem().or_else(|| {
-            (state.changed || !state.tasks.is_empty() || !state.gates.is_empty()).then(|| "Run work_mode finish after reviewing combined changes and verifying the original request".into())
+            (!state.tasks.is_empty() || !state.gates.is_empty()).then(|| "Run work_mode finish after reviewing combined changes and verifying the original request".into())
         }))
     }
 
