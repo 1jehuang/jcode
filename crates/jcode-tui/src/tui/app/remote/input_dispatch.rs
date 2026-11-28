@@ -231,6 +231,13 @@ pub(super) async fn submit_with_receipt_check(
     prepared: input::PreparedInput,
     reconcile_turn: Option<String>,
 ) -> Result<()> {
+    // While the ask_user chooser is visible it owns the keyboard: the main
+    // input box is disabled and free-form answers live in the chooser's own
+    // "Your answer" row, so a stray submit must never start a new turn.
+    if app.pending_decision.is_some() {
+        app.set_status_notice("Answer the decision above (Esc dismisses it)");
+        return Ok(());
+    }
     // A key press cannot lend receipt-check permission to a deferred send.
     // Hold this prompt separately from any already queued or newer input.
     if (!remote.has_loaded_history()
