@@ -17,11 +17,36 @@ pub(super) fn runtime_height(data: &InfoWidgetData) -> u16 {
     runtime_frame_rows(data).0.len() as u16
 }
 
-/// Content rows in the unframed overview, which retains every runtime fact.
-/// Long rows wrap onto continuation lines, so the height is width-aware.
-pub(super) fn overview_runtime_height(data: &InfoWidgetData, width: u16) -> u16 {
-    let max_len = width.saturating_sub(2) as usize;
+/// Runtime facts the Overview's Models section carries: the identity rows
+/// only. Tier, live tok/s, and session identity moved to dedicated Overview
+/// sections (tier row, session-spend row, session-identity row), so they are
+/// filtered out here instead of rendering twice. Startup chrome placeholders
+/// (empty icon, "Loading…") are dropped too: the pending reservation lives
+/// in the tier and identity rows, not the models section.
+const OVERVIEW_EXCLUDED_ROW_ICONS: [&str; 3] = ["⚡", "⏱", "◆"];
+
+fn overview_model_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
     runtime_rows(data)
+        .into_iter()
+        .filter(|row| !row.icon.is_empty() && !OVERVIEW_EXCLUDED_ROW_ICONS.contains(&row.icon))
+        .collect()
+}
+
+/// Overview Models section: model rows only, no border, wrapped not
+/// truncated.
+pub(super) fn render_model_info_overview(data: &InfoWidgetData, inner: Rect) -> Vec<Line<'static>> {
+    let max_len = inner.width.saturating_sub(2) as usize;
+    overview_model_rows(data)
+        .into_iter()
+        .flat_map(|row| row.into_wrapped_lines(max_len))
+        .collect()
+}
+
+/// Overview rows used by the Models section, mirroring
+/// [`render_model_info_overview`]. Width-aware for wrapped rows.
+pub(crate) fn overview_models_height(data: &InfoWidgetData, width: u16) -> u16 {
+    let max_len = width.saturating_sub(2) as usize;
+    overview_model_rows(data)
         .into_iter()
         .map(|row| row.into_wrapped_lines(max_len).len() as u16)
         .sum()
@@ -29,6 +54,15 @@ pub(super) fn overview_runtime_height(data: &InfoWidgetData, width: u16) -> u16 
 
 pub(super) fn runtime_has_data(data: &InfoWidgetData) -> bool {
     !runtime_rows(data).is_empty()
+}
+
+/// Whether the runtime rows carry a fact beyond the queue-mode one.
+/// Availability counting treats queue mode as its own section (it rides
+/// the Models section visually but is a distinct fact), so the runtime
+/// bucket must not light up for the queue row alone. The ◆ session-identity
+/// row stays in this bucket: it is a runtime fact like the model rows.
+pub(super) fn runtime_has_data_beyond_queue(data: &InfoWidgetData) -> bool {
+    runtime_rows(data).iter().any(|row| row.icon != "⏳")
 }
 
 /// Keep a distinct runtime fact on the border without duplicating body facts.
@@ -43,6 +77,10 @@ pub(super) fn render_model_widget(data: &InfoWidgetData, inner: Rect) -> Framed 
 
 /// Overview section: every runtime fact as a row, no border. Long rows wrap
 /// onto continuation lines instead of truncating, so no field is cut off.
+/// Full runtime rows for tests: the Overview now renders the identity rows
+/// through `render_model_info_overview`, so this full-facts renderer has no
+/// production caller.
+#[cfg(test)]
 pub(super) fn render_model_info(data: &InfoWidgetData, inner: Rect) -> Vec<Line<'static>> {
     let max_len = inner.width.saturating_sub(2) as usize;
     runtime_rows(data)
@@ -285,8 +323,8 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
 
     // Queue mode only changes behavior while it is on, so the row appears
     // for Some(true) and not for the default Some(false): the panel carries
-    // active state, and `has_data_for` already counts the field toward
-    // availability either way.
+    // active state, and the Overview's Models section counts the row toward
+    // availability only while it renders.
     if data.queue_mode == Some(true) {
         rows.push(RuntimeRow {
             icon: "⏳",
@@ -547,24 +585,39 @@ mod tests {
     }
 
     #[test]
-    fn overview_height_counts_all_facts_including_moved_footer() {
+    fn overview_height_counts_identity_rows_only() {
         let mut d = data();
         d.connection_type = Some("websocket".into());
         d.tokens_per_second = Some(61.7);
         d.session_name = Some("sauropod".into());
-        let overview = render_model_info(&d, Rect::new(0, 0, 80, 8));
-        assert_eq!(overview.len() as u16, overview_runtime_height(&d, 80));
-        assert_eq!(overview_runtime_height(&d, 80), runtime_height(&d) + 1);
+        // Full-facts render (test-only) keeps every runtime row; the widget
+        // moves the throughput row to its footer, so body and full render
+        // differ.
+        assert_eq!(
+            render_model_info(&d, Rect::new(0, 0, 80, 8)).len() as u16,
+            5
+        );
+        assert_eq!(runtime_height(&d), 4);
+        // The Overview's Models section carries the identity rows only:
+        // tier, live throughput, and session facts have their own Overview
+        // sections now.
+        let overview = render_model_info_overview(&d, Rect::new(0, 0, 80, 8));
+        assert_eq!(overview.len() as u16, overview_models_height(&d, 80));
+        assert_eq!(overview_models_height(&d, 80), 2);
+        // Startup placeholders never leak into the Models section: the
+        // "Loading…" reservation lives in the tier and identity rows.
         d.startup_runtime_pending = true;
         d.service_tier = None;
         d.connection_type = None;
         d.tokens_per_second = None;
         d.session_name = None;
+        // Two transient slots even when the identity row exists: the remote
+        // snapshot replaces the "Loading…" slot without pushing rows down.
         assert_eq!(
             render_model_info(&d, Rect::new(0, 0, 80, 8)).len() as u16,
-            overview_runtime_height(&d, 80)
+            2
         );
-        assert_eq!(overview_runtime_height(&d, 80), 2);
+        assert_eq!(overview_models_height(&d, 80), 1);
     }
 
     #[test]

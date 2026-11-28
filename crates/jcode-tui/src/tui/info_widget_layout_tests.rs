@@ -14,7 +14,7 @@
 use super::*;
 use crate::tui::info_widget::{
     BackgroundInfo, CacheHitInfo, CompactionInfo, DirtyFile, GitInfo, InfoWidgetData, MemoryInfo,
-    SwarmInfo, UsageInfo, UsageProvider,
+    SwarmInfo, TodosSummary, UsageInfo, UsageProvider,
 };
 
 /// Kitchen-sink data: all represented widgets compete for margin space.
@@ -217,7 +217,10 @@ fn degenerate_sizes_with_full_contention_never_panic_or_escape() {
 }
 
 /// (b) When Overview is shown, its mergeable widgets (background,
-/// swarm, commits, ...) must not also place standalone.
+/// swarm, commits, ...) must not also place standalone. The detail docks
+/// (ModelInfo, GitStatus) are exempt: they always place alongside the
+/// Overview and carry the per-file rows and live runtime rows the
+/// counts-only summary rows do not repeat.
 #[test]
 fn overview_suppresses_mergeable_widgets_under_contention() {
     let data = contended_data();
@@ -233,11 +236,21 @@ fn overview_suppresses_mergeable_widgets_under_contention() {
     for kind in &kinds {
         if *kind != WidgetKind::Overview {
             assert!(
-                !is_overview_mergeable(*kind),
+                !is_overview_mergeable(*kind)
+                    || matches!(*kind, WidgetKind::ModelInfo | WidgetKind::GitStatus),
                 "mergeable widget {kind:?} placed alongside overview: {kinds:?}"
             );
         }
     }
+    // The locked design keeps both detail docks alongside the Overview.
+    assert!(
+        kinds.contains(&WidgetKind::ModelInfo),
+        "runtime dock must place alongside the overview: {kinds:?}"
+    );
+    assert!(
+        kinds.contains(&WidgetKind::GitStatus),
+        "changes dock must place alongside the overview: {kinds:?}"
+    );
 }
 
 #[test]
@@ -618,11 +631,28 @@ fn single_overview_false_places_separate_widgets_instead_of_overview() {
 /// places again.
 #[test]
 fn overview_folded_sections_do_not_suppress_standalone_widgets() {
-    // Runtime (1 row) + usage (label + primary + secondary = 3 rows) +
-    // changes (5 dirty files, no overflow) = 9 inner rows of content.
+    // Front sections: model (1) + session spend (1) + session identity (1)
+    // + todos summary (1) + background (1) + usage (label + primary +
+    // secondary = 3) = 8 inner rows, so a 10-row slot (inner 8) fills its
+    // body exactly and the changes counts row folds away.
     let data = InfoWidgetData {
         model: Some("claude-test-model".to_string()),
         provider_name: Some("anthropic".to_string()),
+        session_name: Some("hare".to_string()),
+        session_input_tokens: Some(1_200),
+        session_output_tokens: Some(340),
+        todos_summary: Some(TodosSummary {
+            total: 7,
+            completed: 3,
+            in_progress: 2,
+            pending: 2,
+            blocked: 0,
+        }),
+        background_info: Some(BackgroundInfo {
+            running_count: 1,
+            running_tasks: vec!["bash".to_string()],
+            ..Default::default()
+        }),
         usage_info: Some(UsageInfo {
             provider: UsageProvider::Anthropic,
             primary_limit_label: Some("5-hour".to_string()),
@@ -648,8 +678,8 @@ fn overview_folded_sections_do_not_suppress_standalone_widgets() {
 
     // Both pockets are 10 rows (inner height 8): the Overview places on the
     // right, capped at the pocket, so its 9-row content folds the tail
-    // (changes) away. Centered mode opens the left pocket for the standalone
-    // widgets (left margins only exist when centered).
+    // (changes counts) away. Centered mode opens the left pocket for the
+    // standalone widgets (left margins only exist when centered).
     let area = Rect::new(0, 0, 80, 10);
     let margins = margins_for(36, 10, true);
     let outcome = calculate_placements_anchored(area, &margins, &data, true, &[]);

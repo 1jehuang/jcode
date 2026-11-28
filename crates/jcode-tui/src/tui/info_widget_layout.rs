@@ -49,7 +49,12 @@ pub(crate) fn pinned_overview_reserve(messages_area: Rect, data: &InfoWidgetData
 /// when the viewport cannot host it without starving the transcript.
 pub(crate) fn pinned_overview_width(messages_area: Rect) -> Option<u16> {
     let width = MAX_WIDGET_WIDTH.min(messages_area.width);
-    let hostable = width >= MIN_WIDGET_WIDTH && messages_area.height >= MIN_WIDGET_HEIGHT;
+    // The pin needs the Overview's own minimum height, not just the generic
+    // floor: a messages area too short to host even the compact panel must
+    // keep the full-width transcript instead of wrapping around a band the
+    // render pass would have to reject.
+    let hostable =
+        width >= MIN_WIDGET_WIDTH && messages_area.height >= WidgetKind::Overview.min_height();
     let transcript_kept = messages_area.width.saturating_sub(width) >= PINNED_MIN_TRANSCRIPT_WIDTH;
     (hostable && transcript_kept).then_some(width)
 }
@@ -343,8 +348,18 @@ fn calculate_placements_anchored_inner(
         // area (caller bug or stale data) must not let a widget escape the
         // viewport and draw over the input/status rows beneath it.
         dock.truncate(messages_area.height as usize);
-        // The pinned Overview owns the rightmost columns; every other
-        // right-side widget docks left of the HUD, never underneath it.
+        // The pinned Overview owns the rightmost columns as a rail: every other
+        // right-side widget docks left of the HUD, never underneath it. The
+        // profile's free widths are measured from the viewport's right edge,
+        // so subtracting the rail here is what keeps the docked rect inside
+        // the text-free strip left of the pin. Without it a wide-but-free row
+        // yields an oversized rect that, placed flush against the pin's left
+        // edge, lands on transcript text (e.g. an inline usage card).
+        if pinned_reserve > 0 {
+            for width in &mut dock {
+                *width = width.saturating_sub(pinned_reserve);
+            }
+        }
         margin_spaces.push(MarginSpace {
             side: Side::Right,
             widths: dock,
@@ -397,6 +412,10 @@ fn calculate_placements_anchored_inner(
     // We process the Overview anchor first so this flag is known before the small
     // widgets are considered.
     let mut overview_active = false;
+    // Rect of an Overview actually shown this pass (kept, pinned, or fresh
+    // Phase 2). A hidden-in-place Overview sets `overview_active` without a
+    // rect here, so the section checks below can tell the two apart.
+    let mut overview_shown_rect: Option<Rect> = None;
 
     // Order anchors so Overview is resolved before any mergeable widget.
     let mut ordered_anchors: Vec<&WidgetAnchor> = prev_anchors.iter().collect();
@@ -428,7 +447,18 @@ fn calculate_placements_anchored_inner(
             continue;
         }
         if overview_active && is_overview_mergeable(prev.kind) {
-            continue;
+            // A shown Overview only retires anchors whose sections its rect
+            // actually renders; docks it does not cover (Runtime, Changes,
+            // Commits, folded tails) keep their anchored slot instead of
+            // churning to a new home. A hidden-in-place Overview has no shown
+            // rect: it pops back into its own slot, and anchored docks
+            // staying put is the stable frame, not churn.
+            let covered = overview_shown_rect.is_some_and(|rect| {
+                super::info_widget::overview_shows_section_of(prev.kind, data, rect)
+            });
+            if covered {
+                continue;
+            }
         }
         if kept.contains(&prev.kind) || anchored.contains(&prev.kind) {
             // Already handled (duplicate anchor for the same kind).
@@ -489,11 +519,21 @@ fn calculate_placements_anchored_inner(
         }
 
         // Widest the widget can be without overrunning the text on any of its rows.
+        // Right-side residents also share the pinned Overview's rail rule: the
+        // profile widths are measured from the viewport's right edge, so the
+        // rail's columns must come off before the min, matching how kept_x
+        // places the rect flush against the pin's left edge.
+        let rail = if prev.side == Side::Right {
+            pinned_reserve
+        } else {
+            0
+        };
         let fit_width = widths[row_start..row_end]
             .iter()
             .copied()
             .min()
             .unwrap_or(0)
+            .saturating_sub(rail)
             .min(MAX_WIDGET_WIDTH)
             .min(messages_area.width);
         let renderable = fit_width >= MIN_WIDGET_WIDTH;
@@ -531,9 +571,13 @@ fn calculate_placements_anchored_inner(
                     content_top,
                 });
                 // Overview will pop back into its slot, so keep suppressing its
-                // mergeable widgets while it is only transiently hidden.
+                // mergeable widgets while it is only transiently hidden. The
+                // slot it will reclaim is the coverage rect: covered sections'
+                // docks stay retired, uncovered ones (Runtime, Changes,
+                // Commits) keep their anchored slot.
                 if prev.kind == WidgetKind::Overview {
                     overview_active = true;
+                    overview_shown_rect = Some(prev.rect);
                 }
                 // Reserve the hidden widget's rows so Phase 2 cannot drop another
                 // widget into the slot it will reclaim next frame; otherwise the
@@ -549,8 +593,11 @@ fn calculate_placements_anchored_inner(
         // fits its slot used to render nothing while still holding the slot,
         // which also kept Phase 2 from re-homing it: the Overview vanished for
         // good right after startup. Grow the slot in place into free rows
-        // directly above or below when there are any (the render path truncates
-        // when there are not, so the widget never disappears).
+        // directly above or below when there are any; when both directions are
+        // blocked (a neighbor resident owns the rows above, the viewport ends
+        // below), drop the anchor instead and let Phase 2 re-home the kind with
+        // its full new height - a stale-height slot must never hold space the
+        // body can no longer fill.
         let (row_start, row_end, target_y, content_top) = {
             let needed = super::info_widget::calculate_widget_height(
                 prev.kind,
@@ -577,7 +624,9 @@ fn calculate_placements_anchored_inner(
                 };
                 let free = |start: usize, end: usize| {
                     end <= limit
-                        && widths[start..end].iter().all(|&w| w >= kept_width)
+                        && widths[start..end]
+                            .iter()
+                            .all(|&w| w.saturating_sub(rail) >= kept_width)
                         && !occupied(start, end)
                 };
                 if row_start >= extra && free(row_start - extra, row_start) {
@@ -590,8 +639,17 @@ fn calculate_placements_anchored_inner(
                     )
                 } else if free(row_end, row_end + extra) {
                     (row_start, row_end + extra, target_y, content_top)
-                } else {
+                } else if data.cloud_info.is_some() {
+                    // No room to grow in place, and a cloud session is active:
+                    // the cloud reflow pass repacks the whole rail as a unit
+                    // (same frame, no dropped widget), so leave the stale-height
+                    // slot to it instead of retiring here.
                     (row_start, row_end, target_y, content_top)
+                } else {
+                    // No room to grow and no repair coming: retire the
+                    // stale-height slot so Phase 2 can re-home the widget
+                    // (usually the same pocket, sized for the grown body).
+                    continue;
                 }
             } else {
                 (row_start, row_end, target_y, content_top)
@@ -612,16 +670,17 @@ fn calculate_placements_anchored_inner(
             side: prev.side,
         };
         placements.push(placement.clone());
+        kept.insert(prev.kind);
+        anchored.insert(prev.kind);
+        if prev.kind == WidgetKind::Overview {
+            overview_active = true;
+            overview_shown_rect = Some(placement.rect);
+        }
         next_anchors.push(WidgetAnchor {
             placement,
             hidden_frames: 0,
             content_top,
         });
-        kept.insert(prev.kind);
-        anchored.insert(prev.kind);
-        if prev.kind == WidgetKind::Overview {
-            overview_active = true;
-        }
 
         reserve_rows(&mut all_rects, prev.side, row_start, row_end);
     }
@@ -664,18 +723,21 @@ fn calculate_placements_anchored_inner(
     // sections, losing worker status and the fresh unpushed commit).
     //
     // Hidden-in-place Overview (`overview_active` set by the Phase 1 branch)
-    // suppresses everything: it pops back into its slot, and a fallback
-    // planted elsewhere for a few frames is exactly the churn the anchors
-    // exist to prevent. Only a *shown* Overview gets section-checked. The
-    // rect lives in a Cell: Phase 1 seeds it from the kept placement, and
-    // Phase 2 refreshes it the moment a fresh Overview places, so even the
-    // very first frame after a re-home checks the actual placed rect instead
-    // of suppressing every mergeable widget for one blind frame.
+    // suppresses the sections its reclaim slot covers: it pops back into
+    // that exact rect, so a fallback planted elsewhere is the churn the
+    // anchors exist to prevent. Docks the Overview never covers (Runtime,
+    // Changes, Commits) still place, exactly as they do beside a shown one.
+    // The rect lives in a Cell: Phase 1 seeds it from the kept placement or
+    // the hidden slot, and Phase 2 refreshes it the moment a fresh Overview
+    // places, so even the very first frame after a re-home checks the actual
+    // placed rect instead of suppressing every mergeable widget for one blind
+    // frame.
     let overview_rect = Cell::new(
         placements
             .iter()
             .find(|p| p.kind == WidgetKind::Overview)
-            .map(|p| p.rect),
+            .map(|p| p.rect)
+            .or(overview_shown_rect),
     );
     let overview_shows_section = |kind: WidgetKind| -> bool {
         let Some(rect) = overview_rect.get() else {
@@ -684,7 +746,7 @@ fn calculate_placements_anchored_inner(
         super::info_widget::overview_shows_section_of(kind, data, rect)
     };
     let mut overview_placed = overview_active;
-    for kind in available {
+    for &kind in &available {
         if kept.contains(&kind)
             || anchored.contains(&kind)
             || (overview_placed && is_overview_mergeable(kind) && overview_shows_section(kind))
@@ -717,7 +779,33 @@ fn calculate_placements_anchored_inner(
         };
 
         let (side, top, height, width, x, margin_idx) = all_rects[idx];
-        let widget_height = calculate_widget_height(kind, data, width, height);
+        // CloudVm shares its rail with the pending CloudDirectories card:
+        // when the pocket cannot host the full card plus the directory
+        // listing, cap the render budget so the compact card leaves the
+        // rows the listing needs. A directories card that already has a
+        // home this frame (kept, anchored, or placed) needs no reservation,
+        // and a budget below CloudVm's own minimum means the rail is too
+        // tight to host both, so CloudVm takes the pocket as-is.
+        let height_budget = if kind == WidgetKind::CloudVm
+            && available.contains(&WidgetKind::CloudDirectories)
+            && !kept.contains(&WidgetKind::CloudDirectories)
+            && !anchored.contains(&WidgetKind::CloudDirectories)
+            && !placements
+                .iter()
+                .any(|p| p.kind == WidgetKind::CloudDirectories)
+        {
+            let directories_need =
+                calculate_widget_height(WidgetKind::CloudDirectories, data, width, height);
+            let directories_floor =
+                directories_need.max(WidgetKind::CloudDirectories.min_height() + 2);
+            match height.checked_sub(directories_floor) {
+                Some(reserved) if reserved >= min_h => reserved,
+                _ => height,
+            }
+        } else {
+            height
+        };
+        let widget_height = calculate_widget_height(kind, data, width, height_budget);
         if widget_height <= 2 {
             continue;
         }
@@ -786,12 +874,29 @@ fn calculate_placements_anchored_inner(
     // A section the Overview's rect cannot render (folded or truncated tail)
     // keeps its standalone card: retiring it would hide that content
     // everywhere, the exact loss the Phase 2 section check above prevents.
-    if overview_placed {
-        placements.retain(|p| !is_overview_mergeable(p.kind) || !overview_shows_section(p.kind));
-        next_anchors.retain(|a| {
-            !is_overview_mergeable(a.placement.kind) || !overview_shows_section(a.placement.kind)
-        });
+    // A hidden-in-place Overview has no shown rect: Phase 2 already
+    // suppressed fresh mergeables, and anchored docks it does not cover
+    // keep their slots, so there is nothing to sweep here.
+    if overview_placed && let Some(rect) = overview_rect.get() {
+        let uncovered =
+            |kind: WidgetKind| !super::info_widget::overview_shows_section_of(kind, data, rect);
+        placements.retain(|p| !is_overview_mergeable(p.kind) || uncovered(p.kind));
+        next_anchors
+            .retain(|a| !is_overview_mergeable(a.placement.kind) || uncovered(a.placement.kind));
     }
+
+    // Emit in priority order regardless of how the kinds were resolved:
+    // Phase 1 keeps anchored slots before Phase 2 seats fresh widgets, so
+    // the vec order otherwise depends on which widgets were anchored last
+    // frame. Consumers read by kind, but tests and visual debug compare the
+    // sequence, so a stable contract beats incidental insertion order.
+    let priority = |kind: WidgetKind| {
+        WidgetKind::all_by_priority()
+            .iter()
+            .position(|k| *k == kind)
+            .unwrap_or(usize::MAX)
+    };
+    placements.sort_by_key(|p| priority(p.kind));
 
     PlacementOutcome {
         visible: placements,
@@ -803,12 +908,16 @@ fn calculate_placements_anchored_inner(
 /// rectangles so Phase 2 cannot place another widget into space already claimed by
 /// an anchored widget - whether that widget is visible this frame or only
 /// hidden-in-place. `all_rects` entries are `(side, top, height, width, x, margin)`.
+/// A reservation in the middle of a rect splits it: both the rows above and the
+/// rows below stay placeable, so a resident anchored mid-viewport never strands
+/// the free space beneath it.
 fn reserve_rows(
-    all_rects: &mut [(Side, u16, u16, u16, u16, usize)],
+    all_rects: &mut Vec<(Side, u16, u16, u16, u16, usize)>,
     side: Side,
     row_start: usize,
     row_end: usize,
 ) {
+    let mut extra: Vec<(Side, u16, u16, u16, u16, usize)> = Vec::new();
     for rect in all_rects.iter_mut() {
         if rect.2 == 0 || rect.0 != side {
             continue;
@@ -827,11 +936,22 @@ fn reserve_rows(
             let trim = (row_end - rect_start) as u16;
             rect.1 += trim;
             rect.2 = rect.2.saturating_sub(trim);
-        } else {
-            // Covered from the bottom (or middle): keep only the top portion.
+        } else if row_end >= rect_end {
+            // Covered through the bottom: keep only the top portion.
             rect.2 = (row_start - rect_start) as u16;
+        } else {
+            // Covered in the middle: keep the top portion here, and push the
+            // bottom remainder as its own rect.
+            rect.2 = (row_start - rect_start) as u16;
+            let bottom_top = row_end as u16;
+            let bottom_height = (rect_end - row_end) as u16;
+            let mut bottom = *rect;
+            bottom.1 = bottom_top;
+            bottom.2 = bottom_height;
+            extra.push(bottom);
         }
     }
+    all_rects.extend(extra);
 }
 
 /// Find all valid empty rectangles in the margin.
