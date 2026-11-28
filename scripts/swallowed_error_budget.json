@@ -1,8 +1,8 @@
 {
-  "total": 3980,
+  "total": 3981,
   "totals_by_pattern": {
     "dot_ok": 1595,
-    "let_underscore": 1433,
+    "let_underscore": 1434,
     "unwrap_or_default": 952
   },
   "tracked_files": {
@@ -1490,6 +1490,11 @@
       "dot_ok": 1,
       "let_underscore": 0,
       "unwrap_or_default": 1
+    },
+    "crates/jcode-core/src/console.rs": {
+      "dot_ok": 0,
+      "let_underscore": 1,
+      "unwrap_or_default": 0
     },
     "crates/jcode-core/src/stdin_detect.rs": {
       "dot_ok": 3,
