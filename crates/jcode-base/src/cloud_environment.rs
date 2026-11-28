@@ -349,14 +349,37 @@ fn lock_private(base: &Path, relative: &Path) -> Result<std::fs::File> {
     #[cfg(unix)]
     {
         let (dir, name) = open_parent(base, relative, true)?;
-        let file = jcode_sys::openat(
-            &dir,
-            &name,
-            libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-            0o600,
-        );
-        ensure!(file.is_ok(), "cannot lock private state");
-        let file = file?;
+        // Concurrent first-time creators race to make the lock file. On macOS
+        // openat(2) with O_CREAT can still fail with ENOENT while another
+        // thread is mid-creation of the same new name, so retry that errno
+        // briefly instead of surfacing a spurious "cannot lock private state".
+        // One deadline bounds the openat retry and the flock wait together.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let file = loop {
+            let file = jcode_sys::openat(
+                &dir,
+                &name,
+                libc::O_RDWR
+                    | libc::O_CREAT
+                    | libc::O_NOFOLLOW
+                    | libc::O_CLOEXEC
+                    | libc::O_NONBLOCK,
+                0o600,
+            );
+            if let Ok(file) = file {
+                break file;
+            }
+            let error = file.unwrap_err();
+            ensure!(
+                error.kind() == std::io::ErrorKind::NotFound,
+                "cannot lock private state"
+            );
+            ensure!(
+                std::time::Instant::now() < deadline,
+                "private state lock timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
         ensure!(file.metadata()?.is_file(), "invalid private lock");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while let Err(error) = jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB) {

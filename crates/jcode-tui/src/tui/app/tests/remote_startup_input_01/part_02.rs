@@ -428,7 +428,16 @@ fn test_model_picker_copilot_models_have_copilot_route() {
 fn test_model_picker_remote_comtegra_model_uses_comtegra_route_not_copilot() {
     let _lock = crate::storage::lock_test_env();
     let _provider_env = ProviderEnvGuard::clear();
-    let prev_key = jcode_env::var("COMTEGRA_API_KEY").ok();
+    let _restore = EnvRestoreGuard::capture([
+        "COMTEGRA_API_KEY",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_PROVIDER_PROFILE_NAME",
+    ]);
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
+
     crate::env::set_var("COMTEGRA_API_KEY", "test-key");
 
     let mut app = create_test_app();
