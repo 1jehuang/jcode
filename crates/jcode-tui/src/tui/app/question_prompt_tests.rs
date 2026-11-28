@@ -51,7 +51,7 @@ fn reply(app: &mut App) -> Option<(String, UserQuestionAnswer)> {
 fn question_opens_picker_with_numbered_options_and_custom_row() {
     with_app(|app| {
         ask(app, true);
-        assert_eq!(app.active_question_text(), Some("Which layout?"));
+        assert!(app.question_prompt.active.is_some());
         let picker = app.inline_interactive_state.as_ref().unwrap();
         assert_eq!(picker.kind, PickerKind::Question);
         assert!(!picker.preview);

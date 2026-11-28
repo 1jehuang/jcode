@@ -16,7 +16,6 @@ const TYPING_HINT: &str = "Type your answer · Enter sends · Esc back to choice
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveQuestion {
     pub(crate) request_id: String,
-    pub(crate) question: String,
     pub(crate) options: Vec<UserQuestionOption>,
     pub(crate) allow_custom: bool,
     /// Composer draft set aside while the user types an answer.
@@ -128,7 +127,6 @@ impl App {
         self.push_display_message(DisplayMessage::system(format!("❓ {question}")));
         self.question_prompt.active = Some(ActiveQuestion {
             request_id,
-            question,
             options,
             allow_custom,
             stashed_input: None,
@@ -323,15 +321,6 @@ impl App {
             self.input = input;
             self.cursor_pos = cursor;
         }
-    }
-
-    /// Question text for the current prompt, used by tests and renderers.
-    #[cfg(test)]
-    pub(crate) fn active_question_text(&self) -> Option<&str> {
-        self.question_prompt
-            .active
-            .as_ref()
-            .map(|question| question.question.as_str())
     }
 }
 
