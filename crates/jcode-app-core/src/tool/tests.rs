@@ -623,7 +623,7 @@ async fn tool_descriptions_stay_under_token_cap() {
         "applet",
         "codemode",
         "macos_computer_use",
-    ];
+    ]; (fix: isolate master test environment)
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;
