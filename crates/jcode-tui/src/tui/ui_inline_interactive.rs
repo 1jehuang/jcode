@@ -441,7 +441,22 @@ fn picker_render_width(picker: &crate::tui::InlineInteractiveState, max_width: u
         .min(model_cap)
         .min(model_budget.max(min_model_width.min(model_budget)));
 
-    marker_width + provider_width + via_width + model_width
+    let base = marker_width + provider_width + via_width + model_width;
+    if picker.kind == crate::tui::PickerKind::Question {
+        // Question rows show their option description after the label.
+        let max_detail_len = picker
+            .filtered
+            .iter()
+            .take(WIDTH_SCAN_LIMIT)
+            .filter_map(|&fi| picker.entries[fi].active_option())
+            .map(|route| display_width(route.detail.trim()))
+            .max()
+            .unwrap_or(0);
+        if max_detail_len > 0 {
+            return (base + 2 + max_detail_len).min(max_width);
+        }
+    }
+    base
 }
 
 pub(super) fn format_elapsed(secs: f32) -> String {
@@ -651,8 +666,10 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
                 .max(display_width(account_inline_interactive_state_label(entry)));
         }
     }
-    max_provider_len = max_provider_len.max(8);
-    max_via_len = max_via_len.max(3);
+    if picker.kind != crate::tui::PickerKind::Question {
+        max_provider_len = max_provider_len.max(8);
+        max_via_len = max_via_len.max(3);
+    }
 
     let content_width = picker_render_width(picker, width.saturating_sub(2)).max(1);
     let outer_width = content_width.saturating_add(2).min(width);
@@ -710,8 +727,19 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
     let height = inner.height as usize;
     let width = inner.width as usize;
 
-    let mut provider_width = (max_provider_len + 1).max(8);
-    let mut via_width = (max_via_len + 1).max(6);
+    // Question pickers have no provider or method values, so their columns
+    // must not reserve the model picker's minimum widths.
+    let is_question_picker = picker.kind == crate::tui::PickerKind::Question;
+    let mut provider_width = if is_question_picker {
+        max_provider_len + 1
+    } else {
+        (max_provider_len + 1).max(8)
+    };
+    let mut via_width = if is_question_picker {
+        max_via_len + 1
+    } else {
+        (max_via_len + 1).max(6)
+    };
     if !is_account_picker {
         let min_model_width = max_model_len.clamp(6, 16);
         let needed = marker_width + provider_width + via_width + min_model_width;
@@ -732,6 +760,11 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
     let account_state_width = (max_account_state_len + 1).clamp(7, 10);
     let account_title_width = width.saturating_sub(marker_width + account_state_width);
     let model_width = width.saturating_sub(marker_width + provider_width + via_width);
+    let model_width = if is_question_picker {
+        model_width.min(max_model_len.max(display_width(picker.primary_label())))
+    } else {
+        model_width
+    };
 
     let (col_labels, col_logical) = picker.header_layout(is_preview);
     let col_widths: [usize; 3] = if is_account_picker {
