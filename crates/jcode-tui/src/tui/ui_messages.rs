@@ -4017,6 +4017,29 @@ fn swarm_notification_token_count(content: &str) -> usize {
     crate::util::estimate_tokens(body.trim())
 }
 
+fn style_swarm_await_token(token: &str) -> Style {
+    let trimmed = token.trim();
+    if trimmed == "timed out" || trimmed.ends_with(" timed out") || trimmed.ends_with(" blocked") {
+        Style::default().fg(todo_warning_color())
+    } else if trimmed.ends_with(" failed") || trimmed.ends_with(" cancelled") {
+        Style::default().fg(todo_failure_color())
+    } else if trimmed.ends_with(" completed") || trimmed.ends_with(" ready") {
+        Style::default().fg(todo_score_color())
+    } else if let Some((done, total)) = trimmed
+        .strip_suffix(" matched")
+        .and_then(|counts| counts.split_once('/'))
+        .and_then(|(done, total)| Some((done.parse::<usize>().ok()?, total.parse::<usize>().ok()?)))
+    {
+        if total > 0 && done == total {
+            Style::default().fg(todo_score_color())
+        } else {
+            Style::default().fg(todo_meta_color())
+        }
+    } else {
+        Style::default().fg(todo_meta_color())
+    }
+}
+
 fn render_compact_swarm_await(
     title: &str,
     content: &str,
@@ -4035,10 +4058,21 @@ fn render_compact_swarm_await(
     } else {
         content
     };
-    let line = Line::from(vec![
-        Span::styled("🐝 Swarm await · ", Style::default().fg(rgb(255, 200, 100))),
-        Span::styled(content, Style::default().fg(rgb(225, 225, 235))),
-    ]);
+    let sep_style = Style::default().fg(dim_color());
+    let mut spans = vec![
+        Span::styled("🐝 ", Style::default().fg(todo_warning_color())),
+        Span::styled("Swarm await", Style::default().fg(todo_label_color())),
+    ];
+    for segment in content.split(" · ") {
+        spans.push(Span::styled(" · ", sep_style));
+        for (idx, part) in segment.split(", ").enumerate() {
+            if idx > 0 {
+                spans.push(Span::styled(", ", sep_style));
+            }
+            spans.push(Span::styled(part.to_string(), style_swarm_await_token(part)));
+        }
+    }
+    let line = Line::from(spans);
     let mut lines = vec![super::truncate_line_with_ellipsis_to_width(
         &line,
         width as usize,
