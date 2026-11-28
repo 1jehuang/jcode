@@ -381,7 +381,6 @@ fn lock_private(base: &Path, relative: &Path) -> Result<std::fs::File> {
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         ensure!(file.metadata()?.is_file(), "invalid private lock");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while let Err(error) = jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB) {
             ensure!(
                 matches!(
@@ -616,7 +615,17 @@ mod tests {
     impl HomeGuard {
         fn set(path: &Path) -> Self {
             let previous = jcode_env::var_os("JCODE_HOME");
-            crate::env::set_var("JCODE_HOME", path);
+            // Resolve symlinked path components (e.g. macOS TMPDIR under
+            // /tmp -> private/tmp or /var -> private/var) before the private
+            // state helpers reject the home as untrusted: checked_path denies
+            // every symlinked component of the absolute base by design, and
+            // tempfile() hands back the unresolved TMPDIR path. Project roots
+            // go through canonicalize() inside environment_relative for the
+            // same reason.
+            crate::env::set_var(
+                "JCODE_HOME",
+                path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
+            );
             Self(previous)
         }
     }
