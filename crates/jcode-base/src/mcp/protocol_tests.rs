@@ -540,6 +540,49 @@ fn test_disabled_server_survives_save_roundtrip() {
     assert!(!reloaded.servers.get("off").unwrap().is_enabled());
 }
 
+#[cfg(unix)]
+#[test]
+fn save_to_file_creates_fresh_file_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let json = r#"{"servers":{"srv":{"command":"bin"}}}"#;
+    let config: McpConfig = serde_json::from_str(json).unwrap();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("mcp.json");
+    config.save_to_file(&path).unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn save_to_file_preserves_existing_owner_only_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let json = r#"{"servers":{"srv":{"command":"bin"}}}"#;
+    let config: McpConfig = serde_json::from_str(json).unwrap();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("mcp.json");
+    std::fs::write(&path, json).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    config.save_to_file(&path).unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn save_to_file_preserves_existing_group_readable_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let json = r#"{"servers":{"srv":{"command":"bin"}}}"#;
+    let config: McpConfig = serde_json::from_str(json).unwrap();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("mcp.json");
+    std::fs::write(&path, json).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    config.save_to_file(&path).unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o644);
+}
+
 #[test]
 fn test_tool_def_deserialization() {
     let json = r#"{
