@@ -2521,6 +2521,11 @@
       "let_underscore": 7,
       "unwrap_or_default": 0
     },
+    "crates/jcode-tui/src/tui/app/remote/auto_reload_loop_guard.rs": {
+      "dot_ok": 3,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
     "crates/jcode-tui/src/tui/app/remote/key_handling.rs": {
       "dot_ok": 0,
       "let_underscore": 14,
@@ -2537,7 +2542,7 @@
       "unwrap_or_default": 3
     },
     "crates/jcode-tui/src/tui/app/remote/server_events.rs": {
-      "dot_ok": 10,
+      "dot_ok": 7,
       "let_underscore": 1,
       "unwrap_or_default": 3
     },
