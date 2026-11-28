@@ -54,6 +54,7 @@
     "crates/jcode-tui/src/tui/jarvis.rs": 1,
     "crates/jcode-tui/src/tui/ui_header/account_router.rs": 1,
     "crates/jcode-tui/src/tui/ui_inline_interactive.rs": 1,
+    "crates/jcode-tui/src/tui/ui_input.rs": 1,
     "crates/jcode-voice/src/speech.rs": 1,
     "src/bin/memory_recall_bench.rs": 14,
     "src/cli/acp.rs": 2,

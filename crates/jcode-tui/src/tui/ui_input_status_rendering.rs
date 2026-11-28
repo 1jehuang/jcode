@@ -383,37 +383,6 @@ pub(crate) fn mask_secret_input_for_display(input: &str, cursor_pos: usize) -> (
     (masked, cursor)
 }
 
-/// Text hint shown on the row above the composer, if any. Voice previews are
-/// handled separately because they render a waveform instead of text.
-pub(in super::super) fn composer_text_hint(app: &dyn TuiState) -> Option<(&'static str, Color)> {
-    if app.voice_composer_preview().is_some() {
-        return None;
-    }
-    if let Some(hint) = app.login_input_hint() {
-        return Some((hint, accent_color()));
-    }
-    let input_text = app.input();
-    if command_suggestions_active(app, &app.command_suggestions()) {
-        return None;
-    }
-    let mode = composer_mode(input_text, app.is_remote_mode());
-    if let Some(hint) = shell_mode_hint(mode) {
-        return Some((hint, shell_mode_color()));
-    }
-    if app.next_prompt_new_session_armed() {
-        return Some(("  ↗ Next prompt opens a new session", rgb(120, 200, 255)));
-    }
-    if app.is_processing() && !input_text.is_empty() {
-        let hint = if app.queue_mode() {
-            "  Ctrl/Cmd+Enter to send now"
-        } else {
-            "  Ctrl/Cmd+Enter to queue"
-        };
-        return Some((hint, dim_color()));
-    }
-    None
-}
-
 pub(in super::super) fn draw_input(
     frame: &mut Frame,
     app: &dyn TuiState,
@@ -423,6 +392,12 @@ pub(in super::super) fn draw_input(
 ) -> Option<Position> {
     let input_text = app.input();
     let cursor_pos = app.cursor_pos();
+
+    let mode = composer_mode(input_text, cursor_pos, app.is_remote_mode());
+    // Command suggestions render later as an overlay pass
+    // (`draw_command_suggestions_overlay`), never inline: they must not shift
+    // the input rows or anything below them.
+    let has_suggestions = command_suggestions_active(app, &app.command_suggestions());
 
     let (prompt_char, caret_color) = input_prompt(app);
     let num_str = format!("{}", next_prompt);
@@ -459,6 +434,81 @@ pub(in super::super) fn draw_input(
         voice_ghost(voice_preview.as_ref()),
     );
 
+    // Highlight confirmed @file paths with a distinct chip style
+    // (background color + bold) to visually separate them from plain text.
+    // Matching is path-boundary aware, the same rule chip deletion and
+    // pruning use (`app::input::file_chip_matches_input`): a chip only
+    // highlights as a complete path token, so `bag` never highlights inside
+    // `char_bag.rs` mid-token. Line start/end count as boundaries, so a chip
+    // still highlights when wrapping puts it at the edge of a wrapped line.
+    let all_lines: Vec<Line> = {
+        let chips = app.file_chips();
+        if chips.is_empty() {
+            all_lines
+        } else {
+            let chip_style = file_chip_style();
+            let is_boundary = |ch: Option<char>| match ch {
+                // Opening brackets are a left boundary: accept_completion can
+                // leave a chip directly after one ("(@main" → "(main.rs").
+                // Closing brackets stay out so prose like "(see main.rs)"
+                // never highlights (greptile A10).
+                Some(c) => {
+                    c == '/' || c == '\\' || c.is_whitespace() || matches!(c, '(' | '[' | '{')
+                }
+                None => true,
+            };
+            all_lines
+                .into_iter()
+                .map(|line| {
+                    let mut new_spans = Vec::new();
+                    for span in line.spans {
+                        let text = span.content.to_string();
+                        let mut start = 0usize;
+                        while start < text.len() {
+                            let mut earliest: Option<(usize, usize)> = None;
+                            for chip in chips {
+                                let cs = chip.to_string_lossy();
+                                if let Some(pos) = text[start..].find(cs.as_ref()) {
+                                    let abs = start + pos;
+                                    let end = abs + cs.len();
+                                    // `text[..abs]` is safe for any abs in
+                                    // 0..=len, and `chars().next_back()` on an
+                                    // empty slice is None, so no unwrap needed.
+                                    let left_ok = is_boundary(text[..abs].chars().next_back());
+                                    let right_ok = is_boundary(text[end..].chars().next());
+                                    if left_ok && right_ok {
+                                        match earliest {
+                                            Some((e, _)) if abs < e => earliest = Some((abs, end)),
+                                            None => earliest = Some((abs, end)),
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some((e_start, e_end)) = earliest {
+                                if e_start > start {
+                                    new_spans.push(Span::styled(
+                                        text[start..e_start].to_string(),
+                                        span.style,
+                                    ));
+                                }
+                                new_spans.push(Span::styled(
+                                    text[e_start..e_end].to_string(),
+                                    chip_style,
+                                ));
+                                start = e_end;
+                            } else {
+                                new_spans.push(Span::styled(text[start..].to_string(), span.style));
+                                break;
+                            }
+                        }
+                    }
+                    Line::from(new_spans)
+                })
+                .collect()
+        }
+    };
+
     let mut lines: Vec<Line> = Vec::new();
     let mut hint_shown = false;
     let mut hint_line: Option<String> = None;
@@ -467,20 +517,43 @@ pub(in super::super) fn draw_input(
         let line = voice_waveform_line(preview, area.width as usize);
         hint_line = Some(line.spans.iter().map(|s| s.content.as_ref()).collect());
         lines.push(line);
-    } else if let Some((hint, color)) = composer_text_hint(app) {
+    } else if let Some(hint) = app.login_input_hint() {
         hint_shown = true;
+        hint_line = Some(hint.to_string());
+        lines.push(Line::from(Span::styled(
+            hint,
+            Style::default().fg(accent_color()),
+        )));
+    } else if has_suggestions {
+        // Overlay pass owns the palette rows; no inline hint line competes
+        // with it.
+    } else if let Some(shell_hint) = shell_mode_hint(mode) {
+        hint_shown = true;
+        hint_line = Some(shell_hint.trim().to_string());
+        lines.push(Line::from(Span::styled(
+            shell_hint,
+            Style::default().fg(shell_mode_color()),
+        )));
+    } else if app.next_prompt_new_session_armed() {
+        hint_shown = true;
+        let hint = "  ↗ Next prompt opens a new session";
         hint_line = Some(hint.trim().to_string());
-        // With messages queued, the queue preview owns the left of this row
-        // and the hint moves to the right edge.
-        let mut line = Line::from(Span::styled(hint, Style::default().fg(color)));
-        if pending_prompt_count(app) > 0 {
-            line = Line::from(Span::styled(
-                format!("{} ", hint.trim()),
-                Style::default().fg(color),
-            ))
-            .alignment(Alignment::Right);
-        }
-        lines.push(line);
+        lines.push(Line::from(Span::styled(
+            hint,
+            Style::default().fg(rgb(120, 200, 255)),
+        )));
+    } else if app.is_processing() && !input_text.is_empty() {
+        hint_shown = true;
+        let hint = if app.queue_mode() {
+            "  Ctrl/Cmd+Enter to send now"
+        } else {
+            "  Ctrl/Cmd+Enter to queue"
+        };
+        hint_line = Some(hint.trim().to_string());
+        lines.push(Line::from(Span::styled(
+            hint,
+            Style::default().fg(dim_color()),
+        )));
     }
 
     if let Some(capture) = debug_capture {
