@@ -1189,6 +1189,14 @@ impl App {
                     self.session.save().context(INFERENCE_NO_REPLAY)?;
                     return Err(error);
                 }
+
+                // The mcp tool can toggle connect/disconnect/enable/disable,
+                // changing which servers are live. Refresh the cached server
+                // list so the info widget updates immediately (local path).
+                if tc.name == "mcp" {
+                    self.refresh_mcp_server_names().await;
+                }
+
                 self.session.save().context(INFERENCE_NO_REPLAY)?;
             }
 
