@@ -16,7 +16,7 @@
     "crates/jcode-base/src/live_tests.rs": 3087,
     "crates/jcode-base/src/provider/tests.rs": 1276,
     "crates/jcode-base/src/provider/tests/model_resolution.rs": 2223,
-    "crates/jcode-base/src/provider_catalog_tests.rs": 1350,
+    "crates/jcode-base/src/provider_catalog_tests.rs": 1374,
     "crates/jcode-base/src/session_tests/cases.rs": 3281,
     "crates/jcode-base/src/usage/tests.rs": 1271,
     "crates/jcode-harness-api-server/src/translate_tests.rs": 4087,
@@ -53,7 +53,8 @@
     "crates/jcode-tui/src/tui/ui_tests/tools.rs": 1476,
     "crates/jcode-tui/src/tui/ui_todo_stages_tests.rs": 1220,
     "src/cli/args/tests.rs": 1239,
-    "src/cli/commands_tests.rs": 1805
+    "src/cli/commands_tests.rs": 1805,
+    "src/cli/provider_init_tests.rs": 1236
   },
   "version": 1
 }
