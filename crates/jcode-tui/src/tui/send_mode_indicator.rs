@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn send_mode_indicator(app: &dyn TuiState) -> (&'static str, Color) {
-    let mode = composer_mode(app.input(), app.is_remote_mode());
+    let mode = composer_mode(app.input(), app.cursor_pos(), app.is_remote_mode());
     if mode.is_shell() {
         ("$", shell_mode_color())
     } else if app.next_prompt_new_session_armed() {

@@ -1305,3 +1305,5 @@ mod additional_reload_handoff_active_when_server_flag_is_set;
 
 #[path = "remote_submission_routing_tests.rs"]
 mod submission_routing;
+#[path = "remote_tests/file_chips.rs"]
+mod file_chips;
