@@ -45,65 +45,9 @@ pub(crate) fn commits_has_data(info: &GitInfo) -> bool {
     commits_has_data_at(info, now_secs())
 }
 
-/// Rows the overview Commits section lists before collapsing the rest into an
-/// inline `+N more` row.
-pub(crate) const OVERVIEW_COMMITS_MAX_ROWS: usize = 3;
-
-/// Rows the commit takes in the Overview section after wrapping, shared by
-/// the render and the height mirror so they can never drift.
-pub(crate) fn commit_row_lines(commit: &RecentCommit, width: usize, now: i64) -> usize {
-    commit_lines(commit, width, now).len()
-}
-
 /// Same-frame callers that measure the section's height must pass their `now`
 /// here so freshness cannot flip between measurement and draw. Long subjects
 /// wrap onto continuation lines instead of truncating.
-pub(crate) fn render_commits_compact_at(
-    info: &GitInfo,
-    width: usize,
-    now: i64,
-) -> Vec<Line<'static>> {
-    if !commits_has_data_at(info, now) {
-        return Vec::new();
-    }
-
-    let mut lines = Vec::new();
-
-    let unpushed = info
-        .recent_commits
-        .iter()
-        .filter(|c| c.unpushed)
-        .count()
-        .max(info.ahead);
-    let mut header = vec![Span::styled(
-        "Commits",
-        Style::default().fg(rgb(180, 180, 190)).bold(),
-    )];
-    if unpushed > 0 {
-        header.push(Span::raw("  "));
-        header.push(Span::styled(
-            format!("↑{unpushed} unpushed"),
-            Style::default().fg(rgb(140, 180, 255)),
-        ));
-    }
-    lines.push(frame::fit(&Line::from(header), width).unwrap_or_default());
-
-    let rows = OVERVIEW_COMMITS_MAX_ROWS.min(info.recent_commits.len());
-    for commit in &info.recent_commits[..rows] {
-        lines.extend(commit_lines(commit, width, now));
-    }
-
-    let hidden = info.recent_commits.len().saturating_sub(rows);
-    if hidden > 0 {
-        lines.push(Line::from(vec![Span::styled(
-            format!("  +{hidden} more"),
-            Style::default().fg(rgb(110, 110, 125)),
-        )]));
-    }
-
-    lines
-}
-
 pub(crate) fn commits_has_data_at(info: &GitInfo, now: i64) -> bool {
     info.recent_commits.first().is_some_and(|newest| {
         newest.unpushed || now.saturating_sub(newest.timestamp) < COMMITS_FRESH_SECS
@@ -164,15 +108,6 @@ fn render_commits_at(data: &InfoWidgetData, inner: Rect, now: i64) -> Framed {
 
 fn commit_line(commit: &RecentCommit, width: usize, now: i64) -> Line<'static> {
     commit_line_spans(commit, width, now, false).0
-}
-
-/// Overview variant of [`commit_line`]: the subject keeps its full text and
-/// wraps onto continuation lines (indented under the marker) instead of ending
-/// in `…`, so long commit messages stay readable. Returns every line the row
-/// occupies.
-fn commit_lines(commit: &RecentCommit, width: usize, now: i64) -> Vec<Line<'static>> {
-    let (line, marker_indent) = commit_line_spans(commit, width, now, true);
-    super::frame::wrap_row_lines(line, width, marker_indent)
 }
 
 /// Build one commit row. `keep_full_subject` skips the single-row truncation

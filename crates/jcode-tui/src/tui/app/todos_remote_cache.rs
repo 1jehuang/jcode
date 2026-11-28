@@ -12,6 +12,9 @@ type TodoState = (
 pub(crate) struct RemoteTodoCache {
     decoded: Option<DecodedTodos>,
     pub(in crate::tui::app) summary: Option<crate::tui::info_widget::TodosSummary>,
+    /// Item rows for the Overview's closing list, built in the same decode
+    /// pass as the summary so the two never disagree.
+    pub(in crate::tui::app) items: Option<Vec<crate::tui::info_widget::TodoRow>>,
 }
 
 struct DecodedTodos {
@@ -64,6 +67,17 @@ pub(super) fn load(cache: &RefCell<RemoteTodoCache>, raw: Option<&str>) -> Arc<T
     *cache.borrow_mut() = RemoteTodoCache {
         decoded,
         summary: summarize_todos(&state.0),
+        items: Some(
+            state
+                .0
+                .iter()
+                .map(|todo| crate::tui::info_widget::TodoRow {
+                    content: todo.content.clone(),
+                    status: todo.status.clone(),
+                    blocked: todo.status != "completed" && !todo.blocked_by.is_empty(),
+                })
+                .collect(),
+        ),
     };
     state
 }
