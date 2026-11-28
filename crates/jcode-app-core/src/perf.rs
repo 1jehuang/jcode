@@ -431,6 +431,7 @@ fn compute_tier(
     }
 }
 
+#[allow(clippy::needless_bool)]
 fn detect_wsl() -> bool {
     #[cfg(target_os = "linux")]
     fn proc_version_mentions_wsl() -> bool {
