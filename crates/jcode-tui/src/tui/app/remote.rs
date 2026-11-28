@@ -10,6 +10,7 @@ use super::{
     parse_rate_limit_error, remote_notifications::present_swarm_notification,
     spawn_in_new_terminal,
 };
+mod auth_mapping;
 #[path = "remote_followups.rs"]
 mod followups;
 pub(super) use followups::process_remote_followups;
@@ -29,6 +30,7 @@ mod held_network;
 #[cfg(test)]
 pub(super) use held_network::wait_for_held_network_with;
 pub(super) use held_network::{sync_held_network_wait, wait_for_held_network};
+mod auto_reload_loop_guard;
 mod input_dispatch;
 mod key_handling;
 mod latency;
@@ -605,6 +607,20 @@ pub(super) async fn dispatch_due_remote_retry(
     }
     let pending = pending.clone();
     app.rate_limit_reset = None;
+    if !app.effective_auto_retry_enabled() {
+        return super::auto_retry_config::drop_pending_remote_retry(app);
+    }
+    if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. })
+        && !crate::network_retry::is_probably_online().await
+    {
+        app.schedule_pending_remote_network_wait("network probe still failing");
+        return true;
+    }
+    if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. }) {
+        app.status = ProcessingStatus::Idle;
+        app.status_detail = None;
+    }
+
     let status = if pending.auto_retry {
         "✓ Retrying continuation..."
     } else {
@@ -957,8 +973,9 @@ pub(super) async fn handle_bus_event(
                 return true;
             }
             let success = login.success && auth_muse_helpers::is_completed_login(&login);
-            let provider_hint = auth_provider_hint_for_login_provider(&login.provider);
-            let auth = auth_changed_event_for_login_provider(&login.provider);
+            let provider_hint =
+                auth_mapping::auth_provider_hint_for_login_provider(&login.provider);
+            let auth = auth_mapping::auth_changed_event_for_login_provider(&login.provider);
             let prefer_strongest = success && app.onboarding_should_prefer_strongest_model();
             app.handle_login_completed(login);
             if success
@@ -1035,6 +1052,7 @@ pub(super) async fn handle_bus_event(
 #[path = "remote/auth_events.rs"]
 mod auth_events;
 use auth_events::{auth_changed_event_for_login_provider, auth_provider_hint_for_login_provider};
+
 
 pub(super) async fn check_debug_command(
     app: &mut App,

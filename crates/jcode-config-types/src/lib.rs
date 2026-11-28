@@ -2,6 +2,35 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub const MIN_AUTO_RETRY_BASE_DELAY_SECS: u64 = 1;
+pub const MAX_AUTO_RETRY_BACKOFF_SECS: u64 = 300;
+
+pub fn clamp_auto_retry_base_delay_secs(value: u64) -> u64 {
+    value.max(MIN_AUTO_RETRY_BASE_DELAY_SECS)
+}
+
+fn default_auto_retry_base_delay_secs() -> u64 {
+    2
+}
+
+fn deserialize_auto_retry_base_delay_secs<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = u64::deserialize(deserializer)?;
+    Ok(clamp_auto_retry_base_delay_secs(value))
+}
+
+fn deserialize_optional_auto_retry_base_delay_secs<'de, D>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<u64>::deserialize(deserializer)?;
+    Ok(value.map(clamp_auto_retry_base_delay_secs))
+}
+
 mod display;
 mod update_policy;
 pub use update_policy::{CrossProviderFailoverMode, UpdateChannel};
@@ -551,6 +580,23 @@ pub struct NamedProviderConfig {
     /// provider/model capability settings continue to work.
     #[serde(default, alias = "disable-reasoning-heuristics")]
     pub disable_reasoning_heuristics: bool,
+    /// Per-provider override for `[provider] auto_retry_base_delay_secs`.
+    /// When unset, the global value is used. Lets you be gentler on a shared
+    /// gateway that returns 429 without retry-after.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_auto_retry_base_delay_secs",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub auto_retry_base_delay_secs: Option<u64>,
+    /// Per-provider override for `[provider] auto_retry_enabled`.
+    /// When unset, the global value is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_retry_enabled: Option<bool>,
+    /// Per-provider override for `[provider] auto_retry_max_attempts`.
+    /// When unset, the global value is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_retry_max_attempts: Option<u8>,
 }
 
 impl Default for NamedProviderConfig {
@@ -574,6 +620,9 @@ impl Default for NamedProviderConfig {
             extra_body: None,
             supports_reasoning_effort: None,
             disable_reasoning_heuristics: false,
+            auto_retry_base_delay_secs: None,
+            auto_retry_enabled: None,
+            auto_retry_max_attempts: None,
         }
     }
 }
@@ -1308,6 +1357,9 @@ impl Default for ProviderConfig {
         }
     }
 }
+
+mod provider_config;
+pub use provider_config::*;
 
 /// Ambient mode configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
