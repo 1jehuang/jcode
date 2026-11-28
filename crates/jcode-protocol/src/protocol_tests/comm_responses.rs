@@ -252,3 +252,54 @@ fn test_comm_status_response_roundtrip() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn test_work_mode_status_roundtrip() -> Result<()> {
+    let event = ServerEvent::WorkModeStatus {
+        lead_route: "claude-oauth::claude:claude-opus-4-6".to_string(),
+        activity: "coding".to_string(),
+        members: vec![SwarmMemberStatus {
+            session_id: "work:sess:task-a".to_string(),
+            friendly_name: Some("task-a".to_string()),
+            status: "running".to_string(),
+            detail: Some("step 2/8 · read_file src/lib.rs".to_string()),
+            task_label: Some("Implement A".to_string()),
+            role: Some("implementation".to_string()),
+            is_headless: Some(true),
+            live_attachments: None,
+            status_age_secs: Some(0),
+            output_tail: None,
+            report_back_to_session_id: Some("sess".to_string()),
+            todo_progress: None,
+            todo_items: Vec::new(),
+            runtime: SwarmMemberRuntime {
+                model: Some("gpt-5.4".to_string()),
+                provider: Some("OpenAI".to_string()),
+                auth_method: Some("OAuth".to_string()),
+                ..Default::default()
+            },
+        }],
+        selected_mode: Some("multi".to_string()),
+        selection_reason: Some("2 independent subtasks".to_string()),
+    };
+    let json = encode_event(&event);
+    assert!(json.contains("\"type\":\"work_mode_status\""));
+    let decoded = parse_event_json(json.trim())?;
+    let ServerEvent::WorkModeStatus {
+        lead_route,
+        activity,
+        members,
+        selected_mode,
+        selection_reason,
+    } = decoded
+    else {
+        return Err(anyhow!("expected WorkModeStatus"));
+    };
+    assert_eq!(lead_route, "claude-oauth::claude:claude-opus-4-6");
+    assert_eq!(activity, "coding");
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].runtime.model.as_deref(), Some("gpt-5.4"));
+    assert_eq!(selected_mode.as_deref(), Some("multi"));
+    assert_eq!(selection_reason.as_deref(), Some("2 independent subtasks"));
+    Ok(())
+}

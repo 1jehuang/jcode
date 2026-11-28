@@ -1477,6 +1477,13 @@ pub struct App {
     /// When `remote_swarm_members` last arrived, so worker stopwatches can
     /// tick locally between server snapshots.
     remote_swarm_members_received_at: Option<std::time::Instant>,
+    // Adaptive Multi-Agent (work_mode) live Lead and scoped Worker snapshots
+    work_mode_members: Vec<crate::protocol::SwarmMemberStatus>,
+    work_mode_members_received_at: Option<std::time::Instant>,
+    work_mode_lead_route: Option<String>,
+    work_mode_activity: Option<String>,
+    work_mode_selected_mode: Option<String>,
+    work_mode_selection_reason: Option<String>,
     /// When each swarm agent last sent us a notification, keyed by sender, so
     /// notifications can show time since that agent's previous message.
     swarm_last_message_at: std::collections::HashMap<String, std::time::Instant>,
@@ -1923,6 +1930,8 @@ pub struct App {
     usage_report_refreshing: bool,
     /// Provider query from `/usage <provider>`; None shows every provider.
     usage_provider_filter: Option<String>,
+    /// Worker-used provider/model targets when `/mode status` refreshes usage cards.
+    work_mode_usage_targets: Option<Vec<work_mode::WorkModeUsageTarget>>,
     usage_reset: usage_reset::ResetState,
     /// Whether a `/productivity` report generation is currently in flight.
     productivity_refreshing: bool,

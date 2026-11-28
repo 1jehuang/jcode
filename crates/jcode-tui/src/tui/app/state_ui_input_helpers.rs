@@ -779,6 +779,10 @@ impl App {
             return vec![
                 (base.into(), "Open interactive work-mode picker".into()),
                 (
+                    format!("{base} auto"),
+                    "Intelligent Auto Mode (selects Single, Multi, or Team dynamically)".into(),
+                ),
+                (
                     format!("{base} multi"),
                     "Adaptive Multi-Agent (Lead + Workers + failover)".into(),
                 ),
@@ -856,6 +860,17 @@ impl App {
                         "Keep direct edits on Lead unless delegated".into(),
                     ),
                 ]
+            } else if rest.starts_with("set dynamic-switching ") {
+                vec![
+                    (
+                        format!("{base} set dynamic-switching true"),
+                        "Allow Auto Mode to transition modes at safe checkpoints".into(),
+                    ),
+                    (
+                        format!("{base} set dynamic-switching false"),
+                        "Keep initial mode unless failover requires fallback".into(),
+                    ),
+                ]
             } else if rest.starts_with("set allow-escalation ") {
                 vec![
                     (
@@ -900,6 +915,7 @@ impl App {
                         "authorized | subscription-only | free-only".into(),
                     ),
                     (format!("{base} set direct "), "adaptive | lead-only".into()),
+                    (format!("{base} set dynamic-switching "), "true | false".into()),
                     (format!("{base} set allow-escalation "), "true | false".into()),
                     (format!("{base} set max-workers "), "Positive integer (default 3)".into()),
                     (format!("{base} set retries "), "Nonnegative integer (default 1)".into()),
@@ -915,6 +931,10 @@ impl App {
                 ]
             } else {
                 vec![
+                    (
+                        format!("{base} auto"),
+                        "Intelligent Auto Mode (selects Single, Multi, or Team dynamically)".into(),
+                    ),
                     (
                         format!("{base} multi"),
                         "Adaptive Multi-Agent (Lead + Workers + failover)".into(),

@@ -924,7 +924,58 @@ impl crate::tui::TuiState for App {
     }
 
     fn subagent_status(&self) -> Option<String> {
-        self.subagent_status.clone()
+        if let Some(status) = &self.subagent_status {
+            return Some(status.clone());
+        }
+        if self.work_mode_members.is_empty() {
+            return None;
+        }
+        let running: Vec<String> = self
+            .work_mode_members
+            .iter()
+            .filter(|m| jcode_tui_render::swarm_gallery::is_active_status(&m.status))
+            .take(3)
+            .map(|m| {
+                let name = m
+                    .friendly_name
+                    .as_deref()
+                    .unwrap_or(&m.session_id);
+                let model = m
+                    .runtime
+                    .model
+                    .as_deref()
+                    .filter(|s| !s.is_empty());
+                let detail = m
+                    .detail
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                match (model, detail) {
+                    (Some(model), Some(detail)) => format!("{name} ({model}: {detail})"),
+                    (Some(model), None) => format!("{name} ({model})"),
+                    (None, Some(detail)) => format!("{name} ({detail})"),
+                    (None, None) => name.to_string(),
+                }
+            })
+            .collect();
+        if !running.is_empty() {
+            let total_running = self
+                .work_mode_members
+                .iter()
+                .filter(|m| jcode_tui_render::swarm_gallery::is_active_status(&m.status))
+                .count();
+            let suffix = if total_running > running.len() {
+                format!(" +{}", total_running - running.len())
+            } else {
+                String::new()
+            };
+            return Some(format!(
+                "{total_running} {}: {}{suffix}",
+                if total_running == 1 { "worker" } else { "workers" },
+                running.join(", ")
+            ));
+        }
+        None
     }
 
     fn batch_progress(&self) -> Option<crate::bus::BatchProgress> {
@@ -1524,8 +1575,31 @@ impl crate::tui::TuiState for App {
             }
         });
 
-        // Gather swarm info
-        let swarm_info = if self.swarm_enabled {
+        // Gather swarm / multi-agent worker info
+        let swarm_info = if !self.work_mode_members.is_empty() {
+            let subagent_status = <Self as crate::tui::TuiState>::subagent_status(self);
+            let managed_members = self.inline_swarm_members();
+            let members: Vec<crate::protocol::SwarmMemberStatus> =
+                managed_members.iter().take(3).cloned().collect();
+            Some(crate::tui::info_widget::SwarmInfo {
+                session_count: managed_members.len(),
+                subagent_status,
+                client_count: None,
+                session_names: Vec::new(),
+                members,
+                selected: if managed_members.is_empty() {
+                    0
+                } else {
+                    self.swarm_panel_selected
+                        .min(managed_members.len().saturating_sub(1))
+                },
+                focused: self.swarm_panel_focused,
+                spinner_frame: (self.animation_elapsed()
+                    * jcode_tui_render::swarm_gallery::STRIP_SPINNER_FPS)
+                    as usize,
+                managed_members,
+            })
+        } else if self.swarm_enabled {
             let subagent_status = self.subagent_status.clone();
             let mut members: Vec<crate::protocol::SwarmMemberStatus> = Vec::new();
             let (session_count, client_count, session_names, has_activity) = if self.is_remote {
@@ -1951,6 +2025,9 @@ impl crate::tui::TuiState for App {
     }
 
     fn inline_swarm_gallery_active(&self) -> bool {
+        if !self.work_mode_members.is_empty() {
+            return true;
+        }
         if self.debug_force_inline_gallery {
             return self.has_inline_swarm_members();
         }
@@ -1963,6 +2040,9 @@ impl crate::tui::TuiState for App {
     }
 
     fn has_inline_swarm_members(&self) -> bool {
+        if !self.work_mode_members.is_empty() {
+            return true;
+        }
         if self.debug_force_inline_gallery {
             return !self.remote_swarm_members.is_empty();
         }
@@ -1978,7 +2058,7 @@ impl crate::tui::TuiState for App {
     }
 
     fn active_swarm_agent_count(&self) -> usize {
-        if !self.swarm_enabled {
+        if !self.swarm_enabled && self.work_mode_members.is_empty() {
             return 0;
         }
         self.inline_swarm_members_unticked()
@@ -1989,9 +2069,14 @@ impl crate::tui::TuiState for App {
 
     fn inline_swarm_members(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
         let mut members = self.inline_swarm_members_unticked();
+        let received_at = if !self.work_mode_members.is_empty() {
+            self.work_mode_members_received_at
+        } else {
+            self.remote_swarm_members_received_at
+        };
         // Server snapshots only arrive on state changes, so advance active
         // workers' stopwatches locally to make them tick every second.
-        if let Some(received_at) = self.remote_swarm_members_received_at {
+        if let Some(received_at) = received_at {
             let since = received_at.elapsed().as_secs();
             for member in &mut members {
                 if jcode_tui_render::swarm_gallery::is_active_status(&member.status)

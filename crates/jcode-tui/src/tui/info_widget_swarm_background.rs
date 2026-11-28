@@ -385,6 +385,33 @@ fn dock_activity(member: &SwarmMemberStatus) -> String {
     if let Some(note) = super::swarm_gallery::member_wait_note(member) {
         return note;
     }
+    if member.session_id.starts_with("work:") {
+        let model = member
+            .runtime
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let detail = member
+            .detail
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                member
+                    .task_label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        let joined = match (model, detail) {
+            (Some(model), Some(detail)) => format!("{model} · {detail}"),
+            (Some(model), None) => format!("{model} · {}", member.status),
+            (None, Some(detail)) => detail.to_string(),
+            (None, None) => member.status.replace('_', " "),
+        };
+        return joined.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
     let detail = member.detail.as_deref().unwrap_or_default().trim();
     let is_message = detail.starts_with("DM from ") || detail.starts_with("Cross-swarm DM from ");
     if !dock_is_attention(&member.status) && !is_message {

@@ -11,8 +11,9 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 const MAX_FILES: usize = 12;
-const MAX_FILE: usize = 32 * 1024;
-const MAX_TOTAL: usize = 96 * 1024;
+const MAX_FILE: usize = 256 * 1024;
+const MAX_TOTAL: usize = 768 * 1024;
+const INLINE_CONTEXT_LIMIT: usize = 24 * 1024;
 const MAX_EDITS: usize = 32;
 const MAX_FORBIDDEN: usize = 64;
 static INTEGRATION: Mutex<()> = Mutex::new(());
@@ -33,6 +34,10 @@ pub(super) struct Edit {
 pub(super) struct Snapshot {
     repo: Repo,
     files: BTreeMap<String, ScopedFile>,
+    #[serde(default)]
+    forbidden: Vec<String>,
+    #[serde(default)]
+    path_aliases: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -87,28 +92,55 @@ impl Snapshot {
         );
         ensure!(forbidden.len() <= MAX_FORBIDDEN, "too many forbidden paths");
         ensure!(!writable.is_empty(), "proposal scope needs a writable path");
-        let repo = Repo::discover(cwd)?;
-        let denied: Vec<String> = forbidden
-            .iter()
-            .map(|path| checked_path(path))
-            .collect::<Result<_>>()?;
+        let (repo, strip_prefix) = Repo::discover_for_scope(cwd, writable)?;
+        let mut path_aliases = BTreeMap::new();
+        let remap = |raw: &str| -> Result<String> {
+            let _ = checked_path(raw)?;
+            if let Some(prefix) = strip_prefix.as_deref() {
+                let mapped = raw
+                    .strip_prefix(prefix)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .with_context(|| format!("proposal path '{raw}' is outside nested repository '{prefix}'"))?;
+                let _ = checked_path(mapped)?;
+                Ok(mapped.to_string())
+            } else {
+                Ok(raw.to_string())
+            }
+        };
+        let mut denied: Vec<String> = Vec::new();
+        for raw in forbidden {
+            let _ = checked_path(raw)?;
+            if let Some(prefix) = strip_prefix.as_deref() {
+                if let Some(mapped) = raw.strip_prefix(prefix).and_then(|r| r.strip_prefix('/')) {
+                    denied.push(checked_path(mapped)?);
+                }
+            } else {
+                denied.push(checked_path(raw)?);
+            }
+        }
+        denied.sort();
+        denied.dedup();
         let mut names = BTreeSet::<String>::new();
         let mut paths = Vec::new();
-        for (path, writable) in writable
+        for (raw, is_writable) in writable
             .iter()
             .map(|p| (p, true))
             .chain(readable.iter().map(|p| (p, false)))
         {
-            let key = checked_path(path)?;
+            let path = remap(raw)?;
+            if path != *raw {
+                path_aliases.insert(raw.clone(), path.clone());
+            }
+            let key = checked_path(&path)?;
             ensure!(
                 !denied.iter().any(|denied| overlaps(denied, &key)),
-                "proposal path overlaps a forbidden path: {path}"
+                "proposal path overlaps a forbidden path: {raw}"
             );
             ensure!(
                 !names.iter().any(|other| overlaps(other, &key)),
-                "proposal paths overlap: {path}"
+                "proposal paths overlap: {raw}"
             );
-            let absolute = repo.root.join(path);
+            let absolute = repo.root.join(&path);
             ensure!(
                 !repo.metadata.iter().any(|meta| {
                     absolute.starts_with(meta)
@@ -117,24 +149,215 @@ impl Snapshot {
                             overlaps(&key, &relative.to_string_lossy().to_ascii_lowercase())
                         })
                 }),
-                "proposal path overlaps Git metadata: {path}"
+                "proposal path overlaps Git metadata: {raw}"
             );
             names.insert(key);
-            paths.push((path, writable));
+            paths.push((path, is_writable));
         }
         let mut files = BTreeMap::new();
         let mut total = 0;
-        for (path, writable) in paths {
-            let baseline = read_file(&repo.root, path, writable)
+        for (path, is_writable) in paths {
+            let baseline = read_file(&repo.root, &path, is_writable)
                 .with_context(|| format!("capture proposal path {path}"))?;
             total += baseline.content().map_or(0, str::len);
             ensure!(
                 total <= MAX_TOTAL,
                 "proposal snapshot exceeds {MAX_TOTAL} bytes"
             );
-            files.insert(path.clone(), ScopedFile { baseline, writable });
+            files.insert(path, ScopedFile { baseline, writable: is_writable });
         }
-        Ok(Self { repo, files })
+        Ok(Self {
+            repo,
+            files,
+            forbidden: denied,
+            path_aliases,
+        })
+    }
+
+    fn check_read_scope(&self, path: &str) -> Result<PathBuf> {
+        let trimmed = path.trim().trim_start_matches("./").trim_end_matches('/');
+        let key = checked_path(trimmed)?;
+        ensure!(
+            !self
+                .forbidden
+                .iter()
+                .any(|denied| overlaps(denied, &key)),
+            "read path overlaps a forbidden path: {path}"
+        );
+        let candidate = self.repo.root.join(trimmed);
+        let canonical = candidate
+            .canonicalize()
+            .with_context(|| format!("path not found or inaccessible: {path}"))?;
+        ensure!(
+            canonical.starts_with(&self.repo.root),
+            "path escapes repository root: {path}"
+        );
+        ensure!(
+            !self.repo.metadata.iter().any(|meta| {
+                canonical.starts_with(meta)
+                    || meta.starts_with(&canonical)
+                    || meta.strip_prefix(&self.repo.root).ok().is_some_and(|rel| {
+                        overlaps(&key, &rel.to_string_lossy().to_ascii_lowercase())
+                    })
+            }),
+            "path overlaps Git metadata: {path}"
+        );
+        Ok(canonical)
+    }
+
+    fn is_read_excluded(&self, rel: &str) -> bool {
+        let lower = rel.to_ascii_lowercase();
+        if self
+            .forbidden
+            .iter()
+            .any(|denied| overlaps(denied, &lower))
+        {
+            return true;
+        }
+        lower.split('/').any(|part| {
+            matches!(
+                part,
+                ".git" | "target" | "node_modules" | ".next" | "dist" | ".cache"
+            )
+        })
+    }
+
+    pub(super) fn read_scoped_file(
+        &self,
+        path: &str,
+        start_line: Option<usize>,
+        limit: Option<usize>,
+    ) -> Result<String> {
+        let canonical = self.check_read_scope(path)?;
+        let meta = fs::symlink_metadata(&canonical)?;
+        ensure!(meta.is_file(), "expected a regular file: {path}");
+        ensure!(
+            meta.len() <= 256 * 1024,
+            "file exceeds 256 KiB read limit: {path}"
+        );
+        let raw = fs::read_to_string(&canonical)
+            .with_context(|| format!("file is not valid UTF-8 text: {path}"))?;
+        check_text(&raw)?;
+        let start = start_line.unwrap_or(1).max(1);
+        let max_lines = limit.unwrap_or(250).clamp(1, 400);
+        let mut out = String::new();
+        let mut shown = 0usize;
+        let total = raw.lines().count();
+        for (idx, line) in raw.lines().enumerate() {
+            let line_no = idx + 1;
+            if line_no < start {
+                continue;
+            }
+            if shown >= max_lines || out.len() > 24 * 1024 {
+                break;
+            }
+            use std::fmt::Write as _;
+            let _ = writeln!(out, "{line_no}\t{line}");
+            shown += 1;
+        }
+        if start + shown <= total {
+            use std::fmt::Write as _;
+            let _ = writeln!(out, "... ({} total lines; use start_line={})", total, start + shown);
+        }
+        if out.is_empty() {
+            Ok(format!("(empty or start_line={start} past EOF; {total} lines)"))
+        } else {
+            Ok(out)
+        }
+    }
+
+    pub(super) fn list_scoped_files(
+        &self,
+        subdir: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<Vec<String>> {
+        let max_entries = limit.unwrap_or(100).clamp(1, 200);
+        let base = match subdir.map(str::trim).filter(|s| !s.is_empty() && *s != ".") {
+            Some(sub) => self.check_read_scope(sub)?,
+            None => self.repo.root.clone(),
+        };
+        let mut files = Vec::new();
+        let mut stack = vec![base];
+        while let Some(dir) = stack.pop() {
+            if files.len() >= max_entries {
+                break;
+            }
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut children: Vec<_> = entries.flatten().collect();
+            children.sort_by_key(|e| e.file_name());
+            for entry in children {
+                if files.len() >= max_entries {
+                    break;
+                }
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                let full = entry.path();
+                let Ok(rel_path) = full.strip_prefix(&self.repo.root) else {
+                    continue;
+                };
+                let rel = rel_path.to_string_lossy().replace('\\', "/");
+                if self.is_read_excluded(&rel) {
+                    continue;
+                }
+                if ft.is_dir() {
+                    stack.push(full);
+                } else if ft.is_file() {
+                    files.push(rel);
+                }
+            }
+        }
+        files.sort();
+        Ok(files)
+    }
+
+    pub(super) fn grep_scoped_files(
+        &self,
+        query: &str,
+        subdir: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<Vec<String>> {
+        ensure!(!query.trim().is_empty(), "grep query must be non-empty");
+        ensure!(query.len() <= 256, "grep query too long");
+        let max_hits = limit.unwrap_or(30).clamp(1, 60);
+        let candidates = self.list_scoped_files(subdir, Some(200))?;
+        let mut hits = Vec::new();
+        let mut total_bytes = 0usize;
+        for rel in candidates {
+            if hits.len() >= max_hits || total_bytes >= 16 * 1024 {
+                break;
+            }
+            let full = self.repo.root.join(&rel);
+            let Ok(meta) = fs::symlink_metadata(&full) else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() > 256 * 1024 {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&full) else {
+                continue;
+            };
+            if check_text(&text).is_err() {
+                continue;
+            }
+            for (idx, line) in text.lines().enumerate() {
+                if line.contains(query) {
+                    let preview: String = line.trim().chars().take(200).collect();
+                    let entry = format!("{rel}:{}: {preview}", idx + 1);
+                    total_bytes += entry.len();
+                    hits.push(entry);
+                    if hits.len() >= max_hits || total_bytes >= 16 * 1024 {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(hits)
     }
 
     pub(super) fn context(&self) -> serde_json::Value {
@@ -142,13 +365,28 @@ impl Snapshot {
             self.files
                 .iter()
                 .map(|(path, file)| {
-                    (
-                        path.clone(),
-                        serde_json::json!({
-                            "content": file.baseline.content(),
+                    let val = match file.baseline.content() {
+                        Some(text) if text.len() > INLINE_CONTEXT_LIMIT => {
+                            let mut end = INLINE_CONTEXT_LIMIT;
+                            while !text.is_char_boundary(end) && end > 0 {
+                                end -= 1;
+                            }
+                            let line_count = text.lines().count();
+                            serde_json::json!({
+                                "content_preview": &text[..end],
+                                "truncated": true,
+                                "total_bytes": text.len(),
+                                "line_count": line_count,
+                                "hint": "Use read_file(path, start_line, limit) to inspect remaining lines before editing",
+                                "writable": file.writable,
+                            })
+                        }
+                        content => serde_json::json!({
+                            "content": content,
                             "writable": file.writable,
                         }),
-                    )
+                    };
+                    (path.clone(), val)
                 })
                 .collect(),
         )
@@ -162,11 +400,16 @@ impl Snapshot {
         let mut edit_bytes = 0;
         let mut results = BTreeMap::<&str, String>::new();
         for edit in edits {
-            let path = edit.path.as_str();
-            let file = self
+            let resolved_path = self
+                .path_aliases
+                .get(&edit.path)
+                .map(String::as_str)
+                .unwrap_or(edit.path.as_str());
+            let (path, file) = self
                 .files
-                .get(path)
-                .with_context(|| format!("edit {path:?} is outside the proposal scope"))?;
+                .get_key_value(resolved_path)
+                .with_context(|| format!("edit {:?} is outside the proposal scope", edit.path))?;
+            let path = path.as_str();
             ensure!(file.writable, "edit {path} targets a read-only path");
             ensure!(
                 edit.old.len() <= MAX_FILE && edit.new.len() <= MAX_FILE,
@@ -350,6 +593,38 @@ impl Proposal {
 }
 
 impl Repo {
+    fn discover_for_scope(cwd: &Path, writable: &[String]) -> Result<(Self, Option<String>)> {
+        let cwd_canon = cwd
+            .canonicalize()
+            .context("canonicalize proposal working directory")?;
+        if let Some(first) = writable.first()
+            && checked_path(first).is_ok()
+        {
+            // Walk safely down non-symlink ancestors of the first writable path to see if it resides
+            // inside a nested Git repository strictly beneath cwd (e.g. ~/project/repo when cwd is ~).
+            let mut probe = cwd_canon.clone();
+            for part in first.split('/') {
+                let next = probe.join(part);
+                match fs::symlink_metadata(&next) {
+                    Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir() => probe = next,
+                    _ => break,
+                }
+            }
+            if probe != cwd_canon
+                && let Ok(nested) = Self::discover(&probe)
+                && nested.root != cwd_canon
+                && nested.root.starts_with(&cwd_canon)
+                && let Ok(rel) = nested.root.strip_prefix(&cwd_canon)
+            {
+                let prefix = rel.to_string_lossy().replace('\\', "/");
+                if !prefix.is_empty() {
+                    return Ok((nested, Some(prefix)));
+                }
+            }
+        }
+        Ok((Self::discover(&cwd_canon)?, None))
+    }
+
     fn discover(cwd: &Path) -> Result<Self> {
         let cwd = cwd
             .canonicalize()

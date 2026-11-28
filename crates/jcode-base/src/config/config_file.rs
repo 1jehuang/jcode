@@ -95,11 +95,14 @@ mod work_mode_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
         let command = |args: &[&str]| Config::work_mode_command_at(&path, args, &[]);
-        assert!(command(&[]).unwrap().contains("Work mode: team"));
+        assert!(command(&[]).unwrap().contains("Work mode: auto"));
         assert!(command(&["set", "max-workers", "0"]).is_err());
         assert!(!path.exists());
         assert!(command(&["multi"]).unwrap().contains("Saved work mode"));
         assert!(command(&[]).unwrap().contains("Work mode: multi"));
+        assert!(command(&["auto"]).unwrap().contains("Saved work mode"));
+        assert!(command(&[]).unwrap().contains("Work mode: auto"));
+        assert!(command(&["set", "dynamic-switching", "false"]).unwrap().contains("dynamic switching: off"));
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(command(&["set", "lead", "unavailable:fake"]).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);

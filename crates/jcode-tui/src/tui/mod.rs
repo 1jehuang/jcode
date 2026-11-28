@@ -1810,6 +1810,7 @@ pub enum WorkModeSettingTarget {
     Routing,
     Billing,
     Direct,
+    DynamicSwitching,
     AllowEscalation,
 }
 

@@ -28,11 +28,15 @@ macro_rules! policy_enum {
     };
 }
 
-policy_enum!(WorkMode { Team => "team", Single => "single", Multi => "multi" });
+policy_enum!(WorkMode { Auto => "auto", Single => "single", Multi => "multi", Team => "team" });
 policy_enum!(WorkProfile { Balanced => "balanced", Economy => "economy", Quality => "quality" });
 policy_enum!(WorkRouting { Automatic => "automatic", Manual => "manual" });
 policy_enum!(WorkDirect { Adaptive => "adaptive", LeadOnly => "lead-only" });
 policy_enum!(WorkBilling { Authorized => "authorized", SubscriptionOnly => "subscription-only", FreeOnly => "free-only" });
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -45,6 +49,8 @@ pub struct WorkModeConfig {
     pub routing: WorkRouting,
     pub max_workers: usize,
     pub direct: WorkDirect,
+    #[serde(default = "default_true")]
+    pub dynamic_switching: bool,
     pub retries: usize,
     pub max_handoffs: usize,
     pub max_worker_turns: usize,
@@ -64,6 +70,7 @@ impl Default for WorkModeConfig {
             routing: WorkRouting::default(),
             max_workers: 3,
             direct: WorkDirect::default(),
+            dynamic_switching: true,
             retries: 1,
             max_handoffs: 4,
             max_worker_turns: 8,
@@ -77,7 +84,8 @@ impl Default for WorkModeConfig {
 
 pub const WORK_MODE_HELP: &str = "\
 /work-mode  (or /mode)  Open interactive work-mode picker\n\
-/work-mode <single|multi|team>  Switch mode right away\n\
+/work-mode <auto|single|multi|team>  Switch mode right away\n\
+  auto   : Intelligent Auto Mode (selects Single/Multi/Team dynamically)\n\
   single : Solo agent (one session, no background workers)\n\
   multi  : Adaptive Multi-Agent (Lead + scoped Workers + auto failover)\n\
   team   : Legacy swarm team (swarm + todo lanes)\n\
@@ -90,6 +98,7 @@ pub const WORK_MODE_HELP: &str = "\
   worker-pool, fallback-leads: clear | <route> [<route> …]\n\
   routing: automatic | manual\n\
   direct: adaptive | lead-only\n\
+  dynamic-switching: true | false\n\
   billing: authorized | subscription-only | free-only\n\
   max-workers, max-worker-turns: positive integer\n\
   retries, max-handoffs: nonnegative integer\n\
@@ -113,7 +122,7 @@ impl WorkModeConfig {
             }
         }
         format!(
-            "Work mode: {} · profile: {} · routing: {} · direct: {}\n\
+            "Work mode: {} · profile: {} · routing: {} · direct: {} · dynamic switching: {}\n\
              Configured lead: {} · fallback leads: {}\n\
              Configured worker pool: {}\n\
              Limits: {} concurrent Workers, {} retries/task, {} max handoffs\n\
@@ -123,6 +132,7 @@ impl WorkModeConfig {
             self.profile,
             self.routing,
             self.direct,
+            if self.dynamic_switching { "on" } else { "off" },
             self.lead.as_deref().unwrap_or("current session model"),
             list(&self.fallback_leads),
             if self.worker_pool.is_empty() { "eligible catalog routes (automatic routing)".into() } else { list(&self.worker_pool) },
@@ -190,7 +200,7 @@ impl WorkModeConfig {
                     format!("Work-mode model routes:\n{}", routes.join("\n"))
                 }));
             }
-            ["single" | "multi" | "team"] => ("mode", args),
+            ["auto" | "single" | "multi" | "team"] => ("mode", args),
             ["set", key, values @ ..] if !values.is_empty() => (*key, values),
             _ => return Err("Usage: /work-mode help".into()),
         };
@@ -239,6 +249,11 @@ impl WorkModeConfig {
             "routing" => next.routing = one()?.parse()?,
             "max-workers" => next.max_workers = integer()?,
             "direct" => next.direct = one()?.parse()?,
+            "dynamic-switching" => {
+                next.dynamic_switching = one()?
+                    .parse()
+                    .map_err(|_| "Expected true or false for dynamic-switching")?
+            }
             "retries" => next.retries = integer()?,
             "max-handoffs" => next.max_handoffs = integer()?,
             "max-worker-turns" => next.max_worker_turns = integer()?,
@@ -301,7 +316,11 @@ mod tests {
         let legacy: AgentsConfig = serde_json::from_str(r#"{"swarm_model":"legacy"}"#).unwrap();
         assert_eq!(legacy.work_mode, WorkModeConfig::default());
         assert_eq!(legacy.swarm_model.as_deref(), Some("legacy"));
-        assert_eq!(legacy.work_mode.mode, WorkMode::Team);
+        assert_eq!(legacy.work_mode.mode, WorkMode::Auto);
+        assert!(legacy.work_mode.dynamic_switching);
+        let explicit_team: AgentsConfig =
+            serde_json::from_str(r#"{"work_mode":{"mode":"team"}}"#).unwrap();
+        assert_eq!(explicit_team.work_mode.mode, WorkMode::Team);
         let partial: AgentsConfig =
             serde_json::from_str(r#"{"work_mode":{"mode":"multi","billing":"subscription-only"}}"#)
                 .unwrap();
@@ -326,6 +345,7 @@ mod tests {
             "set routing manual",
             "set max-workers 2",
             "set direct lead-only",
+            "set dynamic-switching false",
             "set retries 0",
             "set max-handoffs 3",
             "set max_worker_turns 5",

@@ -90,11 +90,20 @@ pub(super) fn is_worker_candidate(route: &ModelRoute, billing: WorkBilling) -> b
     matches_policy(route, billing)
 }
 
+fn in_flight_on_route(state: &State, selector: &str) -> usize {
+    state
+        .tasks
+        .values()
+        .filter(|task| task.in_flight && task.route == selector)
+        .count()
+}
+
 /// Multi-factor candidate ranking based ONLY on real observable facts:
 /// - Independent shared-quota status (routes from unstrained shared groups first)
 /// - Historical reliability & observed execution latency in `state.model_health`
 /// - Known cost (`is_free`, `is_subscription`, `estimated_reference_cost_micros`)
 /// - Context window sufficiency when observed
+/// - Fewer concurrent in-flight tasks on the same route for parallel distribution
 /// Never invents model capability or quota data.
 fn sort_candidates(
     candidates: &mut Vec<ModelRoute>,
@@ -113,6 +122,7 @@ fn sort_candidates(
         let health = state.model_health.get(&sel);
         let failure_count = health.map_or(0, |h| h.failure_count);
         let avg_latency = health.and_then(|h| h.avg_latency_ms()).unwrap_or(u64::MAX / 2);
+        let in_flight = in_flight_on_route(state, &sel);
         let known_cost = route
             .cheapness
             .as_ref()
@@ -130,13 +140,15 @@ fn sort_candidates(
 
         if profile == WorkProfile::Quality && complexity >= 3 {
             // Preserve user/catalog preference order among equally healthy routes,
-            // only demoting routes with prior failures or strained shared groups.
-            (group_failures, failure_count, 0u8, 0u64, 0u64)
+            // only demoting routes with prior failures, strained shared groups,
+            // or already-running concurrent workers when alternatives exist.
+            (group_failures, failure_count, 0u8, in_flight, 0u64, 0u64)
         } else {
             (
                 group_failures,
                 failure_count,
                 cost_tier,
+                in_flight,
                 known_cost.unwrap_or(u64::MAX),
                 avg_latency,
             )
@@ -279,13 +291,19 @@ pub(super) fn worker_route(
     }
     ensure!(config.routing == WorkRouting::Automatic, "Manual worker selection requires an exact route");
     if config.worker_pool.is_empty() {
-        if check(lead, config.billing).is_ok() && quota::is_route_blocked(state, lead, now).is_none() {
-            return Ok(lead.clone());
-        }
-        return fallback_worker_candidates(config, routes, lead, state, &[], complexity, None)
+        if let Some(best) = fallback_worker_candidates(config, routes, lead, state, &[], complexity, None)
             .into_iter()
             .next()
-            .ok_or_else(|| anyhow::anyhow!("No healthy non-limited Worker route is available; implement directly as Lead"));
+        {
+            return Ok(best);
+        }
+        if check(lead, config.billing).is_ok()
+            && is_worker_candidate(lead, config.billing)
+            && quota::is_route_blocked(state, lead, now).is_none()
+        {
+            return Ok(lead.clone());
+        }
+        bail!("No healthy non-limited Worker route is available; implement directly as Lead");
     }
     let mut pool = config
         .worker_pool

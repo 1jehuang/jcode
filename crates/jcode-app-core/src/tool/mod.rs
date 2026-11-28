@@ -933,10 +933,13 @@ impl Registry {
         }
 
         let work_turn = crate::work_mode::active(&ctx.session_id);
-        let isolated = work_turn.is_some()
-            || crate::config::config().agents.work_mode.mode == crate::config::WorkMode::Single;
-        if isolated {
+        let allow_swarm = crate::work_mode::allows_legacy_swarm(&ctx.session_id);
+        if !allow_swarm {
             anyhow::ensure!(resolved_name != "swarm", "Legacy swarm is disabled in this work mode");
+        }
+        if work_turn.is_some()
+            || crate::config::config().agents.work_mode.mode == crate::config::WorkMode::Single
+        {
             anyhow::ensure!(resolved_name != "todo" || !crate::work_mode::requests_worker_lane(&input),
                 "Worker-owned todo lanes are disabled in this work mode");
         }

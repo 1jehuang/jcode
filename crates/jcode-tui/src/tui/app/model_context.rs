@@ -1595,6 +1595,10 @@ impl App {
         // report cards by title or by the provider-card row protocol.
         let is_report = |message: &DisplayMessage| {
             message.role == "usage"
+                && !message
+                    .title
+                    .as_deref()
+                    .is_some_and(|title| title.starts_with("Work Mode"))
                 && (message.content.starts_with('*')
                     || message
                         .title
@@ -1632,6 +1636,9 @@ impl App {
     }
 
     fn usage_status_title(&self) -> String {
+        if self.work_mode_usage_targets.is_some() {
+            return "Usage · Workers".to_string();
+        }
         match &self.usage_provider_filter {
             Some(filter) => format!("Usage · {filter}"),
             None => "Usage".to_string(),
@@ -1642,6 +1649,9 @@ impl App {
         &self,
         reports: &[crate::usage::ProviderUsage],
     ) -> Vec<crate::usage::ProviderUsage> {
+        if let Some(targets) = &self.work_mode_usage_targets {
+            return super::work_mode::filter_usage_reports_for_targets(reports, targets);
+        }
         reports
             .iter()
             .filter(|report| {
@@ -1678,6 +1688,9 @@ impl App {
             };
             cards.push((title, format!("*busy\t{status}\n- {note}")));
         } else if shown.is_empty() {
+            if self.work_mode_usage_targets.is_some() {
+                return Vec::new();
+            }
             let content = match &self.usage_provider_filter {
                 Some(filter) => format!(
                     "*none\tno match\n- No connected provider matches \"{filter}\".\n- Run `/usage` to see every connected provider."

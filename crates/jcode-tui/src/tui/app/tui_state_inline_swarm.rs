@@ -2,6 +2,9 @@ use super::*;
 
 impl App {
     pub(super) fn inline_swarm_members_unticked(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
+        if !self.work_mode_members.is_empty() {
+            return self.work_mode_members.clone();
+        }
         if self.debug_force_inline_gallery {
             return self.remote_swarm_members.clone();
         }

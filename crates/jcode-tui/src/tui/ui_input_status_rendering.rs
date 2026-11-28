@@ -115,6 +115,12 @@ pub(in super::super) fn draw_status(
                 if let Some(label) = spans.get_mut(1) {
                     label.style = label.style.fg(label_color);
                 }
+                if let Some(status) = app.subagent_status() {
+                    spans.push(Span::styled(
+                        format!(" · ({status})"),
+                        Style::default().fg(dim_color()),
+                    ));
+                }
                 push_queued_suffix(&mut spans, &queued_suffix);
                 Line::from(spans)
             }
@@ -122,6 +128,12 @@ pub(in super::super) fn draw_status(
                 let mut snapshot = live_status_snapshot(app, elapsed);
                 snapshot.phase = "thinking".into();
                 let mut spans = live_processing_status_line(&snapshot, stale_secs, spinner).spans;
+                if let Some(status) = app.subagent_status() {
+                    spans.push(Span::styled(
+                        format!(" · ({status})"),
+                        Style::default().fg(dim_color()),
+                    ));
+                }
                 push_queued_suffix(&mut spans, &queued_suffix);
                 Line::from(spans)
             }
@@ -129,6 +141,12 @@ pub(in super::super) fn draw_status(
                 let mut snapshot = live_status_snapshot(app, elapsed);
                 snapshot.phase = "streaming".into();
                 let mut spans = live_processing_status_line(&snapshot, stale_secs, spinner).spans;
+                if let Some(status) = app.subagent_status() {
+                    spans.push(Span::styled(
+                        format!(" · ({status})"),
+                        Style::default().fg(dim_color()),
+                    ));
+                }
                 if let Some(upstream) = app.upstream_provider() {
                     spans.push(Span::styled(
                         format!(" · via {upstream}"),

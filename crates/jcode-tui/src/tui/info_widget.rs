@@ -67,6 +67,15 @@ pub(crate) use memory_utils::is_traceworthy_memory_event;
 use memory_utils::{memory_active_summary, memory_last_trace_summary, memory_state_detail};
 use model::{overview_runtime_height, render_model_info, render_model_widget, runtime_has_data};
 use swarm_background::{render_background_compact, render_background_widget, render_swarm_widget};
+
+#[cfg(test)]
+pub(crate) fn render_swarm_widget_for_test(
+    data: &InfoWidgetData,
+    width: u16,
+    height: u16,
+) -> Vec<Line<'static>> {
+    render_swarm_widget(data, Rect::new(0, 0, width, height)).all_lines()
+}
 use text::clip;
 pub(crate) use tips::occasional_status_tip;
 use tips::render_tips_widget;

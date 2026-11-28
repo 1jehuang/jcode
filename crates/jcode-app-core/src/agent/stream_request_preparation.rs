@@ -52,9 +52,11 @@ impl Agent {
 
         if crate::work_mode::active(&self.session.id).is_some() {
             split_prompt.static_part.push_str("\n\n");
-            split_prompt.static_part.push_str(crate::work_mode::lead_instructions());
+            split_prompt
+                .static_part
+                .push_str(crate::work_mode::lead_instructions_for_session(&self.session.id));
         }
-        if crate::config::config().agents.work_mode.mode == crate::config::WorkMode::Single {
+        if !crate::work_mode::allows_legacy_swarm(&self.session.id) {
             tools.retain(|tool| tool.name != "swarm");
         }
         (tools, split_prompt, messages)

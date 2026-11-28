@@ -116,6 +116,19 @@ impl App {
 
         let entries = vec![
             work_mode_entry(
+                "auto · Auto Mode",
+                if cfg.mode == WorkMode::Auto {
+                    "active"
+                } else {
+                    "switch"
+                },
+                "/work-mode auto",
+                "Selects Single, Multi, or Team dynamically for quality, cost, and quota",
+                WorkModePickerAction::ApplyArgs(vec!["auto".into()]),
+                cfg.mode == WorkMode::Auto,
+                true,
+            ),
+            work_mode_entry(
                 "multi · Multi-Agent",
                 if cfg.mode == WorkMode::Multi {
                     "active"
@@ -126,7 +139,7 @@ impl App {
                 "Lead + scoped Workers + automatic quota failover",
                 WorkModePickerAction::ApplyArgs(vec!["multi".into()]),
                 cfg.mode == WorkMode::Multi,
-                true,
+                false,
             ),
             work_mode_entry(
                 "single · Solo Agent",
@@ -223,6 +236,15 @@ impl App {
                 "set direct",
                 "Adaptive direct work or Lead-only coordination",
                 WorkModePickerAction::OpenSetting(WorkModeSettingTarget::Direct),
+                false,
+                false,
+            ),
+            work_mode_entry(
+                "Dynamic switching",
+                if cfg.dynamic_switching { "on" } else { "off" },
+                "set dynamic-switching",
+                "Allow Auto Mode to switch Single/Multi/Team at safe checkpoints",
+                WorkModePickerAction::OpenSetting(WorkModeSettingTarget::DynamicSwitching),
                 false,
                 false,
             ),
@@ -402,6 +424,34 @@ impl App {
                         "lead-only".into(),
                     ]),
                     cfg.direct == WorkDirect::LeadOnly,
+                    false,
+                ),
+            ],
+            WorkModeSettingTarget::DynamicSwitching => vec![
+                work_mode_entry(
+                    "on (true)",
+                    "dynamic-switching",
+                    "set dynamic-switching true",
+                    "Allow Auto Mode to transition Single/Multi/Team at checkpoints",
+                    WorkModePickerAction::ApplyArgs(vec![
+                        "set".into(),
+                        "dynamic-switching".into(),
+                        "true".into(),
+                    ]),
+                    cfg.dynamic_switching,
+                    true,
+                ),
+                work_mode_entry(
+                    "off (false)",
+                    "dynamic-switching",
+                    "set dynamic-switching false",
+                    "Keep initial mode selection unless emergency Worker failover requires Single",
+                    WorkModePickerAction::ApplyArgs(vec![
+                        "set".into(),
+                        "dynamic-switching".into(),
+                        "false".into(),
+                    ]),
+                    !cfg.dynamic_switching,
                     false,
                 ),
             ],

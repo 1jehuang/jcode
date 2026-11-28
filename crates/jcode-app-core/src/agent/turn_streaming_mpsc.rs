@@ -1436,7 +1436,12 @@ impl Agent {
                 cache_creation_input_tokens: usage_cache_creation,
             };
             if let Some(turn) = &work_turn {
-                turn.record_lead_usage(usage_input, usage_output);
+                turn.record_lead_usage_detailed(
+                    usage_input,
+                    usage_output,
+                    usage_cache_read,
+                    usage_cache_creation,
+                );
                 anyhow::ensure!(self.provider.model() == model_at_request_start
                     && self.provider.active_resolved_credential() == credential_at_request_start
                     && self.provider.serving_oauth_account_label() == oauth_account_label_at_request_start,

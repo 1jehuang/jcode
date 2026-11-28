@@ -9,19 +9,29 @@ impl Agent {
         // Legacy, already-spawned children may drain when the user switches
         // modes. Never recursively turn one into an adaptive coordinator.
         self.session.parent_id.is_none()
-            && crate::config::config().agents.work_mode.mode == crate::config::WorkMode::Multi
+            && matches!(
+                crate::config::config().agents.work_mode.mode,
+                crate::config::WorkMode::Multi | crate::config::WorkMode::Auto
+            )
     }
 
     pub(super) async fn run_interactive_or_work_mode(&mut self, events: mpsc::UnboundedSender<ServerEvent>) -> Result<()> {
         if !self.work_mode_applies() { return self.run_turn_streaming_mpsc(events).await; }
         anyhow::ensure!(!self.session_lease_blocked(), "Session cannot run on this host");
         let config = crate::config::config().agents.work_mode.clone();
+        let mode_label = if config.mode == crate::config::WorkMode::Auto {
+            "Auto Mode"
+        } else {
+            "Multi-Agent"
+        };
         let max_lead_failovers = config.fallback_leads.len();
         let session = self.session.id.clone();
-        let (turn, provider) = crate::work_mode::Turn::begin(
+        let initial_prompt = self.latest_user_prompt_snippet();
+        let (turn, provider) = crate::work_mode::Turn::begin_with_prompt(
             &session, config, self.provider_handle(), self.session.route_api_method.as_deref(),
             self.working_dir().map(std::path::Path::new), events.clone(),
-        ).map_err(|error| anyhow::anyhow!("Multi-Agent stopped: {error:#}"))?;
+            initial_prompt.as_deref(),
+        ).map_err(|error| anyhow::anyhow!("{mode_label} stopped: {error:#}"))?;
 
         // The main route and provider-specific resume handle are unchanged on
         // disk. The short-lived pinned provider owns this turn only. No user
@@ -70,10 +80,10 @@ impl Agent {
             }
             if let Some(problem) = turn.completion_problem().await? {
                 turn.failure(&problem);
-                anyhow::bail!("Multi-Agent incomplete: {problem}");
+                anyhow::bail!("{mode_label} incomplete: {problem}");
             }
             if let Some(reason) = turn.blocked_reason() {
-                anyhow::bail!("Multi-Agent blocked: {reason}");
+                anyhow::bail!("{mode_label} blocked: {reason}");
             }
             turn.finish_turn()?;
             Ok(())
@@ -92,7 +102,7 @@ impl Agent {
                 let reason = crate::util::format_error_chain(&error);
                 if crate::work_mode::is_completion_error(&reason) { return Err(error); }
                 turn.failure(&reason);
-                Err(anyhow::anyhow!("Multi-Agent stopped: {reason}"))
+                Err(anyhow::anyhow!("{mode_label} stopped: {reason}"))
             }
             Err(panic) => {
                 turn.failure("Lead runtime panicked; saved work remains available");
@@ -118,5 +128,29 @@ impl Agent {
         let text = consumer.await?;
         result?;
         Ok(text)
+    }
+
+    fn latest_user_prompt_snippet(&self) -> Option<String> {
+        self.session
+            .messages
+            .iter()
+            .rev()
+            .find(|msg| msg.role == crate::message::Role::User)
+            .map(|msg| {
+                let mut text = String::new();
+                for block in &msg.content {
+                    if let crate::message::ContentBlock::Text { text: chunk, .. } = block {
+                        if !text.is_empty() {
+                            text.push('\n');
+                        }
+                        text.push_str(chunk);
+                        if text.len() >= 1_600 {
+                            break;
+                        }
+                    }
+                }
+                text.chars().take(1_600).collect()
+            })
+            .filter(|s: &String| !s.trim().is_empty())
     }
 }

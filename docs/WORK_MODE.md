@@ -1,6 +1,8 @@
-# Adaptive Multi-Agent work mode
+# Adaptive Work Modes (`auto`, `single`, `multi`, `team`)
 
-Use `/mode multi` to enable the adaptive Lead and scoped Workers. `/mode` opens the picker. The Lead owns review, integration and verification. Small or tightly coupled tasks may run with no Workers.
+`auto` is the default mode (`/mode auto`). It keeps the current session model as the Main Agent (Lead) with zero extra LLM selector session, evaluates task complexity, independence, cost, latency, and known quota deterministically, and dynamically selects `single`, `multi`, or `team` at safe checkpoints without fabricating unknown prices or quotas.
+
+Use `/mode auto`, `/mode single`, `/mode multi`, or `/mode team` to switch modes directly, or `/mode` to open the interactive picker. Use `/mode set dynamic-switching <true|false>` to control checkpoint mode transitions. The Lead always owns review, integration and verification, and small or tightly coupled tasks run directly with no Workers.
 
 ## Which models ran?
 

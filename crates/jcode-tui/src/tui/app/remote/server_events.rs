@@ -183,6 +183,7 @@ fn handle_server_event_inner(
         ServerEvent::Pong { .. }
             | ServerEvent::Ack { .. }
             | ServerEvent::SwarmStatus { .. }
+            | ServerEvent::WorkModeStatus { .. }
             | ServerEvent::SidePanelState { .. }
             | ServerEvent::Todos { .. }
             | ServerEvent::AccountUsage { .. }
@@ -241,6 +242,34 @@ fn handle_server_event_inner(
         {
             app.auto_poke_incomplete_todos = enabled;
             app.auto_poke_default_on = enabled;
+        }
+        if command == "work_mode" {
+            if data["archived"].as_bool() == Some(true)
+                || data["settings"]["mode"]
+                    .as_str()
+                    .is_some_and(|mode| !matches!(mode, "multi" | "auto"))
+            {
+                app.work_mode_members.clear();
+                app.work_mode_members_received_at = None;
+                app.work_mode_lead_route = None;
+                app.work_mode_activity = None;
+                app.work_mode_selected_mode = None;
+                app.work_mode_selection_reason = None;
+            }
+            if data["is_status"].as_bool() == Some(true) || data["execution"].is_object() {
+                let settings = serde_json::from_value::<crate::config::WorkModeConfig>(
+                    data["settings"].clone(),
+                )
+                .unwrap_or_else(|_| crate::config::config().agents.work_mode.clone());
+                let active = data["active"].as_bool().unwrap_or(false);
+                app_mod::work_mode::push_work_mode_status_cards(
+                    app,
+                    &settings,
+                    data.get("execution"),
+                    active,
+                );
+                return true;
+            }
         }
         app.push_display_message(DisplayMessage::system(message));
         return true;
@@ -1886,6 +1915,12 @@ fn handle_server_event_inner(
                 app.remote_side_pane_images.clear();
                 app.invalidate_side_pane_images_signature();
                 app.remote_swarm_members.clear();
+                app.work_mode_members.clear();
+                app.work_mode_members_received_at = None;
+                app.work_mode_lead_route = None;
+                app.work_mode_activity = None;
+                app.work_mode_selected_mode = None;
+                app.work_mode_selection_reason = None;
                 app.swarm_plan_items.clear();
                 app.swarm_plan_version = None;
                 app.swarm_plan_swarm_id = None;
@@ -2472,6 +2507,24 @@ fn handle_server_event_inner(
             // snapshot. The transcript uses its own stable summary signature, so
             // do not bump the global message version for output-tail, timer, todo,
             // or tool-progress updates.
+            true
+        }
+        ServerEvent::WorkModeStatus {
+            lead_route,
+            activity,
+            members,
+            selected_mode,
+            selection_reason,
+        } => {
+            if let Some(notice) = swarm_status_transition_notice(&app.work_mode_members, &members) {
+                app.set_status_notice(notice);
+            }
+            app.work_mode_lead_route = (!lead_route.is_empty()).then_some(lead_route);
+            app.work_mode_activity = (!activity.is_empty()).then_some(activity);
+            app.work_mode_selected_mode = selected_mode.filter(|s| !s.is_empty());
+            app.work_mode_selection_reason = selection_reason.filter(|s| !s.is_empty());
+            app.work_mode_members = members;
+            app.work_mode_members_received_at = Some(std::time::Instant::now());
             true
         }
         ServerEvent::SwarmPlan {

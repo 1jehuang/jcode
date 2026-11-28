@@ -707,15 +707,17 @@ swarm_stall_after_secs = 600
 # backwards compatibility, but have no effect on Jev recall.
 
 [agents.work_mode]
-# Team preserves the legacy session behavior. Multi must be chosen explicitly.
+# Auto selects Single, Multi, or Team dynamically based on task complexity,
+# quality, cost, and quota. Set mode = "team", "single", or "multi" to pin.
 # Use /work-mode help for setters and /work-mode routes for exact model selectors.
-mode = "team"
+mode = "auto"
 profile = "balanced"
 # lead = "openai-oauth:gpt-5.6-luna"  # Omit to use the current session route.
 worker_pool = []
 routing = "automatic"
 max_workers = 3
 direct = "adaptive"
+dynamic_switching = true
 retries = 1
 max_handoffs = 4
 max_worker_turns = 8

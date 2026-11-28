@@ -1,5 +1,6 @@
 //! Durable coordinator state. A Worker can only produce a proposal; only the
 //! Lead can review it, apply it against its original baseline, and verify it.
+mod auto;
 mod proposal;
 mod quota;
 mod routing;
@@ -9,7 +10,7 @@ mod worker;
 #[cfg(test)]
 mod tests;
 
-use crate::config::{WorkDirect, WorkModeConfig};
+use crate::config::{WorkDirect, WorkMode, WorkModeConfig};
 use crate::protocol::ServerEvent;
 use crate::tool::{Tool, ToolContext, ToolOutput};
 use anyhow::{Context, Result, bail, ensure};
@@ -25,7 +26,8 @@ use tokio::sync::{Notify, mpsc};
 const MAX_TASKS: usize = 24;
 const MAX_GATES: usize = 12;
 const MAX_REVIEW_WAIT: u64 = 30;
-const LEAD_INSTRUCTIONS: &str = "Active Jcode Multi-Agent Lead. You own implementation, review, integration, and verification. Simple tasks: do them directly; do not initialize a worker plan just to route. Keep critical/full-context work yourself; delegate only worthwhile independent bounded proposals while implementing other files with normal tools. Use work_mode status, plan, delegate, inspect, review, integrate, retry, cancel, wait, and finish. Plan project gates as exact bash commands before doing substantive work; run them in the project after final changes, then call finish. Review actual diff with inspect before review, then integrate; Worker claims are not verification. Do not use legacy swarm or worker-owned todo lanes. Do not send secrets, personal data, or irrelevant code. Reuse verified LibraryCU evidence only under the project AGENTS.md policy. If an actual blocker makes completion impossible, call finish with decision needs_changes and a concrete note. This records blocked work, not success. Do not claim completion.";
+const LEAD_INSTRUCTIONS: &str = "Active Jcode Multi-Agent Lead. You own planning, concurrent execution, review, integration, and verification. Plan and delegate IMMEDIATELY before doing lengthy work: for any task with 2+ independent scopes, call work_mode plan with mandatory gates and batch ALL independent work_mode delegate calls in the same step BEFORE calling wait (up to max_workers=3 concurrent Workers). Workers have read_file, list_files, and grep_files and return scoped proposals. While Workers execute in the background, work concurrently on your own Lead-owned tasks instead of idling. Review every Worker diff with inspect before review and integrate, then run quality gates and call finish. Do not use legacy swarm or worker-owned todo lanes. Reuse verified LibraryCU evidence only under AGENTS.md policy. If blocked, call finish with decision needs_changes.";
+const AUTO_LEAD_INSTRUCTIONS: &str = "Active Jcode Auto Mode Lead. You own assessment, proactive parallel delegation, concurrent Lead implementation, review, integration, and verification using the current session model. For medium/large tasks with 2+ independent scopes, IMMEDIATELY call work_mode plan (with mandatory gates) and batch all independent work_mode delegate calls in parallel BEFORE starting lengthy solo edits or calling wait; continue executing your own Lead-owned tasks concurrently while Workers run. Use Single execution only when the task is trivial, single-file, tightly coupled, or no compatible Workers exist. Only use legacy swarm if Auto Mode selects Team (>=3 distinct subsystems). Review every Worker diff with inspect before review and integrate, then run gates and call finish. Never fabricate prices, quotas, or success rates. Reuse verified LibraryCU evidence only under AGENTS.md policy.";
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,6 +107,14 @@ struct Task {
     #[serde(default)]
     handoff: Option<worker::HandoffContext>,
     estimated_cost_micros: Option<u64>,
+    #[serde(skip)]
+    started_at: Option<std::time::Instant>,
+    #[serde(skip)]
+    elapsed_secs_last: Option<u64>,
+    #[serde(skip)]
+    live_progress: Option<worker::WorkerProgress>,
+    #[serde(skip)]
+    context_window: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -134,6 +144,22 @@ impl Gate {
     }
 }
 
+#[derive(Serialize, Deserialize, Default, Clone)]
+struct LeadUsageStats {
+    #[serde(default)]
+    requests: usize,
+    #[serde(default)]
+    cumulative_input: u64,
+    #[serde(default)]
+    peak_context_input: u64,
+    #[serde(default)]
+    output: u64,
+    #[serde(default)]
+    cache_read: u64,
+    #[serde(default)]
+    cache_creation: u64,
+}
+
 #[derive(Serialize, Deserialize, Default)]
 struct State {
     tasks: BTreeMap<String, Task>,
@@ -147,6 +173,8 @@ struct State {
     charged_tokens: u64,
     lead_route: String,
     lead_usage: Option<(u64, u64)>,
+    #[serde(default)]
+    lead_usage_stats: LeadUsageStats,
     incomplete: Option<String>,
     #[serde(default)]
     blocked: bool,
@@ -172,6 +200,12 @@ struct State {
     total_handoff_overhead_tokens: u64,
     #[serde(default)]
     total_handoff_overhead_ms: u64,
+    #[serde(default)]
+    last_delegate_error: Option<String>,
+    #[serde(default)]
+    no_worker_diagnostics: Vec<String>,
+    #[serde(default)]
+    auto_state: auto::AutoState,
 }
 
 impl State {
@@ -232,7 +266,14 @@ impl State {
         let now = quota::now_unix_secs();
         json!({
             "lead": self.lead_route, "activity": self.activity, "lead_tasks": self.lead_tasks,
-            "lead_usage_this_run": self.lead_usage.map(|(input, output)| json!({"input": input, "output": output})),
+            "lead_usage_this_run": self.lead_usage.map(|(input, output)| json!({
+                "input": input,
+                "output": output,
+                "peak_context_input": self.lead_usage_stats.peak_context_input,
+                "cache_read": self.lead_usage_stats.cache_read,
+                "cache_creation": self.lead_usage_stats.cache_creation,
+                "requests": self.lead_usage_stats.requests,
+            })),
             "incomplete": self.incomplete, "finished": self.finished, "blocked": self.blocked, "worker_attempts": self.attempts,
             "escalations": self.escalations, "retry_count": self.retry_count, "handoff_count": self.handoff_count,
             "routing_basis": "heuristic; prices/quota only when known",
@@ -240,6 +281,7 @@ impl State {
             "handed_to_lead": self.handoffs,
             "lead_takeovers": self.lead_takeovers,
             "fallback_events": self.fallback_events,
+            "no_worker_diagnostics": self.no_worker_diagnostics,
             "handoff_overhead": {"tokens": self.total_handoff_overhead_tokens, "ms": self.total_handoff_overhead_ms},
             "shared_quotas": self.shared_quotas.values().map(|sq| json!({
                 "group": sq.group, "status": sq.status, "exhausted": sq.exhausted,
@@ -268,6 +310,19 @@ impl State {
                 "estimated_cost_last_attempt_micros":task.estimated_cost_micros, "note":task.note})).collect::<Vec<_>>(),
             "quality_gates": self.gates.iter().map(|(id, gate)| json!({"id": id, "command": gate.command, "status": gate.status(),
                 "exit_code": gate.exit, "tool_call": gate.call, "background": gate.background})).collect::<Vec<_>>(),
+            "auto": self.auto_state.enabled.then(|| json!({
+                "selected_mode": self.auto_state.selected_mode,
+                "recommended_workers": self.auto_state.recommended_workers,
+                "selection_reason": self.auto_state.selection_reason,
+                "estimation_basis": self.auto_state.estimation_basis,
+                "estimated_cost_micros": self.auto_state.estimated_cost_micros,
+                "estimated_time_ms": self.auto_state.estimated_time_ms,
+                "known_quota_summary": self.auto_state.known_quota_summary,
+                "last_checkpoint": self.auto_state.last_checkpoint,
+                "switch_count": self.auto_state.switch_count,
+                "transitions": self.auto_state.transitions,
+                "candidates": self.auto_state.candidates,
+            })),
         })
     }
 }
@@ -369,9 +424,20 @@ pub(crate) async fn runtime_command(session: &str, provider: &dyn Provider, args
         let run = load_run(session)?;
         let cwd = run.lock().workspace_dir.clone();
         run.refresh_gates(session, cwd.as_deref()).await?;
-        let status = run.lock().status();
+        let status = {
+            let mut st = run.lock();
+            if st.tasks.is_empty() && st.no_worker_diagnostics.is_empty() {
+                let cfg = crate::config::config().agents.work_mode.clone();
+                let routes = provider.model_routes();
+                let now = quota::now_unix_secs();
+                st.no_worker_diagnostics = auto::diagnose_no_workers(&cfg, &routes, None, &st, now);
+            }
+            st.status()
+        };
         append_execution_status(&mut message, &status, current.is_some());
         data["execution"] = status;
+        data["active"] = json!(current.is_some());
+        data["is_status"] = json!(true);
     }
     Ok((data, message))
 }
@@ -385,6 +451,29 @@ fn append_execution_status(message: &mut String, status: &Value, active: bool) {
                 status["retry_count"].as_u64().unwrap_or(0),
                 status["handoff_count"].as_u64().unwrap_or(0),
             ));
+            if let Some(auto) = status.get("auto").filter(|v| !v.is_null()) {
+                let selected = auto["selected_mode"].as_str().unwrap_or("single");
+                let reason = auto["selection_reason"].as_str().unwrap_or("");
+                let basis = auto["estimation_basis"].as_str().unwrap_or("heuristic");
+                let est_time_ms = auto["estimated_time_ms"].as_u64().unwrap_or(0);
+                let est_cost = auto["estimated_cost_micros"]
+                    .as_u64()
+                    .map_or_else(|| "unknown".into(), |m| format!("${:.4}", (m as f64) / 1_000_000.0));
+                let quota_sum = auto["known_quota_summary"].as_str().unwrap_or("unknown");
+                message.push_str(&format!(
+                    "\n  Auto Mode: selected {selected} · {reason}\n  Estimate ({basis}): cost {est_cost}, time ~{est_time_ms}ms · quota: {quota_sum}"
+                ));
+                if let Some(transitions) = auto["transitions"].as_array().filter(|t| !t.is_empty()) {
+                    for tr in transitions {
+                        message.push_str(&format!(
+                            "\n  Transition: {} -> {} ({})",
+                            tr["from"].as_str().unwrap_or("?"),
+                            tr["to"].as_str().unwrap_or("?"),
+                            tr["checkpoint"].as_str().unwrap_or("checkpoint"),
+                        ));
+                    }
+                }
+            }
             if let Some(takeovers) = status["lead_takeovers"].as_array().filter(|t| !t.is_empty()) {
                 for event in takeovers {
                     if let Some(text) = event.as_str() {
@@ -409,7 +498,12 @@ fn append_execution_status(message: &mut String, status: &Value, active: bool) {
             }
             if let Some(tasks) = status["tasks"].as_array() {
                 if tasks.is_empty() {
-                    message.push_str("\n  No Workers were assigned in this run.");
+                    if let Some(diags) = status["no_worker_diagnostics"].as_array().filter(|d| !d.is_empty()) {
+                        let joined = diags.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("; ");
+                        message.push_str(&format!("\n  No Workers assigned: {joined}"));
+                    } else {
+                        message.push_str("\n  No Workers were assigned in this run.");
+                    }
                 }
                 for task in tasks {
                     let route = task["route"].as_str().unwrap_or("unknown");
@@ -485,13 +579,48 @@ pub(crate) fn is_limit_error_message(error: &str) -> bool {
 }
 
 pub(crate) fn is_completion_error(error: &str) -> bool {
-    error.starts_with("Multi-Agent blocked: ") || error.starts_with("Multi-Agent incomplete: ")
+    error.starts_with("Multi-Agent blocked: ")
+        || error.starts_with("Multi-Agent incomplete: ")
+        || error.starts_with("Auto Mode blocked: ")
+        || error.starts_with("Auto Mode incomplete: ")
 }
 
+#[allow(dead_code)]
 pub(crate) fn lead_instructions() -> &'static str { LEAD_INSTRUCTIONS }
+
+pub(crate) fn lead_instructions_for_session(session: &str) -> &'static str {
+    if active(session).is_some_and(|t| t.config.mode == WorkMode::Auto)
+        || crate::config::config().agents.work_mode.mode == WorkMode::Auto
+    {
+        AUTO_LEAD_INSTRUCTIONS
+    } else {
+        LEAD_INSTRUCTIONS
+    }
+}
+
+pub(crate) fn allows_legacy_swarm(session: &str) -> bool {
+    let mode = crate::config::config().agents.work_mode.mode;
+    match mode {
+        WorkMode::Team => active(session).is_none(),
+        WorkMode::Auto => active(session).is_some_and(|t| t.selected_mode_is_team()),
+        WorkMode::Single | WorkMode::Multi => false,
+    }
+}
 
 impl Turn {
     pub(crate) fn begin(session: &str, config: WorkModeConfig, template: Arc<dyn Provider>, selected_method: Option<&str>, cwd: Option<&Path>, events: mpsc::UnboundedSender<ServerEvent>) -> Result<(Arc<Self>, Arc<dyn Provider>)> {
+        Self::begin_with_prompt(session, config, template, selected_method, cwd, events, None)
+    }
+
+    pub(crate) fn begin_with_prompt(
+        session: &str,
+        config: WorkModeConfig,
+        template: Arc<dyn Provider>,
+        selected_method: Option<&str>,
+        cwd: Option<&Path>,
+        events: mpsc::UnboundedSender<ServerEvent>,
+        initial_prompt: Option<&str>,
+    ) -> Result<(Arc<Self>, Arc<dyn Provider>)> {
         let routes = template.model_routes();
         let lead = match config.lead.as_deref() {
             Some(spec) => routing::resolve(&routes, spec, config.billing)?,
@@ -512,15 +641,65 @@ impl Turn {
             let mut state = run.lock();
             if state.finished { *state = State::default(); }
             state.blocked = false;
+            state.last_delegate_error = None;
             state.activity = "planning".into();
             state.lead_route = routing::selector(&lead);
             state.workspace_dir = cwd.map(Path::to_path_buf);
             run.save(&state)?;
         }
         let turn = Arc::new(Self { session: session.into(), run, config, template, routes, lead, cwd: cwd.map(Path::to_path_buf), events });
+        {
+            let now = quota::now_unix_secs();
+            let mut state = turn.run.lock();
+            if turn.config.mode == WorkMode::Auto {
+                let eligible = auto::discover_eligible_workers(&turn.config, &turn.routes, &turn.lead, &state, now);
+                let initial_assessment = auto::infer_initial_assessment_from_prompt(initial_prompt, &state, eligible.len());
+                turn.reconcile_auto_checkpoint(&mut state, Some(initial_assessment), auto::AutoCheckpoint::InitialAssessment, now);
+            } else if state.auto_state.enabled {
+                state.auto_state.enabled = false;
+            }
+            state.no_worker_diagnostics = auto::diagnose_no_workers(&turn.config, &turn.routes, Some(&turn.lead), &state, now);
+            turn.run.save(&state)?;
+        }
         turns().lock().unwrap_or_else(|e| e.into_inner()).insert(session.into(), Arc::downgrade(&turn));
         turn.publish();
         Ok((turn, provider))
+    }
+
+    pub(crate) fn selected_mode_is_team(&self) -> bool {
+        self.config.mode == WorkMode::Auto
+            && self.run.lock().auto_state.selected_mode == auto::AutoExecutionMode::Team
+    }
+
+    fn reconcile_auto_checkpoint(
+        &self,
+        state: &mut State,
+        assessment: Option<auto::TaskAssessment>,
+        checkpoint: auto::AutoCheckpoint,
+        now: u64,
+    ) {
+        if self.config.mode != WorkMode::Auto {
+            return;
+        }
+        let swarm_supported = self.cwd.is_some();
+        if let Some(transition) = auto::apply_checkpoint(
+            &self.config,
+            &self.routes,
+            &self.lead,
+            state,
+            assessment,
+            checkpoint,
+            swarm_supported,
+            now,
+        ) {
+            state.fallback_events.push(format!(
+                "Auto mode switch ({}): {} -> {} ({})",
+                transition.checkpoint.as_str(),
+                transition.from,
+                transition.to,
+                transition.reason
+            ));
+        }
     }
 
     pub(crate) fn active_lead_route(&self) -> String {
@@ -657,17 +836,42 @@ impl Turn {
     pub(crate) fn finish_turn(&self) -> Result<()> {
         let mut state = self.run.lock();
         state.finish()?;
+        let now = quota::now_unix_secs();
+        state.no_worker_diagnostics = auto::diagnose_no_workers(&self.config, &self.routes, Some(&self.lead), &state, now);
         self.run.save(&state)?;
         drop(state);
         self.publish();
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub(crate) fn record_lead_usage(&self, input: Option<u64>, output: Option<u64>) {
-        if input.is_none() && output.is_none() { return; }
+        self.record_lead_usage_detailed(input, output, None, None);
+    }
+
+    pub(crate) fn record_lead_usage_detailed(
+        &self,
+        input: Option<u64>,
+        output: Option<u64>,
+        cache_read: Option<u64>,
+        cache_creation: Option<u64>,
+    ) {
+        if input.is_none() && output.is_none() && cache_read.is_none() && cache_creation.is_none() {
+            return;
+        }
         let mut state = self.run.lock();
+        let in_tok = input.unwrap_or(0);
+        let out_tok = output.unwrap_or(0);
+        let cr_tok = cache_read.unwrap_or(0);
+        let cw_tok = cache_creation.unwrap_or(0);
         let (old_input, old_output) = state.lead_usage.unwrap_or_default();
-        state.lead_usage = Some((old_input.saturating_add(input.unwrap_or(0)), old_output.saturating_add(output.unwrap_or(0))));
+        state.lead_usage = Some((old_input.saturating_add(in_tok), old_output.saturating_add(out_tok)));
+        state.lead_usage_stats.requests += 1;
+        state.lead_usage_stats.cumulative_input = state.lead_usage_stats.cumulative_input.saturating_add(in_tok);
+        state.lead_usage_stats.peak_context_input = state.lead_usage_stats.peak_context_input.max(in_tok);
+        state.lead_usage_stats.output = state.lead_usage_stats.output.saturating_add(out_tok);
+        state.lead_usage_stats.cache_read = state.lead_usage_stats.cache_read.saturating_add(cr_tok);
+        state.lead_usage_stats.cache_creation = state.lead_usage_stats.cache_creation.saturating_add(cw_tok);
     }
 
     fn publish(&self) {
@@ -681,7 +885,191 @@ impl Turn {
         if handoffs > 0 { phase.push_str(&format!(" · {handoffs} handoff")); }
         if cooldowns > 0 { phase.push_str(&format!(" · {cooldowns} cooldown")); }
         let _ = self.events.send(ServerEvent::ConnectionPhase { phase });
+        let members = self.build_work_mode_members(&state);
+        let (selected_mode, selection_reason) = if self.config.mode == WorkMode::Auto && state.auto_state.enabled {
+            (
+                Some(state.auto_state.selected_mode.as_str().to_string()),
+                Some(state.auto_state.selection_reason.clone()),
+            )
+        } else {
+            (None, None)
+        };
+        let _ = self.events.send(ServerEvent::WorkModeStatus {
+            lead_route: state.lead_route.clone(),
+            activity: state.activity.clone(),
+            members,
+            selected_mode,
+            selection_reason,
+        });
     }
+
+    fn update_worker_progress(&self, id: &str, progress: worker::WorkerProgress) {
+        let should_publish = {
+            let mut state = self.run.lock();
+            if let Some(task) = state.tasks.get_mut(id)
+                && task.in_flight
+                && task.status == TaskStatus::Running
+            {
+                task.live_progress = Some(progress);
+                true
+            } else {
+                false
+            }
+        };
+        if should_publish {
+            self.publish();
+        }
+    }
+
+    fn build_work_mode_members(&self, state: &State) -> Vec<crate::protocol::SwarmMemberStatus> {
+        state
+            .tasks
+            .values()
+            .map(|task| {
+                let active_route = task
+                    .last_attempt_route
+                    .as_deref()
+                    .unwrap_or(task.route.as_str());
+                let (model, provider, auth_method) = parse_route_display(active_route);
+                let status = match task.status {
+                    TaskStatus::Pending | TaskStatus::Ready => "ready",
+                    TaskStatus::Running => "running",
+                    TaskStatus::AwaitingReview => "ready",
+                    TaskStatus::Approved | TaskStatus::Completed => "completed",
+                    TaskStatus::NeedsChanges | TaskStatus::HandedToLead => "blocked",
+                    TaskStatus::Failed => "failed",
+                    TaskStatus::Cancelled => "stopped",
+                };
+                let live = task.live_progress.as_ref();
+                let detail = match task.status {
+                    TaskStatus::Running => live
+                        .map(|p| p.detail.clone())
+                        .or_else(|| Some("starting sub-agent".into())),
+                    TaskStatus::AwaitingReview => Some("proposal ready for review".into()),
+                    TaskStatus::Approved => Some("approved; pending integrate".into()),
+                    TaskStatus::Completed => Some("integrated".into()),
+                    TaskStatus::HandedToLead => task
+                        .note
+                        .clone()
+                        .or_else(|| Some("handed to Lead".into())),
+                    TaskStatus::Failed | TaskStatus::NeedsChanges | TaskStatus::Cancelled => {
+                        task.note.clone()
+                    }
+                    TaskStatus::Pending | TaskStatus::Ready => task
+                        .note
+                        .clone()
+                        .or_else(|| Some("queued".into())),
+                };
+                let elapsed_secs = if task.status == TaskStatus::Running {
+                    task.started_at.map(|s| s.elapsed().as_secs()).or(Some(0))
+                } else {
+                    task.elapsed_secs_last
+                };
+                let output_tokens = live
+                    .and_then(|p| p.output_tokens)
+                    .or(task.usage.output);
+                let live_status = (task.status == TaskStatus::Running).then(|| {
+                    crate::protocol::SwarmLiveStatus {
+                        phase: live
+                            .map(|p| p.phase.clone())
+                            .unwrap_or_else(|| "running".into()),
+                        elapsed_ms: task
+                            .started_at
+                            .map(|s| s.elapsed().as_millis() as u64)
+                            .unwrap_or(0),
+                        input_tokens: task.usage.input,
+                        output_tokens,
+                        output_tps_milli: None,
+                        connection_type: None,
+                        connection_phase: None,
+                        status_detail: detail.clone(),
+                        tool_name: live.and_then(|p| p.tool_name.clone()),
+                        tool_intent: live.and_then(|p| p.tool_intent.clone()),
+                        stop_reason: None,
+                        stream_message_ended: false,
+                    }
+                });
+                crate::protocol::SwarmMemberStatus {
+                    session_id: format!("work:{}:{}", self.session, task.contract.id),
+                    friendly_name: Some(task.contract.id.clone()),
+                    status: status.to_string(),
+                    detail,
+                    task_label: Some(task.contract.objective.clone()),
+                    role: Some(task.contract.role.clone()),
+                    is_headless: Some(true),
+                    live_attachments: None,
+                    status_age_secs: Some(0),
+                    output_tail: if task.status == TaskStatus::Running {
+                        live.and_then(|p| p.output_tail.clone())
+                    } else {
+                        None
+                    },
+                    report_back_to_session_id: Some(self.session.clone()),
+                    todo_progress: None,
+                    todo_items: Vec::new(),
+                    runtime: crate::protocol::SwarmMemberRuntime {
+                        live_status,
+                        wait_reason: None,
+                        todo_blocked_reason: None,
+                        wait_age_secs: None,
+                        todo_statuses: Vec::new(),
+                        model,
+                        provider,
+                        auth_method,
+                        effort: None,
+                        elapsed_secs,
+                        activity_age_secs: Some(0),
+                        context_tokens: task.usage.input,
+                        context_limit: task.context_window.map(|w| w as u64),
+                        output_tokens,
+                    },
+                }
+            })
+            .collect()
+    }
+}
+
+fn parse_route_display(selector: &str) -> (Option<String>, Option<String>, Option<String>) {
+    let trimmed = selector.trim();
+    if trimmed.is_empty() {
+        return (None, None, None);
+    }
+    let (api_method, routed_model) = trimmed
+        .split_once("::")
+        .map_or(("", trimmed), |(m, r)| (m, r));
+    let (provider_part, model_part) = routed_model
+        .split_once(':')
+        .map_or(("", routed_model), |(p, m)| (p, m));
+    let model = (!model_part.trim().is_empty()).then(|| model_part.trim().to_string());
+    let provider = (!provider_part.trim().is_empty()).then(|| {
+        let p = provider_part.trim();
+        let lower = p.to_ascii_lowercase();
+        if lower.contains("openai") {
+            "OpenAI".to_string()
+        } else if lower.contains("claude") || lower.contains("anthropic") {
+            "Claude".to_string()
+        } else if lower.contains("antigravity") {
+            "Antigravity".to_string()
+        } else if lower.contains("gemini") || lower.contains("code-assist") {
+            "Gemini".to_string()
+        } else if lower.contains("openrouter") {
+            "OpenRouter".to_string()
+        } else if lower.contains("copilot") {
+            "Copilot".to_string()
+        } else {
+            p.to_string()
+        }
+    });
+    let auth_method = if api_method.is_empty() || api_method == "https" {
+        None
+    } else if api_method.contains("oauth") {
+        Some("OAuth".to_string())
+    } else if api_method.contains("api-key") {
+        Some("API key".to_string())
+    } else {
+        Some(api_method.to_string())
+    };
+    (model, provider, auth_method)
 }
 
 #[derive(Default)]
@@ -693,10 +1081,25 @@ impl Tool for WorkModeTool {
     fn description(&self) -> &str { "Multi-Agent Lead: plan gates, delegate, review, integrate, finish." }
     fn parameters_schema(&self) -> Value {
         json!({"type":"object", "properties":{
-            "action":{"type":"string","enum":["status","plan","delegate","wait","inspect","review","integrate","retry","cancel","finish","activity"]},
+            "action":{"type":"string","enum":["status","assess","plan","delegate","wait","inspect","review","integrate","retry","cancel","finish","activity"]},
             "id":{"type":"string"},"route":{"type":"string","description":"Exact authorized model route"},
             "decision":{"type":"string","enum":["approve","needs_changes"]},"note":{"type":"string"},
             "activity":{"type":"string","enum":["planning","coding","reviewing","integrating","verifying"]},
+            "checkpoint":{"type":"string","enum":["initial_assessment","decomposition_completed","unexpected_complexity","worker_failure","quota_exhaustion","task_completion","failed_verification","scope_change"]},
+            "assessment":{"type":"object","properties":{
+                "complexity":{"type":"integer"},
+                "subtasks":{"type":"integer"},
+                "independent_subtasks":{"type":"integer"},
+                "coupled":{"type":"boolean"},
+                "subsystems":{"type":"integer"},
+                "specialist_roles_needed":{"type":"boolean"},
+                "estimated_input_tokens":{"type":"integer"},
+                "estimated_output_tokens":{"type":"integer"},
+                "security_sensitive":{"type":"boolean"},
+                "remaining_work_small":{"type":"boolean"},
+                "requires_swarm_coordination":{"type":"boolean"},
+                "summary":{"type":"string"}
+            },"required":["complexity"]},
             "lead_tasks":{"type":"array","items":{"type":"string"}},
             "gates":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"command":{"type":"string"}},"required":["id","command"]}},
             "contract":{"type":"object","properties":{
@@ -753,8 +1156,62 @@ impl Turn {
                     state.activity = activity.into();
                     None
                 }
-                "plan" => { Self::plan(&mut state, &input)?; None }
-                "delegate" => { self.delegate(&mut state, &input)?; None }
+                "assess" => {
+                    let assessment: auto::TaskAssessment = serde_json::from_value(
+                        input.get("assessment").cloned().context("Missing 'assessment'")?
+                    )?;
+                    assessment.validate()?;
+                    let checkpoint = match input["checkpoint"].as_str() {
+                        Some("initial_assessment") => auto::AutoCheckpoint::InitialAssessment,
+                        Some("unexpected_complexity") => auto::AutoCheckpoint::UnexpectedComplexity,
+                        Some("worker_failure") => auto::AutoCheckpoint::WorkerFailure,
+                        Some("quota_exhaustion") => auto::AutoCheckpoint::QuotaExhaustion,
+                        Some("task_completion") => auto::AutoCheckpoint::TaskCompletion,
+                        Some("failed_verification") => auto::AutoCheckpoint::FailedVerification,
+                        Some("scope_change") => auto::AutoCheckpoint::ScopeChange,
+                        None | Some("decomposition_completed") => auto::AutoCheckpoint::DecompositionCompleted,
+                        Some(other) => bail!("Unknown Auto checkpoint '{other}'"),
+                    };
+                    let now = quota::now_unix_secs();
+                    self.reconcile_auto_checkpoint(&mut state, Some(assessment), checkpoint, now);
+                    None
+                }
+                "plan" => {
+                    Self::plan(&mut state, &input)?;
+                    if let Some(raw_assessment) = input.get("assessment").filter(|v| !v.is_null()) {
+                        let assessment: auto::TaskAssessment = serde_json::from_value(raw_assessment.clone())?;
+                        assessment.validate()?;
+                        let now = quota::now_unix_secs();
+                        self.reconcile_auto_checkpoint(
+                            &mut state,
+                            Some(assessment),
+                            auto::AutoCheckpoint::DecompositionCompleted,
+                            now,
+                        );
+                    }
+                    None
+                }
+                "delegate" => {
+                    if let Err(err) = self.delegate(&mut state, &input) {
+                        state.last_delegate_error = Some(format!("{err:#}"));
+                        state.no_worker_diagnostics = auto::diagnose_no_workers(
+                            &self.config,
+                            &self.routes,
+                            Some(&self.lead),
+                            &state,
+                            quota::now_unix_secs(),
+                        );
+                        let _ = self.run.save(&state);
+                        return Err(err);
+                    }
+                    state.last_delegate_error = None;
+                    state.no_worker_diagnostics.clear();
+                    if self.config.mode == WorkMode::Auto {
+                        let now = quota::now_unix_secs();
+                        self.reconcile_auto_checkpoint(&mut state, None, auto::AutoCheckpoint::ScopeChange, now);
+                    }
+                    None
+                }
                 "inspect" => {
                     let task = task_mut(&mut state, &input)?;
                     ensure!(matches!(task.status, TaskStatus::AwaitingReview | TaskStatus::Approved), "No reviewable proposal");
@@ -790,6 +1247,10 @@ impl Turn {
                             task.snapshot = None;
                             task.report = None;
                             if changed { state.invalidate_gates(); }
+                            if self.config.mode == WorkMode::Auto {
+                                let now = quota::now_unix_secs();
+                                self.reconcile_auto_checkpoint(&mut state, None, auto::AutoCheckpoint::TaskCompletion, now);
+                            }
                         }
                         Err(error) => {
                             task.status = TaskStatus::NeedsChanges;
@@ -823,12 +1284,20 @@ impl Turn {
                 }
                 _ => bail!("Unknown Work Mode action"),
             };
+            let now = quota::now_unix_secs();
+            state.no_worker_diagnostics = auto::diagnose_no_workers(&self.config, &self.routes, Some(&self.lead), &state, now);
             if !matches!(action, "status" | "wait") { self.run.save(&state)?; }
-            response
+            response.unwrap_or_else(|| {
+                if matches!(action, "status" | "wait") {
+                    state.status().to_string()
+                } else {
+                    compact_action_ack(&state, action, input["id"].as_str()).to_string()
+                }
+            })
         };
         if !matches!(action, "finish" | "status") { self.schedule()?; }
         self.publish();
-        Ok(response.unwrap_or_else(|| self.run.lock().status().to_string()))
+        Ok(response)
     }
 
     fn plan(state: &mut State, input: &Value) -> Result<()> {
@@ -855,11 +1324,13 @@ impl Turn {
 
     fn delegate(&self, state: &mut State, input: &Value) -> Result<()> {
         ensure!(self.config.direct == WorkDirect::Adaptive && self.config.max_workers > 0, "Worker delegation is disabled; implement directly");
-        ensure!(!state.gates.is_empty(), "Declare mandatory quality gates before delegation");
+        if state.gates.is_empty() && input.get("gates").is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
+            Self::plan(state, input)?;
+        }
+        ensure!(!state.gates.is_empty(), "Declare mandatory quality gates before delegation (via work_mode plan or gates in delegate)");
         ensure!(state.tasks.len() < MAX_TASKS, "Worker task limit reached; use direct Lead execution");
         let contract: Contract = serde_json::from_value(input["contract"].clone())?;
         contract.validate()?;
-        ensure!((2..=3).contains(&contract.complexity), "Keep routine and critical implementation Lead-owned; use a level 2/3 bounded supporting task when justified");
         ensure!(!state.tasks.contains_key(&contract.id), "Task id already exists; use retry");
         for dependency in &contract.dependencies {
             ensure!(state.tasks.contains_key(dependency), "Declare dependency '{dependency}' first");
@@ -867,7 +1338,7 @@ impl Turn {
         self.check_scope(state, &contract)?;
         let route = routing::worker_route(&self.config, &self.routes, &self.lead, state, input["route"].as_str(), None, contract.complexity)?;
         let id = contract.id.clone();
-        state.tasks.insert(id, Task { contract, route: routing::selector(&route), status: TaskStatus::Pending, attempts: 0, snapshot: None, report: None, note: None, inspected: false, inspected_in_message: None, usage: Default::default(), reserved: 0, in_flight: false, tried_routes: Vec::new(), last_attempt_route: None, limit_hops: 0, retry_count: 0, handoff_count: 0, reassigned_from: None, recovery_strategy: None, handoff: None, estimated_cost_micros: None });
+        state.tasks.insert(id, Task { contract, route: routing::selector(&route), status: TaskStatus::Pending, attempts: 0, snapshot: None, report: None, note: None, inspected: false, inspected_in_message: None, usage: Default::default(), reserved: 0, in_flight: false, tried_routes: Vec::new(), last_attempt_route: None, limit_hops: 0, retry_count: 0, handoff_count: 0, reassigned_from: None, recovery_strategy: None, handoff: None, estimated_cost_micros: None, started_at: None, elapsed_secs_last: None, live_progress: None, context_window: None });
         state.finished = false;
         Ok(())
     }
@@ -911,6 +1382,47 @@ impl Turn {
         state.finished = false;
         Ok(())
     }
+}
+
+fn compact_action_ack(state: &State, action: &str, task_id: Option<&str>) -> Value {
+    let running = state.tasks.values().filter(|t| t.status == TaskStatus::Running).count();
+    let pending = state.tasks.values().filter(|t| matches!(t.status, TaskStatus::Pending | TaskStatus::Ready)).count();
+    let awaiting_review = state.tasks.values().filter(|t| t.status == TaskStatus::AwaitingReview).count();
+    let completed = state.tasks.values().filter(|t| t.status == TaskStatus::Completed).count();
+    let mut ack = json!({
+        "ok": true,
+        "action": action,
+        "activity": state.activity,
+        "finished": state.finished,
+        "blocked": state.blocked,
+        "tasks": {
+            "total": state.tasks.len(),
+            "pending": pending,
+            "running": running,
+            "awaiting_review": awaiting_review,
+            "completed": completed,
+        },
+        "gates_passed": state.gates.values().filter(|g| g.status() == "passed").count(),
+        "gates_total": state.gates.len(),
+    });
+    if let Some(id) = task_id
+        && let Some(task) = state.tasks.get(id)
+    {
+        ack["task"] = json!({
+            "id": id,
+            "status": task.status,
+            "route": task.route,
+            "note": task.note,
+        });
+    }
+    if state.auto_state.enabled {
+        ack["auto"] = json!({
+            "selected_mode": state.auto_state.selected_mode,
+            "recommended_workers": state.auto_state.recommended_workers,
+            "selection_reason": state.auto_state.selection_reason,
+        });
+    }
+    ack
 }
 
 impl Turn {

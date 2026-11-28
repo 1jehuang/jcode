@@ -378,6 +378,18 @@ pub enum ServerEvent {
     #[serde(rename = "swarm_status")]
     SwarmStatus { members: Vec<SwarmMemberStatus> },
 
+    /// Adaptive Multi-Agent / Auto Mode live Lead and scoped Worker status.
+    #[serde(rename = "work_mode_status")]
+    WorkModeStatus {
+        lead_route: String,
+        activity: String,
+        members: Vec<SwarmMemberStatus>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected_mode: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selection_reason: Option<String>,
+    },
+
     /// Full swarm plan snapshot for synchronization and UI rendering.
     #[serde(rename = "swarm_plan")]
     SwarmPlan {

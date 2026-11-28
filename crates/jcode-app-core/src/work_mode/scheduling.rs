@@ -128,6 +128,8 @@ impl Turn {
             if slots == 0 { continue; }
             if state.attempts >= self.config.max_worker_turns {
                 handoff_to_lead(&mut state, &id, "Worker request budget exhausted; handed to Lead for direct implementation".into());
+                let now = quota::now_unix_secs();
+                self.reconcile_auto_checkpoint(&mut state, None, auto::AutoCheckpoint::QuotaExhaustion, now);
                 dirty = true;
                 continue;
             }
@@ -156,6 +158,10 @@ impl Turn {
                     task.attempts += 1;
                     task.last_attempt_route = Some(task.route.clone());
                     task.reserved = budget.unwrap_or(0);
+                    task.started_at = Some(std::time::Instant::now());
+                    task.elapsed_secs_last = None;
+                    task.live_progress = None;
+                    task.context_window = Some(job.provider.context_window());
                     task.report = None;
                     task.snapshot = None;
                     task.inspected = false;
@@ -183,10 +189,12 @@ impl Turn {
                         self.schedule_cooldown_wake(secs);
                     } else if is_limit_error(&err_str) || !state.limited_routes.is_empty() || !state.shared_quotas.is_empty() {
                         handoff_to_lead(&mut state, &id, format!("No non-limited compatible Worker route available ({err_str}); handed to Lead"));
+                        self.reconcile_auto_checkpoint(&mut state, None, auto::AutoCheckpoint::QuotaExhaustion, now);
                     } else {
                         let task = state.tasks.get_mut(&id).expect("task came from map");
                         task.status = TaskStatus::Failed;
                         task.note = Some(format!("Worker admission: {err_str}"));
+                        self.reconcile_auto_checkpoint(&mut state, None, auto::AutoCheckpoint::WorkerFailure, now);
                     }
                 }
             }
@@ -304,6 +312,8 @@ impl Turn {
         let context_window = provider.context_window();
         tokio::spawn(async move {
             let started = std::time::Instant::now();
+            let weak_progress = weak.clone();
+            let id_progress = id.clone();
             let attempt = std::panic::AssertUnwindSafe(async {
                 if profile == crate::config::WorkProfile::Economy
                     && provider.available_efforts().iter().any(|level| *level == "low")
@@ -311,7 +321,11 @@ impl Turn {
                     let _ = provider.set_reasoning_effort("low");
                 }
                 tokio::select! {
-                    result = worker::run(provider.as_ref(), request, token_budget) => result,
+                    result = worker::run(provider.as_ref(), &snapshot, request, token_budget, |progress| {
+                        if let Some(turn) = weak_progress.upgrade() {
+                            turn.update_worker_progress(&id_progress, progress);
+                        }
+                    }) => result,
                     _ = &mut cancel => (Err(anyhow::anyhow!("Worker cancelled")), worker::Usage::default()),
                 }
             }).catch_unwind().await.unwrap_or_else(|_| (Err(anyhow::anyhow!("Worker provider panicked")), worker::Usage::default()));
@@ -369,6 +383,7 @@ impl Turn {
                         task.handoff = Some(handoff_ctx);
                         task.note = Some(format!("Worker blocked: {}", report.summary));
                         task.status = TaskStatus::Failed;
+                        self.reconcile_auto_checkpoint(&mut state, None, auto::AutoCheckpoint::WorkerFailure, now);
                     }
                     Err(error) => {
                         let err_text = format!("{error:#}");
@@ -471,6 +486,7 @@ impl Turn {
                                     ),
                                 );
                                 state.total_handoff_overhead_tokens = state.total_handoff_overhead_tokens.saturating_add(overhead_tokens);
+                                self.reconcile_auto_checkpoint(&mut state, None, auto::AutoCheckpoint::QuotaExhaustion, now);
                             }
                         } else {
                             let handoff_ctx = build_handoff_context(&state, &state.tasks[id], &failed_sel, Some(&err_text), None, None);
@@ -478,6 +494,7 @@ impl Turn {
                             task.handoff = Some(handoff_ctx);
                             task.note = Some(format!("Worker failed: {err_text}").chars().take(600).collect());
                             task.status = TaskStatus::Failed;
+                            self.reconcile_auto_checkpoint(&mut state, None, auto::AutoCheckpoint::WorkerFailure, now);
                         }
                     }
                 }
@@ -506,6 +523,9 @@ fn charge_worker_usage(task: &mut Task, route: &ModelRoute, usage: &worker::Usag
     };
     task.in_flight = false;
     task.reserved = 0;
+    task.elapsed_secs_last = task.started_at.map(|s| s.elapsed().as_secs());
+    task.started_at = None;
+    task.live_progress = None;
     task.estimated_cost_micros = route.cheapness.as_ref().and_then(|cost| {
         let input = usage.input?;
         let output = usage.output?;

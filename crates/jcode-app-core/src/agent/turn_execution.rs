@@ -754,10 +754,10 @@ impl Agent {
         let allowed = enabled.as_ref().or(self.allowed_tools.as_ref());
         let mut tools = self.registry.definitions(allowed).await;
         let adaptive = crate::work_mode::active(&self.session.id).is_some();
-        let work_mode = crate::config::config().agents.work_mode.mode;
+        let allow_swarm = crate::work_mode::allows_legacy_swarm(&self.session.id);
         tools.retain(|tool| {
             (adaptive || tool.name != "work_mode")
-                && (!(adaptive || work_mode == crate::config::WorkMode::Single) || tool.name != "swarm")
+                && (allow_swarm || tool.name != "swarm")
         });
         if sdk
             .as_ref()
