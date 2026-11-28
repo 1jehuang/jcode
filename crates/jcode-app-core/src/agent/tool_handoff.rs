@@ -41,6 +41,7 @@ async fn execute_with_background_budget(
 ) -> Result<crate::tool::ToolOutput> {
     let auto_background = auto_background_allowed(&name, &input);
     let session_id = ctx.session_id.clone();
+    let call_id = ctx.tool_call_id.clone();
     let tool_name = name.clone();
     let display_name = handoff_display_name(&input);
     let mut work = crate::runtime_activity::spawn_session(&session_id, async move {
@@ -54,6 +55,9 @@ async fn execute_with_background_budget(
             let info = crate::background::global()
                 .adopt_with_options(&name, display_name, &session_id, true, false, work)
                 .await;
+            if let Some(turn) = crate::work_mode::active(&session_id) {
+                turn.record_gate_handoff(&call_id, &info.task_id);
+            }
             Ok(crate::tool::ToolOutput::new(format!(
                 "Tool '{}' was moved to background {} (task_id: {}).\n\n{}",
                 name, automatic_handoff_reason(budget), info.task_id, crate::tool::BACKGROUND_WAIT_GUIDANCE

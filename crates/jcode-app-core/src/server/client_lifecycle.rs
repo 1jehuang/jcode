@@ -2305,7 +2305,11 @@ pub(super) async fn handle_client(
             Request::RuntimeCommand { id, command, args } => {
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
                     if command == "work_mode" {
-                        return crate::work_mode::runtime_command(&client_session_id, provider.as_ref(), &args);
+                        if args == ["new", "confirm"] {
+                            let _guard = agent.try_lock().map_err(|_| anyhow::anyhow!("Session is busy. Wait for the turn before archiving its plan."))?;
+                            return crate::work_mode::archive_run(&client_session_id).await;
+                        }
+                        return crate::work_mode::runtime_command(&client_session_id, provider.as_ref(), &args).await;
                     }
                     // Stop/status must remain available while a loop's model or
                     // tool turn owns the Agent mutex.

@@ -944,7 +944,7 @@ impl Registry {
             let paths = if matches!(resolved_name, "write" | "edit" | "apply_patch" | "replace") {
                 Self::touched_paths(&input, &ctx)
             } else { Vec::new() };
-            turn.before_tool(resolved_name, &input, &paths)
+            turn.before_tool(resolved_name, &input, &paths, &ctx.tool_call_id)
         }).transpose()?;
 
         crate::logging::event_info(

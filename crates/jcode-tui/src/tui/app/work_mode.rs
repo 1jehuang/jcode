@@ -2,6 +2,8 @@ use super::{App, DisplayMessage};
 
 pub(super) fn is_terminal_error(message: &str) -> bool {
     message.starts_with("Multi-Agent stopped: ")
+        || message.starts_with("Multi-Agent blocked: ")
+        || message.starts_with("Multi-Agent incomplete: ")
 }
 
 pub(super) fn progress_notice(phase: &str) -> Option<String> {
@@ -15,6 +17,7 @@ pub(super) fn progress_notice(phase: &str) -> Option<String> {
     }
     let running: usize = parts[2].strip_suffix(" running")?.parse().ok()?;
     let review: usize = parts[3].strip_suffix(" review")?.parse().ok()?;
+    let route = parts[1];
     let mut out = format!("Lead {activity} · {running} running · {review} review");
     for extra in &parts[4..] {
         if let Some(count) = extra.strip_suffix(" handoff").and_then(|s| s.parse::<usize>().ok()) {
@@ -23,15 +26,24 @@ pub(super) fn progress_notice(phase: &str) -> Option<String> {
             out.push_str(&format!(" · {count} cooldown"));
         }
     }
+    if !route.trim().is_empty() && !route.chars().any(char::is_control) {
+        out.push_str(&format!(" · {route}"));
+    }
     Some(out)
 }
 
-pub(super) fn stop_terminal_recovery(app: &mut App) {
+pub(super) fn stop_terminal_recovery(app: &mut App, message: &str) {
     app.restore_terminal_remote_retry_input();
     app.clear_pending_remote_retry();
     super::commands::disable_auto_poke(app);
     app.overnight_auto_poke = None;
-    app.set_status_notice("Multi-Agent stopped");
+    app.set_status_notice(if message.starts_with("Multi-Agent blocked: ") {
+        "Multi-Agent blocked · /mode status"
+    } else if message.starts_with("Multi-Agent incomplete: ") {
+        "Multi-Agent incomplete · /mode status"
+    } else {
+        "Multi-Agent stopped · /mode status"
+    });
 }
 
 /// Preserve exact route specs containing spaces, e.g. OpenRouter provider names.
@@ -174,6 +186,7 @@ mod tests {
             .as_ref()
             .expect("/mode should open work-mode picker");
         assert!(picker.is_work_mode_menu_picker());
+        assert!(picker.entries.iter().any(|entry| entry.name == "Run status"));
         assert!(!app.is_processing && !app.pending_turn);
 
         app.open_work_mode_setting_picker(crate::tui::WorkModeSettingTarget::Profile);
@@ -218,12 +231,20 @@ mod tests {
     fn progress_notice_surfaces_handoff_and_cooldown_counters() {
         assert_eq!(
             progress_notice("Lead reviewing · openai-oauth:gpt-5.4 · 1 running · 2 review · 1 handoff · 1 cooldown").as_deref(),
-            Some("Lead reviewing · 1 running · 2 review · 1 handoff · 1 cooldown")
+            Some("Lead reviewing · 1 running · 2 review · 1 handoff · 1 cooldown · openai-oauth:gpt-5.4")
         );
         assert_eq!(
             progress_notice("Lead coding · claude-oauth:claude-opus-4-6 · 0 running · 0 review").as_deref(),
-            Some("Lead coding · 0 running · 0 review")
+            Some("Lead coding · 0 running · 0 review · claude-oauth:claude-opus-4-6")
         );
         assert!(progress_notice("Connecting...").is_none());
+    }
+
+    #[test]
+    fn incomplete_work_mode_turns_do_not_trigger_provider_retry() {
+        assert!(is_terminal_error("Multi-Agent blocked: rate limit requires a new account"));
+        assert!(is_terminal_error("Multi-Agent incomplete: build failed (exit 2)"));
+        assert!(is_terminal_error("Multi-Agent stopped: provider unavailable"));
+        assert!(!is_terminal_error("provider unavailable"));
     }
 }

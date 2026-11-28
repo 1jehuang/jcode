@@ -25,7 +25,7 @@ use tokio::sync::{Notify, mpsc};
 const MAX_TASKS: usize = 24;
 const MAX_GATES: usize = 12;
 const MAX_REVIEW_WAIT: u64 = 30;
-const LEAD_INSTRUCTIONS: &str = "Active Jcode Multi-Agent Lead. You own implementation, review, integration, and verification. Simple tasks: do them directly; do not initialize a worker plan just to route. Keep critical/full-context work yourself; delegate only worthwhile independent bounded proposals while implementing other files with normal tools. Use work_mode status, plan, delegate, inspect, review, integrate, retry, cancel, wait, and finish. Plan project gates as exact bash commands before doing substantive work; run them in the project after final changes, then call finish. Review actual diff with inspect before review, then integrate; Worker claims are not verification. Do not use legacy swarm or worker-owned todo lanes. Do not send secrets, personal data, or irrelevant code. Reuse verified LibraryCU evidence only under the project AGENTS.md policy. When a gate cannot pass or work is incomplete, do not claim completion.";
+const LEAD_INSTRUCTIONS: &str = "Active Jcode Multi-Agent Lead. You own implementation, review, integration, and verification. Simple tasks: do them directly; do not initialize a worker plan just to route. Keep critical/full-context work yourself; delegate only worthwhile independent bounded proposals while implementing other files with normal tools. Use work_mode status, plan, delegate, inspect, review, integrate, retry, cancel, wait, and finish. Plan project gates as exact bash commands before doing substantive work; run them in the project after final changes, then call finish. Review actual diff with inspect before review, then integrate; Worker claims are not verification. Do not use legacy swarm or worker-owned todo lanes. Do not send secrets, personal data, or irrelevant code. Reuse verified LibraryCU evidence only under the project AGENTS.md policy. If an actual blocker makes completion impossible, call finish with decision needs_changes and a concrete note. This records blocked work, not success. Do not claim completion.";
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -91,6 +91,8 @@ struct Task {
     #[serde(default)]
     tried_routes: Vec<String>,
     #[serde(default)]
+    last_attempt_route: Option<String>,
+    #[serde(default)]
     limit_hops: usize,
     #[serde(default)]
     retry_count: usize,
@@ -110,10 +112,26 @@ struct Gate {
     command: String,
     exit: Option<i32>,
     call: Option<String>,
+    #[serde(skip)]
+    foreground: bool,
+    #[serde(default)]
+    stale: bool,
     #[serde(default)]
     background: Option<String>,
     #[serde(default)]
     workspace: Option<String>,
+}
+
+impl Gate {
+    fn status(&self) -> &'static str {
+        match (self.foreground || self.background.is_some(), self.exit, self.call.is_some()) {
+            (true, _, _) => "running",
+            (false, Some(0), _) => "passed",
+            (false, Some(_), _) => "failed",
+            (false, None, true) => "missing_exit_code",
+            _ => "unverified",
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -130,6 +148,10 @@ struct State {
     lead_route: String,
     lead_usage: Option<(u64, u64)>,
     incomplete: Option<String>,
+    #[serde(default)]
+    blocked: bool,
+    #[serde(default)]
+    workspace_dir: Option<PathBuf>,
     #[serde(default)]
     limited_routes: BTreeMap<String, String>,
     #[serde(default)]
@@ -158,32 +180,51 @@ impl State {
         self.finished = false;
         for gate in self.gates.values_mut() {
             gate.exit = None;
-            gate.call = None;
-            gate.background = None;
+            if gate.foreground || gate.background.is_some() {
+                gate.stale = true;
+            } else {
+                gate.call = None;
+            }
             gate.workspace = None;
         }
     }
 
-    fn verification_problem(&self) -> Option<&'static str> {
-        if self.tasks.values().any(|task| task.in_flight || !task.status.terminal()) {
-            Some("Worker tasks still need review, integration, recovery, or explicit cancellation")
+    fn verification_problem(&self) -> Option<String> {
+        let open_tasks = self.tasks.values()
+            .filter(|task| task.in_flight || !task.status.terminal())
+            .map(|task| task.contract.id.as_str())
+            .collect::<Vec<_>>();
+        if !open_tasks.is_empty() {
+            Some(format!("Worker tasks still need review, integration, recovery, or cancellation: {}", open_tasks.join(", ")))
         } else if !self.handoffs.is_empty() && !self.changed && self.gates.is_empty() {
-            Some("Handed-off Worker task(s) require Lead implementation and mandatory quality gates")
+            Some("Handed-off Worker task(s) require Lead implementation and mandatory quality gates".into())
         } else if (self.changed || !self.tasks.is_empty()) && self.gates.is_empty() {
-            Some("No mandatory quality gates have been declared; use work_mode plan")
-        } else if self.gates.values().any(|gate| gate.exit != Some(0)) {
-            Some("At least one mandatory quality gate has failed or has no current exit-code evidence")
+            Some("No mandatory quality gates have been declared; use work_mode plan".into())
         } else {
-            None
+            let open_gates = self.gates.iter().filter(|(_, gate)| gate.status() != "passed")
+                .map(|(id, gate)| format!("{id}: {}", gate_detail(gate.status(), gate.exit.map(i64::from), gate.background.as_deref())))
+                .collect::<Vec<_>>();
+            (!open_gates.is_empty()).then(|| format!("Mandatory quality gates not passed: {}. See work_mode status for exact commands", open_gates.join(", ")))
         }
     }
 
     fn finish(&mut self) -> Result<()> {
         if let Some(reason) = self.verification_problem() { bail!("{reason}"); }
         self.finished = true;
+        self.blocked = false;
         self.handoffs.clear();
         self.incomplete = None;
         self.activity = "verified".into();
+        Ok(())
+    }
+
+    fn block(&mut self, note: &str) -> Result<()> {
+        ensure!(!self.finished, "This run is already verified");
+        ensure!(!self.tasks.values().any(|task| task.in_flight), "Wait for or cancel active Workers before marking the run blocked");
+        ensure!(!self.gates.values().any(|gate| gate.status() == "running"), "Wait for or cancel active quality gates before marking the run blocked");
+        self.blocked = true;
+        self.incomplete = Some(note.into());
+        self.activity = "blocked".into();
         Ok(())
     }
 
@@ -192,7 +233,7 @@ impl State {
         json!({
             "lead": self.lead_route, "activity": self.activity, "lead_tasks": self.lead_tasks,
             "lead_usage_this_run": self.lead_usage.map(|(input, output)| json!({"input": input, "output": output})),
-            "incomplete": self.incomplete, "finished": self.finished, "worker_attempts": self.attempts,
+            "incomplete": self.incomplete, "finished": self.finished, "blocked": self.blocked, "worker_attempts": self.attempts,
             "escalations": self.escalations, "retry_count": self.retry_count, "handoff_count": self.handoff_count,
             "routing_basis": "heuristic; prices/quota only when known",
             "limited_routes": self.limited_routes,
@@ -214,6 +255,7 @@ impl State {
             })).collect::<Vec<_>>(),
             "tasks": self.tasks.values().map(|task| json!({"id":task.contract.id, "objective":task.contract.objective,
                 "role":task.contract.role, "complexity": task.contract.complexity, "route":task.route,
+                "last_attempt_route": task.last_attempt_route,
                 "reassigned_from": task.reassigned_from, "recovery_strategy": task.recovery_strategy,
                 "state":task.status, "dependencies":task.contract.dependencies, "attempts": task.attempts,
                 "retry_count": task.retry_count, "handoff_count": task.handoff_count,
@@ -224,7 +266,7 @@ impl State {
                 })),
                 "provider_reported_usage_last_attempt":task.usage,
                 "estimated_cost_last_attempt_micros":task.estimated_cost_micros, "note":task.note})).collect::<Vec<_>>(),
-            "quality_gates": self.gates.iter().map(|(id, gate)| json!({"id": id, "command": gate.command,
+            "quality_gates": self.gates.iter().map(|(id, gate)| json!({"id": id, "command": gate.command, "status": gate.status(),
                 "exit_code": gate.exit, "tool_call": gate.call, "background": gate.background})).collect::<Vec<_>>(),
         })
     }
@@ -280,11 +322,42 @@ fn load_run(session: &str) -> Result<Arc<Run>> {
     Ok(run)
 }
 
-pub(crate) fn stored_status(session: &str) -> Result<Value> {
-    Ok(load_run(session)?.lock().status())
+pub(crate) async fn archive_run(session: &str) -> Result<(Value, String)> {
+    ensure!(active(session).is_none(), "Wait for the current Multi-Agent turn to end first");
+    let run = load_run(session)?;
+    let cwd = run.lock().workspace_dir.clone();
+    run.refresh_gates(session, cwd.as_deref()).await?;
+    let backgrounds = run.lock().gates.values().filter_map(|gate| gate.background.clone()).collect::<Vec<_>>();
+    for id in backgrounds {
+        let manager = crate::background::global();
+        ensure!(!manager.is_live_task(&id) && !manager.status(&id).await.is_some_and(|task| {
+            task.session_id == session && task.status == crate::bus::BackgroundTaskStatus::Running
+        }), "Quality gate background task {id} is still running; wait for it first");
+    }
+    let mut state = run.lock();
+    if state.lead_route.is_empty() {
+        return Ok((json!({"archived": false}), "No Multi-Agent run to archive. Your next prompt can start one.".into()));
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let archive = run.path.with_file_name(format!("{session}.archived-{id}.json"));
+    crate::storage::write_json_secret(&archive, &*state)?;
+    let empty = State::default();
+    run.save(&empty)?;
+    *state = empty;
+    Ok((json!({"archived": true, "archive_id": id}), format!("Previous Multi-Agent run archived ({id}). Its result was not changed. Send a new prompt to start a fresh plan.")))
 }
 
-pub(crate) fn runtime_command(session: &str, provider: &dyn Provider, args: &[String]) -> Result<(Value, String)> {
+fn gate_detail(status: &str, exit: Option<i64>, background: Option<&str>) -> String {
+    match status {
+        "passed" => "passed".into(),
+        "failed" => exit.map_or_else(|| "failed".into(), |code| format!("failed (exit {code})")),
+        "running" => background.map_or_else(|| "running".into(), |id| format!("running (background task {id})")),
+        "missing_exit_code" => "no exit code; rerun the exact command".into(),
+        _ => "unverified; run the exact command".into(),
+    }
+}
+
+pub(crate) async fn runtime_command(session: &str, provider: &dyn Provider, args: &[String]) -> Result<(Value, String)> {
     let args = args.iter().map(String::as_str).collect::<Vec<_>>();
     let selectors = if matches!(args.as_slice(), ["routes", ..] | ["set", "lead" | "worker-pool" | "worker_pool" | "fallback-leads" | "fallback_leads", ..]) {
         crate::config::Config::work_mode_catalog_selectors(&provider.model_routes())
@@ -292,10 +365,22 @@ pub(crate) fn runtime_command(session: &str, provider: &dyn Provider, args: &[St
     let mut message = crate::config::Config::work_mode_command(&args, &selectors)?;
     let mut data = json!({"settings": crate::config::config().agents.work_mode});
     if matches!(args.as_slice(), [] | ["status"] | ["show"]) {
-        let status = stored_status(session)?;
-        if let Some(lead) = status["lead"].as_str().filter(|lead| !lead.is_empty()) {
+        let current = active(session);
+        let run = load_run(session)?;
+        let cwd = run.lock().workspace_dir.clone();
+        run.refresh_gates(session, cwd.as_deref()).await?;
+        let status = run.lock().status();
+        append_execution_status(&mut message, &status, current.is_some());
+        data["execution"] = status;
+    }
+    Ok((data, message))
+}
+
+fn append_execution_status(message: &mut String, status: &Value, active: bool) {
+    let when = if active { "Active" } else { "Last" };
+    if let Some(lead) = status["lead"].as_str().filter(|lead| !lead.is_empty()) {
             message.push_str(&format!(
-                "\nLast/active Lead: {lead} · {} · retries {} · handoffs {}",
+                "\n{when} Lead: {lead} · {} · retries {} · handoffs {}",
                 status["activity"].as_str().unwrap_or("unknown"),
                 status["retry_count"].as_u64().unwrap_or(0),
                 status["handoff_count"].as_u64().unwrap_or(0),
@@ -323,23 +408,35 @@ pub(crate) fn runtime_command(session: &str, provider: &dyn Provider, args: &[St
                 }
             }
             if let Some(tasks) = status["tasks"].as_array() {
+                if tasks.is_empty() {
+                    message.push_str("\n  No Workers were assigned in this run.");
+                }
                 for task in tasks {
-                    let from = task["reassigned_from"].as_str().map(|f| format!(" (from {f})")).unwrap_or_default();
-                    message.push_str(&format!("\n  {} · {} · {} · {}{from}", task["id"].as_str().unwrap_or_default(),
-                        task["state"].as_str().unwrap_or_default(), task["role"].as_str().unwrap_or_default(), task["route"].as_str().unwrap_or_default()));
+                    let route = task["route"].as_str().unwrap_or("unknown");
+                    let attempt = task["last_attempt_route"].as_str().map_or_else(
+                        || if task["attempts"].as_u64() == Some(0) { "not started" } else { "not recorded" },
+                        |route| route,
+                    );
+                    message.push_str(&format!("\n  Worker {} · {} · {} · selected {route} · last attempt {attempt}", task["id"].as_str().unwrap_or_default(),
+                        task["state"].as_str().unwrap_or_default(), task["role"].as_str().unwrap_or_default()));
                 }
             }
             if let Some(gates) = status["quality_gates"].as_array() {
                 for gate in gates {
-                    let result = match gate["exit_code"].as_i64() { Some(0) => "passed".into(), Some(code) => format!("failed (exit {code})"), None => "unverified".into() };
-                    message.push_str(&format!("\n  Gate {}: {result}", gate["id"].as_str().unwrap_or_default()));
+                    let result = gate_detail(gate["status"].as_str().unwrap_or_default(), gate["exit_code"].as_i64(), gate["background"].as_str());
+                    message.push_str(&format!("\n  Gate {}: {result}\n    {}", gate["id"].as_str().unwrap_or_default(), gate["command"].as_str().unwrap_or_default()));
                 }
             }
-            if let Some(reason) = status["incomplete"].as_str() { message.push_str(&format!("\nIncomplete: {reason}")); }
-        }
-        data["execution"] = status;
+            if let Some(reason) = status["incomplete"].as_str() {
+                let label = if status["blocked"] == true { "Blocked (not verified)" } else { "Incomplete" };
+                message.push_str(&format!("\n{label}: {reason}"));
+                if !active {
+                    message.push_str("\nResume with a prompt, or use /work-mode new confirm to archive this plan before unrelated work.");
+                }
+            }
+    } else {
+        message.push_str("\nNo Multi-Agent run recorded for this session yet.");
     }
-    Ok((data, message))
 }
 
 pub(crate) fn requests_worker_lane(input: &Value) -> bool {
@@ -387,6 +484,10 @@ pub(crate) fn is_limit_error_message(error: &str) -> bool {
     quota::classify_error(error).is_some()
 }
 
+pub(crate) fn is_completion_error(error: &str) -> bool {
+    error.starts_with("Multi-Agent blocked: ") || error.starts_with("Multi-Agent incomplete: ")
+}
+
 pub(crate) fn lead_instructions() -> &'static str { LEAD_INSTRUCTIONS }
 
 impl Turn {
@@ -410,8 +511,10 @@ impl Turn {
         {
             let mut state = run.lock();
             if state.finished { *state = State::default(); }
+            state.blocked = false;
             state.activity = "planning".into();
             state.lead_route = routing::selector(&lead);
+            state.workspace_dir = cwd.map(Path::to_path_buf);
             run.save(&state)?;
         }
         let turn = Arc::new(Self { session: session.into(), run, config, template, routes, lead, cwd: cwd.map(Path::to_path_buf), events });
@@ -522,6 +625,7 @@ impl Turn {
 
     pub(crate) fn failure(&self, reason: &str) {
         let mut state = self.run.lock();
+        state.blocked = false;
         state.incomplete = Some(reason.chars().take(600).collect());
         state.finished = false;
         state.activity = "incomplete".into();
@@ -533,16 +637,21 @@ impl Turn {
     pub(crate) async fn completion_problem(&self) -> Result<Option<String>> {
         self.refresh_gates().await?;
         let state = self.run.lock();
-        if state.finished { return Ok(None); }
+        if state.finished || state.blocked { return Ok(None); }
         if !state.handoffs.is_empty() {
             return Ok(Some(format!(
                 "Worker task(s) [{}] hit provider limits and were handed to the Lead. Implement them directly, pass all quality gates, and call work_mode finish",
                 state.handoffs.join(", ")
             )));
         }
-        Ok(state.verification_problem().map(str::to_owned).or_else(|| {
+        Ok(state.verification_problem().or_else(|| {
             (state.changed || !state.tasks.is_empty() || !state.gates.is_empty()).then(|| "Run work_mode finish after reviewing combined changes and verifying the original request".into())
         }))
+    }
+
+    pub(crate) fn blocked_reason(&self) -> Option<String> {
+        let state = self.run.lock();
+        if state.blocked { state.incomplete.clone() } else { None }
     }
 
     pub(crate) fn finish_turn(&self) -> Result<()> {
@@ -704,13 +813,20 @@ impl Turn {
                     }
                     None
                 }
-                "finish" => { state.finish()?; None }
+                "finish" => {
+                    match input["decision"].as_str() {
+                        None | Some("approve") => state.finish()?,
+                        Some("needs_changes") => state.block(bounded_note(&input)?)?,
+                        _ => bail!("Finish decision must be approve or needs_changes"),
+                    }
+                    None
+                }
                 _ => bail!("Unknown Work Mode action"),
             };
             if !matches!(action, "status" | "wait") { self.run.save(&state)?; }
             response
         };
-        self.schedule()?;
+        if !matches!(action, "finish" | "status") { self.schedule()?; }
         self.publish();
         Ok(response.unwrap_or_else(|| self.run.lock().status().to_string()))
     }
@@ -730,7 +846,7 @@ impl Turn {
         }
         ensure!(state.gates.len() + gates.iter().filter(|gate| !state.gates.contains_key(&gate.id)).count() <= MAX_GATES, "Too many mandatory gates");
         for gate in gates {
-            state.gates.entry(gate.id).or_insert(Gate { command: gate.command, exit: None, call: None, background: None, workspace: None });
+            state.gates.entry(gate.id).or_insert(Gate { command: gate.command, exit: None, call: None, foreground: false, stale: false, background: None, workspace: None });
         }
         state.lead_tasks = tasks;
         state.finished = false;
@@ -751,7 +867,7 @@ impl Turn {
         self.check_scope(state, &contract)?;
         let route = routing::worker_route(&self.config, &self.routes, &self.lead, state, input["route"].as_str(), None, contract.complexity)?;
         let id = contract.id.clone();
-        state.tasks.insert(id, Task { contract, route: routing::selector(&route), status: TaskStatus::Pending, attempts: 0, snapshot: None, report: None, note: None, inspected: false, inspected_in_message: None, usage: Default::default(), reserved: 0, in_flight: false, tried_routes: Vec::new(), limit_hops: 0, retry_count: 0, handoff_count: 0, reassigned_from: None, recovery_strategy: None, handoff: None, estimated_cost_micros: None });
+        state.tasks.insert(id, Task { contract, route: routing::selector(&route), status: TaskStatus::Pending, attempts: 0, snapshot: None, report: None, note: None, inspected: false, inspected_in_message: None, usage: Default::default(), reserved: 0, in_flight: false, tried_routes: Vec::new(), last_attempt_route: None, limit_hops: 0, retry_count: 0, handoff_count: 0, reassigned_from: None, recovery_strategy: None, handoff: None, estimated_cost_micros: None });
         state.finished = false;
         Ok(())
     }

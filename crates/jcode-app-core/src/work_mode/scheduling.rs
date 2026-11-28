@@ -97,6 +97,7 @@ impl Turn {
         if self.config.direct != WorkDirect::Adaptive { return Ok(()); }
         let mut jobs = Vec::new();
         let mut state = self.run.lock();
+        if state.blocked { return Ok(()); }
         let mut slots = self.config.max_workers.saturating_sub(state.tasks.values().filter(|task| task.in_flight).count());
         let mut remaining = self.config.max_worker_tokens.map(|cap| {
             cap.saturating_sub(state.charged_tokens)
@@ -153,6 +154,7 @@ impl Turn {
                     task.status = TaskStatus::Running;
                     task.in_flight = true;
                     task.attempts += 1;
+                    task.last_attempt_route = Some(task.route.clone());
                     task.reserved = budget.unwrap_or(0);
                     task.report = None;
                     task.snapshot = None;

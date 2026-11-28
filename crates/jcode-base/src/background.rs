@@ -729,12 +729,23 @@ impl BackgroundTaskManager {
             let duration_secs = started_at.elapsed().as_secs_f64();
 
             let (status, exit_code, error, output_text) = match tool_result {
-                Ok(Ok(output)) => (
-                    BackgroundTaskStatus::Completed,
-                    Some(0),
-                    None,
-                    output.output,
-                ),
+                Ok(Ok(output)) => {
+                    // A Bash ToolOutput is also returned for a nonzero exit, a
+                    // signal, or a handoff to a second background task.
+                    let exit = if tool_name_owned == "bash" {
+                        output.metadata.as_ref().and_then(|meta| meta["exit_code"].as_i64())
+                            .and_then(|code| i32::try_from(code).ok())
+                    } else {
+                        Some(0)
+                    };
+                    let failed = exit.is_some_and(|code| code != 0);
+                    (
+                        if failed { BackgroundTaskStatus::Failed } else { BackgroundTaskStatus::Completed },
+                        exit,
+                        exit.filter(|&code| code != 0).map(|code| format!("Command exited with code {code}")),
+                        output.output,
+                    )
+                }
                 Ok(Err(e)) => (
                     BackgroundTaskStatus::Failed,
                     None,

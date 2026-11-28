@@ -68,7 +68,13 @@ impl Agent {
                     }
                 }
             }
-            if let Some(problem) = turn.completion_problem().await? { anyhow::bail!("{problem}"); }
+            if let Some(problem) = turn.completion_problem().await? {
+                turn.failure(&problem);
+                anyhow::bail!("Multi-Agent incomplete: {problem}");
+            }
+            if let Some(reason) = turn.blocked_reason() {
+                anyhow::bail!("Multi-Agent blocked: {reason}");
+            }
             turn.finish_turn()?;
             Ok(())
         }).catch_unwind().await;
@@ -84,6 +90,7 @@ impl Agent {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => {
                 let reason = crate::util::format_error_chain(&error);
+                if crate::work_mode::is_completion_error(&reason) { return Err(error); }
                 turn.failure(&reason);
                 Err(anyhow::anyhow!("Multi-Agent stopped: {reason}"))
             }

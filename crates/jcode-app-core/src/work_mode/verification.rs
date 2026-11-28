@@ -14,7 +14,7 @@ pub(crate) struct ToolObservation {
 }
 
 impl Turn {
-    pub(crate) fn before_tool(&self, name: &str, input: &Value, paths: &[(&str, PathBuf)]) -> Result<ToolObservation> {
+    pub(crate) fn before_tool(&self, name: &str, input: &Value, paths: &[(&str, PathBuf)], call: &str) -> Result<ToolObservation> {
         let tracked_mutation = MUTATION_TOOLS.contains(&name);
         if tracked_mutation && let Some(root) = self.cwd.as_deref().and_then(repo_root) {
             let state = self.run.lock();
@@ -27,17 +27,28 @@ impl Turn {
             }
         }
         let command = if name == "bash" { input["command"].as_str().map(str::to_owned) } else { None };
+        let before = command.as_ref().and_then(|_| self.fingerprint());
         if tracked_mutation || command.is_some() {
             let mut state = self.run.lock();
-            if command.as_ref().is_some_and(|cmd| state.gates.values().any(|gate| gate.command == *cmd)) {
+            if let Some(cmd) = command.as_deref().filter(|cmd| state.gates.values().any(|gate| gate.command == *cmd)) {
+                ensure!(!state.gates.values().any(|gate| gate.command == *cmd && gate.status() == "running"), "This gate is already running; use work_mode status and wait on its background task");
+                for gate in state.gates.values_mut().filter(|gate| gate.command == *cmd) {
+                    gate.exit = None;
+                    gate.call = Some(call.into());
+                    gate.foreground = true;
+                    gate.stale = false;
+                    gate.workspace = before.clone();
+                }
+                state.finished = false;
+                state.blocked = false;
                 state.activity = "verifying".into();
+                self.run.save(&state)?;
             } else if tracked_mutation {
                 state.activity = "coding".into();
             }
             drop(state);
             self.publish();
         }
-        let before = command.as_ref().and_then(|_| self.fingerprint());
         Ok(ToolObservation { before, tracked_mutation, command })
     }
 
@@ -53,11 +64,11 @@ impl Turn {
             let metadata = result.as_ref().ok().and_then(|output| output.metadata.as_ref());
             let exit = metadata.and_then(|meta| meta["exit_code"].as_i64()).and_then(|exit| i32::try_from(exit).ok());
             let task = metadata.and_then(|meta| meta["task_id"].as_str()).filter(|id| valid_id(id));
-            for gate in state.gates.values_mut().filter(|gate| gate.command == command) {
-                gate.exit = if changed { None } else { exit };
-                gate.call = Some(ctx.tool_call_id.clone());
+            for gate in state.gates.values_mut().filter(|gate| gate.command == command && gate.call.as_deref() == Some(ctx.tool_call_id.as_str())) {
+                gate.exit = if gate.stale { None } else { exit };
+                gate.foreground = false;
                 gate.background = task.map(str::to_owned);
-                gate.workspace = observation.before.clone();
+                if gate.stale && gate.background.is_none() { gate.call = None; }
                 dirty = true;
             }
             if dirty { state.finished = false; }
@@ -67,36 +78,67 @@ impl Turn {
         if dirty { self.publish(); }
     }
 
+    pub(crate) fn record_gate_handoff(&self, call: &str, background: &str) {
+        let mut state = self.run.lock();
+        let mut changed = false;
+        for gate in state.gates.values_mut().filter(|gate| gate.foreground && gate.call.as_deref() == Some(call)) {
+            gate.background = Some(background.into());
+            changed = true;
+        }
+        if changed && let Err(error) = self.run.save(&state) {
+            crate::logging::warn(&format!("Work Mode verification handoff: {error:#}"));
+        }
+    }
+
     pub(super) async fn refresh_gates(&self) -> Result<()> {
+        self.run.refresh_gates(&self.session, self.cwd.as_deref()).await
+    }
+
+    fn fingerprint(&self) -> Option<String> { workspace_fingerprint(self.cwd.as_deref()?).ok() }
+}
+
+impl Run {
+    pub(super) async fn refresh_gates(&self, session: &str, cwd: Option<&Path>) -> Result<()> {
         let (expected, tasks) = {
-            let state = self.run.lock();
+            let state = self.lock();
             let expected = state.gates.values().filter_map(|gate| gate.workspace.clone()).collect::<Vec<_>>();
             let tasks = state.gates.iter().filter_map(|(id, gate)| gate.background.clone().map(|task| (id.clone(), task))).collect::<Vec<_>>();
             (expected, tasks)
         };
-        let current = if expected.is_empty() { None } else { self.fingerprint() };
-        if expected.iter().any(|before| Some(before) != current.as_ref()) {
-            let mut state = self.run.lock();
-            state.invalidate_gates();
-            self.run.save(&state)?;
-            return Ok(());
+        if !expected.is_empty() && let Some(cwd) = cwd {
+            let current = workspace_fingerprint(cwd).ok();
+            let mut state = self.lock();
+            if state.gates.values().filter_map(|gate| gate.workspace.as_ref()).any(|before| Some(before) != current.as_ref()) {
+                state.invalidate_gates();
+                self.save(&state)?;
+            }
         }
         for (gate_id, task_id) in tasks {
-            if let Some(status) = crate::background::global().status(&task_id).await
-                && status.session_id == self.session && status.tool_name == "bash"
-                && status.status != crate::bus::BackgroundTaskStatus::Running {
-                let mut state = self.run.lock();
-                if let Some(gate) = state.gates.get_mut(&gate_id) && gate.background.as_deref() == Some(task_id.as_str()) {
-                    gate.exit = if status.status == crate::bus::BackgroundTaskStatus::Completed { status.exit_code } else { Some(status.exit_code.filter(|code| *code != 0).unwrap_or(1)) };
-                    gate.background = None;
-                    self.run.save(&state)?;
+            let manager = crate::background::global();
+            let status = manager.status(&task_id).await;
+            let exit = match status {
+                Some(status) if status.session_id == session && status.tool_name == "bash" => {
+                    match status.status {
+                        crate::bus::BackgroundTaskStatus::Running => continue,
+                        crate::bus::BackgroundTaskStatus::Completed => status.exit_code,
+                        _ => status.exit_code.filter(|code| *code != 0),
+                    }
                 }
+                None if manager.is_live_task(&task_id) => continue,
+                _ => None,
+            };
+            let mut state = self.lock();
+            if let Some(gate) = state.gates.get_mut(&gate_id) && gate.background.as_deref() == Some(task_id.as_str()) {
+                gate.exit = if gate.stale { None } else { exit };
+                if gate.stale { gate.call = None; }
+                gate.foreground = false;
+                gate.background = None;
+                self.save(&state)?;
             }
         }
         Ok(())
     }
 
-    fn fingerprint(&self) -> Option<String> { workspace_fingerprint(self.cwd.as_deref()?).ok() }
 }
 
 fn git(cwd: &Path) -> Command {

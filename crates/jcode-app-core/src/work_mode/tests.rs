@@ -51,6 +51,7 @@ fn make_task(contract: Contract, route_spec: &str) -> Task {
         reserved: 0,
         in_flight: false,
         tried_routes: Vec::new(),
+        last_attempt_route: None,
         limit_hops: 0,
         retry_count: 0,
         handoff_count: 0,
@@ -315,8 +316,8 @@ async fn state_requires_reviewed_evidence_and_observed_gates() {
     let task = state.tasks.get_mut("demo").unwrap();
     task.status = TaskStatus::Cancelled;
     state.changed = true;
-    assert_eq!(state.verification_problem(), Some("No mandatory quality gates have been declared; use work_mode plan"));
-    state.gates.insert("tests".into(), Gate { command: "cargo test".into(), exit: None, call: None, background: None, workspace: None });
+    assert_eq!(state.verification_problem().as_deref(), Some("No mandatory quality gates have been declared; use work_mode plan"));
+    state.gates.insert("tests".into(), Gate { command: "cargo test".into(), exit: None, call: None, foreground: false, stale: false, background: None, workspace: None });
     assert!(state.verification_problem().is_some());
     state.gates.get_mut("tests").unwrap().exit = Some(1);
     assert!(state.verification_problem().is_some());
@@ -334,11 +335,42 @@ fn runtime_status_reports_tasks_and_gate_evidence() {
     let contract = contract("demo", &["src/lib.rs"], 3);
     let mut state = state_with_task(contract);
     state.tasks.get_mut("demo").unwrap().status = TaskStatus::AwaitingReview;
-    state.gates.insert("build".into(), Gate { command: "cargo build".into(), exit: Some(0), call: Some("call".into()), background: None, workspace: None });
+    state.gates.insert("build".into(), Gate { command: "cargo build".into(), exit: Some(0), call: Some("call".into()), foreground: false, stale: false, background: None, workspace: None });
     let status = state.status();
     assert_eq!(status["tasks"][0]["state"], "awaiting_review");
     assert_eq!(status["quality_gates"][0]["exit_code"], 0);
+    assert_eq!(status["quality_gates"][0]["status"], "passed");
     assert_eq!(status["routing_basis"], "heuristic; prices/quota only when known");
+}
+
+#[test]
+fn blocked_run_stores_exact_evidence_and_can_later_verify() {
+    let mut state = State { lead_route: "openai-oauth::openai-oauth:lead".into(), ..Default::default() };
+    let mut task = make_task(contract("demo", &["src/lib.rs"], 2), "openai-api-key::openai-api:next");
+    task.status = TaskStatus::Completed;
+    task.attempts = 1;
+    task.last_attempt_route = Some("claude-oauth::claude:previous".into());
+    state.tasks.insert("demo".into(), task);
+    state.gates.insert("build".into(), Gate { command: "cargo build".into(), exit: None, call: Some("call".into()), foreground: false, stale: false, background: Some("testjob".into()), workspace: None });
+    assert!(state.finish().unwrap_err().to_string().contains("build: running (background task testjob)"));
+    assert!(state.block("Dependency unavailable").is_err());
+    state.gates.get_mut("build").unwrap().background = None;
+    assert!(state.finish().unwrap_err().to_string().contains("no exit code"));
+    state.gates.get_mut("build").unwrap().exit = Some(17);
+    assert!(state.finish().unwrap_err().to_string().contains("build: failed (exit 17)"));
+    state.block("Dependency unavailable").unwrap();
+    let mut state: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert!(state.blocked && !state.finished);
+    let mut output = String::new();
+    append_execution_status(&mut output, &state.status(), false);
+    assert!(output.contains("Last Lead: openai-oauth::openai-oauth:lead"));
+    assert!(output.contains("selected openai-api-key::openai-api:next · last attempt claude-oauth::claude:previous"));
+    assert!(output.contains("Gate build: failed (exit 17)\n    cargo build"));
+    assert!(output.contains("Blocked (not verified): Dependency unavailable"));
+    assert!(state.finish().is_err());
+    state.gates.get_mut("build").unwrap().exit = Some(0);
+    state.finish().unwrap();
+    assert!(state.finished && !state.blocked && state.incomplete.is_none());
 }
 
 #[test]
@@ -347,6 +379,64 @@ fn worker_lane_requests_are_detected_in_nested_todos() {
     assert!(requests_worker_lane(&serde_json::json!({"phases": [{"lanes": [{"owner": "worker"}]}]})));
     assert!(!requests_worker_lane(&serde_json::json!({"todos": [{"lane_owner": "self"}]})));
     assert!(!requests_worker_lane(&serde_json::json!({"todos": []})));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn real_bash_gate_reports_background_failure_and_resumes() {
+    let repo = init_temp_git_repo(&[("ready.txt", "no\n")]);
+    let route = route("lead", "openai-api-key", true, None);
+    let mock = Arc::new(MockWorkProvider::new(vec![route.clone()], &route));
+    let mut config = config(WorkMode::Multi);
+    config.lead = Some(routing::selector(&route));
+    let session = format!("test-gates-{}", uuid::Uuid::new_v4());
+    let (tx, _) = mpsc::unbounded_channel();
+    let (turn, _) = Turn::begin(&session, config.clone(), mock.clone(), None, Some(repo.path()), tx.clone()).unwrap();
+    let command = "sleep 0.2; grep -qx yes ready.txt || exit 17";
+    turn.execute(json!({"action": "plan", "gates": [{"id": "test", "command": command}]}), "plan").await.unwrap();
+    let registry = crate::tool::Registry::new(mock.clone()).await;
+    let ctx = ToolContext {
+        session_id: session.clone(), message_id: "gates".into(), tool_call_id: "bash-1".into(),
+        working_dir: Some(repo.path().to_path_buf()), stdin_request_tx: None,
+        graceful_shutdown_signal: None, execution_mode: crate::tool::ToolExecutionMode::Direct,
+    };
+    let run = registry.execute("bash", json!({"command": command, "run_in_background": true, "notify": false}), ctx.clone()).await.unwrap();
+    let background = run.metadata.as_ref().unwrap()["task_id"].as_str().unwrap();
+    let pending = turn.execute(json!({"action": "status"}), "status").await.unwrap();
+    let snapshot: Value = serde_json::from_str(&pending).unwrap();
+    if snapshot["quality_gates"][0]["status"] == "running" {
+        assert_eq!(snapshot["quality_gates"][0]["background"], background);
+    }
+    crate::background::global().wait(background, std::time::Duration::from_secs(5), false).await.unwrap();
+    let error = turn.execute(json!({"action": "finish"}), "finish").await.unwrap_err();
+    assert!(error.to_string().contains("test: failed (exit 17)"), "{error:#}");
+    turn.execute(json!({"action": "finish", "decision": "needs_changes", "note": "Device fixture unavailable"}), "finish").await.unwrap();
+    assert!(turn.completion_problem().await.unwrap().is_none());
+    assert_eq!(turn.blocked_reason().as_deref(), Some("Device fixture unavailable"));
+    assert!(archive_run(&session).await.is_err());
+    drop(turn);
+    let (_, output) = runtime_command(&session, mock.as_ref(), &["status".into()]).await.unwrap();
+    assert!(output.contains("Last Lead:") && output.contains("Blocked (not verified): Device fixture unavailable"));
+
+    let (turn, _) = Turn::begin(&session, config, mock, None, Some(repo.path()), tx).unwrap();
+    assert!(turn.blocked_reason().is_none());
+    std::fs::write(repo.path().join("ready.txt"), "yes\n").unwrap();
+    turn.refresh_gates().await.unwrap();
+    assert_eq!(turn.run.lock().gates["test"].status(), "unverified");
+    let ctx = ToolContext { tool_call_id: "bash-2".into(), ..ctx };
+    registry.execute("bash", json!({"command": command, "timeout": 3000}), ctx).await.unwrap();
+    turn.execute(json!({"action": "finish", "decision": "approve"}), "finish").await.unwrap();
+    assert!(turn.run.lock().finished);
+    drop(turn);
+    let (data, _) = archive_run(&session).await.unwrap();
+    let state_path = state_path(&session).unwrap();
+    let id = data["archive_id"].as_str().unwrap();
+    let archive = state_path.with_file_name(format!("{session}.archived-{id}.json"));
+    let stored: State = serde_json::from_reader(std::fs::File::open(&archive).unwrap()).unwrap();
+    assert!(stored.finished);
+    assert!(load_run(&session).unwrap().lock().gates.is_empty());
+    let _ = std::fs::remove_file(archive);
+    let _ = std::fs::remove_file(state_path);
 }
 
 #[test]

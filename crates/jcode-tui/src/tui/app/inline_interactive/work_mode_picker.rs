@@ -155,6 +155,15 @@ impl App {
                 false,
             ),
             work_mode_entry(
+                "Run status",
+                "models and checks",
+                "status",
+                "Inspect active or last Lead, Worker routes, and verification results",
+                WorkModePickerAction::ApplyArgs(vec!["status".into()]),
+                false,
+                false,
+            ),
+            work_mode_entry(
                 "Lead model",
                 cfg.lead.as_deref().unwrap_or("current"),
                 "set lead",

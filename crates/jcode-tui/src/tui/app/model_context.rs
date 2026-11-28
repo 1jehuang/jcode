@@ -1290,7 +1290,7 @@ impl App {
         let error = error.into();
         if super::work_mode::is_terminal_error(&error) {
             self.last_stream_error = Some(error.clone());
-            super::work_mode::stop_terminal_recovery(self);
+            super::work_mode::stop_terminal_recovery(self, &error);
             self.push_display_message(DisplayMessage::error(error));
             return;
         }

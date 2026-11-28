@@ -1624,7 +1624,7 @@ impl Agent {
                             && let Some(turn) = &work_turn
                             && let Some(problem) = turn.completion_problem().await? {
                             work_completion_reminders += 1;
-                            self.append_turn_system_reminder(&format!("Work Mode has not accepted completion: {problem}. Continue implementing or run the required review and quality gates. If blocked, clearly report incomplete work."))?;
+                            self.append_turn_system_reminder(&format!("Work Mode has not accepted completion: {problem}. Continue implementing, wait on any running gate, or run the exact commands shown by work_mode status. If further progress is blocked, call work_mode finish with decision needs_changes and a concrete note, then report the incomplete result."))?;
                             continue 'turn_loop;
                         }
                         if saw_message_end
@@ -2038,6 +2038,9 @@ impl Agent {
                             tool_handle,
                         )
                         .await;
+                    if let Some(turn) = &work_turn {
+                        turn.record_gate_handoff(&tc.id, &bg_info.task_id);
+                    }
 
                     let reason = if automatic_background {
                         tool_handoff::automatic_handoff_reason(foreground_budget)

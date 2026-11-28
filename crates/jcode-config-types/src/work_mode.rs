@@ -81,8 +81,9 @@ pub const WORK_MODE_HELP: &str = "\
   single : Solo agent (one session, no background workers)\n\
   multi  : Adaptive Multi-Agent (Lead + scoped Workers + auto failover)\n\
   team   : Legacy swarm team (swarm + todo lanes)\n\
-/work-mode status  Show current mode, routes, and limits\n\
+/work-mode status  Show settings, active/last routes, and quality gates\n\
 /work-mode routes [filter]  List exact model routes (filter by provider/model)\n\
+/work-mode new confirm  Archive the previous Multi-Agent plan without marking it verified\n\
 /work-mode set <key> <value>\n\
   profile: economy | balanced | quality\n\
   lead: current | <route>\n\
@@ -113,8 +114,8 @@ impl WorkModeConfig {
         }
         format!(
             "Work mode: {} · profile: {} · routing: {} · direct: {}\n\
-             Lead: {} · fallback leads: {}\n\
-             Worker pool: {}\n\
+             Configured lead: {} · fallback leads: {}\n\
+             Configured worker pool: {}\n\
              Limits: {} concurrent Workers, {} retries/task, {} max handoffs\n\
              Worker budget per Lead turn: {} total requests, {} total tokens\n\
              Billing: {} · escalation: {}",
@@ -122,9 +123,9 @@ impl WorkModeConfig {
             self.profile,
             self.routing,
             self.direct,
-            self.lead.as_deref().unwrap_or("current"),
+            self.lead.as_deref().unwrap_or("current session model"),
             list(&self.fallback_leads),
-            list(&self.worker_pool),
+            if self.worker_pool.is_empty() { "eligible catalog routes (automatic routing)".into() } else { list(&self.worker_pool) },
             self.max_workers,
             self.retries,
             self.max_handoffs,
@@ -147,6 +148,8 @@ impl WorkModeConfig {
         let (key, values) = match args {
             [] | ["status"] | ["show"] => return Ok(ReadOnly(self.status())),
             ["help"] | ["--help"] => return Ok(ReadOnly(WORK_MODE_HELP.into())),
+            ["new"] => return Ok(ReadOnly("Use /work-mode new confirm to archive the previous plan before starting unrelated work. This does not verify or delete the previous result.".into())),
+            ["new", "confirm"] => return Err("Archiving requires a connected session daemon".into()),
             ["routes", filters @ ..] => {
                 let filters: Vec<String> = filters
                     .iter()

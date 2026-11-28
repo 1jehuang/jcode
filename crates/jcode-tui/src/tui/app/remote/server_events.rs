@@ -1302,7 +1302,7 @@ fn handle_server_event_inner(
             remote.clear_pending();
             remote.reset_call_output_tokens_seen();
             if work_mode_stopped {
-                app_mod::work_mode::stop_terminal_recovery(app);
+                app_mod::work_mode::stop_terminal_recovery(app, &message);
                 app.current_message_id = None;
                 app.processing_started = None;
                 app.remote_resume_activity = None;

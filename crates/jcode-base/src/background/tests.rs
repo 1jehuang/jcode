@@ -108,6 +108,27 @@ async fn adopted_task_output_exists_while_running_and_is_replaced_on_completion(
 }
 
 #[tokio::test]
+async fn adopted_task_bash_preserves_failure_and_does_not_invent_success() -> Result<()> {
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
+    for (metadata, status, exit_code) in [
+        (serde_json::json!({"exit_code": 2}), BackgroundTaskStatus::Failed, Some(2)),
+        (serde_json::json!({"exit_code": 0}), BackgroundTaskStatus::Completed, Some(0)),
+        (serde_json::json!({"exit_code": null}), BackgroundTaskStatus::Completed, None),
+        (serde_json::json!({"task_id": "another-task"}), BackgroundTaskStatus::Completed, None),
+    ] {
+        let task = tokio::spawn(async move {
+            Ok(jcode_tool_types::ToolOutput::new("shell output").with_metadata(metadata))
+        });
+        let info = manager.adopt_with_options("bash", None, "adopt-exit", false, false, task).await;
+        let finished = manager.wait(&info.task_id, Duration::from_secs(5), false).await.unwrap();
+        assert_eq!(finished.task.exit_code, exit_code);
+        assert_eq!(finished.task.status, status);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn spawn_with_notify_emits_started_ui_activity() -> Result<()> {
     let tmp = tempdir()?;
     let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());

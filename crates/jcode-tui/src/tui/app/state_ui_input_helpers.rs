@@ -792,7 +792,7 @@ impl App {
                 ),
                 (
                     format!("{base} status"),
-                    "Show current mode, routes, and limits".into(),
+                    "Show configured and actual models and gate results".into(),
                 ),
             ];
         }
@@ -929,8 +929,9 @@ impl App {
                     ),
                     (
                         format!("{base} status"),
-                        "Show current mode, routes, and limits".into(),
+                        "Show configured and actual models and gate results".into(),
                     ),
+                    (format!("{base} new"), "How to archive the current plan and start fresh".into()),
                     (
                         format!("{base} routes "),
                         "List exact routes (optional filter, e.g. routes antigravity)".into(),

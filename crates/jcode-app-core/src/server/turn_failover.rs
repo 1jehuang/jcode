@@ -332,7 +332,7 @@ pub(super) async fn retry_turn_with_server_failover(
             break;
         }
         let message = crate::util::format_error_chain(error);
-        if message.starts_with("Multi-Agent stopped: ") {
+        if message.starts_with("Multi-Agent stopped: ") || crate::work_mode::is_completion_error(&message) {
             break; // Work Mode already applied its explicit fallback policy.
         }
         // Only retry a turn whose last persisted message is still the
