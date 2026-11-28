@@ -1,6 +1,5 @@
 {
   "threshold_loc": 1200,
-  "total": 93437,
   "tracked_files": {
     "crates/jcode-app-core/src/agent_tests.rs": 3156,
     "crates/jcode-app-core/src/server/client_lifecycle_tests.rs": 1519,
@@ -23,12 +22,12 @@
     "crates/jcode-telemetry-core/src/tests.rs": 1736,
     "crates/jcode-tui/src/tui/app/commands_cloud_tests.rs": 1288,
     "crates/jcode-tui/src/tui/app/remote_tests.rs": 1307,
-    "crates/jcode-tui/src/tui/app/tests.rs": 1892,
+    "crates/jcode-tui/src/tui/app/tests.rs": 1893,
     "crates/jcode-tui/src/tui/app/tests/commands_accounts_01/part_01.rs": 1561,
     "crates/jcode-tui/src/tui/app/tests/onboarding_eval.rs": 3337,
     "crates/jcode-tui/src/tui/app/tests/onboarding_flow.rs": 1760,
     "crates/jcode-tui/src/tui/app/tests/remote_events_reload_01/part_01.rs": 1689,
-    "crates/jcode-tui/src/tui/app/tests/remote_events_reload_04.rs": 2581,
+    "crates/jcode-tui/src/tui/app/tests/remote_events_reload_04.rs": 2580,
     "crates/jcode-tui/src/tui/app/tests/remote_startup_input_02/part_01.rs": 2256,
     "crates/jcode-tui/src/tui/app/tests/remote_startup_input_03/part_01.rs": 1328,
     "crates/jcode-tui/src/tui/app/tests/scroll_copy_01/part_01.rs": 1400,
