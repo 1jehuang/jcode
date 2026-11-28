@@ -155,6 +155,8 @@ fn wire_snapshot(
                 Some(at) => format!("Couldn't fetch usage (429: lookup throttled) (retry at {at})"),
                 None => "Couldn't fetch usage (429: lookup throttled)".to_string(),
             }
+        } else if error == crate::usage::STALE_USAGE_NOTICE {
+            error
         } else if lower.contains("401") || lower.contains("unauthorized") {
             "Usage authentication failed (401)".to_string()
         } else {
@@ -228,6 +230,10 @@ mod tests {
                 "Usage authentication failed (401)",
             ),
             ("secret transport diagnostic", "Usage unavailable"),
+            (
+                crate::usage::STALE_USAGE_NOTICE,
+                crate::usage::STALE_USAGE_NOTICE,
+            ),
             (
                 "HTTP 429 secret (retry at 2026-01-01T00:00:00Z)",
                 "Couldn't fetch usage (429: lookup throttled) (retry at 2026-01-01T00:00:00Z)",

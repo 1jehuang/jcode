@@ -98,7 +98,20 @@ pub struct UsageData {
     pub last_error: Option<String>,
 }
 
+pub const STALE_USAGE_NOTICE: &str = "Usage sample is stale";
+
 impl UsageData {
+    /// A polling deadline controls requests, not the age of the displayed quota.
+    pub fn display_error(&self) -> Option<&str> {
+        self.last_error
+            .as_deref()
+            .or_else(|| match self.last_success_at.or(self.fetched_at) {
+                Some(at) if at.elapsed() < ANTHROPIC_CACHE_DURATION => None,
+                Some(_) => Some(STALE_USAGE_NOTICE),
+                None => Some("Usage not yet measured"),
+            })
+    }
+
     /// Whether Anthropic reports an exhausted model-scoped weekly window for
     /// `model`. The API currently uses display names such as `Fable`, while
     /// callers use catalog ids such as `claude-fable-5`, so compare normalized
