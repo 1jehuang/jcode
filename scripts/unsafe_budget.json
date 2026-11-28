@@ -1,5 +1,5 @@
 {
-  "total": 117,
+  "total": 121,
   "tracked_files": {
     "crates/jcode-app-core/src/agent/response_recovery.rs": 1,
     "crates/jcode-app-core/src/perf.rs": 3,
@@ -44,7 +44,8 @@
     "src/cli/macos_notification_broker.rs": 9,
     "src/cli/ssh_transport.rs": 1,
     "src/main.rs": 5,
-    "tests/e2e/test_support/mod.rs": 3
+    "tests/e2e/test_support/mod.rs": 3,
+    "crates/jcode-tui-style/src/theme.rs": 4
   },
   "version": 1
 }
