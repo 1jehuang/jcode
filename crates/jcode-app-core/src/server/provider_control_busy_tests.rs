@@ -39,24 +39,36 @@ impl Drop for IsolatedRuntimeDir {
 // `openai:test-model-a`. Tests asserting raw model strings must run without
 // whatever provider env the surrounding process happened to export.
 struct IsolatedProviderEnv {
-    _guards: Vec<crate::env::EnvVarGuard>,
+    prev: Vec<(&'static str, Option<std::ffi::OsString>)>,
 }
 
 impl IsolatedProviderEnv {
     fn new() -> Self {
-        let _guards = [
+        let prev = [
             "JCODE_RUNTIME_PROVIDER",
             "JCODE_ACTIVE_PROVIDER",
             "JCODE_OPENROUTER_CACHE_NAMESPACE",
         ]
         .iter()
         .map(|&key| {
-            let guard = crate::env::EnvVarGuard::capture(key);
-            crate::env::remove_var(key);
-            guard
+            let prev = std::env::var_os(key);
+            if prev.is_some() {
+                crate::env::remove_var(key);
+            }
+            (key, prev)
         })
         .collect();
-        Self { _guards }
+        Self { prev }
+    }
+}
+
+impl Drop for IsolatedProviderEnv {
+    fn drop(&mut self) {
+        for (key, prev) in self.prev.drain(..) {
+            if let Some(prev) = prev {
+                crate::env::set_var(key, prev);
+            }
+        }
     }
 }
 
