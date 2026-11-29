@@ -451,6 +451,45 @@ fn maximum_utterance_is_bounded() {
     assert_eq!(out[0].len(), 320000);
 }
 #[test]
+fn speech_over_steady_background_noise_still_endpoints() {
+    let mut s = Segmenter::default();
+    // Steady ambient noise (~0.024 RMS, above the 0.018 base floor).
+    let bg = vec![800i16; 16000 * 3];
+    let _ = s.push(&bg);
+    assert!(!s.active, "steady background noise should settle as idle");
+    // User speaks louder (~0.12 RMS) for 500ms, then stops back to ambient noise.
+    assert!(s.push(&vec![4000i16; 8000]).is_empty());
+    assert!(s.active);
+    let out = s.push(&vec![800i16; (PAUSE_MS + COMMIT_GRACE_MS + 200) * 16]);
+    assert_eq!(out.len(), 1, "utterance must end when speech returns to background noise");
+    assert!(!s.active);
+}
+#[test]
+fn brief_noise_spike_during_trailing_silence_does_not_prevent_endpoint() {
+    let mut s = Segmenter::default();
+    assert!(s.push(&vec![3000i16; 6400]).is_empty());
+    assert!(s.active);
+    // 600ms quiet, then a 40ms click (below 60ms resume threshold), then 800ms quiet.
+    let mut tail = vec![0i16; 600 * 16];
+    tail.extend(vec![3000i16; 40 * 16]);
+    tail.extend(vec![0i16; 800 * 16]);
+    let out = s.push(&tail);
+    assert_eq!(out.len(), 1, "brief click should not reset trailing silence");
+    assert!(!s.active);
+}
+#[test]
+fn reset_utterance_preserves_learned_noise_floor() {
+    let mut s = Segmenter::default();
+    let _ = s.push(&vec![800i16; 16000 * 3]);
+    assert!(!s.active);
+    let floor_before = s.noise_floor;
+    assert!(floor_before > 0.015);
+    s.reset_utterance();
+    assert_eq!(s.noise_floor, floor_before);
+    assert!(s.push(&vec![800i16; 16000]).is_empty());
+    assert!(!s.active, "background noise must stay idle after TTS/rotation reset");
+}
+#[test]
 fn conservative_gate() {
     assert_eq!(
         directed_transcript("Hey Jev, open settings", true).as_deref(),

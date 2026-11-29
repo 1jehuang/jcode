@@ -684,6 +684,10 @@ impl Drop for ContinuousRecording {
 const PAUSE_MS: usize = 700;
 const COMMIT_GRACE_MS: usize = 600;
 const HARD_LIMIT_MS: usize = 20_000;
+const BASE_SPEECH_RMS: f32 = 0.018;
+const MAX_ACTIVE_NOISE_FLOOR: f32 = 0.05;
+const RESUME_VOICED_SAMPLES: usize = 960; // 60ms at 16kHz; ignore brief clicks during trailing silence
+
 #[derive(Default)]
 struct Segmenter {
     pending: VecDeque<i16>,
@@ -691,6 +695,7 @@ struct Segmenter {
     speech_len: usize,
     voiced: usize,
     quiet: usize,
+    noise_floor: f32,
     active: bool,
 }
 /// Streaming segmentation events, so transcription can start while the user speaks.
@@ -719,6 +724,36 @@ impl Segmenter {
         }
         output
     }
+    fn speech_threshold(&self) -> f32 {
+        (self.noise_floor * 1.65)
+            .max(self.noise_floor + 0.012)
+            .max(BASE_SPEECH_RMS)
+    }
+    pub(super) fn is_voiced(&self, amplitude: f32) -> bool {
+        amplitude >= self.speech_threshold()
+    }
+    pub(super) fn reset_utterance(&mut self) {
+        self.pending.clear();
+        self.pre.clear();
+        self.speech_len = 0;
+        self.voiced = 0;
+        self.quiet = 0;
+        self.active = false;
+    }
+    fn update_noise_floor(&mut self, frame_rms: f32, voice: bool) {
+        if frame_rms < self.noise_floor {
+            self.noise_floor = self.noise_floor * 0.85 + frame_rms * 0.15;
+        } else if !voice {
+            self.noise_floor = self.noise_floor * 0.95 + frame_rms * 0.05;
+        } else {
+            // Slowly adapt upward even while active so steady background noise
+            // above BASE_SPEECH_RMS cannot pin the segmenter in `active` forever.
+            let target = frame_rms.min(MAX_ACTIVE_NOISE_FLOOR);
+            if target > self.noise_floor {
+                self.noise_floor = self.noise_floor * 0.985 + target * 0.015;
+            }
+        }
+    }
     fn push_stream(&mut self, input: &[i16]) -> Vec<Seg> {
         let mut output = Vec::new();
         for &sample in input {
@@ -727,7 +762,9 @@ impl Segmenter {
                 continue;
             }
             let frame: Vec<_> = self.pending.drain(..).collect();
-            let voice = rms(&frame) >= 0.018;
+            let frame_rms = rms(&frame);
+            let voice = self.is_voiced(frame_rms);
+            self.update_noise_floor(frame_rms, voice);
             if !self.active {
                 self.pre.extend(frame.iter().copied());
                 while self.pre.len() > 4800 {
@@ -739,6 +776,7 @@ impl Segmenter {
                     let onset: Vec<i16> = self.pre.drain(..).collect();
                     self.speech_len = onset.len();
                     output.push(Seg::Start(onset));
+                    self.voiced = 0;
                     self.quiet = 0;
                 }
             } else {
@@ -747,10 +785,18 @@ impl Segmenter {
                     Some(Seg::Audio(audio)) => audio.extend(frame),
                     _ => output.push(Seg::Audio(frame)),
                 }
-                if voice && self.quiet >= PAUSE_MS * 16 {
-                    output.push(Seg::Resume);
+                if voice {
+                    self.voiced += 320;
+                    if self.quiet == 0 || self.voiced >= RESUME_VOICED_SAMPLES {
+                        if self.quiet >= PAUSE_MS * 16 {
+                            output.push(Seg::Resume);
+                        }
+                        self.quiet = 0;
+                    }
+                } else {
+                    self.voiced = 0;
+                    self.quiet += 320;
                 }
-                self.quiet = if voice { 0 } else { self.quiet + 320 };
                 if self.quiet == PAUSE_MS * 16 {
                     output.push(Seg::Pause);
                 }
