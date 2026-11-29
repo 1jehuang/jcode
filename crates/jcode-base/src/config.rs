@@ -745,11 +745,29 @@ pub struct Config {
     /// Global "launch a new jcode" hotkeys (macOS). Baked once by auto-import.
     pub launch_hotkeys: LaunchHotkeysConfig,
 
+    /// Self-development mode configuration (`[selfdev]`).
+    #[serde(default, skip_serializing_if = "SelfDevConfig::is_default")]
+    pub selfdev: SelfDevConfig,
+
     /// `[desktop.*]` tables owned by Jcode Desktop (voice, workspace,
     /// appearance, ...). The CLI never interprets them, but it must round-trip
     /// them verbatim so a CLI settings save never wipes Desktop preferences.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop: Option<toml::Table>,
+}
+
+/// Self-development mode configuration (`[selfdev]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SelfDevConfig {
+    /// Enable maintainer-only self-dev workflow (prerelease publishing, Discord UI diffs, release notes).
+    pub maintainer: bool,
+}
+
+impl SelfDevConfig {
+    pub fn is_default(&self) -> bool {
+        !self.maintainer
+    }
 }
 
 /// Controls who owns autonomous wake execution.
