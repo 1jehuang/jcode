@@ -3,8 +3,15 @@ use super::*;
 pub(super) fn build_input_shell_command(command: &str) -> std::process::Command {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+
+        // `!` input shells are background work; a console allocated for them would
+        // flash a window when the harness process itself holds no console.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
         let mut cmd = std::process::Command::new("cmd.exe");
         cmd.arg("/C").arg(command);
+        cmd.creation_flags(CREATE_NO_WINDOW);
         cmd
     }
 
