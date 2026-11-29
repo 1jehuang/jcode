@@ -3289,7 +3289,7 @@ fn handle_reasoning_display_command(app: &mut App, trimmed: &str) -> bool {
              Modes:\n\
              • off - never show thinking text\n\
              • full - keep every thinking trace in the transcript\n\
-             • current - show only the live thinking, then collapse it once a tool runs or the answer commits\n\n\
+             • current - show only the current turn's thinking (anchored in place while reading, cleared on the next prompt and omitted on reload)\n\n\
              Use /thinking-display <off|full|current> to change it. To change how hard the model thinks, use /effort.",
             current.label()
         )));
@@ -3304,7 +3304,9 @@ fn handle_reasoning_display_command(app: &mut App, trimmed: &str) -> bool {
     };
 
     app.set_status_notice(format!("Thinking display: {}", mode.label()));
-    match crate::config::Config::set_reasoning_display(mode) {
+    let save_result = crate::config::Config::set_reasoning_display(mode);
+    app.apply_reasoning_display_mode_immediately(mode);
+    match save_result {
         Ok(()) => app.push_display_message(DisplayMessage::system(format!(
             "Saved thinking display: {}. Applied to this session immediately.",
             mode.label()

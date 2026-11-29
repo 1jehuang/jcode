@@ -304,7 +304,7 @@ pub struct SessionPicker {
     /// Search query for filtering sessions
     search_query: String,
     /// Whether we're in search input mode
-    search_active: bool,
+    pub(crate) search_active: bool,
     /// Feedback from the most recent clipboard action, cleared on the next key.
     copy_notice: Option<&'static str>,
     /// Hidden test session count (debug + canary)
