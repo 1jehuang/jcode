@@ -30,7 +30,7 @@ class ClipboardAppleScriptTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.board = "jcode-test-" + uuid.uuid4().hex
-        self.output = pathlib.Path(self.temp.name) / "out.png"
+        self.output = pathlib.Path(self.temp.name) / 'out "quoted".png'
         self.addCleanup(self.clear_board)
 
     def run_script(self, script):
