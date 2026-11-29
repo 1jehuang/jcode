@@ -43,6 +43,7 @@ members = [
     "crates/jcode-session-types",
     "crates/jcode-setup-hints",
     "crates/jcode-storage",
+    "crates/jcode-serverless",
     "crates/jcode-side-panel-types",
     "crates/jcode-applet-types",
     "crates/jcode-azure-auth",
