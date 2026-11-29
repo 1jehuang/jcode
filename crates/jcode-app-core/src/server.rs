@@ -6,6 +6,7 @@ pub use await_members_state::set_dependency_delivery as set_await_dependency_del
 pub(crate) use await_members_state::subscribe_dependency as subscribe_await_dependency;
 mod background_tasks;
 mod client_actions;
+pub use self::client_actions::fork_session;
 mod client_api;
 mod client_comm;
 mod client_comm_channels;
