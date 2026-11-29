@@ -989,6 +989,41 @@ fn cache_stats_uses_remote_history_token_usage_totals() {
 }
 
 #[test]
+fn id_command_shows_and_copies_server_client_and_session_identity() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_session_id = Some("session_fox_1732840000".to_string());
+    app.remote_server_short_name = Some("blazing".to_string());
+    app.remote_server_version = Some("v1.1.83-dev".to_string());
+
+    super::helpers::capture_clipboard_for_tests();
+    let handled = super::state_ui::handle_info_command(&mut app, "/id");
+    let copied = super::helpers::captured_clipboard_for_tests();
+    super::helpers::stop_capturing_clipboard_for_tests();
+
+    assert!(handled);
+    let content = app.display_messages().last().unwrap().content.clone();
+    assert!(content.contains("client: fox"), "{content}");
+    assert!(
+        content.contains("session_id: session_fox_1732840000"),
+        "{content}"
+    );
+    assert!(content.contains("server: blazing"), "{content}");
+    assert!(content.contains("mode: remote/shared-server"), "{content}");
+    assert!(content.contains("server_version: v1.1.83-dev"), "{content}");
+    assert!(content.contains("(copied to clipboard)"), "{content}");
+
+    let copied = copied.expect("expected /id to copy identity text to clipboard");
+    assert!(copied.contains("client: fox"), "{copied}");
+    assert!(
+        copied.contains("session_id: session_fox_1732840000"),
+        "{copied}"
+    );
+    assert!(copied.contains("server: blazing"), "{copied}");
+    assert!(!copied.contains("(copied to clipboard)"), "{copied}");
+}
+
+#[test]
 fn version_command_shows_remote_server_identity_and_update_status() {
     let mut app = create_test_app();
     app.is_remote = true;

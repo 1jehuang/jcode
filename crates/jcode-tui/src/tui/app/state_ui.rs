@@ -1705,6 +1705,54 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
         return true;
     }
 
+    if trimmed == "/id" {
+        use crate::tui::TuiState;
+
+        let client_name = TuiState::session_display_name(app)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unnamed".to_string());
+        let session_id = TuiState::current_session_id(app)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unknown".to_string());
+        let server_name = if app.is_remote {
+            TuiState::server_display_name(app).unwrap_or_else(|| "connected server".to_string())
+        } else {
+            "local (in-process)".to_string()
+        };
+        let mode = if crate::tui::is_ssh_remote() {
+            "ssh-remote"
+        } else if app.is_remote {
+            "remote/shared-server"
+        } else {
+            "local/in-process"
+        };
+        let client_version = jcode_build_meta::version();
+
+        let mut clipboard_text = format!(
+            "client: {client_name}\nsession_id: {session_id}\nserver: {server_name}\nmode: {mode}\nclient_version: {client_version}"
+        );
+        if app.is_remote
+            && let Some(server_version) = app.remote_server_version.as_deref()
+        {
+            clipboard_text.push_str(&format!("\nserver_version: {server_version}"));
+        }
+
+        let copied = super::helpers::copy_to_clipboard(&clipboard_text);
+        let content = if copied {
+            format!("{clipboard_text}\n(copied to clipboard)")
+        } else {
+            clipboard_text
+        };
+
+        app.push_display_message(DisplayMessage::system(content).with_title("Identity"));
+        app.set_status_notice(if copied {
+            "Copied ID info to clipboard"
+        } else {
+            "Session ID info"
+        });
+        return true;
+    }
+
     if trimmed == "/version" {
         let version = jcode_build_meta::version();
         let is_canary = if app.session.is_canary {
