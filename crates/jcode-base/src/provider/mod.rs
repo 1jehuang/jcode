@@ -99,8 +99,15 @@ pub(crate) use routing::{
 /// provider here at startup.
 static ACTIVE_PROVIDER: RwLock<Option<Arc<dyn Provider>>> = RwLock::new(None);
 
-/// The provider rechecks pin and first-request state when it applies the
-/// winner. An earlier automatic choice can still follow a live refresh.
+/// Pick the newest usable Bedrock flagship from `routes`, if it should replace
+/// the placeholder default. Pure so it can be tested without AWS.
+///
+/// The shipped default is the real flagship (Opus 5.5), so a catalog only
+/// replaces an automatic default with a strictly newer frontier release; an
+/// older-but-available model never displaces it. A candidate without a
+/// parseable frontier version compares as "not an upgrade", so the current
+/// model stays put. Explicit user, env and session pins are filtered out
+/// earlier by the eligibility check and the provider's pin guard.
 fn bedrock_promoted_default(
     current: &str,
     routes: &[ModelRoute],
@@ -114,8 +121,12 @@ fn bedrock_promoted_default(
         })
         .map(|route| route.model.as_str())
         .collect();
-    crate::auth::lifecycle::preferred_model_for_provider("bedrock", &usable)
-        .filter(|best| best != current)
+    let best = crate::auth::lifecycle::preferred_model_for_provider("bedrock", &usable)
+        .filter(|best| best != current)?;
+    if crate::auth::lifecycle::frontier_version_le(current, &best) {
+        return None;
+    }
+    Some(best)
 }
 
 fn promote_bedrock_placeholder_default(bedrock: &bedrock::BedrockProvider) {

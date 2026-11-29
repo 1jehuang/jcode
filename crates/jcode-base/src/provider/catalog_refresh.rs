@@ -151,7 +151,9 @@ impl MultiProvider {
             ));
         }
 
-        // A verified regional catalog can supersede Bedrock's offline default.
+        // Bedrock's built-in default is the shipped Claude flagship; once its
+        // catalog (live or cached) is known, land on a strictly newer usable
+        // release and never demote to an older one.
         if let Some(bedrock) = self.bedrock_provider() {
             promote_bedrock_placeholder_default(&bedrock);
         }
