@@ -698,6 +698,14 @@ impl Drop for ProcessGroupKillGuard {
 fn build_shell_command(cmd_str: &str) -> TokioCommand {
     #[cfg(windows)]
     {
+        // A console application started by a process that holds no console makes
+        // Windows allocate a fresh one, and on a host where Windows Terminal is the
+        // default terminal application that console becomes a visible window: one
+        // flash per tool call. `CREATE_NO_WINDOW` suppresses it and is inherited by
+        // whatever the command shells out to. Same rationale as the hook spawner in
+        // `jcode_base::hooks`, which has carried this flag since #1490.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
         let mut cmd = TokioCommand::new("cmd.exe");
         // cmd.exe does not use the standard C runtime argument-decoding rules.
         // Passing the command through `arg` makes Rust escape nested quotes for
@@ -711,6 +719,7 @@ fn build_shell_command(cmd_str: &str) -> TokioCommand {
         // selects the documented quote handling used with this form.
         cmd.args(["/D", "/S", "/C"])
             .raw_arg(format!("\"{cmd_str}\""));
+        cmd.creation_flags(CREATE_NO_WINDOW);
         cmd
     }
     #[cfg(not(windows))]
