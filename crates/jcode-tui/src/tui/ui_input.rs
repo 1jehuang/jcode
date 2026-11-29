@@ -6,6 +6,7 @@ mod status_rendering;
 pub(super) use status_rendering::build_notification_spans;
 pub(super) use status_rendering::draw_input;
 pub(super) use status_rendering::draw_status;
+pub(super) use status_rendering::last_response_age_for_footer;
 
 use super::inline_interactive_ui::format_elapsed;
 use super::selection_highlight::highlight_line_selection;

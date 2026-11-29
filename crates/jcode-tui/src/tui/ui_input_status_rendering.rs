@@ -8,24 +8,35 @@ pub(crate) fn format_last_response_age(elapsed: std::time::Duration) -> Option<S
         return None;
     }
     if secs < 3600 {
-        return Some(format!("last response {}m ago", secs / 60));
+        return Some(format!("{} min ago", secs / 60));
     }
     if secs < 86_400 {
         let hours = secs / 3600;
         let mins = (secs % 3600) / 60;
         return if mins == 0 {
-            Some(format!("last response {}h ago", hours))
+            Some(format!("{}h ago", hours))
         } else {
-            Some(format!("last response {}h {}m ago", hours, mins))
+            Some(format!("{}h {}m ago", hours, mins))
         };
     }
     let days = secs / 86_400;
     let hours = (secs % 86_400) / 3600;
     if hours == 0 {
-        Some(format!("last response {}d ago", days))
+        Some(format!("{}d ago", days))
     } else {
-        Some(format!("last response {}d {}h ago", days, hours))
+        Some(format!("{}d {}h ago", days, hours))
     }
+}
+
+pub(crate) fn last_response_age_for_footer(app: &dyn TuiState) -> Option<String> {
+    if app.is_processing() {
+        return None;
+    }
+    if app.display_messages().last().map(|m| m.role.as_str()) != Some("meta") {
+        return None;
+    }
+    app.time_since_last_response()
+        .and_then(format_last_response_age)
 }
 
 pub(in super::super) fn draw_status(
@@ -317,11 +328,6 @@ pub(in super::super) fn draw_status(
                 Span::styled("⚠ ", Style::default().fg(warning_color)),
                 Span::styled(warning, Style::default().fg(warning_color)),
             ])
-        } else if let Some(age) = app
-            .time_since_last_response()
-            .and_then(format_last_response_age)
-        {
-            Line::from(vec![Span::styled(age, Style::default().fg(dim_color()))])
         } else if let Some(tip) =
             occasional_status_tip(area.width as usize, app.animation_elapsed() as u64)
         {
@@ -329,11 +335,6 @@ pub(in super::super) fn draw_status(
         } else {
             Line::from("")
         }
-    } else if let Some(age) = app
-        .time_since_last_response()
-        .and_then(format_last_response_age)
-    {
-        Line::from(vec![Span::styled(age, Style::default().fg(dim_color()))])
     } else {
         if let Some(tip) =
             occasional_status_tip(area.width as usize, app.animation_elapsed() as u64)

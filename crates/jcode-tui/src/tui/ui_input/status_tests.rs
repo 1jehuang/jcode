@@ -961,26 +961,26 @@ fn format_last_response_age_only_shows_at_least_one_minute() {
     assert_eq!(format_last_response_age(Duration::from_secs(59)), None);
     assert_eq!(
         format_last_response_age(Duration::from_secs(60)).as_deref(),
-        Some("last response 1m ago")
+        Some("1 min ago")
     );
     assert_eq!(
         format_last_response_age(Duration::from_secs(35 * 60 + 42)).as_deref(),
-        Some("last response 35m ago")
+        Some("35 min ago")
     );
     assert_eq!(
         format_last_response_age(Duration::from_secs(3600)).as_deref(),
-        Some("last response 1h ago")
+        Some("1h ago")
     );
     assert_eq!(
         format_last_response_age(Duration::from_secs(3600 + 15 * 60)).as_deref(),
-        Some("last response 1h 15m ago")
+        Some("1h 15m ago")
     );
     assert_eq!(
         format_last_response_age(Duration::from_secs(86_400)).as_deref(),
-        Some("last response 1d ago")
+        Some("1d ago")
     );
     assert_eq!(
         format_last_response_age(Duration::from_secs(2 * 86_400 + 3 * 3600)).as_deref(),
-        Some("last response 2d 3h ago")
+        Some("2d 3h ago")
     );
 }

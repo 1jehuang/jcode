@@ -1078,6 +1078,7 @@ struct BodyCacheKey {
     swarm_members_signature: u64,
     latex_rendering: crate::config::LatexRenderingMode,
     show_link_urls: bool,
+    last_response_age_label: Option<String>,
 }
 
 #[derive(Clone)]
@@ -1175,6 +1176,7 @@ impl BodyCacheState {
                     && entry.key.swarm_members_signature == key.swarm_members_signature
                     && entry.key.latex_rendering == key.latex_rendering
                     && entry.key.show_link_urls == key.show_link_urls
+                    && entry.key.last_response_age_label == key.last_response_age_label
             })
             .max_by_key(|entry| entry.msg_count)
             .map(|entry| (entry.prepared.clone(), entry.msg_count));
@@ -1199,6 +1201,7 @@ impl BodyCacheState {
                     && entry.key.swarm_members_signature == key.swarm_members_signature
                     && entry.key.latex_rendering == key.latex_rendering
                     && entry.key.show_link_urls == key.show_link_urls
+                    && entry.key.last_response_age_label == key.last_response_age_label
             })
             .max_by_key(|entry| entry.msg_count)
             .map(|entry| (entry.prepared.clone(), entry.msg_count));
@@ -1323,6 +1326,7 @@ struct FullPrepCacheKey {
     swarm_members_signature: u64,
     latex_rendering: crate::config::LatexRenderingMode,
     show_link_urls: bool,
+    last_response_age_label: Option<String>,
 }
 
 #[derive(Clone)]

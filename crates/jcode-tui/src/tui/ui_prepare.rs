@@ -590,6 +590,7 @@ pub(super) fn prepare_messages(
         swarm_members_signature: swarm_members_signature(&app.swarm_members_for_transcript()),
         latex_rendering: crate::config::config().display.latex_rendering,
         show_link_urls: crate::config::config().display.show_link_urls,
+        last_response_age_label: super::input_ui::last_response_age_for_footer(app),
     };
 
     super::note_full_prep_request();
@@ -1084,6 +1085,7 @@ fn prepare_body_cached(app: &dyn TuiState, width: u16) -> Arc<PreparedMessages> 
         swarm_members_signature: swarm_members_signature(&app.swarm_members_for_transcript()),
         latex_rendering: crate::config::config().display.latex_rendering,
         show_link_urls: crate::config::config().display.show_link_urls,
+        last_response_age_label: super::input_ui::last_response_age_for_footer(app),
     };
     let msg_count = app.display_messages().len();
     let cache_lookup_start = Instant::now();
