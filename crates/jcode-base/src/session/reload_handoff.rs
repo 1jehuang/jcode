@@ -216,11 +216,17 @@ mod tests {
         assert!(has_reload_handoff(&session.id));
 
         let stub = Session::load_startup_stub(&session.id).expect("load stub from handoff");
-        assert_eq!(stub.working_dir.as_deref(), Some("/workspace/jcode-desktop"));
+        assert_eq!(
+            stub.working_dir.as_deref(),
+            Some("/workspace/jcode-desktop")
+        );
         assert_eq!(stub.model.as_deref(), Some("gemini-4-neon-low"));
 
         let mut resumed = Session::load_for_resume(&session.id).expect("resume from handoff");
-        assert_eq!(resumed.working_dir.as_deref(), Some("/workspace/jcode-desktop"));
+        assert_eq!(
+            resumed.working_dir.as_deref(),
+            Some("/workspace/jcode-desktop")
+        );
         assert_eq!(resumed.model.as_deref(), Some("gemini-4-neon-low"));
         assert_eq!(resumed.provider_key.as_deref(), Some("antigravity"));
         assert!(matches!(resumed.status, SessionStatus::Closed));
