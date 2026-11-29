@@ -2,6 +2,7 @@ pub mod account_picker;
 pub(crate) mod app;
 pub mod jarvis;
 pub mod justrust_status;
+pub mod sync_wait_ratio;
 pub(crate) mod screen_context;
 
 #[derive(Clone)]
@@ -766,6 +767,10 @@ pub trait TuiState {
     }
     /// Live build telemetry displayed below the pinned todo band.
     fn justrust_status(&self) -> Option<&justrust_status::StatusRow> {
+        None
+    }
+    /// Synchronous wait-to-think/edit warning displayed below the pinned todo band when high.
+    fn sync_wait_ratio_row(&self) -> Option<&sync_wait_ratio::SyncWaitRow> {
         None
     }
     /// Running and recently completed background tasks for the session.

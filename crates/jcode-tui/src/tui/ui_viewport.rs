@@ -1382,6 +1382,24 @@ pub(crate) fn pinned_todo_band_lines(
             width as usize,
         ));
     }
+    if width > 0
+        && viewport_height >= 3
+        && let Some(row) = app.sync_wait_ratio_row()
+    {
+        let label_color = match row.severity {
+            crate::tui::sync_wait_ratio::Severity::Warning => ratatui::style::Color::Yellow,
+            crate::tui::sync_wait_ratio::Severity::High => ratatui::style::Color::Red,
+        };
+        let line = Line::from(vec![
+            Span::raw("  "),
+            Span::styled(row.label.clone(), Style::default().fg(label_color)),
+            Span::styled(row.detail.clone(), Style::default().fg(super::dim_color())),
+        ]);
+        lines.push(super::truncate_line_with_ellipsis_to_width(
+            &line,
+            width as usize,
+        ));
+    }
     (lines, more)
 }
 
