@@ -11,6 +11,7 @@
 //!   the shared runtime never holds raw user API keys in memory.
 
 pub mod auth_proxy;
+pub mod gateway;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
