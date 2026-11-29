@@ -256,10 +256,30 @@ fn fork_session_copies_runtime_settings_and_plan() {
             requires_user_auth: None,
             waiting_reason: Some("waiting on the parent build".into()),
             waiting_on: vec!["parent-build".into()],
+            lane_owner: Some(crate::todo::LANE_OWNER_WORKER.into()),
+            assigned_to: Some("session_fox".into()),
             ..Default::default()
         }],
     )
     .expect("save parent todos");
+    crate::todo::save_plan(
+        &parent.id,
+        &crate::todo::TodoPlan {
+            title: Some("Fork plan".into()),
+            user_intention: Some("Keep the plan in the copy".into()),
+            ..Default::default()
+        },
+    )
+    .expect("save parent plan");
+    crate::todo::save_goals(
+        &parent.id,
+        &[crate::todo::TodoGoal {
+            group: Some("validate".into()),
+            feedback_loop: Some("cargo test -p jcode-app-core fork_session".into()),
+            ..Default::default()
+        }],
+    )
+    .expect("save parent goals");
 
     let (child_id, _) = fork_session(&parent.id, None).expect("fork");
     let child = crate::session::Session::load(&child_id).expect("load child");
@@ -276,9 +296,26 @@ fn fork_session_copies_runtime_settings_and_plan() {
     assert_eq!(child_todos.len(), 1);
     assert!(child_todos[0].waiting_on.is_empty());
     assert!(child_todos[0].waiting_reason.is_none());
+    assert!(child_todos[0].assigned_to.is_none());
+    let child_plan = crate::todo::load_plan(&child_id).expect("load child plan");
+    assert_eq!(child_plan.title.as_deref(), Some("Fork plan"));
+    assert_eq!(
+        child_plan.user_intention.as_deref(),
+        Some("Keep the plan in the copy")
+    );
+    let child_goals = crate::todo::load_goals(&child_id).expect("load child goals");
+    assert_eq!(child_goals.len(), 1);
+    assert_eq!(
+        child_goals[0].feedback_loop.as_deref(),
+        Some("cargo test -p jcode-app-core fork_session")
+    );
     assert_eq!(
         crate::todo::load_todos(&parent.id).expect("load parent todos")[0].waiting_on,
         ["parent-build"]
+    );
+    assert_eq!(
+        crate::todo::load_todos(&parent.id).expect("load parent todos")[0].assigned_to,
+        Some("session_fox".into())
     );
 }
 

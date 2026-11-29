@@ -79,13 +79,19 @@ fn clone_split_session_with_working_dir(
     child.save()?;
     if copy_runtime_state {
         // The plan moves with the conversation, but background waits belong to
-        // the process that started them.
+        // the process that started them. Worker ownership also belongs to the
+        // parent's live links, so the copy must start those lanes unowned.
         let mut todos = crate::todo::load_todos(parent_session_id)?;
         for todo in &mut todos {
             todo.waiting_on.clear();
             todo.waiting_reason = None;
+            todo.assigned_to = None;
         }
         crate::todo::save_todos(&child.id, &todos)?;
+        // The plan and its goal assessments live in separate files, so copying
+        // only the todo list would drop the title, intent and feedback loops.
+        crate::todo::save_plan(&child.id, &crate::todo::load_plan(parent_session_id)?)?;
+        crate::todo::save_goals(&child.id, &crate::todo::load_goals(parent_session_id)?)?;
     }
 
     crate::session_env::inherit_session_env(parent_session_id, &child.id);
