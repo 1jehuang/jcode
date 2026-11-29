@@ -100,7 +100,10 @@ impl TenantSecretVault {
 
     pub fn insert(&self, tenant_id: &TenantId, provider: &str, secret: SecretString) {
         let mut map = self.secrets.write().unwrap_or_else(|e| e.into_inner());
-        map.insert((tenant_id.as_key().to_string(), provider.to_string()), secret);
+        map.insert(
+            (tenant_id.as_key().to_string(), provider.to_string()),
+            secret,
+        );
     }
 
     pub fn get(&self, tenant_key: &str, provider: &str) -> Option<SecretString> {
@@ -455,11 +458,17 @@ mod tests {
         assert!(!resp_b.contains("CANARY_SECRET_A"), "{resp_b}");
 
         // Forged grant and provider mismatch are rejected with 403 and leak nothing.
-        let forged = send_proxy_request(proxy.addr(), Some("tenant-a:anthropic:9999999999.deadbeef"), Some("anthropic")).await;
+        let forged = send_proxy_request(
+            proxy.addr(),
+            Some("tenant-a:anthropic:9999999999.deadbeef"),
+            Some("anthropic"),
+        )
+        .await;
         assert!(forged.contains("403 Forbidden"), "{forged}");
         assert!(!forged.contains("CANARY_SECRET_A") && !forged.contains("CANARY_SECRET_B"));
 
-        let wrong_provider = send_proxy_request(proxy.addr(), Some(grant_a.expose()), Some("openai")).await;
+        let wrong_provider =
+            send_proxy_request(proxy.addr(), Some(grant_a.expose()), Some("openai")).await;
         assert!(wrong_provider.contains("403 Forbidden"), "{wrong_provider}");
     }
 }

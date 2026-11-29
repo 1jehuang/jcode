@@ -2549,7 +2549,7 @@ pub fn pick_session() -> Result<Option<PickerResult>> {
             send_session_list_updates(sender);
         })?;
 
-    let mut picker = standalone_resume_picker(
+    let picker = standalone_resume_picker(
         std::env::current_dir()
             .ok()
             .map(|dir| dir.to_string_lossy().into_owned()),
