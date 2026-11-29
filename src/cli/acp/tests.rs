@@ -104,21 +104,9 @@ impl Drop for AcpTestHome {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
-    let _guard = crate::storage::lock_test_env();
-    let _home = AcpTestHome::new();
-    let mut parent = crate::session::Session::create(None, None);
-    parent.save_prepared().expect("save parent session");
-    let parent_id = parent.id.clone();
-    assert!(
-        crate::session::session_exists(&parent_id),
-        "parent session must be visible before forking"
-    );
-
-    let socket = crate::server::socket_path();
-    std::fs::create_dir_all(socket.parent().expect("socket parent")).expect("runtime dir");
-    let listener = tokio::net::UnixListener::bind(&socket).expect("bind fake daemon");
+fn spawn_fake_acp_daemon(
+    listener: tokio::net::UnixListener,
+) -> tokio::sync::oneshot::Receiver<Value> {
     let (prompt_tx, prompt_rx) = tokio::sync::oneshot::channel::<Value>();
     tokio::spawn(async move {
         let mut prompt_tx = Some(prompt_tx);
@@ -155,6 +143,26 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
             }
         }
     });
+    prompt_rx
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = AcpTestHome::new();
+    let mut parent = crate::session::Session::create(None, None);
+    parent.save_prepared().expect("save parent session");
+    let parent_id = parent.id.clone();
+    assert!(
+        crate::session::session_exists(&parent_id),
+        "parent session must be visible before forking"
+    );
+
+    let socket = crate::server::socket_path();
+    std::fs::create_dir_all(socket.parent().expect("socket parent")).expect("runtime dir");
+    let listener = tokio::net::UnixListener::bind(&socket).expect("bind fake daemon");
+    let prompt_rx = spawn_fake_acp_daemon(listener);
 
     let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
     runtime

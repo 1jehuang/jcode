@@ -78,31 +78,36 @@ fn clone_split_session_with_working_dir(
     child.append_fork_notice(parent_session_id, parent.display_name());
     child.save()?;
     if copy_runtime_state {
-        // The plan moves with the conversation, but background waits belong to
-        // the process that started them. Worker ownership also belongs to the
-        // parent's live links, so the copy must start those lanes unowned.
-        let mut todos = crate::todo::load_todos(parent_session_id)?;
-        for todo in &mut todos {
-            todo.waiting_on.clear();
-            todo.waiting_reason = None;
-            todo.assigned_to = None;
-        }
-        crate::todo::save_todos(&child.id, &todos)?;
-        // The plan and its goal assessments live in separate files, so copying
-        // only the todo list would drop the title, intent and feedback loops.
-        let plan = crate::todo::load_plan(parent_session_id)?;
-        if plan != crate::todo::TodoPlan::default() {
-            crate::todo::save_plan(&child.id, &plan)?;
-        }
-        let goals = crate::todo::load_goals(parent_session_id)?;
-        if !goals.is_empty() {
-            crate::todo::save_goals(&child.id, &goals)?;
-        }
+        copy_fork_todo_state(parent_session_id, &child.id)?;
     }
 
     crate::session_env::inherit_session_env(parent_session_id, &child.id);
     let name = child.display_name().to_string();
     Ok((child.id.clone(), name))
+}
+
+/// Move the todo view with the conversation, but not the parent's live links.
+/// Background waits and worker assignments point at process-owned tasks and
+/// session ids that the fork cannot resume.
+fn copy_fork_todo_state(parent_session_id: &str, child_session_id: &str) -> anyhow::Result<()> {
+    let mut todos = crate::todo::load_todos(parent_session_id)?;
+    for todo in &mut todos {
+        todo.waiting_on.clear();
+        todo.waiting_reason = None;
+        todo.assigned_to = None;
+    }
+    crate::todo::save_todos(child_session_id, &todos)?;
+    // Plan and goals live in separate files, so copying only the todo list
+    // would drop the title, intent and feedback-loop assessments.
+    let plan = crate::todo::load_plan(parent_session_id)?;
+    if plan != crate::todo::TodoPlan::default() {
+        crate::todo::save_plan(child_session_id, &plan)?;
+    }
+    let goals = crate::todo::load_goals(parent_session_id)?;
+    if !goals.is_empty() {
+        crate::todo::save_goals(child_session_id, &goals)?;
+    }
+    Ok(())
 }
 
 pub(super) fn transfer_active_messages(session: &Session) -> Vec<crate::message::Message> {
