@@ -90,8 +90,14 @@ fn clone_split_session_with_working_dir(
         crate::todo::save_todos(&child.id, &todos)?;
         // The plan and its goal assessments live in separate files, so copying
         // only the todo list would drop the title, intent and feedback loops.
-        crate::todo::save_plan(&child.id, &crate::todo::load_plan(parent_session_id)?)?;
-        crate::todo::save_goals(&child.id, &crate::todo::load_goals(parent_session_id)?)?;
+        let plan = crate::todo::load_plan(parent_session_id)?;
+        if plan != crate::todo::TodoPlan::default() {
+            crate::todo::save_plan(&child.id, &plan)?;
+        }
+        let goals = crate::todo::load_goals(parent_session_id)?;
+        if !goals.is_empty() {
+            crate::todo::save_goals(&child.id, &goals)?;
+        }
     }
 
     crate::session_env::inherit_session_env(parent_session_id, &child.id);
