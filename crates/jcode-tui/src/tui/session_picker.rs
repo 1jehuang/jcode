@@ -2524,6 +2524,14 @@ impl SessionPicker {
     }
 }
 
+fn standalone_resume_picker(current_dir: Option<String>) -> SessionPicker {
+    let mut picker = SessionPicker::loading();
+    picker.activate_search();
+    picker.set_current_dir(current_dir);
+    picker.apply_resume_project_scope_default();
+    picker
+}
+
 /// Run the interactive session picker
 /// Returns the selected session ID, or None if the user cancelled
 pub fn pick_session() -> Result<Option<PickerResult>> {
@@ -2541,17 +2549,11 @@ pub fn pick_session() -> Result<Option<PickerResult>> {
             send_session_list_updates(sender);
         })?;
 
-    let mut picker = SessionPicker::loading();
-    // Global launchers can request immediate typing without synthesizing keys.
-    if std::env::var("JCODE_RESUME_SEARCH").as_deref() == Ok("1") {
-        picker.activate_search();
-    }
-    picker.set_current_dir(
+    let mut picker = standalone_resume_picker(
         std::env::current_dir()
             .ok()
             .map(|dir| dir.to_string_lossy().into_owned()),
     );
-    picker.apply_resume_project_scope_default();
     picker.run_with_session_updates(Some(receiver))
 }
 
