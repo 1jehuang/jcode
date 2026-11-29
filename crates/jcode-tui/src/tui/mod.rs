@@ -2,8 +2,8 @@ pub mod account_picker;
 pub(crate) mod app;
 pub mod jarvis;
 pub mod justrust_status;
-pub mod sync_wait_ratio;
 pub(crate) mod screen_context;
+pub mod sync_wait_ratio;
 
 #[derive(Clone)]
 pub struct ContextSnapshot {

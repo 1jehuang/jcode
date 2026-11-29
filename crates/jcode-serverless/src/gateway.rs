@@ -50,7 +50,12 @@ impl Drop for ServerlessGateway {
     }
 }
 
-async fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) -> Result<()> {
+async fn respond(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) -> Result<()> {
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -113,13 +118,31 @@ async fn handle_request(
     }
 
     let Some(token) = grant_token else {
-        return respond(&mut stream, "401 Unauthorized", "text/plain", b"missing tenant grant").await;
+        return respond(
+            &mut stream,
+            "401 Unauthorized",
+            "text/plain",
+            b"missing tenant grant",
+        )
+        .await;
     };
     let Ok((tenant_key, _provider)) = signer.verify(&token) else {
-        return respond(&mut stream, "403 Forbidden", "text/plain", b"invalid tenant grant").await;
+        return respond(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain",
+            b"invalid tenant grant",
+        )
+        .await;
     };
     let Ok(tenant_id) = TenantId::remote(tenant_key) else {
-        return respond(&mut stream, "403 Forbidden", "text/plain", b"invalid tenant id").await;
+        return respond(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain",
+            b"invalid tenant id",
+        )
+        .await;
     };
     let Ok(ctx) = TenantContext::remote(
         tenant_id,
@@ -127,34 +150,84 @@ async fn handle_request(
         proxy_endpoint,
         SecretString::new(token),
     ) else {
-        return respond(&mut stream, "500 Internal Server Error", "text/plain", b"store error").await;
+        return respond(
+            &mut stream,
+            "500 Internal Server Error",
+            "text/plain",
+            b"store error",
+        )
+        .await;
     };
 
     if let Some(rest) = path.strip_prefix("/v1/sessions/") {
         if let Some(session_id) = rest.strip_suffix("/turn") {
             if method != "POST" {
-                return respond(&mut stream, "405 Method Not Allowed", "text/plain", b"method not allowed").await;
+                return respond(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "text/plain",
+                    b"method not allowed",
+                )
+                .await;
             }
             if !valid_session_id(session_id) {
-                return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid session id").await;
+                return respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    b"invalid session id",
+                )
+                .await;
             }
             return handle_live_turn(&mut stream, &ctx, session_id, &body).await;
         }
         let session_id = rest;
         if !valid_session_id(session_id) {
-            return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid session id").await;
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid session id",
+            )
+            .await;
         }
         let rel = format!("sessions/{session_id}.json");
         match method {
             "PUT" => match ctx.store.write_scoped(&rel, &body) {
-                Ok(_) => return respond(&mut stream, "200 OK", "application/json", br#"{"saved":true}"#).await,
-                Err(_) => return respond(&mut stream, "500 Internal Server Error", "text/plain", b"write failed").await,
+                Ok(_) => {
+                    return respond(
+                        &mut stream,
+                        "200 OK",
+                        "application/json",
+                        br#"{"saved":true}"#,
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    return respond(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        "text/plain",
+                        b"write failed",
+                    )
+                    .await;
+                }
             },
             "GET" => match ctx.store.read_scoped(&rel) {
                 Ok(data) => return respond(&mut stream, "200 OK", "application/json", &data).await,
-                Err(_) => return respond(&mut stream, "404 Not Found", "text/plain", b"not found").await,
+                Err(_) => {
+                    return respond(&mut stream, "404 Not Found", "text/plain", b"not found").await;
+                }
             },
-            _ => return respond(&mut stream, "405 Method Not Allowed", "text/plain", b"method not allowed").await,
+            _ => {
+                return respond(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "text/plain",
+                    b"method not allowed",
+                )
+                .await;
+            }
         }
     }
 
@@ -190,16 +263,34 @@ async fn handle_live_turn(
     body: &[u8],
 ) -> Result<()> {
     let Ok(req) = serde_json::from_slice::<TurnRequest>(body) else {
-        return respond(stream, "400 Bad Request", "text/plain", b"invalid turn json").await;
+        return respond(
+            stream,
+            "400 Bad Request",
+            "text/plain",
+            b"invalid turn json",
+        )
+        .await;
     };
     let crate::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport else {
-        return respond(stream, "500 Internal Server Error", "text/plain", b"missing auth proxy transport").await;
+        return respond(
+            stream,
+            "500 Internal Server Error",
+            "text/plain",
+            b"missing auth proxy transport",
+        )
+        .await;
     };
     let proxy_addr = endpoint
         .strip_prefix("http://")
         .unwrap_or(endpoint.as_str());
     let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
-        return respond(stream, "502 Bad Gateway", "text/plain", b"auth proxy unreachable").await;
+        return respond(
+            stream,
+            "502 Bad Gateway",
+            "text/plain",
+            b"auth proxy unreachable",
+        )
+        .await;
     };
 
     let upstream_body = serde_json::json!({ "prompt": req.prompt }).to_string();
@@ -221,7 +312,13 @@ async fn handle_live_turn(
         .split_once("\r\n\r\n")
         .unwrap_or((raw_resp.as_str(), ""));
     if !head.starts_with("HTTP/1.1 200") {
-        return respond(stream, "502 Bad Gateway", "text/plain", resp_body.as_bytes()).await;
+        return respond(
+            stream,
+            "502 Bad Gateway",
+            "text/plain",
+            resp_body.as_bytes(),
+        )
+        .await;
     }
 
     let rel = format!("sessions/{session_id}.json");
@@ -252,7 +349,13 @@ async fn handle_live_turn(
 mod tests {
     use super::*;
 
-    async fn http_call(addr: SocketAddr, method: &str, path: &str, grant: Option<&str>, body: &str) -> String {
+    async fn http_call(
+        addr: SocketAddr,
+        method: &str,
+        path: &str,
+        grant: Option<&str>,
+        body: &str,
+    ) -> String {
         let mut sock = TcpStream::connect(addr).await.unwrap();
         let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n");
         if let Some(g) = grant {
@@ -283,7 +386,10 @@ mod tests {
         .unwrap();
 
         let health = http_call(gw.addr(), "GET", "/health", None, "").await;
-        assert!(health.contains("200 OK") && health.contains(r#"{"ok":true}"#), "{health}");
+        assert!(
+            health.contains("200 OK") && health.contains(r#"{"ok":true}"#),
+            "{health}"
+        );
 
         let unauth = http_call(gw.addr(), "GET", "/v1/sessions/s1", None, "").await;
         assert!(unauth.contains("401 Unauthorized"), "{unauth}");
@@ -291,15 +397,42 @@ mod tests {
         let grant_a = signer.issue(&TenantId::remote("tenant-a").unwrap(), "gateway", 60);
         let grant_b = signer.issue(&TenantId::remote("tenant-b").unwrap(), "gateway", 60);
 
-        let put_a = http_call(gw.addr(), "PUT", "/v1/sessions/s1", Some(grant_a.expose()), r#"{"secret":"A"}"#).await;
+        let put_a = http_call(
+            gw.addr(),
+            "PUT",
+            "/v1/sessions/s1",
+            Some(grant_a.expose()),
+            r#"{"secret":"A"}"#,
+        )
+        .await;
         assert!(put_a.contains("200 OK"), "{put_a}");
 
         // Tenant A sees its own session; Tenant B gets 404 for the same session ID.
-        let get_a = http_call(gw.addr(), "GET", "/v1/sessions/s1", Some(grant_a.expose()), "").await;
-        assert!(get_a.contains("200 OK") && get_a.contains(r#"{"secret":"A"}"#), "{get_a}");
+        let get_a = http_call(
+            gw.addr(),
+            "GET",
+            "/v1/sessions/s1",
+            Some(grant_a.expose()),
+            "",
+        )
+        .await;
+        assert!(
+            get_a.contains("200 OK") && get_a.contains(r#"{"secret":"A"}"#),
+            "{get_a}"
+        );
 
-        let get_b = http_call(gw.addr(), "GET", "/v1/sessions/s1", Some(grant_b.expose()), "").await;
-        assert!(get_b.contains("404 Not Found") && !get_b.contains(r#"{"secret":"A"}"#), "{get_b}");
+        let get_b = http_call(
+            gw.addr(),
+            "GET",
+            "/v1/sessions/s1",
+            Some(grant_b.expose()),
+            "",
+        )
+        .await;
+        assert!(
+            get_b.contains("404 Not Found") && !get_b.contains(r#"{"secret":"A"}"#),
+            "{get_b}"
+        );
     }
 
     #[tokio::test]
@@ -336,7 +469,10 @@ mod tests {
                         let _ = reader.read_exact(&mut body).await;
                     }
                     drop(reader);
-                    let reply = format!("upstream_auth={auth}|body={}", String::from_utf8_lossy(&body));
+                    let reply = format!(
+                        "upstream_auth={auth}|body={}",
+                        String::from_utf8_lossy(&body)
+                    );
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
                         reply.len()
@@ -395,17 +531,49 @@ mod tests {
             ),
         );
 
-        assert!(turn_a.contains("200 OK") && turn_a.contains("Bearer LIVE_KEY_A"), "{turn_a}");
-        assert!(!turn_a.contains("LIVE_KEY_B") && !turn_a.contains("hello from B"), "{turn_a}");
+        assert!(
+            turn_a.contains("200 OK") && turn_a.contains("Bearer LIVE_KEY_A"),
+            "{turn_a}"
+        );
+        assert!(
+            !turn_a.contains("LIVE_KEY_B") && !turn_a.contains("hello from B"),
+            "{turn_a}"
+        );
 
-        assert!(turn_b.contains("200 OK") && turn_b.contains("Bearer LIVE_KEY_B"), "{turn_b}");
-        assert!(!turn_b.contains("LIVE_KEY_A") && !turn_b.contains("hello from A"), "{turn_b}");
+        assert!(
+            turn_b.contains("200 OK") && turn_b.contains("Bearer LIVE_KEY_B"),
+            "{turn_b}"
+        );
+        assert!(
+            !turn_b.contains("LIVE_KEY_A") && !turn_b.contains("hello from A"),
+            "{turn_b}"
+        );
 
         // 4. Verify persisted transcripts in TenantStore are strictly isolated.
-        let saved_a = http_call(gw.addr(), "GET", "/v1/sessions/s1", Some(grant_a.expose()), "").await;
-        assert!(saved_a.contains("hello from A") && !saved_a.contains("hello from B"), "{saved_a}");
+        let saved_a = http_call(
+            gw.addr(),
+            "GET",
+            "/v1/sessions/s1",
+            Some(grant_a.expose()),
+            "",
+        )
+        .await;
+        assert!(
+            saved_a.contains("hello from A") && !saved_a.contains("hello from B"),
+            "{saved_a}"
+        );
 
-        let saved_b = http_call(gw.addr(), "GET", "/v1/sessions/s1", Some(grant_b.expose()), "").await;
-        assert!(saved_b.contains("hello from B") && !saved_b.contains("hello from A"), "{saved_b}");
+        let saved_b = http_call(
+            gw.addr(),
+            "GET",
+            "/v1/sessions/s1",
+            Some(grant_b.expose()),
+            "",
+        )
+        .await;
+        assert!(
+            saved_b.contains("hello from B") && !saved_b.contains("hello from A"),
+            "{saved_b}"
+        );
     }
 }

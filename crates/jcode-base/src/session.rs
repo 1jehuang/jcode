@@ -55,12 +55,12 @@ pub use render::{
 };
 pub use storage_paths::session_journal_path_from_snapshot;
 pub(crate) mod resume_cache;
-#[cfg(test)]
-pub(crate) use storage_paths::session_path_in_dir;
-use storage_paths::{estimate_json_bytes, persist_vector_mode_label};
 pub use reload_handoff::{
     has_reload_handoff, prune_expired_reload_handoffs, remove_reload_handoff, save_reload_handoff,
 };
+#[cfg(test)]
+pub(crate) use storage_paths::session_path_in_dir;
+use storage_paths::{estimate_json_bytes, persist_vector_mode_label};
 pub use storage_paths::{session_exists, session_journal_path, session_path};
 pub use {jcode_session_types::prompt_title, persistence::drain_saves_for_shutdown};
 
