@@ -833,39 +833,35 @@ impl SessionPicker {
             ]
         } else if self.search_active {
             vec![
-                "type to filter".to_string(),
-                "Ctrl+J/K or ↑↓ nav".to_string(),
-                "Ctrl+W word-del".to_string(),
-                "Esc cancel".to_string(),
+                "Enter open".to_string(),
+                "Esc clear".to_string(),
+                "Ctrl+W del word".to_string(),
+                "Ctrl+J/K move".to_string(),
             ]
         } else {
-            let mut segs = Vec::with_capacity(10);
+            let mut segs = Vec::with_capacity(8);
             if self.selected_live_claude_target().is_some() {
-                segs.push("T take over live Claude".to_string());
+                segs.push("T take over Claude".to_string());
             }
             match crate::config::config().keybindings.session_picker_enter {
                 crate::config::SessionPickerResumeAction::CurrentTerminal => {
-                    segs.push("Enter in place".to_string());
+                    segs.push("Enter open".to_string());
                     segs.push("Ctrl+Enter new terminal".to_string());
                 }
                 crate::config::SessionPickerResumeAction::NewTerminal => {
                     segs.push("Enter new terminal".to_string());
-                    segs.push("Ctrl+Enter in place".to_string());
+                    segs.push("Ctrl+Enter open here".to_string());
                 }
             }
-            segs.extend(
-                [
-                    "/ search",
-                    "Space select",
-                    "y copy ID",
-                    "d debug",
-                    "h/l focus",
-                    "↑↓",
-                    "q",
-                ]
-                .into_iter()
-                .map(String::from),
-            );
+            segs.push("q close".to_string());
+            segs.push("Space select".to_string());
+            segs.push("y copy ID".to_string());
+            if self.show_test_sessions {
+                segs.push("d hide debug".to_string());
+            } else if self.hidden_test_count > 0 {
+                segs.push("d show hidden".to_string());
+            }
+            segs.push("h/l pane".to_string());
             segs
         };
         let help = Self::fit_footer_help(&help_segments, area.width.saturating_sub(2) as usize);
@@ -963,16 +959,11 @@ impl SessionPicker {
             return;
         };
 
-        let omitted = if info.omitted_crashed_count > 0 {
-            format!(" · {} older skipped", info.omitted_crashed_count)
-        } else {
-            String::new()
-        };
-        let title = format!(
-            " R restore shown group · {} relevant crashed session(s) detected{} ",
-            info.session_ids.len(),
-            omitted
-        );
+        let mut title_segments = vec![format!("R restore ({} crashed)", info.session_ids.len())];
+        if info.omitted_crashed_count > 0 {
+            title_segments.push(format!("{} older skipped", info.omitted_crashed_count));
+        }
+        let title = Self::fit_footer_help(&title_segments, area.width.saturating_sub(2) as usize);
         let names = info.display_names.join(", ");
         let body = vec![
             Line::from(vec![
@@ -1043,15 +1034,13 @@ mod tests {
     #[test]
     fn fit_footer_help_drops_whole_segments_instead_of_clipping_mid_shortcut() {
         let segments: Vec<String> = [
-            "Enter in place",
+            "Enter open",
             "Ctrl+Enter new terminal",
-            "/ search",
+            "q close",
             "Space select",
             "y copy ID",
-            "d debug",
-            "h/l focus",
-            "↑↓",
-            "q",
+            "d show hidden",
+            "h/l pane",
         ]
         .into_iter()
         .map(String::from)
@@ -1059,13 +1048,14 @@ mod tests {
 
         let narrow = SessionPicker::fit_footer_help(&segments, 50);
         assert!(narrow.width() <= 50, "got width {}: {narrow:?}", narrow.width());
-        assert!(narrow.contains("Enter in place"), "got: {narrow:?}");
+        assert!(narrow.contains("Enter open"), "got: {narrow:?}");
         assert!(narrow.contains("Ctrl+Enter new terminal"), "got: {narrow:?}");
+        assert!(narrow.contains("q close"), "got: {narrow:?}");
         assert!(!narrow.ends_with("Ctrl+ "), "got: {narrow:?}");
 
         let wide = SessionPicker::fit_footer_help(&segments, 140);
         assert!(wide.contains("y copy ID"), "got: {wide:?}");
-        assert!(wide.contains("q "), "got: {wide:?}");
+        assert!(wide.contains("h/l pane "), "got: {wide:?}");
     }
 
     #[test]
