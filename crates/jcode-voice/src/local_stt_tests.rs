@@ -190,3 +190,119 @@ async fn rejects_invalid_chunks_and_cancellation() {
         Err(VoiceError::Cancelled)
     );
 }
+
+/// Answers every request with `prefix N` and counts them.
+async fn serve_counting(prefix: &'static str) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/v1/audio/transcriptions",
+        listener.local_addr().unwrap()
+    );
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = count.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut buf = [0u8; 8192];
+                loop {
+                    let read = stream.read(&mut buf).await.unwrap_or(0);
+                    if read == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&buf[..read]);
+                    let text = String::from_utf8_lossy(&request);
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length = text[..end]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if request.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                let body = format!(r#"{{"text":"{prefix} {n}"}}"#);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    (url, count)
+}
+
+#[tokio::test]
+async fn live_preview_shows_interim_text_while_audio_arrives() {
+    let (url, count) = serve_counting("heard").await;
+    let stt = LocalTranscriber::new(&url, "m".into(), None, "")
+        .unwrap()
+        .with_live_preview(true);
+    let (tx, rx) = mpsc::channel(64);
+    // About 2.4 s of audio delivered in real time, 100 ms per chunk.
+    let feeder = tokio::spawn(async move {
+        for _ in 0..24 {
+            tx.send(vec![1i16; 1600]).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    });
+    let mut events = Vec::new();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let text = stt.run(rx, &mut |e| events.push(e), &cancel).await.unwrap();
+    feeder.await.unwrap();
+    let interim: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            NariEvent::Transcript(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect();
+    let uploads = count.load(Ordering::SeqCst);
+    assert!(
+        uploads >= 2,
+        "expected previews plus a final upload, got {uploads}"
+    );
+    assert!(
+        interim.len() >= 2,
+        "expected interim and final text, got {interim:?}"
+    );
+    assert_eq!(
+        interim.last(),
+        Some(&text),
+        "final text is the last revision"
+    );
+}
+
+#[tokio::test]
+async fn live_preview_is_off_by_default_and_skips_silence() {
+    let (url, count) = serve_counting("x").await;
+    let stt = LocalTranscriber::new(&url, "m".into(), None, "").unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        for _ in 0..15 {
+            tx.send(vec![1i16; 1600]).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    });
+    stt.run(rx, &mut |_| {}, &cancel).await.unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 1, "only the final upload");
+
+    // Enabled but no audio ever arrives: no preview uploads at all.
+    let stt = stt.with_live_preview(true);
+    let (tx, rx) = mpsc::channel::<Vec<i16>>(1);
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+        drop(tx);
+    });
+    assert_eq!(stt.run(rx, &mut |_| {}, &cancel).await, Ok(String::new()));
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}

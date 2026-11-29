@@ -1153,6 +1153,10 @@ pub struct DictationConfig {
     /// Name of an environment variable holding a bearer key for the
     /// transcription endpoint, never the secret itself. Unset sends no key.
     pub transcription_api_key_env: Option<String>,
+    /// Show text as you speak by re-transcribing the audio so far about
+    /// every 0.7 s while recording. Each preview re-uploads the buffer, so
+    /// turn this off for metered endpoints.
+    pub transcription_live_preview: bool,
 }
 
 impl Default for DictationConfig {
@@ -1169,6 +1173,7 @@ impl Default for DictationConfig {
             transcription_endpoint: None,
             transcription_model: "whisper-1".to_string(),
             transcription_api_key_env: None,
+            transcription_live_preview: true,
         }
     }
 }

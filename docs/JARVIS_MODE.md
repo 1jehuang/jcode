@@ -85,11 +85,14 @@ while it is set, and Jcode never falls back to Nari: an invalid endpoint or an
 empty key variable is an error. Plain `http://` is accepted only for loopback
 hosts. Redirects are disabled.
 
-Each utterance is buffered and uploaded once as a 16 kHz mono PCM16 WAV
+Each utterance is uploaded as a 16 kHz mono PCM16 WAV
 (multipart `file`, `model`, `response_format=json`, and the recognition
 vocabulary as `prompt`). The service must reply with JSON `{"text": "..."}`.
-There are no streaming partials, so the transcript appears when you stop
-speaking. Jev still decides which always-on phrases reach the agent.
+With `transcription_live_preview = true` (the default) the audio so far is
+re-transcribed about every 0.7 seconds while you speak, so text appears on
+screen as you talk, then one final upload replaces it when you stop. Set it to
+`false` for metered endpoints. Jev still decides which always-on phrases
+reach the agent.
 
 ## Data flow
 

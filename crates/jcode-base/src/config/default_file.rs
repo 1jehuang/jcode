@@ -186,6 +186,8 @@ timeout_secs = 90
 # transcription_endpoint = "http://127.0.0.1:8080/v1/audio/transcriptions"
 # transcription_model = "whisper-1"
 # transcription_api_key_env = "MY_STT_API_KEY"
+# Show text while you speak (re-uploads the audio so far ~every 0.7 s).
+# transcription_live_preview = true
 
 [display]
 # Diff display mode: "off", "inline" (default), "full-inline", or "file"

@@ -12,12 +12,22 @@ use std::sync::{
 use tokio::sync::mpsc;
 
 const SAMPLE_RATE: u32 = 16_000;
+/// How often a live preview transcript is requested while speaking.
+const PARTIAL_EVERY: std::time::Duration = std::time::Duration::from_millis(700);
+/// New audio needed before another preview, so silence costs nothing.
+const PARTIAL_MIN_NEW_SAMPLES: usize = SAMPLE_RATE as usize / 2;
+/// Stop previewing very long recordings; each preview re-sends everything.
+const PARTIAL_MAX_SAMPLES: usize = SAMPLE_RATE as usize * 45;
 
+#[derive(Clone)]
 pub(crate) struct LocalTranscriber {
     endpoint: reqwest::Url,
     model: String,
     key: Option<String>,
     prompt: String,
+    /// Re-transcribe the audio so far while recording, so text appears as
+    /// you speak. Each preview is a full upload of the buffer.
+    live_preview: bool,
 }
 
 impl LocalTranscriber {
@@ -42,7 +52,13 @@ impl LocalTranscriber {
             "" => "whisper-1".to_string(),
             model => model.to_string(),
         };
-        Self::new(&endpoint, model, key, prompt).map(Some)
+        Self::new(&endpoint, model, key, prompt)
+            .map(|stt| Some(stt.with_live_preview(cfg.transcription_live_preview)))
+    }
+
+    pub(crate) fn with_live_preview(mut self, enabled: bool) -> Self {
+        self.live_preview = enabled;
+        self
     }
 
     pub(crate) fn new(
@@ -57,11 +73,13 @@ impl LocalTranscriber {
             model,
             key,
             prompt: prompt.to_string(),
+            live_preview: false,
         })
     }
 
     /// Same contract as the Nari stream: drain PCM until every sender drops,
-    /// then return the final transcript. Emits one `Transcript` on success.
+    /// then return the final transcript. With live preview, emits interim
+    /// `Transcript` revisions while audio arrives, then the final one.
     pub(crate) async fn run(
         &self,
         mut pcm: mpsc::Receiver<Vec<i16>>,
@@ -71,23 +89,68 @@ impl LocalTranscriber {
         let max_samples = (SAMPLE_RATE as usize * MAX_RECORDING_DURATION.as_secs() as usize)
             .min((MAX_AUDIO_BYTES - 44) / 2);
         let mut samples: Vec<i16> = Vec::new();
-        while let Some(chunk) = pcm.recv().await {
-            if cancel.load(Ordering::SeqCst) {
-                return Err(VoiceError::Cancelled);
+        let mut tick = tokio::time::interval(PARTIAL_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut preview: Option<tokio::task::JoinHandle<Result<String, VoiceError>>> = None;
+        let mut previewed_samples = 0usize;
+        let mut shown = String::new();
+        // Abort an unfinished preview on every exit path, including errors.
+        struct AbortOnDrop<'a>(&'a mut Option<tokio::task::JoinHandle<Result<String, VoiceError>>>);
+        impl Drop for AbortOnDrop<'_> {
+            fn drop(&mut self) {
+                if let Some(handle) = self.0.take() {
+                    handle.abort();
+                }
             }
-            if chunk.is_empty() || chunk.len() > super::NARI_PCM_CHUNK_SAMPLES {
-                return Err(VoiceError::InvalidAudio);
-            }
-            if samples.len() + chunk.len() > max_samples {
-                return Err(VoiceError::InvalidAudio);
-            }
-            samples.extend_from_slice(&chunk);
         }
+        let preview = AbortOnDrop(&mut preview);
+        loop {
+            tokio::select! {
+                chunk = pcm.recv() => {
+                    let Some(chunk) = chunk else { break };
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err(VoiceError::Cancelled);
+                    }
+                    if chunk.is_empty() || chunk.len() > super::NARI_PCM_CHUNK_SAMPLES {
+                        return Err(VoiceError::InvalidAudio);
+                    }
+                    if samples.len() + chunk.len() > max_samples {
+                        return Err(VoiceError::InvalidAudio);
+                    }
+                    samples.extend_from_slice(&chunk);
+                }
+                _ = tick.tick(), if self.live_preview => {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err(VoiceError::Cancelled);
+                    }
+                    if preview.0.as_ref().is_some_and(|handle| handle.is_finished())
+                        && let Some(handle) = preview.0.take()
+                        && let Ok(Ok(text)) = handle.await
+                        && !text.is_empty()
+                        && text != shown
+                    {
+                        shown = text.clone();
+                        event(NariEvent::Transcript(text));
+                    }
+                    // Preview failures are ignored: the final upload reports errors.
+                    if preview.0.is_none()
+                        && samples.len() >= previewed_samples + PARTIAL_MIN_NEW_SAMPLES
+                        && samples.len() <= PARTIAL_MAX_SAMPLES
+                    {
+                        previewed_samples = samples.len();
+                        let stt = self.clone();
+                        let audio = wav(&samples);
+                        *preview.0 = Some(tokio::spawn(async move { stt.transcribe(&audio).await }));
+                    }
+                }
+            }
+        }
+        drop(preview);
         if samples.is_empty() {
             return Ok(String::new());
         }
         let text = self.transcribe(&wav(&samples)).await?;
-        if !text.is_empty() {
+        if !text.is_empty() && text != shown {
             event(NariEvent::Transcript(text.clone()));
         }
         Ok(text)
