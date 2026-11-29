@@ -155,8 +155,12 @@ fn persisted_session_widget_matches_real_margin_engine_and_buffer() {
     let session = selected_session();
     let mut stored = Session::create_with_id(session.id.clone(), None, None);
     stored.short_name = Some(session.short_name.clone());
+    let mut info_data = persisted_info(&stored);
+    // A stored name alone no longer renders a runtime row; give the preview a
+    // fact the trimmed Runtime widget still shows.
+    info_data.tokens_per_second = Some(42.0);
     let extras = PreviewExtras {
-        info_data: Some(persisted_info(&stored)),
+        info_data: Some(info_data),
         ..Default::default()
     };
     let area = Rect::new(0, 0, 120, 30);
