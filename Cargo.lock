@@ -3698,6 +3698,7 @@ dependencies = [
  "jcode-provider-core",
  "jcode-schema-dialect",
  "jcode-selfdev-types",
+ "jcode-serverless",
  "jcode-session-types",
  "jcode-setup-hints",
  "jcode-swarm-core",
@@ -4516,6 +4517,19 @@ dependencies = [
  "serde",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "jcode-serverless"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
