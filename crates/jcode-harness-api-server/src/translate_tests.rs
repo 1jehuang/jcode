@@ -2229,6 +2229,32 @@ fn user_connections_are_global_independent_and_fresh_in_list_metadata() {
 }
 
 #[test]
+fn list_sessions_uses_live_connected_working_dir_for_unpersisted_empty_session() {
+    let _home = ScopedJcodeHome::new("live-unpersisted-working-dir");
+    let mut state = BridgeState {
+        user_connected_sessions: ["session_mosquito_live_empty".into()].into_iter().collect(),
+        user_connected_session_dirs: [(
+            "session_mosquito_live_empty".to_string(),
+            "/workspace/jcode-desktop".to_string(),
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    let ApiEvent::Sessions { sessions } =
+        only_reply_event(state.api_request_to_legacy(&json!({"req":"list_sessions","id":11})))
+    else {
+        panic!("expected sessions reply");
+    };
+    let live = sessions
+        .iter()
+        .find(|session| session.session_id == "session_mosquito_live_empty")
+        .expect("connected unpersisted session must appear in list_sessions");
+    assert!(live.user_connected);
+    assert_eq!(live.working_dir.as_deref(), Some("/workspace/jcode-desktop"));
+}
+
+#[test]
 fn unattached_list_sessions_discovers_all_persisted_records() {
     let home = ScopedJcodeHome::new("persisted-discovery");
     let first_root = home.path.join("first-project");

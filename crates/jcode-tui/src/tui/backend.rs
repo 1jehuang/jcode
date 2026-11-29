@@ -404,7 +404,9 @@ impl RemoteConnection {
         let (working_dir, selfdev) = super::subscribe_metadata(remote_working_dir);
         let resume_target = resume_session
             .filter(|session_id| {
-                super::is_ssh_remote() || crate::session::session_exists(session_id)
+                super::is_ssh_remote()
+                    || crate::session::session_exists(session_id)
+                    || crate::session::has_reload_handoff(session_id)
             })
             .map(|session_id| session_id.to_string());
         conn.send_request(Request::Subscribe {

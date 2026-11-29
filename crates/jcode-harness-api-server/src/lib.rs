@@ -89,9 +89,15 @@ async fn daemon_capabilities(socket: &std::path::Path) -> Option<Vec<String>> {
         .flatten()
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DaemonUserConnections {
+    session_ids: std::collections::HashSet<String>,
+    session_dirs: std::collections::BTreeMap<String, String>,
+}
+
 /// Fresh source-daemon connections. A disposable Ping never subscribes,
 /// resumes, or creates a session. Failed snapshots clear connection presence.
-async fn daemon_user_connections(socket: &std::path::Path) -> std::collections::HashSet<String> {
+async fn daemon_user_connections(socket: &std::path::Path) -> DaemonUserConnections {
     let probe = async {
         let mut stream = Stream::connect(socket)
             .await
@@ -106,21 +112,37 @@ async fn daemon_user_connections(socket: &std::path::Path) -> std::collections::
         }
         // Older daemons do not advertise connection presence.
         if reply["user_connected_session_ids"].is_null() {
-            return Ok(std::collections::HashSet::new());
+            return Ok(DaemonUserConnections::default());
         }
         let ids: Vec<String> = serde_json::from_value(reply["user_connected_session_ids"].clone())
             .context("parse connected session IDs")?;
-        Ok::<_, anyhow::Error>(ids.into_iter().filter(|id| !id.is_empty()).collect())
+        let session_ids: std::collections::HashSet<String> =
+            ids.into_iter().filter(|id| !id.is_empty()).collect();
+        let session_dirs = if reply["user_connected_session_dirs"].is_null() {
+            std::collections::BTreeMap::new()
+        } else {
+            serde_json::from_value::<std::collections::BTreeMap<String, String>>(
+                reply["user_connected_session_dirs"].clone(),
+            )
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(id, dir)| session_ids.contains(id) && !dir.trim().is_empty())
+            .collect()
+        };
+        Ok::<_, anyhow::Error>(DaemonUserConnections {
+            session_ids,
+            session_dirs,
+        })
     };
     match tokio::time::timeout(std::time::Duration::from_millis(500), probe).await {
-        Ok(Ok(ids)) => ids,
+        Ok(Ok(presence)) => presence,
         Ok(Err(error)) => {
             eprintln!("Harness presence snapshot unavailable: {error:#}");
-            std::collections::HashSet::new()
+            DaemonUserConnections::default()
         }
         Err(_) => {
             eprintln!("Harness presence probe timed out, clearing connection presence");
-            std::collections::HashSet::new()
+            DaemonUserConnections::default()
         }
     }
 }
@@ -500,9 +522,13 @@ where
                     }
                 }
                 if request["req"] == "list_sessions" {
-                    state.user_connected_sessions = if user_connections_supported {
+                    let presence = if user_connections_supported {
                         daemon_user_connections(&legacy_socket).await
-                    } else { Default::default() };
+                    } else {
+                        DaemonUserConnections::default()
+                    };
+                    state.user_connected_sessions = presence.session_ids;
+                    state.user_connected_session_dirs = presence.session_dirs;
                 }
                 // Translation may inspect persisted session/archive files. Tell
                 // Tokio before entering that synchronous region so it can keep
