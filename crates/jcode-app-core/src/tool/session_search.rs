@@ -1452,15 +1452,19 @@ fn append_session_results(
         return;
     }
 
+    let todo_title = crate::todo::load_session_title(&session.id);
+    let display_title = jcode_session_display_title(session, todo_title.as_deref());
+
     if role_filter_allows_metadata(options)
         && session_datetime_matches(session.updated_at, options.after, options.before)
-        && let Some(match_score) = score_message_match(&metadata_text(session), query)
+        && let Some(match_score) =
+            score_message_match(&metadata_text(session, display_title.as_deref()), query)
     {
         results.push(SearchResult {
             source: "jcode".to_string(),
             session_id: session.id.clone(),
             short_name: session.short_name.clone(),
-            title: session.display_title().map(ToOwned::to_owned),
+            title: display_title.clone(),
             working_dir: session.working_dir.clone(),
             provider_key: session.provider_key.clone(),
             model: session.model.clone(),
@@ -1511,7 +1515,7 @@ fn append_session_results(
             source: "jcode".to_string(),
             session_id: session.id.clone(),
             short_name: session.short_name.clone(),
-            title: session.display_title().map(ToOwned::to_owned),
+            title: display_title.clone(),
             working_dir: session.working_dir.clone(),
             provider_key: session.provider_key.clone(),
             model: session.model.clone(),
@@ -1530,7 +1534,24 @@ fn append_session_results(
     }
 }
 
-fn metadata_text(session: &Session) -> String {
+fn jcode_session_display_title(session: &Session, todo_title: Option<&str>) -> Option<String> {
+    fn non_empty(value: Option<&str>) -> Option<&str> {
+        value.map(str::trim).filter(|value| !value.is_empty())
+    }
+
+    non_empty(session.custom_title.as_deref())
+        .or_else(|| {
+            session
+                .saved
+                .then(|| non_empty(session.save_label.as_deref()))
+                .flatten()
+        })
+        .or_else(|| non_empty(todo_title))
+        .or_else(|| non_empty(session.title.as_deref()))
+        .map(ToOwned::to_owned)
+}
+
+fn metadata_text(session: &Session, display_title: Option<&str>) -> String {
     let mut fields = vec![
         format!("Session ID: {}", session.id),
         format!("Updated: {}", format_datetime(session.updated_at)),
@@ -1540,12 +1561,11 @@ fn metadata_text(session: &Session) -> String {
     if let Some(short_name) = &session.short_name {
         fields.push(format!("Short name: {short_name}"));
     }
-    if let Some(title) = session.display_title() {
+    if let Some(title) = display_title {
         fields.push(format!("Title: {title}"));
     }
     if let Some(generated_title) = &session.title
-        && session.custom_title.is_some()
-        && Some(generated_title.as_str()) != session.display_title()
+        && Some(generated_title.as_str()) != display_title
     {
         fields.push(format!("Generated title: {generated_title}"));
     }
