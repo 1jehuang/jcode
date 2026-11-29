@@ -180,6 +180,13 @@ timeout_secs = 90
 # and the transcript streaming in as ghost text. false uses the status line.
 # composer_preview = true
 
+# Use your own speech-to-text instead of Nari, e.g. a local whisper.cpp or
+# speaches server. Any OpenAI-compatible transcription URL works. No Nari key
+# is needed when this is set. Plain http:// is allowed only for loopback hosts.
+# transcription_endpoint = "http://127.0.0.1:8080/v1/audio/transcriptions"
+# transcription_model = "whisper-1"
+# transcription_api_key_env = "MY_STT_API_KEY"
+
 [display]
 # Diff display mode: "off", "inline" (default), "full-inline", or "file"
 diff_mode = "inline"

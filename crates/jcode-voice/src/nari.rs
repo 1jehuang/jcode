@@ -229,6 +229,30 @@ pub fn nari_api_key() -> Option<String> {
         .filter(|key| !key.trim().is_empty())
 }
 
+/// Credential for built-in voice transcription. With a configured
+/// `[dictation].transcription_endpoint` no Nari key is needed, so this
+/// returns a placeholder that only unlocks the local backend. The real
+/// endpoint credential, if any, is read when the session starts.
+pub fn transcription_key() -> Option<String> {
+    #[cfg(feature = "desktop-config")]
+    if local_transcription_configured() {
+        return Some(LOCAL_TRANSCRIPTION_KEY.to_string());
+    }
+    nari_api_key()
+}
+
+/// Whether voice input uses the user's own transcription endpoint.
+#[cfg(feature = "desktop-config")]
+pub fn local_transcription_configured() -> bool {
+    jcode_base::config::config()
+        .dictation
+        .transcription_endpoint
+        .is_some()
+}
+
+#[cfg(feature = "desktop-config")]
+const LOCAL_TRANSCRIPTION_KEY: &str = "local-transcription";
+
 /// Bounded mono 16 kHz PCM16 source. Drop all senders to commit and finalize.
 /// Chunks must contain 1..=6400 samples. Backpressure is intentional.
 pub fn nari_pcm_channel() -> (mpsc::Sender<Vec<i16>>, mpsc::Receiver<Vec<i16>>) {
@@ -272,8 +296,15 @@ fn tls_connector() -> tokio_tungstenite::Connector {
 }
 
 pub struct NariSession {
-    socket: Socket,
+    backend: Backend,
     cancel: Arc<AtomicBool>,
+}
+
+enum Backend {
+    Socket(Box<Socket>),
+    /// `[dictation].transcription_endpoint`: the user's own speech-to-text.
+    #[cfg(feature = "desktop-config")]
+    Local(super::local_stt::LocalTranscriber),
 }
 
 impl NariSession {
@@ -310,6 +341,20 @@ impl NariSession {
         prompt: &str,
         cancel: Arc<AtomicBool>,
     ) -> Result<Self, VoiceError> {
+        // A configured transcription endpoint replaces Nari itself. Tests and
+        // relays pass other URLs and keep the WebSocket path.
+        #[cfg(feature = "desktop-config")]
+        if url == URL
+            && let Some(local) = super::local_stt::LocalTranscriber::configured(prompt)?
+        {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(VoiceError::Cancelled);
+            }
+            return Ok(Self {
+                backend: Backend::Local(local),
+                cancel,
+            });
+        }
         Self::connect_socket(url, key, 1024, prompt, cancel).await
     }
 
@@ -378,7 +423,10 @@ impl NariSession {
             _ = cancelled(&cancel) => return Err(VoiceError::Cancelled),
             result = timeout(IO_TIMEOUT, setup) => result.map_err(|_| VoiceError::Timeout)??,
         };
-        Ok(Self { socket, cancel })
+        Ok(Self {
+            backend: Backend::Socket(Box::new(socket)),
+            cancel,
+        })
     }
 
     /// Stream bounded PCM from any source. Callback must be fast and nonblocking.
@@ -405,7 +453,12 @@ impl NariSession {
         mut pcm: mpsc::Receiver<Vec<i16>>,
         event: &mut impl FnMut(NariEvent),
     ) -> Result<String, VoiceError> {
-        let (mut sink, mut source) = self.socket.split();
+        let socket = match self.backend {
+            Backend::Socket(socket) => *socket,
+            #[cfg(feature = "desktop-config")]
+            Backend::Local(local) => return local.run(pcm, event, &self.cancel).await,
+        };
+        let (mut sink, mut source) = socket.split();
         let stopping = Arc::new(AtomicBool::new(false));
         let sender_stopping = stopping.clone();
         let sender = async move {

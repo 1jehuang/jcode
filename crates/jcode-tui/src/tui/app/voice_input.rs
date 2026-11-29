@@ -144,10 +144,11 @@ impl App {
 
     fn start_voice_input(&mut self) {
         self.cancel_jarvis_speech();
-        let Some(key) = voice::nari_api_key() else {
+        let Some(key) = voice::transcription_key() else {
             self.push_display_message(DisplayMessage::error(
-                "Voice input needs a Nari API key. Set `NARI_API_KEY`, or add \
-                 `NARI_API_KEY=...` to `~/.config/jcode/nari.env`."
+                "Voice input needs a Nari API key or your own speech-to-text. Set \
+                 `NARI_API_KEY` (or add it to `~/.config/jcode/nari.env`), or set \
+                 `[dictation] transcription_endpoint` in `~/.jcode/config.toml`."
                     .to_string(),
             ));
             self.set_status_notice("Voice input not configured");

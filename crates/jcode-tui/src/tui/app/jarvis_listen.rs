@@ -519,7 +519,8 @@ impl AlwaysListening {
                 && (0.5..=1.0).contains(&cfg.action_probability),
             "Invalid Jarvis listening limits: agent turns 0 (unlimited) or 1..120/hour, probability 0.5..1"
         );
-        let key = jcode_voice::nari_api_key().ok_or(jcode_voice::VoiceError::NariNotConfigured)?;
+        let key =
+            jcode_voice::transcription_key().ok_or(jcode_voice::VoiceError::NariNotConfigured)?;
         // Resolve before opening the microphone. A missing gate must not turn
         // continuous speech into unchecked agent requests.
         crate::jev::JevClient::for_voice()?;

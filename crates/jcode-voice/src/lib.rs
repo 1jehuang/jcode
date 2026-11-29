@@ -25,12 +25,17 @@ pub mod global;
 mod nari;
 pub mod speech;
 pub mod timing;
+#[cfg(feature = "desktop-config")]
+pub use nari::local_transcription_configured;
 pub use nari::{
     NARI_PCM_CHUNK_SAMPLES, NARI_USD_PER_AUDIO_HOUR, NariEvent, NariSession, correct_transcript,
     estimated_transcription_usd, nari_api_key, nari_pcm_channel, recognition_prompt,
+    transcription_key,
 };
 #[cfg(feature = "desktop-config")]
 mod command_capture;
+#[cfg(feature = "desktop-config")]
+mod local_stt;
 #[cfg(any(feature = "voice-capture", test))]
 mod resample;
 #[cfg(feature = "desktop-config")]
@@ -66,6 +71,9 @@ pub enum VoiceError {
     MicrophoneUnavailable,
     CaptureFailed,
     Cancelled,
+    /// `[dictation].transcription_endpoint` is malformed, insecure, or its
+    /// `transcription_api_key_env` variable is empty.
+    TranscriptionEndpointInvalid,
 }
 impl fmt::Display for VoiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -99,6 +107,10 @@ impl fmt::Display for VoiceError {
             }
             Self::CaptureFailed => f.write_str("Microphone recording failed"),
             Self::Cancelled => f.write_str("Microphone recording was cancelled"),
+            Self::TranscriptionEndpointInvalid => f.write_str(
+                "Check [dictation] transcription_endpoint: use https://, or http:// only for \
+                 localhost, and set the variable named by transcription_api_key_env",
+            ),
         }
     }
 }

@@ -62,8 +62,34 @@ assessed separately from the software license.
 
 Install `pw-play` (PipeWire) or `aplay` (ALSA) on the client for HTTP audio
 playback. Voice input still uses the existing `/voice` and voice-key workflow,
-including its Nari API-key and microphone-recorder requirements. Free local
+including its Nari API-key and microphone-recorder requirements. To skip Nari,
+point `[dictation] transcription_endpoint` at your own speech-to-text (see
+[Local transcription](#local-transcription)). Free local
 speech output does not make transcription free or offline.
+
+## Local transcription
+
+Voice input and always-on listening use Nari by default. To use your own
+speech-to-text instead, for example a local whisper.cpp, speaches or
+faster-whisper server, set an OpenAI-compatible transcription URL:
+
+```toml
+[dictation]
+transcription_endpoint = "http://127.0.0.1:8178/v1/audio/transcriptions"
+transcription_model = "small.en"
+# transcription_api_key_env = "MY_STT_API_KEY"
+```
+
+`JCODE_TRANSCRIPTION_ENDPOINT` overrides the endpoint. No Nari key is needed
+while it is set, and Jcode never falls back to Nari: an invalid endpoint or an
+empty key variable is an error. Plain `http://` is accepted only for loopback
+hosts. Redirects are disabled.
+
+Each utterance is buffered and uploaded once as a 16 kHz mono PCM16 WAV
+(multipart `file`, `model`, `response_format=json`, and the recognition
+vocabulary as `prompt`). The service must reply with JSON `{"text": "..."}`.
+There are no streaming partials, so the transcript appears when you stop
+speaking. Jev still decides which always-on phrases reach the agent.
 
 ## Data flow
 

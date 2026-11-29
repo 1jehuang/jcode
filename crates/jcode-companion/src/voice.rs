@@ -301,8 +301,8 @@ fn start(source: Source, session: Option<String>, indicators: VoiceIndicators) -
         eprintln!("jcode companion: voice denied by session check");
         return None;
     }
-    let Some(key) = jcode_voice::nari_api_key() else {
-        Indicator::new(true).show("Voice not configured (NARI_API_KEY)");
+    let Some(key) = jcode_voice::transcription_key() else {
+        Indicator::new(true).show("Voice not configured (NARI_API_KEY or transcription_endpoint)");
         return None;
     };
     // Prove a visible indicator exists before opening the microphone: the
