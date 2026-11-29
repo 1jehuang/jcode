@@ -682,10 +682,19 @@ fn scheduling_and_remote_done_accept_documented_stops_and_requested_only_results
                         assert_eq!(app.schedule_auto_poke_followup_if_needed(), id == 42);
                     }
                     if id == 42 && !remote_done {
-                        assert_eq!(
-                            app.queued_messages,
-                            vec![crate::todo::TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE.to_string()]
-                        );
+                        if maturity == crate::todo::IterationMaturity::OutcomeReached {
+                            assert_eq!(
+                                app.queued_messages,
+                                vec![crate::todo::TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE.to_string()]
+                            );
+                        } else {
+                            // Undelivered goals are poked with ownership work,
+                            // even when the goal documents a deliberate stop.
+                            let todos = crate::todo::load_todos(&session_id).unwrap();
+                            let expected = crate::todo::undelivered_goal_message(&todos, &goals)
+                                .expect("undelivered goal must produce an ownership continuation");
+                            assert_eq!(app.queued_messages, vec![expected]);
+                        }
                         assert!(app.pending_queued_dispatch);
                     } else {
                         assert!(app.queued_messages.is_empty());
@@ -694,14 +703,25 @@ fn scheduling_and_remote_done_accept_documented_stops_and_requested_only_results
                     app.queued_messages.clear();
                     app.pending_queued_dispatch = false;
                 }
-                assert_eq!(app.auto_poke_incomplete_todos, remote_done);
+                // An undelivered goal keeps the local auto-poke cycle armed
+                // (ownership work remains); only a delivered outcome completes
+                // the cycle and follows the default-off setting. The remote Done
+                // path leaves the daemon-owned flag untouched.
+                let expect_armed =
+                    remote_done || maturity != crate::todo::IterationMaturity::OutcomeReached;
+                assert_eq!(app.auto_poke_incomplete_todos, expect_armed);
                 assert!(!app.todo_confidence_spike_challenged);
                 assert!(app.hidden_queued_system_messages.is_empty());
-                assert!(!app.display_messages().iter().any(|message| {
-                    message
+                // The local ownership poke surfaces its checking notice; only
+                // the delivered final-response cycle and the remote path skip it.
+                let expect_notice = !remote_done
+                    && maturity != crate::todo::IterationMaturity::OutcomeReached;
+                assert_eq!(
+                    app.display_messages().iter().any(|message| message
                         .content
-                        .contains("Checking end-to-end ownership before finishing")
-                }));
+                        .contains("Checking end-to-end ownership before finishing")),
+                    expect_notice
+                );
                 assert_eq!(crate::todo::load_goals(&session_id).unwrap(), goals);
             }
         }
