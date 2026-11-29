@@ -251,34 +251,38 @@ pub(in super::super) fn clipboard_image() -> Option<(String, String)> {
 
     // macOS: use osascript to check clipboard for images and save as PNG via temp file
     #[cfg(target_os = "macos")]
-    {
-        let temp_path = std::env::temp_dir().join("jcode_clipboard.png");
-        let script = format!(
-            r#"use framework \"AppKit\"
+    if let Ok(temp_dir) = tempfile::tempdir() {
+        let temp_path = temp_dir.path().join("clipboard.png");
+        let script = r#"use framework "AppKit"
             set pb to current application's NSPasteboard's generalPasteboard()
             set imgClasses to current application's NSArray's arrayWithObject:(current application's NSImage)
             if (pb's canReadObjectForClasses:imgClasses options:(missing value)) then
                 set imgList to pb's readObjectsForClasses:imgClasses options:(missing value)
+                if imgList is missing value or (count of imgList) is 0 then return "none"
                 set img to item 1 of imgList
                 set tiffData to img's TIFFRepresentation()
+                if tiffData is missing value then return "none"
                 set bitmapRep to current application's NSBitmapImageRep's imageRepWithData:tiffData
-                set pngData to bitmapRep's representationUsingType:(current application's NSBitmapImageFileTypePNG) properties:(missing value)
-                pngData's writeToFile:\"{}\" atomically:true
-                return \"ok\"
+                if bitmapRep is missing value then return "none"
+                set pngType to current application's NSBitmapImageFileTypePNG
+                set emptyProps to current application's NSDictionary's dictionary()
+                set pngData to bitmapRep's representationUsingType:pngType |properties|:emptyProps
+                if pngData is missing value then return "none"
+                set outputPath to current application's NSProcessInfo's processInfo()'s environment()'s objectForKey:"JCODE_CLIPBOARD_OUTPUT"
+                if not (pngData's writeToFile:outputPath atomically:true) then return "none"
+                return "ok"
             else
-                return \"none\"
-            end if"#,
-            temp_path.to_string_lossy()
-        );
+                return "none"
+            end if"#;
         if let Ok(output) = std::process::Command::new("osascript")
             .args(["-l", "AppleScript", "-e", &script])
+            .env("JCODE_CLIPBOARD_OUTPUT", &temp_path)
             .output()
         {
             let result = String::from_utf8_lossy(&output.stdout).trim().to_string();
             if result == "ok"
                 && let Ok(data) = std::fs::read(&temp_path)
             {
-                let _ = std::fs::remove_file(&temp_path);
                 if !data.is_empty() {
                     let b64 = base64::engine::general_purpose::STANDARD.encode(&data);
                     return Some(("image/png".to_string(), b64));
