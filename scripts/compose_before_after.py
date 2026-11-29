@@ -12,9 +12,12 @@ import argparse
 import io
 import json
 import math
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
 import unicodedata
 
 try:
@@ -485,6 +488,40 @@ def _render_cells_frame_pangocairo(
     return Image.open(png_buf).convert("RGB")
 
 
+def _find_headless_kitty_script() -> Path | None:
+    """Locate our forked kitty's headless EGL renderer if installed."""
+    candidates: list[Path] = []
+    env_path = os.environ.get("JCODE_KITTY_HEADLESS_SCRIPT")
+    if env_path:
+        candidates.append(Path(env_path))
+    candidates.append(Path.home() / "kitty" / "headless_render.py")
+    for script in candidates:
+        if script.is_file() and (script.parent / "kitty" / "opengl.so").is_file():
+            return script
+    return None
+
+
+def _render_cells_frame_kitty_headless(data: dict) -> Image.Image | None:
+    """Render via our forked kitty's real offscreen EGL/OpenGL pipeline."""
+    script = _find_headless_kitty_script()
+    if script is None:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        cells_path = Path(tmp) / "cells.json"
+        out_path = Path(tmp) / "out.png"
+        cells_path.write_text(json.dumps(data), encoding="utf-8")
+        res = subprocess.run(
+            [sys.executable, str(script), "--cells", str(cells_path), "--output", str(out_path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode != 0 or not out_path.is_file():
+            return None
+        with Image.open(out_path) as img:
+            return img.convert("RGB")
+
+
 def render_cells_frame(
     data: dict,
     *,
@@ -492,6 +529,9 @@ def render_cells_frame(
     padding: int = 20,
 ) -> Image.Image:
     """Render a jcode `client:cells` JSON frame with exact RGB colors and styles."""
+    kitty_img = _render_cells_frame_kitty_headless(data)
+    if kitty_img is not None:
+        return kitty_img
     if HAS_PANGOCAIRO:
         return _render_cells_frame_pangocairo(data)
     return _render_cells_frame_pillow(data, font_size=font_size, padding=padding)
