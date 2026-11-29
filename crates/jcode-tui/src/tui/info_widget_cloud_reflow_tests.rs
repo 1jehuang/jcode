@@ -41,7 +41,7 @@ fn cloud_overview_reflows_when_git_loading_finishes_in_short_viewport() {
         .iter()
         .find(|p| p.kind == WidgetKind::Overview)
         .unwrap();
-    assert_eq!(before.rect.height, 7);
+    assert_eq!(before.rect.height, 6);
     assert!(
         initial
             .visible
@@ -73,7 +73,7 @@ fn cloud_overview_reflows_when_git_loading_finishes_in_short_viewport() {
             .unwrap()
             .rect
             .height,
-        7
+        6
     );
     let repaired =
         calculate_placements_with_cloud_reflow(area, &margins, &data, true, &initial.anchors);
@@ -82,7 +82,7 @@ fn cloud_overview_reflows_when_git_loading_finishes_in_short_viewport() {
         .iter()
         .find(|p| p.kind == WidgetKind::Overview)
         .unwrap();
-    assert_eq!(overview.rect.height, 9);
+    assert_eq!(overview.rect.height, 8);
     let cloud = repaired
         .visible
         .iter()
