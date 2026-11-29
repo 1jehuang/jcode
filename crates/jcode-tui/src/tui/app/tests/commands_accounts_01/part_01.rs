@@ -10,6 +10,14 @@ fn slash_resume_opens_session_picker_overlay_locally() {
     app.submit_input();
 
     assert!(app.session_picker_overlay.is_some());
+    assert!(
+        app.session_picker_overlay
+            .as_ref()
+            .expect("session picker overlay")
+            .borrow()
+            .search_active,
+        "/resume should open the session picker directly in search mode"
+    );
     assert_eq!(app.session_picker_mode, SessionPickerMode::Resume);
     assert!(app.pending_session_picker_load.is_some());
     assert!(app.input.is_empty());
