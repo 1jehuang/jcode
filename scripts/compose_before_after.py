@@ -24,7 +24,7 @@ BG_COLOR = (15, 17, 23)
 CARD_BG = (22, 26, 35)
 CARD_BORDER = (45, 52, 68)
 TITLE_COLOR = (238, 241, 248)
-TEXT_COLOR = (220, 226, 238)
+TEXT_COLOR = (205, 214, 244)
 BEFORE_BADGE_BG = (68, 34, 38)
 BEFORE_BADGE_FG = (248, 150, 150)
 AFTER_BADGE_BG = (26, 62, 46)
@@ -72,6 +72,8 @@ def sanitize_cells_frame(data: dict) -> dict:
         "rows": clean_rows,
     }
 FONT_CANDIDATES = (
+    "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Light.ttf",
+    "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Light.ttf",
     "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Regular.ttf",
     "/usr/share/fonts/TTF/JetBrainsMonoNLNerdFont-Regular.ttf",
     "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
@@ -137,8 +139,8 @@ def crop_cells_rows(data: dict, spec: str | None) -> dict:
 def render_cells_frame(
     data: dict,
     *,
-    font_size: int = 26,
-    padding: int = 24,
+    font_size: int = 22,
+    padding: int = 20,
 ) -> Image.Image:
     """Render a jcode `client:cells` JSON frame with exact RGB colors and styles."""
     width_cells = max(1, int(data.get("width", 80)))
@@ -160,6 +162,8 @@ def render_cells_frame(
             except OSError:
                 continue
     for candidate in (
+        "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-LightItalic.ttf",
+        "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-LightItalic.ttf",
         "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Italic.ttf",
         "/usr/share/fonts/TTF/JetBrainsMonoNLNerdFont-Italic.ttf",
     ):
@@ -171,7 +175,7 @@ def render_cells_frame(
                 continue
 
     cell_w = max(8, int(round(font.getlength("M"))))
-    cell_h = max(font_size + 3, int(round(font_size * 1.18)))
+    cell_h = max(font_size + 4, int(round(font_size * 1.32)))
 
     img_w = width_cells * cell_w + padding * 2
     img_h = height_cells * cell_h + padding * 2

@@ -66,7 +66,7 @@ struct SelfDevInput {
     /// Background task id for actions like cancel-build.
     #[serde(default)]
     task_id: Option<String>,
-    /// Terminal cell size for action=screenshot/before-after (default "64x34").
+    /// Terminal cell size for action=screenshot/before-after (default "110x34").
     #[serde(default)]
     size: Option<String>,
     /// Short name/slug for action=screenshot output file.
@@ -619,7 +619,7 @@ impl SelfDevTool {
             );
             props.insert("request_id".into(), json!({ "type": "string" }));
             props.insert("task_id".into(), json!({ "type": "string" }));
-            props.insert("size".into(), json!({ "type": "string", "description": "Terminal WxH cells for screenshot/before-after (default 64x34)." }));
+            props.insert("size".into(), json!({ "type": "string", "description": "Terminal WxH cells for screenshot/before-after (default 110x34)." }));
             props.insert("label".into(), json!({ "type": "string", "description": "Slug for screenshot output filename." }));
             props.insert("crop_rows".into(), json!({ "type": "string", "description": "0-based start:end row crop for screenshot." }));
             props.insert("before".into(), json!({ "type": "string", "description": "Before cells JSON or PNG path for action=before-after." }));
