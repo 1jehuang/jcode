@@ -21,6 +21,56 @@ impl SessionPicker {
             .collect()
     }
 
+    pub(super) fn fit_footer_help(segments: &[String], max_width: usize) -> String {
+        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+        if max_width < 3 || segments.is_empty() {
+            return String::new();
+        }
+        let inner_max = max_width - 2; // leading and trailing space
+        let sep = " · ";
+        let sep_width = sep.width();
+
+        let mut out = String::new();
+        let mut used = 0usize;
+        for seg in segments {
+            let seg_w = seg.width();
+            if out.is_empty() {
+                if seg_w <= inner_max {
+                    out.push_str(seg);
+                    used = seg_w;
+                } else {
+                    let mut truncated = String::new();
+                    let mut w = 0usize;
+                    let limit = inner_max.saturating_sub(1);
+                    for ch in seg.chars() {
+                        let cw = ch.width().unwrap_or(0);
+                        if w + cw > limit {
+                            break;
+                        }
+                        truncated.push(ch);
+                        w += cw;
+                    }
+                    if !truncated.is_empty() {
+                        truncated.push('…');
+                    }
+                    return format!(" {truncated} ");
+                }
+            } else if used + sep_width + seg_w <= inner_max {
+                out.push_str(sep);
+                out.push_str(seg);
+                used += sep_width + seg_w;
+            } else {
+                break;
+            }
+        }
+        if out.is_empty() {
+            String::new()
+        } else {
+            format!(" {out} ")
+        }
+    }
+
     fn running_spinner_frame() -> usize {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -745,33 +795,80 @@ impl SessionPicker {
 
         title_parts.push(Span::styled(" ", Style::default()));
 
-        let mut help = if let Some(notice) = self.copy_notice {
-            format!(" {notice} ")
+        let help_segments: Vec<String> = if let Some(notice) = self.copy_notice {
+            vec![notice.to_string()]
         } else if self.search_submission_pending() {
-            " confirming best match… · waits ≤1s · ↑↓ take control · Esc cancel ".to_string()
+            vec![
+                "confirming best match…".to_string(),
+                "waits ≤1s".to_string(),
+                "↑↓ take control".to_string(),
+                "Esc cancel".to_string(),
+            ]
         } else if self.search_active && self.loading_message.is_some() {
-            " type to filter · loading… · Esc clear · Ctrl+C cancel ".to_string()
+            vec![
+                "type to filter".to_string(),
+                "loading…".to_string(),
+                "Esc clear".to_string(),
+                "Ctrl+C cancel".to_string(),
+            ]
         } else if self.loading_message.is_some() {
-            " / search · s/S filter · Esc cancel ".to_string()
+            vec![
+                "/ search".to_string(),
+                "s/S filter".to_string(),
+                "Esc cancel".to_string(),
+            ]
         } else if self.search_busy_visible() && self.search_selection.following() {
-            " finding best match… · auto-focus ≤1s · ↑↓ take control · Enter confirm ".to_string()
+            vec![
+                "finding best match…".to_string(),
+                "auto-focus ≤1s".to_string(),
+                "↑↓ take control".to_string(),
+                "Enter confirm".to_string(),
+            ]
         } else if self.search_busy_visible() {
-            " searching in background… · selection held · ↑↓ nav · Enter confirm ".to_string()
+            vec![
+                "searching in background…".to_string(),
+                "selection held".to_string(),
+                "↑↓ nav".to_string(),
+                "Enter confirm".to_string(),
+            ]
         } else if self.search_active {
-            " type to filter · Ctrl+J/K or ↑↓ nav · Ctrl+W word-del · Esc cancel ".to_string()
+            vec![
+                "type to filter".to_string(),
+                "Ctrl+J/K or ↑↓ nav".to_string(),
+                "Ctrl+W word-del".to_string(),
+                "Esc cancel".to_string(),
+            ]
         } else {
+            let mut segs = Vec::with_capacity(10);
+            if self.selected_live_claude_target().is_some() {
+                segs.push("T take over live Claude".to_string());
+            }
             match crate::config::config().keybindings.session_picker_enter {
                 crate::config::SessionPickerResumeAction::CurrentTerminal => {
-                    " y copy ID · Space select · Enter in place · Ctrl+Enter new terminal · d debug · / search · h/l focus · ↑↓ · q ".to_string()
+                    segs.push("Enter in place".to_string());
+                    segs.push("Ctrl+Enter new terminal".to_string());
                 }
                 crate::config::SessionPickerResumeAction::NewTerminal => {
-                    " y copy ID · Space select · Enter new terminal · Ctrl+Enter in place · d debug · / search · h/l focus · ↑↓ · q ".to_string()
+                    segs.push("Enter new terminal".to_string());
+                    segs.push("Ctrl+Enter in place".to_string());
                 }
             }
+            segs.extend(
+                [
+                    "/ search",
+                    "Space select",
+                    "y copy ID",
+                    "d debug",
+                    "h/l focus",
+                    "↑↓",
+                    "q",
+                ]
+                .into_iter()
+                .map(String::from),
+            );
+            segs
         };
-        if self.selected_live_claude_target().is_some() && !self.search_active {
-            help = format!(" T take over live Claude ·{}", help);
-        }
+        let help = Self::fit_footer_help(&help_segments, area.width.saturating_sub(2) as usize);
 
         let border_dim: Color = rgb(70, 70, 70);
         let border_focus: Color = rgb(130, 130, 160);
@@ -936,4 +1033,46 @@ pub(super) fn compact_dir(dir: &str) -> String {
         return format!("…/{head}…");
     }
     format!("…/{joined}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn fit_footer_help_drops_whole_segments_instead_of_clipping_mid_shortcut() {
+        let segments: Vec<String> = [
+            "Enter in place",
+            "Ctrl+Enter new terminal",
+            "/ search",
+            "Space select",
+            "y copy ID",
+            "d debug",
+            "h/l focus",
+            "↑↓",
+            "q",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        let narrow = SessionPicker::fit_footer_help(&segments, 50);
+        assert!(narrow.width() <= 50, "got width {}: {narrow:?}", narrow.width());
+        assert!(narrow.contains("Enter in place"), "got: {narrow:?}");
+        assert!(narrow.contains("Ctrl+Enter new terminal"), "got: {narrow:?}");
+        assert!(!narrow.ends_with("Ctrl+ "), "got: {narrow:?}");
+
+        let wide = SessionPicker::fit_footer_help(&segments, 140);
+        assert!(wide.contains("y copy ID"), "got: {wide:?}");
+        assert!(wide.contains("q "), "got: {wide:?}");
+    }
+
+    #[test]
+    fn fit_footer_help_truncates_single_overlong_segment_with_ellipsis() {
+        let segments = vec!["Copied session ID to clipboard".to_string()];
+        let fitted = SessionPicker::fit_footer_help(&segments, 16);
+        assert!(fitted.width() <= 16, "got width {}: {fitted:?}", fitted.width());
+        assert!(fitted.ends_with("… "), "got: {fitted:?}");
+    }
 }
