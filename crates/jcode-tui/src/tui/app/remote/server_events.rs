@@ -1471,7 +1471,11 @@ fn handle_server_event_inner(
             app.cloud_environment_session_changed(&session_id);
             app.remote_session_id = Some(session_id.clone());
             crate::set_current_session(&session_id);
-            app.note_client_focus(true);
+            if app.client_focused() {
+                app.note_client_focus(true);
+            } else {
+                app.note_client_session_only();
+            }
             app.update_terminal_title();
             false
         }
@@ -1771,7 +1775,11 @@ fn handle_server_event_inner(
             history_laps.push(("pre_set_session", history_lap.elapsed().as_millis()));
             history_lap = Instant::now();
             crate::set_current_session(&session_id);
-            app.note_client_focus(true);
+            if app.client_focused() {
+                app.note_client_focus(true);
+            } else {
+                app.note_client_session_only();
+            }
             let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
             if session_changed {
                 // Drop the previous session's snapshot and polling deadlines.
@@ -3291,11 +3299,11 @@ fn handle_server_event_inner(
         }
         ServerEvent::Transcript { text, mode } => {
             apply_transcript_event(app, text, mode);
-            false
+            true
         }
         ServerEvent::VoiceActivity { activity } => {
             app.apply_external_voice_activity(activity);
-            false
+            true
         }
         ServerEvent::InputShellResult { result } => {
             app.push_display_message(DisplayMessage::system(

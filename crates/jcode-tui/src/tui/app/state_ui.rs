@@ -178,6 +178,18 @@ impl App {
         }
     }
 
+    /// Record this client PID's active session without overwriting the global
+    /// last-focused session marker (safe for unfocused background clients).
+    pub(super) fn note_client_session_only(&self) {
+        if crate::tui::is_ssh_remote() {
+            return;
+        }
+        let Some(session_id) = self.active_client_session_id() else {
+            return;
+        };
+        let _ = crate::client_focus::remember_current_client_session(session_id);
+    }
+
     pub(super) fn note_client_interaction(&mut self) {
         self.wake_idle_hibernation();
         // Every key/mouse/paste event routes through here, which makes this the
@@ -197,8 +209,11 @@ impl App {
         }
         if !self.client_focused {
             self.set_client_focused(true);
-        }
-        if !crate::perf::tui_policy().enable_focus_change {
+        } else {
+            // Keep the last-focused session file aligned with active input
+            // (debounced by CLIENT_FOCUS_RECORD_DEBOUNCE) so a missed
+            // FocusGained or external write cannot break push-to-talk routing
+            // until the user focuses away and returns.
             self.note_client_focus(false);
         }
     }
@@ -280,6 +295,8 @@ impl App {
     /// conditions, minus the purely decorative idle donut (gated off when unfocused).
     pub(crate) fn unfocused_redraw_warranted(&self) -> bool {
         crate::tui::periodic_redraw_required(self)
+            || self.voice_input.is_some()
+            || self.external_voice.is_some()
     }
 
     pub fn display_messages(&self) -> &[DisplayMessage] {
