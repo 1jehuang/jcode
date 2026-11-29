@@ -119,7 +119,7 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
     let socket = crate::server::socket_path();
     std::fs::create_dir_all(socket.parent().expect("socket parent")).expect("runtime dir");
     let listener = tokio::net::UnixListener::bind(&socket).expect("bind fake daemon");
-    let (prompt_tx, prompt_rx) = tokio::sync::oneshot::channel::<()>();
+    let (prompt_tx, prompt_rx) = tokio::sync::oneshot::channel::<Value>();
     tokio::spawn(async move {
         let mut prompt_tx = Some(prompt_tx);
         loop {
@@ -139,7 +139,7 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
                 if request["type"] == "message"
                     && let Some(tx) = prompt_tx.take()
                 {
-                    let _ = tx.send(());
+                    let _ = tx.send(request.clone());
                 }
                 let Some(id) = request.get("id") else {
                     continue;
@@ -185,10 +185,11 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
         .await
         .expect("prompt should be accepted");
 
-    tokio::time::timeout(std::time::Duration::from_secs(2), prompt_rx)
+    let prompt = tokio::time::timeout(std::time::Duration::from_secs(2), prompt_rx)
         .await
         .expect("prompt should reach the forked connection")
         .expect("fake daemon should observe the prompt");
+    assert_eq!(prompt["content"], "continue in the fork");
 }
 
 #[test]
