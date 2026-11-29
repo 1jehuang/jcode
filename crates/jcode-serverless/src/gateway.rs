@@ -130,7 +130,17 @@ async fn handle_request(
         return respond(&mut stream, "500 Internal Server Error", "text/plain", b"store error").await;
     };
 
-    if let Some(session_id) = path.strip_prefix("/v1/sessions/") {
+    if let Some(rest) = path.strip_prefix("/v1/sessions/") {
+        if let Some(session_id) = rest.strip_suffix("/turn") {
+            if method != "POST" {
+                return respond(&mut stream, "405 Method Not Allowed", "text/plain", b"method not allowed").await;
+            }
+            if !valid_session_id(session_id) {
+                return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid session id").await;
+            }
+            return handle_live_turn(&mut stream, &ctx, session_id, &body).await;
+        }
+        let session_id = rest;
         if !valid_session_id(session_id) {
             return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid session id").await;
         }
@@ -149,6 +159,93 @@ async fn handle_request(
     }
 
     respond(&mut stream, "404 Not Found", "text/plain", b"not found").await
+}
+
+#[derive(serde::Deserialize)]
+struct TurnRequest {
+    prompt: String,
+    #[serde(default = "default_provider")]
+    provider: String,
+}
+
+fn default_provider() -> String {
+    "anthropic".to_string()
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct StoredTranscript {
+    turns: Vec<StoredTurn>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredTurn {
+    prompt: String,
+    response: String,
+}
+
+async fn handle_live_turn(
+    stream: &mut TcpStream,
+    ctx: &TenantContext,
+    session_id: &str,
+    body: &[u8],
+) -> Result<()> {
+    let Ok(req) = serde_json::from_slice::<TurnRequest>(body) else {
+        return respond(stream, "400 Bad Request", "text/plain", b"invalid turn json").await;
+    };
+    let crate::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport else {
+        return respond(stream, "500 Internal Server Error", "text/plain", b"missing auth proxy transport").await;
+    };
+    let proxy_addr = endpoint
+        .strip_prefix("http://")
+        .unwrap_or(endpoint.as_str());
+    let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
+        return respond(stream, "502 Bad Gateway", "text/plain", b"auth proxy unreachable").await;
+    };
+
+    let upstream_body = serde_json::json!({ "prompt": req.prompt }).to_string();
+    let http_req = format!(
+        "POST /v1/messages HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        GRANT_HEADER,
+        grant.expose(),
+        crate::auth_proxy::PROVIDER_HEADER,
+        req.provider,
+        upstream_body.len(),
+        upstream_body
+    );
+    proxy_sock.write_all(http_req.as_bytes()).await?;
+    proxy_sock.flush().await?;
+    let mut raw_resp = String::new();
+    proxy_sock.read_to_string(&mut raw_resp).await?;
+
+    let (head, resp_body) = raw_resp
+        .split_once("\r\n\r\n")
+        .unwrap_or((raw_resp.as_str(), ""));
+    if !head.starts_with("HTTP/1.1 200") {
+        return respond(stream, "502 Bad Gateway", "text/plain", resp_body.as_bytes()).await;
+    }
+
+    let rel = format!("sessions/{session_id}.json");
+    let mut transcript: StoredTranscript = ctx
+        .store
+        .read_scoped(&rel)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    transcript.turns.push(StoredTurn {
+        prompt: req.prompt,
+        response: resp_body.to_string(),
+    });
+    let serialized = serde_json::to_vec(&transcript)?;
+    ctx.store.write_scoped(&rel, &serialized)?;
+
+    let out = serde_json::json!({
+        "session_id": session_id,
+        "tenant_id": ctx.tenant_id.as_key(),
+        "response": resp_body,
+        "turn_count": transcript.turns.len(),
+    })
+    .to_string();
+    respond(stream, "200 OK", "application/json", out.as_bytes()).await
 }
 
 #[cfg(test)]
@@ -203,5 +300,112 @@ mod tests {
 
         let get_b = http_call(gw.addr(), "GET", "/v1/sessions/s1", Some(grant_b.expose()), "").await;
         assert!(get_b.contains("404 Not Found") && !get_b.contains(r#"{"secret":"A"}"#), "{get_b}");
+    }
+
+    #[tokio::test]
+    async fn gateway_executes_live_turns_through_auth_proxy_with_zero_cross_tenant_leakage() {
+        use crate::auth_proxy::{AuthProxyServer, TenantSecretVault};
+
+        // 1. Mock upstream LLM server returning the Authorization header + prompt it saw.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = listener.local_addr().unwrap();
+        let _upstream = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(&mut sock);
+                    let mut auth = String::new();
+                    let mut cl = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).await.unwrap_or(0) == 0
+                            || line == "\r\n"
+                            || line == "\n"
+                        {
+                            break;
+                        }
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("authorization") {
+                                auth = v.trim().to_string();
+                            } else if k.trim().eq_ignore_ascii_case("content-length") {
+                                cl = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    let mut body = vec![0u8; cl];
+                    if cl > 0 {
+                        let _ = reader.read_exact(&mut body).await;
+                    }
+                    drop(reader);
+                    let reply = format!("upstream_auth={auth}|body={}", String::from_utf8_lossy(&body));
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.flush().await;
+                });
+            }
+        });
+
+        // 2. AuthProxy holds tenant secrets; ServerlessGateway holds ZERO secrets.
+        let signer = TenantGrantSigner::new(SecretString::new("e2e-signing-key"));
+        let vault = TenantSecretVault::new();
+        let tenant_a = TenantId::remote("tenant-a").unwrap();
+        let tenant_b = TenantId::remote("tenant-b").unwrap();
+        vault.insert(&tenant_a, "anthropic", SecretString::new("LIVE_KEY_A"));
+        vault.insert(&tenant_b, "anthropic", SecretString::new("LIVE_KEY_B"));
+
+        let proxy = AuthProxyServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            upstream_addr,
+            signer.clone(),
+            vault,
+        )
+        .await
+        .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let gw = ServerlessGateway::start(
+            "127.0.0.1:0".parse().unwrap(),
+            dir.path().to_path_buf(),
+            format!("http://{}", proxy.addr()),
+            signer.clone(),
+        )
+        .await
+        .unwrap();
+
+        let grant_a = signer.issue(&tenant_a, "anthropic", 60);
+        let grant_b = signer.issue(&tenant_b, "anthropic", 60);
+
+        // 3. Fire concurrent live turns for Tenant A and Tenant B on the same session ID.
+        let (turn_a, turn_b) = tokio::join!(
+            http_call(
+                gw.addr(),
+                "POST",
+                "/v1/sessions/s1/turn",
+                Some(grant_a.expose()),
+                r#"{"prompt":"hello from A","provider":"anthropic"}"#,
+            ),
+            http_call(
+                gw.addr(),
+                "POST",
+                "/v1/sessions/s1/turn",
+                Some(grant_b.expose()),
+                r#"{"prompt":"hello from B","provider":"anthropic"}"#,
+            ),
+        );
+
+        assert!(turn_a.contains("200 OK") && turn_a.contains("Bearer LIVE_KEY_A"), "{turn_a}");
+        assert!(!turn_a.contains("LIVE_KEY_B") && !turn_a.contains("hello from B"), "{turn_a}");
+
+        assert!(turn_b.contains("200 OK") && turn_b.contains("Bearer LIVE_KEY_B"), "{turn_b}");
+        assert!(!turn_b.contains("LIVE_KEY_A") && !turn_b.contains("hello from A"), "{turn_b}");
+
+        // 4. Verify persisted transcripts in TenantStore are strictly isolated.
+        let saved_a = http_call(gw.addr(), "GET", "/v1/sessions/s1", Some(grant_a.expose()), "").await;
+        assert!(saved_a.contains("hello from A") && !saved_a.contains("hello from B"), "{saved_a}");
+
+        let saved_b = http_call(gw.addr(), "GET", "/v1/sessions/s1", Some(grant_b.expose()), "").await;
+        assert!(saved_b.contains("hello from B") && !saved_b.contains("hello from A"), "{saved_b}");
     }
 }
