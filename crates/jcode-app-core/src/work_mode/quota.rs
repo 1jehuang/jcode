@@ -1,9 +1,10 @@
 //! Quota, rate-limit, cooldown, and shared-account availability tracking.
-use jcode_provider_core::{ModelRoute, RouteSelection, RuntimeKey};
+use jcode_provider_core::{ModelRoute, ModelRouteApiMethod, RouteSelection, RuntimeKey};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::State;
+use crate::usage::{self, AccountUsageSnapshot, MultiAccountProviderKind};
 
 pub(super) const SHORT_COOLDOWN_FALLBACK_SECS: u64 = 15;
 pub(super) const DEFAULT_RATE_LIMIT_COOLDOWN_SECS: u64 = 30;
@@ -111,6 +112,90 @@ pub(super) fn shared_quota_group(route: &ModelRoute) -> String {
             .unwrap_or_else(|| method),
         _ => method,
     }
+}
+
+/// Read observed quota for the exact saved account without scheduling a probe.
+pub(super) fn worker_quota_utilization(route: &ModelRoute) -> Option<f32> {
+    let label = jcode_provider_core::oauth_account_label(&route.api_method)?;
+    let provider = match route.api_method_kind() {
+        ModelRouteApiMethod::ClaudeOAuth => MultiAccountProviderKind::Anthropic,
+        ModelRouteApiMethod::OpenAIOAuth => MultiAccountProviderKind::OpenAI,
+        _ => return None,
+    };
+    match usage::cached_account_usage_snapshot(provider, label) {
+        Some(snapshot) => snapshot_utilization(provider, &route.model, &snapshot),
+        None => usage::account_known_exhausted(provider, label).then_some(1.0),
+    }
+}
+
+fn snapshot_utilization(
+    provider: MultiAccountProviderKind,
+    model: &str,
+    snapshot: &AccountUsageSnapshot,
+) -> Option<f32> {
+    let now = chrono::Utc::now();
+    let window_open = |reset: Option<&str>| {
+        reset.is_none_or(|reset| {
+            chrono::DateTime::parse_from_rfc3339(reset).is_ok_and(|reset| reset > now)
+        })
+    };
+    let account_open = window_open(snapshot.resets_at.as_deref());
+    let account_ratios = [
+        (snapshot.primary_label.as_deref(), snapshot.five_hour_ratio),
+        (
+            snapshot.secondary_label.as_deref(),
+            snapshot.seven_day_ratio,
+        ),
+    ]
+    .map(|(label, ratio)| match provider {
+        // Anthropic represents omitted account windows as zero in this cache.
+        MultiAccountProviderKind::Anthropic => ratio.filter(|ratio| *ratio > 0.0),
+        MultiAccountProviderKind::OpenAI => {
+            ratio.filter(|_| label.is_some_and(is_codex_account_window))
+        }
+    });
+    if account_open
+        && snapshot.exhausted
+        && (account_ratios.iter().any(Option::is_some)
+            || (snapshot.five_hour_ratio.is_none() && snapshot.seven_day_ratio.is_none()))
+    {
+        return Some(1.0);
+    }
+
+    let model = jcode_provider_core::model_id::canonical(model);
+    let model_ratios = snapshot.additional_windows.iter().filter_map(|window| {
+        let label = window.label.to_ascii_lowercase();
+        let matches_model = match provider {
+            MultiAccountProviderKind::Anthropic => label.strip_suffix(" 7d").is_some_and(|scope| {
+                matches!(scope, "fable" | "opus" | "sonnet" | "haiku")
+                    && model.split('-').any(|segment| segment == scope)
+            }),
+            MultiAccountProviderKind::OpenAI => {
+                (label == "codex spark" || label.starts_with("codex spark ("))
+                    && model.split('-').any(|segment| segment == "spark")
+            }
+        };
+        (matches_model && window_open(window.resets_at.as_deref())).then_some(window.usage_ratio)
+    });
+    account_ratios
+        .into_iter()
+        .flatten()
+        .filter(|_| account_open)
+        .chain(model_ratios)
+        .filter(|ratio| (0.0..=1.0).contains(ratio))
+        .max_by(f32::total_cmp)
+}
+
+fn is_codex_account_window(label: &str) -> bool {
+    // The display cache can promote an additional quota to an empty primary slot.
+    let label = label.to_ascii_lowercase();
+    let label = label.strip_prefix("codex ").unwrap_or(&label);
+    matches!(label, "5h" | "7d" | "1w" | "weekly" | "monthly")
+        || ["-hour", "-day", "-second"].iter().any(|suffix| {
+            label
+                .strip_suffix(suffix)
+                .is_some_and(|duration| duration.parse::<u64>().is_ok())
+        })
 }
 
 fn contains_status_code(lower: &str, code: &str) -> bool {
@@ -566,4 +651,70 @@ pub(super) fn soonest_recoverable_cooldown_secs(
             (remaining > 0 && remaining <= SHORT_COOLDOWN_FALLBACK_SECS).then_some(remaining)
         })
         .min()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::usage::MultiAccountProviderKind::{Anthropic, OpenAI};
+
+    #[test]
+    fn worker_quota_uses_only_current_windows_for_the_selected_model() {
+        let mut snapshot = crate::usage::AccountUsageSnapshot {
+            additional_windows: vec![
+                crate::protocol::AccountUsageWindow {
+                    label: "Fable 7d".into(),
+                    usage_ratio: 0.94,
+                    resets_at: None,
+                },
+                crate::protocol::AccountUsageWindow {
+                    label: "Opus 7d".into(),
+                    usage_ratio: 0.99,
+                    resets_at: Some("2000-01-01T00:00:00Z".into()),
+                },
+            ],
+            label: "work".into(),
+            email: None,
+            exhausted: false,
+            primary_label: Some("5h".into()),
+            five_hour_ratio: Some(0.73),
+            secondary_label: Some("7d".into()),
+            seven_day_ratio: Some(0.82),
+            resets_at: None,
+            error: None,
+        };
+        assert_eq!(
+            snapshot_utilization(Anthropic, "claude-fable-5", &snapshot),
+            Some(0.94)
+        );
+        assert_eq!(
+            snapshot_utilization(Anthropic, "claude-opus-4-8", &snapshot),
+            Some(0.82)
+        );
+
+        snapshot.primary_label = Some("Monthly".into());
+        snapshot.secondary_label = Some("Code review (7d)".into());
+        snapshot.additional_windows[0].label = "Codex Spark (5h)".into();
+        assert_eq!(
+            snapshot_utilization(OpenAI, "gpt-5.6", &snapshot),
+            Some(0.73)
+        );
+        assert_eq!(
+            snapshot_utilization(OpenAI, "gpt-5.3-codex-spark", &snapshot),
+            Some(0.94)
+        );
+        snapshot.five_hour_ratio = Some(0.0);
+        assert_eq!(
+            snapshot_utilization(OpenAI, "gpt-5.6", &snapshot),
+            Some(0.0)
+        );
+
+        snapshot.exhausted = true;
+        assert_eq!(
+            snapshot_utilization(OpenAI, "gpt-5.6", &snapshot),
+            Some(1.0)
+        );
+        snapshot.resets_at = Some("2000-01-01T00:00:00Z".into());
+        assert_eq!(snapshot_utilization(OpenAI, "gpt-5.6", &snapshot), None);
+    }
 }

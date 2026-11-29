@@ -210,6 +210,9 @@ fn format_work_mode_settings_card(
         ),
         format!(": Billing\t{} · escalation {escalation}", settings.billing),
     ]);
+    lines.extend(settings.worker_substitutes.iter().map(|(source, target)| {
+        format!(": Worker substitute\t{} → {}", short_route_label(source), short_route_label(target))
+    }));
     if !has_run {
         lines.push(String::new());
         lines.push("- No Work Mode run recorded yet in this session.".to_string());
@@ -779,7 +782,8 @@ pub(super) fn execute_args(app: &mut App, args: &[String]) {
         ["routes", ..]
             | [
                 "set",
-                "lead" | "worker-pool" | "worker_pool" | "fallback-leads" | "fallback_leads",
+                "lead" | "worker-pool" | "worker_pool" | "worker-substitutes"
+                    | "worker_substitutes" | "fallback-leads" | "fallback_leads",
                 ..
             ]
     ) {

@@ -43,6 +43,13 @@ impl Agent {
         )
     }
 
+    fn user_message_with_swarm_reminder(&self, message: &str) -> String {
+        let effort = crate::work_mode::allows_legacy_swarm(&self.session.id)
+            .then(|| self.provider.reasoning_effort())
+            .flatten();
+        crate::prompt::with_swarm_user_message_reminder(message, effort.as_deref())
+    }
+
     /// Run a single turn with the given user message
     pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
         let _turn = self.claim_server_turn()?;
@@ -53,10 +60,7 @@ impl Agent {
         let input_id = self.add_message(
             Role::User,
             vec![ContentBlock::Text {
-                text: crate::prompt::with_swarm_user_message_reminder(
-                    user_message,
-                    self.provider.reasoning_effort().as_deref(),
-                ),
+                text: self.user_message_with_swarm_reminder(user_message),
                 cache_control: None,
             }],
         );
@@ -99,10 +103,7 @@ impl Agent {
         let input_id = self.add_message_with_display_role(
             Role::User,
             vec![ContentBlock::Text {
-                text: crate::prompt::with_swarm_user_message_reminder(
-                    user_message,
-                    self.provider.reasoning_effort().as_deref(),
-                ),
+                text: self.user_message_with_swarm_reminder(user_message),
                 cache_control: None,
             }],
             display_role,
@@ -362,10 +363,7 @@ impl Agent {
         let text = if continues_turn {
             user_message.to_string()
         } else {
-            crate::prompt::with_swarm_user_message_reminder(
-                user_message,
-                self.provider.reasoning_effort().as_deref(),
-            )
+            self.user_message_with_swarm_reminder(user_message)
         };
         blocks.push(ContentBlock::Text {
             text,
@@ -571,9 +569,10 @@ impl Agent {
         if self.session.is_canary {
             self.registry.register_selfdev_tools().await;
         }
+        let allow_swarm = crate::work_mode::allows_legacy_swarm(&self.session.id);
         let tools = match &self.locked_tools {
-            Some(tools) => tools.clone(),
-            None => self.build_filtered_tool_definitions().await,
+            Some(tools) if self.locked_tools_allow_swarm == allow_swarm => tools.clone(),
+            _ => self.build_filtered_tool_definitions(allow_swarm).await,
         };
         let prompt = self.build_system_prompt_split(None);
         self.provider.prewarm(&tools, &prompt.static_part).await;
@@ -602,8 +601,13 @@ impl Agent {
             self.cache_tracker.reset();
             self.kv_cache_monitor.reset();
         }
+        let allow_swarm = crate::work_mode::allows_legacy_swarm(&self.session.id);
+        if self.locked_tools.is_some() && self.locked_tools_allow_swarm != allow_swarm {
+            self.invalidate_sdk_tools();
+        }
+        self.locked_tools_allow_swarm = allow_swarm;
         if native {
-            return self.native_deferred_tool_definitions().await;
+            return self.native_deferred_tool_definitions(allow_swarm).await;
         }
 
         // Return locked tools if available (prevents cache invalidation from
@@ -663,7 +667,7 @@ impl Agent {
             }
         }
 
-        let tools = self.build_filtered_tool_definitions().await;
+        let tools = self.build_filtered_tool_definitions(allow_swarm).await;
 
         // Lock the tool list to prevent cache invalidation when more tools
         // arrive asynchronously mid-session.
@@ -700,8 +704,8 @@ impl Agent {
     /// definitions are appended as deferred on every turn from the live
     /// registry. They never enter the cached prefix, so adding, removing, or
     /// reconnecting servers costs no prompt-cache miss.
-    async fn native_deferred_tool_definitions(&mut self) -> Vec<ToolDefinition> {
-        let current = self.build_filtered_tool_definitions().await;
+    async fn native_deferred_tool_definitions(&mut self, allow_swarm: bool) -> Vec<ToolDefinition> {
+        let current = self.build_filtered_tool_definitions(allow_swarm).await;
         let eager = match &self.locked_tools {
             // A snapshot locked before switching to the native path may still
             // carry eager MCP definitions; keep them eager for cache stability
@@ -731,20 +735,24 @@ impl Agent {
 
     /// Build the agent's tool definitions from the registry, applying the
     /// session's `allowed_tools`, `disabled_tools`, and self-dev filters.
-    async fn build_filtered_tool_definitions(&self) -> Vec<ToolDefinition> {
-        self.build_filtered_tool_definitions_with(true).await
+    async fn build_filtered_tool_definitions(&self, allow_swarm: bool) -> Vec<ToolDefinition> {
+        self.build_filtered_tool_definitions_with(true, allow_swarm)
+            .await
     }
 
     /// Filtered definitions before MCP exposure: includes per-server
     /// `mcp__*` definitions (with policy filters applied) even when the
     /// provider sees only the fixed search/call surface.
     pub(super) async fn build_filtered_tool_definitions_raw(&self) -> Vec<ToolDefinition> {
-        self.build_filtered_tool_definitions_with(false).await
+        let allow_swarm = crate::work_mode::allows_legacy_swarm(&self.session.id);
+        self.build_filtered_tool_definitions_with(false, allow_swarm)
+            .await
     }
 
     async fn build_filtered_tool_definitions_with(
         &self,
         apply_mcp_exposure: bool,
+        allow_swarm: bool,
     ) -> Vec<ToolDefinition> {
         let sdk = crate::tool::sdk::config(&self.session.id);
         let enabled = sdk
@@ -754,7 +762,6 @@ impl Agent {
         let allowed = enabled.as_ref().or(self.allowed_tools.as_ref());
         let mut tools = self.registry.definitions(allowed).await;
         let adaptive = crate::work_mode::active(&self.session.id).is_some();
-        let allow_swarm = crate::work_mode::allows_legacy_swarm(&self.session.id);
         tools.retain(|tool| {
             (adaptive || tool.name != "work_mode")
                 && (allow_swarm || tool.name != "swarm")
@@ -1160,7 +1167,8 @@ impl Agent {
         if self.session.is_canary {
             self.registry.register_selfdev_tools().await;
         }
-        self.build_filtered_tool_definitions().await
+        let allow_swarm = crate::work_mode::allows_legacy_swarm(&self.session.id);
+        self.build_filtered_tool_definitions(allow_swarm).await
     }
 
     pub async fn execute_tool(

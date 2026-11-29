@@ -2,6 +2,8 @@ use super::*;
 use futures::FutureExt;
 use tokio::sync::oneshot;
 
+const WORKER_QUOTA_SWITCH_AT: f32 = 0.95;
+
 struct Job {
     id: String,
     route: ModelRoute,
@@ -9,6 +11,7 @@ struct Job {
     snapshot: Snapshot,
     request: String,
     token_budget: Option<u64>,
+    quota_switch: Option<String>,
 }
 
 pub(super) fn is_limit_error(error: &str) -> bool {
@@ -148,6 +151,11 @@ impl Turn {
                     if current_route != selected_route {
                         state.escalations += 1;
                     }
+                    if let Some(reason) = &job.quota_switch {
+                        state.fallback_events.push(format!(
+                            "Task '{id}': {current_route} -> {selected_route} ({reason})"
+                        ));
+                    }
                     let task = state.tasks.get_mut(&id).expect("task came from map");
                     if task.route != selected_route {
                         task.reassigned_from = Some(task.route.clone());
@@ -249,12 +257,14 @@ impl Turn {
         ensure!(token_budget.is_none_or(|budget| input_bound < budget), "Worker token budget is too small for the snapshot; narrow it or implement directly");
 
         let now = quota::now_unix_secs();
+        let primary = routing::catalog_route(&self.routes, &task.route)
+            .context("Previous Worker route is missing from the catalog")?;
+        let primary_pressure = quota::worker_quota_utilization(primary);
+        let near_limit = primary_pressure.is_some_and(|used| used > WORKER_QUOTA_SWITCH_AT);
+        let exhausted = primary_pressure == Some(1.0);
+        let primary_group = quota::shared_quota_group(primary);
         let mut candidates = Vec::new();
-        if let Ok(primary) = routing::resolve(&self.routes, &task.route, self.config.billing)
-            && quota::is_route_blocked(state, &primary, now).is_none()
-        {
-            candidates.push(primary);
-        }
+        let mut other_substitutes = Vec::new();
         for candidate in routing::fallback_worker_candidates(
             &self.config,
             &self.routes,
@@ -264,12 +274,34 @@ impl Turn {
             contract.complexity,
             Some(input_bound),
         ) {
-            let sel = routing::selector(&candidate);
-            if !candidates.iter().any(|existing| routing::selector(existing) == sel) {
+            if routing::selector(&candidate) == task.route
+                || !routing::preserves_worker_quality(&self.config, primary, &candidate)
+            {
+                continue;
+            }
+            let pressure = quota::worker_quota_utilization(&candidate);
+            if pressure.is_some_and(|used| used > WORKER_QUOTA_SWITCH_AT) {
+                continue;
+            }
+            if near_limit && pressure.is_some() && quota::shared_quota_group(&candidate) != primary_group {
                 candidates.push(candidate);
+            } else {
+                other_substitutes.push(candidate);
             }
         }
-        ensure!(!candidates.is_empty(), "No eligible non-limited Worker route is available");
+        candidates.sort_by_key(|candidate| candidate.model != primary.model);
+        other_substitutes.sort_by_key(|candidate| candidate.model != primary.model);
+        if !exhausted
+            && routing::check(primary, self.config.billing).is_ok()
+            && quota::is_route_blocked(state, primary, now).is_none()
+        {
+            candidates.push(primary.clone());
+        }
+        candidates.extend(other_substitutes);
+        if candidates.is_empty() && exhausted {
+            bail!("Worker quota exceeded on the selected route and no quality-preserving replacement is available");
+        }
+        ensure!(!candidates.is_empty(), "No eligible non-limited Worker route preserves the selected model's quality");
 
         let mut last_error = None;
         for route in candidates {
@@ -283,6 +315,9 @@ impl Turn {
                         ));
                         continue;
                     }
+                    let quota_switch = primary_pressure
+                        .filter(|used| *used > WORKER_QUOTA_SWITCH_AT && routing::selector(&route) != task.route)
+                        .map(|used| format!("measured quota remaining {:.1}%", (1.0 - used) * 100.0));
                     return Ok(Job {
                         id: contract.id.clone(),
                         route,
@@ -290,6 +325,7 @@ impl Turn {
                         snapshot,
                         request,
                         token_budget,
+                        quota_switch,
                     });
                 }
                 Err(error) => last_error = Some(error),
@@ -431,7 +467,11 @@ impl Turn {
                                     min_ctx,
                                 )
                                 .into_iter()
-                                .next()
+                                .filter(|candidate| {
+                                    routing::preserves_worker_quality(&self.config, route, candidate)
+                                        && quota::worker_quota_utilization(candidate).is_none_or(|used| used <= WORKER_QUOTA_SWITCH_AT)
+                                })
+                                .min_by_key(|candidate| candidate.model != route.model)
                             } else {
                                 None
                             };
@@ -480,7 +520,7 @@ impl Turn {
                                     &mut state,
                                     id,
                                     format!(
-                                        "Worker hit {} on [{tried}]{split_hint}; handed to Lead ({})",
+                                        "Worker hit {} on [{tried}]{split_hint}; no eligible quality-preserving retry remained, handed to Lead ({})",
                                         classification.kind.label(),
                                         classification.summary
                                     ),

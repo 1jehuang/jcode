@@ -47,6 +47,7 @@ impl Agent {
         let old_persisted_resume = self.session.provider_session_id.clone();
         let old_tools = self.locked_tools.take();
         let old_deferred = self.locked_tools_native_deferred;
+        let old_allow_swarm = self.locked_tools_allow_swarm;
         let old_late_resolved = self.mcp_late_register_resolved;
         self.refresh_compaction_budget();
 
@@ -108,6 +109,7 @@ impl Agent {
         self.session.provider_session_id = old_persisted_resume;
         self.locked_tools = old_tools;
         self.locked_tools_native_deferred = old_deferred;
+        self.locked_tools_allow_swarm = old_allow_swarm;
         self.mcp_late_register_resolved = old_late_resolved;
         self.refresh_compaction_budget();
         match execution {

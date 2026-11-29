@@ -906,6 +906,10 @@ impl App {
                         "clear | <route> [<route> …]".into(),
                     ),
                     (
+                        format!("{base} set worker-substitutes "),
+                        "<source-route> <replacement-route> … | clear".into(),
+                    ),
+                    (
                         format!("{base} set fallback-leads "),
                         "clear | <route> [<route> …]".into(),
                     ),

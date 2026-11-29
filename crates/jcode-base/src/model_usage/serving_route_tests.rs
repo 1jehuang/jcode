@@ -13,6 +13,7 @@ struct Probe {
     display: String,
     model: String,
     credential: Option<ResolvedCredential>,
+    account: Option<String>,
     pin: Option<String>,
     routes: Vec<ModelRoute>,
     calls: Arc<AtomicUsize>,
@@ -39,6 +40,9 @@ impl Provider for Probe {
     }
     fn active_resolved_credential(&self) -> Option<ResolvedCredential> {
         self.credential
+    }
+    fn serving_oauth_account_label(&self) -> Option<String> {
+        self.account.clone()
     }
     fn explicit_provider_pin_for_current_model(&self) -> Option<String> {
         self.pin.clone()
@@ -117,6 +121,7 @@ fn probe() -> Probe {
         display: "OpenRouter".into(),
         model: "gpt-5.4".into(),
         credential: None,
+        account: None,
         pin: None,
         routes: vec![],
         calls: Arc::new(AtomicUsize::new(0)),
@@ -253,6 +258,40 @@ fn exact_parity_aliases_pins_models_credentials_and_ambiguity() {
         2,
         "discovery stays live"
     );
+}
+
+#[test]
+fn named_oauth_routes_preserve_the_serving_account() {
+    let mut p = probe();
+    p.name = "OpenAI".into();
+    p.display = p.name.clone();
+    p.credential = Some(ResolvedCredential::Oauth);
+    p.routes = vec![
+        row(&p.model, "OpenAI", "openai-oauth@personal"),
+        row(&p.model, "OpenAI", "openai-oauth@work"),
+        row(&p.model, "OpenAI", "openai-api-key"),
+    ];
+
+    let saved_method = "openai-oauth@work";
+    let route = serving_route(&p, Some(saved_method)).expect("selected OAuth account route");
+    assert_eq!(route.api_method, saved_method);
+
+    p.account = Some("personal".into());
+    let route = serving_route(&p, Some(saved_method)).expect("live OAuth account route");
+    assert_eq!(route.api_method, "openai-oauth@personal");
+    p.routes.remove(0);
+    assert!(serving_route(&p, Some(saved_method)).is_none());
+
+    p.routes[0] = row(&p.model, "OpenAI", "openai-oauth");
+    assert!(serving_route(&p, None).is_none());
+
+    p.account = None;
+    assert!(serving_route(&p, Some("openai-oauth@missing")).is_none());
+    assert_eq!(serving_route(&p, None).unwrap().api_method, "openai-oauth");
+
+    p.credential = Some(ResolvedCredential::ApiKey);
+    let route = serving_route(&p, Some(saved_method)).expect("live API-key route");
+    assert_eq!(route.api_method, "openai-api-key");
 }
 
 /// The live Antigravity catalog publishes `api_method = "https"`. The expected

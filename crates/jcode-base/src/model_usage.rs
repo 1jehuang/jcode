@@ -337,6 +337,8 @@ pub fn enrich_routes(routes: &mut [ModelRoute]) {
 /// and explicit OpenRouter pins. Ambiguous identities remain unrecorded rather
 /// than crediting an unrelated route.
 pub fn serving_route(provider: &dyn Provider, selected_method: Option<&str>) -> Option<ModelRoute> {
+    use jcode_provider_core::oauth_account_label;
+
     let model = provider.model();
     let display = provider.display_name();
     let provider_name = jcode_provider_core::normalize_model_route_provider_label(provider.name());
@@ -387,6 +389,27 @@ pub fn serving_route(provider: &dyn Provider, selected_method: Option<&str>) -> 
     {
         let method = ModelRouteApiMethod::parse(method);
         candidates.retain(|route| route.api_method_kind() == method);
+    }
+    let selected_account = selected_method.and_then(oauth_account_label);
+    let has_oauth_route = candidates.iter().any(|route| {
+        matches!(
+            route.api_method_kind(),
+            ModelRouteApiMethod::OpenAIOAuth | ModelRouteApiMethod::ClaudeOAuth
+        )
+    });
+    if has_oauth_route {
+        let serving_account = provider.serving_oauth_account_label();
+        let selected_kind = selected_method.map(ModelRouteApiMethod::parse);
+        candidates.retain(|route| {
+            let kind = route.api_method_kind();
+            if !matches!(kind, ModelRouteApiMethod::OpenAIOAuth | ModelRouteApiMethod::ClaudeOAuth) {
+                return true;
+            }
+            let account = serving_account.as_deref().or_else(|| {
+                selected_account.filter(|_| selected_kind.as_ref() == Some(&kind))
+            });
+            account.is_none_or(|label| oauth_account_label(&route.api_method) == Some(label))
+        });
     }
     (candidates.len() == 1).then(|| candidates.remove(0))
 }

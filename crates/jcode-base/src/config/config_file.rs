@@ -85,6 +85,25 @@ mod work_mode_tests {
     }
 
     #[test]
+    fn worker_substitutes_round_trip_in_inline_config() {
+        let routes: [String; 2] = ["openai-oauth@a::gpt-5.4".into(), "openai-oauth@b::gpt-5.5".into()];
+        let (updated, _) = Config::work_mode_config_edit(
+            "agents = { work_mode = { mode = 'multi' }, swarm_model = 'legacy' }\n",
+            &["set", "worker-substitutes", &routes[0], &routes[1]],
+            &routes,
+        ).unwrap();
+        let updated = updated.unwrap();
+        let config = toml::from_str::<Config>(&updated).unwrap();
+        assert_eq!(config.agents.work_mode.worker_substitutes, [(routes[0].clone(), routes[1].clone())]);
+        assert_eq!(config.agents.swarm_model.as_deref(), Some("legacy"));
+        let (cleared, _) = Config::work_mode_config_edit(
+            &updated, &["set", "worker-substitutes", &routes[0], "clear"], &[],
+        ).unwrap();
+        let config = toml::from_str::<Config>(&cleared.unwrap()).unwrap();
+        assert!(config.agents.work_mode.worker_substitutes.is_empty());
+    }
+
+    #[test]
     fn default_file_documents_legacy_work_mode() {
         let config: Config = toml::from_str(&Config::default_config_file_contents()).unwrap();
         assert_eq!(config.agents.work_mode, WorkModeConfig::default());

@@ -424,7 +424,7 @@ fn gate_detail(status: &str, exit: Option<i64>, background: Option<&str>) -> Str
 
 pub(crate) async fn runtime_command(session: &str, provider: &dyn Provider, args: &[String]) -> Result<(Value, String)> {
     let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-    let selectors = if matches!(args.as_slice(), ["routes", ..] | ["set", "lead" | "worker-pool" | "worker_pool" | "fallback-leads" | "fallback_leads", ..]) {
+    let selectors = if matches!(args.as_slice(), ["routes", ..] | ["set", "lead" | "worker-pool" | "worker_pool" | "worker-substitutes" | "worker_substitutes" | "fallback-leads" | "fallback_leads", ..]) {
         crate::config::Config::work_mode_catalog_selectors(&provider.model_routes())
     } else { Vec::new() };
     let mut message = crate::config::Config::work_mode_command(&args, &selectors)?;
@@ -1112,7 +1112,7 @@ impl Tool for WorkModeTool {
     fn parameters_schema(&self) -> Value {
         json!({"type":"object", "properties":{
             "action":{"type":"string","enum":["status","assess","plan","delegate","wait","inspect","review","integrate","retry","cancel","finish","activity"]},
-            "id":{"type":"string"},"route":{"type":"string","description":"Exact authorized model route"},
+            "id":{"type":"string"},"route":{"type":"string","description":"Exact model route; omit to auto-pick the cheapest usable band and its best model"},
             "decision":{"type":"string","enum":["approve","needs_changes"]},"note":{"type":"string"},
             "activity":{"type":"string","enum":["planning","coding","reviewing","integrating","verifying"]},
             "checkpoint":{"type":"string","enum":["initial_assessment","decomposition_completed","unexpected_complexity","worker_failure","quota_exhaustion","task_completion","failed_verification","scope_change"]},

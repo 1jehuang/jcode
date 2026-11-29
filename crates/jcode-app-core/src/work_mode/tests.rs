@@ -28,6 +28,10 @@ fn config(mode: WorkMode) -> WorkModeConfig {
     config
 }
 
+fn approve_worker_substitute(config: &mut WorkModeConfig, from: &ModelRoute, to: &ModelRoute) {
+    config.worker_substitutes.push((routing::selector(from), routing::selector(to)));
+}
+
 fn catalog() -> Vec<ModelRoute> {
     vec![route("lead", "openai-api-key", true, Some(1)), route("cheap", "openai-api-key", true, Some(0))]
 }
@@ -323,8 +327,151 @@ fn worker_routing_prefers_authorized_costs_without_fabricating_capability() {
     let same = super::routing::worker_route(&config, &routes, &lead, &state, None, Some("openai-api-key::openai-api:cheap"), 2).unwrap();
     assert_eq!(super::routing::selector(&same), "openai-api-key::openai-api:cheap");
     config.allow_escalation = true;
+    let cheap = catalog().pop().unwrap();
+    approve_worker_substitute(&mut config, &cheap, &lead);
     let escalated = super::routing::worker_route(&config, &routes, &lead, &state, Some("openai-api-key::openai-api:lead"), Some("openai-api-key::openai-api:cheap"), 2).unwrap();
     assert_eq!(super::routing::selector(&escalated), "openai-api-key::openai-api:lead");
+}
+
+#[test]
+fn worker_value_compares_trusted_prices_for_equally_reviewed_routes() {
+    let lead = route("lead", "claude-oauth", true, None);
+    let costly = route("costly", "openai-api-key", true, Some(1_000_000));
+    let better_value = route("better-value", "openai-api-key", true, Some(200_000));
+    let mut uncertain = route("uncertain-price", "openai-api-key", true, Some(0));
+    uncertain.cheapness.as_mut().unwrap().confidence = RouteCostConfidence::Medium;
+    let routes = [lead.clone(), costly, uncertain, better_value.clone()];
+    let mut cfg = config(WorkMode::Multi);
+    cfg.profile = crate::config::WorkProfile::Quality;
+    let selected = routing::worker_route(&cfg, &routes, &lead, &State::default(), None, None, 3).unwrap();
+    assert_eq!(selected, better_value);
+
+    cfg.profile = crate::config::WorkProfile::Balanced;
+    let selected = routing::worker_route(&cfg, &routes, &lead, &State::default(), None, None, 2).unwrap();
+    assert_eq!(selected, better_value);
+}
+
+#[test]
+fn worker_value_uses_lead_accepted_work_at_comparable_complexity() {
+    let lead = route("lead", "claude-oauth", true, None);
+    // Same doubling price band (~$0.006 reference cost) so comparable quality
+    // evidence decides instead of the cheaper route winning outright.
+    let proven = route("proven", "openai-api-key", true, Some(210_000));
+    let economical = route("economical", "openai-api-key", true, Some(200_000));
+    let routes = [lead.clone(), economical.clone(), proven.clone()];
+    let cfg = config(WorkMode::Multi);
+    let mut state = State::default();
+    for (id, outcome, worker) in [
+        ("done", TaskStatus::Completed, &proven),
+        ("unreviewed", TaskStatus::AwaitingReview, &economical),
+    ] {
+        let worker = routing::selector(worker);
+        let mut task = make_task(contract(id, &[], 3), &worker);
+        task.status = outcome;
+        task.last_attempt_route = Some(worker);
+        state.tasks.insert(id.into(), task);
+    }
+
+    let complex = routing::worker_route(&cfg, &routes, &lead, &state, None, None, 3).unwrap();
+    assert_eq!(complex, proven);
+    let simpler = routing::worker_route(&cfg, &routes, &lead, &state, None, None, 2).unwrap();
+    assert_eq!(simpler, economical);
+    state.tasks.get_mut("unreviewed").unwrap().status = TaskStatus::Completed;
+    let integrated = routing::worker_route(&cfg, &routes, &lead, &state, None, None, 3).unwrap();
+    assert_eq!(integrated, economical);
+}
+
+#[test]
+fn worker_value_prefers_a_cheaper_band_over_an_idle_pricier_route() {
+    let lead = route("lead", "claude-oauth", true, None);
+    let cheap = route("claude-sonnet-4-6", "anthropic-api-key", true, Some(200_000));
+    let costly = route("claude-opus-5-5", "anthropic-api-key", true, Some(1_500_000));
+    let routes = [lead.clone(), cheap.clone(), costly.clone()];
+    let cfg = config(WorkMode::Multi);
+    let mut state = State::default();
+    let mut busy = make_task(contract("busy", &[], 3), &routing::selector(&cheap));
+    busy.in_flight = true;
+    state.tasks.insert("busy".into(), busy);
+
+    // Load never outranks price: the cheaper band wins even while it is busy.
+    let selected = routing::worker_route(&cfg, &routes, &lead, &state, None, None, 3).unwrap();
+    assert_eq!(selected, cheap);
+}
+
+#[test]
+fn worker_selection_picks_a_cheaper_other_vendor_over_a_curated_flagship() {
+    let lead = route("lead", "claude-oauth", true, None);
+    let curated = route("claude-opus-5-5", "anthropic-api-key", true, Some(1_500_000));
+    let other = route("acme/model-3.0", "openrouter", true, Some(150_000));
+    let routes = [lead.clone(), curated, other.clone()];
+    let cfg = config(WorkMode::Multi);
+
+    let selected = routing::worker_route(&cfg, &routes, &lead, &State::default(), None, None, 3).unwrap();
+    assert_eq!(selected, other);
+}
+
+#[test]
+fn worker_selection_takes_the_cheapest_capable_band_over_a_pricier_flagship() {
+    let lead = route("lead", "claude-oauth", true, None);
+    let flagship = route("claude-opus-5-5", "anthropic-api-key", true, Some(1_500_000));
+    let economical = route("claude-sonnet-4-6", "anthropic-api-key", true, Some(300_000));
+    let routes = [lead.clone(), flagship, economical.clone()];
+    let cfg = config(WorkMode::Multi);
+
+    let selected = routing::worker_route(&cfg, &routes, &lead, &State::default(), None, None, 3).unwrap();
+    assert_eq!(selected, economical);
+}
+
+#[test]
+fn worker_selection_prefers_capability_within_one_price_band() {
+    let lead = route("lead", "claude-oauth", true, None);
+    let flagship = route("claude-opus-5-5", "anthropic-api-key", true, Some(300_000));
+    let older = route("claude-sonnet-4-6", "anthropic-api-key", true, Some(280_000));
+    let routes = [lead.clone(), older, flagship.clone()];
+    let cfg = config(WorkMode::Multi);
+
+    let selected = routing::worker_route(&cfg, &routes, &lead, &State::default(), None, None, 3).unwrap();
+    assert_eq!(selected, flagship);
+}
+
+#[test]
+fn worker_selection_prefers_a_vendors_newest_generation_in_one_band() {
+    let lead = route("lead", "claude-oauth", true, None);
+    let older = route("acme/model-2.0", "openrouter", true, Some(100_000));
+    let newer = route("acme/model-3.0", "openrouter", true, Some(100_000));
+    let routes = [lead.clone(), older, newer.clone()];
+    let cfg = config(WorkMode::Multi);
+
+    let selected = routing::worker_route(&cfg, &routes, &lead, &State::default(), None, None, 2).unwrap();
+    assert_eq!(selected, newer);
+}
+
+#[test]
+fn worker_selection_skips_light_models_unless_the_lead_names_one() {
+    let lead = route("lead", "claude-oauth", true, None);
+    let light = route("gpt-5-mini", "openai-api-key", true, Some(1));
+    let strong = route("gpt-5.4", "openai-api-key", true, Some(1_000_000));
+    let routes = [lead.clone(), light.clone(), strong.clone()];
+    let cfg = config(WorkMode::Multi);
+
+    let selected = routing::worker_route(&cfg, &routes, &lead, &State::default(), None, None, 2).unwrap();
+    assert_eq!(selected, strong);
+
+    let only_light = [lead.clone(), light.clone()];
+    let fallback = routing::worker_route(&cfg, &only_light, &lead, &State::default(), None, None, 2).unwrap();
+    assert_eq!(routing::selector(&fallback), routing::selector(&lead));
+
+    let explicit = routing::worker_route(
+        &cfg,
+        &routes,
+        &lead,
+        &State::default(),
+        Some("openai-api-key::openai-api:gpt-5-mini"),
+        None,
+        2,
+    )
+    .unwrap();
+    assert_eq!(explicit, light);
 }
 
 #[test]
@@ -422,6 +569,7 @@ fn worker_lane_requests_are_detected_in_nested_todos() {
 #[cfg(unix)]
 #[tokio::test]
 async fn real_bash_gate_reports_background_failure_and_resumes() {
+    let _env = crate::storage::lock_test_env();
     let repo = init_temp_git_repo(&[("ready.txt", "no\n")]);
     let route = route("lead", "openai-api-key", true, None);
     let mock = Arc::new(MockWorkProvider::new(vec![route.clone()], &route));
@@ -536,6 +684,91 @@ fn shared_quota_exhaustion_blocks_sibling_models_on_same_account_only() {
 }
 
 #[tokio::test]
+async fn near_quota_switches_only_below_five_percent_to_an_eligible_substitute() {
+    let _env = crate::storage::lock_test_env();
+    struct ResetQuota;
+    impl Drop for ResetQuota {
+        fn drop(&mut self) {
+            crate::usage::clear_remote_account_usage();
+        }
+    }
+    let _reset = ResetQuota;
+    let limit = |label: &str, ratio| crate::protocol::AccountUsageSnapshot {
+        additional_windows: vec![],
+        label: label.into(),
+        email: None,
+        exhausted: false,
+        primary_label: Some("5h".into()),
+        five_hour_ratio: Some(ratio),
+        secondary_label: None,
+        seven_day_ratio: None,
+        resets_at: None,
+        error: None,
+        banked_resets: None,
+        banked_expires_at: None,
+        banked_next_at: None,
+    };
+    let lead = route("lead", "claude-oauth", true, None);
+    let primary = route("gpt-5.4", "openai-oauth@quota-primary", true, None);
+    let same_model = route("gpt-5.4", "openai-oauth@quota-spare", true, None);
+    let approved = route("gpt-5.5", "openai-oauth@quota-upgrade", true, None);
+    let unapproved = route("gpt-5.4-mini", "openai-oauth@quota-cheap", true, Some(0));
+
+    for (pressure, spare_pressure, approve_upgrade, expected) in [
+        (0.95, 0.20, true, &primary),
+        (0.951, 0.20, true, &same_model),
+        (0.97, 0.98, true, &approved),
+        (0.97, 0.98, false, &primary),
+    ] {
+        crate::usage::set_remote_account_usage(vec![], vec![
+            limit("quota-primary", pressure),
+            limit("quota-spare", spare_pressure),
+            limit("quota-upgrade", 0.1),
+            limit("quota-cheap", 0.05),
+        ]);
+        let repo = init_temp_git_repo(&[("value.txt", "before\n")]);
+        let routes = vec![lead.clone(), primary.clone(), same_model.clone(), approved.clone(), unapproved.clone()];
+        let mock = Arc::new(MockWorkProvider::new(routes, &lead));
+        mock.push_reply(expected, MockReply::Success {
+            text: json!({
+                "summary": "Updated value",
+                "edits": [{"path": "value.txt", "old": "before", "new": "after"}],
+                "unresolved": [], "risks": [], "status": "proposed"
+            }).to_string(),
+            input_tokens: 100,
+            output_tokens: 20,
+        });
+        let mut cfg = config(WorkMode::Multi);
+        cfg.lead = Some(routing::selector(&lead));
+        if approve_upgrade {
+            approve_worker_substitute(&mut cfg, &primary, &approved);
+        }
+        let session = format!("test-proactive-quota-{}", uuid::Uuid::new_v4());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (turn, _) = Turn::begin(&session, cfg, mock.clone(), None, Some(repo.path()), tx).unwrap();
+        let task = contract("edit", &["value.txt"], 2);
+        turn.execute(json!({
+            "action": "delegate", "route": routing::selector(&primary), "contract": task,
+            "gates": [{"id": "tests", "command": "true"}]
+        }), "delegate").await.unwrap();
+        for _ in 0..40 {
+            if !turn.run.lock().tasks["edit"].in_flight { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let status = turn.run.lock().status();
+        let calls = mock.seen_requests.lock().unwrap();
+        assert_eq!(calls.iter().map(|(route, _)| route.clone()).collect::<Vec<_>>(), [routing::selector(expected)]);
+        assert_eq!(status["tasks"][0]["state"], "awaiting_review");
+        assert_eq!(status["worker_attempts"], 1);
+        assert_eq!(status["handoff_count"], 0);
+        assert_eq!(status["quality_gates"][0]["status"], "unverified");
+        let switched = expected.model != primary.model || expected.api_method != primary.api_method;
+        assert_eq!(status["fallback_events"].as_array().unwrap().len(), usize::from(switched));
+        let _ = std::fs::remove_file(state_path(&session).unwrap());
+    }
+}
+
+#[tokio::test]
 async fn cross_provider_worker_failover_preserves_progress_and_enforces_gates() {
     let repo = init_temp_git_repo(&[("src/lib.rs", "pub fn add(a: i32, b: i32) -> i32 { 0 }\n")]);
     let lead_route = route("claude-opus-4-6", "claude-oauth", true, None);
@@ -574,6 +807,9 @@ async fn cross_provider_worker_failover_preserves_progress_and_enforces_gates() 
         super::routing::selector(&worker_b),
         super::routing::selector(&worker_c),
     ];
+
+    approve_worker_substitute(&mut cfg, &worker_a, &worker_b);
+    approve_worker_substitute(&mut cfg, &worker_b, &worker_c);
 
     let session_id = format!("test-failover-{}", uuid::Uuid::new_v4());
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -652,7 +888,8 @@ async fn all_models_unavailable_hands_to_lead_and_budget_bounds_recovery() {
     let repo = init_temp_git_repo(&[("src/lib.rs", "pub fn f() -> i32 { 0 }\n")]);
     let lead_route = route("claude-opus-4-6", "claude-oauth", true, None);
     let worker_a = route("gpt-5.4", "openai-oauth", true, None);
-    let routes = vec![lead_route.clone(), worker_a.clone()];
+    let cheaper = route("gpt-5.4-mini", "openai-api-key", true, Some(0));
+    let routes = vec![lead_route.clone(), worker_a.clone(), cheaper.clone()];
 
     let mock = Arc::new(MockWorkProvider::new(routes.clone(), &lead_route));
     mock.push_reply(&worker_a, MockReply::Fail("402 insufficient credit balance".into()));
@@ -660,12 +897,12 @@ async fn all_models_unavailable_hands_to_lead_and_budget_bounds_recovery() {
 
     let mut cfg = config(WorkMode::Multi);
     cfg.lead = Some(super::routing::selector(&lead_route));
-    cfg.worker_pool = vec![super::routing::selector(&worker_a)];
+    cfg.worker_pool = vec![routing::selector(&worker_a), routing::selector(&cheaper)];
     cfg.max_worker_turns = 2;
 
     let session_id = format!("test-handoff-{}", uuid::Uuid::new_v4());
     let (tx, _rx) = mpsc::unbounded_channel();
-    let (turn, _p) = Turn::begin(&session_id, cfg, mock, None, Some(repo.path()), tx).unwrap();
+    let (turn, _p) = Turn::begin(&session_id, cfg, mock.clone(), None, Some(repo.path()), tx).unwrap();
 
     turn.execute(json!({
         "action": "plan",
@@ -674,6 +911,7 @@ async fn all_models_unavailable_hands_to_lead_and_budget_bounds_recovery() {
     }), "m1").await.unwrap();
     turn.execute(json!({
         "action": "delegate",
+        "route": routing::selector(&worker_a),
         "contract": {
             "id": "t1",
             "objective": "Update f()",
@@ -697,6 +935,10 @@ async fn all_models_unavailable_hands_to_lead_and_budget_bounds_recovery() {
 
     assert_eq!(turn.run.lock().tasks["t1"].status, TaskStatus::HandedToLead);
     assert!(turn.completion_problem().await.unwrap().is_some());
+    let attempted = mock.seen_requests.lock().unwrap();
+    assert_eq!(attempted.len(), 1);
+    assert_eq!(attempted[0].0, routing::selector(&worker_a));
+    drop(attempted);
 
     // Lead implements and passes gate -> completion accepted.
     std::fs::write(repo.path().join("src/lib.rs"), "pub fn f() -> i32 { 1 }\n").unwrap();
@@ -789,6 +1031,8 @@ async fn mocked_recovery_benchmark_measures_overhead_cost_and_success_rate() {
         super::routing::selector(&limited_worker),
         super::routing::selector(&healthy_worker),
     ];
+
+    approve_worker_substitute(&mut cfg, &limited_worker, &healthy_worker);
 
     let session_id = format!("bench-mock-{}", uuid::Uuid::new_v4());
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -909,6 +1153,8 @@ async fn partial_implementation_recovery_preserves_edits_and_remaining_work() {
     cfg.allow_escalation = true;
     cfg.retries = 2;
 
+    approve_worker_substitute(&mut cfg, &worker_a, &worker_b);
+
     let session_id = format!("test-partial-{}", uuid::Uuid::new_v4());
     let (tx, _rx) = mpsc::unbounded_channel();
     let (turn, _p) = Turn::begin(&session_id, cfg, mock.clone(), None, Some(repo.path()), tx).unwrap();
@@ -966,7 +1212,9 @@ async fn multiple_workers_sharing_exhausted_account_skip_shared_bucket() {
     let routes = vec![lead_route.clone(), work_sonnet.clone(), work_opus.clone(), gemini.clone()];
 
     let mock = Arc::new(MockWorkProvider::new(routes, &lead_route));
-    mock.push_reply(&work_sonnet, MockReply::Fail("usage_limit_reached: OAuth usage exhausted".into()));
+    // Selection prefers the strongest model in the cheapest band, so Opus runs
+    // first; exhausting the shared Claude account must then skip Sonnet too.
+    mock.push_reply(&work_opus, MockReply::Fail("usage_limit_reached: OAuth usage exhausted".into()));
     mock.push_reply(
         &gemini,
         MockReply::Success {
@@ -999,6 +1247,9 @@ async fn multiple_workers_sharing_exhausted_account_skip_shared_bucket() {
     ];
     cfg.max_workers = 1; // Sequential execution so first failure establishes shared exhaustion.
 
+    approve_worker_substitute(&mut cfg, &work_sonnet, &gemini);
+    approve_worker_substitute(&mut cfg, &work_opus, &gemini);
+
     let session_id = format!("test-shared-quota-{}", uuid::Uuid::new_v4());
     let (tx, _rx) = mpsc::unbounded_channel();
     let (turn, _p) = Turn::begin(&session_id, cfg, mock.clone(), None, Some(repo.path()), tx).unwrap();
@@ -1026,9 +1277,9 @@ async fn multiple_workers_sharing_exhausted_account_skip_shared_bucket() {
 
     assert_eq!(turn.run.lock().tasks["tx"].status, TaskStatus::AwaitingReview);
     assert_eq!(turn.run.lock().tasks["ty"].status, TaskStatus::AwaitingReview);
-    // work_opus shares claude-oauth@work quota with work_sonnet, so it must NEVER be called!
+    // work_sonnet shares claude-oauth@work quota with work_opus, so it must NEVER be called!
     let seen = mock.seen_requests.lock().unwrap();
-    assert!(!seen.iter().any(|(sel, _)| sel == &super::routing::selector(&work_opus)));
+    assert!(!seen.iter().any(|(sel, _)| sel == &super::routing::selector(&work_sonnet)));
     assert!(turn.run.lock().shared_quotas["claude-oauth@work"].exhausted);
 
     let _ = std::fs::remove_file(state_path(&session_id).unwrap());
@@ -1055,6 +1306,9 @@ async fn max_handoffs_and_token_budget_bound_failover_loops() {
         super::routing::selector(&w3),
     ];
     cfg.max_handoffs = 1;
+
+    approve_worker_substitute(&mut cfg, &w1, &w2);
+    approve_worker_substitute(&mut cfg, &w2, &w3);
 
     let session_id = format!("test-bound-{}", uuid::Uuid::new_v4());
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -1136,7 +1390,7 @@ async fn worker_subagent_uses_read_tools_runs_parallel_and_emits_live_status() {
     ]);
     let lead_route = route("claude-opus-4-6", "claude-oauth", true, None);
     let worker_a = route("gpt-5.4", "openai-oauth", true, None);
-    let worker_b = route("gemini-2.5-pro", "gemini-oauth", true, None);
+    let worker_b = route("gemini-2.5-pro", "code-assist-oauth", true, None);
     let routes = vec![lead_route.clone(), worker_a.clone(), worker_b.clone()];
 
     let mock = Arc::new(MockWorkProvider::new(routes, &lead_route));
@@ -1484,6 +1738,9 @@ async fn auto_mode_dynamic_switching_and_quota_failover_preserve_progress_and_ga
     let mut cfg = config(WorkMode::Auto);
     cfg.lead = Some(super::routing::selector(&lead_route));
     cfg.retries = 0;
+
+    approve_worker_substitute(&mut cfg, &worker_a, &worker_b);
+    approve_worker_substitute(&mut cfg, &worker_b, &worker_a);
 
     let session_id = format!("test-auto-dyn-{}", uuid::Uuid::new_v4());
     let (tx, _rx) = mpsc::unbounded_channel();

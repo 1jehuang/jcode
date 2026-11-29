@@ -57,6 +57,7 @@ async fn last_user_text(effort: Option<&str>, message: &str) -> String {
 #[tokio::test]
 async fn jarvis_delegation_policy_only_changes_the_attached_root() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    crate::config::Config::work_mode_command(&["team"], &[]).unwrap();
     let provider: Arc<dyn Provider> = Arc::new(EffortProvider { effort: None });
     let registry = Registry::new(provider.clone()).await;
     let mut agent = Agent::new(provider, registry);
@@ -117,8 +118,42 @@ async fn jarvis_delegation_policy_only_changes_the_attached_root() {
 }
 
 #[tokio::test]
+async fn team_tool_snapshot_follows_work_mode() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let provider: Arc<dyn Provider> = Arc::new(EffortProvider { effort: None });
+    let registry = Registry::new(provider.clone()).await;
+    let mut agent = Agent::new(provider.clone(), registry);
+
+    for (mode, expected_swarm) in [
+        ("single", false),
+        ("team", true),
+        ("multi", false),
+        ("team", true),
+        ("single", false),
+    ] {
+        let (result, _) = crate::work_mode::runtime_command(
+            agent.session_id(),
+            provider.as_ref(),
+            &[mode.to_owned()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["settings"]["mode"], mode);
+        assert_eq!(agent.work_mode_applies(), mode == "multi");
+
+        let tools = agent.tool_definitions().await;
+        assert_eq!(
+            tools.iter().any(|tool| tool.name == "swarm"),
+            expected_swarm,
+            "cached swarm availability in {mode} mode"
+        );
+    }
+}
+
+#[tokio::test]
 async fn swarm_effort_appends_reminder_to_user_message() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    crate::config::Config::work_mode_command(&["team"], &[]).unwrap();
     let text = last_user_text(Some("swarm"), "fix the parser").await;
     assert_eq!(
         text,
@@ -127,8 +162,22 @@ async fn swarm_effort_appends_reminder_to_user_message() {
 }
 
 #[tokio::test]
+async fn swarm_effort_respects_work_mode() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for mode in ["single", "multi"] {
+        crate::config::Config::work_mode_command(&[mode], &[]).unwrap();
+        assert_eq!(
+            last_user_text(Some("swarm"), "fix the parser").await,
+            "fix the parser",
+            "swarm reminder in {mode} mode"
+        );
+    }
+}
+
+#[tokio::test]
 async fn non_swarm_effort_leaves_user_message_unchanged() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    crate::config::Config::work_mode_command(&["team"], &[]).unwrap();
     for effort in [None, Some("high"), Some("swarm-deep")] {
         assert_eq!(
             last_user_text(effort, "fix the parser").await,
@@ -155,6 +204,7 @@ async fn swarm_effort_does_not_touch_system_prompt() {
 #[tokio::test]
 async fn run_once_path_also_appends_reminder() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    crate::config::Config::work_mode_command(&["team"], &[]).unwrap();
     let provider: Arc<dyn Provider> = Arc::new(EffortProvider {
         effort: Some("swarm".into()),
     });

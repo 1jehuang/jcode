@@ -46,6 +46,8 @@ pub struct WorkModeConfig {
     /// None uses the current session route.
     pub lead: Option<String>,
     pub worker_pool: Vec<String>,
+    /// Exact source and replacement selectors approved as equivalent or better.
+    pub worker_substitutes: Vec<(String, String)>,
     pub routing: WorkRouting,
     pub max_workers: usize,
     pub direct: WorkDirect,
@@ -67,6 +69,7 @@ impl Default for WorkModeConfig {
             profile: WorkProfile::default(),
             lead: None,
             worker_pool: Vec::new(),
+            worker_substitutes: Vec::new(),
             routing: WorkRouting::default(),
             max_workers: 3,
             direct: WorkDirect::default(),
@@ -96,6 +99,7 @@ pub const WORK_MODE_HELP: &str = "\
   profile: economy | balanced | quality\n\
   lead: current | <route>\n\
   worker-pool, fallback-leads: clear | <route> [<route> …]\n\
+  worker-substitutes: clear | <source-route> <replacement-route> … | <source-route> clear\n\
   routing: automatic | manual\n\
   direct: adaptive | lead-only\n\
   dynamic-switching: true | false\n\
@@ -125,6 +129,7 @@ impl WorkModeConfig {
             "Work mode: {} · profile: {} · routing: {} · direct: {} · dynamic switching: {}\n\
              Configured lead: {} · fallback leads: {}\n\
              Configured worker pool: {}\n\
+             Approved Worker substitutes: {}\n\
              Limits: {} concurrent Workers, {} retries/task, {} max handoffs\n\
              Worker budget per Lead turn: {} total requests, {} total tokens\n\
              Billing: {} · escalation: {}",
@@ -136,6 +141,9 @@ impl WorkModeConfig {
             self.lead.as_deref().unwrap_or("current session model"),
             list(&self.fallback_leads),
             if self.worker_pool.is_empty() { "eligible catalog routes (automatic routing)".into() } else { list(&self.worker_pool) },
+            list(&self.worker_substitutes.iter().map(|(source, replacement)| {
+                format!("{source} → {replacement}")
+            }).collect::<Vec<_>>()),
             self.max_workers,
             self.retries,
             self.max_handoffs,
@@ -221,7 +229,7 @@ impl WorkModeConfig {
                 Err("Not an exact available model route. See /work-mode routes.".to_string())
             }
         };
-        let route_list = || -> Result<Vec<String>, String> {
+        let route_list = |values: &[&str]| -> Result<Vec<String>, String> {
             if values == ["clear"] {
                 return Ok(Vec::new());
             }
@@ -245,7 +253,23 @@ impl WorkModeConfig {
                     value => Some(route(value)?),
                 }
             }
-            "worker-pool" => next.worker_pool = route_list()?,
+            "worker-pool" => next.worker_pool = route_list(values)?,
+            "worker-substitutes" => match values {
+                ["clear"] => next.worker_substitutes.clear(),
+                [source, targets @ ..] if !targets.is_empty() => {
+                    next.worker_substitutes.retain(|(from, _)| from.as_str() != *source);
+                    if targets != ["clear"] {
+                        let source = route(source)?;
+                        for target in route_list(targets)? {
+                            if source == target {
+                                return Err("A Worker substitute must be a different route.".into());
+                            }
+                            next.worker_substitutes.push((source.clone(), target));
+                        }
+                    }
+                }
+                _ => return Err("Expected a source route and its approved substitutes.".into()),
+            },
             "routing" => next.routing = one()?.parse()?,
             "max-workers" => next.max_workers = integer()?,
             "direct" => next.direct = one()?.parse()?,
@@ -266,7 +290,7 @@ impl WorkModeConfig {
                 }
             }
             "billing" => next.billing = one()?.parse()?,
-            "fallback-leads" => next.fallback_leads = route_list()?,
+            "fallback-leads" => next.fallback_leads = route_list(values)?,
             "allow-escalation" => {
                 next.allow_escalation = one()?
                     .parse()
@@ -328,6 +352,26 @@ mod tests {
         assert_eq!(partial.work_mode.billing, WorkBilling::SubscriptionOnly);
         assert_eq!(partial.work_mode.max_workers, 3);
         assert_eq!(partial.work_mode.max_worker_turns, 8);
+    }
+
+    #[test]
+    fn worker_substitutes_are_directed_and_replaceable() {
+        let selectors = ["route-a".into(), "route-b".into(), "route-c".into()];
+        let mut config = WorkModeConfig::default();
+        let set = ["set", "worker-substitutes", "route-a", "route-b", "route-c"];
+        assert!(matches!(config.command(&set, &selectors), Ok(WorkModeCommandResult::Changed(_))));
+        let approved = config.clone();
+        for invalid in [
+            ["set", "worker-substitutes", "route-a", "route-a"],
+            ["set", "worker-substitutes", "route-a", "missing"],
+        ] {
+            assert!(config.command(&invalid, &selectors).is_err());
+            assert_eq!(config, approved);
+        }
+        config.command(&["set", "worker-substitutes", "route-a", "route-c"], &selectors).unwrap();
+        assert_eq!(config.worker_substitutes, [("route-a".into(), "route-c".into())]);
+        config.command(&["set", "worker-substitutes", "route-a", "clear"], &[]).unwrap();
+        assert!(config.worker_substitutes.is_empty());
     }
 
     #[test]
