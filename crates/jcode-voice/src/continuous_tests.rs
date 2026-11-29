@@ -461,7 +461,11 @@ fn speech_over_steady_background_noise_still_endpoints() {
     assert!(s.push(&vec![4000i16; 8000]).is_empty());
     assert!(s.active);
     let out = s.push(&vec![800i16; (PAUSE_MS + COMMIT_GRACE_MS + 200) * 16]);
-    assert_eq!(out.len(), 1, "utterance must end when speech returns to background noise");
+    assert_eq!(
+        out.len(),
+        1,
+        "utterance must end when speech returns to background noise"
+    );
     assert!(!s.active);
 }
 #[test]
@@ -474,7 +478,11 @@ fn brief_noise_spike_during_trailing_silence_does_not_prevent_endpoint() {
     tail.extend(vec![3000i16; 40 * 16]);
     tail.extend(vec![0i16; 800 * 16]);
     let out = s.push(&tail);
-    assert_eq!(out.len(), 1, "brief click should not reset trailing silence");
+    assert_eq!(
+        out.len(),
+        1,
+        "brief click should not reset trailing silence"
+    );
     assert!(!s.active);
 }
 #[test]
@@ -487,7 +495,10 @@ fn reset_utterance_preserves_learned_noise_floor() {
     s.reset_utterance();
     assert_eq!(s.noise_floor, floor_before);
     assert!(s.push(&vec![800i16; 16000]).is_empty());
-    assert!(!s.active, "background noise must stay idle after TTS/rotation reset");
+    assert!(
+        !s.active,
+        "background noise must stay idle after TTS/rotation reset"
+    );
 }
 #[test]
 fn conservative_gate() {
