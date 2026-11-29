@@ -23,8 +23,7 @@ async fn main() -> Result<()> {
         .parse()
         .context("invalid JCODE_PROXY_UPSTREAM")?;
     let signing_key = SecretString::new(
-        std::env::var("JCODE_PROXY_SIGNING_KEY")
-            .context("JCODE_PROXY_SIGNING_KEY is required")?,
+        std::env::var("JCODE_PROXY_SIGNING_KEY").context("JCODE_PROXY_SIGNING_KEY is required")?,
     );
 
     let vault = TenantSecretVault::new();
