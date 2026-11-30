@@ -244,6 +244,7 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
         auth_rejections: 1,
         total_worker_connections: 19,
         tenants_seen: 4,
+        resumed_on_boot: 0,
         active_workers: vec![
             WorkerSnapshot {
                 tenant_id: "jeremy".to_string(),
