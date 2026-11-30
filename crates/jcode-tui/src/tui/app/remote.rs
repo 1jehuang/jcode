@@ -1966,6 +1966,10 @@ fn handle_disconnected_key_internal(
         return Ok(());
     }
 
+    if input::handle_ctrl_alt_word_navigation(app, code, modifiers) {
+        return Ok(());
+    }
+
     if modifiers.contains(KeyModifiers::CONTROL) {
         match code {
             KeyCode::Char('c') | KeyCode::Char('d') => {

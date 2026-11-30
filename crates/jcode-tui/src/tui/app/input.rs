@@ -2165,6 +2165,27 @@ pub(super) fn delete_input_word_back(app: &mut App) {
     app.sync_model_picker_preview_from_input();
 }
 
+pub(super) fn handle_ctrl_alt_word_navigation(
+    app: &mut App,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) -> bool {
+    if modifiers != (KeyModifiers::CONTROL | KeyModifiers::ALT) {
+        return false;
+    }
+    match code {
+        KeyCode::Char('h') => {
+            app.cursor_pos = app.find_word_boundary_back();
+            true
+        }
+        KeyCode::Char('l') => {
+            app.cursor_pos = app.find_word_boundary_forward();
+            true
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn handle_alt_key(app: &mut App, code: KeyCode) -> bool {
     match code {
         // Alt/Option+Left/Right move by word, matching Alt+B / Alt+F.
@@ -2520,6 +2541,9 @@ pub(super) fn handle_pre_control_shortcuts(
         return true;
     }
     if app.handle_diff_pane_focus_key(code, modifiers) {
+        return true;
+    }
+    if handle_ctrl_alt_word_navigation(app, code, modifiers) {
         return true;
     }
     if modifiers.contains(KeyModifiers::ALT) && handle_alt_key(app, code) {
