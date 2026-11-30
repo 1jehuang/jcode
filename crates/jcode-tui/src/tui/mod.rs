@@ -2131,7 +2131,7 @@ pub(crate) fn serverless_runtime_label() -> Option<String> {
             return Some(if trimmed.to_ascii_lowercase().contains("serverless") {
                 trimmed.to_string()
             } else {
-                format!("serverless ({trimmed})")
+                format!("serverless · {trimmed}")
             });
         }
     }
@@ -2150,7 +2150,7 @@ pub(crate) fn serverless_runtime_label() -> Option<String> {
         if let Some(rest) = lower.split("jcode-runtime-").nth(1) {
             let name = rest.trim_end_matches(".sock").trim();
             if !name.is_empty() {
-                return Some(format!("serverless (runtime-{name})"));
+                return Some(format!("serverless · runtime-{name}"));
             }
             return Some("serverless".to_string());
         }

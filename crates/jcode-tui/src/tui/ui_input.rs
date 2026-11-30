@@ -1258,6 +1258,19 @@ fn overscroll_fact_spans(
         let Some(machine) = &facts.machine else {
             return Vec::new();
         };
+        let is_serverless = machine.to_ascii_lowercase().starts_with("serverless");
+        if is_serverless {
+            let icon = Style::default().fg(rgb(142, 134, 178));
+            let label = Style::default().fg(rgb(162, 154, 194));
+            let mut spans = vec![Span::styled("☁ ", icon)];
+            if levels.machine == 0 {
+                spans.push(Span::styled(overscroll_truncate_label(machine, 24), label));
+                if facts.dir.is_some() {
+                    spans.push(Span::styled("  ", muted));
+                }
+            }
+            return spans;
+        }
         let cloud = Style::default().fg(rgb(170, 200, 255));
         let mut spans = vec![Span::styled("☁ ", cloud)];
         if levels.machine == 0 {
