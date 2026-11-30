@@ -313,18 +313,68 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
     }
 }
 
-pub fn fetch_status(gateway_url: &str) -> Result<GatewayStatusSnapshot> {
+pub fn load_admin_token() -> Option<String> {
+    if let Ok(tok) = std::env::var("JCODE_ADMIN_TOKEN")
+        && !tok.trim().is_empty()
+    {
+        return Some(tok.trim().to_string());
+    }
+    let home = std::env::var("HOME").ok()?;
+    let env_path = std::path::PathBuf::from(home).join(".config/jcode/serverless-admin.env");
+    let raw = std::fs::read_to_string(env_path).ok()?;
+    for line in raw.lines() {
+        if let Some(rest) = line.trim().strip_prefix("JCODE_ADMIN_TOKEN=") {
+            let val = rest.trim().trim_matches('"').trim_matches('\'');
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<GatewayStatusSnapshot> {
+    if gateway_url.starts_with("https://") {
+        let url = format!("{}/v1/admin/status", gateway_url.trim_end_matches('/'));
+        let mut cmd = std::process::Command::new("curl");
+        cmd.args(["-skfS", "--max-time", "2"]);
+        if let Some(tok) = admin_token {
+            cmd.args([
+                "-H",
+                &format!("{}: {tok}", jcode_serverless::gateway::ADMIN_TOKEN_HEADER),
+            ]);
+        }
+        cmd.arg(&url);
+        let out = cmd.output()?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            anyhow::bail!(
+                "{}",
+                if err.is_empty() {
+                    "https request failed".to_string()
+                } else {
+                    err
+                }
+            );
+        }
+        return Ok(serde_json::from_slice(&out.stdout)?);
+    }
+
     let addr = gateway_url
         .strip_prefix("http://")
-        .or_else(|| gateway_url.strip_prefix("https://"))
         .unwrap_or(gateway_url)
         .trim_end_matches('/');
     let mut stream = TcpStream::connect(addr)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let req = format!(
-        "GET /v1/admin/status HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
-    );
+    let mut req = format!("GET /v1/admin/status HTTP/1.1\r\nHost: {addr}\r\n");
+    if let Some(tok) = admin_token {
+        req.push_str(&format!(
+            "{}: {tok}\r\n",
+            jcode_serverless::gateway::ADMIN_TOKEN_HEADER
+        ));
+    }
+    req.push_str("Connection: close\r\n\r\n");
     stream.write_all(req.as_bytes())?;
     stream.flush()?;
     let mut raw = String::new();
@@ -788,6 +838,7 @@ fn main() -> Result<()> {
     let demo = args.iter().any(|a| a == "--demo");
     let dump_mode = args.iter().any(|a| a == "--dump");
     let gateway_url = value("--gateway").unwrap_or_else(|| "http://127.0.0.1:8788".to_string());
+    let admin_token = value("--admin-token").or_else(load_admin_token);
 
     let state = DashboardState {
         gateway_url: gateway_url.clone(),
@@ -795,7 +846,7 @@ fn main() -> Result<()> {
         snapshot: if demo {
             Some(demo_snapshot())
         } else {
-            fetch_status(&gateway_url).ok()
+            fetch_status(&gateway_url, admin_token.as_deref()).ok()
         },
         aws_host: None,
         last_error: None,
@@ -830,11 +881,12 @@ fn main() -> Result<()> {
     {
         let shared = Arc::clone(&shared);
         let url = gateway_url.clone();
+        let admin_token = admin_token.clone();
         std::thread::spawn(move || {
             let mut last_aws = Instant::now() - Duration::from_secs(60);
             loop {
                 if !demo {
-                    match fetch_status(&url) {
+                    match fetch_status(&url, admin_token.as_deref()) {
                         Ok(snap) => {
                             let mut s = shared.lock().unwrap();
                             s.snapshot = Some(snap);

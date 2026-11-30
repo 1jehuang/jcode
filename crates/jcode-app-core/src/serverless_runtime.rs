@@ -68,6 +68,11 @@ pub async fn start_agent_gateway(
         })
     });
 
+    let admin_token = std::env::var("JCODE_ADMIN_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(jcode_serverless::SecretString::new);
+
     ServerlessGateway::start_with_handlers(
         bind_addr,
         storage_root,
@@ -76,6 +81,8 @@ pub async fn start_agent_gateway(
         GatewayHandlers {
             turn_executor: Some(turn_executor),
             worker_attach: Some(worker_attach),
+            admin_token,
+            max_turns_per_minute: None,
         },
     )
     .await

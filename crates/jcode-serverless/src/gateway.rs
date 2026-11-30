@@ -7,18 +7,34 @@
 use crate::auth_proxy::{GRANT_HEADER, TenantGrantSigner};
 use crate::{SecretString, TenantContext, TenantId};
 use anyhow::Result;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
 pub const WORKDIR_HEADER: &str = "x-jcode-workdir";
+pub const ADMIN_TOKEN_HEADER: &str = "x-jcode-admin-token";
+pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+const MAX_HEADER_LINES: usize = 64;
+const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_TURNS_PER_MINUTE: usize = 60;
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
 pub const CAPABILITIES_HEADER: &str = "x-jcode-capabilities";
 
 pub const CAP_TURNS_V1: &str = "turns.v1";
@@ -196,6 +212,7 @@ struct GatewayMetrics {
     tenants_seen: HashSet<String>,
     active_workers: Vec<WorkerSnapshot>,
     recent_turns: VecDeque<TurnSnapshot>,
+    tenant_turn_window: HashMap<String, VecDeque<Instant>>,
     prev_cpu: Option<(u64, u64)>,
 }
 
@@ -213,8 +230,27 @@ impl GatewayMetrics {
             tenants_seen: HashSet::new(),
             active_workers: Vec::new(),
             recent_turns: VecDeque::with_capacity(64),
+            tenant_turn_window: HashMap::new(),
             prev_cpu: read_cpu_times(),
         }
+    }
+
+    /// Returns `true` if tenant is allowed to start a turn under the per-minute cap.
+    fn check_rate_limit(&mut self, tenant_key: &str, max_per_min: usize) -> bool {
+        let now = Instant::now();
+        let cutoff = now.checked_sub(Duration::from_secs(60)).unwrap_or(now);
+        let q = self
+            .tenant_turn_window
+            .entry(tenant_key.to_string())
+            .or_default();
+        while q.front().is_some_and(|t| *t < cutoff) {
+            q.pop_front();
+        }
+        if q.len() >= max_per_min {
+            return false;
+        }
+        q.push_back(now);
+        true
     }
 
     fn snapshot(&mut self) -> GatewayStatusSnapshot {
@@ -281,6 +317,10 @@ pub type WorkerAttachHandler = Arc<
 pub struct GatewayHandlers {
     pub turn_executor: Option<TurnExecutor>,
     pub worker_attach: Option<WorkerAttachHandler>,
+    /// When set, `GET /v1/admin/status` requires `X-Jcode-Admin-Token` matching this secret.
+    pub admin_token: Option<SecretString>,
+    /// Optional override for per-tenant turns/minute rate limit (defaults to 60).
+    pub max_turns_per_minute: Option<usize>,
 }
 
 pub struct ServerlessGateway {
@@ -381,7 +421,12 @@ async fn handle_request(
 ) -> Result<()> {
     let mut reader = BufReader::new(&mut stream);
     let mut request_line = String::new();
-    if reader.read_line(&mut request_line).await? == 0 {
+    let Ok(Ok(n)) =
+        tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_line(&mut request_line)).await
+    else {
+        return Ok(());
+    };
+    if n == 0 {
         return Ok(());
     }
     let mut parts = request_line.split_whitespace();
@@ -389,21 +434,41 @@ async fn handle_request(
     let path = parts.next().unwrap_or("");
 
     let mut grant_token: Option<String> = None;
+    let mut admin_token_hdr: Option<String> = None;
     let mut upgrade_proto: Option<String> = None;
     let mut workdir_header: Option<String> = None;
     let mut capabilities_header: Option<String> = None;
     let mut content_length: usize = 0;
+    let mut header_count: usize = 0;
     loop {
         let mut line = String::new();
-        let n = reader.read_line(&mut line).await?;
+        let Ok(Ok(n)) =
+            tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_line(&mut line)).await
+        else {
+            drop(reader);
+            return respond(&mut stream, "408 Request Timeout", "text/plain", b"request timeout").await;
+        };
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
+        }
+        header_count += 1;
+        if header_count > MAX_HEADER_LINES {
+            drop(reader);
+            return respond(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                "text/plain",
+                b"too many headers",
+            )
+            .await;
         }
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim();
             if key == GRANT_HEADER {
                 grant_token = Some(val.to_string());
+            } else if key == ADMIN_TOKEN_HEADER {
+                admin_token_hdr = Some(val.to_string());
             } else if key == "upgrade" {
                 upgrade_proto = Some(val.to_string());
             } else if key == WORKDIR_HEADER {
@@ -415,9 +480,24 @@ async fn handle_request(
             }
         }
     }
+    if content_length > MAX_BODY_BYTES {
+        drop(reader);
+        return respond(
+            &mut stream,
+            "413 Payload Too Large",
+            "text/plain",
+            b"payload exceeds 1 MiB limit",
+        )
+        .await;
+    }
     let mut body = vec![0u8; content_length];
     if content_length > 0 {
-        reader.read_exact(&mut body).await?;
+        let Ok(Ok(_)) =
+            tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_exact(&mut body)).await
+        else {
+            drop(reader);
+            return respond(&mut stream, "408 Request Timeout", "text/plain", b"body read timeout").await;
+        };
     }
     drop(reader);
 
@@ -431,6 +511,29 @@ async fn handle_request(
     }
 
     if method == "GET" && path == "/v1/admin/status" {
+        if let Some(expected) = &handlers.admin_token {
+            match admin_token_hdr {
+                None => {
+                    return respond(
+                        &mut stream,
+                        "401 Unauthorized",
+                        "text/plain",
+                        b"missing admin token",
+                    )
+                    .await;
+                }
+                Some(ref provided) if !ct_eq(provided.as_bytes(), expected.expose().as_bytes()) => {
+                    return respond(
+                        &mut stream,
+                        "403 Forbidden",
+                        "text/plain",
+                        b"invalid admin token",
+                    )
+                    .await;
+                }
+                Some(_) => {}
+            }
+        }
         let snap = metrics
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -529,6 +632,20 @@ async fn handle_request(
                 })
                 .to_string();
                 return respond(&mut stream, "426 Upgrade Required", "application/json", err_body.as_bytes()).await;
+            }
+            let max_rpm = handlers.max_turns_per_minute.unwrap_or(MAX_TURNS_PER_MINUTE);
+            let allowed = metrics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .check_rate_limit(ctx.tenant_id.as_key(), max_rpm);
+            if !allowed {
+                return respond(
+                    &mut stream,
+                    "429 Too Many Requests",
+                    "text/plain",
+                    b"tenant rate limit exceeded",
+                )
+                .await;
             }
             return handle_live_turn(
                 &mut stream,
@@ -883,5 +1000,74 @@ mod tests {
 
         let saved_b = http_call(gw.addr(), "GET", "/v1/sessions/s1", Some(grant_b.expose()), "").await;
         assert!(saved_b.contains("hello from B") && !saved_b.contains("hello from A"), "{saved_b}");
+    }
+
+    #[tokio::test]
+    async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let signer = TenantGrantSigner::new(SecretString::new("sec-test-key"));
+        let exec: TurnExecutor = Arc::new(|_ctx, _sid, _req| {
+            Box::pin(async {
+                Ok(TurnResult {
+                    response: "ok".to_string(),
+                })
+            })
+        });
+        let gw = ServerlessGateway::start_with_handlers(
+            "127.0.0.1:0".parse().unwrap(),
+            dir.path().to_path_buf(),
+            "http://127.0.0.1:8787".to_string(),
+            signer.clone(),
+            GatewayHandlers {
+                turn_executor: Some(exec),
+                worker_attach: None,
+                admin_token: Some(SecretString::new("super-secret-admin")),
+                max_turns_per_minute: Some(2),
+            },
+        )
+        .await
+        .unwrap();
+
+        // 1. /v1/admin/status rejects missing or wrong token, accepts valid token.
+        let no_tok = http_call(gw.addr(), "GET", "/v1/admin/status", None, "").await;
+        assert!(no_tok.contains("401 Unauthorized"), "{no_tok}");
+
+        let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
+        let bad_req = format!(
+            "GET /v1/admin/status HTTP/1.1\r\nHost: localhost\r\n{ADMIN_TOKEN_HEADER}: wrong\r\nConnection: close\r\n\r\n"
+        );
+        sock.write_all(bad_req.as_bytes()).await.unwrap();
+        let mut bad_resp = String::new();
+        sock.read_to_string(&mut bad_resp).await.unwrap();
+        assert!(bad_resp.contains("403 Forbidden"), "{bad_resp}");
+
+        let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
+        let ok_req = format!(
+            "GET /v1/admin/status HTTP/1.1\r\nHost: localhost\r\n{ADMIN_TOKEN_HEADER}: super-secret-admin\r\nConnection: close\r\n\r\n"
+        );
+        sock.write_all(ok_req.as_bytes()).await.unwrap();
+        let mut ok_resp = String::new();
+        sock.read_to_string(&mut ok_resp).await.unwrap();
+        assert!(ok_resp.contains("200 OK") && ok_resp.contains(r#""ok":true"#), "{ok_resp}");
+
+        // 2. Oversized Content-Length rejected with 413 before allocation.
+        let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
+        let big_req = format!(
+            "POST /v1/sessions/s1/turn HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            MAX_BODY_BYTES + 1
+        );
+        sock.write_all(big_req.as_bytes()).await.unwrap();
+        let mut big_resp = String::new();
+        sock.read_to_string(&mut big_resp).await.unwrap();
+        assert!(big_resp.contains("413 Payload Too Large"), "{big_resp}");
+
+        // 3. Per-tenant rate limit (2/min) blocks 3rd turn with 429.
+        let grant = signer.issue(&TenantId::remote("rate-tenant").unwrap(), "anthropic", 60);
+        let r1 = http_call(gw.addr(), "POST", "/v1/sessions/s1/turn", Some(grant.expose()), r#"{"prompt":"1"}"#).await;
+        let r2 = http_call(gw.addr(), "POST", "/v1/sessions/s1/turn", Some(grant.expose()), r#"{"prompt":"2"}"#).await;
+        let r3 = http_call(gw.addr(), "POST", "/v1/sessions/s1/turn", Some(grant.expose()), r#"{"prompt":"3"}"#).await;
+        assert!(r1.contains("200 OK"), "{r1}");
+        assert!(r2.contains("200 OK"), "{r2}");
+        assert!(r3.contains("429 Too Many Requests"), "{r3}");
     }
 }
