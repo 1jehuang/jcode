@@ -1,0 +1,14 @@
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+const path = process.argv[2] || '/Users/siavash/.local/share/claude/versions/2.1.332';
+const bytes = fs.readFileSync(path);
+const needle = Buffer.from('name:"compact"');
+const at = bytes.indexOf(needle);
+if (at < 0) throw Error('command anchor absent');
+const start = bytes.lastIndexOf(0, at) + 1;
+let end = bytes.indexOf(0, at);
+if (end < 0) end = bytes.length;
+const source = bytes.subarray(start, end);
+const out = process.argv[3];
+if (out) fs.writeFileSync(out, source);
+console.log(JSON.stringify({path, size:bytes.length, sha256:crypto.createHash('sha256').update(bytes).digest('hex'), anchor:at, start, end, sourceBytes:source.length, sourceSha256:crypto.createHash('sha256').update(source).digest('hex')},null,2));

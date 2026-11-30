@@ -1,0 +1,1225 @@
+{
+  "binarySha256": "5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f",
+  "chunkCount": 3686,
+  "sourceBytes": 68897858,
+  "parseErrors": [
+    {
+      "offset": 127166851,
+      "error": "Unterminated comment. (4:8)"
+    },
+    {
+      "offset": 127166869,
+      "error": "Unterminated comment. (3:8)"
+    }
+  ],
+  "rows": [
+    {
+      "fileOffset": 309569295,
+      "chunkOffset": 309491333,
+      "sourceOffset": 77962,
+      "type": "local",
+      "name": "name:e",
+      "declaration": "{type:\"local\",name:e,description:\"\",isHidden:!0,supportsNonInteractive:!1,load:async()=>({call:async()=>({type:\"skip\"})})}"
+    },
+    {
+      "fileOffset": 309571738,
+      "chunkOffset": 309491333,
+      "sourceOffset": 80405,
+      "type": "prompt",
+      "name": "name:e.name",
+      "declaration": "{type:\"prompt\",name:e.name,description:typeof e.description===\"function\"?\"\":e.description,menuDescription:typeof e.menuDescription===\"function\"?void 0:e.menuDescription,listingDescription:typeof e.listingDescription===\"function\"?void 0:e.listingDescription,aliases:e.aliases,hasUserSpecifiedDescription:!0,allowedTools:e.allowedTools??[],getAllowedTools:e.getAllowedTools,disallowedTools:e.disallowedTools??[],argumentHint:typeof e.argumentHint===\"function\"?void 0:e.argumentHint,whenToUse:typeof e.whenToUse===\"function\"?void 0:e.whenToUse,subcommands:e.subcommands,subcommandsBareOnly:e.subcommandsBareOnly,model:e.model,disableModelInvocation:typeof e.disableModelInvocation===\"function\"?!0:e.disableModelInvocation??!1,disableBridgeInvocation:e.disableBridgeInvocation,userInvocable:e.userInvocable??!0,terminalOriented:e.terminalOriented,argsMayContainSlashCommands:e.argsMayContainSlashCommands,contentLength:0,source:\"bundled\",loadedFrom:\"bundled\",hooks:e.hooks,context:e.context,getContext:e.getContext,agent:e.agent,background:e.background,formatForegroundForkResult:e.formatForegroundForkResult,skillRoot:s,isEnabled:e.isEnabled??(()=>!0),policyGate:typeof e.policyGate===\"function\"?void 0:e.policyGate,requires:e.requires,isHidden:e.rowFromHost||!(e.userInvocable??!0),rowFromHost:e.rowFromHost,userFacingName:e.userFacingName,progressMessage:e.progressMessage??\"running\",getPromptForCommand:n,getEffort:e.getEffort,getDefaultEffort:e.getDefaultEffort,onUserTypedArgs:e.onUserTypedArgs,getArgumentCompletions:e.getArgumentCompletions,enterTakesArgumentCompletion:e.enterTakesArgumentCompletion}"
+    },
+    {
+      "fileOffset": 314120827,
+      "chunkOffset": 314118044,
+      "sourceOffset": 2783,
+      "type": "prompt",
+      "name": "name:e.name",
+      "declaration": "{type:\"prompt\",name:e.name,description:typeof e.description===\"function\"?\"\":e.description,menuDescription:typeof e.menuDescription===\"function\"?void 0:e.menuDescription,listingDescription:typeof e.listingDescription===\"function\"?void 0:e.listingDescription,aliases:e.aliases,subcommands:e.subcommands,subcommandsBareOnly:e.subcommandsBareOnly,hasUserSpecifiedDescription:!0,allowedTools:e.allowedTools??[],getAllowedTools:e.getAllowedTools,disallowedTools:e.disallowedTools??[],argumentHint:typeof e.argumentHint===\"function\"?void 0:e.argumentHint,whenToUse:typeof e.whenToUse===\"function\"?void 0:e.whenToUse,model:e.model,disableModelInvocation:typeof e.disableModelInvocation===\"function\"?!0:e.disableModelInvocation??!1,disableBridgeInvocation:e.disableBridgeInvocation,userInvocable:e.userInvocable??!0,terminalOriented:e.terminalOriented,argsMayContainSlashCommands:e.argsMayContainSlashCommands,contentLength:0,source:\"bundled\",loadedFrom:\"bundled\",hooks:e.hooks,skillRoot:r,context:e.context,getContext:e.getContext,agent:e.agent,background:e.background,formatForegroundForkResult:e.formatForegroundForkResult,isEnabled:e.isEnabled,policyGate:typeof e.policyGate===\"function\"?void 0:e.policyGate,requires:e.requires,isHidden:e.rowFromHost||!(e.userInvocable??!0),rowFromHost:e.rowFromHost,userFacingName:e.userFacingName,progressMessage:e.progressMessage??\"running\",getPromptForCommand:n,getEffort:e.getEffort,getDefaultEffort:e.getDefaultEffort,onUserTypedArgs:e.onUserTypedArgs,getArgumentCompletions:e.getArgumentCompletions,enterTakesArgumentCompletion:e.enterTakesArgumentCompletion}"
+    },
+    {
+      "fileOffset": 315947045,
+      "chunkOffset": 315943715,
+      "sourceOffset": 3330,
+      "type": "local-jsx",
+      "name": "web-setup",
+      "declaration": "{type:\"local-jsx\",name:\"web-setup\",description:\"Set up cloud sessions with your GitHub account\",availability:[\"claude-ai\"],isEnabled:wut,policyGate:m5,get isHidden(){return!In(\"allow_remote_sessions\")||!In(\"allow_quick_web_setup\")}}"
+    },
+    {
+      "fileOffset": 316295520,
+      "chunkOffset": 316198905,
+      "sourceOffset": 96615,
+      "type": "local",
+      "name": "name:n.name",
+      "declaration": "{type:\"local\",name:n.name,description:n.description,argumentHint:n.argumentHint,immediate:n.immediate===!0,loadedFrom:\"plugin\",...!lq(XC(e)?.pluginStorageId??\"\")&&{registeredBy:e},...n.aliases!==void 0&&n.aliases.length>0&&{aliases:[...n.aliases]},...n.isHidden===!0&&{isHidden:!0},...n.isWorkspaceFree===!0&&P1e.get()===void 0&&{requires:{workspace:!1}},supportsNonInteractive:n.isTerminalOnly!==!0,load:()=>Promise.resolve({call:()=>Promise.resolve({type:\"text\",value:`${e} registered /${n.name} but no command.run hook answered it: add on(\"command.run\", { command: \"${n.name}\" }, ($, e) => ({ text: ... })) to the plugin.`})})}"
+    },
+    {
+      "fileOffset": 317573134,
+      "chunkOffset": 316198905,
+      "sourceOffset": 1374229,
+      "type": "local",
+      "name": "compact",
+      "declaration": "{type:\"local\",name:\"compact\",description:\"Free up context by summarizing the conversation so far\",isEnabled:()=>!He(process.env.DISABLE_COMPACT),supportsNonInteractive:!0,argumentHint:\"<optional custom summarization instructions>\",thinClientDispatch:\"post-text\",load:()=>import(\"/$bunfs/root/chunk-sbw7r96f.js\")}"
+    },
+    {
+      "fileOffset": 317782287,
+      "chunkOffset": 316198905,
+      "sourceOffset": 1583382,
+      "type": "prompt",
+      "name": "name:e",
+      "declaration": "{type:\"prompt\",name:e,description:ht,hasUserSpecifiedDescription:Q!==null,allowedTools:Sr,...mo&&Ze.length>0&&{getAllowedTools:async()=>Tr()},disallowedTools:ot.length>0?ot:void 0,argumentHint:Ht,argNames:Nt.length>0?Nt:void 0,whenToUse:xt,version:Et,model:hn,effort:Hn,context:z.context===\"fork\"?\"fork\":void 0,agent:z.agent!=null?String(z.agent):void 0,background:nMe(z.background),disableModelInvocation:Qn,userInvocable:To,declaredFields:l0s(z),metadata:E(z.metadata)?z.metadata:void 0,contentLength:Y.length,source:\"plugin\",loadedFrom:k||A.isSkillMode?\"plugin\":void 0,get bodyWrittenElsewhere(){return Ryt(e,r)?!0:void 0},hooks:Jn,skillRoot:(k||A.isSkillMode)&&Jn?h:void 0,skillDir:k||A.isSkillMode?pZ(n.filePath):void 0,skillFile:n.skillFile,pluginInfo:{pluginManifest:g,repository:r,...y.officiallyAttested&&{officiallyAttested:!0},...y.marketplaceSource&&{marketplaceSource:y.marketplaceSource},...y.home!==void 0&&{home:y.home}},pluginSource:{commandName:e,filePath:n.filePath,baseDir:n.baseDir,sourceName:r,pluginManifest:g,pluginPath:h,provenance:y,isSkill:k,config:A},serverAttribution:A.serverAttribution,isEnabled:()=>!hae(\"skills\",{source:\"plugin\",plugin:r})&&!LIe(Mr),isHidden:!To,progressMessage:k||A.isSkillMode?\"loading\":\"running\",userFacingName(){return en},aliases:an?void 0:Qt,shedAliases:an?Qt:void 0,...Un!==void 0&&{directoryListingName:Un},async getPromptForCommand(pr,_r){let Vr=Ryt(e,r),Is=Vr?Cyt(Y):Y,Dr=A.isSkillMode?`Base directory for this skill: ${Ve}\n\n${Is}`:Is,fs=_sl.get();if(fs!==void 0&&!Vr)Dr=await fs(Dr,{isPreload:_r.options.isSkillPreload===!0});let Ss=g.userConfig?await oW(r,_r.credentials):void 0,Xr=E$(Ntt(hn)??_r.loopModel,k_(_r),Hn??vh(_r.permissionLayers)),zr={pluginPath:Ge,sourceName:r,pluginDataDir:L,userConfig:g.userConfig,options:Ss,skillDir:A.isSkillMode?ze:void 0,effortLevel:Xr};if(Dr=Uvt(Dr,pr,!0,lt,(oa)=>Vr?S2(Cyt(oa)):S2(HDn(oa,zr)),(oa,Ys)=>Vr?oa:HDn(oa,zr,Ys)),Vr)Dr=QI(Ayt(Dr),dgn);else if(QIe())Dr=QI(Dr);else if(p2t(_r))Dr=QI(Dr,XIe);else Dr=await OXe(Dr,{..._r,getAppState:bG(_r,Tr())},`/${e}`,cr,r);return[{type:\"text\",text:Dr}]}}"
+    },
+    {
+      "fileOffset": 317795305,
+      "chunkOffset": 316198905,
+      "sourceOffset": 1596400,
+      "type": "local",
+      "name": "add-dir",
+      "declaration": "{type:\"local\",name:\"add-dir\",description:\"Add a working directory\",argumentHint:\"<path>\",supportsNonInteractive:!0,thinClientDispatch:\"post-text\",isEnabled:()=>ge()&&lNt(),get isHidden(){return!ge()},load:()=>import(\"/$bunfs/root/chunk-bdr5jrqq.js\")}"
+    },
+    {
+      "fileOffset": 317795560,
+      "chunkOffset": 316198905,
+      "sourceOffset": 1596655,
+      "type": "local-jsx",
+      "name": "add-dir",
+      "declaration": "{type:\"local-jsx\",name:\"add-dir\",description:\"Add a working directory\",argumentHint:\"<path>\",immediate:(e,n)=>e.trim()!==\"\"||n===\"fullscreen\",thinClientDispatch:\"twin\"}"
+    },
+    {
+      "fileOffset": 317795745,
+      "chunkOffset": 316198905,
+      "sourceOffset": 1596840,
+      "type": "local-jsx",
+      "name": "cloud-plugins",
+      "declaration": "{type:\"local-jsx\",name:\"cloud-plugins\",description:\"Choose whether cloud sessions use the plugins enabled on this machine\",requires:{workspace:!1,ink:!0},isEnabled:()=>dFo()&&!s.CLAUDE_CODE_DISABLE_PLUGIN_FORWARDING}"
+    },
+    {
+      "fileOffset": 319468671,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3269766,
+      "type": "local",
+      "name": "auto-mode-setup",
+      "declaration": "{type:\"local\",name:\"auto-mode-setup\",supportsNonInteractive:!0,description:\"Teach auto mode about your environment, plus optional rule tweaks\",argumentHint:\"[--request-id <uuid>] (--wizard posture=\\u2026 scope=\\u2026 depth=\\u2026 --propose | --expect-sha256 <64-hex> --apply-file <path>)\",isEnabled:()=>JPt()&&ge(),get isHidden(){return!ge()},load:()=>import(\"/$bunfs/root/chunk-v10v131c.js\")}"
+    },
+    {
+      "fileOffset": 319469069,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3270164,
+      "type": "local-jsx",
+      "name": "auto-mode-setup",
+      "declaration": "{type:\"local-jsx\",name:\"auto-mode-setup\",description:\"Teach auto mode about your environment\",isEnabled:()=>ZPt()&&!ge(),requires:{workspace:!0,ink:!0}}"
+    },
+    {
+      "fileOffset": 319469238,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3270333,
+      "type": "local-jsx",
+      "name": "artifacts",
+      "declaration": "{type:\"local-jsx\",name:\"artifacts\",aliases:[],description:\"Browse your published and shared artifacts\",isEnabled:()=>oA()&&Kf()===null,immediate:!0,runsBesideTurns:E$s}"
+    },
+    {
+      "fileOffset": 319469550,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3270645,
+      "type": "local-jsx",
+      "name": "autofix-pr",
+      "declaration": "{type:\"local-jsx\",name:\"autofix-pr\",description:\"Monitor and autofix any issues with the current PR\",argumentHint:void 0,availability:[\"claude-ai\",\"console-profile\"],isEnabled:()=>fro()&&!ge(),policyGate:m5,get isHidden(){return!fro()},userFacingName(){return\"autofix-pr\"}}"
+    },
+    {
+      "fileOffset": 319469844,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3270939,
+      "type": "local-jsx",
+      "name": "btw",
+      "declaration": "{type:\"local-jsx\",name:\"btw\",description:\"Ask a side question without interrupting Claude\",immediate:!0,keepsScrollPosition:!0,argumentHint:\"[question]\",thinClientDispatch:\"control-request\"}"
+    },
+    {
+      "fileOffset": 319470078,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3271173,
+      "type": "local",
+      "name": "project",
+      "declaration": "{type:\"local\",name:\"project\",description:\"Set the claude.ai Project for this session's usage reports\",argumentHint:\"[Project ID or claude.ai address] [--save] | clear [--save]\",isEnabled:()=>C5i()&&w(M$s,!1),supportsNonInteractive:!0,load:()=>import(\"/$bunfs/root/chunk-01zdq78c.js\")}"
+    },
+    {
+      "fileOffset": 319470430,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3271525,
+      "type": "local-jsx",
+      "name": "feedback",
+      "declaration": "{type:\"local-jsx\",name:\"feedback\",description:\"Send feedback to Anthropic or report a bug\",argumentHint:\"[report]\",immediate:!0,requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 319470593,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3271688,
+      "type": "local-jsx",
+      "name": "bug",
+      "declaration": "{aliases:[\"share\"],type:\"local-jsx\",name:\"bug\",description:\"Report a bug or share your session\",argumentHint:\"[report]\",immediate:!0,requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 319470761,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3271856,
+      "type": "local-jsx",
+      "name": "cd",
+      "declaration": "{type:\"local-jsx\",name:\"cd\",description:\"Move this session to a new working directory\",argumentHint:\"<path>\"}"
+    },
+    {
+      "fileOffset": 319470887,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3271982,
+      "type": "local",
+      "name": "clear",
+      "declaration": "{type:\"local\",name:\"clear\",description:\"Start a new session with empty context; loops carry over, and the old one stays in /resume\",argumentHint:\"[name]\",aliases:[\"reset\",\"new\"],supportsNonInteractive:!0,thinClientDispatch:\"post-text\",load:()=>import(\"/$bunfs/root/chunk-b0gmrna3.js\")}"
+    },
+    {
+      "fileOffset": 319471189,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3272284,
+      "type": "local-jsx",
+      "name": "color",
+      "declaration": "{type:\"local-jsx\",name:\"color\",description:\"Set the prompt bar color for this session\",immediate:!0,argumentHint:`[${[...wC,\"default\"].join(\"|\")}]`,requires:{ink:!0},terminalOriented:!0,get isHidden(){return kl()&&iG()&&kp()&&!Em()},load:()=>import(\"/$bunfs/root/chunk-sb5era6p.js\")}"
+    },
+    {
+      "fileOffset": 319471477,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3272572,
+      "type": "local",
+      "name": "color",
+      "declaration": "{type:\"local\",name:\"color\",terminalOriented:!0,supportsNonInteractive:!0,description:\"Set the prompt bar color for this session\",argumentHint:`[${[...wC,\"default\"].join(\"|\")}]`,isEnabled:()=>ge(),get isHidden(){return!ge()},load:()=>import(\"/$bunfs/root/chunk-3n69fem6.js\")}"
+    },
+    {
+      "fileOffset": 319471768,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3272863,
+      "type": "local-jsx",
+      "name": "copy",
+      "declaration": "{type:\"local-jsx\",name:\"copy\",description:\"Copy the last response to clipboard (/copy 2 for the one before)\",requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 319471989,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3273084,
+      "type": "local-jsx",
+      "name": "desktop",
+      "declaration": "{type:\"local-jsx\",name:\"desktop\",aliases:[\"app\"],description:\"Continue the current session in Claude Desktop\",availability:[\"claude-ai\"],isEnabled:()=>Q7e()||VNo()!==null,get isHidden(){return!Q7e()}}"
+    },
+    {
+      "fileOffset": 319481589,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3282684,
+      "type": "prompt",
+      "name": "name:F7i",
+      "declaration": "{type:\"prompt\",name:F7i,description:\"Commit, push, and open a PR\",allowedTools:bro,getAllowedTools:e0s,disallowedTools:t0s,get contentLength(){return Tro(\"main\",!1,{commit:\"\",pr:\"\"}).length},progressMessage:\"creating commit and PR\",source:\"builtin\",async getPromptForCommand(e,n){let r=Aro();if(r?.type===\"prompt\")return r.getPromptForCommand(e,n);RSo(\"commit_push_pr\");let[g,h,y]=await Promise.all([yF(),Klt(),Ams(n.getAppState,n.storageV5)]),k=RE(g)?g:\"main\",A=Tro(k,aIn()!==null,h,y),L=e?.trim();if(L)A+=`\n\n## Additional instructions from user\n\n${S2(L)}`;return[{type:\"text\",text:await OXe(A,{...n,getAppState:bG(n,bro)},`/${F7i}`)}]}}"
+    },
+    {
+      "fileOffset": 319482300,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3283395,
+      "type": "local-jsx",
+      "name": "autocompact",
+      "declaration": "{type:\"local-jsx\",name:\"autocompact\",description:\"Set how full the context gets before auto-summarizing\",immediate:!0,isEnabled:()=>!ge(),isHidden:!1,argumentHint:\"[auto|<tokens>]\",userFacingName(){return\"autocompact\"}}"
+    },
+    {
+      "fileOffset": 319482524,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3283619,
+      "type": "local",
+      "name": "autocompact",
+      "declaration": "{type:\"local\",name:\"autocompact\",supportsNonInteractive:!0,thinClientDispatch:\"post-text\",description:\"Set how full the context gets before auto-summarizing\",get isHidden(){return!ge()&&!Fn()},isEnabled(){return ge()||Fn()},argumentHint:\"[auto|<tokens>]\",load:()=>import(\"/$bunfs/root/chunk-dayagkp9.js\"),userFacingName(){return\"autocompact\"}}"
+    },
+    {
+      "fileOffset": 319482876,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3283971,
+      "type": "local-jsx",
+      "name": "config",
+      "declaration": "{aliases:[\"settings\"],type:\"local-jsx\",name:\"config\",description:\"Open settings\",argumentHint:\"[key=value]\",answersHelp:!0,immediate:(e,n)=>e.trim()!==\"\"||n===\"fullscreen\",requires:{ink:!0},getArgumentCompletions:(e,n)=>import(\"/$bunfs/root/chunk-kyhmxwp4.js\").then((r)=>r.getConfigArgumentCompletions(e,n))}"
+    },
+    {
+      "fileOffset": 319483189,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3284284,
+      "type": "local",
+      "name": "config",
+      "declaration": "{type:\"local\",name:\"config\",aliases:[\"settings\"],supportsNonInteractive:!0,description:\"Set a setting by key\",argumentHint:\"key=value\",isEnabled:()=>ge(),get isHidden(){return!ge()},load:()=>import(\"/$bunfs/root/chunk-40yntj3g.js\")}"
+    },
+    {
+      "fileOffset": 319483506,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3284601,
+      "type": "local-jsx",
+      "name": "name:e",
+      "declaration": "{type:\"local-jsx\",name:e,description:`${n} moved to /config`,isHidden:!0,isEnabled:()=>Z7e(),immediate:(g,h)=>h===\"fullscreen\",requires:{ink:!0,...r}}"
+    },
+    {
+      "fileOffset": 319483776,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3284871,
+      "type": "local",
+      "name": "output-style",
+      "declaration": "{type:\"local\",name:\"output-style\",supportsNonInteractive:!0,thinClientDispatch:\"post-text\",description:\"List output styles or switch to one\",argumentHint:\"[style]\",answersHelp:!0,isEnabled:()=>ge()||!Z7e()||Iro(),get isHidden(){return!ge()&&Z7e()&&!Iro()},load:()=>import(\"/$bunfs/root/chunk-tyj6xj0d.js\")}"
+    },
+    {
+      "fileOffset": 319484115,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3285210,
+      "type": "local-jsx",
+      "name": "context",
+      "declaration": "{name:\"context\",description:\"Show what fills the context\",argumentHint:\"[all]\",isEnabled:()=>!ge()&&!Dro(),type:\"local-jsx\",thinClientDispatch:\"control-request\"}"
+    },
+    {
+      "fileOffset": 319484281,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3285376,
+      "type": "local",
+      "name": "context",
+      "declaration": "{type:\"local\",name:\"context\",supportsNonInteractive:!0,description:\"Show current context usage\",get isHidden(){return!ge()},isEnabled(){return ge()},load:()=>import(\"/$bunfs/root/chunk-6awcmfdj.js\")}"
+    },
+    {
+      "fileOffset": 319484595,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3285690,
+      "type": "local-jsx",
+      "name": "diff",
+      "declaration": "{type:\"local-jsx\",name:\"diff\",isEnabled:()=>!Khr(),get description(){return bTo(kp()?\"fullscreen\":\"inline\")===\"fullscreen\"?\"Toggle the diff panel showing uncommitted changes\":\"View uncommitted changes and per-turn diffs\"},immediate:(e,n)=>bTo(n)===\"fullscreen\",thinClientDispatch:\"control-request\"}"
+    },
+    {
+      "fileOffset": 319484902,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3285997,
+      "type": "local-jsx",
+      "name": "memory",
+      "declaration": "{type:\"local-jsx\",name:\"memory\",description:\"Edit CLAUDE.md files and memory settings\",thinClientDispatch:\"control-request\",...!1}"
+    },
+    {
+      "fileOffset": 319485049,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3286144,
+      "type": "local",
+      "name": "pause-memory",
+      "declaration": "{type:\"local\",name:\"pause-memory\",aliases:[\"memory-pause\",\"toggle-memory\"],get description(){if(kTo())return\"Pause auto-memory for this session\";return\"Pause account memory and local auto-memory for this session (run again to turn both back on)\"},isEnabled:()=>!1,get isHidden(){return!kTo()&&He(s.IS_DEMO)},supportsNonInteractive:!0,thinClientDispatch:\"post-text\",load:()=>import(\"/$bunfs/root/chunk-xkw90dp4.js\"),userFacingName(){return\"pause-memory\"}}"
+    },
+    {
+      "fileOffset": 319485520,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3286615,
+      "type": "local-jsx",
+      "name": "help",
+      "declaration": "{type:\"local-jsx\",name:\"help\",description:\"Show help and available commands\",argumentHint:\"[command]\",immediate:(e,n)=>e.trim()===\"\"&&n===\"fullscreen\",requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 319485706,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3286801,
+      "type": "local-jsx",
+      "name": "ide",
+      "declaration": "{type:\"local-jsx\",name:\"ide\",description:\"Manage IDE integrations and show status\",argumentHint:\"[open]\",get isHidden(){return Ymt()!==null}}"
+    },
+    {
+      "fileOffset": 319486781,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3287876,
+      "type": "local-jsx",
+      "name": "import",
+      "declaration": "{type:\"local-jsx\",name:\"import\",description:\"Import config from another AI coding agent\",immediate:!0,argumentHint:\"[codex|gemini|cursor] [--dry-run]\",isEnabled:xdt,get isHidden(){return!xdt()}}"
+    },
+    {
+      "fileOffset": 319486980,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3288075,
+      "type": "local",
+      "name": "import",
+      "declaration": "{type:\"local\",name:\"import\",supportsNonInteractive:!0,description:\"Import config from another AI coding agent\",get isHidden(){return!xdt()||!ge()||V()},isEnabled:()=>xdt()&&ge()&&!V(),load:()=>import(\"/$bunfs/root/chunk-e5p70r86.js\")}"
+    },
+    {
+      "fileOffset": 319511814,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3312909,
+      "type": "prompt",
+      "name": "init",
+      "declaration": "{type:\"prompt\",name:\"init\",get description(){return s.CLAUDE_CODE_NEW_INIT?\"Initialize new CLAUDE.md file(s) and optional skills/hooks with codebase documentation\":\"Initialize a new CLAUDE.md file with codebase documentation\"},contentLength:0,progressMessage:\"analyzing your codebase\",source:\"builtin\",async getPromptForCommand(){return[{type:\"text\",text:_0s()?E0s():T0s()}]}}"
+    },
+    {
+      "fileOffset": 319512207,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3313302,
+      "type": "local",
+      "name": "keybindings",
+      "declaration": "{name:\"keybindings\",description:\"Open your keyboard shortcuts file\",isEnabled:()=>JEe(),supportsNonInteractive:!1,type:\"local\",requires:{workspace:!1},load:()=>import(\"/$bunfs/root/chunk-2xsm5ev7.js\")}"
+    },
+    {
+      "fileOffset": 319512425,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3313520,
+      "type": "local",
+      "name": "design-consent",
+      "declaration": "{type:\"local\",name:\"design-consent\",description:\"Grant Claude agent access to your Design projects\",isEnabled:()=>$J(),policyGate:XAt,supportsNonInteractive:!0,isHidden:!0,load:()=>import(\"/$bunfs/root/chunk-9a0sfdrw.js\")}"
+    },
+    {
+      "fileOffset": 319512652,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3313747,
+      "type": "local",
+      "name": "design-revoke",
+      "declaration": "{type:\"local\",name:\"design-revoke\",description:\"Revoke Claude agent access to your Design projects\",isEnabled:()=>$J(),policyGate:XAt,supportsNonInteractive:!0,isHidden:!0,load:()=>import(\"/$bunfs/root/chunk-kxneck0x.js\")}"
+    },
+    {
+      "fileOffset": 319512888,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3313983,
+      "type": "local-jsx",
+      "name": "design-login",
+      "declaration": "{type:\"local-jsx\",name:\"design-login\",description:\"Authorize design-system access for /design-sync with your claude.ai account\",isEnabled:()=>$J(),policyGate:XAt}"
+    },
+    {
+      "fileOffset": 319520995,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3322090,
+      "type": "local-jsx",
+      "name": "login",
+      "declaration": "{type:\"local-jsx\",name:\"login\",get description(){return X7n()?\"Switch Anthropic accounts\":\"Sign in with your Anthropic account\"},isEnabled:()=>{let e=No();return!s.DISABLE_LOGIN_COMMAND&&(e===null||e.sessionId!==void 0)},get isHidden(){return!nl(this)||TFe().kind===\"refused\"},requires:{ink:!0},fleetHostCall:async({login:e})=>e()}"
+    },
+    {
+      "fileOffset": 319521336,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3322431,
+      "type": "local-jsx",
+      "name": "logout",
+      "declaration": "{type:\"local-jsx\",name:\"logout\",description:\"Sign out from your Anthropic account\",isEnabled:()=>!s.DISABLE_LOGOUT_COMMAND,fleetHostCall:async(e)=>{let{fleetHostLogout:n}=await import(\"/$bunfs/root/chunk-w8tsvfth.js\");return n(e)}}"
+    },
+    {
+      "fileOffset": 319521576,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3322671,
+      "type": "local-jsx",
+      "name": "install-github-app",
+      "declaration": "{type:\"local-jsx\",name:\"install-github-app\",description:\"Set up Claude GitHub Actions for a repository\",availability:[\"claude-ai\",\"console\"],isEnabled:()=>!s.DISABLE_INSTALL_GITHUB_APP_COMMAND}"
+    },
+    {
+      "fileOffset": 319521786,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3322881,
+      "type": "local",
+      "name": "install-slack-app",
+      "declaration": "{type:\"local\",name:\"install-slack-app\",description:\"Install the Claude Slack app\",availability:[\"claude-ai\"],supportsNonInteractive:!1,load:()=>import(\"/$bunfs/root/chunk-ndmzp81z.js\")}"
+    },
+    {
+      "fileOffset": 319522039,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3323134,
+      "type": "local",
+      "name": "mcp",
+      "declaration": "{type:\"local\",name:\"mcp\",supportsNonInteractive:!0,description:\"Manage MCP servers\",argumentHint:\"[reconnect|enable|disable [<server>|all]]\",thinClientDispatch:\"post-text\",isEnabled:()=>ge(),get isHidden(){return!ge()},load:()=>import(\"/$bunfs/root/chunk-jrkxr3dh.js\")}"
+    },
+    {
+      "fileOffset": 319522313,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3323408,
+      "type": "local-jsx",
+      "name": "mcp",
+      "declaration": "{type:\"local-jsx\",name:\"mcp\",description:\"Manage MCP servers\",immediate:!0,argumentHint:\"[reconnect (<server>|all)|enable|disable [<server>|all]]\",get thinClientDispatch(){return\"twin\"}}"
+    },
+    {
+      "fileOffset": 319522516,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3323611,
+      "type": "local-jsx",
+      "name": "mobile",
+      "declaration": "{type:\"local-jsx\",name:\"mobile\",aliases:[\"ios\",\"android\"],description:\"Show QR code to download the Claude mobile app\",requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 319522721,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3323816,
+      "type": "local",
+      "name": "voice",
+      "declaration": "{type:\"local\",name:\"voice\",description:\"Toggle voice mode\",argumentHint:\"[hold|tap|off]\",availability:[\"claude-ai\"],get isHidden(){return!Sfn()},supportsNonInteractive:!1,load:()=>import(\"/$bunfs/root/chunk-ggf2y7qy.js\")}"
+    },
+    {
+      "fileOffset": 319522959,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3324054,
+      "type": "local-jsx",
+      "name": "powerup",
+      "declaration": "{type:\"local-jsx\",name:\"powerup\",description:\"Learn Claude Code features in short lessons\",requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 319523077,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3324172,
+      "type": "local-jsx",
+      "name": "release-notes",
+      "declaration": "{description:\"View release notes\",name:\"release-notes\",type:\"local-jsx\",requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 319523184,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3324279,
+      "type": "local-jsx",
+      "name": "rename",
+      "declaration": "{type:\"local-jsx\",name:\"rename\",aliases:[\"name\"],description:\"Rename the current conversation\",immediate:!0,argumentHint:\"[name]\",requires:{ink:!0},load:()=>import(\"/$bunfs/root/chunk-e6p6r8he.js\")}"
+    },
+    {
+      "fileOffset": 319523387,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3324482,
+      "type": "local",
+      "name": "rename",
+      "declaration": "{type:\"local\",name:\"rename\",aliases:[\"name\"],supportsNonInteractive:!0,description:\"Rename the current conversation\",argumentHint:\"[name]\",isEnabled:()=>ge(),get isHidden(){return!ge()},load:()=>import(\"/$bunfs/root/chunk-by6k1zff.js\")}"
+    },
+    {
+      "fileOffset": 319523664,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3324759,
+      "type": "local-jsx",
+      "name": "resume",
+      "declaration": "{type:\"local-jsx\",name:\"resume\",get description(){return\"Resume a previous session\"},aliases:[\"continue\"],get argumentHint(){return\"[session ID or search term]\"},isEnabled:dHs,...{},get isHidden(){if(!Fn())return!1;let e=No();if(!nl(this)||e?.sessionId===void 0||e.viewerOnly)return!0;return!1}}"
+    },
+    {
+      "fileOffset": 319524046,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3325141,
+      "type": "local",
+      "name": "name:gmn",
+      "declaration": "{type:\"local\",name:gmn,description:\"Send a message from this session to a Claude Project\",argumentHint:'[\"project name\" or id] [message]',getArgumentCompletions:(e,n)=>eso()?import(\"/$bunfs/root/chunk-1jhhadq7.js\").then((r)=>r.getSendToProjectArgumentCompletions(e,n)):Promise.resolve([]),enterTakesArgumentCompletion:!0,supportsNonInteractive:!1,isEnabled:kbr,get isHidden(){return!eso()},requires:{},load:()=>import(\"/$bunfs/root/chunk-3jqyp49k.js\")}"
+    },
+    {
+      "fileOffset": 319524515,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3325610,
+      "type": "local-jsx",
+      "name": "setup-bedrock",
+      "declaration": "{type:\"local-jsx\",name:\"setup-bedrock\",description:\"Change Amazon Bedrock authentication, region, or pinned models\",isEnabled:()=>oB(\"bedrock\")===void 0&&!0,get isHidden(){return!s.CLAUDE_CODE_USE_BEDROCK}}"
+    },
+    {
+      "fileOffset": 319524730,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3325825,
+      "type": "local-jsx",
+      "name": "setup-vertex",
+      "declaration": "{type:\"local-jsx\",name:\"setup-vertex\",description:\"Change Google Vertex AI authentication, project, region, or pinned models\",isEnabled:()=>oB(\"vertex\")===void 0&&!0,get isHidden(){return!s.CLAUDE_CODE_USE_VERTEX}}"
+    },
+    {
+      "fileOffset": 319525171,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3326266,
+      "type": "local-jsx",
+      "name": "ultrareview",
+      "declaration": "{type:\"local-jsx\",name:\"ultrareview\",get description(){return rso()},isEnabled:()=>rq()}"
+    },
+    {
+      "fileOffset": 319525264,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3326359,
+      "type": "local",
+      "name": "ultrareview",
+      "declaration": "{type:\"local\",name:\"ultrareview\",get description(){return rso()},supportsNonInteractive:!0,isEnabled:()=>ge()&&rq(),get isHidden(){return!ge()},load:()=>import(\"/$bunfs/root/chunk-kvfhkae4.js\")}"
+    },
+    {
+      "fileOffset": 319525467,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3326562,
+      "type": "local-jsx",
+      "name": "session",
+      "declaration": "{type:\"local-jsx\",name:\"session\",aliases:[\"remote\"],description:\"Show cloud session URL and QR code\",isEnabled:()=>Fn(),get isHidden(){return!RH(\"fanout\")},requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 319525760,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3326855,
+      "type": "local-jsx",
+      "name": "scroll-speed",
+      "declaration": "{type:\"local-jsx\",name:\"scroll-speed\",description:\"Adjust mouse wheel scroll speed\",isEnabled:()=>{if(!kp())return!1;let e=np();return!(e?Aje.includes(e.terminal??\"\"):BA.isJetBrainsIdeTerminal())}}"
+    },
+    {
+      "fileOffset": 319525974,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3327069,
+      "type": "local-jsx",
+      "name": "skills",
+      "declaration": "{type:\"local-jsx\",name:\"skills\",description:\"List available skills\",immediate:!0,thinClientDispatch:\"control-request\"}"
+    },
+    {
+      "fileOffset": 319526109,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3327204,
+      "type": "local-jsx",
+      "name": "status",
+      "declaration": "{type:\"local-jsx\",name:\"status\",description:\"Show version, account, model, MCP servers, and setup warnings\",immediate:!0,requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 319526265,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3327360,
+      "type": "local-jsx",
+      "name": "tasks",
+      "declaration": "{type:\"local-jsx\",name:\"tasks\",aliases:[\"bashes\"],description:\"View and manage this session's background work\",immediate:!0,thinClientDispatch:\"control-request\"}"
+    },
+    {
+      "fileOffset": 319541705,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3342800,
+      "type": "prompt",
+      "name": "team-onboarding",
+      "declaration": "{type:\"prompt\",name:\"team-onboarding\",description:\"Help teammates ramp on Claude Code with a guide from your usage\",allowedTools:eBs,contentLength:0,policyGate:{policy:\"allow_team_onboarding\"},isEnabled:qhr,isHidden:!1,progressMessage:\"scanning usage data\",effort:\"low\",requires:{workspace:!0},userFacingName(){return\"team-onboarding\"},source:\"builtin\",disableModelInvocation:!0,async getPromptForCommand(e,n){let r=w(\"tengu_flint_harbor_prompt\",{}),g=typeof r?.prompt===\"string\"?r.prompt:JHs,h=typeof r?.guideTemplate===\"string\"?r.guideTemplate:QHs,y=typeof r?.windowDays===\"number\"?Math.min(Math.max(Math.floor(r.windowDays),1),365):VHs;l(\"tengu_team_onboarding_invoked\",{window_days:y}),await qe((Q)=>({...Q,teamOnboardingLastUsedAt:Date.now()}),n.storageV5);let{usageData:k,sessionCount:A,slashCommandCount:L,mcpServerCount:z}=await XHs(y),Y=g.replaceAll(\"{{WINDOW_DAYS}}\",String(y)).replaceAll(\"{{GUIDE_TEMPLATE}}\",()=>h).replaceAll(\"{{USAGE_DATA}}\",()=>k)+(V1n()?ZHs():\"\");return l(\"tengu_team_onboarding_generated\",{session_count:A,slash_command_count:L,mcp_server_count:z,window_days:y}),[{type:\"text\",text:Y}]}}"
+    },
+    {
+      "fileOffset": 319542842,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3343937,
+      "type": "local-jsx",
+      "name": "teleport",
+      "declaration": "{type:\"local-jsx\",name:\"teleport\",get description(){return\"Resume a cloud session here\"},aliases:[\"tp\"],availability:[\"claude-ai\",\"console-profile\"],isEnabled:()=>It()||NXn(),policyGate:m5,get isHidden(){return!nl(this)}}"
+    },
+    {
+      "fileOffset": 319543304,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3344399,
+      "type": "prompt",
+      "name": "name:e",
+      "declaration": "{type:\"prompt\",name:e,description:n,progressMessage:r,contentLength:0,userFacingName(){return e},source:\"builtin\",disableModelInvocation:!1,get getAllowedTools(){return k()?tOl().getAllowedTools:void 0},async getPromptForCommand(A,L){return y(A,L)}}"
+    },
+    {
+      "fileOffset": 319555985,
+      "chunkOffset": 316198905,
+      "sourceOffset": 3357080,
+      "type": "local-jsx",
+      "name": "terminal-setup",
+      "declaration": "{type:\"local-jsx\",name:\"terminal-setup\",get description(){if(s.terminal===\"Apple_Terminal\")return RJe()?'Turn on \"Use Option as Meta key\" for Option+Enter newlines and turn off the audible bell (stays on in screen-reader mode)':\"Turn off the audible bell (it stays on in screen-reader mode)\";if(s.terminal!==null&&Object.hasOwn(Tso,s.terminal))return`Check terminal setup (Shift+Enter already works in ${Tso[s.terminal]})`;if(s.__CFBundleIdentifier===\"com.googlecode.iterm2\"&&(s.terminal===\"iTerm.app\"||s.terminal===\"tmux\"||s.terminal===\"screen\"||s.terminal===null))return\"Turn on iTerm2 clipboard access for /copy\";return Bpn().includes(\"gpuOff\")?\"Set up Shift+Enter for newlines and faster scrolling, and turn off GPU acceleration to prevent garbled text\":\"Set up Shift+Enter for newlines\"},requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 320216389,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4017484,
+      "type": "local-jsx",
+      "name": "ultraplan",
+      "declaration": "{type:\"local-jsx\",name:\"ultraplan\",get description(){return`Draft an editable plan in a cloud session (${Yhr().timeEstimate}) \\xB7 See ${Aze}`},argumentHint:\"<prompt>\",availability:[\"claude-ai\"],isEnabled:()=>jce(),load:()=>Promise.resolve({call:b5s})}"
+    },
+    {
+      "fileOffset": 320216650,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4017745,
+      "type": "local-jsx",
+      "name": "usage",
+      "declaration": "{type:\"local-jsx\",name:\"usage\",aliases:[\"cost\",\"stats\"],description:\"Show session cost, plan usage, and activity stats\",thinClientDispatch:\"control-request\",immediate:!0,requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 320216843,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4017938,
+      "type": "local",
+      "name": "usage",
+      "declaration": "{type:\"local\",name:\"usage\",aliases:[\"cost\",\"stats\"],supportsNonInteractive:!0,description:\"Show session cost, plan usage, and what's contributing to your limits\",menuDescription:\"Show session cost and plan usage\",isEnabled:()=>ge(),get isHidden(){return!ge()},load:()=>import(\"/$bunfs/root/chunk-d4sa0a1b.js\")}"
+    },
+    {
+      "fileOffset": 320217162,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4018257,
+      "type": "local-jsx",
+      "name": "skill-doctor",
+      "declaration": "{type:\"local-jsx\",name:\"skill-doctor\",description:\"Show which loaded skills are unused and costing context\",immediate:!0,thinClientDispatch:\"twin\"}"
+    },
+    {
+      "fileOffset": 320217314,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4018409,
+      "type": "local",
+      "name": "skill-doctor",
+      "declaration": "{type:\"local\",name:\"skill-doctor\",description:\"Show which loaded skills are unused and costing context\",supportsNonInteractive:!0,thinClientDispatch:\"post-text\",isEnabled:()=>ge(),get isHidden(){return!ge()},load:()=>import(\"/$bunfs/root/chunk-2cmg0asq.js\")}"
+    },
+    {
+      "fileOffset": 320217581,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4018676,
+      "type": "local-jsx",
+      "name": "theme",
+      "declaration": "{type:\"local-jsx\",name:\"theme\",description:\"Change the theme\",immediate:(e,n)=>n===\"fullscreen\",requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 320217712,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4018807,
+      "type": "local-jsx",
+      "name": "tui",
+      "declaration": "{type:\"local-jsx\",name:\"tui\",description:\"Set the terminal UI renderer (classic | fullscreen)\",argumentHint:\"[classic|fullscreen]\"}"
+    },
+    {
+      "fileOffset": 320217860,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4018955,
+      "type": "local-jsx",
+      "name": "permissions",
+      "declaration": "{type:\"local-jsx\",name:\"permissions\",aliases:[\"allowed-tools\"],description:\"Manage allow and deny tool permission rules\",immediate:!0,thinClientDispatch:\"control-request\"}"
+    },
+    {
+      "fileOffset": 320218048,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4019143,
+      "type": "local-jsx",
+      "name": "plan",
+      "declaration": "{type:\"local-jsx\",name:\"plan\",description:\"Turn on plan mode or view the plan\",argumentHint:\"[open|<description>]\",requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 320218198,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4019293,
+      "type": "local-jsx",
+      "name": "fast",
+      "declaration": "{type:\"local-jsx\",name:\"fast\",get description(){return`Toggle fast mode (${dHt(ct())})`},get isHidden(){return!Aa()},argumentHint:\"[on|off]\",immediate:!0,requires:{ink:!0},thinClientDispatch:\"control-request\"}"
+    },
+    {
+      "fileOffset": 320218412,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4019507,
+      "type": "local",
+      "name": "fast",
+      "declaration": "{type:\"local\",name:\"fast\",supportsNonInteractive:!0,get description(){return`Toggle fast mode (${dHt(ct())})`},argumentHint:\"[on|off]\",isEnabled:()=>ge(),get isHidden(){return!ge()},load:()=>import(\"/$bunfs/root/chunk-yrw683ww.js\")}"
+    },
+    {
+      "fileOffset": 320222945,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4024040,
+      "type": "local-jsx",
+      "name": "passes",
+      "declaration": "{type:\"local-jsx\",name:\"passes\",get description(){if(ncn())return\"Share a free week of Claude Code with friends and earn usage credits\";return\"Share a free week of Claude Code with friends\"},get isHidden(){let{eligible:e,hasCache:n}=Z1n();return!e||!n},requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 320223225,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4024320,
+      "type": "local-jsx",
+      "name": "privacy-settings",
+      "declaration": "{type:\"local-jsx\",name:\"privacy-settings\",description:\"View and update your privacy settings\",isEnabled:()=>_b(),requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 320223373,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4024468,
+      "type": "local-jsx",
+      "name": "hooks",
+      "declaration": "{type:\"local-jsx\",name:\"hooks\",description:\"View hook configurations for tool events\",immediate:!0,requires:{workspace:!1,ink:!0}}"
+    },
+    {
+      "fileOffset": 320223520,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4024615,
+      "type": "local-jsx",
+      "name": "branch",
+      "declaration": "{type:\"local-jsx\",name:\"branch\",description:\"Create a branch of the current conversation at this point\",argumentHint:\"[name]\",load:()=>import(\"/$bunfs/root/chunk-116ztyfd.js\")}"
+    },
+    {
+      "fileOffset": 320223713,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4024808,
+      "type": "local-jsx",
+      "name": "fork",
+      "declaration": "{type:\"local-jsx\",name:\"fork\",description:\"Start a background agent with the full conversation\",argumentHint:\"<directive>\",isEnabled:()=>!Ol(),load:()=>import(\"/$bunfs/root/chunk-kqj0sctw.js\")}"
+    },
+    {
+      "fileOffset": 320223915,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4025010,
+      "type": "local-jsx",
+      "name": "fork",
+      "declaration": "{type:\"local-jsx\",name:\"fork\",description:\"Copy this conversation into a new background session and keep working here\",argumentHint:\"[prompt]\",isEnabled:()=>!Ol()}"
+    },
+    {
+      "fileOffset": 320224087,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4025182,
+      "type": "local-jsx",
+      "name": "subtask",
+      "declaration": "{type:\"local-jsx\",name:\"subtask\",description:\"Send a subagent off with your full context; its result comes back here\",argumentHint:\"<task>\",isEnabled:()=>!Ol(),load:()=>import(\"/$bunfs/root/chunk-nt4at19w.js\")}"
+    },
+    {
+      "fileOffset": 320224656,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4025751,
+      "type": "local",
+      "name": "agents",
+      "declaration": "{type:\"local\",name:\"agents\",description:\"(removed) Ask Claude to create/manage subagents, or edit .claude/agents/\",isHidden:!0,supportsNonInteractive:!0,thinClientDispatch:\"post-text\",load:()=>Promise.resolve({call:Y5s})}"
+    },
+    {
+      "fileOffset": 320224894,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4025989,
+      "type": "local-jsx",
+      "name": "plugin",
+      "declaration": "{type:\"local-jsx\",name:\"plugin\",aliases:[\"plugins\",\"marketplace\"],description:\"Manage Claude Code plugins\",immediate:!0,requires:{workspace:!1,ink:!0},getArgumentCompletions:(e,n,r)=>import(\"/$bunfs/root/chunk-94naxeve.js\").then((g)=>g.getPluginArgumentCompletions(e,n,r))}"
+    },
+    {
+      "fileOffset": 320225184,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4026279,
+      "type": "local",
+      "name": "reload-plugins",
+      "declaration": "{type:\"local\",name:\"reload-plugins\",description:\"Activate pending plugin changes in the current session\",argumentHint:\"[--force]\",supportsNonInteractive:!0,terminalOriented:!0,thinClientDispatch:\"control-request\",load:()=>import(\"/$bunfs/root/chunk-angbhkbp.js\")}"
+    },
+    {
+      "fileOffset": 320225464,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4026559,
+      "type": "local",
+      "name": "reload-skills",
+      "declaration": "{type:\"local\",name:\"reload-skills\",description:\"Pick up skills added or changed on disk during this session\",supportsNonInteractive:!0,thinClientDispatch:\"post-text\",load:()=>import(\"/$bunfs/root/chunk-s7w5kbaq.js\")}"
+    },
+    {
+      "fileOffset": 320225697,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4026792,
+      "type": "local",
+      "name": "rewind",
+      "declaration": "{description:\"Restore earlier code, conversation, or both\",name:\"rewind\",aliases:[\"checkpoint\",\"undo\"],argumentHint:\"\",type:\"local\",supportsNonInteractive:!1,thinClientDispatch:\"control-request\",load:()=>import(\"/$bunfs/root/chunk-w6g0b2yh.js\")}"
+    },
+    {
+      "fileOffset": 320225959,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4027054,
+      "type": "local",
+      "name": "heapdump",
+      "declaration": "{type:\"local\",name:\"heapdump\",description:\"Dump the JS heap to the Desktop; on Linux with no Desktop folder, the home directory\",policyGate:{policy:\"allow_heap_dump\"},isHidden:!0,supportsNonInteractive:!0,fleetHostCall:async({setInfo:e,setError:n})=>{e(\"Writing heap dump\\u2026\");let{performHeapDump:r}=await import(\"/$bunfs/root/chunk-ewf577se.js\"),g=await r();if(g.success)e(`Heap dump written to ${g.heapPath}`);else n(`Couldn't write heap dump \\u2014 ${g.error}`)},load:()=>import(\"/$bunfs/root/chunk-mxp747r9.js\")}"
+    },
+    {
+      "fileOffset": 320226546,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4027641,
+      "type": "local-jsx",
+      "name": "version",
+      "declaration": "{type:\"local-jsx\",name:\"version\",description:\"Show this session's version (autoupdate may have a newer one)\",isEnabled:()=>!1,immediate:!0,requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 320228228,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4029323,
+      "type": "local",
+      "name": "version",
+      "declaration": "{type:\"local\",name:\"version\",description:\"Print the version this session is running (not what autoupdate downloaded)\",isEnabled:()=>!1,get isHidden(){return!ge()},supportsNonInteractive:!0,load:()=>Promise.resolve({call:o3s})}"
+    },
+    {
+      "fileOffset": 320228872,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4029967,
+      "type": "local-jsx",
+      "name": "sandbox",
+      "declaration": "{name:\"sandbox\",get description(){let e=De.isSandboxingEnabled(),n=De.isAutoAllowBashIfSandboxedEnabled(),r=De.areUnsandboxedCommandsAllowed(),g=De.areSandboxSettingsLockedByPolicy()||De.areUnsandboxedCommandsForbiddenByPolicy(),h=De.passesCheapSandboxGates()?De.checkDependencies().errors.length===0:!0,y;if(!h)y=Me.warning;else y=e?Me.tick:Me.circle;let k=\"sandbox disabled\";if(e)k=n?\"sandbox enabled (auto-allow)\":\"sandbox enabled\",k+=r?\", fallback allowed\":\"\";if(g)k+=\" (managed)\";return`${y} ${k} (\\u23CE to configure)`},get argumentHint(){return C()===\"windows\"&&E5()?'install | exclude \"command pattern\"':'exclude \"command pattern\"'},get isHidden(){return!De.isSupportedPlatform()||!De.isPlatformInEnabledList()},immediate:(e)=>Qe(e.trim(),\" \")!==\"install\",type:\"local-jsx\",requires:{workspace:!1,ink:!0}}"
+    },
+    {
+      "fileOffset": 320229701,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4030796,
+      "type": "local-jsx",
+      "name": "chrome",
+      "declaration": "{name:\"chrome\",description:\"Open Claude in Chrome settings\",availability:[\"claude-ai\"],isEnabled:()=>!ge()&&n$(),policyGate:{policy:\"allow_claude_browser_extension\"},type:\"local-jsx\"}"
+    },
+    {
+      "fileOffset": 320230092,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4031187,
+      "type": "local",
+      "name": "stickers",
+      "declaration": "{type:\"local\",name:\"stickers\",description:T6e.description,isEnabled:()=>$mo(\"stickers\"),supportsNonInteractive:!1,load:()=>import(\"/$bunfs/root/chunk-y6sbn3f9.js\")}"
+    },
+    {
+      "fileOffset": 320230273,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4031368,
+      "type": "local",
+      "name": "radio",
+      "declaration": "{type:\"local\",name:\"radio\",description:\"Listen to Claude FM lo-fi radio\",supportsNonInteractive:!1,load:()=>import(\"/$bunfs/root/chunk-jgfcrtj7.js\")}"
+    },
+    {
+      "fileOffset": 320230439,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4031534,
+      "type": "local-jsx",
+      "name": "advisor",
+      "declaration": "{type:\"local-jsx\",name:\"advisor\",description:\"Let Claude consult a stronger model at key moments\",requires:{ink:!0},thinClientDispatch:\"control-request\",immediate:(e,n)=>e.trim()!==\"\"||n===\"fullscreen\",get argumentHint(){return`[${[...Bge(),\"off\"].join(\"|\")}]`},isEnabled:()=>CL(),get isHidden(){return!CL()}}"
+    },
+    {
+      "fileOffset": 320230753,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4031848,
+      "type": "local",
+      "name": "advisor",
+      "declaration": "{type:\"local\",name:\"advisor\",supportsNonInteractive:!0,description:\"Let Claude consult a stronger model at key moments\",get argumentHint(){return`[${[...Bge(),\"off\"].join(\"|\")}]`},isEnabled:()=>ge()&&CL(),get isHidden(){return!ge()||!CL()},load:()=>import(\"/$bunfs/root/chunk-ew17gckn.js\")}"
+    },
+    {
+      "fileOffset": 320231847,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4032942,
+      "type": "local",
+      "name": "name:e.name",
+      "declaration": "{type:\"local\",name:e.name,aliases:e.aliases,description:`${e.description} \\u2014 available with Claude for Enterprise`,isEnabled:Umo,isHidden:!0,supportsNonInteractive:!1,load:()=>Promise.resolve({call:async()=>{let{variant:n,value:r}=w3s(e);return l(\"tengu_c4e_slash_upsell_shown\",{command:f(e.name),variant:f(n)}),{type:\"text\",value:r}}})}"
+    },
+    {
+      "fileOffset": 320233021,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4034116,
+      "type": "local-jsx",
+      "name": "exit",
+      "declaration": "{type:\"local-jsx\",name:\"exit\",aliases:[\"quit\"],get description(){return Gmo()},immediate:!0,requires:{ink:!0},terminalOriented:!0,fleetHostCall:async({exit:e})=>e()}"
+    },
+    {
+      "fileOffset": 320233191,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4034286,
+      "type": "local",
+      "name": "exit",
+      "declaration": "{type:\"local\",name:\"exit\",terminalOriented:!0,supportsNonInteractive:!0,get description(){return Gmo()},load:()=>import(\"/$bunfs/root/chunk-y1pcjm0q.js\")}"
+    },
+    {
+      "fileOffset": 320235836,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4036931,
+      "type": "local",
+      "name": "restart",
+      "declaration": "{type:\"local\",name:\"restart\",aliases:[\"update\"],get description(){let e=vCt();return(e.kind===\"newer\"||e.kind===\"older\")&&Hgr()===void 0?`Restart on ${e.version} and keep this session`:\"Restart Claude Code and keep this session\"},supportsNonInteractive:!1,isEnabled:Kmo,get isHidden(){return!Kmo()},get fleetHostCall(){return},load:()=>import(\"/$bunfs/root/chunk-zwjksx7b.js\")}"
+    },
+    {
+      "fileOffset": 320236230,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4037325,
+      "type": "local-jsx",
+      "name": "export",
+      "declaration": "{type:\"local-jsx\",name:\"export\",description:\"Export this session to a file or clipboard\",argumentHint:\"[filename]\",requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 320236380,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4037475,
+      "type": "local",
+      "name": "model",
+      "declaration": "{type:\"local\",name:\"model\",supportsNonInteractive:!0,description:\"Set the AI model for Claude Code\",argumentHint:\"<model>\",isEnabled:()=>ge(),get isHidden(){return!ge()},load:()=>import(\"/$bunfs/root/chunk-a73kqtaj.js\")}"
+    },
+    {
+      "fileOffset": 320236605,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4037700,
+      "type": "local-jsx",
+      "name": "model",
+      "declaration": "{type:\"local-jsx\",name:\"model\",get description(){return`Switch model (currently ${Ds(ct())})`},argumentHint:\"[model]\",immediate:!0,requires:{ink:!0},thinClientDispatch:\"control-request\"}"
+    },
+    {
+      "fileOffset": 320236800,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4037895,
+      "type": "local-jsx",
+      "name": "remote-env",
+      "declaration": "{type:\"local-jsx\",name:\"remote-env\",description:\"Choose the default environment for cloud agents\",availability:[\"claude-ai\",\"console-profile\"],isEnabled:()=>It()||NXn(),policyGate:m5,get isHidden(){return!nl(this)}}"
+    },
+    {
+      "fileOffset": 320237024,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4038119,
+      "type": "local-jsx",
+      "name": "use-case",
+      "declaration": "{type:\"local-jsx\",name:\"use-case\",description:\"Choose the Life Sciences use case that applies to your requests\",argumentHint:\"[use case]\",availability:[\"claude-ai\"],immediate:!0,requires:{workspace:!0,ink:!0},isEnabled:()=>JW()&&!wt(),get isHidden(){return!nl(this)||jj().length===0}}"
+    },
+    {
+      "fileOffset": 320237317,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4038412,
+      "type": "local-jsx",
+      "name": "access",
+      "declaration": "{type:\"local-jsx\",name:\"access\",description:\"View the verification programs your account is in\",availability:[\"claude-ai\"],immediate:!0,isEnabled:()=>w(\"tengu_gentle_sky\",!1)===!0&&!wt()}"
+    },
+    {
+      "fileOffset": 320237513,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4038608,
+      "type": "local",
+      "name": "__remote-workflow",
+      "declaration": "{type:\"local\",name:\"__remote-workflow\",description:\"Run the workflow script delivered in this session environment (server-launched sessions only)\",isHidden:!0,disableModelInvocation:!0,supportsNonInteractive:!0,load:()=>import(\"/$bunfs/root/chunk-svxqmnq8.js\").then((e)=>({call:e.call}))}"
+    },
+    {
+      "fileOffset": 320237818,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4038913,
+      "type": "local",
+      "name": "workflow-launch-exec",
+      "declaration": "{type:\"local\",name:\"workflow-launch-exec\",description:\"Execute a server-launched workflow handoff (workflow_launch event sessions only)\",isHidden:!0,disableModelInvocation:!0,supportsNonInteractive:!0,load:()=>import(\"/$bunfs/root/chunk-g5dygt8n.js\").then((e)=>({call:e.call}))}"
+    },
+    {
+      "fileOffset": 320238113,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4039208,
+      "type": "local-jsx",
+      "name": "upgrade",
+      "declaration": "{type:\"local-jsx\",name:\"upgrade\",description:\"Upgrade your plan for higher rate limits and more Opus\",availability:[\"claude-ai\"],isEnabled:cUe,requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 320238291,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4039386,
+      "type": "local-jsx",
+      "name": "usage-credits",
+      "declaration": "{type:\"local-jsx\",name:\"usage-credits\",description:\"Configure usage credits or request them from your admin when you hit a limit\",isEnabled:()=>GN()&&!ge(),requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 320238470,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4039565,
+      "type": "local",
+      "name": "usage-credits",
+      "declaration": "{type:\"local\",name:\"usage-credits\",supportsNonInteractive:!0,description:\"Configure usage credits or request them from your admin when you hit a limit\",isEnabled:()=>GN()&&ge(),get isHidden(){return!ge()},load:()=>import(\"/$bunfs/root/chunk-neb4mnaf.js\")}"
+    },
+    {
+      "fileOffset": 320238730,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4039825,
+      "type": "local-jsx",
+      "name": "extra-usage",
+      "declaration": "{type:\"local-jsx\",name:\"extra-usage\",description:\"Renamed to /usage-credits\",isHidden:!0,isEnabled:()=>GN()&&!ge(),requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 320238868,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4039963,
+      "type": "local",
+      "name": "extra-usage",
+      "declaration": "{type:\"local\",name:\"extra-usage\",supportsNonInteractive:!0,description:\"Renamed to /usage-credits\",isHidden:!0,isEnabled:()=>GN()&&ge(),load:()=>import(\"/$bunfs/root/chunk-ff6jjqfw.js\")}"
+    },
+    {
+      "fileOffset": 320239063,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4040158,
+      "type": "local-jsx",
+      "name": "pro-trial-expired",
+      "declaration": "{type:\"local-jsx\",name:\"pro-trial-expired\",description:\"Options shown when the Pro plan Claude Code trial has ended\",isHidden:!0}"
+    },
+    {
+      "fileOffset": 320239209,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4040304,
+      "type": "local-jsx",
+      "name": "rate-limit-options",
+      "declaration": "{type:\"local-jsx\",name:\"rate-limit-options\",description:\"Manage usage limits and upgrade options\",isEnabled:()=>It()||!1,requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 320239365,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4040460,
+      "type": "local",
+      "name": "name:ZQe",
+      "declaration": "{type:\"local\",name:ZQe,description:\"Continue now at lower priority after reaching your 5-hour limit; run again to stop\",supportsNonInteractive:!1,isEnabled:()=>It()&&(a1()||Tgn()),isHidden:!0,load:()=>import(\"/$bunfs/root/chunk-b7z23mk2.js\")}"
+    },
+    {
+      "fileOffset": 320244835,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4045930,
+      "type": "local-jsx",
+      "name": "name:$8",
+      "declaration": "{type:\"local-jsx\",name:$8,get description(){return MOe()?\"Use an available limit reset and keep working\":\"Reset your 5-hour limit now and keep working; once a week, still counts toward your weekly limit\"},get argumentHint(){return MOe()?\"[fable|full|5-hour|weekly]\":void 0},isEnabled:()=>It()&&(Mze()||MOe()),isHidden:!0}"
+    },
+    {
+      "fileOffset": 320245173,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4046268,
+      "type": "prompt",
+      "name": "statusline",
+      "declaration": "{type:\"prompt\",description:\"Set up the status line\",contentLength:0,aliases:[],name:\"statusline\",progressMessage:\"setting up statusLine\",allowedTools:[bt,\"Read(~/**)\",\"Edit(~/.claude/settings.json)\"],source:\"builtin\",terminalOriented:!0,disableNonInteractive:!0,disableModelInvocation:!0,requires:{workspace:!0},async getPromptForCommand(e){if(ms())return[{type:\"text\",text:`Tell the user: /statusline is unavailable in safe mode. The setup flow saves the status line to the user settings file, but safe mode only displays the managed (policy) status line, so the result would never render. To set up a status line, ${TE()}, then run /statusline again.\n\nDo not run the statusline-setup agent and do not edit any settings files. Simply inform the user.`}];let n=e.trim()||\"Configure my statusLine from my shell PS1 configuration\";return[{type:\"text\",text:`Create an ${bt} with subagent_type \"statusline-setup\" and the prompt \"${n}\"`}]}}"
+    },
+    {
+      "fileOffset": 320246232,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4047327,
+      "type": "local-jsx",
+      "name": "effort",
+      "declaration": "{type:\"local-jsx\",name:\"effort\",description:\"Set the model's effort level\",get argumentHint(){return igo(\"[\",\"]\")},answersHelp:!0,immediate:!0,requires:{ink:!0},thinClientDispatch:\"control-request\"}"
+    },
+    {
+      "fileOffset": 320246435,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4047530,
+      "type": "local",
+      "name": "effort",
+      "declaration": "{type:\"local\",name:\"effort\",supportsNonInteractive:!0,description:\"Set the model's effort level\",get argumentHint(){return igo(\"<\",\">\")},isEnabled:()=>ge(),get isHidden(){return!ge()},load:()=>import(\"/$bunfs/root/chunk-e7y5f1s8.js\")}"
+    },
+    {
+      "fileOffset": 320246686,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4047781,
+      "type": "local-jsx",
+      "name": "wellbeing",
+      "declaration": "{type:\"local-jsx\",name:\"wellbeing\",aliases:[\"breaks\",\"break-reminder\",\"downtime\"],description:\"Configure optional break reminders and quiet-hours nudges\",isEnabled:()=>!1,immediate:!0,requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 320246905,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4048000,
+      "type": "local-jsx",
+      "name": "focus",
+      "declaration": "{type:\"local-jsx\",name:\"focus\",description:\"Toggle focus view: just your prompt, summary, and response\",immediate:!0,requires:{ink:!0},terminalOriented:!0,load:()=>Promise.resolve({async call(e,n){if(q0r(null),n.presentation!==\"fullscreen\"){if(Rt().viewMode===\"focus\")return e(`Focus view is set by \"viewMode\": \"focus\" in settings.json \\u2014 remove it there and restart Claude Code to turn it off. ${\"Focus view needs the fullscreen renderer. Run /tui fullscreen to switch (this restarts and resumes your session), or set CLAUDE_CODE_NO_FLICKER=1 and restart.\"}`,{display:\"system\"}),null;if(n.getAppState().briefTranscript||ye().briefTranscript){if(n.onQueryEvent?.({type:\"apply_flag_settings\",settings:{briefTranscript:!1}}),ye().briefTranscript)await qe((A)=>({...A,briefTranscript:!1}),n.storageV5);U5n();let k=ago(!1);return e(`Focus view disabled.${k??\"\"} Focus view needs the fullscreen renderer. Run /tui fullscreen to switch (this restarts and resumes your session), or set CLAUDE_CODE_NO_FLICKER=1 and restart.`,{display:\"system\"}),null}return e(\"Focus view needs the fullscreen renderer. Run /tui fullscreen to switch (this restarts and resumes your session), or set CLAUDE_CODE_NO_FLICKER=1 and restart.\",{display:\"system\"}),null}let g=!n.getAppState().briefTranscript;if(n.onQueryEvent?.({type:\"apply_flag_settings\",settings:{briefTranscript:g}}),ye().briefTranscript!==g)await qe((k)=>({...k,briefTranscript:g}),n.storageV5);U5n();let h=Rt().viewMode,y=ago(h?h===\"focus\":g);return e(`${g?\"Focus view enabled\":\"Focus view disabled\"}${y??\"\"}`,{display:\"system\"}),null}})}"
+    },
+    {
+      "fileOffset": 320248493,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4049588,
+      "type": "local",
+      "name": "focus",
+      "declaration": "{type:\"local\",name:\"focus\",terminalOriented:!0,advertisedOnHostedSessions:!0,supportsNonInteractive:!0,description:\"Toggle focus view: just your prompt, summary, and response\",argumentHint:\"[on|off]\",isEnabled:()=>ge(),get isHidden(){return!ge()},load:()=>import(\"/$bunfs/root/chunk-ncn9qnhv.js\")}"
+    },
+    {
+      "fileOffset": 320250258,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4051353,
+      "type": "prompt",
+      "name": "insights",
+      "declaration": "{type:\"prompt\",name:\"insights\",description:\"Generate a report analyzing your Claude Code sessions\",contentLength:0,progressMessage:\"analyzing your sessions\",source:\"builtin\",disableModelInvocation:!0,policyGate:{policy:\"allow_insights\"},requires:{workspace:!0},async getPromptForCommand(e,n){let r=(await import(\"/$bunfs/root/chunk-0ndek347.js\")).default;if(r.type!==\"prompt\")throw Error(\"unreachable\");return r.getPromptForCommand(e,n)}}"
+    },
+    {
+      "fileOffset": 320254852,
+      "chunkOffset": 316198905,
+      "sourceOffset": 4055947,
+      "type": "prompt",
+      "name": "name:y",
+      "declaration": "{type:\"prompt\",name:y,description:\"\",progressMessage:\"\",contentLength:0,source:\"mcp\",namedByWorker:!0,getPromptForCommand:async()=>[]}"
+    },
+    {
+      "fileOffset": 321990179,
+      "chunkOffset": 316198905,
+      "sourceOffset": 5791274,
+      "type": "prompt",
+      "name": "name:Rn",
+      "declaration": "{type:\"prompt\",name:Rn,...hn&&{unqualifiedName:e,aliases:[e]},description:Hn.description,hasUserSpecifiedDescription:g,allowedTools:z,...Qn&&{getAllowedTools:async()=>Ko()},disallowedTools:Y?.length?Y:void 0,argumentHint:Hn.argumentHint,argNames:_e.length>0?Hn.argumentNames:void 0,whenToUse:Hn.whenToUse,version:Se,model:Ce,disableModelInvocation:Le,userInvocable:Ge,context:lt,agent:ht,background:Ht,effort:xt,paths:Nt,declaredFields:sn,contentLength:k??h.length,...A!==void 0&&{getLoadedSkillMd:()=>A+h},contentHash:L??Bun.hash(h).toString(36),isEnabled:()=>!hae(\"skills\",{source:ze})&&!LIe(cr),isHidden:!Ge,progressMessage:\"running\",userFacingName(){return To},source:ze,loadedFrom:Ye,createdBy:Xt,fallback:en,metadata:Qt,hooks:ot,skillRoot:Ve,serverAttribution:an,skillFile:ln,async getPromptForCommand(Jn,po){let ur=y?await y(po):h,Io=Ve?`${j5i(Ve)}${ur}`:ur,to=E$(Ntt(Ce)??po.loopModel,k_(po),xt??vh(po.permissionLayers)),mo={baseDir:Ve,loadedFrom:Ye,effortLevel:to};Io=Uvt(Io,Jn,!0,_e,pmt({loadedFrom:Ye})?(Oo)=>Lj(S2(wKt(Oo,mo))):(Oo)=>S2(wKt(Oo,mo)),(Oo,Tr)=>wKt(Oo,mo,Tr));let Sr=QIe();if(O5i(Ye,ze)&&(Sr||p2t(po)))Io=QI(Io,Sr?void 0:XIe);else if(M5i(Ye))Io=await OXe(Io,{...po,getAppState:bG(po,Ko())},`/${e}`,Et);if(Ze&&!Ve)Io=`${F5i(Ze)}\n${vDs}\n\n${Io}`;return[{type:\"text\",text:Io}]}}"
+    },
+    {
+      "fileOffset": 325369649,
+      "chunkOffset": 325365088,
+      "sourceOffset": 4561,
+      "type": "prompt",
+      "name": "name:i.skill",
+      "declaration": "{type:\"prompt\",name:i.skill,description:\"Says which Artifacts tool gives this skill's guidance in this session.\",userInvocable:!1,isHidden:!0,progressMessage:\"running\",contentLength:C.length,source:\"bundled\",loadedFrom:\"bundled\",allowedTools:[],async getPromptForCommand(){if(g===void 0)a(\"artifact_skill_moved_to_mcp\",\"still_connecting\");else c(\"artifact_skill_moved_to_mcp\");return[{type:\"text\",text:C}]}}"
+    },
+    {
+      "fileOffset": 333326141,
+      "chunkOffset": 333216227,
+      "sourceOffset": 109914,
+      "type": "prompt",
+      "name": "insights",
+      "declaration": "{type:\"prompt\",name:\"insights\",description:\"Generate a report analyzing your Claude Code sessions\",contentLength:0,progressMessage:\"analyzing your sessions\",source:\"builtin\",async getPromptForCommand(e,n){if(n.options?.isSkillPreload)return[{type:\"text\",text:\"The /insights report is generated only when the command is invoked directly.\"}];let s=!1,a=[],g=!1,c=kt.of(n.session);if(Ke()&&c.running)return[{type:\"text\",text:\"An earlier /insights in this session is still stopping. Tell the user to run it again in a moment.\"}];let d=Ke()?ns(n.messages):void 0,y=Ke()?UUe(n.messages):\"\";c.running=Ke(),ux(fS);let{insights:C,htmlPath:r,data:h,remoteStats:m,autoModeReco:S}=await Qt({collectRemote:s,liveSession:d,privacyLabels:y,signal:Ke()?n.abortController.signal:void 0,storageV5:n.storageV5,credentials:n.credentials,permissionGates:()=>{let E=X(n);return{autoModeAvailable:kK(E),currentSessionIsAuto:E.mode===\"auto\",sandboxAutoAllowActive:De.isSandboxingEnabled()&&De.isAutoAllowBashIfSandboxedEnabled(),currentSessionSeesNoDialogs:E.mode===\"bypassPermissions\"||E.mode===\"dontAsk\",liveArbiterIsAutoClassifier:So(E.mode)}}}).finally(()=>{c.running=!1});if(S&&!Ke())l(\"tengu_insights_auto_mode_recommendation\",{kind:f(S.kind),...S.kind===\"switch_to_auto\"&&{estimated_prompts:pi(S.estimatedPrompts),non_auto_sessions:pi(S.nonAutoSessions),destructive_commands:pi(S.destructiveCommands)}});let I=h.sessions_left_out??0,N=I>0?`${I} ${I===1?\"session is\":\"sessions are\"} not included, because Claude Code could not confirm that this session may use ${I===1?\"it\":\"them\"}. A session that ran under an organization sign-in (not a claude.ai login) shows only in a report that runs under the same sign-in.`:void 0;if(h.total_sessions===0){let E=h.total_sessions_scanned??0;return[{type:\"text\",text:`The user just ran /insights, but no session qualified for analysis, so there is no report to share.\n\nRespond with exactly the following, and nothing else. Do not add, omit, or reword any line:\n\nThere's nothing to report yet (${E.toLocaleString()} ${x(E,\"session\")} found).\n/insights needs a session with at least two of your messages, lasting about a minute or more.${N?`\n${N}`:\"\"}`}]}let R=`file://${r}`,Q=[h.total_sessions_scanned&&h.total_sessions_scanned>h.total_sessions?`${h.total_sessions_scanned.toLocaleString()} sessions total \\xB7 ${h.total_sessions} analyzed`:`${h.total_sessions} ${x(h.total_sessions,\"session\")}`,`${h.total_messages.toLocaleString()} messages`,`${Math.round(h.total_duration_hours)}h`,`${h.git_commits} ${x(h.git_commits,\"commit\")}`].join(\" \\xB7 \"),ee=\"\";if(N)ee+=`\n_${N}_\n`;let z=C.at_a_glance,Y=z?`## At a Glance\n\n${z.whats_working?`**What's working:** ${z.whats_working} See _Impressive Things You Did_.`:\"\"}\n\n${z.whats_hindering?`**What's hindering you:** ${z.whats_hindering} See _Where Things Go Wrong_.`:\"\"}\n\n${z.quick_wins?`**Quick wins to try:** ${z.quick_wins} See _Features to Try_.`:\"\"}\n\n${z.ambitious_workflows?`**Ambitious workflows:** ${z.ambitious_workflows} See _On the Horizon_.`:\"\"}`:\"_No insights generated_\",k=`# Claude Code Insights\n\n${Q}\n${h.date_range.start} to ${h.date_range.end}\n${ee}\n`;if(Ke())return[{type:\"text\",text:ss({insightsJson:_(C,null,2),header:k,summaryText:Y})}];return[{type:\"text\",text:ts({insightsJson:_(C,null,2),reportUrl:R,htmlPath:r,facetsDir:(h.sessions_left_out??0)>0?void 0:we(),header:k,summaryText:Y,leftOutLine:N,recommendationLine:S?Wt(S):void 0})}]}}"
+    },
+    {
+      "fileOffset": 336304249,
+      "chunkOffset": 336297610,
+      "sourceOffset": 6639,
+      "type": "local",
+      "name": "list-agents",
+      "declaration": "{type:\"local\",name:\"list-agents\",aliases:[\"peers\"],description:\"List subagents, teammates, and other Claude sessions you can message\",supportsNonInteractive:!0,isEnabled:()=>Tl(),load:()=>import(\"/$bunfs/root/chunk-6q5rhhv2.js\")}"
+    },
+    {
+      "fileOffset": 336305209,
+      "chunkOffset": 336304506,
+      "sourceOffset": 703,
+      "type": "local-jsx",
+      "name": "background",
+      "declaration": "{type:\"local-jsx\",name:\"background\",aliases:[\"bg\"],description:\"Send this session to the background and free the terminal\",argumentHint:\"[prompt]\",immediate:(e)=>!e.trim(),isEnabled:()=>!0}"
+    },
+    {
+      "fileOffset": 336311957,
+      "chunkOffset": 336305426,
+      "sourceOffset": 6531,
+      "type": "local-jsx",
+      "name": "stop",
+      "declaration": "{type:\"local-jsx\",name:\"stop\",description:\"Stop this background session; transcript and worktree are kept\",immediate:!0,isEnabled:()=>Yt()||Opn()!==null}"
+    },
+    {
+      "fileOffset": 336312113,
+      "chunkOffset": 336305426,
+      "sourceOffset": 6687,
+      "type": "local",
+      "name": "stop",
+      "declaration": "{type:\"local\",name:\"stop\",supportsNonInteractive:!0,description:\"Stop this background session; transcript and worktree are kept\",isEnabled:Yt,load:()=>import(\"/$bunfs/root/chunk-hy37mmer.js\")}"
+    },
+    {
+      "fileOffset": 336339188,
+      "chunkOffset": 336313292,
+      "sourceOffset": 25896,
+      "type": "prompt",
+      "name": "name:o.name",
+      "declaration": "{type:\"prompt\",name:o.name,description:o.description,hasUserSpecifiedDescription:!0,whenToUse:o.whenToUse,progressMessage:\"running dynamic workflow\",contentLength:o.script.length,source:o.source===\"built-in\"?\"bundled\":o.source,loadedFrom:o.source===\"built-in\"?\"bundled\":o.source===\"plugin\"?\"plugin\":\"skills\",...o.source===\"plugin\"&&{pluginInfo:{pluginManifest:o.pluginManifest,repository:o.plugin,...o.serverPluginId!==void 0&&{serverPluginId:o.serverPluginId}}},kind:\"workflow\",disableModelInvocation:typeof o.disableModelInvocation===\"function\"?o.disableModelInvocation():o.disableModelInvocation,async getPromptForCommand(n,t){let s=o.phases?`\n\nPhases:\n`+o.phases.map((r)=>`- ${r.title}${r.detail?`: ${r.detail}`:\"\"}`).join(`\n`):\"\",e=n.trim(),i=_(o.name),a=e?`{ name: ${i}, args: ${_(e)} }`:`{ name: ${i} }`,l=lEt(t?.options?.tools)?`\n\nIf the user asks you to modify this workflow or write a new script, load the \\`${Uq}\\` skill first.`:\"\";return[{type:\"text\",text:`Run the \"${o.name}\" workflow.\n\n${o.description}${o.whenToUse?`\n\n${o.whenToUse}`:\"\"}${s}\n\nInvoke: Workflow(${a})${l}`}]}}"
+    },
+    {
+      "fileOffset": 336340629,
+      "chunkOffset": 336340433,
+      "sourceOffset": 196,
+      "type": "local",
+      "name": "recap",
+      "declaration": "{type:\"local\",name:\"recap\",description:\"Generate a one-line session recap now\",supportsNonInteractive:!0,thinClientDispatch:\"post-text\",load:()=>import(\"/$bunfs/root/chunk-sgmz8gt8.js\")}"
+    },
+    {
+      "fileOffset": 336341557,
+      "chunkOffset": 336340843,
+      "sourceOffset": 714,
+      "type": "local-jsx",
+      "name": "goal",
+      "declaration": "{type:\"local-jsx\",name:\"goal\",description:\"Set a goal Claude checks before stopping\",argumentHint:\"[<condition> | clear]\",immediate:!0}"
+    },
+    {
+      "fileOffset": 336341695,
+      "chunkOffset": 336340843,
+      "sourceOffset": 852,
+      "type": "local",
+      "name": "goal",
+      "declaration": "{type:\"local\",name:\"goal\",supportsNonInteractive:!0,thinClientDispatch:\"post-text\",description:\"Set a goal \\u2014 keep working until the condition is met\",get isHidden(){return!ge()},isEnabled:()=>ge()||Fn(),load:()=>import(\"/$bunfs/root/chunk-778wf16r.js\")}"
+    },
+    {
+      "fileOffset": 336348683,
+      "chunkOffset": 336342005,
+      "sourceOffset": 6678,
+      "type": "local-jsx",
+      "name": "workflows",
+      "declaration": "{type:\"local-jsx\",name:\"workflows\",aliases:[],description:\"Browse running and completed workflows\",isEnabled:()=>iy(),immediate:!0,thinClientDispatch:\"control-request\"}"
+    },
+    {
+      "fileOffset": 336362759,
+      "chunkOffset": 336355975,
+      "sourceOffset": 6784,
+      "type": "local-jsx",
+      "name": "brief",
+      "declaration": "{type:\"local-jsx\",name:\"brief\",description:\"Toggle brief-only mode\",isEnabled:()=>i().enable_slash_command,immediate:!0,load:()=>Promise.resolve({async call(o,t){let e=!t.getAppState().isBriefOnly;if(e&&!Evr())return l(\"tengu_brief_mode_toggled\",{enabled:!1,gated:!0,source:S(\"slash_command\")}),o(\"Brief mode isn't available for your account\",{display:\"system\"}),null;ywt(e),t.onQueryEvent?.({type:\"apply_flag_settings\",settings:{isBriefOnly:e}}),l(\"tengu_brief_mode_toggled\",{enabled:e,gated:!1,source:S(\"slash_command\")});let s=[`<system-reminder>\n${e?`Brief mode is now enabled. Use the ${dc} tool for all user-facing output \\u2014 plain text outside it is hidden from the user's view.`:`Brief mode is now disabled. The ${dc} tool is no longer available \\u2014 reply with plain text.`}\n</system-reminder>`];return o(e?\"Turned on brief-only mode\":\"Turned off brief-only mode\",{display:\"system\",metaMessages:s}),null}})}"
+    },
+    {
+      "fileOffset": 336370754,
+      "chunkOffset": 336363708,
+      "sourceOffset": 7046,
+      "type": "local-jsx",
+      "name": "remote-control",
+      "declaration": "{type:\"local-jsx\",name:\"remote-control\",aliases:[\"rc\"],get description(){return oc()?\"Disconnect Remote Control\":\"Control this session from your phone or claude.ai/code\"},get argumentHint(){return oc()?void 0:\"[name]\"},isEnabled:e,get isHidden(){return!u$()},immediate:!0}"
+    },
+    {
+      "fileOffset": 336371250,
+      "chunkOffset": 336371054,
+      "sourceOffset": 196,
+      "type": "local-jsx",
+      "name": "daemon",
+      "declaration": "{type:\"local-jsx\",name:\"daemon\",description:\"Manage background services and routines\",immediate:!0,requires:{ink:!0}}"
+    },
+    {
+      "fileOffset": 354664753,
+      "chunkOffset": 354638174,
+      "sourceOffset": 26579,
+      "type": "prompt",
+      "name": "name:t.name",
+      "declaration": "{name:t.name,type:\"prompt\",unqualifiedName:t.handles?.bare_name_reserved?void 0:t.handles?.unqualified_name,aliases:t.handles?.aliases}"
+    },
+    {
+      "fileOffset": 361892537,
+      "chunkOffset": 361634610,
+      "sourceOffset": 257927,
+      "type": "prompt",
+      "name": "name:\"mcp__\"+Ln(e.name)+\"__\"+k.name",
+      "declaration": "{type:\"prompt\",name:\"mcp__\"+Ln(e.name)+\"__\"+k.name,description:j??\"\",hasUserSpecifiedDescription:!!j,contentLength:0,isEnabled:()=>!0,isHidden:!1,isMcp:!0,mcpInfo:TMe(e),progressMessage:\"running\",userFacingName(){return M?k.name:`${e.name}:${k.name} (MCP)`},aliases:M?[`${e.name}:${k.name}`,`${e.name}:${k.name} (MCP)`]:void 0,argNames:L,source:\"mcp\",async getPromptForCommand(H,U){let me=H.trim(),we=me?me.split(/\\s+/):[],ye=rQ(e);if(ye)throw ye;try{let z=R.filter((ct,Pt)=>ct.required&&we[Pt]===void 0).map((ct)=>ct.name);if(z.length>0)throw Error(`Missing required ${x(z.length,\"argument\")}: ${z.join(\", \")}. Usage: /mcp__${Ln(e.name)}__${k.name} ${L.join(\" \")}`);let De=await mn(pcs(e,U.options.mcpClients),{signal:U.abortController.signal,context:\"MCP prompt command\"}),He=await to(De.client).getPrompt({name:k.name,arguments:xrd(L,we)}),Nt=Dc(U.modelFacts.model),vt=await Promise.all(He.messages.map((ct)=>ta(ct.content,De.name,Nt,U.storageV5)));return c(\"mcp_get_prompt\"),cO(no(e.name,k.name),jA(De)),vt.flat()}catch(z){if(!$e(z))if(Vue(jA(e),void 0),e.config.type===\"claudeai-proxy\"&&mvt(z))a(\"mcp_get_prompt\",\"mcp_get_prompt_claudeai_bearer_rejected\"),Ue(e.name,`Error running command '${k.name}': ${Gl(z,e.config)}`);else m(\"mcp_get_prompt\",\"mcp_get_prompt_failed\"),Fd(e.name,`Error running command '${k.name}': ${Gl(z,e.config)}`);throw z}}}"
+    },
+    {
+      "fileOffset": 365390878,
+      "chunkOffset": 365358285,
+      "sourceOffset": 32593,
+      "type": "local-jsx",
+      "name": "install",
+      "declaration": "{type:\"local-jsx\",name:\"install\",description:\"Install Claude Code native build\",argumentHint:\"[options]\",async call(f,c,o){let h=o.includes(\"--force\"),m=o.filter((p)=>!p.startsWith(\"--\"))[0],C=UX(e(F,{onDone:async(p,i)=>{let{unmount:x}=await C;x(),f(p,i)},force:h,target:m,storageV5:c?.storageV5}));await C}}"
+    }
+  ]
+}

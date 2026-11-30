@@ -1,12 +1,12 @@
 # Jcode slash command inventory
 
-Audited source is `005fcbb160098c6c929e553810ba73f4b38e1b34` on master. The installed launcher resolves to `~/.jcode/builds/versions/005fcbb160/jcode`. A target-free REA process capture observed `jcode v1.1.1282-dev (005fcbb160)` and exit 0. Its prelaunch SHA-256 is `49b11b8f28657cbe0146f5fc20ecbffac81e1aee400e95c68aadc81c9846cdc4`. See [artifact evidence](jcode-evidence/artifact-observation.json). Static source findings below are not runtime observations.
+Audited source is `005fcbb160098c6c929e553810ba73f4b38e1b34` on master. The installed launcher resolves to `~/.jcode/builds/versions/005fcbb160/jcode`. A target-free REA process capture observed `jcode v1.1.1282-dev (005fcbb160)` and exit 0. Its prelaunch SHA-256 is `49b11b8f28657cbe0146f5fc20ecbffac81e1aee400e95c68aadc81c9846cdc4`. See [artifact evidence](/Users/siavash/Projects/jcode/docs/audits/slashcommands/jcode-evidence/artifact-observation.json). Static source findings below are not runtime observations.
 
 ## Count and scope
 
 Mechanical extraction finds **141 unique registered spellings**, comprising 119 `public`, 5 `remote`, and 17 `hidden` registrations. There are 124 non-hidden entries before dynamic skills are added. Aliases count as spellings, not independent capabilities. Dynamic skill/plugin names make the full session count installation-dependent. Additional callable unregistered spellings and rejection-only names are documented below, so 141 is not a claim that every executable spelling is registered.
 
-The [read-only extractor](jcode-evidence/inventory.py) produces [the JSON inventory](jcode-evidence/registry.json). Run `python3 docs/audits/slashcommands/jcode-evidence/inventory.py --json` from this checkout. The extractor reads registration calls across multiple lines, including the effort-help constant. Handler hits in its table are navigation evidence, not proof of reachability. The route matrix and reconciliation establish reachability.
+The [read-only extractor](/Users/siavash/Projects/jcode/docs/audits/slashcommands/jcode-evidence/inventory.py) produces [the JSON inventory](/Users/siavash/Projects/jcode/docs/audits/slashcommands/jcode-evidence/registry.json). Run `python3 docs/audits/slashcommands/jcode-evidence/inventory.py --json` from this checkout. The extractor reads registration calls across multiple lines, including the effort-help constant. Handler hits in its table are navigation evidence, not proof of reachability. The route matrix and reconciliation establish reachability.
 
 ## Registration, completion and dispatch
 

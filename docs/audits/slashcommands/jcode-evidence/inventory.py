@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Read-only source inventory. Run from repository root. Outputs Markdown or JSON."""
-import collections, json, pathlib, re, sys
+import collections, json, pathlib, re, subprocess, sys
 root = pathlib.Path(__file__).resolve().parents[4]
 registry = root / 'crates/jcode-tui/src/tui/app/state_ui_input_helpers.rs'
 text = registry.read_text().split('/// Every non-hidden')[0]
@@ -23,7 +23,8 @@ for m in re.finditer(pattern, text):
                 break
     rows.append(dict(name=name, registration=kind, behavior=desc, registry_line=line, source_hits=hits))
 if '--json' in sys.argv:
-    print(json.dumps({'commit':'005fcbb160098c6c929e553810ba73f4b38e1b34','counts':dict(collections.Counter(r['registration'] for r in rows)), 'total':len(rows),'commands':rows}, indent=2))
+    observed_commit = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
+    print(json.dumps({'commit':observed_commit,'counts':dict(collections.Counter(r['registration'] for r in rows)), 'total':len(rows),'commands':rows}, indent=2))
 else:
     print('| Name | Visibility | Registered behavior | Handler evidence |')
     print('| --- | --- | --- | --- |')
