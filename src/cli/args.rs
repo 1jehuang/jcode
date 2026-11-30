@@ -125,11 +125,15 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) socket: Option<String>,
 
-    /// Connect to the remote serverless agent runtime (starts local exec-worker bridge + SSH tunnel automatically)
+    /// Connect to the shared multi-tenant serverless runtime over HTTPS using your Jcode account (no SSH key required)
     #[arg(long, global = true)]
     pub(crate) serverless: bool,
 
-    /// Override the remote serverless runtime SSH host (default: JCODE_SERVERLESS_HOST or ubuntu@18.234.83.103)
+    /// Override the serverless gateway URL (default: JCODE_SERVERLESS_URL or https://18.234.83.103)
+    #[arg(long, global = true)]
+    pub(crate) serverless_url: Option<String>,
+
+    /// Operator/dev mode: tunnel to a serverless runtime over SSH instead of HTTPS auth exchange
     #[arg(long, global = true)]
     pub(crate) serverless_host: Option<String>,
 

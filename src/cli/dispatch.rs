@@ -90,8 +90,23 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     }
 
     if args.serverless && args.socket.is_none() {
-        let sock = ensure_serverless_runtime_tunnel(args.serverless_host.as_deref())?;
-        args.socket = Some(sock);
+        if let Some(ssh_host) = args.serverless_host.as_deref() {
+            let sock = ensure_serverless_runtime_tunnel(Some(ssh_host))?;
+            args.socket = Some(sock);
+        } else {
+            let gateway_url = args
+                .serverless_url
+                .clone()
+                .or_else(|| std::env::var(crate::serverless_client::SERVERLESS_URL_ENV).ok())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| crate::serverless_client::DEFAULT_SERVERLESS_URL.to_string());
+            return crate::serverless_client::run_interactive_session(
+                &gateway_url,
+                args.provider.as_arg_value(),
+                args.resume.clone(),
+            )
+            .await;
+        }
     }
     if let Some(threshold) = args.mcp_tools_token_threshold {
         crate::env::set_var("JCODE_MCP_TOOLS_TOKEN_THRESHOLD", threshold.to_string());
