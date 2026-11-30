@@ -57,10 +57,11 @@ run_with_mirror_retry() {
   local max_attempts=2
   local err_log="$work/justrust-attempt.log"
   while true; do
-    if "$@" > >(tee "$err_log") 2>&1; then
+    local rc=0
+    "$@" > >(tee "$err_log") 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ]; then
       return 0
     fi
-    local rc=$?
     if [ "$attempt" -lt "$max_attempts" ] && grep -q "another connection changed the source mirror" "$err_log" 2>/dev/null; then
       echo "Transient justrust source mirror collision; retrying (attempt $((attempt + 1))/$max_attempts)..."
       attempt=$((attempt + 1))
@@ -263,7 +264,9 @@ gh release upload "$tag" "$work/$archive" "$work/SHA256SUMS" --repo "$repo" --cl
 current_step="build_hosted_macos"
 write_status
 if [ "${JCODE_SKIP_MACOS_RELEASE:-0}" != "1" ] && [ -x scripts/publish_macos_release_direct.sh ]; then
-  if run_with_mirror_retry bash scripts/publish_macos_release_direct.sh "$sha" "$tag"; then
+  if run_with_mirror_retry bash scripts/publish_macos_release_direct.sh "$sha" "$tag" \
+    && gh release view "$tag" --repo "$repo" --json assets \
+      | jq -e '([.assets[] | select(.size > 0) | .name] | index("jcode-macos-aarch64.tar.gz") != null)' >/dev/null; then
     macos_status="published"
     title="jcode $tag · Linux + macOS"
   else
