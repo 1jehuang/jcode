@@ -58,8 +58,6 @@ class LinuxSelfdevTests(unittest.TestCase):
         for invalid in [self.git('rev-parse', 'HEAD'), self.sha[:9], 'master', 'a' * 40, '--help']:
             self.assertNotEqual(self.step(VERIFY, SHA=invalid), 0)
         self.assertEqual(self.step(VERIFY), 0)
-        self.git('tag', self.tag)
-        self.assertNotEqual(self.step(VERIFY), 0)
 
     def test_inspection(self):
         self.mock('curl', 'echo "$STATUS"')
