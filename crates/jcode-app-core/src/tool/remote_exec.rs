@@ -638,7 +638,11 @@ where
     run_worker_inner(reader, writer, true).await
 }
 
-async fn run_worker_inner<R, W>(reader: R, mut writer: W, set_global_worker_mode: bool) -> Result<()>
+async fn run_worker_inner<R, W>(
+    reader: R,
+    mut writer: W,
+    set_global_worker_mode: bool,
+) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -867,9 +871,7 @@ pub async fn connect_worker_to_gateway(
     grant: &str,
     working_dir: Option<&std::path::Path>,
 ) -> Result<()> {
-    let addr = gateway_addr
-        .strip_prefix("http://")
-        .unwrap_or(gateway_addr);
+    let addr = gateway_addr.strip_prefix("http://").unwrap_or(gateway_addr);
     let mut stream = tokio::net::TcpStream::connect(addr)
         .await
         .with_context(|| format!("could not connect to serverless gateway at {addr}"))?;
