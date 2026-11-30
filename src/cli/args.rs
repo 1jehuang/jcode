@@ -781,10 +781,36 @@ pub(crate) enum ServerCommand {
     #[command(hide = true)]
     Stdio,
 
-    /// Internal: serve workspace tool calls over stdin/stdout for a runtime
-    /// that runs elsewhere (`JCODE_EXEC_WORKER`). Holds no model credentials.
-    #[command(hide = true)]
-    ExecWorker,
+    /// Serve workspace tool calls for a remote runtime (`JCODE_EXEC_WORKER` over stdio,
+    /// or outbound reverse connection via `--connect`). Holds no model credentials.
+    ExecWorker {
+        /// Connect outbound to a remote serverless gateway (e.g. `18.234.83.103:8788`)
+        #[arg(long)]
+        connect: Option<String>,
+        /// Session ID to attach to when using `--connect`
+        #[arg(long)]
+        session: Option<String>,
+        /// Signed `X-Jcode-Tenant-Grant` token when using `--connect`
+        #[arg(long)]
+        grant: Option<String>,
+        /// Local workspace directory to expose to the remote runtime
+        #[arg(long)]
+        workdir: Option<std::path::PathBuf>,
+    },
+
+    /// Run the multi-tenant serverless agent gateway (`start_agent_gateway`)
+    /// wired to the real Agent loop and reverse-connected exec-workers.
+    ServerlessGateway {
+        /// Listen address (default: JCODE_GATEWAY_BIND or 0.0.0.0:8788)
+        #[arg(long)]
+        bind: Option<String>,
+        /// Per-tenant isolated storage root (default: JCODE_GATEWAY_STORAGE_ROOT or /var/lib/jcode-serverless)
+        #[arg(long)]
+        storage_root: Option<std::path::PathBuf>,
+        /// Out-of-process Auth Proxy URL (default: JCODE_AUTH_PROXY_URL or http://127.0.0.1:8787)
+        #[arg(long)]
+        auth_proxy: Option<String>,
+    },
 
     /// Start the background server if it is not already running.
     Start {

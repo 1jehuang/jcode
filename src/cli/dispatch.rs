@@ -235,9 +235,79 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                     println!("Jcode server is running.");
                 }
             }
-            ServerCommand::ExecWorker => {
+            ServerCommand::ExecWorker {
+                connect,
+                session,
+                grant,
+                workdir,
+            } => {
                 crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
-                crate::tool::remote_exec::run_worker_stdio().await?;
+                if let Some(addr) = connect {
+                    let session_id = session
+                        .ok_or_else(|| anyhow::anyhow!("--session is required with --connect"))?;
+                    let grant_token = grant
+                        .or_else(|| std::env::var("JCODE_TENANT_GRANT").ok())
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "--grant (or JCODE_TENANT_GRANT) is required with --connect"
+                            )
+                        })?;
+                    crate::tool::remote_exec::connect_worker_to_gateway(
+                        &addr,
+                        &session_id,
+                        &grant_token,
+                        workdir.as_deref(),
+                    )
+                    .await?;
+                } else {
+                    crate::tool::remote_exec::run_worker_stdio().await?;
+                }
+            }
+            ServerCommand::ServerlessGateway {
+                bind,
+                storage_root,
+                auth_proxy,
+            } => {
+                let bind_addr: std::net::SocketAddr = bind
+                    .or_else(|| std::env::var("JCODE_GATEWAY_BIND").ok())
+                    .unwrap_or_else(|| "0.0.0.0:8788".to_string())
+                    .parse()
+                    .context("invalid gateway bind address")?;
+                let storage_root = storage_root
+                    .or_else(|| {
+                        std::env::var("JCODE_GATEWAY_STORAGE_ROOT")
+                            .ok()
+                            .map(std::path::PathBuf::from)
+                    })
+                    .unwrap_or_else(|| std::path::PathBuf::from("/var/lib/jcode-serverless"));
+                let proxy_endpoint = auth_proxy
+                    .or_else(|| std::env::var("JCODE_AUTH_PROXY_URL").ok())
+                    .unwrap_or_else(|| "http://127.0.0.1:8787".to_string());
+                let signing_key = crate::serverless::SecretString::new(
+                    std::env::var("JCODE_PROXY_SIGNING_KEY")
+                        .context("JCODE_PROXY_SIGNING_KEY is required")?,
+                );
+                let signer = crate::serverless::auth_proxy::TenantGrantSigner::new(signing_key);
+                let provider = provider_init::init_provider_for_serve(
+                    &args.provider,
+                    args.model.as_deref(),
+                )
+                .await?;
+                let provider_factory: crate::serverless_runtime::ProviderFactory =
+                    std::sync::Arc::new(move |_ctx, _provider_name| Ok(provider.fork()));
+                let gw = crate::serverless_runtime::start_agent_gateway(
+                    bind_addr,
+                    storage_root,
+                    proxy_endpoint,
+                    signer,
+                    provider_factory,
+                )
+                .await?;
+                eprintln!(
+                    "jcode serverless-gateway (agent runtime) listening on {}",
+                    gw.addr()
+                );
+                tokio::signal::ctrl_c().await?;
             }
             ServerCommand::Keepalive => {
                 run_server_keepalive(
