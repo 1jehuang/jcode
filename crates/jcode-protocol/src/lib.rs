@@ -9,6 +9,7 @@
 //! ├── crates/jcode-protocol/src/auth_identity.rs
 //! ├── crates/jcode-protocol/src/comm_format.rs
 //! ├── crates/jcode-protocol/src/command/mod.rs
+//! ├── crates/jcode-protocol/src/services/mod.rs
 //! ├── crates/jcode-protocol/src/history.rs
 //! ├── crates/jcode-protocol/src/notifications.rs
 //! ├── crates/jcode-protocol/src/plan_status.rs
@@ -40,6 +41,7 @@ mod memory_snapshots;
 mod notifications;
 mod plan_status;
 mod screen;
+pub mod services;
 mod swarm_status;
 mod transport;
 mod wire;

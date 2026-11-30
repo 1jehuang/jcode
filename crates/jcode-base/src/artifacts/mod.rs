@@ -24,6 +24,7 @@ pub mod migration;
 mod recovery;
 mod repository;
 pub use recovery::RecoveryReceipt;
+pub mod ports;
 pub mod schema;
 pub mod transfer;
 
