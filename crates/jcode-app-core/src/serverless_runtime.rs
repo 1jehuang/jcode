@@ -228,4 +228,166 @@ mod tests {
         remote_exec::unregister_session_worker(&scoped).await;
         worker_task.abort();
     }
+
+    #[tokio::test]
+    async fn multi_tenant_concurrent_reverse_workers_and_turns_are_strictly_isolated() {
+        let storage_dir = tempfile::tempdir().unwrap();
+        let ws_a = tempfile::tempdir().unwrap();
+        let ws_b = tempfile::tempdir().unwrap();
+        let signer = TenantGrantSigner::new(SecretString::new("multi-tenant-e2e-key"));
+        let tenant_a = TenantId::remote("tenant-alpha").unwrap();
+        let tenant_b = TenantId::remote("tenant-beta").unwrap();
+        let grant_a = signer.issue(&tenant_a, "anthropic", 60);
+        let grant_b = signer.issue(&tenant_b, "anthropic", 60);
+
+        struct TenantTaggedWriteProvider {
+            tenant: String,
+            calls: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl Provider for TenantTaggedWriteProvider {
+            async fn complete(
+                &self,
+                _messages: &[Message],
+                _tools: &[ToolDefinition],
+                _system: &str,
+                _resume_session_id: Option<&str>,
+            ) -> Result<EventStream> {
+                let step = self.calls.fetch_add(1, Ordering::SeqCst);
+                let events: Vec<Result<StreamEvent>> = if step == 0 {
+                    vec![
+                        Ok(StreamEvent::ToolUseStart {
+                            id: format!("call_{}", self.tenant),
+                            name: "write".to_string(),
+                        }),
+                        Ok(StreamEvent::ToolInputDelta(
+                            serde_json::json!({
+                                "file_path": "tenant.txt",
+                                "content": format!("owned-by-{}", self.tenant)
+                            })
+                            .to_string(),
+                        )),
+                        Ok(StreamEvent::ToolUseEnd),
+                        Ok(StreamEvent::MessageEnd {
+                            stop_reason: Some("tool_use".to_string()),
+                        }),
+                    ]
+                } else {
+                    vec![
+                        Ok(StreamEvent::TextDelta(format!("ok-{}", self.tenant))),
+                        Ok(StreamEvent::MessageEnd {
+                            stop_reason: Some("end_turn".to_string()),
+                        }),
+                    ]
+                };
+                Ok(Box::pin(stream::iter(events)))
+            }
+
+            fn name(&self) -> &str {
+                "mock-multi-tenant"
+            }
+
+            fn fork(&self) -> Arc<dyn Provider> {
+                Arc::new(Self {
+                    tenant: self.tenant.clone(),
+                    calls: AtomicUsize::new(self.calls.load(Ordering::SeqCst)),
+                })
+            }
+        }
+
+        let provider_factory: ProviderFactory = Arc::new(|ctx, _provider| {
+            Ok(Arc::new(TenantTaggedWriteProvider {
+                tenant: ctx.tenant_id.as_key().to_string(),
+                calls: AtomicUsize::new(0),
+            }))
+        });
+
+        let gw = start_agent_gateway(
+            "127.0.0.1:0".parse().unwrap(),
+            storage_dir.path().to_path_buf(),
+            "http://127.0.0.1:8787".to_string(),
+            signer,
+            provider_factory,
+        )
+        .await
+        .unwrap();
+
+        // Both tenants attach reverse workers using the SAME session ID `s-shared`.
+        let gw_addr = gw.addr().to_string();
+        let ga = grant_a.expose().to_string();
+        let gb = grant_b.expose().to_string();
+        let pa = ws_a.path().to_path_buf();
+        let pb = ws_b.path().to_path_buf();
+        let wa = tokio::spawn({
+            let gw_addr = gw_addr.clone();
+            async move {
+                let _ = remote_exec::connect_worker_to_gateway(&gw_addr, "s-shared", &ga, Some(&pa))
+                    .await;
+            }
+        });
+        let wb = tokio::spawn(async move {
+            let _ =
+                remote_exec::connect_worker_to_gateway(&gw_addr, "s-shared", &gb, Some(&pb)).await;
+        });
+
+        let scoped_a = scoped_session_id(&tenant_a, "s-shared");
+        let scoped_b = scoped_session_id(&tenant_b, "s-shared");
+        for _ in 0..50 {
+            if remote_exec::has_remote_worker(&scoped_a)
+                && remote_exec::has_remote_worker(&scoped_b)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(remote_exec::has_remote_worker(&scoped_a));
+        assert!(remote_exec::has_remote_worker(&scoped_b));
+
+        async fn post_turn(addr: SocketAddr, grant: &str, body: &str) -> String {
+            let mut sock = TcpStream::connect(addr).await.unwrap();
+            let req = format!(
+                "POST /v1/sessions/s-shared/turn HTTP/1.1\r\nHost: localhost\r\n{}: {grant}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                jcode_serverless::auth_proxy::GRANT_HEADER,
+                body.len()
+            );
+            sock.write_all(req.as_bytes()).await.unwrap();
+            sock.flush().await.unwrap();
+            let mut resp = String::new();
+            sock.read_to_string(&mut resp).await.unwrap();
+            resp
+        }
+
+        let (resp_a, resp_b) = tokio::join!(
+            post_turn(
+                gw.addr(),
+                grant_a.expose(),
+                r#"{"prompt":"write A","provider":"anthropic"}"#,
+            ),
+            post_turn(
+                gw.addr(),
+                grant_b.expose(),
+                r#"{"prompt":"write B","provider":"anthropic"}"#,
+            ),
+        );
+
+        assert!(resp_a.contains("200 OK") && resp_a.contains("ok-tenant-alpha"), "{resp_a}");
+        assert!(!resp_a.contains("tenant-beta"), "{resp_a}");
+        assert!(resp_b.contains("200 OK") && resp_b.contains("ok-tenant-beta"), "{resp_b}");
+        assert!(!resp_b.contains("tenant-alpha"), "{resp_b}");
+
+        assert_eq!(
+            std::fs::read_to_string(ws_a.path().join("tenant.txt")).unwrap(),
+            "owned-by-tenant-alpha"
+        );
+        assert_eq!(
+            std::fs::read_to_string(ws_b.path().join("tenant.txt")).unwrap(),
+            "owned-by-tenant-beta"
+        );
+
+        remote_exec::unregister_session_worker(&scoped_a).await;
+        remote_exec::unregister_session_worker(&scoped_b).await;
+        wa.abort();
+        wb.abort();
+    }
 }
