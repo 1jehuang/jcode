@@ -1,48 +1,41 @@
-//! User-configurable lifecycle hooks.
-//!
-//! Hooks are external commands that jcode runs at well-defined lifecycle
-//! points so other programs can observe or gate agent behavior without
-//! forking jcode. They are configured in `[hooks]` in config.toml (or
-//! `JCODE_HOOK_*` env vars) and follow the same command-line conventions as
-//! `[terminal] spawn_hook`: the command is parsed shell-style but executed
-//! directly (no shell), with `JCODE_HOOK_*` metadata env vars describing the
-//! event.
-//!
-//! Two dispatch styles:
-//!
-//! - **Observers** (`turn_start`, `turn_end`, `session_start`, `session_end`,
-//!   `post_tool`): spawned detached, fire-and-forget. Failures are logged and
-//!   never affect the agent.
-//! - **Gate** (`pre_tool`): jcode waits (with a timeout) for the hook to
-//!   exit. Exit 0 allows the tool call, exit 2 blocks it and the hook's
-//!   stderr is fed back to the model as the tool error. Any other outcome
-//!   (other exit codes, timeout, spawn failure) fails open with a warning.
-//! - **Feedback** (`post_tool_feedback`): jcode waits (with a timeout) after a
-//!   successful tool call. Anything the hook prints to stdout is appended to
-//!   the tool result the model sees (e.g. linter findings for an edited file).
-//!   Timeouts and spawn failures add nothing.
-//!
-//! Hook processes get `JCODE_HOOKS_DISABLED=1` in their environment so a
-//! hook that itself invokes jcode does not recursively trigger hooks.
+//! Purpose: Dispatch native lifecycle hooks and preserve gate, rewrite and feedback contracts.
+//! Invariants: Hook failures preserve documented fail-open semantics and client terminal identity remains task scoped.
+//! Outbound module/file tree:
+//! crates/jcode-base/src/hooks.rs
+//! ├── crates/jcode-base/src/config.rs
+//! ├── crates/jcode-base/src/hooks/context.rs
+//! ├── crates/jcode-base/src/hooks/native_process_tests.rs
+//! ├── crates/jcode-base/src/hooks/plugin_hooks.rs
+//! ├── crates/jcode-base/src/hooks/process.rs
+//! ├── crates/jcode-base/src/hooks/types.rs
+//! ├── crates/jcode-base/src/hooks_json_prefix_tests.rs
+//! ├── crates/jcode-base/src/hooks_tests.rs
+//! ├── crates/jcode-base/src/logging.rs
+//! ├── crates/jcode-base/src/platform.rs
+//! ├── crates/jcode-base/src/terminal_launch.rs
+//! ├── external: anyhow [runtime]
+//! ├── external: dirs [runtime]
+//! ├── external: serde_json [runtime]
+//! ├── external: std [runtime]
+//! ├── external: tokio [runtime]
+//! └── external: windows_sys [runtime]
+//! Inbound consuming file tree:
+//! crates/jcode-base/src/hooks.rs
+//! ├── crates/jcode-base/src/hooks/native_process_tests.rs
+//! └── crates/jcode-base/src/hooks/plugin_hooks.rs
 
 mod plugin_hooks;
+mod process;
+
+#[cfg(all(test, unix))]
+#[path = "hooks/native_process_tests.rs"]
+mod native_process_tests;
 
 use serde_json::Value;
 use std::path::PathBuf;
 
-tokio::task_local! {
-    /// Terminal identity for the client whose request is currently executing.
-    /// Task-local storage keeps concurrent clients isolated without mutating
-    /// the daemon's process-wide environment.
-    static CLIENT_TERMINAL_ENV: Vec<(String, String)>;
-}
-
-/// Maximum bytes of JSON payload exported via `JCODE_HOOK_PAYLOAD`.
-const PAYLOAD_ENV_LIMIT: usize = 16 * 1024;
 /// Maximum bytes of tool input JSON exported to the pre_tool gate.
 const TOOL_INPUT_ENV_LIMIT: usize = 16 * 1024;
-/// Maximum chars of hook stderr used as a block reason.
-const BLOCK_REASON_LIMIT: usize = 2000;
 /// Maximum bytes of `post_tool_feedback` stdout appended to a tool result,
 /// per hook command.
 const FEEDBACK_LIMIT: usize = 8 * 1024;
@@ -50,40 +43,14 @@ const FEEDBACK_LIMIT: usize = 8 * 1024;
 /// Maximum bytes of `additionalContext` accepted from one pre_tool hook.
 const GATE_CONTEXT_LIMIT: usize = 8 * 1024;
 
-/// Decision returned by the `pre_tool` gate hook.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GateDecision {
-    Allow,
-    Block {
-        reason: String,
-    },
-    /// A plugin supplied replacement tool input; native policy gates still run.
-    Rewrite {
-        input: Value,
-    },
-}
-
-/// Full result of running every configured `pre_tool` gate.
-#[derive(Debug, Clone, PartialEq)]
-pub struct GateOutcome {
-    pub decision: GateDecision,
-    /// Replacement tool input from `hookSpecificOutput.updatedInput`. Later
-    /// gates see the replacement and may replace it again.
-    pub updated_input: Option<Value>,
-    /// Context strings (`hookSpecificOutput.additionalContext` or
-    /// `systemMessage`) to show the model alongside the tool result.
-    pub additional_context: Vec<String>,
-}
-
-impl GateOutcome {
-    fn allow() -> Self {
-        Self {
-            decision: GateDecision::Allow,
-            updated_input: None,
-            additional_context: Vec::new(),
-        }
-    }
-}
+mod types;
+pub use types::{GateDecision, GateOutcome, HookEvent};
+mod context;
+use context::{BLOCK_REASON_LIMIT, apply_event_env, hooks_suppressed, truncate_bytes};
+pub use context::{
+    apply_current_client_terminal_env, current_client_terminal_var, inherit_client_terminal_env,
+    with_client_terminal_env,
+};
 
 /// What one gate command asked for.
 #[derive(Debug, Default, PartialEq)]
@@ -180,96 +147,6 @@ fn parse_gate_stdout(stdout: &str) -> CommandVerdict {
     verdict
 }
 
-/// A lifecycle event to deliver to a hook.
-#[derive(Debug, Clone)]
-pub struct HookEvent {
-    /// Event name: "turn_start", "turn_end", "session_start", "session_end",
-    /// "post_tool".
-    pub event: &'static str,
-    pub session_id: Option<String>,
-    pub cwd: Option<String>,
-    /// Extra env fields. Keys are suffixes: ("STATUS", "ok") becomes
-    /// `JCODE_HOOK_STATUS=ok` and `"status": "ok"` in the JSON payload.
-    pub fields: Vec<(&'static str, String)>,
-    /// Full plugin stdin data, kept out of size-limited native hook env vars.
-    plugin_tool_payload: Option<(Value, Value)>,
-}
-
-impl HookEvent {
-    pub fn new(event: &'static str) -> Self {
-        Self {
-            event,
-            session_id: None,
-            cwd: None,
-            fields: Vec::new(),
-            plugin_tool_payload: None,
-        }
-    }
-
-    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
-        self.session_id = Some(session_id.into());
-        self
-    }
-
-    pub fn cwd(mut self, cwd: impl Into<String>) -> Self {
-        self.cwd = Some(cwd.into());
-        self
-    }
-
-    pub fn field(mut self, key: &'static str, value: impl Into<String>) -> Self {
-        self.fields.push((key, value.into()));
-        self
-    }
-
-    pub fn plugin_tool_payload(mut self, input: Value, response: Value) -> Self {
-        self.plugin_tool_payload = Some((input, response));
-        self
-    }
-}
-
-/// Run `future` with the terminal identity of the client that initiated it.
-///
-/// Shared-server request handlers use this to keep lifecycle hooks scoped to
-/// the requesting pane instead of the environment inherited by the server.
-pub async fn with_client_terminal_env<F>(env: Vec<(String, String)>, future: F) -> F::Output
-where
-    F: std::future::Future,
-{
-    CLIENT_TERMINAL_ENV.scope(env, future).await
-}
-
-/// Carry the current client's terminal identity into `future`, which is about
-/// to be spawned: task-locals do not cross `tokio::spawn`, and tools run in
-/// spawned tasks, so they would otherwise see the server's inherited one.
-pub fn inherit_client_terminal_env<F>(future: F) -> impl std::future::Future<Output = F::Output>
-where
-    F: std::future::Future,
-{
-    let env = CLIENT_TERMINAL_ENV.try_with(Clone::clone);
-    async move {
-        match env {
-            Ok(env) => CLIENT_TERMINAL_ENV.scope(env, future).await,
-            Err(_) => future.await,
-        }
-    }
-}
-
-/// The value the current client's terminal identity gives `key`, if any.
-pub fn current_client_terminal_var(key: &str) -> Option<String> {
-    CLIENT_TERMINAL_ENV
-        .try_with(|env| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()))
-        .ok()
-        .flatten()
-}
-
-/// Give `cmd` the terminal identity of the client whose request runs it, so a
-/// shared server's children never speak as the pane that started the server.
-pub fn apply_current_client_terminal_env(cmd: &mut std::process::Command) {
-    let _ = CLIENT_TERMINAL_ENV.try_with(|env| {
-        crate::terminal_launch::apply_client_terminal_env(cmd, env);
-    });
-}
-
 /// The configured commands for `event`, in declaration order.
 pub fn hook_commands(event: &str) -> Vec<String> {
     if hooks_suppressed() {
@@ -363,34 +240,9 @@ pub async fn transform_tool_input(
                 continue;
             }
         };
-        let mut cmd = tokio::process::Command::from(std_cmd);
-        cmd.stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = match cmd.spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                crate::logging::warn(&format!(
-                    "Tool transformer '{command_line}' failed to start: {error} (leaving input unchanged)"
-                ));
-                continue;
-            }
-        };
-        // A child that never reads stdin can block `write_all` once the pipe
-        // fills. Keep that write under the same deadline as process completion
-        // so a transformer always fails open within its configured timeout.
-        let output = match tokio::time::timeout(timeout, async {
-            if let Some(mut stdin) = child.stdin.take() {
-                use tokio::io::AsyncWriteExt;
-                stdin.write_all(serialized.as_bytes()).await?;
-            }
-            child.wait_with_output().await
-        })
-        .await
-        {
-            Ok(Ok(output)) if output.status.success() => output,
-            Ok(Ok(_)) | Ok(Err(_)) | Err(_) => continue,
+        let output = match process::run(std_cmd, serialized.as_bytes(), timeout).await {
+            Ok(output) if output.status.success() => output,
+            _ => continue,
         };
         let stdout = String::from_utf8_lossy(&output.stdout);
         let candidate = stdout.trim();
@@ -407,11 +259,6 @@ pub async fn transform_tool_input(
     current
 }
 
-/// True when running inside a hook process (recursion guard).
-fn hooks_suppressed() -> bool {
-    std::env::var_os("JCODE_HOOKS_DISABLED").is_some()
-}
-
 fn expand_home(program: &str) -> PathBuf {
     if let Some(rest) = program.strip_prefix("~/")
         && let Some(home) = dirs::home_dir()
@@ -419,17 +266,6 @@ fn expand_home(program: &str) -> PathBuf {
         return home.join(rest);
     }
     PathBuf::from(program)
-}
-
-fn truncate_bytes(value: &str, limit: usize) -> &str {
-    if value.len() <= limit {
-        return value;
-    }
-    let mut end = limit;
-    while end > 0 && !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    &value[..end]
 }
 
 /// Tool input JSON truncated to the size exported in `JCODE_HOOK_TOOL_INPUT`.
@@ -495,46 +331,8 @@ fn json_prefix(value: &serde_json::Value, limit: usize) -> String {
     }
 }
 
-/// JSON payload mirroring the env fields, exported as `JCODE_HOOK_PAYLOAD`.
-fn payload_json(event: &HookEvent) -> String {
-    let mut map = serde_json::Map::new();
-    map.insert(
-        "event".to_string(),
-        serde_json::Value::String(event.event.to_string()),
-    );
-    if let Some(session_id) = &event.session_id {
-        map.insert(
-            "session_id".to_string(),
-            serde_json::Value::String(session_id.clone()),
-        );
-    }
-    if let Some(cwd) = &event.cwd {
-        map.insert("cwd".to_string(), serde_json::Value::String(cwd.clone()));
-    }
-    for (key, value) in &event.fields {
-        map.insert(
-            key.to_ascii_lowercase(),
-            serde_json::Value::String(value.clone()),
-        );
-    }
-    let payload = serde_json::Value::Object(map).to_string();
-    truncate_bytes(&payload, PAYLOAD_ENV_LIMIT).to_string()
-}
-
-fn apply_event_env(cmd: &mut std::process::Command, event: &HookEvent) {
-    cmd.env("JCODE_HOOKS_DISABLED", "1");
-    cmd.env("JCODE_HOOK_EVENT", event.event);
-    if let Some(session_id) = &event.session_id {
-        cmd.env("JCODE_HOOK_SESSION_ID", session_id);
-    }
-    if let Some(cwd) = &event.cwd {
-        cmd.env("JCODE_HOOK_CWD", cwd);
-    }
-    for (key, value) in &event.fields {
-        cmd.env(format!("JCODE_HOOK_{key}"), value);
-    }
-    cmd.env("JCODE_HOOK_PAYLOAD", payload_json(event));
-}
+#[cfg(test)]
+use context::payload_json;
 
 fn build_hook_process(
     command_line: &str,
@@ -695,43 +493,13 @@ async fn run_pre_tool_command(
         }
     };
 
-    let mut cmd = tokio::process::Command::from(std_cmd);
-    cmd.stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            crate::logging::warn(&format!(
-                "Hook 'pre_tool' command '{command_line}' failed to start: {error} (allowing tool call)"
-            ));
-            return CommandVerdict::default();
-        }
-    };
-
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt;
-        let _ = stdin.write_all(tool_input_json.as_bytes()).await;
-        // Closing stdin signals EOF to hooks that read the whole input.
-        drop(stdin);
-    }
-
     let timeout =
         std::time::Duration::from_millis(crate::config::config().hooks.pre_tool_timeout_ms.max(1));
-    let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => {
+    let output = match process::run(std_cmd, tool_input_json.as_bytes(), timeout).await {
+        Ok(output) => output,
+        Err(error) => {
             crate::logging::warn(&format!(
                 "Hook 'pre_tool' command '{command_line}' failed: {error} (allowing tool call)"
-            ));
-            return CommandVerdict::default();
-        }
-        Err(_elapsed) => {
-            crate::logging::warn(&format!(
-                "Hook 'pre_tool' command '{command_line}' timed out after {}ms (allowing tool call)",
-                timeout.as_millis()
             ));
             return CommandVerdict::default();
         }
@@ -813,44 +581,11 @@ async fn run_post_tool_feedback_command(
             return None;
         }
     };
-    let mut cmd = tokio::process::Command::from(std_cmd);
-    cmd.stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
+    let output = match process::run(std_cmd, tool_input_json.as_bytes(), timeout).await {
+        Ok(output) => output,
         Err(error) => {
             crate::logging::warn(&format!(
-                "Hook 'post_tool_feedback' command '{command_line}' failed to start: {error}"
-            ));
-            return None;
-        }
-    };
-    // Keep the stdin write under the deadline too: a hook that never reads
-    // stdin could otherwise block once the pipe fills.
-    let output = match tokio::time::timeout(timeout, async {
-        if let Some(mut stdin) = child.stdin.take() {
-            use tokio::io::AsyncWriteExt;
-            // A hook that exits without reading stdin closes the pipe; that
-            // is fine, its stdout still counts.
-            let _ = stdin.write_all(tool_input_json.as_bytes()).await;
-        }
-        child.wait_with_output().await
-    })
-    .await
-    {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => {
-            crate::logging::warn(&format!(
                 "Hook 'post_tool_feedback' command '{command_line}' failed: {error}"
-            ));
-            return None;
-        }
-        Err(_elapsed) => {
-            crate::logging::warn(&format!(
-                "Hook 'post_tool_feedback' command '{command_line}' timed out after {}ms",
-                timeout.as_millis()
             ));
             return None;
         }
