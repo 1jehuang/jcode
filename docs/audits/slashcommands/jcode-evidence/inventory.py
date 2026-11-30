@@ -12,7 +12,6 @@ files = [p for p in files if 'test' not in p.name and p != registry and p.name n
 for m in re.finditer(pattern, text):
     kind, name, desc = m.groups()
     desc = json.loads(desc) if desc.startswith('"') else 'Show or set provider-supported reasoning effort'
-    desc = desc.replace('|', '\\|')
     line = text[:m.start()].count('\n') + 1
     hits = []
     for p in files:
@@ -33,4 +32,5 @@ else:
         sources = r['source_hits'][:2]
         links = ', '.join(f'[{p.split("/")[-1]}:{n}]({base}{p}:{n})' for p,n in sources)
         reg = f'[{r["registration"]}]({base}crates/jcode-tui/src/tui/app/state_ui_input_helpers.rs:{r["registry_line"]})'
-        print(f'| `{r["name"]}` | {reg} | {r["behavior"]} | {links or "Connected-client route, see route matrix"} |')
+        behavior = r['behavior'].replace('|', '\\|')
+        print(f'| `{r["name"]}` | {reg} | {behavior} | {links or "Connected-client route, see route matrix"} |')
