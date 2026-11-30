@@ -1,0 +1,607 @@
+[
+  {
+    "analysis_profile": null,
+    "authority": "controlled-replay",
+    "confidence": "observed",
+    "environment": {
+      "architecture": "arm64",
+      "id": "darwin-arm64",
+      "isolation": "process",
+      "platform": "darwin"
+    },
+    "evidence_id": "ev_4e9de7367bc028a3c4be8ea123960d75d136d133380d2ca9523aef8de506fd1c",
+    "evidence_links": [],
+    "limitations": [
+      "Artifact identity is unavailable for this observation.",
+      "The executable digest is a prelaunch file sample; matching path metadata immediately after spawn does not prove an atomic operating-system image binding.",
+      "Process trees are sampled and may omit short-lived descendants.",
+      "Filesystem observations are before/after snapshots, not syscall traces.",
+      "Inherited host environment variables are not recorded and may affect results.",
+      "No filesystem observation paths were selected; filesystem effects remain unknown."
+    ],
+    "locations": [],
+    "normalized_result": {
+      "cleanup": {
+        "owned_process_group": "verified",
+        "temporary_root": "removed"
+      },
+      "event_journal": [
+        {
+          "capture_order": 0,
+          "collection": "filesystem_checkpoints",
+          "index": 0
+        },
+        {
+          "capture_order": 1,
+          "collection": "frames",
+          "index": 0
+        },
+        {
+          "capture_order": 2,
+          "collection": "rendered_frames",
+          "index": 0
+        },
+        {
+          "capture_order": 3,
+          "collection": "lifecycle",
+          "index": 0
+        },
+        {
+          "capture_order": 4,
+          "collection": "lifecycle",
+          "index": 1
+        },
+        {
+          "capture_order": 5,
+          "collection": "filesystem_checkpoints",
+          "index": 1
+        }
+      ],
+      "exit": {
+        "code": 0,
+        "reason": "exited",
+        "signal": 0
+      },
+      "files_after": [],
+      "files_before": [],
+      "filesystem_checkpoints": [
+        {
+          "at_ms": 0,
+          "effects": [],
+          "files": [],
+          "name": "before",
+          "truncated": false
+        },
+        {
+          "at_ms": 265,
+          "effects": [],
+          "files": [],
+          "name": "after_settlement",
+          "truncated": false
+        }
+      ],
+      "filesystem_effects": [],
+      "frames": [
+        {
+          "at_ms": 90,
+          "data": "2.1.332 (Claude Code)\r\n",
+          "sequence": 0
+        }
+      ],
+      "interaction_events": [],
+      "limitations": [
+        "The executable digest is a prelaunch file sample; matching path metadata immediately after spawn does not prove an atomic operating-system image binding.",
+        "Process trees are sampled and may omit short-lived descendants.",
+        "Filesystem observations are before/after snapshots, not syscall traces.",
+        "Inherited host environment variables are not recorded and may affect results.",
+        "No filesystem observation paths were selected; filesystem effects remain unknown."
+      ],
+      "manifest": {
+        "architecture": "arm64",
+        "comparison_contract": {
+          "ambient_environment": "unknown",
+          "environment": {
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "CLAUDE_CONFIG_DIR": "/Users/siavash/.jcode/scratch/claude-artifact-runtime/config",
+            "HOME": "/Users/siavash/.jcode/scratch/claude-artifact-runtime/home"
+          },
+          "events": [],
+          "filesystem_observation_paths": [],
+          "idle_timeout_ms": 30000,
+          "limits": {
+            "file_bytes": 10000000,
+            "files": 10000,
+            "filesystem_depth": 16,
+            "output_bytes": 1000000,
+            "processes": 1000
+          },
+          "normalization": {
+            "paths": false,
+            "patterns": [],
+            "pids": true,
+            "ports": true,
+            "time_bucket_ms": 10
+          },
+          "port_normalization_version": "contextual-endpoints-v2",
+          "rendered_line_format": "trailing-spaces-trimmed-v1",
+          "settle_ms": 100,
+          "terminal": {
+            "columns": 80,
+            "rows": 24,
+            "scrollback": 1000
+          },
+          "timeout_ms": 10000,
+          "working_directory": "/Users/siavash/.jcode/scratch/claude-artifact-runtime/work"
+        },
+        "comparison_contract_sha256": "eca1f1e3e1dc66ae9e6a496b48b8f68594d8e5419c521397f2c95a6124c32be2",
+        "completed_at": "2026-11-30T08:25:47.737Z",
+        "executable_identity": {
+          "reason": null,
+          "state": "path_metadata_unchanged"
+        },
+        "executable_sha256": "5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f",
+        "full_scenario_sha256": "d07f42ab2e5a566fb2f834bdce0bc79a95fd8e731966dd71d8599758bd42a944",
+        "normalization_sha256": "5c58aa1aa890197f15f9c59ef755d01120e6e07f356fa1ef2f20787e63b6fa87",
+        "platform": "darwin",
+        "provider_version": "3",
+        "pty_backend": "node-pty",
+        "rea_version": "6.5.0",
+        "scenario": {
+          "arguments": [
+            "--version"
+          ],
+          "environment": {
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "CLAUDE_CONFIG_DIR": "/Users/siavash/.jcode/scratch/claude-artifact-runtime/config",
+            "HOME": "/Users/siavash/.jcode/scratch/claude-artifact-runtime/home"
+          },
+          "events": [],
+          "executable": "/Users/siavash/.local/share/claude/versions/2.1.332",
+          "executable_sha256": "5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f",
+          "filesystem_observation_paths": [],
+          "idle_timeout_ms": 30000,
+          "limits": {
+            "file_bytes": 10000000,
+            "files": 10000,
+            "filesystem_depth": 16,
+            "output_bytes": 1000000,
+            "processes": 1000
+          },
+          "normalization": {
+            "paths": false,
+            "patterns": [],
+            "pids": true,
+            "ports": true,
+            "time_bucket_ms": 10
+          },
+          "settle_ms": 100,
+          "terminal": {
+            "columns": 80,
+            "rows": 24,
+            "scrollback": 1000
+          },
+          "timeout_ms": 10000,
+          "working_directory": "/Users/siavash/.jcode/scratch/claude-artifact-runtime/work"
+        },
+        "selected_executable_sha256": "5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f",
+        "started_at": "2026-11-30T08:25:47.471Z"
+      },
+      "normalization": {
+        "paths": false,
+        "patterns": [],
+        "pids": true,
+        "ports": true,
+        "time_bucket_ms": 10
+      },
+      "process_samples": [],
+      "rendered_frames": [
+        {
+          "active_buffer": "normal",
+          "at_ms": 90,
+          "columns": 80,
+          "cursor_x": 0,
+          "cursor_y": 1,
+          "lines": [
+            "2.1.332 (Claude Code)",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "rows": 24,
+          "sequence": 0,
+          "serialized_state": "2.1.332 (Claude Code)\u001b[1B\u001b[21D"
+        }
+      ],
+      "residual_unknowns": [
+        {
+          "reason": "Process trees are sampled and may omit short-lived descendants.",
+          "scope": "process"
+        },
+        {
+          "reason": "The executable digest is a prelaunch file sample; operating-system image binding is not atomically observed.",
+          "scope": "process"
+        },
+        {
+          "reason": "Inherited host environment variables are not recorded.",
+          "scope": "environment"
+        },
+        {
+          "reason": "Network activity is not observed by this capture.",
+          "scope": "network"
+        },
+        {
+          "reason": "No filesystem observation paths were selected; filesystem effects remain unknown.",
+          "scope": "filesystem"
+        }
+      ],
+      "settlement": {
+        "cleanup_outcome": "not_required",
+        "elapsed_ms": 140,
+        "state": "quiesced"
+      },
+      "truncated": false,
+      "truncation_details": {
+        "filesystem_after": {
+          "depth_limit": 16,
+          "enumeration_omissions": [],
+          "enumeration_reasons": [],
+          "enumeration_truncated": false,
+          "files_limit": 10000,
+          "hash_budget_bytes": 10000000,
+          "hash_omissions": [],
+          "hashed_bytes": 0
+        },
+        "filesystem_before": {
+          "depth_limit": 16,
+          "enumeration_omissions": [],
+          "enumeration_reasons": [],
+          "enumeration_truncated": false,
+          "files_limit": 10000,
+          "hash_budget_bytes": 10000000,
+          "hash_omissions": [],
+          "hashed_bytes": 0
+        },
+        "normalized_terminal": {
+          "budget_bytes": 1000000,
+          "omitted_frames": 0,
+          "retained_bytes": 23
+        },
+        "process": {
+          "coverage": "sampled",
+          "first_sampling_failure": null,
+          "retained_samples": 0,
+          "sample_limit": 1000,
+          "sample_limit_reached": false,
+          "sampling_failures": 0,
+          "sampling_partial": false
+        },
+        "raw_terminal": {
+          "budget_bytes": 1000000,
+          "observed_bytes": 23,
+          "observed_frames": 1,
+          "retained_bytes": 23,
+          "retained_frames": 1
+        },
+        "rendered_terminal": {
+          "budget_bytes": 1000000,
+          "observed_bytes": 51,
+          "observed_frames": 1,
+          "retained_bytes": 51,
+          "retained_frames": 1
+        }
+      }
+    },
+    "operation": "capture_process_scenario",
+    "parameters": {
+      "argument_count": 1,
+      "event_count": 0,
+      "executable_name": "2.1.332",
+      "filesystem_observation_path_count": 0,
+      "normalization": {
+        "paths": false,
+        "patterns": [],
+        "pids": true,
+        "ports": true,
+        "time_bucket_ms": 10
+      }
+    },
+    "predicate_type": "rea.process-capture",
+    "provider": {
+      "id": "rea-process",
+      "name": "REA process capture",
+      "version": "3"
+    },
+    "raw_result": null,
+    "relationship_coverage": null,
+    "subject": null
+  },
+  {
+    "analysis_profile": null,
+    "authority": "shipped-artifact",
+    "confidence": "derived",
+    "environment": null,
+    "evidence_id": "ev_aa1cec2369006efd3b9f9ede9e4b2ab8c944a7097e0a2cc59c605177aaabaa7b",
+    "evidence_links": [
+      "ev_8dde6785fdbb6d0cb16e6b566d1c8fc0f43b6fb15d1139341e88b3972e6b37f9"
+    ],
+    "limitations": [
+      "Boundary extraction covers unshadowed JSON/global coercions plus parse and validation method candidates.",
+      "Caller-selected source analysis leaves 0 inventoried files outside analysis scope. Inventory identity covers the complete artifact; relationships through unselected sources remain unknown.",
+      "Child-process extraction covers asynchronous node:child_process creation, literal argv/env/stdio options, exit/error listeners, and kill signals.",
+      "CommonJS and ESM binding relationships were recovered from inert syntax and resolved only within the inventoried artifact container.",
+      "Configuration extraction covers process.env, process.argv, node:fs reads, and direct logical defaults.",
+      "Event extraction covers EventEmitter-style literal registrations, removals, and dispatch candidates; dynamic names remain unknown.",
+      "Function fingerprints are static candidates; equal digests can remain ambiguous and do not prove behavioral equivalence.",
+      "JavaScript and HTML were parsed as inert text; bundle bootstrap code was never executed.",
+      "Local data flow does not claim control-flow-sensitive reaching definitions or arbitrary dynamic property resolution.",
+      "Promise ownership covers explicit unshadowed Promise construction, static factories, aggregation, chaining, and await syntax only.",
+      "Request extraction covers fetch, WebSocket, node:http/node:https construction, direct option fields, and exact local response consumers.",
+      "Resource extraction covers built-in filesystem/network acquisition and exact local close/destroy/end handles.",
+      "Static imports, entrypoints, workers, endpoints, and storage relationships do not prove runtime execution.",
+      "Static paths and relationships may remain unresolved when expressions are dynamic or obfuscated.",
+      "The semantic graph contains static syntax observations and conservative relationship candidates; it does not claim runtime execution.",
+      "Timer extraction covers global or node:timers scheduling and exact local-handle cancellation.",
+      "Webpack/Rspack factories were recovered from AST literals; REA did not invoke push handlers or bundle bootstrap code."
+    ],
+    "locations": [
+      {
+        "kind": "artifact-path",
+        "path": "/Users/siavash/.jcode/scratch/claude-focused"
+      }
+    ],
+    "normalized_result": {
+      "artifact": {
+        "path": "/Users/siavash/.jcode/scratch/claude-focused",
+        "sha256": "e9795331a7bed26eb5f45ea1335926a3384c8c5ec378b0a0701d13523fd0be1f"
+      },
+      "coverage": {
+        "examined": 2,
+        "exhausted": true,
+        "next_offset": null,
+        "status": "complete-within-view",
+        "total": 3
+      },
+      "kind": "summary",
+      "limitations": [
+        "Boundary extraction covers unshadowed JSON/global coercions plus parse and validation method candidates.",
+        "Caller-selected source analysis leaves 0 inventoried files outside analysis scope. Inventory identity covers the complete artifact; relationships through unselected sources remain unknown.",
+        "Child-process extraction covers asynchronous node:child_process creation, literal argv/env/stdio options, exit/error listeners, and kill signals.",
+        "CommonJS and ESM binding relationships were recovered from inert syntax and resolved only within the inventoried artifact container.",
+        "Configuration extraction covers process.env, process.argv, node:fs reads, and direct logical defaults.",
+        "Event extraction covers EventEmitter-style literal registrations, removals, and dispatch candidates; dynamic names remain unknown.",
+        "Function fingerprints are static candidates; equal digests can remain ambiguous and do not prove behavioral equivalence.",
+        "JavaScript and HTML were parsed as inert text; bundle bootstrap code was never executed.",
+        "Local data flow does not claim control-flow-sensitive reaching definitions or arbitrary dynamic property resolution.",
+        "Promise ownership covers explicit unshadowed Promise construction, static factories, aggregation, chaining, and await syntax only.",
+        "Request extraction covers fetch, WebSocket, node:http/node:https construction, direct option fields, and exact local response consumers.",
+        "Resource extraction covers built-in filesystem/network acquisition and exact local close/destroy/end handles.",
+        "Static imports, entrypoints, workers, endpoints, and storage relationships do not prove runtime execution.",
+        "Static paths and relationships may remain unresolved when expressions are dynamic or obfuscated.",
+        "The semantic graph contains static syntax observations and conservative relationship candidates; it does not claim runtime execution.",
+        "Timer extraction covers global or node:timers scheduling and exact local-handle cancellation.",
+        "Webpack/Rspack factories were recovered from AST literals; REA did not invoke push handlers or bundle bootstrap code."
+      ],
+      "parent_digest": "8dde6785fdbb6d0cb16e6b566d1c8fc0f43b6fb15d1139341e88b3972e6b37f9",
+      "parent_evidence_id": "ev_8dde6785fdbb6d0cb16e6b566d1c8fc0f43b6fb15d1139341e88b3972e6b37f9",
+      "parent_operation": "analyze_javascript_application",
+      "summary": {
+        "coverage": {
+          "application": {
+            "limits": [],
+            "omitted_count": 0,
+            "status": "complete",
+            "truncated": false
+          },
+          "application_unknowns": 0,
+          "semantic": {
+            "families": [
+              {
+                "family": "boundary",
+                "omitted_relations": 0,
+                "retained_relations": 0,
+                "status": "partial",
+                "unknown_count": 0
+              },
+              {
+                "family": "call-flow",
+                "omitted_relations": 0,
+                "retained_relations": 18,
+                "status": "partial",
+                "unknown_count": 88
+              },
+              {
+                "family": "child-process",
+                "omitted_relations": 0,
+                "retained_relations": 0,
+                "status": "partial",
+                "unknown_count": 0
+              },
+              {
+                "family": "closure",
+                "omitted_relations": 0,
+                "retained_relations": 13,
+                "status": "partial",
+                "unknown_count": 0
+              },
+              {
+                "family": "configuration",
+                "omitted_relations": 0,
+                "retained_relations": 0,
+                "status": "partial",
+                "unknown_count": 0
+              },
+              {
+                "family": "data-flow",
+                "omitted_relations": 0,
+                "retained_relations": 683,
+                "status": "partial",
+                "unknown_count": 58
+              },
+              {
+                "family": "event",
+                "omitted_relations": 0,
+                "retained_relations": 0,
+                "status": "partial",
+                "unknown_count": 0
+              },
+              {
+                "family": "object-flow",
+                "omitted_relations": 0,
+                "retained_relations": 57,
+                "status": "partial",
+                "unknown_count": 94
+              },
+              {
+                "family": "promise-ownership",
+                "omitted_relations": 0,
+                "retained_relations": 4,
+                "status": "partial",
+                "unknown_count": 2
+              },
+              {
+                "family": "request",
+                "omitted_relations": 0,
+                "retained_relations": 0,
+                "status": "partial",
+                "unknown_count": 0
+              },
+              {
+                "family": "resource-lifecycle",
+                "omitted_relations": 0,
+                "retained_relations": 0,
+                "status": "partial",
+                "unknown_count": 0
+              },
+              {
+                "family": "timer",
+                "omitted_relations": 0,
+                "retained_relations": 0,
+                "status": "partial",
+                "unknown_count": 0
+              }
+            ],
+            "limits": [],
+            "omitted_nodes": 0,
+            "omitted_relations": 0,
+            "status": "unknown",
+            "truncated": false
+          },
+          "semantic_unknowns": 242
+        },
+        "electron": {
+          "browser_windows": 0,
+          "context_bridge_apis": 0,
+          "explicit_web_preferences": 0,
+          "exposed_api_members": 0,
+          "ipc": {
+            "ambiguous_renderer_transmissions": 0,
+            "dynamic_channel_operations": 0,
+            "literal_channels": 0,
+            "main_handlers": 0,
+            "operations": 0,
+            "paired_renderer_transmissions": 0,
+            "renderer_listeners": 0,
+            "renderer_transmissions": 0,
+            "unpaired_literal_renderer_transmissions": 0
+          },
+          "native_addon_bindings": 0,
+          "preload_entrypoints": 0,
+          "resolved_native_addon_bindings": 0,
+          "resolved_utility_entrypoints": 0,
+          "sender_validation_observations": 0,
+          "utility_processes": 0
+        },
+        "format": "directory",
+        "input_path": "/Users/siavash/.jcode/scratch/claude-focused",
+        "limitation_count": 6,
+        "root_artifact_sha256": "e9795331a7bed26eb5f45ea1335926a3384c8c5ec378b0a0701d13523fd0be1f",
+        "source_selection": {
+          "requested_paths": [
+            "registry.js"
+          ],
+          "unselected_files": 0
+        },
+        "statistics": {
+          "findings": 0,
+          "invalid_utf8_files": 0,
+          "modules": 0,
+          "nested_asar_containers": 0,
+          "parse_failures": 0,
+          "parsed_javascript_files": 1,
+          "relevant_files": 1,
+          "text_bytes_read": 4578,
+          "visited_ast_nodes": 1285
+        }
+      },
+      "unknowns": [
+        "242 semantic graph unknowns remain in the parent Evidence.",
+        "Boundary extraction covers unshadowed JSON/global coercions plus parse and validation method candidates.",
+        "Caller-selected source analysis leaves 0 inventoried files outside analysis scope. Inventory identity covers the complete artifact; relationships through unselected sources remain unknown.",
+        "Child-process extraction covers asynchronous node:child_process creation, literal argv/env/stdio options, exit/error listeners, and kill signals.",
+        "CommonJS and ESM binding relationships were recovered from inert syntax and resolved only within the inventoried artifact container.",
+        "Configuration extraction covers process.env, process.argv, node:fs reads, and direct logical defaults.",
+        "Event extraction covers EventEmitter-style literal registrations, removals, and dispatch candidates; dynamic names remain unknown.",
+        "Function fingerprints are static candidates; equal digests can remain ambiguous and do not prove behavioral equivalence.",
+        "JavaScript and HTML were parsed as inert text; bundle bootstrap code was never executed.",
+        "Local data flow does not claim control-flow-sensitive reaching definitions or arbitrary dynamic property resolution.",
+        "Promise ownership covers explicit unshadowed Promise construction, static factories, aggregation, chaining, and await syntax only.",
+        "Request extraction covers fetch, WebSocket, node:http/node:https construction, direct option fields, and exact local response consumers.",
+        "Resource extraction covers built-in filesystem/network acquisition and exact local close/destroy/end handles.",
+        "Static imports, entrypoints, workers, endpoints, and storage relationships do not prove runtime execution.",
+        "Static paths and relationships may remain unresolved when expressions are dynamic or obfuscated.",
+        "The semantic graph contains static syntax observations and conservative relationship candidates; it does not claim runtime execution.",
+        "Timer extraction covers global or node:timers scheduling and exact local-handle cancellation.",
+        "Webpack/Rspack factories were recovered from AST literals; REA did not invoke push handlers or bundle bootstrap code.",
+        "semantic_graph.coverage.status is unknown"
+      ],
+      "view": {
+        "kind": "summary"
+      },
+      "view_digest": "2be273bc9c78e3264e555a87e73c003b1bb24f3b33a410935551985ba806567e"
+    },
+    "operation": "inspect_analysis_view",
+    "parameters": {
+      "parent_evidence_id": "ev_8dde6785fdbb6d0cb16e6b566d1c8fc0f43b6fb15d1139341e88b3972e6b37f9",
+      "view": {
+        "kind": "summary"
+      }
+    },
+    "predicate_type": "rea.analysis-view",
+    "provider": {
+      "id": "rea-analysis-view",
+      "name": "REA analysis view projection",
+      "version": "1"
+    },
+    "raw_result": null,
+    "relationship_coverage": null,
+    "subject": {
+      "architecture": null,
+      "digest": {
+        "sha256": "e9795331a7bed26eb5f45ea1335926a3384c8c5ec378b0a0701d13523fd0be1f"
+      },
+      "format": "directory",
+      "local_path": "/Users/siavash/.jcode/scratch/claude-focused",
+      "name": "claude-focused"
+    }
+  }
+]
