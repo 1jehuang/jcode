@@ -144,6 +144,10 @@ pub struct VaultTenantSummary {
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct GatewayStatusSnapshot {
     pub ok: bool,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub binary_updated_at_unix_s: Option<u64>,
     pub uptime_secs: u64,
     pub proxy_endpoint: String,
     pub storage_root: String,
@@ -343,8 +347,20 @@ impl GatewayMetrics {
                 detail: w.workdir.clone().unwrap_or_else(|| "-".to_string()),
             });
         }
+        let version = std::env::var("JCODE_RUNTIME_VERSION")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("v{}", env!("CARGO_PKG_VERSION")));
+        let binary_updated_at_unix_s = std::env::current_exe()
+            .ok()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
         GatewayStatusSnapshot {
             ok: true,
+            version,
+            binary_updated_at_unix_s,
             uptime_secs: self.started_at.elapsed().as_secs(),
             proxy_endpoint: self.proxy_endpoint.clone(),
             storage_root: self.storage_root.clone(),

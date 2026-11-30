@@ -236,6 +236,8 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
     let now = now_unix_s();
     GatewayStatusSnapshot {
         ok: true,
+        version: "v1.2.2".to_string(),
+        binary_updated_at_unix_s: Some(now.saturating_sub(420)),
         uptime_secs: 14_820,
         proxy_endpoint: "http://127.0.0.1:8787".to_string(),
         storage_root: "/var/lib/jcode-serverless".to_string(),
@@ -459,9 +461,19 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     }
     row1.push(s("  ", INK));
     row1.push(s(state.gateway_url.clone(), MUTED));
+    if let Some(snap) = &state.snapshot {
+        if !snap.version.is_empty() {
+            row1.push(s("  ·  ", FAINT));
+            row1.push(bold(snap.version.clone(), ACCENT));
+        }
+        if let Some(updated_at) = snap.binary_updated_at_unix_s {
+            let ago = now_unix_s().saturating_sub(updated_at);
+            row1.push(s(format!(" (updated {} ago)", fmt_uptime(ago)), MUTED));
+        }
+    }
     if !state.demo && state.last_fetch_unix_s > 0 {
         let age = now_unix_s().saturating_sub(state.last_fetch_unix_s);
-        row1.push(s(format!("  ·  live 1s (updated {age}s ago)"), FAINT));
+        row1.push(s(format!("  ·  live 1s ({age}s)"), FAINT));
     }
 
     let mut row2: Spans = Vec::new();
