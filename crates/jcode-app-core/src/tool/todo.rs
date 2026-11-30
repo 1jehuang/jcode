@@ -1569,8 +1569,10 @@ impl Tool for TodoTool {
                 let incoming_goals = params.goals;
                 let ignored_goals =
                     ignored_goal_groups_note(incoming_goals.as_deref().unwrap_or_default(), &todos);
-                let mut goals =
-                    prune_orphaned_goals(merge_goals(&stored_goals, incoming_goals.clone()), &todos);
+                let mut goals = prune_orphaned_goals(
+                    merge_goals(&stored_goals, incoming_goals.clone()),
+                    &todos,
+                );
                 clear_resumed_goal_cannot_complete(
                     &mut goals,
                     incoming_goals.as_deref(),
