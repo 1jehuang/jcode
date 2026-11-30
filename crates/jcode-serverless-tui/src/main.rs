@@ -176,7 +176,10 @@ pub fn fetch_aws_host() -> AwsHostStatus {
                         }
                     }
                     let lower = name.to_ascii_lowercase();
-                    if lower.contains("serverless") || lower.contains("jcode-runtime") {
+                    if lower.starts_with("runtime-")
+                        || lower.contains("serverless")
+                        || lower.contains("jcode-runtime")
+                    {
                         return AwsHostStatus {
                             region,
                             state: inst["State"]["Name"]
