@@ -685,9 +685,20 @@ fn route_catalog_restore_and_push_do_not_guess_ambiguous_runtime() {
         None,
     );
     assert_eq!(state.current_model_id().unwrap(), pinned_id);
+    // A names-only catalog is an oversized broadcast with its routes stripped.
     apply_model_catalog(
         &mut state,
         None,
+        None,
+        vec!["shared".into()],
+        Vec::new(),
+        None,
+    );
+    assert_eq!(state.current_model_id().unwrap(), pinned_id);
+    assert!(state.model_choices().iter().any(|(id, _)| id == &pinned_id));
+    apply_model_catalog(
+        &mut state,
+        Some("Anthropic".into()),
         None,
         vec!["shared".into()],
         Vec::new(),
