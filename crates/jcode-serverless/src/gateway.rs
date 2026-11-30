@@ -39,6 +39,16 @@ pub struct TurnSnapshot {
     pub at_unix_s: u64,
 }
 
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+pub struct HostResources {
+    pub cpu_pct: u8,
+    pub mem_used_mb: u64,
+    pub mem_total_mb: u64,
+    pub disk_used_gb: f64,
+    pub disk_total_gb: f64,
+    pub load_1m: f64,
+}
+
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct GatewayStatusSnapshot {
     pub ok: bool,
@@ -53,6 +63,86 @@ pub struct GatewayStatusSnapshot {
     pub tenants_seen: usize,
     pub active_workers: Vec<WorkerSnapshot>,
     pub recent_turns: Vec<TurnSnapshot>,
+    #[serde(default)]
+    pub host: Option<HostResources>,
+}
+
+fn read_cpu_times() -> Option<(u64, u64)> {
+    let stat = std::fs::read_to_string("/proc/stat").ok()?;
+    let line = stat.lines().next()?;
+    let nums: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    if nums.len() < 4 {
+        return None;
+    }
+    let idle = nums[3] + nums.get(4).copied().unwrap_or(0);
+    let total: u64 = nums.iter().sum();
+    Some((idle, total))
+}
+
+fn sample_host_resources(prev_cpu: &mut Option<(u64, u64)>) -> HostResources {
+    let mut res = HostResources::default();
+
+    if let Some((idle, total)) = read_cpu_times() {
+        if let Some((prev_idle, prev_total)) = *prev_cpu {
+            let d_total = total.saturating_sub(prev_total);
+            let d_idle = idle.saturating_sub(prev_idle);
+            if d_total > 0 {
+                let busy = d_total.saturating_sub(d_idle);
+                res.cpu_pct = ((busy * 100) / d_total).min(100) as u8;
+            }
+        }
+        *prev_cpu = Some((idle, total));
+    }
+
+    if let Ok(loadavg) = std::fs::read_to_string("/proc/loadavg")
+        && let Some(first) = loadavg.split_whitespace().next()
+    {
+        res.load_1m = first.parse().unwrap_or(0.0);
+    }
+
+    if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
+        let mut total_kb = 0u64;
+        let mut avail_kb = 0u64;
+        for line in meminfo.lines() {
+            if let Some(rest) = line.strip_prefix("MemTotal:") {
+                total_kb = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+            } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                avail_kb = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+            }
+        }
+        res.mem_total_mb = total_kb / 1024;
+        res.mem_used_mb = total_kb.saturating_sub(avail_kb) / 1024;
+    }
+
+    if let Ok(out) = std::process::Command::new("df")
+        .args(["-k", "/"])
+        .output()
+        && out.status.success()
+        && let Ok(text) = String::from_utf8(out.stdout)
+        && let Some(line) = text.lines().nth(1)
+    {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 4 {
+            let total_kb: f64 = cols[1].parse().unwrap_or(0.0);
+            let used_kb: f64 = cols[2].parse().unwrap_or(0.0);
+            res.disk_total_gb = (total_kb / (1024.0 * 1024.0) * 10.0).round() / 10.0;
+            res.disk_used_gb = (used_kb / (1024.0 * 1024.0) * 10.0).round() / 10.0;
+        }
+    }
+
+    res
 }
 
 struct GatewayMetrics {
@@ -67,6 +157,7 @@ struct GatewayMetrics {
     tenants_seen: HashSet<String>,
     active_workers: Vec<WorkerSnapshot>,
     recent_turns: VecDeque<TurnSnapshot>,
+    prev_cpu: Option<(u64, u64)>,
 }
 
 impl GatewayMetrics {
@@ -83,10 +174,12 @@ impl GatewayMetrics {
             tenants_seen: HashSet::new(),
             active_workers: Vec::new(),
             recent_turns: VecDeque::with_capacity(64),
+            prev_cpu: read_cpu_times(),
         }
     }
 
-    fn snapshot(&self) -> GatewayStatusSnapshot {
+    fn snapshot(&mut self) -> GatewayStatusSnapshot {
+        let host = sample_host_resources(&mut self.prev_cpu);
         GatewayStatusSnapshot {
             ok: true,
             uptime_secs: self.started_at.elapsed().as_secs(),
@@ -100,6 +193,7 @@ impl GatewayMetrics {
             tenants_seen: self.tenants_seen.len(),
             active_workers: self.active_workers.clone(),
             recent_turns: self.recent_turns.iter().cloned().collect(),
+            host: Some(host),
         }
     }
 }

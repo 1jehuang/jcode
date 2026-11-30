@@ -11,7 +11,9 @@ use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use jcode_serverless::gateway::{GatewayStatusSnapshot, TurnSnapshot, WorkerSnapshot};
+use jcode_serverless::gateway::{
+    GatewayStatusSnapshot, HostResources, TurnSnapshot, WorkerSnapshot,
+};
 use ratatui::backend::TestBackend;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -297,6 +299,14 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
                 at_unix_s: now.saturating_sub(195),
             },
         ],
+        host: Some(HostResources {
+            cpu_pct: 6,
+            mem_used_mb: 412,
+            mem_total_mb: 1980,
+            disk_used_gb: 2.4,
+            disk_total_gb: 7.7,
+            load_1m: 0.08,
+        }),
     }
 }
 
@@ -616,6 +626,54 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             }
         } else {
             lines.push(fit_line(vec![s("Checking AWS EC2 host status…", MUTED)], w));
+        }
+
+        if let Some(snap) = &state.snapshot
+            && let Some(res) = &snap.host
+        {
+            let cpu_left = 100u8.saturating_sub(res.cpu_pct);
+            let mem_used_pct = if res.mem_total_mb == 0 {
+                0
+            } else {
+                ((res.mem_used_mb * 100) / res.mem_total_mb).min(100) as u8
+            };
+            let mem_left = 100u8.saturating_sub(mem_used_pct);
+            let disk_used_pct = if res.disk_total_gb <= 0.01 {
+                0
+            } else {
+                ((res.disk_used_gb / res.disk_total_gb) * 100.0).clamp(0.0, 100.0) as u8
+            };
+            let disk_left = 100u8.saturating_sub(disk_used_pct);
+
+            let mut cpu_row = vec![s("CPU:          ", MUTED)];
+            cpu_row.extend(limit_bar(cpu_left, 12));
+            cpu_row.push(s(
+                format!("  ({}% used · load {:.2})", res.cpu_pct, res.load_1m),
+                MUTED,
+            ));
+            lines.push(fit_line(cpu_row, w));
+
+            let mut ram_row = vec![s("RAM:          ", MUTED)];
+            ram_row.extend(limit_bar(mem_left, 12));
+            ram_row.push(s(
+                format!(
+                    "  ({} / {} MB · {}% used)",
+                    res.mem_used_mb, res.mem_total_mb, mem_used_pct
+                ),
+                MUTED,
+            ));
+            lines.push(fit_line(ram_row, w));
+
+            let mut disk_row = vec![s("Disk:         ", MUTED)];
+            disk_row.extend(limit_bar(disk_left, 12));
+            disk_row.push(s(
+                format!(
+                    "  ({:.1} / {:.1} GB · {}% used)",
+                    res.disk_used_gb, res.disk_total_gb, disk_used_pct
+                ),
+                MUTED,
+            ));
+            lines.push(fit_line(disk_row, w));
         }
     } else if tab == 1 {
         if let Some(snap) = &state.snapshot {
