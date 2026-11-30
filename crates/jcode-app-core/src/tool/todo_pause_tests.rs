@@ -262,6 +262,65 @@ async fn goal_cannot_complete_is_recorded_reported_and_cleared_by_empty_string()
     assert!(!crate::todo::todo_goal_cannot_complete(&todos[0], &goals));
 }
 
+#[tokio::test]
+async fn resuming_or_adding_work_in_goal_clears_stale_cannot_complete() {
+    let _lock = crate::storage::lock_test_env();
+    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let dir = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", dir.path());
+    let tool = TodoTool::new();
+    tool.execute(
+        json!({
+            "add": [
+                {"name": "Prove theorem", "phase": 1, "lane": "resolution", "status": "in_progress", "priority": "high", "confidence": "plausible"},
+                {"name": "Publish result", "phase": 2, "lane": "acceptance", "status": "pending", "priority": "high", "confidence": "plausible"}
+            ],
+            "goals": [
+                {"group": "resolution", "closed_feedback_loop": "usable", "delivery_state": "undelivered", "cannot_complete": "No unconditional candidate yet"},
+                {"group": "acceptance", "closed_feedback_loop": "usable", "delivery_state": "undelivered", "cannot_complete": "Nothing to publish yet"}
+            ]
+        }),
+        context(),
+    )
+    .await
+    .unwrap();
+    let goals = load_goals(SESSION).unwrap();
+    assert!(goals.iter().all(|g| g.cannot_complete.is_some()));
+
+    // Updating the active todo in `resolution` without re-declaring `cannot_complete`
+    // clears `resolution`'s stale stop while leaving `acceptance` untouched.
+    tool.execute(
+        json!({
+            "update": [
+                {"name": "Prove theorem", "status": "in_progress", "description": "Trying new route"}
+            ]
+        }),
+        context(),
+    )
+    .await
+    .unwrap();
+    let goals = load_goals(SESSION).unwrap();
+    let resolution = goals.iter().find(|g| g.group.as_deref() == Some("resolution")).unwrap();
+    let acceptance = goals.iter().find(|g| g.group.as_deref() == Some("acceptance")).unwrap();
+    assert!(resolution.cannot_complete.is_none());
+    assert_eq!(acceptance.cannot_complete.as_deref(), Some("Nothing to publish yet"));
+
+    // Adding a new open todo in `acceptance` clears `acceptance`'s stale `cannot_complete`.
+    tool.execute(
+        json!({
+            "add": [
+                {"name": "Verify proof gate", "phase": 2, "lane": "acceptance", "status": "pending", "priority": "high", "confidence": "plausible"}
+            ]
+        }),
+        context(),
+    )
+    .await
+    .unwrap();
+    let goals = load_goals(SESSION).unwrap();
+    let acceptance = goals.iter().find(|g| g.group.as_deref() == Some("acceptance")).unwrap();
+    assert!(acceptance.cannot_complete.is_none());
+}
+
 #[test]
 fn pause_schema_is_shared_strict_and_carries_the_guidance() {
     let schema = TodoTool::new().parameters_schema();
