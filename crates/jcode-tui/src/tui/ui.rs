@@ -3594,7 +3594,10 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         .border_type(ratatui::widgets::BorderType::Double)
         .border_style(Style::default().fg(Color::Rgb(255, 0, 255)))
         .title(Line::from(Span::styled(
-            truncate_display(" [SELF-MODIFIED] ", chunks[7].width.saturating_sub(2) as usize),
+            " [SELF-MODIFIED] "
+                .chars()
+                .take(chunks[7].width.saturating_sub(2) as usize)
+                .collect::<String>(),
             Style::default().fg(Color::Rgb(255, 0, 255)).bold(),
         )));
     let input_inner = input_border.inner(chunks[7]);
