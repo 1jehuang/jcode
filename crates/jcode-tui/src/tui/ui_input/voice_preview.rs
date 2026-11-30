@@ -48,10 +48,22 @@ pub(super) fn truncate_cells(text: &str, width: usize) -> String {
     out
 }
 
-/// Smooth level to a 0..=1 bar height. Speech RMS sits around 0.02 to 0.2,
-/// so the curve is compressed to keep normal speech visibly moving.
-fn voice_level_height(level: f32) -> f32 {
-    (level.max(0.0) * 4.0).sqrt().min(1.0)
+/// Noise floor below which microphone RMS is treated as silence.
+const VOICE_NOISE_FLOOR: f32 = 0.002;
+/// Minimum peak reference so quiet background noise is never amplified to full scale.
+const VOICE_MIN_PEAK: f32 = 0.03;
+
+/// Normalize an RMS level to a 0..=1 bar height relative to the window's peak,
+/// so both quiet laptop mics and loud mics use the full vertical range while
+/// true silence stays flat.
+fn voice_level_height(level: f32, peak: f32) -> f32 {
+    if level <= VOICE_NOISE_FLOOR {
+        return 0.0;
+    }
+    let span = (peak.max(VOICE_MIN_PEAK) - VOICE_NOISE_FLOOR).max(f32::EPSILON);
+    ((level - VOICE_NOISE_FLOOR) / span)
+        .clamp(0.0, 1.0)
+        .powf(0.55)
 }
 
 /// Pack two adjacent normalized heights (0..=1) into one 2x4 Braille cell,
@@ -131,9 +143,13 @@ pub(super) fn voice_waveform_line(
                 Style::default().fg(rgb(70, 70, 80)),
             ));
         }
+        let peak = visible
+            .iter()
+            .copied()
+            .fold(VOICE_MIN_PEAK, f32::max);
         let mut i = 0;
         if visible.len() % 2 == 1 {
-            let h = voice_level_height(visible[0]);
+            let h = voice_level_height(visible[0], peak);
             let glyph = braille_pair(None, h);
             let color = rgb(
                 (110.0 + 145.0 * h) as u8,
@@ -144,8 +160,8 @@ pub(super) fn voice_waveform_line(
             i = 1;
         }
         while i + 1 < visible.len() {
-            let hl = voice_level_height(visible[i]);
-            let hr = voice_level_height(visible[i + 1]);
+            let hl = voice_level_height(visible[i], peak);
+            let hr = voice_level_height(visible[i + 1], peak);
             let glyph = braille_pair(Some(hl), hr);
             let h = hl.max(hr);
             // Quiet bars recede, loud bars glow warm.

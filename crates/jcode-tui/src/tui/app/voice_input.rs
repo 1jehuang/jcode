@@ -495,10 +495,15 @@ fn spawn_voice_waker(notify: Arc<tokio::sync::Notify>, done: Arc<AtomicBool>) {
     });
 }
 
-/// RMS level to a 0..=1 normalized height. Speech RMS sits around 0.02 to 0.2,
-/// so the scale is compressed to keep normal speech visibly moving.
-fn meter_height(level: f32) -> f32 {
-    (level.max(0.0) * 4.0).sqrt().min(1.0)
+/// Normalize an RMS level to 0..=1 relative to the visible window's peak.
+fn meter_height(level: f32, peak: f32) -> f32 {
+    const NOISE_FLOOR: f32 = 0.002;
+    const MIN_PEAK: f32 = 0.03;
+    if level <= NOISE_FLOOR {
+        return 0.0;
+    }
+    let span = (peak.max(MIN_PEAK) - NOISE_FLOOR).max(f32::EPSILON);
+    ((level - NOISE_FLOOR) / span).clamp(0.0, 1.0).powf(0.55)
 }
 
 /// Pack up to `cells * 2` recent RMS levels into 2-column Braille dot bars,
@@ -509,16 +514,17 @@ fn braille_meter(levels: &[f32], cells: usize) -> String {
     let max_samples = cells * 2;
     let start = levels.len().saturating_sub(max_samples);
     let visible = &levels[start..];
+    let peak = visible.iter().copied().fold(0.03f32, f32::max);
     let mut out = String::with_capacity(visible.len().div_ceil(2) * 3);
     let mut i = 0;
     if visible.len() % 2 == 1 {
-        let r = RIGHT_COL[(meter_height(visible[0]) * 3.0).round() as usize];
+        let r = RIGHT_COL[(meter_height(visible[0], peak) * 3.0).round() as usize];
         out.push(char::from_u32(0x2800 | r).unwrap_or('⣀'));
         i = 1;
     }
     while i + 1 < visible.len() {
-        let l = LEFT_COL[(meter_height(visible[i]) * 3.0).round() as usize];
-        let r = RIGHT_COL[(meter_height(visible[i + 1]) * 3.0).round() as usize];
+        let l = LEFT_COL[(meter_height(visible[i], peak) * 3.0).round() as usize];
+        let r = RIGHT_COL[(meter_height(visible[i + 1], peak) * 3.0).round() as usize];
         out.push(char::from_u32(0x2800 | l | r).unwrap_or('⣀'));
         i += 2;
     }
@@ -545,7 +551,7 @@ mod tests {
         assert_eq!(braille_meter(&[-1.0, -1.0], 4), "⣀");
         assert_eq!(braille_meter(&[0.25, 0.25], 4), "⣿");
         assert_eq!(braille_meter(&[1.0, 1.0], 4), "⣿");
-        let speech = braille_meter(&[0.05, 0.05], 4);
+        let speech = braille_meter(&[0.015, 0.015], 4);
         assert!(speech != "⣀" && speech != "⣿", "{speech}");
     }
 
