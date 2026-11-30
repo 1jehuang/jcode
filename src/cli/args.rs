@@ -125,6 +125,14 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) socket: Option<String>,
 
+    /// Connect to the remote serverless agent runtime (starts local exec-worker bridge + SSH tunnel automatically)
+    #[arg(long, global = true)]
+    pub(crate) serverless: bool,
+
+    /// Override the remote serverless runtime SSH host (default: JCODE_SERVERLESS_HOST or ubuntu@18.234.83.103)
+    #[arg(long, global = true)]
+    pub(crate) serverless_host: Option<String>,
+
     /// Enable debug socket (broadcasts all TUI state changes)
     #[arg(long, global = true)]
     pub(crate) debug_socket: bool,

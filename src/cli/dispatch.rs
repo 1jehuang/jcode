@@ -88,6 +88,11 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     if let Some(mcp_tools) = args.mcp_tools.as_deref() {
         crate::env::set_var("JCODE_MCP_TOOLS", mcp_tools);
     }
+
+    if args.serverless && args.socket.is_none() {
+        let sock = ensure_serverless_runtime_tunnel(args.serverless_host.as_deref())?;
+        args.socket = Some(sock);
+    }
     if let Some(threshold) = args.mcp_tools_token_threshold {
         crate::env::set_var("JCODE_MCP_TOOLS_TOKEN_THRESHOLD", threshold.to_string());
     }
@@ -670,6 +675,65 @@ mod named_profiles;
 use named_profiles::provider_choice_for_named_profile;
 #[cfg(test)]
 use named_profiles::provider_choice_for_named_profile_in;
+
+fn ensure_serverless_runtime_tunnel(host_override: Option<&str>) -> Result<String> {
+    const LOCAL_SOCK: &str = "/tmp/jcode-runtime-1.sock";
+    const REMOTE_SOCK: &str = "/tmp/jcode-runtime-1.sock";
+    const WORKER_PORT: u16 = 19788;
+    const DEFAULT_HOST: &str = "ubuntu@18.234.83.103";
+
+    // 1. Ensure local exec-worker TCP bridge is listening on 127.0.0.1:19788.
+    if std::net::TcpStream::connect(("127.0.0.1", WORKER_PORT)).is_err() {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/jeremy".to_string());
+        let bridge = std::path::PathBuf::from(&home).join(".local/bin/jcode-local-exec-bridge.py");
+        if bridge.exists() {
+            let _ = std::process::Command::new("python3")
+                .arg(&bridge)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+
+    // 2. Ensure SSH tunnel to runtime-1 is forwarding the Unix socket + reverse worker port.
+    #[cfg(unix)]
+    let tunnel_alive = std::os::unix::net::UnixStream::connect(LOCAL_SOCK).is_ok();
+    #[cfg(not(unix))]
+    let tunnel_alive = false;
+
+    if !tunnel_alive {
+        let _ = std::fs::remove_file(LOCAL_SOCK);
+        let env_host = std::env::var("JCODE_SERVERLESS_HOST").ok();
+        let host = host_override
+            .or(env_host.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(DEFAULT_HOST);
+        let status = std::process::Command::new("ssh")
+            .args([
+                "-fN",
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+                "-o",
+                "ExitOnForwardFailure=yes",
+                "-o",
+                "ServerAliveInterval=30",
+                "-L",
+                &format!("{LOCAL_SOCK}:{REMOTE_SOCK}"),
+                "-R",
+                &format!("{WORKER_PORT}:127.0.0.1:{WORKER_PORT}"),
+                host,
+            ])
+            .status()
+            .with_context(|| format!("failed to start SSH tunnel to serverless runtime {host}"))?;
+        if !status.success() {
+            anyhow::bail!("SSH tunnel to serverless runtime {host} exited with {status}");
+        }
+    }
+
+    Ok(LOCAL_SOCK.to_string())
+}
 
 fn auth_doctor_provider_arg<'a>(
     positional_provider: Option<&'a str>,
