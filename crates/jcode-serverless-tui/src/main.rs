@@ -20,6 +20,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use ratatui::{Frame, Terminal};
 use std::io::{IsTerminal, Read, Write};
 use std::net::TcpStream;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use widgets::*;
 
@@ -207,6 +208,7 @@ pub fn fetch_aws_host() -> AwsHostStatus {
     }
 }
 
+#[derive(Clone)]
 pub struct DashboardState {
     pub gateway_url: String,
     pub demo: bool,
@@ -214,6 +216,7 @@ pub struct DashboardState {
     pub aws_host: Option<AwsHostStatus>,
     pub last_error: Option<String>,
     pub last_fetch_unix_s: u64,
+    pub poll_count: u64,
 }
 
 fn now_unix_s() -> u64 {
@@ -362,12 +365,17 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     if state.demo {
         row1.extend(pill("Demo", Tone::Warn));
     } else if state.snapshot.is_some() {
-        row1.extend(pill("Online", Tone::Ok));
+        let pulse = if state.poll_count % 2 == 0 { "Online" } else { "Online ·" };
+        row1.extend(pill(pulse, Tone::Ok));
     } else {
         row1.extend(pill("Offline", Tone::Bad));
     }
     row1.push(s("  ", INK));
     row1.push(s(state.gateway_url.clone(), MUTED));
+    if !state.demo && state.last_fetch_unix_s > 0 {
+        let age = now_unix_s().saturating_sub(state.last_fetch_unix_s);
+        row1.push(s(format!("  ·  live 1s (updated {age}s ago)"), FAINT));
+    }
 
     let mut row2: Spans = Vec::new();
     if let Some(snap) = &state.snapshot {
@@ -720,33 +728,32 @@ fn main() -> Result<()> {
     let dump_mode = args.iter().any(|a| a == "--dump");
     let gateway_url = value("--gateway").unwrap_or_else(|| "http://127.0.0.1:8788".to_string());
 
-    let mut state = DashboardState {
+    let state = DashboardState {
         gateway_url: gateway_url.clone(),
         demo,
-        snapshot: None,
-        aws_host: Some(fetch_aws_host()),
+        snapshot: if demo {
+            Some(demo_snapshot())
+        } else {
+            fetch_status(&gateway_url).ok()
+        },
+        aws_host: None,
         last_error: None,
         last_fetch_unix_s: now_unix_s(),
+        poll_count: 1,
     };
-    if demo {
-        state.snapshot = Some(demo_snapshot());
-    } else {
-        match fetch_status(&gateway_url) {
-            Ok(snap) => state.snapshot = Some(snap),
-            Err(err) => state.last_error = Some(err.to_string()),
-        }
-    }
 
     let mut view = View::default();
 
     if dump_mode {
+        let mut dump_state = state;
+        dump_state.aws_host = Some(fetch_aws_host());
         let (w, h) = value("--dump")
             .and_then(|s| {
                 let (w, h) = s.split_once('x')?;
                 Some((w.parse().ok()?, h.parse().ok()?))
             })
             .unwrap_or((120, 34));
-        print!("{}", dump(&view, &state, w, h));
+        print!("{}", dump(&view, &dump_state, w, h));
         return Ok(());
     }
 
@@ -755,35 +762,62 @@ fn main() -> Result<()> {
         std::process::exit(2);
     }
 
+    let shared = Arc::new(Mutex::new(state));
+    let (refresh_tx, refresh_rx) = std::sync::mpsc::channel::<()>();
+
+    // Background 1s real-time gateway poller + 15s AWS EC2 host poller.
+    {
+        let shared = Arc::clone(&shared);
+        let url = gateway_url.clone();
+        std::thread::spawn(move || {
+            let mut last_aws = Instant::now() - Duration::from_secs(60);
+            loop {
+                if !demo {
+                    match fetch_status(&url) {
+                        Ok(snap) => {
+                            let mut s = shared.lock().unwrap();
+                            s.snapshot = Some(snap);
+                            s.last_error = None;
+                            s.last_fetch_unix_s = now_unix_s();
+                            s.poll_count = s.poll_count.wrapping_add(1);
+                        }
+                        Err(err) => {
+                            let mut s = shared.lock().unwrap();
+                            s.last_error = Some(err.to_string());
+                            s.last_fetch_unix_s = now_unix_s();
+                            s.poll_count = s.poll_count.wrapping_add(1);
+                        }
+                    }
+                }
+                if last_aws.elapsed() >= Duration::from_secs(15) {
+                    let host = fetch_aws_host();
+                    shared.lock().unwrap().aws_host = Some(host);
+                    last_aws = Instant::now();
+                }
+                let _ = refresh_rx.recv_timeout(Duration::from_secs(1));
+            }
+        });
+    }
+
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     let backend = ratatui::backend::CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let mut last_poll = Instant::now();
     loop {
-        terminal.draw(|f| draw(f, &view, &state))?;
+        let snap = shared.lock().unwrap().clone();
+        terminal.draw(|f| draw(f, &view, &snap))?;
         let mut do_refresh = false;
-        if event::poll(Duration::from_millis(200))?
+        if event::poll(Duration::from_millis(150))?
             && let Event::Key(k) = event::read()?
             && k.kind == KeyEventKind::Press
             && !view.on_key(k.code, k.modifiers, &mut do_refresh)
         {
             break;
         }
-        if !state.demo && (do_refresh || last_poll.elapsed() >= Duration::from_secs(2)) {
-            last_poll = Instant::now();
-            state.last_fetch_unix_s = now_unix_s();
-            match fetch_status(&state.gateway_url) {
-                Ok(snap) => {
-                    state.snapshot = Some(snap);
-                    state.last_error = None;
-                }
-                Err(err) => {
-                    state.last_error = Some(err.to_string());
-                }
-            }
+        if do_refresh {
+            let _ = refresh_tx.send(());
         }
     }
 
@@ -815,6 +849,7 @@ mod tests {
             }),
             last_error: None,
             last_fetch_unix_s: now_unix_s(),
+            poll_count: 1,
         };
         let view = View::default();
 
