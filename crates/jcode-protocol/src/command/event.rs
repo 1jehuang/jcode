@@ -67,10 +67,11 @@ impl OperationCursor {
         if self.terminal {
             return Err(EventError::AfterTerminal);
         }
-        if event.cursor != self.cursor + 1 {
-            return Err(EventError::Gap {
-                expected: self.cursor + 1,
-            });
+        let expected = self.cursor.checked_add(1).ok_or(EventError::Gap {
+            expected: self.cursor,
+        })?;
+        if event.cursor != expected {
+            return Err(EventError::Gap { expected });
         }
         if let OperationEventBody::Terminal { outcome } = &event.body {
             if !outcome.is_terminal() {

@@ -320,6 +320,25 @@ fn operation_replay_gap_and_terminal_uniqueness() {
     );
 }
 
+#[test]
+fn cursor_at_maximum_rejects_further_events_without_overflow() {
+    let mut cursor = OperationCursor::new(OperationId("op".into()), u64::MAX, false);
+    let event = OperationEvent {
+        schema_version: COMMAND_SCHEMA_VERSION,
+        operation_id: OperationId("op".into()),
+        cursor: u64::MAX,
+        body: OperationEventBody::Progress {
+            completed: 1,
+            total: None,
+            message_key: "done".into(),
+        },
+    };
+    assert_eq!(cursor.accept(&event), Ok(false));
+    let mut next = event;
+    next.cursor = 0;
+    assert_eq!(cursor.accept(&next), Ok(false));
+}
+
 fn recovery_snapshot() -> OperationSnapshot {
     OperationSnapshot {
         handle: OperationHandle {
