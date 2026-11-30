@@ -392,10 +392,8 @@ impl GatewayMetrics {
     }
 
     fn snapshot(&mut self) -> GatewayStatusSnapshot {
-        let host = sample_host_resources(
-            &mut self.prev_cpu,
-            std::path::Path::new(&self.storage_root),
-        );
+        let host =
+            sample_host_resources(&mut self.prev_cpu, std::path::Path::new(&self.storage_root));
         let mut connected_clients = sample_runtime_socket_clients();
         for w in &self.active_workers {
             connected_clients.push(ConnectedClientSnapshot {
@@ -568,10 +566,7 @@ impl ServerlessGateway {
         let listener = TcpListener::bind(bind_addr).await?;
         let addr = listener.local_addr()?;
         let recovered = scan_inflight_checkpoints(&storage_root);
-        let mut initial_metrics = GatewayMetrics::new(
-            proxy_endpoint.clone(),
-            storage_root.clone(),
-        );
+        let mut initial_metrics = GatewayMetrics::new(proxy_endpoint.clone(), storage_root.clone());
         initial_metrics.resumed_on_boot = recovered.len();
         let metrics = Arc::new(StdMutex::new(initial_metrics));
 
@@ -822,18 +817,12 @@ async fn handle_request(
                 Some(_) => {}
             }
         }
-        let mut snap = metrics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .snapshot();
+        let mut snap = metrics.lock().unwrap_or_else(|e| e.into_inner()).snapshot();
         let proxy_addr = proxy_endpoint
             .strip_prefix("http://")
             .unwrap_or(proxy_endpoint.as_str());
-        if let Ok(Ok(mut proxy_sock)) = tokio::time::timeout(
-            Duration::from_millis(500),
-            TcpStream::connect(proxy_addr),
-        )
-        .await
+        if let Ok(Ok(mut proxy_sock)) =
+            tokio::time::timeout(Duration::from_millis(500), TcpStream::connect(proxy_addr)).await
         {
             let req = format!(
                 "GET /v1/vault/summary HTTP/1.1\r\nHost: {proxy_addr}\r\nConnection: close\r\n\r\n"
@@ -893,7 +882,13 @@ async fn handle_request(
             }
         } else {
             let Ok(parsed) = serde_json::from_slice(&body) else {
-                return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid reload json").await;
+                return respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    b"invalid reload json",
+                )
+                .await;
             };
             parsed
         };
@@ -909,11 +904,23 @@ async fn handle_request(
         match handler(req).await {
             Ok(detail) => {
                 let out = serde_json::json!({ "reloading": true, "detail": detail }).to_string();
-                return respond(&mut stream, "202 Accepted", "application/json", out.as_bytes()).await;
+                return respond(
+                    &mut stream,
+                    "202 Accepted",
+                    "application/json",
+                    out.as_bytes(),
+                )
+                .await;
             }
             Err(err) => {
                 let msg = format!("reload failed: {err}");
-                return respond(&mut stream, "500 Internal Server Error", "text/plain", msg.as_bytes()).await;
+                return respond(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    "text/plain",
+                    msg.as_bytes(),
+                )
+                .await;
             }
         }
     }
@@ -2013,7 +2020,10 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert!(saved.contains("resumed:s-interrupted:finish refactor"), "{saved}");
+        assert!(
+            saved.contains("resumed:s-interrupted:finish refactor"),
+            "{saved}"
+        );
 
         // Checkpoint should now be cleared (in_flight == false).
         let cleared: TurnCheckpoint = serde_json::from_slice(
@@ -2025,7 +2035,14 @@ mod tests {
         assert!(!cleared.in_flight);
 
         // 3. Event-driven POST /v1/admin/reload rejects unauth (401) and accepts valid admin token (202).
-        let unauth = http_call(gw.addr(), "POST", "/v1/admin/reload", None, r#"{"release_tag":"v1.2.0"}"#).await;
+        let unauth = http_call(
+            gw.addr(),
+            "POST",
+            "/v1/admin/reload",
+            None,
+            r#"{"release_tag":"v1.2.0"}"#,
+        )
+        .await;
         assert!(unauth.contains("401 Unauthorized"), "{unauth}");
 
         let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
