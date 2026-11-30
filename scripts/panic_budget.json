@@ -1,5 +1,5 @@
 {
-  "total": 164,
+  "total": 171,
   "tracked_files": {
     "crates/jcode-app-core/examples/browser_size_probe.rs": 1,
     "crates/jcode-app-core/examples/search_projection_probe.rs": 1,
@@ -14,6 +14,7 @@
     "crates/jcode-app-core/src/tool/browser_fast.rs": 6,
     "crates/jcode-app-core/src/tool/browser_jev.rs": 1,
     "crates/jcode-app-core/src/tool/calendar.rs": 1,
+    "crates/jcode-app-core/src/tool/discover.rs": 1,
     "crates/jcode-app-core/src/tool/mod.rs": 1,
     "crates/jcode-app-core/src/tool/sdk.rs": 1,
     "crates/jcode-app-core/src/tool/session_search/searchable_text.rs": 3,
@@ -40,6 +41,7 @@
     "crates/jcode-sdk/src/ssh.rs": 8,
     "crates/jcode-sdk/src/structured.rs": 1,
     "crates/jcode-sdk/src/worktrees.rs": 1,
+    "crates/jcode-serverless-tui/src/main.rs": 6,
     "crates/jcode-session-types/src/prelowercased_tokenization_probe.rs": 1,
     "crates/jcode-sys/src/linux.rs": 1,
     "crates/jcode-telemetry-core/src/concurrency.rs": 2,
