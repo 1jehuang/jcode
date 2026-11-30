@@ -4577,7 +4577,6 @@ dependencies = [
  "crossterm 0.28.1",
  "jcode-serverless",
  "ratatui 0.29.0",
- "serde",
  "serde_json",
  "unicode-width 0.2.0",
 ]
