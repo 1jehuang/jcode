@@ -1,3 +1,14 @@
+//! Purpose: Test stale queue managers, process writers and legacy entry migration.
+//! Invariants: Busy writers retry explicitly and accepted mutations are never overwritten.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/ambient/queue_transaction_tests.rs
+//! ├── crates/jcode-app-core/src/ambient.rs
+//! ├── crates/jcode-app-core/src/ambient/persistence.rs
+//! ├── crates/jcode-base/src/storage.rs
+//! ├── external: chrono [test]
+//! ├── external: serde_json [test]
+//! ├── external: std [test]
+//! └── external: tempfile [test]
 use super::*;
 use crate::ambient::{AmbientManager, Priority, ScheduleRequest, ScheduleTarget};
 
@@ -70,9 +81,12 @@ fn scheduled_queue_cross_process_writer() {
         );
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    queue
-        .try_push(AmbientManager::scheduled_item(request(&id, false)))
-        .unwrap();
+    let item = AmbientManager::scheduled_item(request(&id, false));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while let Err(error) = queue.try_push(item.clone()) {
+        assert!(std::time::Instant::now() < deadline, "{error:#}");
+        std::thread::yield_now();
+    }
 }
 
 #[test]

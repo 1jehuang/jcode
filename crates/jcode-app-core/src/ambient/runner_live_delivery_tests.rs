@@ -1,3 +1,16 @@
+//! Purpose: Verify durable scheduled delivery reaches an attached isolated server client.
+//! Invariants: The fixture uses a private socket and persisted test home without a shared daemon.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/ambient/runner_live_delivery_tests.rs
+//! ├── crates/jcode-app-core/src/ambient.rs
+//! ├── crates/jcode-app-core/src/ambient/runner.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_tests.rs
+//! ├── crates/jcode-app-core/src/server.rs
+//! ├── crates/jcode-base/src/session.rs
+//! ├── crates/jcode-protocol/src/lib.rs
+//! ├── external: std [test]
+//! ├── external: tempfile [test]
+//! └── external: tokio [test]
 use super::*;
 use crate::protocol::ServerEvent;
 use crate::server::{Client, Server};
@@ -9,6 +22,7 @@ fn scheduled_live_delivery_reaches_subscribed_client() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("isolated server directory");
     let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+    let _test = EnvVarGuard::set_path("JCODE_TEST_SESSION", std::path::Path::new("1"));
     let _runtime_dir = EnvVarGuard::set_path("JCODE_RUNTIME_DIR", temp.path());
     let socket = temp.path().join("schedule.sock");
     let _socket = EnvVarGuard::set_path("JCODE_SOCKET", &socket);
@@ -72,10 +86,23 @@ fn scheduled_live_delivery_reaches_subscribed_client() {
                 git_branch: None,
                 additional_context: None,
             };
+            let mut manager = crate::ambient::AmbientManager::new().unwrap();
+            manager.queue_mut().try_push(item.clone()).unwrap();
             runner
-                .deliver_scheduled_direct_item(&provider, &item)
+                .deliver_ready_direct_items(&provider)
                 .await
                 .expect("deliver scheduled task");
+            assert!(
+                crate::ambient::AmbientManager::new()
+                    .unwrap()
+                    .queue()
+                    .is_empty()
+            );
+            assert!(matches!(
+                manager.queue_mut().delivery_states().unwrap()[0].1,
+                crate::ambient::DeliveryState::Delivered { .. }
+            ));
+            runner.deliver_ready_direct_items(&provider).await.unwrap();
             let mut saw_text = false;
             tokio::time::timeout(Duration::from_secs(3), async {
                 loop {
