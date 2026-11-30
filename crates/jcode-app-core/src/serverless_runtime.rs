@@ -1,0 +1,231 @@
+//! Wires `jcode_serverless::gateway::ServerlessGateway` to the real `Agent`
+//! loop and reverse-connected `remote_exec` workers.
+//!
+//! A local machine behind NAT connects outbound to
+//! `POST /v1/sessions/<id>/worker` (`Upgrade: jcode-exec-worker`), and turns
+//! sent to `POST /v1/sessions/<id>/turn` run the full `Agent` + `Registry`
+//! loop, routing workspace tools (`bash`, `read`, `write`, `edit`,
+//! `apply_patch`, `agentgrep`) back over that reverse connection.
+
+use crate::agent::Agent;
+use crate::provider::Provider;
+use crate::session::Session;
+use crate::tool::{Registry, remote_exec};
+use anyhow::Result;
+use jcode_serverless::auth_proxy::TenantGrantSigner;
+use jcode_serverless::gateway::{
+    GatewayHandlers, ServerlessGateway, TurnExecutor, TurnRequest, TurnResult, WorkerAttachHandler,
+};
+use jcode_serverless::{TenantContext, TenantId};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Factory that constructs the `Provider` for a given tenant and provider name.
+pub type ProviderFactory =
+    Arc<dyn Fn(&TenantContext, &str) -> Result<Arc<dyn Provider>> + Send + Sync>;
+
+/// Namespace a session ID by tenant so two tenants using the same session ID
+/// never collide in the shared runtime's worker pool.
+pub fn scoped_session_id(tenant_id: &TenantId, session_id: &str) -> String {
+    format!("{}::{}", tenant_id.as_key(), session_id)
+}
+
+/// Start a `ServerlessGateway` backed by the real `Agent` loop and
+/// reverse-connected `remote_exec` workers.
+pub async fn start_agent_gateway(
+    bind_addr: SocketAddr,
+    storage_root: PathBuf,
+    proxy_endpoint: String,
+    signer: TenantGrantSigner,
+    provider_factory: ProviderFactory,
+) -> Result<ServerlessGateway> {
+    let worker_attach: WorkerAttachHandler = Arc::new(|ctx, session_id, stream, workdir| {
+        Box::pin(async move {
+            let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
+            let (read_half, write_half) = stream.into_split();
+            remote_exec::attach_session_worker_stream(
+                scoped,
+                read_half,
+                write_half,
+                workdir.map(PathBuf::from),
+            )
+            .await;
+        })
+    });
+
+    let turn_executor: TurnExecutor = Arc::new(move |ctx, session_id, req: TurnRequest| {
+        let provider_factory = Arc::clone(&provider_factory);
+        Box::pin(async move {
+            let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
+            let provider = provider_factory(&ctx, &req.provider)?;
+            let registry = Registry::new(Arc::clone(&provider)).await;
+            let mut session = Session::create(None, Some(format!("serverless:{session_id}")));
+            session.id = scoped;
+            let mut agent = Agent::new_with_session(provider, registry, session, None);
+            let response = agent.run_once_capture(&req.prompt).await?;
+            Ok(TurnResult { response })
+        })
+    });
+
+    ServerlessGateway::start_with_handlers(
+        bind_addr,
+        storage_root,
+        proxy_endpoint,
+        signer,
+        GatewayHandlers {
+            turn_executor: Some(turn_executor),
+            worker_attach: Some(worker_attach),
+        },
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::{Message, StreamEvent, ToolDefinition};
+    use crate::provider::EventStream;
+    use async_trait::async_trait;
+    use futures::stream;
+    use jcode_serverless::SecretString;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    /// Mock provider that on turn 1 invokes `write` to create `marker.txt`,
+    /// and on turn 2 echoes the tool result back as the assistant's reply.
+    struct WriteToolProvider {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Provider for WriteToolProvider {
+        async fn complete(
+            &self,
+            messages: &[Message],
+            _tools: &[ToolDefinition],
+            _system: &str,
+            _resume_session_id: Option<&str>,
+        ) -> Result<EventStream> {
+            let step = self.calls.fetch_add(1, Ordering::SeqCst);
+            let events: Vec<Result<StreamEvent>> = if step == 0 {
+                vec![
+                    Ok(StreamEvent::ToolUseStart {
+                        id: "call_write_1".to_string(),
+                        name: "write".to_string(),
+                    }),
+                    Ok(StreamEvent::ToolInputDelta(
+                        serde_json::json!({
+                            "file_path": "marker.txt",
+                            "content": "hello from reverse worker"
+                        })
+                        .to_string(),
+                    )),
+                    Ok(StreamEvent::ToolUseEnd),
+                    Ok(StreamEvent::MessageEnd {
+                        stop_reason: Some("tool_use".to_string()),
+                    }),
+                ]
+            } else {
+                let last_text = format!("done after {} messages", messages.len());
+                vec![
+                    Ok(StreamEvent::TextDelta(last_text)),
+                    Ok(StreamEvent::MessageEnd {
+                        stop_reason: Some("end_turn".to_string()),
+                    }),
+                ]
+            };
+            Ok(Box::pin(stream::iter(events)))
+        }
+
+        fn name(&self) -> &str {
+            "mock-serverless"
+        }
+
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(Self {
+                calls: AtomicUsize::new(self.calls.load(Ordering::SeqCst)),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
+        let storage_dir = tempfile::tempdir().unwrap();
+        let local_workspace = tempfile::tempdir().unwrap();
+        let signer = TenantGrantSigner::new(SecretString::new("reverse-worker-e2e-key"));
+        let tenant = TenantId::remote("tenant-local").unwrap();
+        let grant = signer.issue(&tenant, "anthropic", 60);
+
+        let provider_factory: ProviderFactory = Arc::new(|_ctx, _provider| {
+            Ok(Arc::new(WriteToolProvider {
+                calls: AtomicUsize::new(0),
+            }))
+        });
+
+        let gw = start_agent_gateway(
+            "127.0.0.1:0".parse().unwrap(),
+            storage_dir.path().to_path_buf(),
+            "http://127.0.0.1:8787".to_string(),
+            signer,
+            provider_factory,
+        )
+        .await
+        .unwrap();
+
+        // 1. Local machine connects outbound to the remote gateway as the exec-worker.
+        let gw_addr = gw.addr().to_string();
+        let grant_str = grant.expose().to_string();
+        let ws_path = local_workspace.path().to_path_buf();
+        let worker_task = tokio::spawn(async move {
+            let _ = remote_exec::connect_worker_to_gateway(
+                &gw_addr,
+                "s-reverse",
+                &grant_str,
+                Some(&ws_path),
+            )
+            .await;
+        });
+
+        // Wait briefly for the reverse worker handshake to register.
+        let scoped = scoped_session_id(&tenant, "s-reverse");
+        for _ in 0..50 {
+            if remote_exec::has_remote_worker(&scoped) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            remote_exec::has_remote_worker(&scoped),
+            "reverse worker did not attach"
+        );
+
+        // 2. Send a live turn to /v1/sessions/s-reverse/turn.
+        let body = r#"{"prompt":"create marker.txt","provider":"anthropic"}"#;
+        let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
+        let req = format!(
+            "POST /v1/sessions/s-reverse/turn HTTP/1.1\r\nHost: localhost\r\n{}: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            jcode_serverless::auth_proxy::GRANT_HEADER,
+            grant.expose(),
+            body.len()
+        );
+        sock.write_all(req.as_bytes()).await.unwrap();
+        sock.flush().await.unwrap();
+        let mut resp = String::new();
+        sock.read_to_string(&mut resp).await.unwrap();
+
+        assert!(resp.contains("200 OK"), "unexpected gateway response: {resp}");
+        assert!(
+            resp.contains("done after"),
+            "expected agent reply in response: {resp}"
+        );
+
+        // 3. Verify the tool actually ran on the local machine's workspace!
+        let written = std::fs::read_to_string(local_workspace.path().join("marker.txt")).unwrap();
+        assert_eq!(written, "hello from reverse worker");
+
+        remote_exec::unregister_session_worker(&scoped).await;
+        worker_task.abort();
+    }
+}

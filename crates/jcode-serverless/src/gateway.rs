@@ -7,10 +7,55 @@
 use crate::auth_proxy::{GRANT_HEADER, TenantGrantSigner};
 use crate::{SecretString, TenantContext, TenantId};
 use anyhow::Result;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+
+pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
+pub const WORKDIR_HEADER: &str = "x-jcode-workdir";
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct TurnRequest {
+    pub prompt: String,
+    #[serde(default = "default_provider")]
+    pub provider: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct TurnResult {
+    pub response: String,
+}
+
+pub type TurnExecutor = Arc<
+    dyn Fn(
+            TenantContext,
+            String,
+            TurnRequest,
+        ) -> Pin<Box<dyn Future<Output = Result<TurnResult>> + Send>>
+        + Send
+        + Sync,
+>;
+
+pub type WorkerAttachHandler = Arc<
+    dyn Fn(
+            TenantContext,
+            String,
+            TcpStream,
+            Option<String>,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
+
+#[derive(Clone, Default)]
+pub struct GatewayHandlers {
+    pub turn_executor: Option<TurnExecutor>,
+    pub worker_attach: Option<WorkerAttachHandler>,
+}
 
 pub struct ServerlessGateway {
     addr: SocketAddr,
@@ -24,6 +69,23 @@ impl ServerlessGateway {
         proxy_endpoint: String,
         signer: TenantGrantSigner,
     ) -> Result<Self> {
+        Self::start_with_handlers(
+            bind_addr,
+            storage_root,
+            proxy_endpoint,
+            signer,
+            GatewayHandlers::default(),
+        )
+        .await
+    }
+
+    pub async fn start_with_handlers(
+        bind_addr: SocketAddr,
+        storage_root: PathBuf,
+        proxy_endpoint: String,
+        signer: TenantGrantSigner,
+        handlers: GatewayHandlers,
+    ) -> Result<Self> {
         let listener = TcpListener::bind(bind_addr).await?;
         let addr = listener.local_addr()?;
         let task = tokio::spawn(async move {
@@ -31,8 +93,9 @@ impl ServerlessGateway {
                 let storage_root = storage_root.clone();
                 let proxy_endpoint = proxy_endpoint.clone();
                 let signer = signer.clone();
+                let handlers = handlers.clone();
                 tokio::spawn(async move {
-                    let _ = handle_request(stream, storage_root, proxy_endpoint, signer).await;
+                    let _ = handle_request(stream, storage_root, proxy_endpoint, signer, handlers).await;
                 });
             }
         });
@@ -74,6 +137,7 @@ async fn handle_request(
     storage_root: PathBuf,
     proxy_endpoint: String,
     signer: TenantGrantSigner,
+    handlers: GatewayHandlers,
 ) -> Result<()> {
     let mut reader = BufReader::new(&mut stream);
     let mut request_line = String::new();
@@ -85,6 +149,8 @@ async fn handle_request(
     let path = parts.next().unwrap_or("");
 
     let mut grant_token: Option<String> = None;
+    let mut upgrade_proto: Option<String> = None;
+    let mut workdir_header: Option<String> = None;
     let mut content_length: usize = 0;
     loop {
         let mut line = String::new();
@@ -97,6 +163,10 @@ async fn handle_request(
             let val = v.trim();
             if key == GRANT_HEADER {
                 grant_token = Some(val.to_string());
+            } else if key == "upgrade" {
+                upgrade_proto = Some(val.to_string());
+            } else if key == WORKDIR_HEADER {
+                workdir_header = Some(val.to_string());
             } else if key == "content-length" {
                 content_length = val.parse().unwrap_or(0);
             }
@@ -131,6 +201,27 @@ async fn handle_request(
     };
 
     if let Some(rest) = path.strip_prefix("/v1/sessions/") {
+        if let Some(session_id) = rest.strip_suffix("/worker") {
+            if method != "POST" {
+                return respond(&mut stream, "405 Method Not Allowed", "text/plain", b"method not allowed").await;
+            }
+            if !valid_session_id(session_id) {
+                return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid session id").await;
+            }
+            if upgrade_proto.as_deref() != Some(WORKER_UPGRADE_PROTOCOL) {
+                return respond(&mut stream, "426 Upgrade Required", "text/plain", b"expected Upgrade: jcode-exec-worker").await;
+            }
+            let Some(attach) = handlers.worker_attach else {
+                return respond(&mut stream, "501 Not Implemented", "text/plain", b"worker attach handler not configured").await;
+            };
+            let switch_resp = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {WORKER_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\n"
+            );
+            stream.write_all(switch_resp.as_bytes()).await?;
+            stream.flush().await?;
+            attach(ctx, session_id.to_string(), stream, workdir_header).await;
+            return Ok(());
+        }
         if let Some(session_id) = rest.strip_suffix("/turn") {
             if method != "POST" {
                 return respond(&mut stream, "405 Method Not Allowed", "text/plain", b"method not allowed").await;
@@ -138,7 +229,7 @@ async fn handle_request(
             if !valid_session_id(session_id) {
                 return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid session id").await;
             }
-            return handle_live_turn(&mut stream, &ctx, session_id, &body).await;
+            return handle_live_turn(&mut stream, &ctx, session_id, &body, handlers.turn_executor).await;
         }
         let session_id = rest;
         if !valid_session_id(session_id) {
@@ -161,13 +252,6 @@ async fn handle_request(
     respond(&mut stream, "404 Not Found", "text/plain", b"not found").await
 }
 
-#[derive(serde::Deserialize)]
-struct TurnRequest {
-    prompt: String,
-    #[serde(default = "default_provider")]
-    provider: String,
-}
-
 fn default_provider() -> String {
     "anthropic".to_string()
 }
@@ -188,41 +272,54 @@ async fn handle_live_turn(
     ctx: &TenantContext,
     session_id: &str,
     body: &[u8],
+    turn_executor: Option<TurnExecutor>,
 ) -> Result<()> {
     let Ok(req) = serde_json::from_slice::<TurnRequest>(body) else {
         return respond(stream, "400 Bad Request", "text/plain", b"invalid turn json").await;
     };
-    let crate::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport else {
-        return respond(stream, "500 Internal Server Error", "text/plain", b"missing auth proxy transport").await;
-    };
-    let proxy_addr = endpoint
-        .strip_prefix("http://")
-        .unwrap_or(endpoint.as_str());
-    let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
-        return respond(stream, "502 Bad Gateway", "text/plain", b"auth proxy unreachable").await;
-    };
 
-    let upstream_body = serde_json::json!({ "prompt": req.prompt }).to_string();
-    let http_req = format!(
-        "POST /v1/messages HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        GRANT_HEADER,
-        grant.expose(),
-        crate::auth_proxy::PROVIDER_HEADER,
-        req.provider,
-        upstream_body.len(),
-        upstream_body
-    );
-    proxy_sock.write_all(http_req.as_bytes()).await?;
-    proxy_sock.flush().await?;
-    let mut raw_resp = String::new();
-    proxy_sock.read_to_string(&mut raw_resp).await?;
+    let resp_body = if let Some(executor) = turn_executor {
+        match executor(ctx.clone(), session_id.to_string(), req.clone()).await {
+            Ok(result) => result.response,
+            Err(err) => {
+                let msg = format!("turn execution failed: {err}");
+                return respond(stream, "502 Bad Gateway", "text/plain", msg.as_bytes()).await;
+            }
+        }
+    } else {
+        let crate::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport else {
+            return respond(stream, "500 Internal Server Error", "text/plain", b"missing auth proxy transport").await;
+        };
+        let proxy_addr = endpoint
+            .strip_prefix("http://")
+            .unwrap_or(endpoint.as_str());
+        let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
+            return respond(stream, "502 Bad Gateway", "text/plain", b"auth proxy unreachable").await;
+        };
 
-    let (head, resp_body) = raw_resp
-        .split_once("\r\n\r\n")
-        .unwrap_or((raw_resp.as_str(), ""));
-    if !head.starts_with("HTTP/1.1 200") {
-        return respond(stream, "502 Bad Gateway", "text/plain", resp_body.as_bytes()).await;
-    }
+        let upstream_body = serde_json::json!({ "prompt": req.prompt }).to_string();
+        let http_req = format!(
+            "POST /v1/messages HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            GRANT_HEADER,
+            grant.expose(),
+            crate::auth_proxy::PROVIDER_HEADER,
+            req.provider,
+            upstream_body.len(),
+            upstream_body
+        );
+        proxy_sock.write_all(http_req.as_bytes()).await?;
+        proxy_sock.flush().await?;
+        let mut raw_resp = String::new();
+        proxy_sock.read_to_string(&mut raw_resp).await?;
+
+        let (head, resp_body) = raw_resp
+            .split_once("\r\n\r\n")
+            .unwrap_or((raw_resp.as_str(), ""));
+        if !head.starts_with("HTTP/1.1 200") {
+            return respond(stream, "502 Bad Gateway", "text/plain", resp_body.as_bytes()).await;
+        }
+        resp_body.to_string()
+    };
 
     let rel = format!("sessions/{session_id}.json");
     let mut transcript: StoredTranscript = ctx
@@ -233,7 +330,7 @@ async fn handle_live_turn(
         .unwrap_or_default();
     transcript.turns.push(StoredTurn {
         prompt: req.prompt,
-        response: resp_body.to_string(),
+        response: resp_body.clone(),
     });
     let serialized = serde_json::to_vec(&transcript)?;
     ctx.store.write_scoped(&rel, &serialized)?;

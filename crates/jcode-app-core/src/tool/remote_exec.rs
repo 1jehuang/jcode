@@ -174,6 +174,34 @@ pub fn register_session_worker(
     );
 }
 
+/// Attach a reverse-connected stream (for example, an upgraded TCP/WebSocket
+/// connection from a local machine behind NAT) as the execution worker for
+/// `session_id`.
+pub async fn attach_session_worker_stream<R, W>(
+    session_id: impl Into<String>,
+    reader: R,
+    writer: W,
+    working_dir: Option<PathBuf>,
+) where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let session_id = session_id.into();
+    let client = spawn_client_io(reader, writer, None);
+    {
+        let mut map = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+        map.insert(
+            session_id.clone(),
+            SessionWorkerConfig {
+                command: String::new(),
+                working_dir,
+            },
+        );
+    }
+    let mut pool = CLIENTS.lock().await;
+    pool.insert(session_id, client);
+}
+
 /// Remove a session's worker registration and tear down its live worker if any.
 pub async fn unregister_session_worker(session_id: &str) {
     {
@@ -251,42 +279,21 @@ fn fail_all(
     }
 }
 
-async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
-    let has_dedicated = SESSION_WORKERS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains_key(session_id);
-    let pool_key = if has_dedicated {
-        session_id.to_string()
-    } else {
-        GLOBAL_POOL_KEY.to_string()
-    };
-    let config = session_worker_config(session_id)
-        .context("no execution worker is configured for session")?;
-    let mut pool = CLIENTS.lock().await;
-    if let Some(client) = pool.get(&pool_key)
-        && !client.frames.is_closed()
-    {
-        return Ok((Arc::clone(client), config.working_dir));
-    }
-    let command = config.command;
-    let mut child = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(&command)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::inherit())
-        .kill_on_drop(true)
-        .spawn()
-        .with_context(|| format!("could not start execution worker `{command}`"))?;
-    let mut stdin = child.stdin.take().context("worker has no stdin")?;
-    let stdout = child.stdout.take().context("worker has no stdout")?;
+fn spawn_client_io<R, W>(
+    reader: R,
+    mut writer: W,
+    child: Option<tokio::process::Child>,
+) -> Arc<Client>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
     let pending: Pending = Arc::default();
     let pending_env: PendingEnv = Arc::default();
     let pending_hook: PendingHook = Arc::default();
     let (frames, mut outgoing) = mpsc::unbounded_channel::<Frame>();
 
-    // The writer task owns the child, so closing the channel ends the worker.
+    // The writer task owns the optional child, so closing the channel ends the worker.
     tokio::spawn(async move {
         let _child = child;
         while let Some(frame) = outgoing.recv().await {
@@ -294,7 +301,7 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
                 continue;
             };
             line.push('\n');
-            if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+            if writer.write_all(line.as_bytes()).await.is_err() || writer.flush().await.is_err() {
                 break;
             }
         }
@@ -305,7 +312,7 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
     let reader_hook = Arc::clone(&pending_hook);
     let reader_frames = frames.clone();
     tokio::spawn(async move {
-        let mut lines = BufReader::new(stdout).lines();
+        let mut lines = BufReader::new(reader).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             match serde_json::from_str::<Frame>(&line) {
                 Ok(Frame::Result {
@@ -383,12 +390,48 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
         drop(reader_frames);
     });
 
-    let client = Arc::new(Client {
+    Arc::new(Client {
         frames,
         pending,
         pending_env,
         pending_hook,
-    });
+    })
+}
+
+async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
+    let has_dedicated = SESSION_WORKERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(session_id);
+    let pool_key = if has_dedicated {
+        session_id.to_string()
+    } else {
+        GLOBAL_POOL_KEY.to_string()
+    };
+    let config = session_worker_config(session_id)
+        .context("no execution worker is configured for session")?;
+    let mut pool = CLIENTS.lock().await;
+    if let Some(client) = pool.get(&pool_key)
+        && !client.frames.is_closed()
+    {
+        return Ok((Arc::clone(client), config.working_dir));
+    }
+    let command = config.command;
+    if command.trim().is_empty() {
+        anyhow::bail!("attached execution worker for session `{session_id}` disconnected");
+    }
+    let mut child = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(&command)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("could not start execution worker `{command}`"))?;
+    let stdin = child.stdin.take().context("worker has no stdin")?;
+    let stdout = child.stdout.take().context("worker has no stdout")?;
+    let client = spawn_client_io(stdout, stdin, Some(child));
     pool.insert(pool_key, Arc::clone(&client));
     Ok((client, config.working_dir))
 }
@@ -595,12 +638,22 @@ impl crate::provider::Provider for NoModel {
 /// The worker holds no model credentials and no conversation: it only sees
 /// the tool name, its input, and the identifiers needed to key background
 /// tasks and file locks.
-pub async fn run_worker<R, W>(reader: R, mut writer: W) -> Result<()>
+pub async fn run_worker<R, W>(reader: R, writer: W) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    WORKER_MODE.store(true, Ordering::Relaxed);
+    run_worker_inner(reader, writer, true).await
+}
+
+async fn run_worker_inner<R, W>(reader: R, mut writer: W, set_global_worker_mode: bool) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    if set_global_worker_mode {
+        WORKER_MODE.store(true, Ordering::Relaxed);
+    }
     let registry = Registry::new(Arc::new(NoModel)).await;
     let (results, mut outgoing) = mpsc::unbounded_channel::<Frame>();
     let write_task = tokio::spawn(async move {
@@ -811,6 +864,57 @@ async fn execute_worker_hook(
 }
 
 /// `jcode server exec-worker`: the worker over this process's stdin/stdout.
+/// Connect outbound from a local machine (even behind NAT) to a remote
+/// `ServerlessGateway` at `gateway_addr` and serve workspace tools for
+/// `session_id` over the upgraded TCP stream.
+pub async fn connect_worker_to_gateway(
+    gateway_addr: &str,
+    session_id: &str,
+    grant: &str,
+    working_dir: Option<&std::path::Path>,
+) -> Result<()> {
+    let addr = gateway_addr
+        .strip_prefix("http://")
+        .unwrap_or(gateway_addr);
+    let mut stream = tokio::net::TcpStream::connect(addr)
+        .await
+        .with_context(|| format!("could not connect to serverless gateway at {addr}"))?;
+
+    let mut req = format!(
+        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
+        jcode_serverless::auth_proxy::GRANT_HEADER,
+        jcode_serverless::gateway::WORKER_UPGRADE_PROTOCOL,
+    );
+    if let Some(dir) = working_dir {
+        req.push_str(&format!(
+            "{}: {}\r\n",
+            jcode_serverless::gateway::WORKDIR_HEADER,
+            dir.display()
+        ));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await?;
+    stream.flush().await?;
+
+    let mut reader = BufReader::new(&mut stream);
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line).await?;
+    if !status_line.starts_with("HTTP/1.1 101") {
+        anyhow::bail!("gateway rejected worker upgrade: {}", status_line.trim());
+    }
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).await?;
+        if n == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+    }
+    drop(reader);
+
+    let (read_half, write_half) = stream.into_split();
+    run_worker_inner(read_half, write_half, false).await
+}
+
 pub async fn run_worker_stdio() -> Result<()> {
     run_worker(tokio::io::stdin(), tokio::io::stdout()).await
 }
