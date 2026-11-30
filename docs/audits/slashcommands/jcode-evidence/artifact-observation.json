@@ -1,0 +1,19 @@
+{
+  "kind": "sanitized REA process observation excerpt, not a complete Evidence record",
+  "evidence_id": "ev_e903832c44d5616b71cb011c67aca666971ba6e85a0b89ea92cb2c204019cfcb",
+  "operation": "capture_process_scenario",
+  "provider": "rea-process version 3, REA 6.5.0",
+  "observed_at": "2026-11-30T08:21:24.692Z",
+  "launcher": "/Users/siavash/.local/bin/jcode",
+  "resolved_path": "/Users/siavash/.jcode/builds/versions/005fcbb160/jcode",
+  "arguments": ["--version"],
+  "environment_overrides": {"JCODE_HOME": "/Users/siavash/.jcode/scratch/slash-audit-jcode-005fcbb160", "JCODE_TEST_SESSION": "1", "JCODE_SOCKET": "/Users/siavash/.jcode/scratch/slash-audit-jcode-005fcbb160/audit.sock"},
+  "sha256_prelaunch": "49b11b8f28657cbe0146f5fc20ecbffac81e1aee400e95c68aadc81c9846cdc4",
+  "stdout": "jcode v1.1.1282-dev (005fcbb160)\r\n",
+  "exit_code": 0,
+  "truncated": false,
+  "cleanup": "REA temporary root removed, owned process group verified, unrelated processes left untouched",
+  "limitations": ["Digest is a prelaunch sample, not an atomic image binding", "Inherited environment not recorded", "No network observation", "No filesystem observation paths selected", "Short-lived descendants may evade sampling", "No slash command executed, source behavior remains static evidence"],
+  "rust_inspection": {"operation": "inspect_rust_binary", "result": "resource_constraint", "maximum_input_bytes": 268435456, "reason": "resolved executable exceeds 256 MiB", "first_attempt": "launcher symlink rejected because a regular file is required"},
+  "active_native_target": "never opened, closed, or changed"
+}

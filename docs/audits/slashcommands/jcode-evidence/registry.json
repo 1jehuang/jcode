@@ -1,0 +1,2055 @@
+{
+  "commit": "005fcbb160098c6c929e553810ba73f4b38e1b34",
+  "counts": {
+    "public": 119,
+    "hidden": 17,
+    "remote": 5
+  },
+  "total": 141,
+  "commands": [
+    {
+      "name": "/side",
+      "registration": "public",
+      "behavior": "Show or hide the side panel",
+      "registry_line": 41,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/navigation.rs",
+          1117
+        ]
+      ]
+    },
+    {
+      "name": "/help",
+      "registration": "public",
+      "behavior": "Show help and keyboard shortcuts",
+      "registry_line": 42,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          774
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/idle_hibernation.rs",
+          387
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/slash_command_parser.rs",
+          129
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          430
+        ]
+      ]
+    },
+    {
+      "name": "/?",
+      "registration": "public",
+      "behavior": "Show help and keyboard shortcuts",
+      "registry_line": 43,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          775
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/input_dispatch.rs",
+          377
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          431
+        ]
+      ]
+    },
+    {
+      "name": "/commands",
+      "registration": "public",
+      "behavior": "Alias for /help",
+      "registry_line": 44,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          788
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          444
+        ]
+      ]
+    },
+    {
+      "name": "/model",
+      "registration": "public",
+      "behavior": "List or switch models",
+      "registry_line": 45,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/input.rs",
+          733
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/model_context_commands.rs",
+          50
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          579
+        ]
+      ]
+    },
+    {
+      "name": "/models",
+      "registration": "public",
+      "behavior": "Alias for /model",
+      "registry_line": 46,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/input.rs",
+          733
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/model_context_commands.rs",
+          50
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          579
+        ]
+      ]
+    },
+    {
+      "name": "/provider-test-coverage",
+      "registration": "public",
+      "behavior": "Show live-test evidence for the current provider/model",
+      "registry_line": 47,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          829
+        ]
+      ]
+    },
+    {
+      "name": "/model-status",
+      "registration": "hidden",
+      "behavior": "Alias for /provider-test-coverage",
+      "registry_line": 51,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          830
+        ]
+      ]
+    },
+    {
+      "name": "/refresh-model-list",
+      "registration": "public",
+      "behavior": "Refresh provider model catalogs",
+      "registry_line": 52,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/model_context_messages.rs",
+          4
+        ]
+      ]
+    },
+    {
+      "name": "/agents",
+      "registration": "public",
+      "behavior": "Choose session instructions or configure role models",
+      "registry_line": 53,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          3089
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/input_dispatch.rs",
+          346
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          356
+        ]
+      ]
+    },
+    {
+      "name": "/agent",
+      "registration": "remote",
+      "behavior": "List or select an additive Markdown agent profile",
+      "registry_line": 57,
+      "source_hits": []
+    },
+    {
+      "name": "/swarm-prompt",
+      "registration": "public",
+      "behavior": "Open the active swarm routing prompt in your editor",
+      "registry_line": 61,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          2925
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/tui_state.rs",
+          2409
+        ]
+      ]
+    },
+    {
+      "name": "/subagent",
+      "registration": "public",
+      "behavior": "Launch a subagent manually",
+      "registry_line": 65,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          703
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          674
+        ]
+      ]
+    },
+    {
+      "name": "/observe",
+      "registration": "public",
+      "behavior": "Show the latest tool context in the side panel",
+      "registry_line": 66,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands_review.rs",
+          360
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1266
+        ]
+      ]
+    },
+    {
+      "name": "/todos",
+      "registration": "public",
+      "behavior": "Show the session todo list as a card in the chat",
+      "registry_line": 67,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/todos_view.rs",
+          475
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          392
+        ]
+      ]
+    },
+    {
+      "name": "/todo",
+      "registration": "hidden",
+      "behavior": "Alias for /todos",
+      "registry_line": 68,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/todos_view.rs",
+          475
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          392
+        ]
+      ]
+    },
+    {
+      "name": "/splitview",
+      "registration": "public",
+      "behavior": "Mirror the current chat in the side panel",
+      "registry_line": 69,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/split_view.rs",
+          151
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1270
+        ]
+      ]
+    },
+    {
+      "name": "/split-view",
+      "registration": "public",
+      "behavior": "Alias for /splitview",
+      "registry_line": 70,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/split_view.rs",
+          151
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1274
+        ]
+      ]
+    },
+    {
+      "name": "/btw",
+      "registration": "public",
+      "behavior": "Ask a side question in the side panel",
+      "registry_line": 71,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1227
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1228
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/ssh_sessions.rs",
+          41
+        ]
+      ]
+    },
+    {
+      "name": "/ssh",
+      "registration": "public",
+      "behavior": "Connect to a remote machine using system SSH",
+      "registry_line": 72,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          980
+        ]
+      ]
+    },
+    {
+      "name": "/git",
+      "registration": "public",
+      "behavior": "Show git status for the session working directory",
+      "registry_line": 73,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1456
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/input_dispatch.rs",
+          904
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          412
+        ]
+      ]
+    },
+    {
+      "name": "/colors",
+      "registration": "public",
+      "behavior": "List, configure, and score every TUI color",
+      "registry_line": 74,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands_colors.rs",
+          23
+        ]
+      ]
+    },
+    {
+      "name": "/color",
+      "registration": "hidden",
+      "behavior": "Alias for /colors",
+      "registry_line": 75,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands_colors.rs",
+          24
+        ]
+      ]
+    },
+    {
+      "name": "/hotkeys",
+      "registration": "public",
+      "behavior": "List hotkeys with your personal usage",
+      "registry_line": 76,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/hotkey_feedback.rs",
+          753
+        ]
+      ]
+    },
+    {
+      "name": "/terminal-setup",
+      "registration": "public",
+      "behavior": "Fix Shift+Enter newlines",
+      "registry_line": 77,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/terminal_setup_command.rs",
+          15
+        ]
+      ]
+    },
+    {
+      "name": "/commit",
+      "registration": "public",
+      "behavior": "Make logical commits from current changes",
+      "registry_line": 78,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1610
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1498
+        ]
+      ]
+    },
+    {
+      "name": "/merge",
+      "registration": "public",
+      "behavior": "Merge current branch into main/master and switch to it (no push)",
+      "registry_line": 79,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1615
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1499
+        ]
+      ]
+    },
+    {
+      "name": "/commit-push",
+      "registration": "public",
+      "behavior": "Make logical commits from current changes, then push",
+      "registry_line": 83,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1625
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1501
+        ]
+      ]
+    },
+    {
+      "name": "/commit-and-push",
+      "registration": "hidden",
+      "behavior": "Alias for /commit-push",
+      "registry_line": 87,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1625
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1502
+        ]
+      ]
+    },
+    {
+      "name": "/fast-release",
+      "registration": "public",
+      "behavior": "Publish Linux immediately from the warm selfdev cache; CI adds other platforms",
+      "registry_line": 88,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1503
+        ]
+      ]
+    },
+    {
+      "name": "/fast-macos-release",
+      "registration": "public",
+      "behavior": "Publish a prepared macOS arm64 build immediately; CI adds other platforms",
+      "registry_line": 92,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1638
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1504
+        ]
+      ]
+    },
+    {
+      "name": "/remote",
+      "registration": "public",
+      "behavior": "Reach this session from another machine",
+      "registry_line": 96,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands_remote.rs",
+          202
+        ]
+      ]
+    },
+    {
+      "name": "/merge-remote-release",
+      "registration": "public",
+      "behavior": "Merge into main/master, validate, push, and release remotely",
+      "registry_line": 97,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1620
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1500
+        ]
+      ]
+    },
+    {
+      "name": "/remote-release",
+      "registration": "public",
+      "behavior": "Push the release tag immediately; CI builds and publishes every platform",
+      "registry_line": 101,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1643
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1505
+        ]
+      ]
+    },
+    {
+      "name": "/cut-release",
+      "registration": "hidden",
+      "behavior": "Alias for /fast-release",
+      "registry_line": 105,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1506
+        ]
+      ]
+    },
+    {
+      "name": "/commit-push-release",
+      "registration": "hidden",
+      "behavior": "Alias for /cut-release",
+      "registry_line": 106,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1507
+        ]
+      ]
+    },
+    {
+      "name": "/triage",
+      "registration": "public",
+      "behavior": "Triage new GitHub issues and autonomously fix the safe ones",
+      "registry_line": 107,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1653
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1508
+        ]
+      ]
+    },
+    {
+      "name": "/transcript",
+      "registration": "public",
+      "behavior": "Open the current session transcript file",
+      "registry_line": 111,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1506
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/ssh_sessions.rs",
+          43
+        ]
+      ]
+    },
+    {
+      "name": "/subagent-model",
+      "registration": "public",
+      "behavior": "Show/change subagent model policy",
+      "registry_line": 112,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          657
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          630
+        ]
+      ]
+    },
+    {
+      "name": "/autoreview",
+      "registration": "public",
+      "behavior": "Show/toggle automatic end-of-turn review",
+      "registry_line": 113,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands_review.rs",
+          996
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          909
+        ]
+      ]
+    },
+    {
+      "name": "/autojudge",
+      "registration": "public",
+      "behavior": "Show/toggle automatic end-of-turn judging",
+      "registry_line": 114,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands_review.rs",
+          1071
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          916
+        ]
+      ]
+    },
+    {
+      "name": "/review",
+      "registration": "public",
+      "behavior": "Launch a one-shot headed review session",
+      "registry_line": 115,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands_review.rs",
+          974
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/slash_command_parser.rs",
+          129
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1037
+        ]
+      ]
+    },
+    {
+      "name": "/judge",
+      "registration": "public",
+      "behavior": "Launch a one-shot headed judge session",
+      "registry_line": 116,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands_review.rs",
+          1049
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1072
+        ]
+      ]
+    },
+    {
+      "name": "/effort",
+      "registration": "public",
+      "behavior": "Show or set provider-supported reasoning effort",
+      "registry_line": 117,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/model_context_commands.rs",
+          87
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          713
+        ]
+      ]
+    },
+    {
+      "name": "/fast",
+      "registration": "public",
+      "behavior": "Toggle fast mode",
+      "registry_line": 118,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/model_context_commands.rs",
+          160
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          769
+        ]
+      ]
+    },
+    {
+      "name": "/transport",
+      "registration": "public",
+      "behavior": "Show/change connection transport",
+      "registry_line": 119,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/model_context_commands.rs",
+          290
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          874
+        ]
+      ]
+    },
+    {
+      "name": "/alignment",
+      "registration": "public",
+      "behavior": "Show/change default text alignment",
+      "registry_line": 120,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          3117
+        ]
+      ]
+    },
+    {
+      "name": "/compact-notifications",
+      "registration": "public",
+      "behavior": "Show/toggle single-line swarm/file-activity notifications",
+      "registry_line": 121,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          2689
+        ]
+      ]
+    },
+    {
+      "name": "/show-agentgrep-output",
+      "registration": "public",
+      "behavior": "Show/toggle full agentgrep search output inline in chat",
+      "registry_line": 125,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          2780
+        ]
+      ]
+    },
+    {
+      "name": "/tool-call-details",
+      "registration": "public",
+      "behavior": "Show/toggle dimmed technical details on tool rows with an intent",
+      "registry_line": 129,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          2734
+        ]
+      ]
+    },
+    {
+      "name": "/latex",
+      "registration": "public",
+      "behavior": "Toggle LaTeX images (on/off/status/none/unicode/image)",
+      "registry_line": 133,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          2825
+        ]
+      ]
+    },
+    {
+      "name": "/thinking-display",
+      "registration": "public",
+      "behavior": "Show/hide the model's thinking text (off/full/current)",
+      "registry_line": 137,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          3167
+        ]
+      ]
+    },
+    {
+      "name": "/thinking",
+      "registration": "hidden",
+      "behavior": "Alias for /thinking-display",
+      "registry_line": 141,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          3165
+        ]
+      ]
+    },
+    {
+      "name": "/reasoning",
+      "registration": "hidden",
+      "behavior": "Alias for /thinking-display",
+      "registry_line": 142,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          3163
+        ]
+      ]
+    },
+    {
+      "name": "/cancel",
+      "registration": "public",
+      "behavior": "Cancel the current prompt or operation",
+      "registry_line": 143,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/auth.rs",
+          2097
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/auth_account_picker_input.rs",
+          51
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/auth_account_picker_workflow.rs",
+          148
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/auth_remote.rs",
+          478
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          741
+        ]
+      ]
+    },
+    {
+      "name": "/clear",
+      "registration": "public",
+      "behavior": "Clear conversation history",
+      "registry_line": 144,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1691
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1195
+        ]
+      ]
+    },
+    {
+      "name": "/cls",
+      "registration": "public",
+      "behavior": "Clear the view only, keeping context",
+      "registry_line": 145,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1696
+        ]
+      ]
+    },
+    {
+      "name": "/clear-view",
+      "registration": "hidden",
+      "behavior": "Alias for /cls",
+      "registry_line": 146,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1696
+        ]
+      ]
+    },
+    {
+      "name": "/rewind",
+      "registration": "public",
+      "behavior": "Restore a previous prompt's conversation or tracked files",
+      "registry_line": 147,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1911
+        ]
+      ]
+    },
+    {
+      "name": "/poke",
+      "registration": "public",
+      "behavior": "Poke model to resume with incomplete todos",
+      "registry_line": 151,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          43
+        ]
+      ]
+    },
+    {
+      "name": "/plan",
+      "registration": "public",
+      "behavior": "Create a plan-only response as a plan card",
+      "registry_line": 152,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands_plan.rs",
+          12
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/slash_command_parser.rs",
+          129
+        ]
+      ]
+    },
+    {
+      "name": "/improve",
+      "registration": "public",
+      "behavior": "Autonomously improve the repository",
+      "registry_line": 153,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands_improve.rs",
+          12
+        ]
+      ]
+    },
+    {
+      "name": "/refactor",
+      "registration": "public",
+      "behavior": "Run a safe refactor loop",
+      "registry_line": 154,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands_improve.rs",
+          66
+        ]
+      ]
+    },
+    {
+      "name": "/compact",
+      "registration": "public",
+      "behavior": "Compact context",
+      "registry_line": 155,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          3238
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1611
+        ]
+      ]
+    },
+    {
+      "name": "/fix",
+      "registration": "public",
+      "behavior": "Recover when the model cannot continue",
+      "registry_line": 156,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          3362
+        ]
+      ]
+    },
+    {
+      "name": "/voice",
+      "registration": "public",
+      "behavior": "Voice input: speak, then send (Ctrl+Space)",
+      "registry_line": 157,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          2627
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/voice_input.rs",
+          323
+        ]
+      ]
+    },
+    {
+      "name": "/dictate",
+      "registration": "public",
+      "behavior": "Run configured external dictation command",
+      "registry_line": 158,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          2644
+        ]
+      ]
+    },
+    {
+      "name": "/dictation",
+      "registration": "public",
+      "behavior": "Alias for /dictate",
+      "registry_line": 159,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          2644
+        ]
+      ]
+    },
+    {
+      "name": "/memory",
+      "registration": "public",
+      "behavior": "Toggle memory feature",
+      "registry_line": 160,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1801
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1131
+        ]
+      ]
+    },
+    {
+      "name": "/test",
+      "registration": "public",
+      "behavior": "Verify a claim/current changes with layered tests",
+      "registry_line": 161,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          2460
+        ]
+      ]
+    },
+    {
+      "name": "/initiatives",
+      "registration": "public",
+      "behavior": "Open initiatives overview / resume tracked initiatives",
+      "registry_line": 162,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          2343
+        ]
+      ]
+    },
+    {
+      "name": "/goals",
+      "registration": "public",
+      "behavior": "Legacy alias for /initiatives",
+      "registry_line": 166,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          2344
+        ]
+      ]
+    },
+    {
+      "name": "/swarm",
+      "registration": "public",
+      "behavior": "Toggle swarm feature",
+      "registry_line": 167,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1868
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1295
+        ]
+      ]
+    },
+    {
+      "name": "/overnight",
+      "registration": "public",
+      "behavior": "Run a supervised overnight coordinator",
+      "registry_line": 168,
+      "source_hits": []
+    },
+    {
+      "name": "/context",
+      "registration": "public",
+      "behavior": "Show the full session context snapshot",
+      "registry_line": 169,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/state_ui.rs",
+          1914
+        ]
+      ]
+    },
+    {
+      "name": "/skills",
+      "registration": "public",
+      "behavior": "Browse skills and turn them on or off (/skills list: endorsed skills)",
+      "registry_line": 170,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/state_ui.rs",
+          1722
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/state_ui_info_helpers.rs",
+          2
+        ]
+      ]
+    },
+    {
+      "name": "/plugin",
+      "registration": "public",
+      "behavior": "Manage plugins: discover, installed, marketplaces, errors",
+      "registry_line": 174,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          505
+        ]
+      ]
+    },
+    {
+      "name": "/tasks",
+      "registration": "public",
+      "behavior": "List, inspect and stop background shells and spawned agents",
+      "registry_line": 178,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/state_ui.rs",
+          1726
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          500
+        ]
+      ]
+    },
+    {
+      "name": "/mcp",
+      "registration": "public",
+      "behavior": "Manage MCP servers: status, tools, reconnect, enable/disable",
+      "registry_line": 182,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/state_ui_info_helpers.rs",
+          14
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          510
+        ]
+      ]
+    },
+    {
+      "name": "/version",
+      "registration": "public",
+      "behavior": "Show current version",
+      "registry_line": 186,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/state_ui.rs",
+          1735
+        ]
+      ]
+    },
+    {
+      "name": "/changelog",
+      "registration": "public",
+      "behavior": "Show recent changes in this build",
+      "registry_line": 187,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/state_ui.rs",
+          1780
+        ]
+      ]
+    },
+    {
+      "name": "/info",
+      "registration": "public",
+      "behavior": "Show session info and tokens",
+      "registry_line": 188,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/state_ui.rs",
+          1828
+        ]
+      ]
+    },
+    {
+      "name": "/reset",
+      "registration": "public",
+      "behavior": "Review and confirm an OpenAI or Claude usage limit reset",
+      "registry_line": 189,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/auth_account_commands.rs",
+          969
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/usage_reset.rs",
+          29
+        ]
+      ]
+    },
+    {
+      "name": "/usage",
+      "registration": "public",
+      "behavior": "Show connected provider usage limits",
+      "registry_line": 193,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/auth_account_commands.rs",
+          968
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          3488
+        ]
+      ]
+    },
+    {
+      "name": "/productivity",
+      "registration": "public",
+      "behavior": "Generate a shareable usage report + dashboard image",
+      "registry_line": 194,
+      "source_hits": []
+    },
+    {
+      "name": "/wrapped",
+      "registration": "public",
+      "behavior": "Alias for /productivity",
+      "registry_line": 198,
+      "source_hits": []
+    },
+    {
+      "name": "/feedback",
+      "registration": "public",
+      "behavior": "Send feedback about jcode",
+      "registry_line": 199,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          3510
+        ]
+      ]
+    },
+    {
+      "name": "/telemetry",
+      "registration": "public",
+      "behavior": "Show or change what jcode sends",
+      "registry_line": 200,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          3534
+        ]
+      ]
+    },
+    {
+      "name": "/support",
+      "registration": "public",
+      "behavior": "Email support with diagnostics prefilled",
+      "registry_line": 201,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/support.rs",
+          153
+        ]
+      ]
+    },
+    {
+      "name": "/subscription",
+      "registration": "public",
+      "behavior": "Show jcode subscription status",
+      "registry_line": 202,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          3371
+        ]
+      ]
+    },
+    {
+      "name": "/subscribe",
+      "registration": "public",
+      "behavior": "Why and how to subscribe to jcode",
+      "registry_line": 203,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/auth_account_commands.rs",
+          93
+        ]
+      ]
+    },
+    {
+      "name": "/config",
+      "registration": "public",
+      "behavior": "Show or edit configuration",
+      "registry_line": 204,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          3376
+        ]
+      ]
+    },
+    {
+      "name": "/log",
+      "registration": "public",
+      "behavior": "Mark the current location in the jcode logs",
+      "registry_line": 205,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          911
+        ]
+      ]
+    },
+    {
+      "name": "/keys",
+      "registration": "public",
+      "behavior": "Show keybinding conflicts with your terminal and OS (/keys refresh to rescan)",
+      "registry_line": 206,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          801
+        ]
+      ]
+    },
+    {
+      "name": "/keybindings",
+      "registration": "hidden",
+      "behavior": "Alias for /keys",
+      "registry_line": 210,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          802
+        ]
+      ]
+    },
+    {
+      "name": "/diff",
+      "registration": "public",
+      "behavior": "Cycle or set diff display mode (off/inline/full/file)",
+      "registry_line": 211,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          882
+        ]
+      ]
+    },
+    {
+      "name": "/onboarding-preview",
+      "registration": "public",
+      "behavior": "Preview the first-run onboarding screen",
+      "registry_line": 215,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/tui_lifecycle_runtime.rs",
+          686
+        ]
+      ]
+    },
+    {
+      "name": "/onboarding-sim",
+      "registration": "public",
+      "behavior": "Rehearse real first-run onboarding as a new user (Alt+5 restart, Cmd+5 toggle)",
+      "registry_line": 219,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/tui_lifecycle_runtime.rs",
+          648
+        ]
+      ]
+    },
+    {
+      "name": "/reload",
+      "registration": "public",
+      "behavior": "Reload into newest available binary",
+      "registry_line": 223,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/debug_cmds.rs",
+          111
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/debug_script.rs",
+          464
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote.rs",
+          1711
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/tui_lifecycle_runtime.rs",
+          743
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          457
+        ]
+      ]
+    },
+    {
+      "name": "/restart",
+      "registration": "public",
+      "behavior": "Restart with current binary",
+      "registry_line": 224,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/tui_lifecycle_runtime.rs",
+          773
+        ]
+      ]
+    },
+    {
+      "name": "/rebuild",
+      "registration": "public",
+      "behavior": "Background rebuild and auto reload",
+      "registry_line": 225,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/tui_lifecycle_runtime.rs",
+          792
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          545
+        ]
+      ]
+    },
+    {
+      "name": "/selfdev",
+      "registration": "public",
+      "behavior": "Open a new self-dev jcode session",
+      "registry_line": 226,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          2239
+        ]
+      ]
+    },
+    {
+      "name": "/update",
+      "registration": "public",
+      "behavior": "Update and live-reload (optional: prerelease|stable)",
+      "registry_line": 227,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/state_ui_maintenance.rs",
+          113
+        ]
+      ]
+    },
+    {
+      "name": "/update-sim",
+      "registration": "public",
+      "behavior": "Preview update UI safely (Alt+_)",
+      "registry_line": 231,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/tui_lifecycle_runtime.rs",
+          601
+        ]
+      ]
+    },
+    {
+      "name": "/update-rehearsal",
+      "registration": "hidden",
+      "behavior": "Self-dev: run the real updater against a fake local release in a sandbox (Alt+Shift+U)",
+      "registry_line": 232,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/update_rehearsal.rs",
+          14
+        ]
+      ]
+    },
+    {
+      "name": "/resume",
+      "registration": "public",
+      "behavior": "Open session picker",
+      "registry_line": 236,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1659
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1344
+        ]
+      ]
+    },
+    {
+      "name": "/sessions",
+      "registration": "public",
+      "behavior": "Alias for /resume",
+      "registry_line": 237,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1659
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1344
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/ssh_sessions.rs",
+          32
+        ]
+      ]
+    },
+    {
+      "name": "/session",
+      "registration": "public",
+      "behavior": "Alias for /resume",
+      "registry_line": 238,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1659
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1344
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/ssh_sessions.rs",
+          33
+        ]
+      ]
+    },
+    {
+      "name": "/active",
+      "registration": "public",
+      "behavior": "Manage live sessions (working vs ready)",
+      "registry_line": 239,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1665
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1350
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/ssh_sessions.rs",
+          34
+        ]
+      ]
+    },
+    {
+      "name": "/catchup",
+      "registration": "public",
+      "behavior": "Open Catch Up picker",
+      "registry_line": 240,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1292
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/ssh_sessions.rs",
+          35
+        ]
+      ]
+    },
+    {
+      "name": "/back",
+      "registration": "public",
+      "behavior": "Return to the previous Catch Up session",
+      "registry_line": 241,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1350
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/ssh_sessions.rs",
+          36
+        ]
+      ]
+    },
+    {
+      "name": "/save",
+      "registration": "public",
+      "behavior": "Bookmark session for easy access",
+      "registry_line": 242,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1701
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1355
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/ssh_sessions.rs",
+          37
+        ]
+      ]
+    },
+    {
+      "name": "/unsave",
+      "registration": "public",
+      "behavior": "Remove bookmark from session",
+      "registry_line": 243,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1735
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1400
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/ssh_sessions.rs",
+          38
+        ]
+      ]
+    },
+    {
+      "name": "/rename",
+      "registration": "public",
+      "behavior": "Rename current session",
+      "registry_line": 244,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1754
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1421
+        ]
+      ]
+    },
+    {
+      "name": "/fork",
+      "registration": "public",
+      "behavior": "Fork session into a new window (optional prompt)",
+      "registry_line": 245,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1244
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1222
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/ssh_sessions.rs",
+          39
+        ]
+      ]
+    },
+    {
+      "name": "/split",
+      "registration": "hidden",
+      "behavior": "Alias for /fork",
+      "registry_line": 246,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1244
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1222
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/ssh_sessions.rs",
+          40
+        ]
+      ]
+    },
+    {
+      "name": "/desktop",
+      "registration": "public",
+      "behavior": "Open this session in Jcode Desktop",
+      "registry_line": 247,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands_desktop.rs",
+          112
+        ]
+      ]
+    },
+    {
+      "name": "/transfer",
+      "registration": "public",
+      "behavior": "Compact context into a fresh handoff session",
+      "registry_line": 248,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands.rs",
+          1964
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1441
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/ssh_sessions.rs",
+          42
+        ]
+      ]
+    },
+    {
+      "name": "/cloud",
+      "registration": "public",
+      "behavior": "Move this session and swarm to cloud, or /cloud replace to copy local code",
+      "registry_line": 249,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/inline_interactive.rs",
+          2983
+        ]
+      ]
+    },
+    {
+      "name": "/local",
+      "registration": "public",
+      "behavior": "Bring a cloud session back to this machine",
+      "registry_line": 253,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/remote/input_dispatch.rs",
+          922
+        ]
+      ]
+    },
+    {
+      "name": "/mobile",
+      "registration": "public",
+      "behavior": "Move to Jcode Cloud and send a push to resume on mobile",
+      "registry_line": 254,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/commands_cloud.rs",
+          169
+        ]
+      ]
+    },
+    {
+      "name": "/workspace",
+      "registration": "public",
+      "behavior": "Niri-style session workspace",
+      "registry_line": 258,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/remote/workspace.rs",
+          51
+        ]
+      ]
+    },
+    {
+      "name": "/quit",
+      "registration": "public",
+      "behavior": "Exit jcode",
+      "registry_line": 259,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/auth_remote.rs",
+          473
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          566
+        ]
+      ]
+    },
+    {
+      "name": "/auth",
+      "registration": "public",
+      "behavior": "Show authentication status",
+      "registry_line": 260,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/auth_account_commands.rs",
+          9
+        ]
+      ]
+    },
+    {
+      "name": "/login",
+      "registration": "public",
+      "behavior": "Login to a provider",
+      "registry_line": 261,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/auth_account_commands.rs",
+          22
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/auth_progress.rs",
+          49
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/auth_remote.rs",
+          93
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/input.rs",
+          733
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/onboarding_flow_control.rs",
+          792
+        ]
+      ]
+    },
+    {
+      "name": "/logout",
+      "registration": "public",
+      "behavior": "Log out of a provider",
+      "registry_line": 262,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/auth_account_commands.rs",
+          27
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/input_dispatch.rs",
+          907
+        ]
+      ]
+    },
+    {
+      "name": "/accounts",
+      "registration": "public",
+      "behavior": "Manage accounts, logins, and usage",
+      "registry_line": 263,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/auth_account_add_replace.rs",
+          31
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/auth_account_commands.rs",
+          101
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/auth_account_picker.rs",
+          770
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/auth_account_picker_input.rs",
+          118
+        ]
+      ]
+    },
+    {
+      "name": "/cache",
+      "registration": "public",
+      "behavior": "Show cache stats; extend/5m saves Anthropic TTL",
+      "registry_line": 264,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/state_ui.rs",
+          1786
+        ]
+      ]
+    },
+    {
+      "name": "/debug-visual",
+      "registration": "public",
+      "behavior": "Toggle visual debug overlay",
+      "registry_line": 265,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/debug.rs",
+          589
+        ]
+      ]
+    },
+    {
+      "name": "/screenshot-mode",
+      "registration": "public",
+      "behavior": "Toggle screenshot capture mode",
+      "registry_line": 266,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/debug.rs",
+          664
+        ]
+      ]
+    },
+    {
+      "name": "/screenshot",
+      "registration": "public",
+      "behavior": "Capture a screenshot debug state",
+      "registry_line": 267,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/debug.rs",
+          700
+        ]
+      ]
+    },
+    {
+      "name": "/record",
+      "registration": "public",
+      "behavior": "Record a demo capture",
+      "registry_line": 268,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/debug.rs",
+          722
+        ]
+      ]
+    },
+    {
+      "name": "/client-reload",
+      "registration": "remote",
+      "behavior": "Force reload client binary",
+      "registry_line": 269,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          374
+        ]
+      ]
+    },
+    {
+      "name": "/server-reload",
+      "registration": "remote",
+      "behavior": "Force reload server binary",
+      "registry_line": 270,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          494
+        ]
+      ]
+    },
+    {
+      "name": "/continue",
+      "registration": "remote",
+      "behavior": "Continue every interrupted live session that would auto-resume",
+      "registry_line": 271,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          528
+        ]
+      ]
+    },
+    {
+      "name": "/resumeall",
+      "registration": "remote",
+      "behavior": "Alias for /continue",
+      "registry_line": 275,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          528
+        ]
+      ]
+    },
+    {
+      "name": "/resume-all",
+      "registration": "hidden",
+      "behavior": "Alias for /continue",
+      "registry_line": 276,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          528
+        ]
+      ]
+    },
+    {
+      "name": "/z",
+      "registration": "hidden",
+      "behavior": "Secret premium-mode command",
+      "registry_line": 277,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/tui_lifecycle_runtime.rs",
+          812
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1650
+        ]
+      ]
+    },
+    {
+      "name": "/zz",
+      "registration": "hidden",
+      "behavior": "Secret premium-mode command",
+      "registry_line": 278,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/tui_lifecycle_runtime.rs",
+          812
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1650
+        ]
+      ]
+    },
+    {
+      "name": "/zzz",
+      "registration": "hidden",
+      "behavior": "Secret premium-mode command",
+      "registry_line": 279,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/tui_lifecycle_runtime.rs",
+          812
+        ],
+        [
+          "crates/jcode-tui/src/tui/app/remote/key_handling.rs",
+          1650
+        ]
+      ]
+    },
+    {
+      "name": "/zstatus",
+      "registration": "hidden",
+      "behavior": "Secret premium-mode status command",
+      "registry_line": 280,
+      "source_hits": [
+        [
+          "crates/jcode-tui/src/tui/app/tui_lifecycle_runtime.rs",
+          812
+        ]
+      ]
+    }
+  ]
+}
