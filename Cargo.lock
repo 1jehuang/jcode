@@ -4983,6 +4983,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "jcode-workflow-types"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+]
+
+[[package]]
 name = "jni"
 version = "0.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
