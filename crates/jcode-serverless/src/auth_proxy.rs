@@ -119,6 +119,23 @@ impl TenantSecretVault {
         out.sort();
         out
     }
+
+    /// Non-secret summary of tenants and their stored provider names.
+    pub fn summary(&self) -> Vec<(String, Vec<String>)> {
+        let map = self.secrets.read().unwrap_or_else(|e| e.into_inner());
+        let mut grouped: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for (t, p) in map.keys() {
+            grouped.entry(t.clone()).or_default().push(p.clone());
+        }
+        grouped
+            .into_iter()
+            .map(|(t, mut ps)| {
+                ps.sort();
+                (t, ps)
+            })
+            .collect()
+    }
 }
 
 /// Minimal HTTP/1.1 Auth Proxy server that injects per-tenant `Authorization`
@@ -220,6 +237,28 @@ async fn handle_connection(
         reader.read_exact(&mut body).await?;
     }
     drop(reader);
+
+    if request_line.starts_with("GET /v1/vault/summary ") {
+        let summary: Vec<serde_json::Value> = vault
+            .summary()
+            .into_iter()
+            .map(|(tenant_id, providers)| {
+                serde_json::json!({
+                    "tenant_id": tenant_id,
+                    "providers": providers,
+                })
+            })
+            .collect();
+        let resp_body = serde_json::json!({ "tenants": summary }).to_string();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            resp_body.len(),
+            resp_body
+        );
+        client.write_all(resp.as_bytes()).await?;
+        client.flush().await?;
+        return Ok(());
+    }
 
     let Some(token) = grant_token else {
         return write_error(&mut client, "403 Forbidden", "missing tenant grant").await;

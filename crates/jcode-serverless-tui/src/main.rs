@@ -12,7 +12,8 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use jcode_serverless::gateway::{
-    ConnectedClientSnapshot, GatewayStatusSnapshot, HostResources, TurnSnapshot, WorkerSnapshot,
+    ConnectedClientSnapshot, GatewayStatusSnapshot, HostResources, TurnSnapshot,
+    VaultTenantSummary, WorkerSnapshot,
 };
 use ratatui::backend::TestBackend;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -48,7 +49,7 @@ impl Panel {
         match self {
             Self::Workers => &["Clients", "Workers", "Tenants"],
             Self::Turns => &["Turns", "Latency"],
-            Self::Runtime => &["AWS Host", "Auth Proxy", "Endpoints"],
+            Self::Runtime => &["AWS Host", "Vault", "Auth Proxy", "Endpoints"],
         }
     }
 }
@@ -325,6 +326,12 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
                 tenant_id: "jeremy".to_string(),
                 session_id: "sess_jcode_main".to_string(),
                 detail: "/home/jeremy/jcode".to_string(),
+            },
+        ],
+        vault: vec![
+            VaultTenantSummary {
+                tenant_id: "jeremy".to_string(),
+                providers: vec!["anthropic".to_string(), "openai".to_string()],
             },
         ],
     }
@@ -777,6 +784,50 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             lines.push(fit_line(disk_row, w));
         }
     } else if tab == 1 {
+        if let Some(snap) = &state.snapshot {
+            let total_keys: usize = snap.vault.iter().map(|v| v.providers.len()).sum();
+            let mut hdr = vec![s("BYOK Vault: ", MUTED)];
+            if snap.vault.is_empty() {
+                hdr.extend(pill("Empty", Tone::Plain));
+            } else {
+                hdr.extend(pill("Active", Tone::Ok));
+            }
+            hdr.push(s(
+                format!(
+                    "  ·  {} tenant(s)  ·  {} provider key(s)",
+                    snap.vault.len(),
+                    total_keys
+                ),
+                MUTED,
+            ));
+            lines.push(fit_line(hdr, w));
+            if snap.vault.is_empty() {
+                lines.push(fit_line(
+                    vec![s("No BYOK credentials imported into AuthProxy yet.", MUTED)],
+                    w,
+                ));
+            } else {
+                lines.push(fit_line(
+                    vec![bold(
+                        "TENANT                               STORED PROVIDERS",
+                        HEADER,
+                    )],
+                    w,
+                ));
+                for entry in snap.vault.iter().take(8) {
+                    lines.push(fit_line(
+                        vec![
+                            s(format!("{:<36} ", clip_str(&entry.tenant_id, 36)), INK),
+                            bold(entry.providers.join(", "), ACCENT),
+                        ],
+                        w,
+                    ));
+                }
+            }
+        } else {
+            lines.push(fit_line(vec![s("Disconnected from gateway.", MUTED)], w));
+        }
+    } else if tab == 2 {
         if let Some(snap) = &state.snapshot {
             lines.push(fit_line(
                 vec![s("Auth Proxy:   ", MUTED), bold(snap.proxy_endpoint.clone(), INK)],

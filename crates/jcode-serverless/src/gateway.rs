@@ -135,6 +135,12 @@ pub type ReloadHandler = Arc<
     dyn Fn(ReloadRequest) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> + Send + Sync,
 >;
 
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+pub struct VaultTenantSummary {
+    pub tenant_id: String,
+    pub providers: Vec<String>,
+}
+
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct GatewayStatusSnapshot {
     pub ok: bool,
@@ -155,6 +161,8 @@ pub struct GatewayStatusSnapshot {
     pub host: Option<HostResources>,
     #[serde(default)]
     pub connected_clients: Vec<ConnectedClientSnapshot>,
+    #[serde(default)]
+    pub vault: Vec<VaultTenantSummary>,
 }
 
 fn sample_runtime_socket_clients() -> Vec<ConnectedClientSnapshot> {
@@ -351,6 +359,7 @@ impl GatewayMetrics {
             recent_turns: self.recent_turns.iter().cloned().collect(),
             host: Some(host),
             connected_clients,
+            vault: Vec::new(),
         }
     }
 }
@@ -722,10 +731,42 @@ async fn handle_request(
                 Some(_) => {}
             }
         }
-        let snap = metrics
+        let mut snap = metrics
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .snapshot();
+        let proxy_addr = proxy_endpoint
+            .strip_prefix("http://")
+            .unwrap_or(proxy_endpoint.as_str());
+        if let Ok(Ok(mut proxy_sock)) = tokio::time::timeout(
+            Duration::from_millis(500),
+            TcpStream::connect(proxy_addr),
+        )
+        .await
+        {
+            let req = format!(
+                "GET /v1/vault/summary HTTP/1.1\r\nHost: {proxy_addr}\r\nConnection: close\r\n\r\n"
+            );
+            if proxy_sock.write_all(req.as_bytes()).await.is_ok()
+                && proxy_sock.flush().await.is_ok()
+            {
+                let mut raw = String::new();
+                if tokio::time::timeout(
+                    Duration::from_millis(500),
+                    proxy_sock.read_to_string(&mut raw),
+                )
+                .await
+                .is_ok()
+                    && raw.starts_with("HTTP/1.1 200")
+                    && let Some((_, body_str)) = raw.split_once("\r\n\r\n")
+                    && let Ok(v) = serde_json::from_str::<serde_json::Value>(body_str)
+                    && let Ok(tenants) =
+                        serde_json::from_value::<Vec<VaultTenantSummary>>(v["tenants"].clone())
+                {
+                    snap.vault = tenants;
+                }
+            }
+        }
         let json = serde_json::to_vec(&snap)?;
         return respond(&mut stream, "200 OK", "application/json", &json).await;
     }
