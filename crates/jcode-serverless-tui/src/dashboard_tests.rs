@@ -503,3 +503,28 @@ fn onboarding_rows_are_marked_and_timeline_is_shown() {
     let text = crate::onboarding_lines(&empty, now_unix_s(), 120)[0].to_string();
     assert!(text.contains("no onboarding data"));
 }
+
+#[test]
+fn admin_token_requires_https_or_loopback() {
+    assert!(ensure_admin_token_transport("https://gateway.example.com").is_ok());
+    assert!(ensure_admin_token_transport("http://127.0.0.1:8788").is_ok());
+    assert!(ensure_admin_token_transport("http://localhost:8788").is_ok());
+    assert!(ensure_admin_token_transport("http://[::1]:8788").is_ok());
+
+    for remote in [
+        "http://gateway.example.com:8080",
+        "gateway.example.com:8080",
+        "http://user@gateway.example.com",
+    ] {
+        let err = ensure_admin_token_transport(remote).unwrap_err().to_string();
+        assert!(err.contains("plaintext HTTP"), "{remote}: {err}");
+    }
+}
+
+#[test]
+fn fetch_status_refuses_remote_plaintext_token() {
+    let err = fetch_status("gateway.example.com:8080", Some("ops-secret"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("plaintext HTTP"), "{err}");
+}

@@ -46,7 +46,10 @@ const HELP: &str = "Jcode Serverless Runtime Dashboard (jcode-serverless-tui)
   jcode-serverless-tui --demo            run with realistic demo telemetry
   jcode-serverless-tui --dump [WxH]      print one frame as plain text and exit (default 120x34)
 
-Keys: tab panel · left/right tab · up/down row · enter view session · z zoom · u accounts · e environments · r refresh · q quit";
+Keys: tab panel · left/right tab · up/down row · enter view session · z zoom · u accounts · e environments · r refresh · q quit
+
+The admin token is only sent to https:// gateways or loopback addresses;
+plaintext HTTP to remote hosts is refused.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
@@ -515,6 +518,31 @@ pub fn load_admin_token() -> Result<Option<String>> {
     Ok(None)
 }
 
+/// The operator token grants access to every tenant's status, so never send it
+/// over plaintext HTTP to a remote host. Loopback is exempt so local gateways
+/// and `--gateway 127.0.0.1:8788` keep working without TLS.
+fn ensure_admin_token_transport(gateway_url: &str) -> Result<()> {
+    if gateway_url.starts_with("https://") {
+        return Ok(());
+    }
+    let rest = gateway_url.strip_prefix("http://").unwrap_or(gateway_url);
+    let authority = rest.split('/').next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = match host_port.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(v6),
+        None => host_port.split(':').next().unwrap_or(host_port),
+    };
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if loopback {
+        Ok(())
+    } else {
+        anyhow::bail!(
+            "refusing to send the admin token over plaintext HTTP to {host}; use https:// or a loopback gateway"
+        )
+    }
+}
+
 pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<GatewayStatusSnapshot> {
     let body = admin_get(gateway_url, admin_token, "/v1/admin/status", 2)?;
     Ok(serde_json::from_slice(&body)?)
@@ -527,6 +555,9 @@ pub fn admin_get(
     path: &str,
     timeout_s: u64,
 ) -> Result<Vec<u8>> {
+    if admin_token.is_some() {
+        ensure_admin_token_transport(gateway_url)?;
+    }
     if gateway_url.starts_with("https://") {
         let url = format!("{}{path}", gateway_url.trim_end_matches('/'));
         let mut cmd = jcode_env::command("curl");
