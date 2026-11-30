@@ -45,7 +45,7 @@ impl Panel {
         match self {
             Self::Workers => &["Workers", "Tenants"],
             Self::Turns => &["Turns", "Latency"],
-            Self::Runtime => &["Auth Proxy", "Endpoints"],
+            Self::Runtime => &["AWS Host", "Auth Proxy", "Endpoints"],
         }
     }
 }
@@ -105,10 +105,113 @@ impl View {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct AwsHostStatus {
+    pub region: String,
+    pub state: String,
+    pub instance_id: Option<String>,
+    pub name: Option<String>,
+    pub instance_type: Option<String>,
+    pub public_ip: Option<String>,
+    pub az: Option<String>,
+    pub detail: String,
+}
+
+pub fn fetch_aws_host() -> AwsHostStatus {
+    let region = std::process::Command::new("aws")
+        .args(["configure", "get", "region"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "us-east-1".to_string());
+
+    let out = match std::process::Command::new("aws")
+        .args(["ec2", "describe-instances", "--output", "json"])
+        .output()
+    {
+        Ok(o) if o.status.success() => o.stdout,
+        Ok(o) => {
+            return AwsHostStatus {
+                region,
+                state: "error".to_string(),
+                instance_id: None,
+                name: None,
+                instance_type: None,
+                public_ip: None,
+                az: None,
+                detail: String::from_utf8_lossy(&o.stderr).trim().to_string(),
+            };
+        }
+        Err(e) => {
+            return AwsHostStatus {
+                region,
+                state: "error".to_string(),
+                instance_id: None,
+                name: None,
+                instance_type: None,
+                public_ip: None,
+                az: None,
+                detail: format!("aws cli error: {e}"),
+            };
+        }
+    };
+
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out)
+        && let Some(reservations) = v["Reservations"].as_array()
+    {
+        for res in reservations {
+            if let Some(instances) = res["Instances"].as_array() {
+                for inst in instances {
+                    let mut name = String::new();
+                    if let Some(tags) = inst["Tags"].as_array() {
+                        for t in tags {
+                            if t["Key"].as_str() == Some("Name") {
+                                name = t["Value"].as_str().unwrap_or("").to_string();
+                            }
+                        }
+                    }
+                    let lower = name.to_ascii_lowercase();
+                    if lower.contains("serverless") || lower.contains("jcode-runtime") {
+                        return AwsHostStatus {
+                            region,
+                            state: inst["State"]["Name"]
+                                .as_str()
+                                .unwrap_or("unknown")
+                                .to_string(),
+                            instance_id: inst["InstanceId"].as_str().map(String::from),
+                            name: Some(name),
+                            instance_type: inst["InstanceType"].as_str().map(String::from),
+                            public_ip: inst["PublicIpAddress"].as_str().map(String::from),
+                            az: inst["Placement"]["AvailabilityZone"]
+                                .as_str()
+                                .map(String::from),
+                            detail: "Matched EC2 host".to_string(),
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    AwsHostStatus {
+        region: region.clone(),
+        state: "not_provisioned".to_string(),
+        instance_id: None,
+        name: None,
+        instance_type: None,
+        public_ip: None,
+        az: None,
+        detail: format!("No EC2 instance named *serverless* or *jcode-runtime* in {region} yet"),
+    }
+}
+
 pub struct DashboardState {
     pub gateway_url: String,
     pub demo: bool,
     pub snapshot: Option<GatewayStatusSnapshot>,
+    pub aws_host: Option<AwsHostStatus>,
     pub last_error: Option<String>,
     pub last_fetch_unix_s: u64,
 }
@@ -464,6 +567,49 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
 
     let mut lines: Vec<Line<'static>> = Vec::new();
     if tab == 0 {
+        if let Some(host) = &state.aws_host {
+            let (label, tone) = match host.state.as_str() {
+                "running" => ("Running", Tone::Ok),
+                "pending" | "stopping" => (host.state.as_str(), Tone::Warn),
+                "stopped" => ("Stopped", Tone::Plain),
+                "not_provisioned" => ("Not provisioned", Tone::Plain),
+                _ => ("Error", Tone::Bad),
+            };
+            let mut row = vec![s("AWS EC2 Host: ", MUTED)];
+            row.extend(pill(label, tone));
+            row.push(s(format!("  (region {})", host.region), MUTED));
+            lines.push(fit_line(row, w));
+            if let Some(id) = &host.instance_id {
+                lines.push(fit_line(
+                    vec![
+                        s("Instance:     ", MUTED),
+                        bold(id.clone(), INK),
+                        s(
+                            format!(
+                                "  {}  ·  {}",
+                                host.instance_type.as_deref().unwrap_or("-"),
+                                host.az.as_deref().unwrap_or("-")
+                            ),
+                            MUTED,
+                        ),
+                    ],
+                    w,
+                ));
+                lines.push(fit_line(
+                    vec![
+                        s("Public IP:    ", MUTED),
+                        bold(host.public_ip.clone().unwrap_or_else(|| "-".to_string()), ACCENT),
+                        s(format!("  name: {}", host.name.as_deref().unwrap_or("-")), MUTED),
+                    ],
+                    w,
+                ));
+            } else {
+                lines.push(fit_line(vec![s(host.detail.clone(), MUTED)], w));
+            }
+        } else {
+            lines.push(fit_line(vec![s("Checking AWS EC2 host status…", MUTED)], w));
+        }
+    } else if tab == 1 {
         if let Some(snap) = &state.snapshot {
             lines.push(fit_line(
                 vec![s("Auth Proxy:   ", MUTED), bold(snap.proxy_endpoint.clone(), INK)],
@@ -578,6 +724,7 @@ fn main() -> Result<()> {
         gateway_url: gateway_url.clone(),
         demo,
         snapshot: None,
+        aws_host: Some(fetch_aws_host()),
         last_error: None,
         last_fetch_unix_s: now_unix_s(),
     };
@@ -656,6 +803,16 @@ mod tests {
             gateway_url: "http://ec2-serverless.internal:8788".to_string(),
             demo: true,
             snapshot: Some(demo_snapshot()),
+            aws_host: Some(AwsHostStatus {
+                region: "us-east-1".to_string(),
+                state: "not_provisioned".to_string(),
+                instance_id: None,
+                name: None,
+                instance_type: None,
+                public_ip: None,
+                az: None,
+                detail: "No EC2 instance named *serverless* yet".to_string(),
+            }),
             last_error: None,
             last_fetch_unix_s: now_unix_s(),
         };
@@ -665,7 +822,7 @@ mod tests {
         assert!(wide.contains("Jcode Serverless Runtime"));
         assert!(wide.contains("Workers"));
         assert!(wide.contains("Turns"));
-        assert!(wide.contains("Auth Proxy"));
+        assert!(wide.contains("AWS Host"));
         assert!(wide.contains("sess_jcode_main"));
         assert_eq!(wide.lines().count(), 34);
 
