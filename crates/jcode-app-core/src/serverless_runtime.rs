@@ -81,6 +81,7 @@ pub async fn start_agent_gateway(
         GatewayHandlers {
             turn_executor: Some(turn_executor),
             worker_attach: Some(worker_attach),
+            account_verifier: None,
             admin_token,
             max_turns_per_minute: None,
         },

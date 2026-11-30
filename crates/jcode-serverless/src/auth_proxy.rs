@@ -216,6 +216,31 @@ async fn handle_connection(
     let Ok((tenant_key, provider)) = signer.verify(&token) else {
         return write_error(&mut client, "403 Forbidden", "invalid tenant grant").await;
     };
+
+    if request_line.starts_with("POST /v1/vault/import ") {
+        let Ok(creds) = serde_json::from_slice::<HashMap<String, String>>(&body) else {
+            return write_error(&mut client, "400 Bad Request", "invalid credentials json").await;
+        };
+        let Ok(tenant_id) = TenantId::remote(tenant_key) else {
+            return write_error(&mut client, "403 Forbidden", "invalid tenant id").await;
+        };
+        let mut count = 0usize;
+        for (prov, secret) in creds {
+            if !prov.trim().is_empty() && !secret.trim().is_empty() {
+                vault.insert(&tenant_id, prov.trim(), SecretString::new(secret));
+                count += 1;
+            }
+        }
+        let resp_body = format!(r#"{{"imported":{count}}}"#);
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            resp_body.len(),
+            resp_body
+        );
+        client.write_all(resp.as_bytes()).await?;
+        client.flush().await?;
+        return Ok(());
+    }
     if let Some(req_prov) = requested_provider
         && req_prov != provider
     {

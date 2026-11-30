@@ -105,6 +105,15 @@ pub struct HostResources {
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct ConnectedClientSnapshot {
+    pub id: String,
+    pub kind: String,
+    pub tenant_id: String,
+    pub session_id: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct GatewayStatusSnapshot {
     pub ok: bool,
     pub uptime_secs: u64,
@@ -120,6 +129,41 @@ pub struct GatewayStatusSnapshot {
     pub recent_turns: Vec<TurnSnapshot>,
     #[serde(default)]
     pub host: Option<HostResources>,
+    #[serde(default)]
+    pub connected_clients: Vec<ConnectedClientSnapshot>,
+}
+
+fn sample_runtime_socket_clients() -> Vec<ConnectedClientSnapshot> {
+    let mut out = Vec::new();
+    let Ok(output) = std::process::Command::new("ss").args(["-xp"]).output() else {
+        return out;
+    };
+    if !output.status.success() {
+        return out;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut idx = 0usize;
+    for line in text.lines() {
+        if line.contains("ESTAB") && line.contains("jcode-runtime-") {
+            idx += 1;
+            let sock = line
+                .split_whitespace()
+                .find(|tok| tok.contains("jcode-runtime-"))
+                .unwrap_or("/tmp/jcode-runtime-1.sock");
+            let peer_id = line
+                .split_whitespace()
+                .nth(5)
+                .unwrap_or("-");
+            out.push(ConnectedClientSnapshot {
+                id: format!("client-{idx}"),
+                kind: "tui-client".to_string(),
+                tenant_id: "jeremy".to_string(),
+                session_id: format!("sock:{peer_id}"),
+                detail: sock.to_string(),
+            });
+        }
+    }
+    out
 }
 
 fn read_cpu_times() -> Option<(u64, u64)> {
@@ -255,6 +299,16 @@ impl GatewayMetrics {
 
     fn snapshot(&mut self) -> GatewayStatusSnapshot {
         let host = sample_host_resources(&mut self.prev_cpu);
+        let mut connected_clients = sample_runtime_socket_clients();
+        for w in &self.active_workers {
+            connected_clients.push(ConnectedClientSnapshot {
+                id: format!("worker:{}", w.session_id),
+                kind: "exec-worker".to_string(),
+                tenant_id: w.tenant_id.clone(),
+                session_id: w.session_id.clone(),
+                detail: w.workdir.clone().unwrap_or_else(|| "-".to_string()),
+            });
+        }
         GatewayStatusSnapshot {
             ok: true,
             uptime_secs: self.started_at.elapsed().as_secs(),
@@ -269,6 +323,7 @@ impl GatewayMetrics {
             active_workers: self.active_workers.clone(),
             recent_turns: self.recent_turns.iter().cloned().collect(),
             host: Some(host),
+            connected_clients,
         }
     }
 }
@@ -313,10 +368,27 @@ pub type WorkerAttachHandler = Arc<
         + Sync,
 >;
 
+pub type AccountVerifier = Arc<
+    dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<TenantId>> + Send>> + Send + Sync,
+>;
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct AuthExchangeRequest {
+    pub account_token: String,
+    #[serde(default = "default_provider")]
+    pub provider: String,
+    /// Optional BYOK provider credentials imported from the user's local/cloud auth
+    /// into the out-of-process AuthProxy vault. Never persisted in the gateway.
+    #[serde(default)]
+    pub credentials: HashMap<String, String>,
+}
+
 #[derive(Clone, Default)]
 pub struct GatewayHandlers {
     pub turn_executor: Option<TurnExecutor>,
     pub worker_attach: Option<WorkerAttachHandler>,
+    /// Verifies a Jcode account token and returns the canonical `TenantId` for `POST /v1/auth/exchange`.
+    pub account_verifier: Option<AccountVerifier>,
     /// When set, `GET /v1/admin/status` requires `X-Jcode-Admin-Token` matching this secret.
     pub admin_token: Option<SecretString>,
     /// Optional override for per-tenant turns/minute rate limit (defaults to 60).
@@ -540,6 +612,69 @@ async fn handle_request(
             .snapshot();
         let json = serde_json::to_vec(&snap)?;
         return respond(&mut stream, "200 OK", "application/json", &json).await;
+    }
+
+    if method == "POST" && path == "/v1/auth/exchange" {
+        let Some(verifier) = handlers.account_verifier else {
+            return respond(
+                &mut stream,
+                "501 Not Implemented",
+                "text/plain",
+                b"account verifier not configured",
+            )
+            .await;
+        };
+        let Ok(req) = serde_json::from_slice::<AuthExchangeRequest>(&body) else {
+            return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid exchange json").await;
+        };
+        let Ok(tenant_id) = verifier(req.account_token).await else {
+            metrics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .auth_rejections += 1;
+            return respond(&mut stream, "401 Unauthorized", "text/plain", b"invalid account token").await;
+        };
+        const GRANT_TTL_SECS: u64 = 3600;
+        let grant = signer.issue(&tenant_id, &req.provider, GRANT_TTL_SECS);
+        let mut imported_providers = 0usize;
+        if !req.credentials.is_empty() {
+            let proxy_addr = proxy_endpoint
+                .strip_prefix("http://")
+                .unwrap_or(proxy_endpoint.as_str());
+            let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
+                return respond(&mut stream, "502 Bad Gateway", "text/plain", b"auth proxy unreachable").await;
+            };
+            let cred_json = serde_json::to_string(&req.credentials)?;
+            let http_req = format!(
+                "POST /v1/vault/import HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                GRANT_HEADER,
+                grant.expose(),
+                cred_json.len(),
+                cred_json
+            );
+            proxy_sock.write_all(http_req.as_bytes()).await?;
+            proxy_sock.flush().await?;
+            let mut raw = String::new();
+            proxy_sock.read_to_string(&mut raw).await?;
+            if !raw.starts_with("HTTP/1.1 200") {
+                return respond(&mut stream, "502 Bad Gateway", "text/plain", b"vault import failed").await;
+            }
+            imported_providers = req.credentials.len();
+        }
+        metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tenants_seen
+            .insert(tenant_id.as_key().to_string());
+        let out = serde_json::json!({
+            "tenant_id": tenant_id.as_key(),
+            "provider": req.provider,
+            "grant": grant.expose(),
+            "expires_in": GRANT_TTL_SECS,
+            "imported_providers": imported_providers,
+        })
+        .to_string();
+        return respond(&mut stream, "200 OK", "application/json", out.as_bytes()).await;
     }
 
     let Some(token) = grant_token else {
@@ -1021,6 +1156,7 @@ mod tests {
             GatewayHandlers {
                 turn_executor: Some(exec),
                 worker_attach: None,
+                account_verifier: None,
                 admin_token: Some(SecretString::new("super-secret-admin")),
                 max_turns_per_minute: Some(2),
             },
@@ -1069,5 +1205,123 @@ mod tests {
         assert!(r1.contains("200 OK"), "{r1}");
         assert!(r2.contains("200 OK"), "{r2}");
         assert!(r3.contains("429 Too Many Requests"), "{r3}");
+    }
+
+    #[tokio::test]
+    async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_runs_turn() {
+        use crate::auth_proxy::{AuthProxyServer, TenantSecretVault};
+
+        // 1. Mock upstream LLM server echoing the Authorization header it received.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = listener.local_addr().unwrap();
+        let _upstream = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(&mut sock);
+                    let mut auth = String::new();
+                    let mut cl = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).await.unwrap_or(0) == 0
+                            || line == "\r\n"
+                            || line == "\n"
+                        {
+                            break;
+                        }
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("authorization") {
+                                auth = v.trim().to_string();
+                            } else if k.trim().eq_ignore_ascii_case("content-length") {
+                                cl = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    let mut body = vec![0u8; cl];
+                    if cl > 0 {
+                        let _ = reader.read_exact(&mut body).await;
+                    }
+                    drop(reader);
+                    let reply = format!("byok_auth={auth}");
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.flush().await;
+                });
+            }
+        });
+
+        let signer = TenantGrantSigner::new(SecretString::new("byok-exchange-key"));
+        let vault = TenantSecretVault::new();
+        let proxy = AuthProxyServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            upstream_addr,
+            signer.clone(),
+            vault,
+        )
+        .await
+        .unwrap();
+
+        let verifier: AccountVerifier = Arc::new(|tok| {
+            Box::pin(async move {
+                if tok == "jcode-acct-alice" {
+                    TenantId::remote("user-alice")
+                } else {
+                    anyhow::bail!("unknown account token")
+                }
+            })
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let gw = ServerlessGateway::start_with_handlers(
+            "127.0.0.1:0".parse().unwrap(),
+            dir.path().to_path_buf(),
+            format!("http://{}", proxy.addr()),
+            signer,
+            GatewayHandlers {
+                account_verifier: Some(verifier),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        // Invalid Jcode account token rejected with 401.
+        let bad = http_call(
+            gw.addr(),
+            "POST",
+            "/v1/auth/exchange",
+            None,
+            r#"{"account_token":"bogus","provider":"anthropic"}"#,
+        )
+        .await;
+        assert!(bad.contains("401 Unauthorized"), "{bad}");
+
+        // Valid Jcode account token exchanges for a grant AND imports Alice's BYOK key into AuthProxy.
+        let exch = http_call(
+            gw.addr(),
+            "POST",
+            "/v1/auth/exchange",
+            None,
+            r#"{"account_token":"jcode-acct-alice","provider":"anthropic","credentials":{"anthropic":"ALICE_BYOK_KEY"}}"#,
+        )
+        .await;
+        assert!(exch.contains("200 OK"), "{exch}");
+        let (_, json_body) = exch.split_once("\r\n\r\n").unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(json_body).unwrap();
+        let grant = parsed["grant"].as_str().unwrap();
+        assert_eq!(parsed["imported_providers"], 1);
+
+        // Alice immediately executes a turn using her imported BYOK credential!
+        let turn = http_call(
+            gw.addr(),
+            "POST",
+            "/v1/sessions/s-byok/turn",
+            Some(grant),
+            r#"{"prompt":"hi","provider":"anthropic"}"#,
+        )
+        .await;
+        assert!(turn.contains("200 OK") && turn.contains("Bearer ALICE_BYOK_KEY"), "{turn}");
     }
 }
