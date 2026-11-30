@@ -35,6 +35,7 @@ mod memory_profile;
 mod model;
 mod parallel_messages;
 mod persistence;
+pub mod ports;
 pub mod prewarm;
 mod render;
 mod rewind;

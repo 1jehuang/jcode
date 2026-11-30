@@ -46,6 +46,7 @@ pub mod embedding_backend;
 #[cfg(not(feature = "embeddings"))]
 pub mod embedding_stub;
 pub mod env;
+pub mod extension_ports;
 pub mod external_auth;
 pub mod file_history;
 pub mod gateway;

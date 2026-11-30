@@ -11,11 +11,12 @@ Only root stages, commits and pushes. All workers share this checkout. Preserve 
 | K2 command catalog, typed DTOs, operation recovery | `be5501ff4c` | Protocol command tests passed; no universal client dispatch or durable executor |
 | P2 policy grants and admission | `be5501ff4c` | App-core policy tests passed; in-memory ceilings only, no persisted approval or OS sandbox |
 | S2 transcript snapshot | `be5501ff4c` | Base transcript tests passed; no transactional lifecycle/context/checkpoint service |
+| S1 session ports | pending root integration | In-memory snapshot/CAS contract only; no persistence adapter |
 | E2 inert import staging | `be5501ff4c` | Import staging tests passed; no activation, trust commit or execution |
 | W1 workflow ports | `0ca5b7eb58` | Workflow crate tests passed; no executor, timer, persistence or delivery |
 | A1 artifact ports | `40ae36f0f1` | Artifact port test passed; no ACL enforcement, hosted storage or publication |
 | C1 connection services | `40ae36f0f1` | Four protocol service tests passed; no credential resolver, hosted adapter or companion consumer |
-| U1 provider ports | `40ae36f0f1` | Three provider fixture tests passed; no provider/account runtime or live API |
+| U1 provider ports | `e93bbd45c1` | Three provider fixture tests passed; no provider/account runtime or live API |
 
 | Lane | Worker | Exclusive scope |
 | --- | --- | --- |
