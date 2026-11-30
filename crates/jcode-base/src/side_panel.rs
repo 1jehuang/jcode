@@ -1,3 +1,6 @@
+//! Purpose: session-local Markdown/PDF persistence and compatibility viewer snapshots.
+//! Outbound: storage, side_panel_tests.rs, artifacts::migration, jcode-side-panel-types.
+//! Inbound: app-core panel tools, server hydration, artifacts migration tests.
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use std::io::Read as _;
@@ -17,6 +20,26 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub fn snapshot_for_session(session_id: &str) -> Result<SidePanelSnapshot> {
     let state = load_state(session_id)?;
     hydrate_snapshot(state)
+}
+
+/// Explicit snapshot import. Original files, index and side-panel identity remain intact.
+/// The host must authorize access to this source session before calling.
+pub fn import_artifact(
+    repository: &crate::artifacts::Repository,
+    principal: &crate::artifacts::LocalPrincipal,
+    session_id: &str,
+    page_id: &str,
+    include_linked: bool,
+) -> Result<crate::artifacts::Receipt> {
+    crate::artifacts::schema::valid_id(session_id)?;
+    validate_page_id(page_id)?;
+    let state = load_state(session_id)?;
+    let page = state
+        .pages
+        .iter()
+        .find(|p| p.id == page_id)
+        .ok_or_else(|| anyhow::anyhow!("panel page unavailable"))?;
+    crate::artifacts::migration::panel(repository, principal, session_id, page, include_linked)
 }
 
 pub fn write_markdown_page(

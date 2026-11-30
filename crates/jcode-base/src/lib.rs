@@ -21,6 +21,7 @@
 pub mod account_login;
 pub mod agent_profile;
 pub mod applets;
+pub mod artifacts;
 pub mod auth;
 pub mod background;
 pub mod browser;
