@@ -1,0 +1,1446 @@
+{
+  "source_url": "https://code.claude.com/docs/en/commands.md",
+  "retrieved_at": "2026-11-30T08:24:10.423Z",
+  "source_sha256": "1409d031e16f0d509d2ad87c98304b1f8a9faf4f9e8f4942025d42c4e956a730",
+  "source_bytes": 60085,
+  "row_count": 127,
+  "canonical_name_count": 126,
+  "scope": "Rows in the public All commands table. Aliases elsewhere, hidden commands, installed registry membership and per-account enablement require separate evidence.",
+  "commands": [
+    {
+      "source_line": 50,
+      "names": [
+        "/add-dir"
+      ],
+      "forms": [
+        "/add-dir <path>"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 51,
+      "names": [
+        "/advisor"
+      ],
+      "forms": [
+        "/advisor [model\\|off]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 52,
+      "names": [
+        "/agents"
+      ],
+      "forms": [
+        "/agents"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 53,
+      "names": [
+        "/artifact-capabilities"
+      ],
+      "forms": [
+        "/artifact-capabilities"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 54,
+      "names": [
+        "/artifact-diagramming"
+      ],
+      "forms": [
+        "/artifact-diagramming"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 55,
+      "names": [
+        "/artifacts"
+      ],
+      "forms": [
+        "/artifacts"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 56,
+      "names": [
+        "/auto-mode-setup"
+      ],
+      "forms": [
+        "/auto-mode-setup"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 57,
+      "names": [
+        "/autocompact"
+      ],
+      "forms": [
+        "/autocompact [auto\\|<tokens>]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 58,
+      "names": [
+        "/autofix-pr"
+      ],
+      "forms": [
+        "/autofix-pr [prompt]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 59,
+      "names": [
+        "/background"
+      ],
+      "forms": [
+        "/background [prompt]"
+      ],
+      "aliases": [
+        "/bg"
+      ],
+      "kind": "command"
+    },
+    {
+      "source_line": 60,
+      "names": [
+        "/batch"
+      ],
+      "forms": [
+        "/batch <instruction>"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 61,
+      "names": [
+        "/branch"
+      ],
+      "forms": [
+        "/branch [name]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 62,
+      "names": [
+        "/btw"
+      ],
+      "forms": [
+        "/btw [question]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 63,
+      "names": [
+        "/bug"
+      ],
+      "forms": [
+        "/bug [report]"
+      ],
+      "aliases": [
+        "/share"
+      ],
+      "kind": "command"
+    },
+    {
+      "source_line": 64,
+      "names": [
+        "/cd"
+      ],
+      "forms": [
+        "/cd <path>"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 65,
+      "names": [
+        "/chrome"
+      ],
+      "forms": [
+        "/chrome"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 66,
+      "names": [
+        "/claude-api"
+      ],
+      "forms": [
+        "/claude-api [migrate\\|upgrade\\|api-version\\|managed-agents-onboard\\|managed-agents-secure\\|prompt-audit\\|cost-optimize\\|latency-optimize\\|build-eval\\|hillclimb\\|preserved-thinking-migration]"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 67,
+      "names": [
+        "/claude-approvals"
+      ],
+      "forms": [
+        "/claude-approvals [what to change or explain]"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 68,
+      "names": [
+        "/claude-in-chrome"
+      ],
+      "forms": [
+        "/claude-in-chrome [task]"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 69,
+      "names": [
+        "/clear"
+      ],
+      "forms": [
+        "/clear [name]"
+      ],
+      "aliases": [
+        "/reset",
+        "/new"
+      ],
+      "kind": "command"
+    },
+    {
+      "source_line": 70,
+      "names": [
+        "/code-review"
+      ],
+      "forms": [
+        "/code-review [low\\|medium\\|high\\|xhigh\\|max\\|ultra] [--fix] [--comment] [--max-findings n\\|all\\|default] [pr#\\|branch\\|path]"
+      ],
+      "aliases": [
+        "/review"
+      ],
+      "kind": "skill"
+    },
+    {
+      "source_line": 71,
+      "names": [
+        "/color"
+      ],
+      "forms": [
+        "/color [color\\|default]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 72,
+      "names": [
+        "/compact"
+      ],
+      "forms": [
+        "/compact [instructions]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 73,
+      "names": [
+        "/config"
+      ],
+      "forms": [
+        "/config [key=value ...]"
+      ],
+      "aliases": [
+        "/settings"
+      ],
+      "kind": "command"
+    },
+    {
+      "source_line": 74,
+      "names": [
+        "/context"
+      ],
+      "forms": [
+        "/context [all]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 75,
+      "names": [
+        "/copy"
+      ],
+      "forms": [
+        "/copy [N]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 76,
+      "names": [
+        "/cost"
+      ],
+      "forms": [
+        "/cost"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 77,
+      "names": [
+        "/dataviz"
+      ],
+      "forms": [
+        "/dataviz [request]"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 78,
+      "names": [
+        "/debug"
+      ],
+      "forms": [
+        "/debug [description]"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 79,
+      "names": [
+        "/deep-research"
+      ],
+      "forms": [
+        "/deep-research <question>"
+      ],
+      "aliases": [],
+      "kind": "workflow"
+    },
+    {
+      "source_line": 80,
+      "names": [
+        "/design"
+      ],
+      "forms": [
+        "/design [brief]"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 81,
+      "names": [
+        "/design"
+      ],
+      "forms": [
+        "/design consent",
+        "/design revoke"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 82,
+      "names": [
+        "/design-login"
+      ],
+      "forms": [
+        "/design-login"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 83,
+      "names": [
+        "/design-sync"
+      ],
+      "forms": [
+        "/design-sync [hint]"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 84,
+      "names": [
+        "/desktop"
+      ],
+      "forms": [
+        "/desktop"
+      ],
+      "aliases": [
+        "/app"
+      ],
+      "kind": "command"
+    },
+    {
+      "source_line": 85,
+      "names": [
+        "/diff"
+      ],
+      "forms": [
+        "/diff"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 86,
+      "names": [
+        "/doctor"
+      ],
+      "forms": [
+        "/doctor [prompt-audit [path]]"
+      ],
+      "aliases": [
+        "/checkup"
+      ],
+      "kind": "skill"
+    },
+    {
+      "source_line": 87,
+      "names": [
+        "/effort"
+      ],
+      "forms": [
+        "/effort [level\\|auto\\|status\\|ultracode [on\\|off]]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 88,
+      "names": [
+        "/exit"
+      ],
+      "forms": [
+        "/exit"
+      ],
+      "aliases": [
+        "/quit"
+      ],
+      "kind": "command"
+    },
+    {
+      "source_line": 89,
+      "names": [
+        "/export"
+      ],
+      "forms": [
+        "/export [filename]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 90,
+      "names": [
+        "/fast"
+      ],
+      "forms": [
+        "/fast [on\\|off]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 91,
+      "names": [
+        "/feedback"
+      ],
+      "forms": [
+        "/feedback [report]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 92,
+      "names": [
+        "/fewer-permission-prompts"
+      ],
+      "forms": [
+        "/fewer-permission-prompts"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 93,
+      "names": [
+        "/focus"
+      ],
+      "forms": [
+        "/focus"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 94,
+      "names": [
+        "/fork"
+      ],
+      "forms": [
+        "/fork [prompt]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 95,
+      "names": [
+        "/goal"
+      ],
+      "forms": [
+        "/goal [condition\\|clear]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 96,
+      "names": [
+        "/heapdump"
+      ],
+      "forms": [
+        "/heapdump"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 97,
+      "names": [
+        "/help"
+      ],
+      "forms": [
+        "/help"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 98,
+      "names": [
+        "/hooks"
+      ],
+      "forms": [
+        "/hooks"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 99,
+      "names": [
+        "/ide"
+      ],
+      "forms": [
+        "/ide"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 100,
+      "names": [
+        "/import"
+      ],
+      "forms": [
+        "/import [codex\\|gemini\\|cursor] [--dry-run] [--yes]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 101,
+      "names": [
+        "/init"
+      ],
+      "forms": [
+        "/init"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 102,
+      "names": [
+        "/insights"
+      ],
+      "forms": [
+        "/insights"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 103,
+      "names": [
+        "/install-github-app"
+      ],
+      "forms": [
+        "/install-github-app"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 104,
+      "names": [
+        "/install-slack-app"
+      ],
+      "forms": [
+        "/install-slack-app"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 105,
+      "names": [
+        "/keybindings"
+      ],
+      "forms": [
+        "/keybindings"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 106,
+      "names": [
+        "/list-agents"
+      ],
+      "forms": [
+        "/list-agents"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 107,
+      "names": [
+        "/login"
+      ],
+      "forms": [
+        "/login"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 108,
+      "names": [
+        "/logout"
+      ],
+      "forms": [
+        "/logout"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 109,
+      "names": [
+        "/loop"
+      ],
+      "forms": [
+        "/loop [interval] [prompt]"
+      ],
+      "aliases": [
+        "/proactive"
+      ],
+      "kind": "skill"
+    },
+    {
+      "source_line": 110,
+      "names": [
+        "/mcp"
+      ],
+      "forms": [
+        "/mcp [reconnect (<server>\\|all)\\|enable\\|disable [<server>\\|all]]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 111,
+      "names": [
+        "/memory"
+      ],
+      "forms": [
+        "/memory"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 112,
+      "names": [
+        "/mobile"
+      ],
+      "forms": [
+        "/mobile"
+      ],
+      "aliases": [
+        "/ios",
+        "/android"
+      ],
+      "kind": "command"
+    },
+    {
+      "source_line": 113,
+      "names": [
+        "/model"
+      ],
+      "forms": [
+        "/model [model]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 114,
+      "names": [
+        "/motion"
+      ],
+      "forms": [
+        "/motion [brief]"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 115,
+      "names": [
+        "/output-style"
+      ],
+      "forms": [
+        "/output-style [style]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 116,
+      "names": [
+        "/passes"
+      ],
+      "forms": [
+        "/passes"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 117,
+      "names": [
+        "/permissions"
+      ],
+      "forms": [
+        "/permissions"
+      ],
+      "aliases": [
+        "/allowed-tools"
+      ],
+      "kind": "command"
+    },
+    {
+      "source_line": 118,
+      "names": [
+        "/plan"
+      ],
+      "forms": [
+        "/plan [description]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 119,
+      "names": [
+        "/plugin"
+      ],
+      "forms": [
+        "/plugin [subcommand]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 120,
+      "names": [
+        "/plugin-authoring"
+      ],
+      "forms": [
+        "/plugin-authoring"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 121,
+      "names": [
+        "/powerup"
+      ],
+      "forms": [
+        "/powerup"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 122,
+      "names": [
+        "/pr-comments"
+      ],
+      "forms": [
+        "/pr-comments [PR]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 123,
+      "names": [
+        "/privacy-settings"
+      ],
+      "forms": [
+        "/privacy-settings"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 124,
+      "names": [
+        "/radio"
+      ],
+      "forms": [
+        "/radio"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 125,
+      "names": [
+        "/rate-limit-options"
+      ],
+      "forms": [
+        "/rate-limit-options"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 126,
+      "names": [
+        "/recap"
+      ],
+      "forms": [
+        "/recap"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 127,
+      "names": [
+        "/release-notes"
+      ],
+      "forms": [
+        "/release-notes"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 128,
+      "names": [
+        "/reload-plugins"
+      ],
+      "forms": [
+        "/reload-plugins [--force]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 129,
+      "names": [
+        "/reload-skills"
+      ],
+      "forms": [
+        "/reload-skills"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 130,
+      "names": [
+        "/remote-control"
+      ],
+      "forms": [
+        "/remote-control"
+      ],
+      "aliases": [
+        "/rc"
+      ],
+      "kind": "command"
+    },
+    {
+      "source_line": 131,
+      "names": [
+        "/remote-env"
+      ],
+      "forms": [
+        "/remote-env"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 132,
+      "names": [
+        "/rename"
+      ],
+      "forms": [
+        "/rename [name]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 133,
+      "names": [
+        "/restart"
+      ],
+      "forms": [
+        "/restart"
+      ],
+      "aliases": [
+        "/update"
+      ],
+      "kind": "command"
+    },
+    {
+      "source_line": 134,
+      "names": [
+        "/resume"
+      ],
+      "forms": [
+        "/resume [session]"
+      ],
+      "aliases": [
+        "/continue"
+      ],
+      "kind": "command"
+    },
+    {
+      "source_line": 135,
+      "names": [
+        "/review"
+      ],
+      "forms": [
+        "/review [low\\|medium\\|high\\|xhigh\\|max\\|ultra] [--fix] [--comment] [--max-findings n\\|all\\|default] [pr#\\|branch\\|path]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 136,
+      "names": [
+        "/rewind"
+      ],
+      "forms": [
+        "/rewind"
+      ],
+      "aliases": [
+        "/checkpoint",
+        "/undo"
+      ],
+      "kind": "command"
+    },
+    {
+      "source_line": 137,
+      "names": [
+        "/run"
+      ],
+      "forms": [
+        "/run"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 138,
+      "names": [
+        "/run-skill-generator"
+      ],
+      "forms": [
+        "/run-skill-generator"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 139,
+      "names": [
+        "/sandbox"
+      ],
+      "forms": [
+        "/sandbox"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 140,
+      "names": [
+        "/schedule"
+      ],
+      "forms": [
+        "/schedule [description]"
+      ],
+      "aliases": [
+        "/routines"
+      ],
+      "kind": "command"
+    },
+    {
+      "source_line": 141,
+      "names": [
+        "/scroll-speed"
+      ],
+      "forms": [
+        "/scroll-speed"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 142,
+      "names": [
+        "/security-review"
+      ],
+      "forms": [
+        "/security-review"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 143,
+      "names": [
+        "/setup-bedrock"
+      ],
+      "forms": [
+        "/setup-bedrock"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 144,
+      "names": [
+        "/setup-vertex"
+      ],
+      "forms": [
+        "/setup-vertex"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 145,
+      "names": [
+        "/ship"
+      ],
+      "forms": [
+        "/ship [level] [pr] [+bot]"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 146,
+      "names": [
+        "/ship:review"
+      ],
+      "forms": [
+        "/ship:review"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 147,
+      "names": [
+        "/simplify"
+      ],
+      "forms": [
+        "/simplify [target]"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 148,
+      "names": [
+        "/skill-doctor"
+      ],
+      "forms": [
+        "/skill-doctor"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 149,
+      "names": [
+        "/skills"
+      ],
+      "forms": [
+        "/skills"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 150,
+      "names": [
+        "/slides"
+      ],
+      "forms": [
+        "/slides [brief]"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 151,
+      "names": [
+        "/stats"
+      ],
+      "forms": [
+        "/stats"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 152,
+      "names": [
+        "/status"
+      ],
+      "forms": [
+        "/status"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 153,
+      "names": [
+        "/statusline"
+      ],
+      "forms": [
+        "/statusline"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 154,
+      "names": [
+        "/steward"
+      ],
+      "forms": [
+        "/steward [pr] [+bot]"
+      ],
+      "aliases": [
+        "/ship:steward"
+      ],
+      "kind": "skill"
+    },
+    {
+      "source_line": 155,
+      "names": [
+        "/stickers"
+      ],
+      "forms": [
+        "/stickers"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 156,
+      "names": [
+        "/stop"
+      ],
+      "forms": [
+        "/stop"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 157,
+      "names": [
+        "/subtask"
+      ],
+      "forms": [
+        "/subtask <task>"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 158,
+      "names": [
+        "/tasks"
+      ],
+      "forms": [
+        "/tasks"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 159,
+      "names": [
+        "/team-onboarding"
+      ],
+      "forms": [
+        "/team-onboarding"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 160,
+      "names": [
+        "/teleport"
+      ],
+      "forms": [
+        "/teleport"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 161,
+      "names": [
+        "/terminal-setup"
+      ],
+      "forms": [
+        "/terminal-setup"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 162,
+      "names": [
+        "/theme"
+      ],
+      "forms": [
+        "/theme"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 163,
+      "names": [
+        "/tui"
+      ],
+      "forms": [
+        "/tui [classic\\|fullscreen]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 164,
+      "names": [
+        "/ultraplan"
+      ],
+      "forms": [
+        "/ultraplan <prompt>"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 165,
+      "names": [
+        "/ultrareview"
+      ],
+      "forms": [
+        "/ultrareview [PR or branch]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 166,
+      "names": [
+        "/update-config"
+      ],
+      "forms": [
+        "/update-config [request]"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 167,
+      "names": [
+        "/upgrade"
+      ],
+      "forms": [
+        "/upgrade"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 168,
+      "names": [
+        "/usage"
+      ],
+      "forms": [
+        "/usage"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 169,
+      "names": [
+        "/usage-credits"
+      ],
+      "forms": [
+        "/usage-credits"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 170,
+      "names": [
+        "/verify"
+      ],
+      "forms": [
+        "/verify"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 171,
+      "names": [
+        "/vim"
+      ],
+      "forms": [
+        "/vim"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 172,
+      "names": [
+        "/voice"
+      ],
+      "forms": [
+        "/voice [hold\\|tap\\|off]"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 173,
+      "names": [
+        "/web-setup"
+      ],
+      "forms": [
+        "/web-setup"
+      ],
+      "aliases": [],
+      "kind": "command"
+    },
+    {
+      "source_line": 174,
+      "names": [
+        "/whiteboard"
+      ],
+      "forms": [
+        "/whiteboard [brief]"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 175,
+      "names": [
+        "/workflow-authoring"
+      ],
+      "forms": [
+        "/workflow-authoring"
+      ],
+      "aliases": [],
+      "kind": "skill"
+    },
+    {
+      "source_line": 176,
+      "names": [
+        "/workflows"
+      ],
+      "forms": [
+        "/workflows"
+      ],
+      "aliases": [],
+      "kind": "command"
+    }
+  ]
+}
