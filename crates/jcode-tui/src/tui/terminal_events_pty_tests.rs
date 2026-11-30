@@ -203,12 +203,18 @@ fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
         if seen > query_count {
             query_count = seen;
             if seen == 1 {
-                // Split every byte, including immediately after ESC. This
-                // exercises crossterm's bare-Escape fallback on SSH fragments.
-                for byte in b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\x" {
+                // Split every byte, including immediately after ESC. The
+                // introducer (through "11;rgb:") arrives at 100 ms gaps so the
+                // whole prefix spans a second, well past the 250 ms stray
+                // timeout, while every single gap stays under it: expiry must
+                // measure inactivity (last held byte), not total duration.
+                // Regression: an expiry clocked from the first held byte
+                // replays this prefix as ordinary keys before it completes.
+                for (index, byte) in b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\x".iter().enumerate() {
                     master.write_all(&[*byte]).unwrap();
                     master.flush().unwrap();
-                    std::thread::sleep(Duration::from_millis(20));
+                    let gap = if index < 10 { 100 } else { 20 };
+                    std::thread::sleep(Duration::from_millis(gap));
                 }
             } else if seen == 2 {
                 master
