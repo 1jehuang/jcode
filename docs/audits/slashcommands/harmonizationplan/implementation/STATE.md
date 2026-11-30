@@ -4,7 +4,18 @@ User renewed authorization on 2026-11-30 to finish the complete 13-phase product
 
 ## Current work and ownership
 
-Only root stages, commits and pushes. All workers share this checkout. Preserve unrelated work. Root serializes Cargo, shared exports/protocol, manifests, architecture metadata and integration. No task-owned Cargo process was active at resumption.
+Only root stages, commits and pushes. All workers share this checkout. Preserve unrelated work. Root serializes Cargo, shared exports/protocol, manifests, architecture metadata and integration. Completed bounded contract slices are recorded below and are not runtime qualification.
+
+| Integrated slice | Commit | Evidence and limit |
+| --- | --- | --- |
+| K2 command catalog, typed DTOs, operation recovery | `be5501ff4c` | Protocol command tests passed; no universal client dispatch or durable executor |
+| P2 policy grants and admission | `be5501ff4c` | App-core policy tests passed; in-memory ceilings only, no persisted approval or OS sandbox |
+| S2 transcript snapshot | `be5501ff4c` | Base transcript tests passed; no transactional lifecycle/context/checkpoint service |
+| E2 inert import staging | `be5501ff4c` | Import staging tests passed; no activation, trust commit or execution |
+| W1 workflow ports | `0ca5b7eb58` | Workflow crate tests passed; no executor, timer, persistence or delivery |
+| A1 artifact ports | `40ae36f0f1` | Artifact port test passed; no ACL enforcement, hosted storage or publication |
+| C1 connection services | `40ae36f0f1` | Four protocol service tests passed; no credential resolver, hosted adapter or companion consumer |
+| U1 provider ports | `40ae36f0f1` | Three provider fixture tests passed; no provider/account runtime or live API |
 
 | Lane | Worker | Exclusive scope |
 | --- | --- | --- |
@@ -36,13 +47,13 @@ The full base suite reported 2,839 passes and 7 unrelated environment-sensitive 
 
 ## Current implementation and validation queue
 
-1. Root inspects K2 catalog/admission/event recovery and implements missing contract invariants with focused tests.
-2. Session worker selects a concrete transactional S2 slice and reports exact writes.
-3. Policy worker implements a concrete P2 enforcement slice. Real sandbox isolation cannot be claimed from metadata alone.
-4. Extension worker implements a concrete immutable/staged E2 runtime slice.
-5. Root integrates changed ownership/header metadata, runs focused tests and package checks, makes scoped commits and attempts safe publication.
+1. Root integrates completed bounded contract slices and keeps their limitations explicit.
+2. Advance dependency-ready S1 session snapshot/mutation ports and E1 immutable contribution/invocation preparation ports.
+3. Continue dependency-aware domain implementation, with real effects and persistence owned by their domain lanes.
+4. Run architecture/header closure checks and package validation after each integrated slice.
+5. Commit scoped milestones, run the configured secret scan, and attempt publication only after handling branch divergence safely.
 6. Continue remaining plan milestones and complete real acceptance before any production completion claim.
 
 ## Still open
 
-M0 repository/companion ownership and M1 strict full architecture closure. K1/K2 foundations exist but are not full typed command dispatch. Remaining session lifecycle/transcript/context, durable grants and immutable approvals, actual sandbox, extension/import runtime, complete provider controls, hosted artifacts/accounts/continuation/companions, convergence09, all-client transactional migration10, full acceptance11 and deployed rollout12 remain open. Cross-repository/hosted deployment requires actual implementations and deployment evidence. Do not report complete after a subset of tests or first-wave commits.
+M0 repository/companion ownership and M1 strict full architecture closure. K1/K2 foundations exist but are not full typed command dispatch. The integrated W1/A1/C1/U1 slices are provisional contracts, not their production runtimes. Remaining session lifecycle/transcript/context, durable grants and immutable approvals, actual sandbox, extension activation/import runtime, durable workflow execution, hosted artifacts/accounts/continuation/companions, complete provider controls, convergence09, all-client transactional migration10, full acceptance11 and deployed rollout12 remain open. Cross-repository/hosted deployment requires actual implementations and deployment evidence. Do not report complete after a subset of tests or contract commits.
