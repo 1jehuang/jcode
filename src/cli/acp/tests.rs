@@ -329,10 +329,7 @@ fn initialize_advertises_session_fork() {
 #[test]
 fn fork_cwd_is_optional_but_must_be_absolute() {
     assert_eq!(optional_absolute_cwd(&json!({})).unwrap(), None);
-    assert_eq!(
-        optional_absolute_cwd(&json!({"cwd": "  "})).unwrap(),
-        None
-    );
+    assert_eq!(optional_absolute_cwd(&json!({"cwd": "  "})).unwrap(), None);
     assert_eq!(
         optional_absolute_cwd(&json!({"cwd": "/work/tree"})).unwrap(),
         Some(PathBuf::from("/work/tree"))
