@@ -517,6 +517,10 @@ pub enum Request {
         enabled: bool,
     },
 
+    /// Persist and enforce planning mode for the authenticated attached session.
+    #[serde(rename = "set_planning_mode")]
+    SetPlanningMode { id: u64, enabled: bool },
+
     /// Set the compaction mode for this session
     #[serde(rename = "set_compaction_mode")]
     SetCompactionMode {
