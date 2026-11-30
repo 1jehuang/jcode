@@ -40,6 +40,7 @@
     "crates/jcode-sdk/src/ssh.rs": 8,
     "crates/jcode-sdk/src/structured.rs": 1,
     "crates/jcode-sdk/src/worktrees.rs": 1,
+    "crates/jcode-serverless-tui/src/main.rs": 6,
     "crates/jcode-session-types/src/prelowercased_tokenization_probe.rs": 1,
     "crates/jcode-sys/src/linux.rs": 1,
     "crates/jcode-telemetry-core/src/concurrency.rs": 2,
