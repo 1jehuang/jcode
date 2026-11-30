@@ -1,9 +1,9 @@
 {
-  "total": 3954,
+  "total": 3980,
   "totals_by_pattern": {
-    "dot_ok": 1583,
-    "let_underscore": 1428,
-    "unwrap_or_default": 943
+    "dot_ok": 1595,
+    "let_underscore": 1433,
+    "unwrap_or_default": 952
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -426,10 +426,15 @@
       "let_underscore": 2,
       "unwrap_or_default": 0
     },
-    "crates/jcode-app-core/src/serverless_runtime.rs": {
+    "crates/jcode-app-core/src/serverless_client.rs": {
       "dot_ok": 1,
+      "let_underscore": 1,
+      "unwrap_or_default": 3
+    },
+    "crates/jcode-app-core/src/serverless_runtime.rs": {
+      "dot_ok": 3,
       "let_underscore": 0,
-      "unwrap_or_default": 0
+      "unwrap_or_default": 4
     },
     "crates/jcode-app-core/src/session_active_pids.rs": {
       "dot_ok": 6,
@@ -1952,9 +1957,9 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-serverless/src/gateway.rs": {
-      "dot_ok": 6,
-      "let_underscore": 1,
-      "unwrap_or_default": 1
+      "dot_ok": 14,
+      "let_underscore": 5,
+      "unwrap_or_default": 2
     },
     "crates/jcode-session-types/src/lib.rs": {
       "dot_ok": 0,
@@ -2874,7 +2879,7 @@
     "crates/jcode-tui/src/tui/ui_header/account_router_inventory.rs": {
       "dot_ok": 1,
       "let_underscore": 0,
-      "unwrap_or_default": 0
+      "unwrap_or_default": 1
     },
     "crates/jcode-tui/src/tui/ui_inline_image.rs": {
       "dot_ok": 6,
@@ -3032,7 +3037,7 @@
       "unwrap_or_default": 1
     },
     "src/cli/dispatch.rs": {
-      "dot_ok": 8,
+      "dot_ok": 9,
       "let_underscore": 6,
       "unwrap_or_default": 0
     },

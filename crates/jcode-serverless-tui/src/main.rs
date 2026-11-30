@@ -337,12 +337,10 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
                 detail: "/home/jeremy/jcode".to_string(),
             },
         ],
-        vault: vec![
-            VaultTenantSummary {
-                tenant_id: "jeremy".to_string(),
-                providers: vec!["anthropic".to_string(), "openai".to_string()],
-            },
-        ],
+        vault: vec![VaultTenantSummary {
+            tenant_id: "jeremy".to_string(),
+            providers: vec!["anthropic".to_string(), "openai".to_string()],
+        }],
     }
 }
 
