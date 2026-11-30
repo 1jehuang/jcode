@@ -314,7 +314,12 @@ async fn handle_connection(
     if request_line.starts_with("GET /v1/vault/credential ") {
         let lookup_provider = requested_provider.as_deref().unwrap_or(&provider);
         let Some(secret) = vault.get(&tenant_key, lookup_provider) else {
-            return write_error(&mut client, "404 Not Found", "no secret for tenant/provider").await;
+            return write_error(
+                &mut client,
+                "404 Not Found",
+                "no secret for tenant/provider",
+            )
+            .await;
         };
         let resp_body = serde_json::json!({ "secret": secret.expose() }).to_string();
         let resp = format!(
