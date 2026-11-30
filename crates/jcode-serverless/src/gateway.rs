@@ -503,21 +503,23 @@ async fn handle_live_turn(
             body
         }
         Err((status, msg)) => {
-            let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
-            m.active_turns = m.active_turns.saturating_sub(1);
-            m.failed_turns += 1;
-            if m.recent_turns.len() >= 50 {
-                m.recent_turns.pop_front();
+            {
+                let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+                m.active_turns = m.active_turns.saturating_sub(1);
+                m.failed_turns += 1;
+                if m.recent_turns.len() >= 50 {
+                    m.recent_turns.pop_front();
+                }
+                m.recent_turns.push_back(TurnSnapshot {
+                    tenant_id: ctx.tenant_id.as_key().to_string(),
+                    session_id: session_id.to_string(),
+                    provider: req.provider.clone(),
+                    latency_ms,
+                    ok: false,
+                    status: status.clone(),
+                    at_unix_s: now_unix_s(),
+                });
             }
-            m.recent_turns.push_back(TurnSnapshot {
-                tenant_id: ctx.tenant_id.as_key().to_string(),
-                session_id: session_id.to_string(),
-                provider: req.provider.clone(),
-                latency_ms,
-                ok: false,
-                status: status.clone(),
-                at_unix_s: now_unix_s(),
-            });
             return respond(stream, &status, "text/plain", msg.as_bytes()).await;
         }
     };
