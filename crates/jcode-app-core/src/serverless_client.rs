@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::time::Duration;
 
-pub const DEFAULT_SERVERLESS_URL: &str = "https://18.234.83.103";
+pub const DEFAULT_SERVERLESS_URL: &str = "https://runtime.jcode.sh";
 pub const SERVERLESS_URL_ENV: &str = "JCODE_SERVERLESS_URL";
 
 #[derive(Debug, Clone, serde::Deserialize)]
