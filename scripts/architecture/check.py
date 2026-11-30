@@ -1,0 +1,134 @@
+# Purpose: Run tracked inventory, ownership, header and extraction gates as one CLI.
+# Invariants: Unknown records fail; output ordering and source hashes are stable.
+# Outbound module/file tree:
+# scripts/architecture/check.py
+# ├── external: argparse [runtime]
+# ├── external: json [runtime]
+# ├── external: pathlib [runtime]
+# ├── external: sys [runtime]
+# ├── scripts/architecture/edges.py
+# ├── scripts/architecture/extraction_ledger.py
+# ├── scripts/architecture/graph.py
+# ├── scripts/architecture/headers.py
+# ├── scripts/architecture/inventory.py
+# ├── scripts/architecture/manifest.py
+# ├── scripts/architecture/rust_edges.py
+# └── scripts/architecture/scope.py
+# Inbound consuming file tree:
+# scripts/architecture/check.py
+# └── scripts/test_architecture.py
+import argparse
+import json
+from pathlib import Path
+import sys
+
+from . import edges, extraction_ledger, graph, headers, inventory, manifest, rust_edges, scope
+
+
+def check(root: Path, ownership: dict, ledger: dict, paths=None, boundaries=None) -> dict:
+    records = inventory.inventory(root, paths)
+    known = {record['path'] for record in records}
+    errors = manifest.validate(ownership, known)
+    schema_errors = list(errors)
+    files = ownership.get('files', {})
+    if not isinstance(files, dict):
+        files = {}
+    for record in records:
+        path = record['path']
+        if 'error' in record:
+            errors.append(f"{path}: {record['error']}")
+        if record['classification'] == 'unknown':
+            errors.append(f'{path}: unknown classification')
+        node = files.get(path)
+        if record['classification'] != 'code':
+            continue
+        if not isinstance(node, dict):
+            errors.append(f'{path}: unknown source ownership')
+            # Unknown large files remain explicit assessment failures too.
+            record['ownership_kind'] = 'first-party'
+            if 'error' not in record:
+                try:
+                    leading = headers.first_comment((root / path).read_text(encoding='utf-8'), record['language'])
+                    record['header_status'] = ('unverified-metadata' if any(
+                        line.startswith('Purpose:') for line in leading) else 'missing')
+                    if record['header_status'] == 'missing':
+                        errors.append(f'{path}: missing first-comment Purpose header')
+                except UnicodeError:
+                    errors.append(f'{path}: code is not UTF-8')
+        else:
+            if node.get('kind') == 'artifact':
+                errors.append(f'{path}: code cannot use artifact ownership')
+            record.update(owner=node.get('owner'), ownership_kind=node.get('kind'),
+                          role=node.get('role'), build_identity=node.get('build_identity'),
+                          outbound=node.get('outbound'), inbound=manifest.inbound(files, path))
+            node_valid = not manifest.validate({'files': {path: node}}, known)
+            if node_valid and node['kind'] in {'first-party', 'generated'} and 'error' not in record:
+                try:
+                    text = (root / path).read_text(encoding='utf-8')
+                    issues = headers.verify(text, record['language'], path, node, record['inbound'])
+                    record['dependency_candidates'] = edges.candidates(text, record['language'])
+                    if record['language'] == 'python':
+                        issues += [f'{path}: undeclared Python import {name}' for name in
+                                   edges.uncovered_python(record['dependency_candidates'], node['outbound'])]
+                    if record['language'] == 'rust':
+                        issues += rust_edges.verify(text, path, known, node['outbound'])
+                    record['dependency_completeness'] = ('python-imports' if record['language'] == 'python'
+                                                         else 'unresolved-static-and-dynamic')
+                except SyntaxError as exc:
+                    issues = [f'{path}: invalid Python syntax at line {exc.lineno}']
+                except UnicodeError:
+                    issues = [f'{path}: code is not UTF-8']
+                record['header_status'] = 'failed' if issues else 'verified'
+                errors.extend(issues)
+    graph_result = graph.analyze(files, boundaries or {}) if not manifest.validate(ownership, known) else {
+        'cycles': [], 'errors': ['ownership: graph blocked by invalid manifest']}
+    errors.extend(graph_result['errors'])
+    errors.extend(extraction_ledger.validate(records, ledger))
+    return {'version': 1, 'measurement': 'index paths with current worktree bytes',
+            'line_algorithm': 'LF count plus final unterminated line',
+            'summary': {'tracked': len(records),
+                        'code': sum(r['classification'] == 'code' for r in records),
+                        'oversized_code': sum(r['classification'] == 'code' and
+                                              (r['physical_lines'] or 0) > 500 for r in records),
+                        'errors': len(set(errors))},
+            'global_errors': sorted(set(schema_errors + graph_result['errors'] + [
+                e for e in errors if e.endswith('unknown classification')])),
+            'graph': graph_result,
+            'files': records, 'errors': sorted(set(errors))}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument('--ownership', type=Path, default=Path('architecture/module-ownership.json'))
+    parser.add_argument('--ledger', type=Path, default=Path('architecture/extraction-decisions.json'))
+    parser.add_argument('--boundaries', type=Path, default=Path('architecture/dependency-boundaries.json'))
+    parser.add_argument('--output', type=Path, help='JSON report, otherwise stdout')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--only', action='append', default=[], help='check these tracked paths, repeatable')
+    selection.add_argument('--changed-from', help='check tracked changes relative to this commit')
+    args = parser.parse_args(argv)
+    try:
+        root = args.root.resolve()
+        report = check(root, manifest.load(root / args.ownership), manifest.load(root / args.ledger),
+                       boundaries=manifest.load(root / args.boundaries))
+        if args.changed_from is not None:
+            selected, resolved = scope.changed_paths(root, args.changed_from,
+                                                     [r['path'] for r in report['files']])
+            report = scope.apply(report, selected, report['global_errors'])
+            report['changed_from'] = resolved
+        elif args.only:
+            report = scope.apply(report, args.only, report['global_errors'])
+        payload = json.dumps(report, indent=2, sort_keys=True) + '\n'
+        if args.output:
+            args.output.write_text(payload, encoding='utf-8')
+        else:
+            print(payload, end='')
+        return int(bool(report['errors']))
+    except (OSError, ValueError, TypeError) as exc:
+        print(f'architecture: {exc}', file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
