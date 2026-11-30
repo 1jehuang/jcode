@@ -1,3 +1,25 @@
+//! Purpose: Define gateway registry mutations and explicit persistence boundaries.
+//! Invariants: Registry mutation results are published only through the shared durable authority.
+//! Outbound module/file tree:
+//! crates/jcode-base/src/gateway/registry.rs
+//! ├── crates/jcode-base/src/storage.rs
+//! ├── external: anyhow [runtime]
+//! ├── external: chrono [runtime]
+//! ├── external: hex [runtime]
+//! ├── external: jcode-gateway-types [runtime]
+//! ├── external: rand [runtime]
+//! ├── external: serde_json [runtime]
+//! ├── external: sha2 [runtime]
+//! ├── external: std [runtime]
+//! └── external: tempfile [runtime]
+//! Inbound consuming file tree:
+//! crates/jcode-base/src/gateway/registry.rs
+//! ├── crates/jcode-base/src/gateway.rs
+//! ├── crates/jcode-base/src/gateway/authority.rs
+//! ├── crates/jcode-base/src/gateway/control.rs
+//! ├── crates/jcode-base/src/gateway/control_tests.rs
+//! ├── crates/jcode-base/src/gateway/http.rs
+//! └── crates/jcode-base/src/gateway/lifecycle_tests.rs
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 
@@ -34,8 +56,21 @@ impl DeviceRegistry {
     /// Save to ~/.jcode/devices.json
     pub fn save(&self) -> Result<()> {
         let path = storage::jcode_dir()?.join("devices.json");
-        let contents = serde_json::to_string_pretty(self)?;
-        std::fs::write(&path, contents)?;
+        self.persist_at(&path)
+    }
+
+    /// Serialize a complete snapshot. Authority holds the transaction lock when
+    /// calling this writer, while `save` retains its legacy replacement contract.
+    pub(super) fn persist_at(&self, path: &std::path::Path) -> Result<()> {
+        use anyhow::Context;
+        use std::io::Write;
+        let parent = path.parent().context("Registry needs a parent directory")?;
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        temporary.write_all(&serde_json::to_vec_pretty(self)?)?;
+        temporary.as_file().sync_all()?;
+        temporary.persist(path).map_err(|error| error.error)?;
+        #[cfg(unix)]
+        std::fs::File::open(parent)?.sync_all()?;
         Ok(())
     }
 
@@ -56,7 +91,6 @@ impl DeviceRegistry {
             expires_at: expires.to_rfc3339(),
         });
 
-        let _ = self.save();
         code
     }
 
@@ -69,7 +103,6 @@ impl DeviceRegistry {
             .position(|c| c.code == code && c.expires_at > now)
         {
             self.pending_codes.remove(idx);
-            let _ = self.save();
             true
         } else {
             false
@@ -107,7 +140,6 @@ impl DeviceRegistry {
             last_seen: now,
         });
 
-        let _ = self.save();
         token
     }
 
@@ -129,7 +161,6 @@ impl DeviceRegistry {
 
         if let Some(device) = self.devices.iter_mut().find(|d| d.token_hash == token_hash) {
             device.last_seen = now;
-            let _ = self.save();
         }
     }
 }
