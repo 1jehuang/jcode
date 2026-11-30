@@ -7,16 +7,109 @@
 use crate::auth_proxy::{GRANT_HEADER, TenantGrantSigner};
 use crate::{SecretString, TenantContext, TenantId};
 use anyhow::Result;
+use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
 pub const WORKDIR_HEADER: &str = "x-jcode-workdir";
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct WorkerSnapshot {
+    pub tenant_id: String,
+    pub session_id: String,
+    pub workdir: Option<String>,
+    pub connected_at_unix_s: u64,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct TurnSnapshot {
+    pub tenant_id: String,
+    pub session_id: String,
+    pub provider: String,
+    pub latency_ms: u64,
+    pub ok: bool,
+    pub status: String,
+    pub at_unix_s: u64,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct GatewayStatusSnapshot {
+    pub ok: bool,
+    pub uptime_secs: u64,
+    pub proxy_endpoint: String,
+    pub storage_root: String,
+    pub active_turns: usize,
+    pub total_turns: u64,
+    pub failed_turns: u64,
+    pub auth_rejections: u64,
+    pub total_worker_connections: u64,
+    pub tenants_seen: usize,
+    pub active_workers: Vec<WorkerSnapshot>,
+    pub recent_turns: Vec<TurnSnapshot>,
+}
+
+struct GatewayMetrics {
+    started_at: Instant,
+    proxy_endpoint: String,
+    storage_root: String,
+    active_turns: usize,
+    total_turns: u64,
+    failed_turns: u64,
+    auth_rejections: u64,
+    total_worker_connections: u64,
+    tenants_seen: HashSet<String>,
+    active_workers: Vec<WorkerSnapshot>,
+    recent_turns: VecDeque<TurnSnapshot>,
+}
+
+impl GatewayMetrics {
+    fn new(proxy_endpoint: String, storage_root: PathBuf) -> Self {
+        Self {
+            started_at: Instant::now(),
+            proxy_endpoint,
+            storage_root: storage_root.display().to_string(),
+            active_turns: 0,
+            total_turns: 0,
+            failed_turns: 0,
+            auth_rejections: 0,
+            total_worker_connections: 0,
+            tenants_seen: HashSet::new(),
+            active_workers: Vec::new(),
+            recent_turns: VecDeque::with_capacity(64),
+        }
+    }
+
+    fn snapshot(&self) -> GatewayStatusSnapshot {
+        GatewayStatusSnapshot {
+            ok: true,
+            uptime_secs: self.started_at.elapsed().as_secs(),
+            proxy_endpoint: self.proxy_endpoint.clone(),
+            storage_root: self.storage_root.clone(),
+            active_turns: self.active_turns,
+            total_turns: self.total_turns,
+            failed_turns: self.failed_turns,
+            auth_rejections: self.auth_rejections,
+            total_worker_connections: self.total_worker_connections,
+            tenants_seen: self.tenants_seen.len(),
+            active_workers: self.active_workers.clone(),
+            recent_turns: self.recent_turns.iter().cloned().collect(),
+        }
+    }
+}
+
+fn now_unix_s() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnRequest {
@@ -88,14 +181,27 @@ impl ServerlessGateway {
     ) -> Result<Self> {
         let listener = TcpListener::bind(bind_addr).await?;
         let addr = listener.local_addr()?;
+        let metrics = Arc::new(StdMutex::new(GatewayMetrics::new(
+            proxy_endpoint.clone(),
+            storage_root.clone(),
+        )));
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let storage_root = storage_root.clone();
                 let proxy_endpoint = proxy_endpoint.clone();
                 let signer = signer.clone();
                 let handlers = handlers.clone();
+                let metrics = Arc::clone(&metrics);
                 tokio::spawn(async move {
-                    let _ = handle_request(stream, storage_root, proxy_endpoint, signer, handlers).await;
+                    let _ = handle_request(
+                        stream,
+                        storage_root,
+                        proxy_endpoint,
+                        signer,
+                        handlers,
+                        metrics,
+                    )
+                    .await;
                 });
             }
         });
@@ -138,6 +244,7 @@ async fn handle_request(
     proxy_endpoint: String,
     signer: TenantGrantSigner,
     handlers: GatewayHandlers,
+    metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
     let mut reader = BufReader::new(&mut stream);
     let mut request_line = String::new();
@@ -182,15 +289,37 @@ async fn handle_request(
         return respond(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#).await;
     }
 
+    if method == "GET" && path == "/v1/admin/status" {
+        let snap = metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot();
+        let json = serde_json::to_vec(&snap)?;
+        return respond(&mut stream, "200 OK", "application/json", &json).await;
+    }
+
     let Some(token) = grant_token else {
+        metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .auth_rejections += 1;
         return respond(&mut stream, "401 Unauthorized", "text/plain", b"missing tenant grant").await;
     };
     let Ok((tenant_key, _provider)) = signer.verify(&token) else {
+        metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .auth_rejections += 1;
         return respond(&mut stream, "403 Forbidden", "text/plain", b"invalid tenant grant").await;
     };
     let Ok(tenant_id) = TenantId::remote(tenant_key) else {
         return respond(&mut stream, "403 Forbidden", "text/plain", b"invalid tenant id").await;
     };
+    metrics
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .tenants_seen
+        .insert(tenant_id.as_key().to_string());
     let Ok(ctx) = TenantContext::remote(
         tenant_id,
         &storage_root,
@@ -219,6 +348,19 @@ async fn handle_request(
             );
             stream.write_all(switch_resp.as_bytes()).await?;
             stream.flush().await?;
+            {
+                let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+                m.total_worker_connections += 1;
+                m.active_workers.retain(|w| {
+                    !(w.tenant_id == ctx.tenant_id.as_key() && w.session_id == session_id)
+                });
+                m.active_workers.push(WorkerSnapshot {
+                    tenant_id: ctx.tenant_id.as_key().to_string(),
+                    session_id: session_id.to_string(),
+                    workdir: workdir_header.clone(),
+                    connected_at_unix_s: now_unix_s(),
+                });
+            }
             attach(ctx, session_id.to_string(), stream, workdir_header).await;
             return Ok(());
         }
@@ -229,7 +371,15 @@ async fn handle_request(
             if !valid_session_id(session_id) {
                 return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid session id").await;
             }
-            return handle_live_turn(&mut stream, &ctx, session_id, &body, handlers.turn_executor).await;
+            return handle_live_turn(
+                &mut stream,
+                &ctx,
+                session_id,
+                &body,
+                handlers.turn_executor,
+                metrics,
+            )
+            .await;
         }
         let session_id = rest;
         if !valid_session_id(session_id) {
@@ -273,52 +423,103 @@ async fn handle_live_turn(
     session_id: &str,
     body: &[u8],
     turn_executor: Option<TurnExecutor>,
+    metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
     let Ok(req) = serde_json::from_slice::<TurnRequest>(body) else {
         return respond(stream, "400 Bad Request", "text/plain", b"invalid turn json").await;
     };
 
-    let resp_body = if let Some(executor) = turn_executor {
+    let started = Instant::now();
+    {
+        let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+        m.active_turns += 1;
+        m.total_turns += 1;
+    }
+
+    let outcome: std::result::Result<String, (String, String)> = if let Some(executor) = turn_executor {
         match executor(ctx.clone(), session_id.to_string(), req.clone()).await {
-            Ok(result) => result.response,
-            Err(err) => {
-                let msg = format!("turn execution failed: {err}");
-                return respond(stream, "502 Bad Gateway", "text/plain", msg.as_bytes()).await;
-            }
+            Ok(result) => Ok(result.response),
+            Err(err) => Err(("502 Bad Gateway".to_string(), format!("turn execution failed: {err}"))),
         }
     } else {
-        let crate::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport else {
-            return respond(stream, "500 Internal Server Error", "text/plain", b"missing auth proxy transport").await;
-        };
-        let proxy_addr = endpoint
-            .strip_prefix("http://")
-            .unwrap_or(endpoint.as_str());
-        let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
-            return respond(stream, "502 Bad Gateway", "text/plain", b"auth proxy unreachable").await;
-        };
+        match &ctx.transport {
+            crate::CredentialTransport::AuthProxy { endpoint, grant } => {
+                let proxy_addr = endpoint
+                    .strip_prefix("http://")
+                    .unwrap_or(endpoint.as_str());
+                match TcpStream::connect(proxy_addr).await {
+                    Err(_) => Err(("502 Bad Gateway".to_string(), "auth proxy unreachable".to_string())),
+                    Ok(mut proxy_sock) => {
+                        let upstream_body = serde_json::json!({ "prompt": req.prompt }).to_string();
+                        let http_req = format!(
+                            "POST /v1/messages HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            GRANT_HEADER,
+                            grant.expose(),
+                            crate::auth_proxy::PROVIDER_HEADER,
+                            req.provider,
+                            upstream_body.len(),
+                            upstream_body
+                        );
+                        proxy_sock.write_all(http_req.as_bytes()).await?;
+                        proxy_sock.flush().await?;
+                        let mut raw_resp = String::new();
+                        proxy_sock.read_to_string(&mut raw_resp).await?;
 
-        let upstream_body = serde_json::json!({ "prompt": req.prompt }).to_string();
-        let http_req = format!(
-            "POST /v1/messages HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            GRANT_HEADER,
-            grant.expose(),
-            crate::auth_proxy::PROVIDER_HEADER,
-            req.provider,
-            upstream_body.len(),
-            upstream_body
-        );
-        proxy_sock.write_all(http_req.as_bytes()).await?;
-        proxy_sock.flush().await?;
-        let mut raw_resp = String::new();
-        proxy_sock.read_to_string(&mut raw_resp).await?;
-
-        let (head, resp_body) = raw_resp
-            .split_once("\r\n\r\n")
-            .unwrap_or((raw_resp.as_str(), ""));
-        if !head.starts_with("HTTP/1.1 200") {
-            return respond(stream, "502 Bad Gateway", "text/plain", resp_body.as_bytes()).await;
+                        let (head, resp_body) = raw_resp
+                            .split_once("\r\n\r\n")
+                            .unwrap_or((raw_resp.as_str(), ""));
+                        if !head.starts_with("HTTP/1.1 200") {
+                            Err(("502 Bad Gateway".to_string(), resp_body.to_string()))
+                        } else {
+                            Ok(resp_body.to_string())
+                        }
+                    }
+                }
+            }
+            _ => Err((
+                "500 Internal Server Error".to_string(),
+                "missing auth proxy transport".to_string(),
+            )),
         }
-        resp_body.to_string()
+    };
+
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let resp_body = match outcome {
+        Ok(body) => {
+            let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+            m.active_turns = m.active_turns.saturating_sub(1);
+            if m.recent_turns.len() >= 50 {
+                m.recent_turns.pop_front();
+            }
+            m.recent_turns.push_back(TurnSnapshot {
+                tenant_id: ctx.tenant_id.as_key().to_string(),
+                session_id: session_id.to_string(),
+                provider: req.provider.clone(),
+                latency_ms,
+                ok: true,
+                status: "200 OK".to_string(),
+                at_unix_s: now_unix_s(),
+            });
+            body
+        }
+        Err((status, msg)) => {
+            let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+            m.active_turns = m.active_turns.saturating_sub(1);
+            m.failed_turns += 1;
+            if m.recent_turns.len() >= 50 {
+                m.recent_turns.pop_front();
+            }
+            m.recent_turns.push_back(TurnSnapshot {
+                tenant_id: ctx.tenant_id.as_key().to_string(),
+                session_id: session_id.to_string(),
+                provider: req.provider.clone(),
+                latency_ms,
+                ok: false,
+                status: status.clone(),
+                at_unix_s: now_unix_s(),
+            });
+            return respond(stream, &status, "text/plain", msg.as_bytes()).await;
+        }
     };
 
     let rel = format!("sessions/{session_id}.json");
