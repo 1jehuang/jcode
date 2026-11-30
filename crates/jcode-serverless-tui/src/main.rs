@@ -12,7 +12,7 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use jcode_serverless::gateway::{
-    ConnectedClientSnapshot, GatewayStatusSnapshot, HostResources, TurnSnapshot,
+    ConnectedClientSnapshot, GatewayStatusSnapshot, HostResources, MemoryProfile, TurnSnapshot,
     VaultTenantSummary, WorkerSnapshot,
 };
 use ratatui::backend::TestBackend;
@@ -313,6 +313,13 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
             disk_used_gb: 2.4,
             disk_total_gb: 7.7,
             load_1m: 0.08,
+            memory_profile: Some(MemoryProfile {
+                gateway_rss_mb: 48,
+                auth_proxy_rss_mb: 12,
+                caddy_rss_mb: 34,
+                session_data_kb: 128,
+                other_rss_mb: 318,
+            }),
         }),
         connected_clients: vec![
             ConnectedClientSnapshot {
@@ -483,14 +490,20 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
         } else {
             (((snap.total_turns - snap.failed_turns) * 100) / snap.total_turns) as u8
         };
+        let active_sessions = snap.connected_clients.len().max(snap.active_workers.len());
         row2.push(s("uptime ", MUTED));
         row2.push(bold(fmt_uptime(snap.uptime_secs), INK));
+        row2.push(s("  ·  sessions ", MUTED));
+        row2.push(bold(active_sessions.to_string(), ACCENT));
         row2.push(s("  ·  clients ", MUTED));
         row2.push(bold(snap.connected_clients.len().to_string(), GOOD));
         row2.push(s("  ·  workers ", MUTED));
         row2.push(bold(snap.active_workers.len().to_string(), ACCENT));
-        row2.push(s("  ·  active turns ", MUTED));
-        row2.push(bold(snap.active_turns.to_string(), ACCENT));
+        row2.push(s("  ·  turns ", MUTED));
+        row2.push(bold(
+            format!("{}/{}", snap.active_turns, snap.total_turns),
+            INK,
+        ));
         row2.push(s("  ·  tenants ", MUTED));
         row2.push(bold(snap.tenants_seen.to_string(), INK));
         row2.push(s("  ·  success ", MUTED));
@@ -794,6 +807,25 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 MUTED,
             ));
             lines.push(fit_line(disk_row, w));
+
+            if let Some(prof) = &res.memory_profile {
+                lines.push(fit_line(
+                    vec![
+                        s("RAM Profile:  ", MUTED),
+                        s("gateway ", FAINT),
+                        bold(format!("{}MB", prof.gateway_rss_mb), ACCENT),
+                        s(" · auth-proxy ", FAINT),
+                        bold(format!("{}MB", prof.auth_proxy_rss_mb), GOOD),
+                        s(" · caddy ", FAINT),
+                        bold(format!("{}MB", prof.caddy_rss_mb), INK),
+                        s(" · sessions ", FAINT),
+                        bold(format!("{}KB", prof.session_data_kb), INK),
+                        s(" · OS/other ", FAINT),
+                        s(format!("{}MB", prof.other_rss_mb), MUTED),
+                    ],
+                    w,
+                ));
+            }
         }
     } else if tab == 1 {
         if let Some(snap) = &state.snapshot {

@@ -95,6 +95,15 @@ pub struct TurnSnapshot {
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+pub struct MemoryProfile {
+    pub gateway_rss_mb: u64,
+    pub auth_proxy_rss_mb: u64,
+    pub caddy_rss_mb: u64,
+    pub session_data_kb: u64,
+    pub other_rss_mb: u64,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
 pub struct HostResources {
     pub cpu_pct: u8,
     pub mem_used_mb: u64,
@@ -102,6 +111,8 @@ pub struct HostResources {
     pub disk_used_gb: f64,
     pub disk_total_gb: f64,
     pub load_1m: f64,
+    #[serde(default)]
+    pub memory_profile: Option<MemoryProfile>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -218,7 +229,53 @@ fn read_cpu_times() -> Option<(u64, u64)> {
     Some((idle, total))
 }
 
-fn sample_host_resources(prev_cpu: &mut Option<(u64, u64)>) -> HostResources {
+fn sample_memory_profile(storage_root: &std::path::Path, mem_used_mb: u64) -> MemoryProfile {
+    let mut prof = MemoryProfile::default();
+
+    if let Ok(out) = std::process::Command::new("ps")
+        .args(["-eo", "comm=,rss="])
+        .output()
+        && out.status.success()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            let Some(comm) = parts.next() else { continue };
+            let rss_kb: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let rss_mb = rss_kb / 1024;
+            if comm == "jcode" || comm.starts_with("jcode-serverles") {
+                prof.gateway_rss_mb += rss_mb;
+            } else if comm.starts_with("jcode-auth-prox") {
+                prof.auth_proxy_rss_mb += rss_mb;
+            } else if comm == "caddy" {
+                prof.caddy_rss_mb += rss_mb;
+            }
+        }
+    }
+
+    // Sum persisted tenant session files under storage_root.
+    let mut total_bytes = 0u64;
+    if let Ok(tenants) = std::fs::read_dir(storage_root.join("tenants")) {
+        for entry in tenants.flatten() {
+            if let Ok(files) = std::fs::read_dir(entry.path().join("sessions")) {
+                for f in files.flatten() {
+                    if let Ok(meta) = f.metadata() {
+                        total_bytes += meta.len();
+                    }
+                }
+            }
+        }
+    }
+    prof.session_data_kb = total_bytes / 1024;
+    let accounted = prof.gateway_rss_mb + prof.auth_proxy_rss_mb + prof.caddy_rss_mb;
+    prof.other_rss_mb = mem_used_mb.saturating_sub(accounted);
+    prof
+}
+
+fn sample_host_resources(
+    prev_cpu: &mut Option<(u64, u64)>,
+    storage_root: &std::path::Path,
+) -> HostResources {
     let mut res = HostResources::default();
 
     if let Some((idle, total)) = read_cpu_times() {
@@ -277,6 +334,7 @@ fn sample_host_resources(prev_cpu: &mut Option<(u64, u64)>) -> HostResources {
         }
     }
 
+    res.memory_profile = Some(sample_memory_profile(storage_root, res.mem_used_mb));
     res
 }
 
@@ -336,7 +394,10 @@ impl GatewayMetrics {
     }
 
     fn snapshot(&mut self) -> GatewayStatusSnapshot {
-        let host = sample_host_resources(&mut self.prev_cpu);
+        let host = sample_host_resources(
+            &mut self.prev_cpu,
+            std::path::Path::new(&self.storage_root),
+        );
         let mut connected_clients = sample_runtime_socket_clients();
         for w in &self.active_workers {
             connected_clients.push(ConnectedClientSnapshot {
