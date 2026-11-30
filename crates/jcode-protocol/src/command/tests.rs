@@ -1,4 +1,4 @@
-//! Purpose: kernel grammar/catalog/lifecycle conformance and legacy compatibility fixtures.
+//! Purpose: kernel grammar/catalog/recovery conformance and legacy compatibility fixtures.
 //! Invariants: Tests exercise conformance without executing application commands.
 //! Outbound module/file tree:
 //! crates/jcode-protocol/src/command/tests.rs
@@ -250,6 +250,49 @@ fn authoritative_admission_rejects_client_claims_and_stale_targets() {
         Err(ErrorCode::InvalidTarget)
     );
 }
+
+#[test]
+fn typed_admission_requires_harmonized_handler_disposition() {
+    let mut d = descriptor("jcode.migration", "/migration");
+    let target = CommandTarget::Client {
+        client_id: "client".into(),
+    };
+    let invocation = CommandInvocation {
+        schema_version: COMMAND_SCHEMA_VERSION,
+        invocation_id: InvocationId("request".into()),
+        command_id: d.id.clone(),
+        command_version: COMMAND_SCHEMA_VERSION,
+        arguments: Default::default(),
+        target: target.clone(),
+        expected_revision: None,
+        caller_identity: "caller".into(),
+        capabilities: vec![],
+        request_scope: "scope".into(),
+        idempotency: None,
+    };
+    let context = InvocationContext {
+        target: &target,
+        caller_identity: "caller",
+        capabilities: &[],
+        current_revision: None,
+        busy: false,
+        allow_internal: false,
+    };
+    for disposition in [
+        CompatibilityDisposition::LegacyOnly,
+        CompatibilityDisposition::MigrationPending,
+        CompatibilityDisposition::Removed,
+    ] {
+        d.compatibility = disposition;
+        assert!(!availability(&d, &[], false).callable);
+        assert_eq!(
+            validate_invocation(&invocation, &d, &context),
+            Err(ErrorCode::UnsupportedCapability)
+        );
+    }
+    d.compatibility = CompatibilityDisposition::Harmonized;
+    assert_eq!(validate_invocation(&invocation, &d, &context), Ok(()));
+}
 #[test]
 fn operation_replay_gap_and_terminal_uniqueness() {
     let mut cursor = OperationCursor::new(OperationId("op".into()), 0, false);
@@ -274,5 +317,162 @@ fn operation_replay_gap_and_terminal_uniqueness() {
     assert_eq!(
         serde_json::from_str::<OperationEvent>(&encoded).unwrap(),
         event
+    );
+}
+
+fn recovery_snapshot() -> OperationSnapshot {
+    OperationSnapshot {
+        handle: OperationHandle {
+            schema_version: COMMAND_SCHEMA_VERSION,
+            authority: AuthorityId("host-a".into()),
+            operation_id: OperationId("op".into()),
+            cursor: 7,
+            cancellation: CancellationState::Cooperative,
+            lookup_key: "private-lookup".into(),
+        },
+        latest: Some(OperationEvent {
+            schema_version: COMMAND_SCHEMA_VERSION,
+            operation_id: OperationId("op".into()),
+            cursor: 7,
+            body: OperationEventBody::Progress {
+                completed: 2,
+                total: Some(3),
+                message_key: "working".into(),
+            },
+        }),
+        terminal: None,
+    }
+}
+
+#[test]
+fn gap_recovery_binds_authority_operation_and_exact_snapshot_cursor() {
+    let mut snapshot = recovery_snapshot();
+    let mut original = OperationCursor::new(OperationId("op".into()), 1, false);
+    assert_eq!(
+        original.accept(snapshot.latest.as_ref().unwrap()),
+        Err(EventError::Gap { expected: 2 })
+    );
+    assert_eq!(
+        OperationCursor::from_snapshot(
+            &AuthorityId("host-b".into()),
+            &snapshot.handle.operation_id,
+            &snapshot
+        )
+        .unwrap_err(),
+        EventError::WrongAuthority
+    );
+    assert_eq!(
+        OperationCursor::from_snapshot(
+            &snapshot.handle.authority,
+            &OperationId("other".into()),
+            &snapshot
+        )
+        .unwrap_err(),
+        EventError::WrongOperation
+    );
+    let mut recovered = OperationCursor::from_snapshot(
+        &snapshot.handle.authority,
+        &snapshot.handle.operation_id,
+        &snapshot,
+    )
+    .unwrap();
+    assert_eq!(
+        recovered.accept(snapshot.latest.as_ref().unwrap()),
+        Ok(false)
+    );
+    snapshot.latest.as_mut().unwrap().cursor = 8;
+    assert_eq!(
+        validate_operation_snapshot(&snapshot),
+        Err(EventError::InvalidSnapshot)
+    );
+    assert_eq!(
+        recovered.accept(snapshot.latest.as_ref().unwrap()),
+        Ok(true)
+    );
+}
+
+#[test]
+fn recovery_rejects_missing_mismatched_and_nonterminal_receipts() {
+    let mut snapshot = recovery_snapshot();
+    snapshot.latest = None;
+    assert_eq!(
+        validate_operation_snapshot(&snapshot),
+        Err(EventError::InvalidSnapshot)
+    );
+    snapshot.handle.cursor = 0;
+    assert_eq!(validate_operation_snapshot(&snapshot), Ok(()));
+    snapshot = recovery_snapshot();
+    snapshot.latest.as_mut().unwrap().schema_version = 99;
+    assert_eq!(
+        validate_operation_snapshot(&snapshot),
+        Err(EventError::UnsupportedVersion)
+    );
+    snapshot.latest.as_mut().unwrap().schema_version = COMMAND_SCHEMA_VERSION;
+    snapshot.latest.as_mut().unwrap().operation_id = OperationId("other".into());
+    assert_eq!(
+        validate_operation_snapshot(&snapshot),
+        Err(EventError::InvalidSnapshot)
+    );
+    snapshot = recovery_snapshot();
+    let outcome = CommandOutcome::CancelledBeforeEffect {
+        display_key: "cancelled".into(),
+    };
+    snapshot.terminal = Some(outcome.clone());
+    assert_eq!(
+        validate_operation_snapshot(&snapshot),
+        Err(EventError::InvalidSnapshot)
+    );
+    snapshot.latest.as_mut().unwrap().body = OperationEventBody::Terminal { outcome };
+    assert_eq!(validate_operation_snapshot(&snapshot), Ok(()));
+    snapshot.terminal = None;
+    assert_eq!(
+        validate_operation_snapshot(&snapshot),
+        Err(EventError::InvalidSnapshot)
+    );
+    let accepted = CommandOutcome::Accepted {
+        operation: snapshot.handle.clone(),
+        display_key: "accepted".into(),
+    };
+    snapshot.latest.as_mut().unwrap().body = OperationEventBody::Terminal {
+        outcome: accepted.clone(),
+    };
+    snapshot.terminal = Some(accepted);
+    assert_eq!(
+        validate_operation_snapshot(&snapshot),
+        Err(EventError::InvalidSnapshot)
+    );
+}
+
+#[test]
+fn recovered_terminal_keeps_receipt_final_and_serializes_consistently() {
+    let mut snapshot = recovery_snapshot();
+    let outcome = CommandOutcome::Completed {
+        data: serde_json::json!({"revision": "r2"}),
+        receipts: vec![],
+        display_key: "completed".into(),
+    };
+    snapshot.latest.as_mut().unwrap().body = OperationEventBody::Terminal {
+        outcome: outcome.clone(),
+    };
+    snapshot.terminal = Some(outcome);
+    let encoded = serde_json::to_string(&snapshot).unwrap();
+    let decoded: OperationSnapshot = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, snapshot);
+    let mut cursor = OperationCursor::from_snapshot(
+        &decoded.handle.authority,
+        &decoded.handle.operation_id,
+        &decoded,
+    )
+    .unwrap();
+    assert_eq!(cursor.accept(decoded.latest.as_ref().unwrap()), Ok(false));
+    let mut event = decoded.latest.unwrap();
+    event.cursor += 1;
+    assert_eq!(cursor.accept(&event), Err(EventError::AfterTerminal));
+    snapshot.terminal = Some(CommandOutcome::CancelledBeforeEffect {
+        display_key: "cancelled".into(),
+    });
+    assert_eq!(
+        validate_operation_snapshot(&snapshot),
+        Err(EventError::InvalidSnapshot)
     );
 }

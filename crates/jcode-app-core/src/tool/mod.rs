@@ -139,7 +139,10 @@ pub use jcode_tool_types::{ToolImage, ToolOutput};
 pub(crate) use session_search::spawn_recent_index_warmup;
 
 use policy::session_tool_policy;
-pub(crate) use policy::{SessionToolPolicyRegistration, register_session_tool_policy};
+pub(crate) use policy::{
+    PolicyGrant, SessionToolPolicyRegistration, register_session_tool_policy,
+    register_session_tool_policy_with_grant,
+};
 #[cfg(test)]
 pub(crate) use policy::{
     clear_session_tool_policy, session_tool_policy_allows_tool_for_test, set_session_tool_policy,

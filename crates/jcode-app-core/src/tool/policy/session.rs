@@ -3,6 +3,59 @@
 //! Outbound: in-memory owner state and SDK disconnect cleanup only.
 use super::super::*;
 
+/// Immutable in-memory tool ceiling. This is not a persisted approval or sandbox.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PolicyGrant {
+    allowed_tools: Option<HashSet<String>>,
+    denied_tools: HashSet<String>,
+}
+
+impl PolicyGrant {
+    pub(crate) fn new(
+        allowed_tools: Option<HashSet<String>>,
+        denied_tools: HashSet<String>,
+    ) -> Self {
+        Self {
+            allowed_tools,
+            denied_tools,
+        }
+    }
+
+    pub(crate) fn attenuate(&self, requested: &PolicyGrant) -> PolicyGrant {
+        let allowed_tools = match (&self.allowed_tools, &requested.allowed_tools) {
+            (Some(parent), Some(child)) => Some(
+                parent
+                    .union(child)
+                    .filter(|name| {
+                        tool_name_is_allowed(parent, name) && tool_name_is_allowed(child, name)
+                    })
+                    .cloned()
+                    .collect(),
+            ),
+            (Some(parent), None) => Some(parent.clone()),
+            (None, Some(child)) => Some(child.clone()),
+            (None, None) => None,
+        };
+        let mut denied_tools = self.denied_tools.clone();
+        denied_tools.extend(requested.denied_tools.iter().cloned());
+        PolicyGrant {
+            allowed_tools,
+            denied_tools,
+        }
+    }
+
+    pub(super) fn allows(&self, name: &str) -> bool {
+        self.allowed_tools
+            .as_ref()
+            .is_none_or(|allowed| tool_name_is_allowed(allowed, name))
+            && !tool_name_is_disabled(&self.denied_tools, name)
+    }
+
+    pub(super) fn is_restrictive(&self) -> bool {
+        self.allowed_tools.is_some() || !self.denied_tools.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(in crate::tool) struct SessionToolPolicy {
     pub(in crate::tool) allowed_tools: Option<HashSet<String>>,
@@ -10,6 +63,7 @@ pub(in crate::tool) struct SessionToolPolicy {
     owner: Option<u64>,
     pub(in crate::tool) additional_allowlists: Vec<HashSet<String>>,
     pub(in crate::tool) revision: u64,
+    pub(in crate::tool) grant: Option<PolicyGrant>,
 }
 
 static POLICIES: LazyLock<StdRwLock<HashMap<String, SessionToolPolicy>>> =
@@ -45,8 +99,26 @@ pub(crate) fn register_session_tool_policy(
     allowed_tools: Option<HashSet<String>>,
     disabled_tools: HashSet<String>,
 ) -> SessionToolPolicyRegistration {
+    register_session_tool_policy_with_grant(session_id, allowed_tools, disabled_tools, None)
+}
+
+pub(crate) fn register_session_tool_policy_with_grant(
+    session_id: &str,
+    allowed_tools: Option<HashSet<String>>,
+    disabled_tools: HashSet<String>,
+    grant: Option<PolicyGrant>,
+) -> SessionToolPolicyRegistration {
     let owner = NEXT_OWNER.fetch_add(1, Ordering::Relaxed);
-    POLICIES.write().unwrap_or_else(|e| e.into_inner()).insert(
+    let mut policies = POLICIES.write().unwrap_or_else(|e| e.into_inner());
+    let grant = match (
+        policies.get(session_id).and_then(|p| p.grant.as_ref()),
+        grant,
+    ) {
+        (Some(parent), Some(requested)) => Some(parent.attenuate(&requested)),
+        (Some(parent), None) => Some(parent.clone()),
+        (None, requested) => requested,
+    };
+    policies.insert(
         session_id.into(),
         SessionToolPolicy {
             allowed_tools,
@@ -54,6 +126,7 @@ pub(crate) fn register_session_tool_policy(
             owner: Some(owner),
             additional_allowlists: Vec::new(),
             revision: NEXT_REVISION.fetch_add(1, Ordering::Relaxed),
+            grant,
         },
     );
     SessionToolPolicyRegistration {
@@ -76,6 +149,7 @@ pub(crate) fn set_session_tool_policy(
             owner: None,
             additional_allowlists: Vec::new(),
             revision: NEXT_REVISION.fetch_add(1, Ordering::Relaxed),
+            grant: None,
         },
     );
 }
@@ -122,5 +196,9 @@ pub(crate) fn session_tool_policy_allows_tool_for_test(
                 .iter()
                 .all(|list| tool_name_is_allowed(list, tool_name))
             && !tool_name_is_disabled(&policy.disabled_tools, tool_name)
+            && policy
+                .grant
+                .as_ref()
+                .is_none_or(|grant| grant.allows(tool_name))
     })
 }

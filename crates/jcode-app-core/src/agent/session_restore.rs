@@ -96,10 +96,16 @@ impl Agent {
         self.refresh_agents_md_snapshot();
         let agents_md_ms = lap.elapsed().as_millis();
         let lap = Instant::now();
-        self._tool_policy_registration = crate::tool::register_session_tool_policy(
+        // Production caller: restore/reconnect re-enters the same immutable
+        // grant path, so a child or successor cannot widen its tool ceiling.
+        self._tool_policy_registration = crate::tool::register_session_tool_policy_with_grant(
             &self.session.id,
             self.allowed_tools.clone(),
             self.disabled_tools.clone(),
+            Some(crate::tool::PolicyGrant::new(
+                self.allowed_tools.clone(),
+                self.disabled_tools.clone(),
+            )),
         );
         self.restore_execution_policy();
         let policy_ms = lap.elapsed().as_millis();

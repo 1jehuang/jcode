@@ -24,17 +24,17 @@
     },
     "crates/jcode-protocol/src/command/tests.rs": {
       "owner": "phase01-command-kernel", "kind": "first-party", "role": "kernel conformance fixtures", "build_identity": "jcode-protocol", "reusable": false,
-      "purpose": "kernel grammar/catalog/lifecycle conformance and legacy compatibility fixtures.", "invariants": "Tests exercise conformance without executing application commands.",
+      "purpose": "kernel grammar/catalog/recovery conformance and legacy compatibility fixtures.", "invariants": "Tests exercise conformance without executing application commands.",
       "public_api": [], "tests": ["crates/jcode-protocol/src/command/tests.rs"], "registrations": [],
       "outbound": [
         {"target": "crates/jcode-protocol/src/command/catalog.rs", "kind": "static", "usage": "test", "evidence": "catalog construction and availability fixtures"},
         {"target": "crates/jcode-protocol/src/command/contracts.rs", "kind": "static", "usage": "test", "evidence": "contract values and serialization"},
-        {"target": "crates/jcode-protocol/src/command/event.rs", "kind": "static", "usage": "test", "evidence": "operation replay cursor"},
+        {"target": "crates/jcode-protocol/src/command/event.rs", "kind": "static", "usage": "test", "evidence": "operation cursor gap, recovery snapshot and terminal receipt fixtures"},
         {"target": "crates/jcode-protocol/src/command/legacy.rs", "kind": "static", "usage": "test", "evidence": "legacy scanner parity"},
         {"target": "crates/jcode-protocol/src/command/parse.rs", "kind": "static", "usage": "test", "evidence": "leading grammar fixtures"},
         {"target": "crates/jcode-protocol/src/command/validate.rs", "kind": "static", "usage": "test", "evidence": "authority context validation"},
         {"target": "crates/jcode-protocol/src/command/fixtures/legacy.json", "kind": "include", "usage": "test", "evidence": "include_str literal legacy fixture"},
-        {"target": "external: serde_json", "kind": "static", "usage": "test", "evidence": "JSON fixture decoding"},
+        {"target": "external: serde_json", "kind": "static", "usage": "test", "evidence": "JSON fixture decoding and recovery snapshot serialization"},
         {"target": "external: std", "kind": "static", "usage": "test", "evidence": "collection and string fixtures"}
       ]
     },
@@ -79,7 +79,7 @@
     },
     "crates/jcode-protocol/src/command/catalog.rs": {
       "owner": "phase01-command-kernel", "kind": "first-party", "role": "validated command descriptor catalog", "build_identity": "jcode-protocol", "reusable": true,
-      "purpose": "immutable validated command catalog and safe public help projection.", "invariants": "Catalog construction rejects ambiguous spellings and invalid grammar.",
+      "purpose": "immutable validated command catalog and safe public help and callability projections.", "invariants": "Catalog construction rejects ambiguous spellings and invalid grammar; availability never authorizes effects and migration-only commands remain uncallable.",
       "public_api": ["CommandCatalog", "CatalogError", "availability"], "tests": ["crates/jcode-protocol/src/command/tests.rs"], "registrations": [],
       "outbound": [
         {"target": "crates/jcode-protocol/src/command/contracts.rs", "kind": "static", "usage": "runtime", "evidence": "super reexported contract DTOs"},
@@ -99,7 +99,7 @@
     "crates/jcode-protocol/src/command/event.rs": {
       "owner": "phase01-command-kernel", "kind": "first-party", "role": "operation event replay validation", "build_identity": "jcode-protocol", "reusable": true,
       "purpose": "validate operation replay ordering and one terminal result per stream.", "invariants": "Event cursors increase strictly and terminal results cannot repeat.",
-      "public_api": ["EventError", "OperationCursor"], "tests": ["crates/jcode-protocol/src/command/tests.rs"], "registrations": [],
+      "public_api": ["EventError", "OperationCursor", "validate_operation_snapshot"], "tests": ["crates/jcode-protocol/src/command/tests.rs"], "registrations": [],
       "outbound": [{"target": "crates/jcode-protocol/src/command/contracts.rs", "kind": "static", "usage": "runtime", "evidence": "super reexported operation DTOs"}]
     },
     "crates/jcode-protocol/src/command/validate.rs": {

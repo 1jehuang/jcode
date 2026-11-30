@@ -39,6 +39,7 @@ pub mod prewarm;
 mod render;
 mod rewind;
 mod storage_paths;
+mod transcript;
 pub use crash::{
     CrashedSessionsInfo, detect_crashed_sessions, find_recent_crashed_sessions,
     find_session_by_name_or_id, recover_crashed_sessions, recover_crashed_sessions_by_ids,
@@ -68,6 +69,7 @@ pub(crate) mod resume_cache;
 pub(crate) use storage_paths::session_path_in_dir;
 use storage_paths::{estimate_json_bytes, persist_vector_mode_label};
 pub use storage_paths::{session_exists, session_journal_path, session_path};
+pub use transcript::{TranscriptSelection, TranscriptSnapshot};
 pub use {jcode_session_types::prompt_title, persistence::drain_saves_for_shutdown};
 
 #[path = "session/message_helpers.rs"]

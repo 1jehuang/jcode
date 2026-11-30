@@ -83,3 +83,65 @@ fn native_provider_rejects_restrictions_but_preserves_unconfigured_mode() {
     drop(owner);
     set_session_execution_mode(session, SessionExecutionMode::Normal);
 }
+
+#[tokio::test]
+async fn child_grant_can_only_attenuate_and_registry_enforces_the_ceiling() {
+    let parent = PolicyGrant::new(
+        Some(HashSet::from(["read".into(), "write".into()])),
+        HashSet::new(),
+    );
+    let child = parent.attenuate(&PolicyGrant::new(
+        Some(HashSet::from(["read".into(), "shell".into()])),
+        HashSet::from(["read".into()]),
+    ));
+    assert!(!child.allows("read"));
+    assert!(!child.allows("write"));
+    assert!(!child.allows("shell"));
+
+    let mcp_parent = PolicyGrant::new(Some(HashSet::from(["mcp".into()])), HashSet::new());
+    let mcp_child = PolicyGrant::new(
+        Some(HashSet::from(["mcp__files__read".into()])),
+        HashSet::new(),
+    );
+    let mcp_effective = mcp_parent.attenuate(&mcp_child);
+    assert!(mcp_effective.allows("mcp__files__read"));
+
+    let session = "policy-immutable-grant";
+    let registration =
+        register_session_tool_policy_with_grant(session, None, HashSet::new(), Some(parent));
+    assert_eq!(
+        session_tool_policy_allows_tool_for_test(session, "read"),
+        Some(true)
+    );
+    assert_eq!(
+        session_tool_policy_allows_tool_for_test(session, "shell"),
+        Some(false)
+    );
+    assert!(ensure_provider_execution_supported(session, true).is_err());
+    let successor = register_session_tool_policy(session, None, HashSet::new());
+    drop(registration);
+    let root = tempfile::tempdir().unwrap();
+    let registry = Registry::empty();
+    registry
+        .register("write".into(), Arc::new(WriteTool::new()))
+        .await;
+    // A successor may request fewer tools but cannot remove the grant ceiling.
+    let narrowed =
+        register_session_tool_policy_with_grant(session, None, HashSet::new(), Some(child));
+    drop(successor);
+    let error = registry
+        .execute(
+            "write",
+            serde_json::json!({"file_path":"missing/target","content":"blocked"}),
+            context(session, root.path()),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("immutable grant ceiling"),
+        "{error:#}"
+    );
+    assert!(!root.path().join("missing").exists());
+    drop(narrowed);
+    clear_session_tool_policy(session);
+}

@@ -1,5 +1,5 @@
-//! Purpose: immutable validated command catalog and safe public help projection.
-//! Invariants: Catalog construction rejects ambiguous spellings and invalid grammar.
+//! Purpose: immutable validated command catalog and safe public help and callability projections.
+//! Invariants: Catalog construction rejects ambiguous spellings and invalid grammar; availability never authorizes effects and migration-only commands remain uncallable.
 //! Outbound module/file tree:
 //! crates/jcode-protocol/src/command/catalog.rs
 //! ├── crates/jcode-protocol/src/command/contracts.rs
@@ -8,7 +8,8 @@
 //! crates/jcode-protocol/src/command/catalog.rs
 //! ├── crates/jcode-protocol/src/command/mod.rs
 //! ├── crates/jcode-protocol/src/command/parse.rs
-//! └── crates/jcode-protocol/src/command/tests.rs
+//! ├── crates/jcode-protocol/src/command/tests.rs
+//! └── crates/jcode-protocol/src/command/validate.rs
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -135,13 +136,17 @@ pub fn availability(d: &CommandDescriptor, caps: &[String], internal: bool) -> A
         .collect();
     let allowed = d.visibility != Visibility::Internal || internal;
     let removed = d.compatibility == CompatibilityDisposition::Removed;
-    let callable = allowed && !removed && missing.is_empty();
+    let migration_pending = matches!(
+        d.compatibility,
+        CompatibilityDisposition::LegacyOnly | CompatibilityDisposition::MigrationPending
+    );
+    let callable = allowed && !removed && !migration_pending && missing.is_empty();
     Availability {
         visible: d.visibility == Visibility::Public && !removed,
         callable,
         disabled_reason: if !allowed {
             Some(ErrorCode::Unauthorized)
-        } else if removed || !missing.is_empty() {
+        } else if removed || migration_pending || !missing.is_empty() {
             Some(ErrorCode::UnsupportedCapability)
         } else {
             None

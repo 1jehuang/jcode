@@ -6,7 +6,10 @@ mod management;
 pub(crate) use management::McpManagementAction;
 mod session;
 pub(super) use session::session_tool_policy;
-pub(crate) use session::{SessionToolPolicyRegistration, register_session_tool_policy};
+pub(crate) use session::{
+    PolicyGrant, SessionToolPolicyRegistration, register_session_tool_policy,
+    register_session_tool_policy_with_grant,
+};
 #[cfg(test)]
 pub(crate) use session::{
     clear_session_tool_policy, session_tool_policy_allows_tool_for_test, set_session_tool_policy,
@@ -70,7 +73,8 @@ pub fn ensure_provider_execution_supported(session: &str, native_effects: bool) 
             || (session_execution_mode(session).mode == SessionExecutionMode::Normal
                 && super::session_tool_policy(session).is_none_or(|p| p.allowed_tools.is_none()
                     && p.disabled_tools.is_empty()
-                    && p.additional_allowlists.is_empty())),
+                    && p.additional_allowlists.is_empty()
+                    && p.grant.as_ref().is_none_or(|grant| !grant.is_restrictive()))),
         "unsupported_policy_enforcement: provider-owned tools cannot enforce this session policy"
     );
     Ok(())
@@ -129,6 +133,13 @@ impl Registry {
                 anyhow::ensure!(
                     self.tool_is_allowed(allowed, name),
                     "Tool '{}' is not allowed by SDK restrictions",
+                    name
+                );
+            }
+            if let Some(grant) = &policy.grant {
+                anyhow::ensure!(
+                    grant.allows(name),
+                    "Tool '{}' exceeds its immutable grant ceiling",
                     name
                 );
             }
