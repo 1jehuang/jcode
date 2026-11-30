@@ -169,27 +169,17 @@ pub(crate) fn render_assistant_message(
     width: u16,
     _diff_mode: crate::config::DiffDisplayMode,
 ) -> Vec<Line<'static>> {
-    // Reserve the rounded box's border and padding before wrapping prose.
-    let content_width = width.saturating_sub(4).max(1);
     let centered = markdown::center_code_blocks();
-    let wrap_width = centered_wrap_width(content_width, centered, 96);
+    let wrap_width = centered_wrap_width(width, centered, 96);
     let mut lines = if let Some(segments) = split_plan_segments(&msg.content) {
-        render_assistant_segments(&segments, content_width, wrap_width)
+        render_assistant_segments(&segments, width, wrap_width)
     } else {
         markdown::render_markdown_with_width(&msg.content, Some(wrap_width))
     };
     if centered {
-        markdown::recenter_structured_blocks_for_display(&mut lines, content_width as usize);
+        markdown::recenter_structured_blocks_for_display(&mut lines, width as usize);
     }
-    if width < 10 || lines.is_empty() {
-        return lines;
-    }
-    render_rounded_box(
-        "[SELF-MODIFIED]",
-        lines,
-        width as usize,
-        Style::default().fg(Color::LightCyan),
-    )
+    lines
 }
 
 /// One piece of an assistant message that contains ```plan fenced blocks:
