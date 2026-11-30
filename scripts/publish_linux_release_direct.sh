@@ -20,6 +20,7 @@ echo "=== $(date -Iseconds) linux-release start sha=$sha ==="
 current_step="init"
 publish_state="running"
 publish_detail=""
+linux_arm64_status="pending"
 macos_status="pending"
 discord_status="pending"
 tag=""
@@ -33,6 +34,7 @@ write_status() {
       --arg tag "$tag" \
       --arg state "$publish_state" \
       --arg step "$current_step" \
+      --arg linux_arm64_status "$linux_arm64_status" \
       --arg macos_status "$macos_status" \
       --arg discord_status "$discord_status" \
       --arg detail "$publish_detail" \
@@ -43,6 +45,7 @@ write_status() {
         tag: (if $tag == "" then null else $tag end),
         state: $state,
         step: $step,
+        linux_arm64_status: $linux_arm64_status,
         macos_status: $macos_status,
         discord_status: $discord_status,
         detail: (if $detail == "" then null else $detail end),
@@ -234,7 +237,43 @@ exec "$self_dir/jcode-linux-x86_64.bin" "$@"
 WRAPPER
 chmod 755 "$stage/$artifact"
 tar czf "$work/$archive" -C "$stage" "$artifact" "$artifact.bin"
-(cd "$work" && sha256sum "$archive" > SHA256SUMS && sha256sum --check SHA256SUMS)
+upload_assets=("$work/$archive")
+
+# Build and package Linux ARM64 on hosted justrust when enabled (default: on).
+current_step="build_hosted_linux_arm64"
+write_status
+arm64_archive="jcode-linux-aarch64.tar.gz"
+if [ "${JCODE_SKIP_LINUX_ARM64_RELEASE:-0}" != "1" ]; then
+  if run_with_mirror_retry env JCODE_BUILD_SEMVER="$tag" bash scripts/build_preview_linux_hosted.sh aarch64-unknown-linux-gnu; then
+    arm64_binary="$repo_root/target/aarch64-unknown-linux-gnu/release/jcode"
+    if [ -f "$arm64_binary" ] && python3 - "$arm64_binary" <<'PY'
+import pathlib, struct, sys
+data = pathlib.Path(sys.argv[1]).read_bytes()[:20]
+if len(data) < 20 or data[:4] != b"\x7fELF" or data[4] != 2 or struct.unpack_from("<H", data, 18)[0] != 183:
+    raise SystemExit("error: expected 64-bit AArch64 ELF binary")
+PY
+    then
+      arm64_stage="$work/stage-arm64"
+      mkdir -p "$arm64_stage"
+      cp "$arm64_binary" "$arm64_stage/jcode-linux-aarch64"
+      chmod 755 "$arm64_stage/jcode-linux-aarch64"
+      tar czf "$work/$arm64_archive" -C "$arm64_stage" "jcode-linux-aarch64"
+      upload_assets+=("$work/$arm64_archive")
+      linux_arm64_status="built"
+    else
+      echo "Warning: hosted Linux ARM64 binary missing or invalid ELF for $tag; continuing without ARM64"
+      linux_arm64_status="failed"
+    fi
+  else
+    echo "Warning: hosted Linux ARM64 build failed for $tag; continuing with Linux x86_64"
+    linux_arm64_status="failed"
+  fi
+else
+  linux_arm64_status="skipped"
+fi
+write_status
+
+(cd "$work" && sha256sum "${upload_assets[@]##*/}" > SHA256SUMS && sha256sum --check SHA256SUMS)
 
 current_step="generate_notes"
 title="jcode $tag · Linux"
@@ -258,7 +297,10 @@ if [ "$existing" = false ]; then
 fi
 gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease,targetCommitish | \
   jq -e --arg sha "$sha" '.isDraft and (.isPrerelease | not) and .targetCommitish == $sha' >/dev/null
-gh release upload "$tag" "$work/$archive" "$work/SHA256SUMS" --repo "$repo" --clobber
+gh release upload "$tag" "${upload_assets[@]}" "$work/SHA256SUMS" --repo "$repo" --clobber
+if [ "$linux_arm64_status" = "built" ]; then
+  linux_arm64_status="published"
+fi
 
 # Build and upload macOS arm64 asset on hosted justrust when enabled (default: on).
 current_step="build_hosted_macos"
