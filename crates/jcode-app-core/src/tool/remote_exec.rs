@@ -881,8 +881,13 @@ pub async fn connect_worker_to_gateway(
         .with_context(|| format!("could not connect to serverless gateway at {addr}"))?;
 
     let mut req = format!(
-        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
+        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
         jcode_serverless::auth_proxy::GRANT_HEADER,
+        jcode_serverless::gateway::CAPABILITIES_HEADER,
+        jcode_serverless::gateway::CAP_EXEC_WORKER_V1,
+        jcode_serverless::gateway::CAP_OUTPUT_CHUNK_V1,
+        jcode_serverless::gateway::CAP_PROBE_ENV_V1,
+        jcode_serverless::gateway::CAP_RUN_HOOK_V1,
         jcode_serverless::gateway::WORKER_UPGRADE_PROTOCOL,
     );
     if let Some(dir) = working_dir {

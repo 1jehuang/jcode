@@ -19,6 +19,45 @@ use tokio::net::{TcpListener, TcpStream};
 
 pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
 pub const WORKDIR_HEADER: &str = "x-jcode-workdir";
+pub const CAPABILITIES_HEADER: &str = "x-jcode-capabilities";
+
+pub const CAP_TURNS_V1: &str = "turns.v1";
+pub const CAP_EXEC_WORKER_V1: &str = "exec_worker.v1";
+pub const CAP_OUTPUT_CHUNK_V1: &str = "output_chunk.v1";
+pub const CAP_PROBE_ENV_V1: &str = "probe_env.v1";
+pub const CAP_RUN_HOOK_V1: &str = "run_hook.v1";
+
+pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
+    CAP_TURNS_V1,
+    CAP_EXEC_WORKER_V1,
+    CAP_OUTPUT_CHUNK_V1,
+    CAP_PROBE_ENV_V1,
+    CAP_RUN_HOOK_V1,
+];
+
+/// Verify that a client advertising `X-Jcode-Capabilities` supports all
+/// `required` capabilities. Clients that do not send the header are treated as
+/// unspecified (legacy/curl) so basic tooling keeps working.
+pub fn check_capabilities(header: Option<&str>, required: &[&str]) -> std::result::Result<(), Vec<String>> {
+    let Some(raw) = header else {
+        return Ok(());
+    };
+    let offered: HashSet<&str> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let missing: Vec<String> = required
+        .iter()
+        .filter(|req| !offered.contains(**req))
+        .map(|s| (*s).to_string())
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(missing)
+    }
+}
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct WorkerSnapshot {
@@ -352,6 +391,7 @@ async fn handle_request(
     let mut grant_token: Option<String> = None;
     let mut upgrade_proto: Option<String> = None;
     let mut workdir_header: Option<String> = None;
+    let mut capabilities_header: Option<String> = None;
     let mut content_length: usize = 0;
     loop {
         let mut line = String::new();
@@ -368,6 +408,8 @@ async fn handle_request(
                 upgrade_proto = Some(val.to_string());
             } else if key == WORKDIR_HEADER {
                 workdir_header = Some(val.to_string());
+            } else if key == CAPABILITIES_HEADER {
+                capabilities_header = Some(val.to_string());
             } else if key == "content-length" {
                 content_length = val.parse().unwrap_or(0);
             }
@@ -380,7 +422,12 @@ async fn handle_request(
     drop(reader);
 
     if method == "GET" && path == "/health" {
-        return respond(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#).await;
+        let body = serde_json::json!({
+            "ok": true,
+            "capabilities": SERVER_SUPPORTED_CAPABILITIES,
+        })
+        .to_string();
+        return respond(&mut stream, "200 OK", "application/json", body.as_bytes()).await;
     }
 
     if method == "GET" && path == "/v1/admin/status" {
@@ -431,6 +478,15 @@ async fn handle_request(
             if !valid_session_id(session_id) {
                 return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid session id").await;
             }
+            if let Err(missing) = check_capabilities(capabilities_header.as_deref(), &[CAP_EXEC_WORKER_V1]) {
+                let err_body = serde_json::json!({
+                    "error": "missing_capabilities",
+                    "missing": missing,
+                    "required": [CAP_EXEC_WORKER_V1],
+                })
+                .to_string();
+                return respond(&mut stream, "426 Upgrade Required", "application/json", err_body.as_bytes()).await;
+            }
             if upgrade_proto.as_deref() != Some(WORKER_UPGRADE_PROTOCOL) {
                 return respond(&mut stream, "426 Upgrade Required", "text/plain", b"expected Upgrade: jcode-exec-worker").await;
             }
@@ -464,6 +520,15 @@ async fn handle_request(
             }
             if !valid_session_id(session_id) {
                 return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid session id").await;
+            }
+            if let Err(missing) = check_capabilities(capabilities_header.as_deref(), &[CAP_TURNS_V1]) {
+                let err_body = serde_json::json!({
+                    "error": "missing_capabilities",
+                    "missing": missing,
+                    "required": [CAP_TURNS_V1],
+                })
+                .to_string();
+                return respond(&mut stream, "426 Upgrade Required", "application/json", err_body.as_bytes()).await;
             }
             return handle_live_turn(
                 &mut stream,
@@ -677,7 +742,24 @@ mod tests {
         .unwrap();
 
         let health = http_call(gw.addr(), "GET", "/health", None, "").await;
-        assert!(health.contains("200 OK") && health.contains(r#"{"ok":true}"#), "{health}");
+        assert!(health.contains("200 OK") && health.contains(r#""ok":true"#), "{health}");
+        assert!(health.contains(CAP_EXEC_WORKER_V1) && health.contains(CAP_TURNS_V1), "{health}");
+
+        // Self-dev / custom client missing a required capability gets 426 with exact missing list.
+        let grant_cap = signer.issue(&TenantId::remote("tenant-cap").unwrap(), "anthropic", 60);
+        let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
+        let req = format!(
+            "POST /v1/sessions/s1/turn HTTP/1.1\r\nHost: localhost\r\n{GRANT_HEADER}: {}\r\n{CAPABILITIES_HEADER}: probe_env.v1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            grant_cap.expose()
+        );
+        sock.write_all(req.as_bytes()).await.unwrap();
+        sock.flush().await.unwrap();
+        let mut cap_resp = String::new();
+        sock.read_to_string(&mut cap_resp).await.unwrap();
+        assert!(
+            cap_resp.contains("426 Upgrade Required") && cap_resp.contains(CAP_TURNS_V1),
+            "{cap_resp}"
+        );
 
         let unauth = http_call(gw.addr(), "GET", "/v1/sessions/s1", None, "").await;
         assert!(unauth.contains("401 Unauthorized"), "{unauth}");
