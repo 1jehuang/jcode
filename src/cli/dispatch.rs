@@ -100,12 +100,12 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 .or_else(|| std::env::var(crate::serverless_client::SERVERLESS_URL_ENV).ok())
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| crate::serverless_client::DEFAULT_SERVERLESS_URL.to_string());
-            return crate::serverless_client::run_interactive_session(
+            let _ex = crate::serverless_client::bootstrap_serverless_tui_env(
                 &gateway_url,
                 args.provider.as_arg_value(),
-                args.resume.clone(),
             )
-            .await;
+            .await?;
+            args.socket = Some(format!("/tmp/jcode-serverless-{}.sock", std::process::id()));
         }
     }
     if let Some(threshold) = args.mcp_tools_token_threshold {
@@ -303,13 +303,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                         .context("JCODE_PROXY_SIGNING_KEY is required")?,
                 );
                 let signer = crate::serverless::auth_proxy::TenantGrantSigner::new(signing_key);
-                let provider = provider_init::init_provider_for_serve(
-                    &args.provider,
-                    args.model.as_deref(),
-                )
-                .await?;
-                let provider_factory: crate::serverless_runtime::ProviderFactory =
-                    std::sync::Arc::new(move |_ctx, _provider_name| Ok(provider.fork()));
+                let provider_factory = crate::serverless_runtime::byok_provider_factory();
                 let gw = crate::serverless_runtime::start_agent_gateway(
                     bind_addr,
                     storage_root,

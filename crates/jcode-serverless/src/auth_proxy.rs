@@ -108,6 +108,17 @@ impl TenantSecretVault {
         map.get(&(tenant_key.to_string(), provider.to_string()))
             .cloned()
     }
+
+    pub fn providers_for(&self, tenant_key: &str) -> Vec<String> {
+        let map = self.secrets.read().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<String> = map
+            .keys()
+            .filter(|(t, _)| t == tenant_key)
+            .map(|(_, p)| p.clone())
+            .collect();
+        out.sort();
+        out
+    }
 }
 
 /// Minimal HTTP/1.1 Auth Proxy server that injects per-tenant `Authorization`
@@ -231,7 +242,39 @@ async fn handle_connection(
                 count += 1;
             }
         }
-        let resp_body = format!(r#"{{"imported":{count}}}"#);
+        let providers = vault.providers_for(tenant_id.as_key());
+        let resp_body = serde_json::json!({
+            "imported": count,
+            "providers": providers,
+        })
+        .to_string();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            resp_body.len(),
+            resp_body
+        );
+        client.write_all(resp.as_bytes()).await?;
+        client.flush().await?;
+        return Ok(());
+    }
+    if request_line.starts_with("GET /v1/vault/providers ") {
+        let providers = vault.providers_for(&tenant_key);
+        let resp_body = serde_json::json!({ "providers": providers }).to_string();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            resp_body.len(),
+            resp_body
+        );
+        client.write_all(resp.as_bytes()).await?;
+        client.flush().await?;
+        return Ok(());
+    }
+    if request_line.starts_with("GET /v1/vault/credential ") {
+        let lookup_provider = requested_provider.as_deref().unwrap_or(&provider);
+        let Some(secret) = vault.get(&tenant_key, lookup_provider) else {
+            return write_error(&mut client, "404 Not Found", "no secret for tenant/provider").await;
+        };
+        let resp_body = serde_json::json!({ "secret": secret.expose() }).to_string();
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             resp_body.len(),

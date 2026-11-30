@@ -1484,6 +1484,14 @@ pub async fn init_provider_for_serve(
     choice: &ProviderChoice,
     model: Option<&str>,
 ) -> Result<Arc<dyn provider::Provider>> {
+    if std::env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+    {
+        return Ok(Arc::new(
+            crate::serverless_client::ServerlessGatewayProvider::from_env()?,
+        ));
+    }
     init_provider_with_options(choice, model, true, false, true).await
 }
 

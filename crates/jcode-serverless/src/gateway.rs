@@ -114,6 +114,28 @@ pub struct ConnectedClientSnapshot {
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct TurnCheckpoint {
+    pub tenant_id: String,
+    pub session_id: String,
+    pub prompt: String,
+    pub provider: String,
+    pub in_flight: bool,
+    pub updated_at_unix_s: u64,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct ReloadRequest {
+    #[serde(default)]
+    pub release_tag: Option<String>,
+    #[serde(default)]
+    pub download_url: Option<String>,
+}
+
+pub type ReloadHandler = Arc<
+    dyn Fn(ReloadRequest) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> + Send + Sync,
+>;
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct GatewayStatusSnapshot {
     pub ok: bool,
     pub uptime_secs: u64,
@@ -125,6 +147,8 @@ pub struct GatewayStatusSnapshot {
     pub auth_rejections: u64,
     pub total_worker_connections: u64,
     pub tenants_seen: usize,
+    #[serde(default)]
+    pub resumed_on_boot: usize,
     pub active_workers: Vec<WorkerSnapshot>,
     pub recent_turns: Vec<TurnSnapshot>,
     #[serde(default)]
@@ -254,6 +278,7 @@ struct GatewayMetrics {
     auth_rejections: u64,
     total_worker_connections: u64,
     tenants_seen: HashSet<String>,
+    resumed_on_boot: usize,
     active_workers: Vec<WorkerSnapshot>,
     recent_turns: VecDeque<TurnSnapshot>,
     tenant_turn_window: HashMap<String, VecDeque<Instant>>,
@@ -272,6 +297,7 @@ impl GatewayMetrics {
             auth_rejections: 0,
             total_worker_connections: 0,
             tenants_seen: HashSet::new(),
+            resumed_on_boot: 0,
             active_workers: Vec::new(),
             recent_turns: VecDeque::with_capacity(64),
             tenant_turn_window: HashMap::new(),
@@ -320,6 +346,7 @@ impl GatewayMetrics {
             auth_rejections: self.auth_rejections,
             total_worker_connections: self.total_worker_connections,
             tenants_seen: self.tenants_seen.len(),
+            resumed_on_boot: self.resumed_on_boot,
             active_workers: self.active_workers.clone(),
             recent_turns: self.recent_turns.iter().cloned().collect(),
             host: Some(host),
@@ -389,10 +416,41 @@ pub struct GatewayHandlers {
     pub worker_attach: Option<WorkerAttachHandler>,
     /// Verifies a Jcode account token and returns the canonical `TenantId` for `POST /v1/auth/exchange`.
     pub account_verifier: Option<AccountVerifier>,
-    /// When set, `GET /v1/admin/status` requires `X-Jcode-Admin-Token` matching this secret.
+    /// Triggered by authenticated `POST /v1/admin/reload` (e.g. from a GitHub Release webhook).
+    pub reload_handler: Option<ReloadHandler>,
+    /// When set, `GET /v1/admin/status` and `POST /v1/admin/reload` require `X-Jcode-Admin-Token` matching this secret.
     pub admin_token: Option<SecretString>,
     /// Optional override for per-tenant turns/minute rate limit (defaults to 60).
     pub max_turns_per_minute: Option<usize>,
+}
+
+/// Scan `storage_root` for any `sessions/*.checkpoint.json` files left `in_flight`
+/// from an interrupted reload or crash.
+pub fn scan_inflight_checkpoints(storage_root: &std::path::Path) -> Vec<TurnCheckpoint> {
+    let mut found = Vec::new();
+    let tenants_dir = storage_root.join("tenants");
+    let Ok(tenants) = std::fs::read_dir(&tenants_dir) else {
+        return found;
+    };
+    for entry in tenants.flatten() {
+        let sessions_dir = entry.path().join("sessions");
+        let Ok(files) = std::fs::read_dir(&sessions_dir) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let name = file.file_name();
+            if !name.to_string_lossy().ends_with(".checkpoint.json") {
+                continue;
+            }
+            if let Ok(raw) = std::fs::read(file.path())
+                && let Ok(cp) = serde_json::from_slice::<TurnCheckpoint>(&raw)
+                && cp.in_flight
+            {
+                found.push(cp);
+            }
+        }
+    }
+    found
 }
 
 pub struct ServerlessGateway {
@@ -426,10 +484,68 @@ impl ServerlessGateway {
     ) -> Result<Self> {
         let listener = TcpListener::bind(bind_addr).await?;
         let addr = listener.local_addr()?;
-        let metrics = Arc::new(StdMutex::new(GatewayMetrics::new(
+        let recovered = scan_inflight_checkpoints(&storage_root);
+        let mut initial_metrics = GatewayMetrics::new(
             proxy_endpoint.clone(),
             storage_root.clone(),
-        )));
+        );
+        initial_metrics.resumed_on_boot = recovered.len();
+        let metrics = Arc::new(StdMutex::new(initial_metrics));
+
+        // Like local Jcode reload, automatically resume any in-flight turns left
+        // behind by the previous binary generation.
+        if !recovered.is_empty()
+            && let Some(executor) = handlers.turn_executor.clone()
+        {
+            let storage_root_bg = storage_root.clone();
+            let proxy_endpoint_bg = proxy_endpoint.clone();
+            let signer_bg = signer.clone();
+            tokio::spawn(async move {
+                for cp in recovered {
+                    let Ok(tid) = TenantId::remote(&cp.tenant_id) else {
+                        continue;
+                    };
+                    let grant = signer_bg.issue(&tid, &cp.provider, 300);
+                    let Ok(ctx) = TenantContext::remote(
+                        tid,
+                        &storage_root_bg,
+                        proxy_endpoint_bg.clone(),
+                        grant,
+                    ) else {
+                        continue;
+                    };
+                    let req = TurnRequest {
+                        prompt: cp.prompt.clone(),
+                        provider: cp.provider.clone(),
+                    };
+                    if let Ok(result) = executor(ctx.clone(), cp.session_id.clone(), req).await {
+                        let rel = format!("sessions/{}.json", cp.session_id);
+                        let mut transcript: StoredTranscript = ctx
+                            .store
+                            .read_scoped(&rel)
+                            .ok()
+                            .and_then(|b| serde_json::from_slice(&b).ok())
+                            .unwrap_or_default();
+                        transcript.turns.push(StoredTurn {
+                            prompt: cp.prompt.clone(),
+                            response: result.response,
+                        });
+                        if let Ok(bytes) = serde_json::to_vec(&transcript) {
+                            let _ = ctx.store.write_scoped(&rel, &bytes);
+                        }
+                    }
+                    let cp_rel = format!("sessions/{}.checkpoint.json", cp.session_id);
+                    let cleared = TurnCheckpoint {
+                        in_flight: false,
+                        updated_at_unix_s: now_unix_s(),
+                        ..cp
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&cleared) {
+                        let _ = ctx.store.write_scoped(&cp_rel, &bytes);
+                    }
+                }
+            });
+        }
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let storage_root = storage_root.clone();
@@ -614,6 +730,62 @@ async fn handle_request(
         return respond(&mut stream, "200 OK", "application/json", &json).await;
     }
 
+    if method == "POST" && path == "/v1/admin/reload" {
+        if let Some(expected) = &handlers.admin_token {
+            match admin_token_hdr {
+                None => {
+                    return respond(
+                        &mut stream,
+                        "401 Unauthorized",
+                        "text/plain",
+                        b"missing admin token",
+                    )
+                    .await;
+                }
+                Some(ref provided) if !ct_eq(provided.as_bytes(), expected.expose().as_bytes()) => {
+                    return respond(
+                        &mut stream,
+                        "403 Forbidden",
+                        "text/plain",
+                        b"invalid admin token",
+                    )
+                    .await;
+                }
+                Some(_) => {}
+            }
+        }
+        let req: ReloadRequest = if body.is_empty() {
+            ReloadRequest {
+                release_tag: None,
+                download_url: None,
+            }
+        } else {
+            let Ok(parsed) = serde_json::from_slice(&body) else {
+                return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid reload json").await;
+            };
+            parsed
+        };
+        let Some(handler) = handlers.reload_handler else {
+            return respond(
+                &mut stream,
+                "501 Not Implemented",
+                "text/plain",
+                b"reload handler not configured",
+            )
+            .await;
+        };
+        match handler(req).await {
+            Ok(detail) => {
+                let out = serde_json::json!({ "reloading": true, "detail": detail }).to_string();
+                return respond(&mut stream, "202 Accepted", "application/json", out.as_bytes()).await;
+            }
+            Err(err) => {
+                let msg = format!("reload failed: {err}");
+                return respond(&mut stream, "500 Internal Server Error", "text/plain", msg.as_bytes()).await;
+            }
+        }
+    }
+
     if method == "POST" && path == "/v1/auth/exchange" {
         let Some(verifier) = handlers.account_verifier else {
             return respond(
@@ -637,10 +809,11 @@ async fn handle_request(
         const GRANT_TTL_SECS: u64 = 3600;
         let grant = signer.issue(&tenant_id, &req.provider, GRANT_TTL_SECS);
         let mut imported_providers = 0usize;
+        let mut stored_providers: Vec<String> = Vec::new();
+        let proxy_addr = proxy_endpoint
+            .strip_prefix("http://")
+            .unwrap_or(proxy_endpoint.as_str());
         if !req.credentials.is_empty() {
-            let proxy_addr = proxy_endpoint
-                .strip_prefix("http://")
-                .unwrap_or(proxy_endpoint.as_str());
             let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
                 return respond(&mut stream, "502 Bad Gateway", "text/plain", b"auth proxy unreachable").await;
             };
@@ -659,7 +832,38 @@ async fn handle_request(
             if !raw.starts_with("HTTP/1.1 200") {
                 return respond(&mut stream, "502 Bad Gateway", "text/plain", b"vault import failed").await;
             }
+            if let Some((_, body_str)) = raw.split_once("\r\n\r\n")
+                && let Ok(v) = serde_json::from_str::<serde_json::Value>(body_str)
+                && let Some(arr) = v["providers"].as_array()
+            {
+                stored_providers = arr
+                    .iter()
+                    .filter_map(|p| p.as_str().map(String::from))
+                    .collect();
+            }
             imported_providers = req.credentials.len();
+        } else if let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await {
+            let http_req = format!(
+                "GET /v1/vault/providers HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\nConnection: close\r\n\r\n",
+                GRANT_HEADER,
+                grant.expose()
+            );
+            if proxy_sock.write_all(http_req.as_bytes()).await.is_ok()
+                && proxy_sock.flush().await.is_ok()
+            {
+                let mut raw = String::new();
+                if proxy_sock.read_to_string(&mut raw).await.is_ok()
+                    && raw.starts_with("HTTP/1.1 200")
+                    && let Some((_, body_str)) = raw.split_once("\r\n\r\n")
+                    && let Ok(v) = serde_json::from_str::<serde_json::Value>(body_str)
+                    && let Some(arr) = v["providers"].as_array()
+                {
+                    stored_providers = arr
+                        .iter()
+                        .filter_map(|p| p.as_str().map(String::from))
+                        .collect();
+                }
+            }
         }
         metrics
             .lock()
@@ -672,6 +876,7 @@ async fn handle_request(
             "grant": grant.expose(),
             "expires_in": GRANT_TTL_SECS,
             "imported_providers": imported_providers,
+            "stored_providers": stored_providers,
         })
         .to_string();
         return respond(&mut stream, "200 OK", "application/json", out.as_bytes()).await;
@@ -847,6 +1052,21 @@ async fn handle_live_turn(
         m.total_turns += 1;
     }
 
+    // Persist an in-flight checkpoint before executing so a binary reload or
+    // crash can auto-resume this turn on startup (matching local Jcode reload).
+    let cp_rel = format!("sessions/{session_id}.checkpoint.json");
+    let inflight_cp = TurnCheckpoint {
+        tenant_id: ctx.tenant_id.as_key().to_string(),
+        session_id: session_id.to_string(),
+        prompt: req.prompt.clone(),
+        provider: req.provider.clone(),
+        in_flight: true,
+        updated_at_unix_s: now_unix_s(),
+    };
+    if let Ok(cp_bytes) = serde_json::to_vec(&inflight_cp) {
+        let _ = ctx.store.write_scoped(&cp_rel, &cp_bytes);
+    }
+
     let outcome: std::result::Result<String, (String, String)> = if let Some(executor) = turn_executor {
         match executor(ctx.clone(), session_id.to_string(), req.clone()).await {
             Ok(result) => Ok(result.response),
@@ -948,6 +1168,16 @@ async fn handle_live_turn(
     });
     let serialized = serde_json::to_vec(&transcript)?;
     ctx.store.write_scoped(&rel, &serialized)?;
+
+    // Mark checkpoint completed now that the turn result is durably stored.
+    let done_cp = TurnCheckpoint {
+        in_flight: false,
+        updated_at_unix_s: now_unix_s(),
+        ..inflight_cp
+    };
+    if let Ok(cp_bytes) = serde_json::to_vec(&done_cp) {
+        let _ = ctx.store.write_scoped(&cp_rel, &cp_bytes);
+    }
 
     let out = serde_json::json!({
         "session_id": session_id,
@@ -1157,6 +1387,7 @@ mod tests {
                 turn_executor: Some(exec),
                 worker_attach: None,
                 account_verifier: None,
+                reload_handler: None,
                 admin_token: Some(SecretString::new("super-secret-admin")),
                 max_turns_per_minute: Some(2),
             },
@@ -1323,5 +1554,111 @@ mod tests {
         )
         .await;
         assert!(turn.contains("200 OK") && turn.contains("Bearer ALICE_BYOK_KEY"), "{turn}");
+    }
+
+    #[tokio::test]
+    async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let signer = TenantGrantSigner::new(SecretString::new("reload-test-key"));
+        let tenant = TenantId::remote("alice-resume").unwrap();
+
+        // 1. Seed an interrupted in-flight checkpoint left by a previous binary before reload.
+        let grant = signer.issue(&tenant, "anthropic", 60);
+        let ctx = TenantContext::remote(
+            tenant.clone(),
+            dir.path(),
+            "http://127.0.0.1:8787".to_string(),
+            grant.clone(),
+        )
+        .unwrap();
+        let cp = TurnCheckpoint {
+            tenant_id: tenant.as_key().to_string(),
+            session_id: "s-interrupted".to_string(),
+            prompt: "finish refactor".to_string(),
+            provider: "anthropic".to_string(),
+            in_flight: true,
+            updated_at_unix_s: now_unix_s(),
+        };
+        ctx.store
+            .write_scoped(
+                "sessions/s-interrupted.checkpoint.json",
+                &serde_json::to_vec(&cp).unwrap(),
+            )
+            .unwrap();
+
+        // 2. Boot the new gateway generation; it should detect & resume the checkpoint automatically.
+        let exec: TurnExecutor = Arc::new(|_ctx, sid, req| {
+            Box::pin(async move {
+                Ok(TurnResult {
+                    response: format!("resumed:{sid}:{}", req.prompt),
+                })
+            })
+        });
+        let reload: ReloadHandler = Arc::new(|req| {
+            Box::pin(async move {
+                Ok(format!(
+                    "triggered reload for {}",
+                    req.release_tag.unwrap_or_else(|| "latest".to_string())
+                ))
+            })
+        });
+        let gw = ServerlessGateway::start_with_handlers(
+            "127.0.0.1:0".parse().unwrap(),
+            dir.path().to_path_buf(),
+            "http://127.0.0.1:8787".to_string(),
+            signer,
+            GatewayHandlers {
+                turn_executor: Some(exec),
+                reload_handler: Some(reload),
+                admin_token: Some(SecretString::new("release-hook-secret")),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        // Wait briefly for the background boot-resume task to finish.
+        for _ in 0..40 {
+            if let Ok(raw) = ctx.store.read_scoped("sessions/s-interrupted.json")
+                && String::from_utf8_lossy(&raw).contains("resumed:s-interrupted:finish refactor")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let saved = String::from_utf8(
+            ctx.store
+                .read_scoped("sessions/s-interrupted.json")
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(saved.contains("resumed:s-interrupted:finish refactor"), "{saved}");
+
+        // Checkpoint should now be cleared (in_flight == false).
+        let cleared: TurnCheckpoint = serde_json::from_slice(
+            &ctx.store
+                .read_scoped("sessions/s-interrupted.checkpoint.json")
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!cleared.in_flight);
+
+        // 3. Event-driven POST /v1/admin/reload rejects unauth (401) and accepts valid admin token (202).
+        let unauth = http_call(gw.addr(), "POST", "/v1/admin/reload", None, r#"{"release_tag":"v1.2.0"}"#).await;
+        assert!(unauth.contains("401 Unauthorized"), "{unauth}");
+
+        let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
+        let body = r#"{"release_tag":"v1.2.0"}"#;
+        let req = format!(
+            "POST /v1/admin/reload HTTP/1.1\r\nHost: localhost\r\n{ADMIN_TOKEN_HEADER}: release-hook-secret\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        sock.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = String::new();
+        sock.read_to_string(&mut resp).await.unwrap();
+        assert!(
+            resp.contains("202 Accepted") && resp.contains("triggered reload for v1.2.0"),
+            "{resp}"
+        );
     }
 }

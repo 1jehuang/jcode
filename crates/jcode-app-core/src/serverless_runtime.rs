@@ -70,6 +70,269 @@ pub async fn serverless_registry(provider: Arc<dyn Provider>) -> Registry {
     registry
 }
 
+/// Per-tenant BYOK provider that resolves the caller's own credential from the
+/// out-of-process `jcode-auth-proxy` on each turn and calls the upstream model
+/// API directly. The shared runtime holds ZERO static provider credentials.
+struct ByokTenantProvider {
+    proxy_endpoint: String,
+    grant: String,
+    provider_name: String,
+    client: reqwest::Client,
+}
+
+impl ByokTenantProvider {
+    async fn fetch_secret(&self) -> Result<String> {
+        let url = format!(
+            "{}/v1/vault/credential",
+            self.proxy_endpoint.trim_end_matches('/')
+        );
+        let resp = self
+            .client
+            .get(&url)
+            .header(jcode_serverless::auth_proxy::GRANT_HEADER, &self.grant)
+            .header(
+                jcode_serverless::auth_proxy::PROVIDER_HEADER,
+                &self.provider_name,
+            )
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("auth proxy unreachable: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            anyhow::bail!(
+                "no BYOK credential in AuthProxy for provider `{}` ({status}): {}",
+                self.provider_name,
+                body.trim()
+            );
+        }
+        let val: serde_json::Value = resp.json().await?;
+        val["secret"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| anyhow::anyhow!("malformed AuthProxy credential response"))
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for ByokTenantProvider {
+    async fn complete(
+        &self,
+        messages: &[crate::message::Message],
+        tools: &[crate::message::ToolDefinition],
+        system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<crate::provider::EventStream> {
+        use crate::message::{ContentBlock, Role, StreamEvent};
+        let secret = self.fetch_secret().await?;
+
+        if self.provider_name.eq_ignore_ascii_case("openai") {
+            let mut api_msgs = Vec::new();
+            if !system.trim().is_empty() {
+                api_msgs.push(serde_json::json!({"role": "system", "content": system}));
+            }
+            for m in messages {
+                let role = match m.role {
+                    Role::User => "user",
+                    Role::Assistant => "assistant",
+                };
+                let text = m
+                    .content
+                    .iter()
+                    .filter_map(|b| match b {
+                        ContentBlock::Text { text, .. } => Some(text.as_str()),
+                        ContentBlock::ToolResult { content, .. } => Some(content.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !text.is_empty() {
+                    api_msgs.push(serde_json::json!({"role": role, "content": text}));
+                }
+            }
+            let body = serde_json::json!({
+                "model": std::env::var("JCODE_SERVERLESS_OPENAI_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_string()),
+                "messages": api_msgs,
+            });
+            let resp = self
+                .client
+                .post("https://api.openai.com/v1/chat/completions")
+                .bearer_auth(&secret)
+                .json(&body)
+                .send()
+                .await?;
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let txt = resp.text().await.unwrap_or_default();
+                anyhow::bail!("OpenAI BYOK error ({status}): {}", txt.trim());
+            }
+            let val: serde_json::Value = resp.json().await?;
+            let text = val["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let events: Vec<Result<StreamEvent>> = vec![
+                Ok(StreamEvent::TextDelta(text)),
+                Ok(StreamEvent::MessageEnd {
+                    stop_reason: Some("end_turn".to_string()),
+                }),
+            ];
+            return Ok(Box::pin(futures::stream::iter(events)));
+        }
+
+        // Default: Anthropic Messages API (supports both Claude OAuth `sk-ant-oat*` and API keys).
+        let is_oauth = secret.starts_with("sk-ant-oat");
+        let mut api_msgs = Vec::new();
+        for m in messages {
+            let role = match m.role {
+                Role::User => "user",
+                Role::Assistant => "assistant",
+            };
+            let mut blocks = Vec::new();
+            for b in &m.content {
+                match b {
+                    ContentBlock::Text { text, .. } if !text.is_empty() => {
+                        blocks.push(serde_json::json!({"type": "text", "text": text}));
+                    }
+                    ContentBlock::ToolUse { id, name, input, .. } => {
+                        blocks.push(serde_json::json!({
+                            "type": "tool_use",
+                            "id": id,
+                            "name": name,
+                            "input": input,
+                        }));
+                    }
+                    ContentBlock::ToolResult {
+                        tool_use_id,
+                        content,
+                        is_error,
+                    } => {
+                        blocks.push(serde_json::json!({
+                            "type": "tool_result",
+                            "tool_use_id": tool_use_id,
+                            "content": content,
+                            "is_error": is_error.unwrap_or(false),
+                        }));
+                    }
+                    _ => {}
+                }
+            }
+            if !blocks.is_empty() {
+                api_msgs.push(serde_json::json!({"role": role, "content": blocks}));
+            }
+        }
+
+        let mut system_blocks = Vec::new();
+        if is_oauth {
+            system_blocks.push(serde_json::json!({
+                "type": "text",
+                "text": "cc_version=2.1.280; cc_entrypoint=sdk-cli; cch=33f85;"
+            }));
+        }
+        if !system.trim().is_empty() {
+            system_blocks.push(serde_json::json!({"type": "text", "text": system}));
+        }
+
+        let api_tools: Vec<serde_json::Value> = tools
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "input_schema": t.input_schema,
+                })
+            })
+            .collect();
+
+        let model = std::env::var("JCODE_SERVERLESS_ANTHROPIC_MODEL")
+            .unwrap_or_else(|_| "claude-sonnet-4-6".to_string());
+        let mut payload = serde_json::json!({
+            "model": model,
+            "max_tokens": 4096,
+            "system": system_blocks,
+            "messages": api_msgs,
+        });
+        if !api_tools.is_empty() {
+            payload["tools"] = serde_json::Value::Array(api_tools);
+        }
+
+        let mut req = self
+            .client
+            .post("https://api.anthropic.com/v1/messages")
+            .header("anthropic-version", "2023-06-01")
+            .json(&payload);
+        if is_oauth {
+            req = req
+                .bearer_auth(&secret)
+                .header("anthropic-beta", "oauth-2025-04-20");
+        } else {
+            req = req.header("x-api-key", &secret);
+        }
+        let resp = req.send().await?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            anyhow::bail!("Anthropic BYOK error ({status}): {}", txt.trim());
+        }
+        let val: serde_json::Value = resp.json().await?;
+        let mut events: Vec<Result<StreamEvent>> = Vec::new();
+        if let Some(arr) = val["content"].as_array() {
+            for item in arr {
+                match item["type"].as_str() {
+                    Some("text") => {
+                        if let Some(t) = item["text"].as_str() {
+                            events.push(Ok(StreamEvent::TextDelta(t.to_string())));
+                        }
+                    }
+                    Some("tool_use") => {
+                        let id = item["id"].as_str().unwrap_or("tool_1").to_string();
+                        let name = item["name"].as_str().unwrap_or("").to_string();
+                        let input = item["input"].to_string();
+                        events.push(Ok(StreamEvent::ToolUseStart { id, name }));
+                        events.push(Ok(StreamEvent::ToolInputDelta(input)));
+                        events.push(Ok(StreamEvent::ToolUseEnd));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let stop_reason = val["stop_reason"].as_str().map(String::from);
+        events.push(Ok(StreamEvent::MessageEnd { stop_reason }));
+        Ok(Box::pin(futures::stream::iter(events)))
+    }
+
+    fn name(&self) -> &str {
+        "serverless-byok"
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self {
+            proxy_endpoint: self.proxy_endpoint.clone(),
+            grant: self.grant.clone(),
+            provider_name: self.provider_name.clone(),
+            client: self.client.clone(),
+        })
+    }
+}
+
+/// Default multi-tenant `ProviderFactory` that executes every turn strictly
+/// using the tenant's own BYOK credential from `jcode-auth-proxy`.
+pub fn byok_provider_factory() -> ProviderFactory {
+    let client = reqwest::Client::new();
+    Arc::new(move |ctx, provider_name| {
+        let jcode_serverless::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport
+        else {
+            anyhow::bail!("serverless turn missing AuthProxy transport");
+        };
+        Ok(Arc::new(ByokTenantProvider {
+            proxy_endpoint: endpoint.clone(),
+            grant: grant.expose().to_string(),
+            provider_name: provider_name.to_string(),
+            client: client.clone(),
+        }))
+    })
+}
+
 /// Start a `ServerlessGateway` backed by the real `Agent` loop and
 /// reverse-connected `remote_exec` workers.
 pub async fn start_agent_gateway(
@@ -112,6 +375,27 @@ pub async fn start_agent_gateway(
         .filter(|s| !s.trim().is_empty())
         .map(jcode_serverless::SecretString::new);
 
+    let reload_handler: Option<jcode_serverless::gateway::ReloadHandler> =
+        std::env::var("JCODE_RELOAD_CMD")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(|cmd| -> jcode_serverless::gateway::ReloadHandler {
+                Arc::new(move |req| {
+                    let cmd = cmd.clone();
+                    Box::pin(async move {
+                        let tag = req.release_tag.unwrap_or_else(|| "latest".to_string());
+                        let url = req.download_url.unwrap_or_default();
+                        tokio::process::Command::new("sh")
+                            .arg("-c")
+                            .arg(&cmd)
+                            .env("JCODE_RELEASE_TAG", &tag)
+                            .env("JCODE_RELEASE_URL", &url)
+                            .spawn()?;
+                        Ok(format!("spawned reload command for release `{tag}`"))
+                    })
+                })
+            });
+
     ServerlessGateway::start_with_handlers(
         bind_addr,
         storage_root,
@@ -121,6 +405,7 @@ pub async fn start_agent_gateway(
             turn_executor: Some(turn_executor),
             worker_attach: Some(worker_attach),
             account_verifier: Some(jcode_account_verifier()),
+            reload_handler,
             admin_token,
             max_turns_per_minute: None,
         },
