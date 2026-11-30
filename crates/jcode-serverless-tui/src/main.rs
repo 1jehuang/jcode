@@ -12,7 +12,7 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use jcode_serverless::gateway::{
-    GatewayStatusSnapshot, HostResources, TurnSnapshot, WorkerSnapshot,
+    ConnectedClientSnapshot, GatewayStatusSnapshot, HostResources, TurnSnapshot, WorkerSnapshot,
 };
 use ratatui::backend::TestBackend;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -46,7 +46,7 @@ impl Panel {
 
     pub fn tabs(self) -> &'static [&'static str] {
         match self {
-            Self::Workers => &["Workers", "Tenants"],
+            Self::Workers => &["Clients", "Workers", "Tenants"],
             Self::Turns => &["Turns", "Latency"],
             Self::Runtime => &["AWS Host", "Auth Proxy", "Endpoints"],
         }
@@ -310,6 +310,22 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
             disk_total_gb: 7.7,
             load_1m: 0.08,
         }),
+        connected_clients: vec![
+            ConnectedClientSnapshot {
+                id: "client-1".to_string(),
+                kind: "tui-client".to_string(),
+                tenant_id: "jeremy".to_string(),
+                session_id: "sess_jcode_main".to_string(),
+                detail: "/tmp/jcode-runtime-1.sock".to_string(),
+            },
+            ConnectedClientSnapshot {
+                id: "worker:sess_jcode_main".to_string(),
+                kind: "exec-worker".to_string(),
+                tenant_id: "jeremy".to_string(),
+                session_id: "sess_jcode_main".to_string(),
+                detail: "/home/jeremy/jcode".to_string(),
+            },
+        ],
     }
 }
 
@@ -449,8 +465,10 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
         };
         row2.push(s("uptime ", MUTED));
         row2.push(bold(fmt_uptime(snap.uptime_secs), INK));
+        row2.push(s("  ·  clients ", MUTED));
+        row2.push(bold(snap.connected_clients.len().to_string(), GOOD));
         row2.push(s("  ·  workers ", MUTED));
-        row2.push(bold(snap.active_workers.len().to_string(), GOOD));
+        row2.push(bold(snap.active_workers.len().to_string(), ACCENT));
         row2.push(s("  ·  active turns ", MUTED));
         row2.push(bold(snap.active_turns.to_string(), ACCENT));
         row2.push(s("  ·  tenants ", MUTED));
@@ -484,6 +502,35 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
     };
 
     if tab == 0 {
+        lines.push(fit_line(
+            vec![bold("STATUS  KIND         TENANT       SESSION          TARGET", HEADER)],
+            w,
+        ));
+        if snap.connected_clients.is_empty() {
+            lines.push(fit_line(vec![s("No clients connected.", MUTED)], w));
+        } else {
+            let selected = cursor.min(snap.connected_clients.len().saturating_sub(1));
+            for (idx, client) in snap.connected_clients.iter().enumerate() {
+                let mut row: Spans = Vec::new();
+                row.extend(pill("live ", Tone::Ok));
+                row.push(s(
+                    format!(
+                        " {:<12} {:<12} {:<16} ",
+                        clip_str(&client.kind, 12),
+                        clip_str(&client.tenant_id, 12),
+                        clip_str(&client.session_id, 16)
+                    ),
+                    INK,
+                ));
+                row.push(s(client.detail.clone(), MUTED));
+                let mut line = fit_line(row, w);
+                if focused && idx == selected {
+                    line = line.style(Style::default().bg(SELECTION));
+                }
+                lines.push(line);
+            }
+        }
+    } else if tab == 1 {
         lines.push(fit_line(
             vec![bold("STATUS  TENANT       SESSION          WORKDIR", HEADER)],
             w,
