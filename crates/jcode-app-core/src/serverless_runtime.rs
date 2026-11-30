@@ -194,7 +194,9 @@ impl Provider for ByokTenantProvider {
                     ContentBlock::Text { text, .. } if !text.is_empty() => {
                         blocks.push(serde_json::json!({"type": "text", "text": text}));
                     }
-                    ContentBlock::ToolUse { id, name, input, .. } => {
+                    ContentBlock::ToolUse {
+                        id, name, input, ..
+                    } => {
                         blocks.push(serde_json::json!({
                             "type": "tool_use",
                             "id": id,
