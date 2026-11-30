@@ -16,6 +16,7 @@
 # └── scripts/architecture/scope.py
 # Inbound consuming file tree:
 # scripts/architecture/check.py
+# ├── .github/workflows/architecture.yml
 # └── scripts/test_architecture.py
 import argparse
 import json
@@ -35,6 +36,15 @@ def check(root: Path, ownership: dict, ledger: dict, paths=None, boundaries=None
         files = {}
     for record in records:
         path = record['path']
+        override = files.get(path)
+        if isinstance(override, dict) and 'classification' in override:
+            if (override.get('classification') != 'code' or override.get('language') != 'yaml'
+                    or not path.startswith('.github/workflows/') or not path.endswith(('.yml', '.yaml'))
+                    or override.get('kind') != 'first-party'):
+                errors.append(f'{path}: invalid explicit workflow classification')
+                schema_errors.append(f'{path}: invalid explicit workflow classification')
+            elif 'error' not in record:
+                record.update(classification='code', language='yaml', classification_evidence='reviewed ownership workflow override')
         if 'error' in record:
             errors.append(f"{path}: {record['error']}")
         if record['classification'] == 'unknown':

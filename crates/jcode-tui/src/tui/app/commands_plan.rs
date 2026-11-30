@@ -34,7 +34,7 @@ pub(super) fn build_plan_prompt(goal: Option<&str>) -> String {
         "You are entering planning mode.\n\
 \n\
 {}\
-Your job is to produce a clear, concrete, actionable plan. Do NOT implement anything yet: do not edit files, write patches, or change git state. You may freely read, search, run read-only commands, and analyze the codebase so the plan is grounded in how things actually work.\n\
+Your job is to produce a clear, concrete, actionable plan. Do NOT implement anything yet: do not edit files, write patches, or change git state. You may read and search through the admitted inspection tools. Arbitrary shell commands and external effects are blocked by session policy.\n\
 \n\
 When the plan is ready, present it directly in your reply inside a fenced code block whose language is `plan` (```plan ... ```). The UI renders that block as a dedicated plan card. Structure the plan inside the block with these sections: a top-level `# <short plan title>` heading, then Goal, Scope / affected areas, Approach (concrete ordered steps), Validation (how each part will be verified), and Open questions / decisions.\n\
 \n\
@@ -62,6 +62,25 @@ pub(super) fn plan_launch_notice(goal: Option<&str>, interrupted: bool) -> Strin
 }
 
 pub(super) fn handle_plan_command_local(app: &mut App, command: PlanCommand) {
+    use crate::tool::policy::{self, SessionExecutionMode};
+    if app.provider.handles_tools_internally() {
+        app.push_display_message(DisplayMessage::error("Planning mode is unsupported by this provider's native tools. Select a provider whose tools run through Jcode."));
+        return;
+    }
+    match app.session.set_planning_mode_persisted(true) {
+        Ok(outcome) => {
+            policy::set_session_execution_mode(&app.session.id, SessionExecutionMode::Planning);
+            if let Some(warning) = outcome.maintenance_warning() {
+                app.push_display_message(DisplayMessage::system(warning.to_string()));
+            }
+        }
+        Err(error) => {
+            app.push_display_message(DisplayMessage::error(format!(
+                "Planning mode could not be saved: {error}"
+            )));
+            return;
+        }
+    }
     let prompt = build_plan_prompt(command.goal.as_deref());
     if app.is_processing {
         interrupt_and_queue_synthetic_message(

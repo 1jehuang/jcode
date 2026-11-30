@@ -1,3 +1,7 @@
+// Purpose: verify native catalog, subscription, and route availability behavior.
+// Inbound: hermetic provider regression suite.
+// Outbound: scoped caches, isolated fixture storage, and route builders.
+
 #[test]
 fn test_openai_provider_unavailability_is_scoped_per_account() {
     let _guard = crate::storage::lock_test_env();
@@ -148,12 +152,15 @@ fn test_anthropic_live_catalog_replaces_static_fallback_list() {
     // alias). The id must carry no parseable version, because any versioned
     // Claude id is now classified statically (>=5.0 => native 1M, which
     // deliberately gets no redundant [1m] alias).
-    populate_context_limits(
+    let scope = anthropic_catalog_scope_for_route(true);
+    populate_context_limits_for_scope(
+        "claude",
+        &scope,
         [("claude-nebula-preview".to_string(), 1_048_576)]
             .into_iter()
             .collect(),
     );
-    populate_anthropic_models(vec!["claude-nebula-preview".to_string()]);
+    populate_anthropic_models_for_scope(&scope, vec!["claude-nebula-preview".to_string()]);
     let models = known_anthropic_model_ids();
 
     assert_eq!(
@@ -172,12 +179,12 @@ fn test_openai_model_catalog_hydrates_from_disk_cache() {
     with_clean_provider_test_env(|| {
         crate::auth::codex::set_active_account_override(Some("disk-openai".to_string()));
         persist_openai_model_catalog(&OpenAIModelCatalog {
-            available_models: vec!["openai-disk-only-model".to_string()],
-            context_limits: [("openai-disk-only-model".to_string(), 424_242)]
+            available_models: vec!["gpt-disk-only-model".to_string()],
+            context_limits: [("gpt-disk-only-model".to_string(), 424_242)]
                 .into_iter()
                 .collect(),
             reasoning_efforts: [(
-                "openai-disk-only-model".to_string(),
+                "gpt-disk-only-model".to_string(),
                 vec!["low".to_string(), "max".to_string()],
             )]
             .into_iter()
@@ -187,15 +194,15 @@ fn test_openai_model_catalog_hydrates_from_disk_cache() {
 
         assert_eq!(
             cached_openai_model_ids(),
-            Some(vec!["openai-disk-only-model".to_string()])
+            Some(vec!["gpt-disk-only-model".to_string()])
         );
         assert_eq!(
-            context_limit_for_model("openai-disk-only-model"),
+            context_limit_for_model("gpt-disk-only-model"),
             Some(424_242)
         );
         assert_eq!(
             cached_openai_reasoning_efforts()
-                .and_then(|efforts| efforts.get("openai-disk-only-model").cloned()),
+                .and_then(|efforts| efforts.get("gpt-disk-only-model").cloned()),
             Some(vec!["low".to_string(), "max".to_string()])
         );
 
@@ -552,6 +559,40 @@ fn test_anthropic_catalog_scopes_isolate_routes_accounts_and_api_keys() {
         crate::auth::claude::set_active_account_override(Some("catalog-oauth-a".into()));
         let api = anthropic_catalog_scope_for_route(false);
         let oauth = anthropic_catalog_scope_for_route(true);
+        let endpoint_vars = ["JCODE_ANTHROPIC_API_BASE", "ANTHROPIC_BASE_URL"];
+        let saved = endpoint_vars.map(|key| (key, std::env::var_os(key)));
+        crate::env::set_var("JCODE_ANTHROPIC_API_BASE", "http://127.0.0.1:32011/v1");
+        let gateway_a = anthropic_catalog_scope_for_route(false);
+        let future = models::parse_anthropic_model_catalog(&serde_json::json!({
+            "data": [{"type": "model", "id": "claude-endpoint-future-2099", "display_name": "Future", "created_at": "2099-01-01T00:00:00Z"}],
+            "has_more": false
+        }));
+        populate_anthropic_models_for_scope(&gateway_a, future.available_models);
+        let mut auth = crate::auth::AuthStatus::default();
+        auth.anthropic.has_api_key = true;
+        let mut routes = Vec::new();
+        append_simplified_anthropic_model_routes(&mut routes, "claude-endpoint-future-2099", &auth);
+        assert!(routes[0].available);
+        assert!(
+            models::known_anthropic_model_ids()
+                .contains(&"claude-endpoint-future-2099".to_string())
+        );
+        crate::env::set_var("JCODE_ANTHROPIC_API_BASE", "http://127.0.0.1:32012/v1");
+        assert_ne!(anthropic_catalog_scope_for_route(false), gateway_a);
+        routes.clear();
+        append_simplified_anthropic_model_routes(&mut routes, "claude-endpoint-future-2099", &auth);
+        assert!(!routes[0].available);
+        assert!(
+            !models::known_anthropic_model_ids()
+                .contains(&"claude-endpoint-future-2099".to_string())
+        );
+        for (key, value) in saved {
+            match value {
+                Some(value) => crate::env::set_var(key, value),
+                None => crate::env::remove_var(key),
+            }
+        }
+        assert_eq!(anthropic_catalog_scope_for_route(false), api);
         assert_ne!(api, oauth);
         assert!(!api.contains("catalog-key-a"));
         populate_anthropic_models_for_scope(&api, vec!["claude-api-exclusive".into()]);
@@ -905,7 +946,6 @@ fn test_clear_all_provider_unavailability_also_clears_claude_marker() {
         "stale Claude marker survived: {leftover:?}"
     );
 }
-
 
 #[test]
 fn test_jcode_provider_model_switch_does_not_require_openrouter_key() {

@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "files": {
+    "src/cli/acp/session_wire.rs": {
+      "owner": "phase04-extensions", "kind": "first-party", "role": "ACP daemon framing and writes", "build_identity": "jcode", "reusable": true,
+      "purpose": "Own ACP daemon session framing and bounded request writes.", "invariants": "Partial incoming frames and deferred events survive cancelled control waits.",
+      "public_api": ["DaemonSession wire methods"], "tests": ["src/cli/acp/control_tests.rs", "src/cli/acp/control_edge_tests.rs"], "registrations": [],
+      "outbound": [
+        {"target": "src/cli/acp.rs", "kind": "static", "usage": "runtime", "evidence": "DaemonSession and protocol framing types"},
+        {"target": "src/cli/acp/control.rs", "kind": "static", "usage": "runtime", "evidence": "CONTROL_TIMEOUT"},
+        {"target": "src/cli/commands.rs", "kind": "static", "usage": "runtime", "evidence": "unwrap_turn_event"},
+        {"target": "crates/jcode-base/src/skill.rs", "kind": "static", "usage": "runtime", "evidence": "SkillRegistry loading for session working directory"},
+        {"target": "external: anyhow", "kind": "static", "usage": "runtime", "evidence": "framing and deadline errors"},
+        {"target": "external: serde_json", "kind": "static", "usage": "runtime", "evidence": "request/event JSON"},
+        {"target": "external: std", "kind": "static", "usage": "runtime", "evidence": "collections, atomics, paths and mutex"},
+        {"target": "external: tokio", "kind": "static", "usage": "runtime", "evidence": "wire buffering and deadline IO"}
+      ]
+    },
+    "src/cli/acp/control_routes.rs": {
+      "owner": "phase04-extensions", "kind": "first-party", "role": "ACP control protocol route matching", "build_identity": "jcode", "reusable": true,
+      "purpose": "Route ACP daemon control requests through the bounded reply matcher.", "invariants": "Only matching replies mutate control state and rejected routes preserve prior selection.",
+      "public_api": ["request_history", "request_model_catalog", "set_session_model", "wait_for_done", "wait_for_model_changed", "wait_for_effort_changed"], "tests": ["src/cli/acp/control_tests.rs", "src/cli/acp/control_dispatch_tests.rs"], "registrations": [],
+      "outbound": [
+        {"target": "src/cli/acp.rs", "kind": "static", "usage": "runtime", "evidence": "DaemonSession and ServerEvent contracts"},
+        {"target": "src/cli/acp/control.rs", "kind": "static", "usage": "runtime", "evidence": "bounded control wait"},
+        {"target": "src/cli/acp/session_wire.rs", "kind": "static", "usage": "runtime", "evidence": "request IDs and send framing"},
+        {"target": "external: anyhow", "kind": "static", "usage": "runtime", "evidence": "control failure propagation"}
+      ]
+    },
+    "src/cli/acp/control.rs": {
+      "owner": "phase04-extensions", "kind": "first-party", "role": "bounded ACP control reply lifecycle", "build_identity": "jcode", "reusable": true,
+      "purpose": "Bound ACP control replies and preserve unrelated daemon events.", "invariants": "Deferred events survive cancellation and prompt admission is released on every exit.",
+      "public_api": ["CONTROL_TIMEOUT", "wait", "PromptGuard"], "tests": ["src/cli/acp/control_tests.rs", "src/cli/acp/control_edge_tests.rs", "src/cli/acp/control_dispatch_tests.rs"], "registrations": [],
+      "outbound": [
+        {"target": "src/cli/acp.rs", "kind": "static", "usage": "runtime", "evidence": "super DaemonSession, ServerEvent, Arc, Ordering and Result"},
+        {"target": "external: anyhow", "kind": "static", "usage": "runtime", "evidence": "bail and context control failure"},
+        {"target": "external: std", "kind": "static", "usage": "runtime", "evidence": "VecDeque and Duration"},
+        {"target": "external: tokio", "kind": "static", "usage": "runtime", "evidence": "timeouts, pin and select"}
+      ]
+    },
+    "src/cli/acp/control_tests.rs": {
+      "owner": "phase04-extensions", "kind": "first-party", "role": "ACP cancellation and cleanup regression fixtures", "build_identity": "jcode", "reusable": false,
+      "purpose": "Exercise ACP control cancellation, event preservation and output cleanup.", "invariants": "Protocol fixtures use private streams and never contact a daemon or provider.",
+      "public_api": [], "tests": ["src/cli/acp/control_tests.rs"], "registrations": [],
+      "outbound": [
+        {"target": "src/cli/acp.rs", "kind": "static", "usage": "test", "evidence": "super ACP daemon session fixtures"},
+        {"target": "src/cli/acp/control.rs", "kind": "static", "usage": "test", "evidence": "control wait and PromptGuard"},
+        {"target": "crates/jcode-base/src/transport/mod.rs", "kind": "static", "usage": "test", "evidence": "private transport fixture streams"},
+        {"target": "external: std", "kind": "static", "usage": "test", "evidence": "Duration and fixture synchronization"},
+        {"target": "external: serde_json", "kind": "static", "usage": "test", "evidence": "protocol frame JSON"},
+        {"target": "external: tokio", "kind": "static", "usage": "test", "evidence": "async fixture runtime"}
+      ]
+    },
+    "src/cli/acp/control_edge_tests.rs": {
+      "owner": "phase04-extensions", "kind": "first-party", "role": "ACP frame close and recovery regressions", "build_identity": "jcode", "reusable": false,
+      "purpose": "Verify ACP control frame recovery and close semantics.", "invariants": "Fixtures use private daemon streams with no external effects.",
+      "public_api": [], "tests": ["src/cli/acp/control_edge_tests.rs"], "registrations": [],
+      "outbound": [
+        {"target": "src/cli/acp.rs", "kind": "static", "usage": "test", "evidence": "super daemon session fixture"},
+        {"target": "src/cli/acp/control.rs", "kind": "static", "usage": "test", "evidence": "control response handling"},
+        {"target": "crates/jcode-base/src/transport/mod.rs", "kind": "static", "usage": "test", "evidence": "private daemon stream"},
+        {"target": "external: std", "kind": "static", "usage": "test", "evidence": "Duration and fixture state"},
+        {"target": "external: serde_json", "kind": "static", "usage": "test", "evidence": "frame JSON serialization"},
+        {"target": "external: tokio", "kind": "static", "usage": "test", "evidence": "async frame fixture runtime"}
+      ]
+    },
+    "src/cli/acp/control_dispatch_tests.rs": {
+      "owner": "phase04-extensions", "kind": "first-party", "role": "ACP concurrent route lifecycle fixtures", "build_identity": "jcode", "reusable": false,
+      "purpose": "Exercise concurrent ACP control and cancellation dispatch.", "invariants": "Requests are serialized on private fixture streams without a live daemon.",
+      "public_api": [], "tests": ["src/cli/acp/control_dispatch_tests.rs"], "registrations": [],
+      "outbound": [
+        {"target": "src/cli/acp.rs", "kind": "static", "usage": "test", "evidence": "actual ACP dispatch and cancellation paths"},
+        {"target": "src/cli/acp/control.rs", "kind": "static", "usage": "test", "evidence": "control lifecycle through dispatcher"},
+        {"target": "crates/jcode-base/src/transport/mod.rs", "kind": "static", "usage": "test", "evidence": "private daemon transport fixture"},
+        {"target": "external: std", "kind": "static", "usage": "test", "evidence": "fixture state and environment"},
+        {"target": "external: serde_json", "kind": "static", "usage": "test", "evidence": "request/response JSON"},
+        {"target": "external: tokio", "kind": "static", "usage": "test", "evidence": "async control dispatch fixture runtime"}
+      ]
+    }
+  }
+}

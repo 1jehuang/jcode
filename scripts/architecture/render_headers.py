@@ -25,7 +25,9 @@ def render(text, path, node, consumers):
         if any(word in lines[end].lower() for word in ('copyright', 'license', 'spdx')):
             raise ValueError(path + ': preserve legal notices with manual header placement')
         end += 1
-    if lines and lines[0].startswith(('#!', '/*', '<!--')):
+    if lines and (lines[0].startswith(('/*', '<!--')) or
+                  (lines[0].startswith('#!') and not
+                   (path.endswith('.rs') and lines[0].startswith('#![')))):
         raise ValueError(path + ': unsupported leading material, place header manually')
     result = '\n'.join(prefix + line for line in headers.expected(path, node, consumers)) + '\n'
     return result + ''.join(lines[end:])

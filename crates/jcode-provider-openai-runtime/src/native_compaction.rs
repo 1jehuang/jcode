@@ -43,7 +43,11 @@ impl OpenAIProvider {
         let creds = self.credentials.read().await;
         let is_chatgpt_mode = Self::is_chatgpt_mode(&creds);
         let account_id = creds.account_id.clone();
-        let url = Self::responses_compact_url(&creds);
+        let url = if is_chatgpt_mode {
+            Self::responses_compact_url(&creds)
+        } else {
+            format!("{}/responses/compact", self.api_base.trim_end_matches('/'))
+        };
         drop(creds);
 
         let mut input = Vec::new();

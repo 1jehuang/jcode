@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "files": {
+    "crates/jcode-base/src/provider/models/catalog_metadata.rs": {
+      "owner":"phase08-provider-controls","kind":"first-party","role":"native catalog context metadata authority","build_identity":"jcode-base","reusable":true,
+      "purpose":"Resolve native context metadata only within its catalog credential and endpoint.","invariants":"Live native metadata never enters the unscoped configuration cache.",
+      "public_api":["populate_context_limits_for_scope","cached_context_limit_for_scope","context_limit_for_model_in_scope"],"tests":["crates/jcode-base/src/provider/models/catalog_metadata_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/provider/models/model_catalog_state.rs","kind":"static","usage":"runtime","evidence":"load_persisted_model_catalog_store snapshot fallback and normalize_model_id"},
+        {"target":"crates/jcode-base/src/provider/models/catalog_scope.rs","kind":"static","usage":"runtime","evidence":"current route credential and endpoint scope resolution"},
+        {"target":"crates/jcode-provider-core/src/models.rs","kind":"static","usage":"runtime","evidence":"context_limit_for_model_with_provider_and_cache static fallback"},
+        {"target":"crates/jcode-base/src/provider/models/catalog_metadata_tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) path tests module"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"LazyLock RwLock HashMap scope storage"}
+      ]
+    },
+    "crates/jcode-base/src/provider/models/catalog_metadata_tests.rs": {
+      "owner":"phase08-provider-controls","kind":"first-party","role":"scoped context metadata consumer regression","build_identity":"jcode-base","reusable":false,
+      "purpose":"Verify identical future model IDs cannot share context observations across endpoints or credentials.","invariants":"Fixtures use isolated settings and actual provider response schemas without external accounts.",
+      "public_api":[],"tests":["crates/jcode-base/src/provider/models/catalog_metadata_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/provider/models/catalog_metadata.rs","kind":"static","usage":"test","evidence":"scope publisher resolver and reset fixture"},
+        {"target":"crates/jcode-base/src/provider/models/catalog_scope.rs","kind":"static","usage":"test","evidence":"endpoint and credential scope constructors"},
+        {"target":"crates/jcode-base/src/provider/models_catalog.rs","kind":"static","usage":"test","evidence":"parse_openai_model_catalog parse_anthropic_model_catalog actual schemas"},
+        {"target":"crates/jcode-base/src/provider/models/model_catalog_state.rs","kind":"static","usage":"test","evidence":"persist model catalog for scope and reload metadata"},
+        {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"test","evidence":"lock_test_env isolated storage"},
+        {"target":"crates/jcode-base/src/env.rs","kind":"static","usage":"test","evidence":"set_var remove_var fixture restoration"},
+        {"target":"external: tempfile","kind":"static","usage":"test","evidence":"temporary settings directory"},
+        {"target":"external: serde_json","kind":"static","usage":"test","evidence":"json provider schema fixtures"},
+        {"target":"external: std","kind":"static","usage":"test","evidence":"environment restoration and HashMap limits"}
+      ]
+    },
+    "crates/jcode-base/src/provider/models/catalog_scope.rs": {
+      "owner":"phase08-provider-controls","kind":"first-party","role":"native endpoint and credential catalog scope","build_identity":"jcode-base","reusable":true,
+      "purpose":"Isolate native model catalogs by effective endpoint and credential route.","invariants":"Endpoint-unknown API snapshots are never reused and fixed production OAuth labels retain compatibility.",
+      "public_api":["openai_catalog_scope_for_endpoint","openai_catalog_scope_for_credential","anthropic_catalog_scope_for_endpoint","anthropic_catalog_scope_for_route"],"tests":["crates/jcode-base/src/provider/models/catalog_scope_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/auth/codex.rs","kind":"static","usage":"runtime","evidence":"active_account_label OAuth scope"},
+        {"target":"crates/jcode-base/src/auth/claude.rs","kind":"static","usage":"runtime","evidence":"active_account_label OAuth scope"},
+        {"target":"crates/jcode-base/src/provider/openai.rs","kind":"static","usage":"runtime","evidence":"resolve_api_base effective endpoint"},
+        {"target":"crates/jcode-base/src/provider/anthropic.rs","kind":"static","usage":"runtime","evidence":"load_anthropic_api_key credential route"},
+        {"target":"crates/jcode-base/src/provider_catalog.rs","kind":"static","usage":"runtime","evidence":"load_api_key_from_env_or_config native configured key"},
+        {"target":"crates/jcode-base/src/provider/models/catalog_scope_tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) path scope tests"},
+        {"target":"external: sha2","kind":"static","usage":"runtime","evidence":"SHA256 length framed route endpoint identity digest"},
+        {"target":"external: reqwest","kind":"static","usage":"runtime","evidence":"Url endpoint normalization"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"environment endpoint overrides"}
+      ]
+    },
+    "crates/jcode-provider-openai-runtime/src/transport_scope.rs": {
+      "owner":"phase08-provider-controls","kind":"first-party","role":"immutable endpoint transport task context","build_identity":"jcode-provider-openai-runtime","reusable":true,
+      "purpose":"Carry one provider's immutable Responses endpoint through asynchronous transport retries.","invariants":"Task-local scope wraps future polling and separately spawned prewarm tasks receive an explicit endpoint.",
+      "public_api":["with_api_base","api_base"],"tests":["crates/jcode-provider-openai-runtime/src/transport_scope_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-provider-openai-runtime/src/lib.rs","kind":"static","usage":"runtime","evidence":"OpenAIProvider::resolve_api_base fallback for legacy standalone helpers"},
+        {"target":"external: tokio","kind":"macro","usage":"runtime","evidence":"task_local endpoint scope across polling"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"Future output contract"}
+      ]
+    },
+    "crates/jcode-provider-openai-runtime/src/transport_scope_tests.rs": {
+      "owner":"phase08-provider-controls","kind":"first-party","role":"pinned transport and context integration fixture","build_identity":"jcode-provider-openai-runtime","reusable":false,
+      "purpose":"Prove native context consumers and Responses HTTP transport keep their creation endpoint.","invariants":"Delayed loopback SSE is drained after an environment change and new providers use the new endpoint.",
+      "public_api":[],"tests":["crates/jcode-provider-openai-runtime/src/transport_scope_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-provider-openai-runtime/src/lib.rs","kind":"static","usage":"test","evidence":"OpenAIProvider constructor catalog scope and endpoint helpers"},
+        {"target":"crates/jcode-provider-openai-runtime/src/openai_provider_impl.rs","kind":"static","usage":"test","evidence":"complete context_window fork_concrete actual consumers"},
+        {"target":"crates/jcode-provider-openai-runtime/src/transport_scope.rs","kind":"static","usage":"test","evidence":"pinned websocket URL check"},
+        {"target":"crates/jcode-base/src/provider/models/catalog_metadata.rs","kind":"static","usage":"test","evidence":"publish same future model different endpoint capacity"},
+        {"target":"crates/jcode-base/src/provider/models/model_catalog_state.rs","kind":"static","usage":"test","evidence":"populate_account_models_for_scope future model availability"},
+        {"target":"crates/jcode-base/src/env.rs","kind":"static","usage":"test","evidence":"isolated endpoint and home environment restoration"},
+        {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"test","evidence":"shared test environment lock"},
+        {"target":"external: tokio","kind":"static","usage":"test","evidence":"TcpListener delayed response and oneshot coordination"},
+        {"target":"external: tempfile","kind":"static","usage":"test","evidence":"temporary settings home"},
+        {"target":"external: std","kind":"static","usage":"test","evidence":"environment restoration and metadata map"}
+      ]
+    }
+  }
+}

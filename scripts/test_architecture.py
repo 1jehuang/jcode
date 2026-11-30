@@ -208,6 +208,15 @@ class ArchitectureTests(unittest.TestCase):
         self.assertEqual(unknown, [])
         self.assertEqual(len(rust_edges.verify(text, 'src/foo.rs', known, [])), 3)
 
+    def test_renderer_preserves_rust_inner_attribute(self):
+        text = '#![cfg_attr(test, allow(dead_code))]\nfn run() {}\n'
+        rendered = render_headers.render(text, 'a.rs', node(), [])
+        self.assertTrue(rendered.endswith(text))
+        self.assertEqual(headers.verify(rendered, 'rust', 'a.rs', node(), []), [])
+        self.assertEqual(render_headers.render(rendered, 'a.rs', node(), []), rendered)
+        with self.assertRaises(ValueError):
+            render_headers.render('#!/usr/bin/python3\npass\n', 'a.py', node(), [])
+
     def test_renderer_preserves_body_and_refuses_license(self):
         text = '//! Old reviewed prose\nfn run() {}\n'
         rendered = render_headers.render(text, 'a.rs', node(), [])
@@ -216,15 +225,49 @@ class ArchitectureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             render_headers.render('//! Copyright owner\nfn run() {}', 'a.rs', node(), [])
 
+    def test_declarations_and_test_edges_preserve_reference_graph(self):
+        declaration = {'target': 'child.rs', 'kind': 'declaration', 'usage': 'runtime',
+                       'relation': 'module-declaration', 'evidence': 'mod child;'}
+        files = {'lib.rs': node(outbound=[declaration]),
+                 'child.rs': node(outbound=[{'target': 'lib.rs', 'kind': 'static', 'usage': 'runtime'}])}
+        result = graph.analyze(files, {'reject_cycles': True})
+        self.assertEqual(result['cycles'], [])
+        self.assertEqual(result['references']['lib.rs'], ['child.rs'])
+        files['lib.rs']['outbound'][0] = dict(declaration, kind='static')
+        self.assertEqual(graph.analyze(files, {})['cycles'], [['child.rs', 'lib.rs']])
+        files['lib.rs']['outbound'][0] = dict(declaration, kind='static', usage='test')
+        self.assertEqual(graph.analyze(files, {})['cycles'], [])
+
+    def test_relative_rust_include_normalization(self):
+        targets, unresolved = rust_edges.resolve('include_str!("../../docs/input.json");',
+                                                 'src/child/tests.rs', {'docs/input.json'})
+        self.assertEqual(targets, ['docs/input.json'])
+        self.assertEqual(unresolved, [])
+        self.assertIsNone(rust_edges.normalize('../escape'))
+
+    def test_exact_workflow_override_and_invalid_masking(self):
+        path = '.github/workflows/fixture.yml'
+        record = node(classification='code', language='yaml')
+        self.put(path, source(path, record) + 'name: Fixture\n')
+        report = check.check(self.root, {'files': {path: record}}, {'files': {}})
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(report['files'][0]['classification'], 'code')
+        self.put('mystery.unknown', 'content')
+        report = check.check(self.root, {'files': {'mystery.unknown': record}}, {'files': {}})
+        self.assertTrue(any('invalid explicit workflow' in e for e in report['global_errors']))
+        self.assertTrue(any('unknown classification' in e for e in report['errors']))
+
     def test_repository_package_headers_and_imports(self):
         root = Path(__file__).resolve().parents[1]
         owners = manifest.load(root / 'architecture/module-ownership.json')
         paths = sorted(set(owners['files']) | set(inventory.tracked_paths(root)))
         # New files need not yet be staged by the integrating parent.
-        report = check.check(root, owners, {'version': 1, 'files': {}}, paths=paths)
+        ledger = manifest.load(root / 'architecture/extraction-decisions.json')
+        report = check.check(root, owners, ledger, paths=paths)
         owned = set(owners['files'])
         self.assertEqual([e for e in report['errors'] if e.split(': ', 1)[0] in owned], [])
-        self.assertTrue(all((r['physical_lines'] or 0) <= 500 for r in report['files'] if r['path'] in owned))
+        self.assertTrue(all((r['physical_lines'] or 0) <= 500 for r in report['files']
+                            if r['path'].startswith('scripts/architecture/') or r['path'] == 'scripts/test_architecture.py'))
 
 
 if __name__ == '__main__':

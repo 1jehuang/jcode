@@ -1699,9 +1699,15 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
         }
 
         if let Some(command) = app_mod::commands::parse_plan_command(trimmed) {
-            let prompt = app_mod::commands::build_plan_prompt(command.goal.as_deref());
             if app.is_processing {
                 remote.cancel_with_reason("slash_plan").await?;
+            }
+            if let Err(error) = remote.set_planning_mode_and_wait(true).await {
+                app.push_display_message(DisplayMessage::error(error.to_string()));
+                return Ok(());
+            }
+            let prompt = app_mod::commands::build_plan_prompt(command.goal.as_deref());
+            if app.is_processing {
                 app.set_status_notice("Interrupting for /plan...");
                 app.push_display_message(DisplayMessage::system(
                     app_mod::commands::plan_launch_notice(command.goal.as_deref(), true),

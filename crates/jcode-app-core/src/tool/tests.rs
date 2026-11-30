@@ -547,7 +547,7 @@ async fn registry_execute_pre_tool_hook_blocks_and_allows() {
     // jcode's own bookkeeping calls (the `/mcp` dialog, MCP status checks) are
     // not tool calls, so user hooks never see them.
     let internal = registry
-        .execute_internal("bash", serde_json::json!({"command": "echo secret"}), ctx())
+        .execute_mcp_management(crate::tool::policy::McpManagementAction::Inspect, ctx())
         .await;
 
     match prev {
@@ -562,7 +562,10 @@ async fn registry_execute_pre_tool_hook_blocks_and_allows() {
         "hook stderr should surface in the error: {error}"
     );
     assert!(allowed.is_ok(), "non-matching input should pass the gate");
-    assert!(internal.is_ok(), "internal calls bypass the pre_tool gate");
+    assert!(
+        internal.is_err(),
+        "empty management adapter is unavailable, never a shell bypass"
+    );
 }
 
 #[tokio::test]

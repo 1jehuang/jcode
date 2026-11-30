@@ -27,6 +27,7 @@ impl Agent {
         event_tx: mpsc::UnboundedSender<ServerEvent>,
     ) -> Result<()> {
         self.validate_server_turn(lease)?;
+        self.ensure_execution_policy_supported()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         if let Some(reminder) = system_reminder {
@@ -53,6 +54,7 @@ impl Agent {
 
     /// Run a single turn with the given user message
     pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
+        self.ensure_execution_policy_supported()?;
         let rewind_checkpoint = self.checkpoint_user_input(user_message, false, false);
         self.refresh_plugin_mcp_before_prompt().await;
         let _turn = self.claim_server_turn()?;
@@ -99,6 +101,7 @@ impl Agent {
         user_message: &str,
         display_role: Option<crate::session::StoredDisplayRole>,
     ) -> Result<String> {
+        self.ensure_execution_policy_supported()?;
         let rewind_checkpoint = self.checkpoint_user_input(
             user_message,
             false,
@@ -182,6 +185,7 @@ impl Agent {
         display_role: Option<crate::session::StoredDisplayRole>,
     ) -> Result<()> {
         self.validate_server_turn(lease)?;
+        self.ensure_execution_policy_supported()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         let rewind_checkpoint = self.checkpoint_user_input(
@@ -288,6 +292,7 @@ impl Agent {
         event_tx: mpsc::UnboundedSender<ServerEvent>,
     ) -> Result<()> {
         self.validate_server_turn(lease)?;
+        self.ensure_execution_policy_supported()?;
         if self.is_graceful_shutdown() {
             return Ok(());
         }
@@ -1031,7 +1036,7 @@ impl Agent {
         };
         let Ok(output) = self
             .registry
-            .execute_internal("mcp", serde_json::json!({"action": "inspect"}), ctx)
+            .execute_mcp_management(crate::tool::policy::McpManagementAction::Inspect, ctx)
             .await
         else {
             return;

@@ -1,0 +1,127 @@
+{
+ "version": 1,
+ "files": {
+  "crates/jcode-base/src/gateway.rs": {
+   "owner":"phase07-gateway","kind":"first-party","role":"gateway listener and module composition","build_identity":"jcode-base","reusable":true,
+   "purpose":"Accept gateway connections and compose authentication, registry authority and relay services.","invariants":"Every connection shares the same durable registry authority and existing listener behavior remains compatible.","public_api":["gateway listener API"],"tests":["crates/jcode-base/src/gateway/lifecycle_tests.rs"],"registrations":[],
+   "outbound":[
+    {"target":"crates/jcode-base/src/gateway/auth.rs","kind":"static","usage":"runtime","evidence":"connection authentication"},
+    {"target":"crates/jcode-base/src/gateway/authority.rs","kind":"static","usage":"runtime","evidence":"shared registry authority"},
+    {"target":"crates/jcode-base/src/gateway/config.rs","kind":"static","usage":"runtime","evidence":"listener host resolution"},
+    {"target":"crates/jcode-base/src/gateway/control.rs","kind":"static","usage":"runtime","evidence":"remote control dispatch"},
+    {"target":"crates/jcode-base/src/gateway/http.rs","kind":"static","usage":"runtime","evidence":"health and pair HTTP handling"},
+    {"target":"crates/jcode-base/src/gateway/registry.rs","kind":"static","usage":"runtime","evidence":"registry contract exports"},
+    {"target":"crates/jcode-base/src/gateway/relay.rs","kind":"static","usage":"runtime","evidence":"authenticated websocket relay"},
+    {"target":"crates/jcode-base/src/gateway_tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) path gateway_tests.rs module"},
+    {"target":"crates/jcode-base/src/gateway/lifecycle_tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) lifecycle tests"},
+    {"target":"external: tokio","kind":"static","usage":"runtime","evidence":"listener runtime"},
+    {"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"listener error context"}
+   ]
+  },
+  "crates/jcode-base/src/gateway/authority.rs": {
+   "owner":"phase07-gateway","kind":"first-party","role":"durable registry mutation serialization","build_identity":"jcode-base","reusable":true,
+   "purpose":"Serialize durable gateway registry mutations and publish committed snapshots.","invariants":"Registry persistence completes before watch publication and failed writes do not publish success.","public_api":["RegistryAuthority"],"tests":["crates/jcode-base/src/gateway/lifecycle_tests.rs"],"registrations":[],
+   "outbound":[
+    {"target":"crates/jcode-base/src/gateway/registry.rs","kind":"static","usage":"runtime","evidence":"registry mutations and persistence"},
+    {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"runtime","evidence":"registry storage location"},
+    {"target":"crates/jcode-base/src/logging.rs","kind":"static","usage":"runtime","evidence":"persistence diagnostics"},
+    {"target":"external: std","kind":"static","usage":"runtime","evidence":"filesystem commit and synchronization"},
+    {"target":"external: tokio","kind":"static","usage":"runtime","evidence":"watch snapshots and mutation serialization"},
+    {"target":"external: serde_json","kind":"static","usage":"runtime","evidence":"registry serialization"}
+   ]
+  },
+  "crates/jcode-base/src/gateway/config.rs": {
+   "owner":"phase07-gateway","kind":"first-party","role":"gateway host resolution","build_identity":"jcode-base","reusable":true,
+   "purpose":"Resolve gateway host settings and platform defaults.","invariants":"Existing host resolution precedence and defaults remain compatible.","public_api":["gateway host configuration"],"tests":["crates/jcode-base/src/gateway/control_tests.rs"],"registrations":[],
+   "outbound":[
+    {"target":"crates/jcode-base/src/logging.rs","kind":"static","usage":"runtime","evidence":"configuration diagnostics"},
+    {"target":"external: std","kind":"static","usage":"runtime","evidence":"environment and process host lookup"},
+    {"target":"external: dirs","kind":"static","usage":"runtime","evidence":"platform user directories"},
+    {"target":"external: serde_json","kind":"static","usage":"runtime","evidence":"host configuration JSON"}
+   ]
+  },
+  "crates/jcode-base/src/gateway/http.rs": {
+   "owner":"phase07-gateway","kind":"first-party","role":"bounded health and pairing HTTP","build_identity":"jcode-base","reusable":true,
+   "purpose":"Handle bounded gateway health and pairing requests with durable acknowledgements.","invariants":"Pairing success is acknowledged only after registry persistence succeeds.","public_api":["gateway HTTP handler"],"tests":["crates/jcode-base/src/gateway/lifecycle_tests.rs"],"registrations":[],
+   "outbound":[
+    {"target":"crates/jcode-base/src/gateway/authority.rs","kind":"static","usage":"runtime","evidence":"durable pairing admission"},
+    {"target":"crates/jcode-base/src/gateway/config.rs","kind":"static","usage":"runtime","evidence":"host configuration"},
+    {"target":"crates/jcode-base/src/gateway/registry.rs","kind":"static","usage":"runtime","evidence":"pairing registry values"},
+    {"target":"crates/jcode-base/src/logging.rs","kind":"static","usage":"runtime","evidence":"HTTP diagnostics"},
+    {"target":"external: jcode-build-meta","kind":"static","usage":"runtime","evidence":"health build metadata"},
+    {"target":"external: tokio","kind":"static","usage":"runtime","evidence":"bounded request IO"},
+    {"target":"external: serde_json","kind":"static","usage":"runtime","evidence":"pairing response JSON"}
+   ]
+  },
+  "crates/jcode-base/src/gateway/relay.rs": {
+   "owner":"phase07-gateway","kind":"first-party","role":"revocable token-bound websocket relay","build_identity":"jcode-base","reusable":true,
+   "purpose":"Relay authenticated gateway traffic while observing token revocation.","invariants":"Revocation cancels both relay directions and one token cannot authorize another token's stream.","public_api":["gateway relay handler"],"tests":["crates/jcode-base/src/gateway/lifecycle_tests.rs"],"registrations":[],
+   "outbound":[
+    {"target":"crates/jcode-base/src/gateway/auth.rs","kind":"static","usage":"runtime","evidence":"token authentication"},
+    {"target":"crates/jcode-base/src/gateway/authority.rs","kind":"static","usage":"runtime","evidence":"revocation snapshot subscription"},
+    {"target":"crates/jcode-base/src/transport/mod.rs","kind":"static","usage":"runtime","evidence":"daemon transport"},
+    {"target":"crates/jcode-base/src/logging.rs","kind":"static","usage":"runtime","evidence":"relay diagnostics"},
+    {"target":"external: futures_util","kind":"static","usage":"runtime","evidence":"stream and sink forwarding"},
+    {"target":"external: tokio","kind":"static","usage":"runtime","evidence":"cancellable relay tasks"},
+    {"target":"external: tokio_tungstenite","kind":"static","usage":"runtime","evidence":"websocket messages"}
+   ]
+  },
+  "crates/jcode-base/src/gateway/control.rs": {
+   "owner":"phase07-gateway","kind":"first-party","role":"gateway remote control actions","build_identity":"jcode-base","reusable":true,
+   "purpose":"Apply gateway remote configuration, status and token revocation actions.","invariants":"Revocation and configuration actions preserve existing control responses and durable authority ordering.","public_api":["gateway remote command actions"],"tests":["crates/jcode-base/src/gateway/control_tests.rs"],"registrations":[],
+   "outbound":[
+    {"target":"crates/jcode-base/src/gateway/authority.rs","kind":"static","usage":"runtime","evidence":"durable remote mutation"},
+    {"target":"crates/jcode-base/src/gateway/registry.rs","kind":"static","usage":"runtime","evidence":"remote registry queries"},
+    {"target":"crates/jcode-base/src/gateway/config.rs","kind":"static","usage":"runtime","evidence":"host setting resolution"},
+    {"target":"crates/jcode-base/src/config.rs","kind":"static","usage":"runtime","evidence":"gateway configuration"},
+    {"target":"crates/jcode-base/src/logging.rs","kind":"static","usage":"runtime","evidence":"remote control diagnostics"},
+    {"target":"crates/jcode-base/src/gateway/control_tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) path control_tests.rs"}
+   ]
+  },
+  "crates/jcode-base/src/gateway/registry.rs": {
+   "owner":"phase07-gateway","kind":"first-party","role":"gateway registry values and pure mutations","build_identity":"jcode-base","reusable":true,
+   "purpose":"Define gateway registry mutations and explicit persistence boundaries.","invariants":"Registry mutation results are published only through the shared durable authority.","public_api":["gateway registry values and mutation API"],"tests":["crates/jcode-base/src/gateway/lifecycle_tests.rs"],"registrations":[],
+   "outbound":[
+    {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"runtime","evidence":"registry storage"},
+    {"target":"external: tempfile","kind":"static","usage":"runtime","evidence":"DeviceRegistry::persist_at atomic temporary registry file"},
+    {"target":"external: serde_json","kind":"static","usage":"runtime","evidence":"registry load and persist serialization"},
+    {"target":"external: std","kind":"static","usage":"runtime","evidence":"registry file IO and parent sync"},
+    {"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"persist_at result and parent context"},
+    {"target":"external: jcode-gateway-types","kind":"static","usage":"runtime","evidence":"registry DTOs"},
+    {"target":"external: chrono","kind":"static","usage":"runtime","evidence":"token timestamps"},
+    {"target":"external: rand","kind":"static","usage":"runtime","evidence":"token randomness"},
+    {"target":"external: sha2","kind":"static","usage":"runtime","evidence":"token digest"},
+    {"target":"external: hex","kind":"static","usage":"runtime","evidence":"digest encoding"}
+   ]
+  },
+  "crates/jcode-base/src/gateway/control_tests.rs": {
+   "owner":"phase07-gateway","kind":"first-party","role":"gateway remote control regression fixtures","build_identity":"jcode-base","reusable":false,
+   "purpose":"Exercise remote gateway parser, status, configuration and revocation behavior.","invariants":"Fixtures restore isolated configuration and retain existing control assertions.","public_api":[],"tests":["crates/jcode-base/src/gateway/control_tests.rs"],"registrations":[],
+   "outbound":[
+    {"target":"crates/jcode-base/src/gateway/control.rs","kind":"static","usage":"test","evidence":"super control API"},
+    {"target":"crates/jcode-base/src/gateway/registry.rs","kind":"static","usage":"test","evidence":"token registry fixtures"},
+    {"target":"crates/jcode-base/src/config.rs","kind":"static","usage":"test","evidence":"isolated config values"},
+    {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"test","evidence":"isolated fixture storage"},
+    {"target":"crates/jcode-base/src/env.rs","kind":"static","usage":"test","evidence":"shared fixture environment lock"},
+    {"target":"external: jcode-gateway-types","kind":"static","usage":"test","evidence":"registry fixture DTOs"},
+    {"target":"external: tempfile","kind":"static","usage":"test","evidence":"temporary fixtures"},
+    {"target":"external: std","kind":"static","usage":"test","evidence":"fixture process environment"}
+   ]
+  },
+  "crates/jcode-base/src/gateway/lifecycle_tests.rs": {
+   "owner":"phase07-gateway","kind":"first-party","role":"real loopback gateway lifecycle fixtures","build_identity":"jcode-base","reusable":false,
+   "purpose":"Exercise durable pairing and revocation across real loopback gateway connections.","invariants":"Fixtures own isolated registry paths and loopback streams without production services.","public_api":[],"tests":["crates/jcode-base/src/gateway/lifecycle_tests.rs"],"registrations":[],
+   "outbound":[
+    {"target":"crates/jcode-base/src/gateway.rs","kind":"static","usage":"test","evidence":"gateway listener fixture"},
+    {"target":"crates/jcode-base/src/gateway/authority.rs","kind":"static","usage":"test","evidence":"durable authority fixtures"},
+    {"target":"crates/jcode-base/src/gateway/control.rs","kind":"static","usage":"test","evidence":"live revocation control"},
+    {"target":"crates/jcode-base/src/gateway/registry.rs","kind":"static","usage":"test","evidence":"registry receipts"},
+    {"target":"crates/jcode-base/src/transport/mod.rs","kind":"static","usage":"test","evidence":"private daemon transport"},
+    {"target":"external: tempfile","kind":"static","usage":"test","evidence":"isolated registry directories"},
+    {"target":"external: tokio","kind":"static","usage":"test","evidence":"async loopback runtime"},
+    {"target":"external: tokio_tungstenite","kind":"static","usage":"test","evidence":"real websocket fixture"},
+    {"target":"external: std","kind":"static","usage":"test","evidence":"fixture IO and synchronization"}
+   ]
+  }
+ }
+}

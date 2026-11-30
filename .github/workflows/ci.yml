@@ -1,3 +1,67 @@
+# Purpose: Validate release source, supported platform builds, SDKs, installers, and architecture.
+# Invariants: Required jobs retain failing statuses; main-push runs bind release authorization to an exact SHA.
+# Outbound module/file tree:
+# .github/workflows/ci.yml
+# ├── .github/scripts/run_with_timeout.py
+# ├── .github/scripts/verify_windows_install.ps1
+# ├── .github/workflows/architecture.yml
+# ├── Cargo.lock
+# ├── Cargo.toml
+# ├── external: PowerShell [build]
+# ├── external: Swatinem [build]
+# ├── external: actions [build]
+# ├── external: cargo [build]
+# ├── external: dtolnay [build]
+# ├── external: ilammy [build]
+# ├── external: mozilla-actions [build]
+# ├── external: node [build]
+# ├── external: npm [build]
+# ├── external: python3 [build]
+# ├── scripts/build_linux_compat.sh
+# ├── scripts/check_code_size_budget.py
+# ├── scripts/check_dependency_boundaries.py
+# ├── scripts/check_module_files.py
+# ├── scripts/check_panic_budget.py
+# ├── scripts/check_powershell_syntax.ps1
+# ├── scripts/check_swallowed_error_budget.py
+# ├── scripts/check_test_size_budget.py
+# ├── scripts/check_warning_budget.sh
+# ├── scripts/check_wildcard_reexport_budget.py
+# ├── scripts/compose_before_after.py
+# ├── scripts/generate_release_notes.sh
+# ├── scripts/install_justrust_ci.sh
+# ├── scripts/invoke_cargo_with_timeout.ps1
+# ├── scripts/post_discord_release.py
+# ├── scripts/quick-release.sh
+# ├── scripts/security_preflight.sh
+# ├── scripts/setup_friction_eval.sh
+# ├── scripts/test_check_warning_budget.sh
+# ├── scripts/test_compose_before_after.py
+# ├── scripts/test_generate_release_notes.py
+# ├── scripts/test_install_conversion.sh
+# ├── scripts/test_post_discord_release.py
+# ├── scripts/test_preview_release.py
+# ├── scripts/test_quick_release.py
+# ├── scripts/test_reconcile_preview_release.py
+# ├── scripts/test_refresh_selfdev_discord.py
+# ├── scripts/test_safety_budgets.py
+# ├── scripts/test_sdk_package.sh
+# ├── scripts/test_selfdev_release_highlights.py
+# ├── scripts/test_version_sdk_release.mjs
+# ├── scripts/test_windows_launcher_install.ps1
+# ├── scripts/test_windows_setup_evaluation.ps1
+# ├── sdk/typescript/package.json
+# ├── tests/test_bash_platform_guards.py
+# ├── tests/test_ci_workflow_guards.py
+# ├── tests/test_install_justrust_ci.py
+# ├── tests/test_install_justrust_hosted_ci.py
+# ├── tests/test_package_preview_linux_hosted.py
+# ├── tests/test_preview_linux_hosted.py
+# ├── tests/test_public_release_builds.py
+# ├── tests/test_release_ci.py
+# ├── tests/test_selfdev_linux_workflow.py
+# ├── tests/test_verify_public_release.py
+# └── tests/test_watch_release_run.py
 name: CI
 
 on:
@@ -24,6 +88,10 @@ env:
   SCCACHE_GHA_ENABLED: "true"
 
 jobs:
+  architecture:
+    name: Architecture
+    uses: ./.github/workflows/architecture.yml
+
   quality:
     name: Quality Guardrails
     runs-on: ubuntu-latest

@@ -1,4 +1,13 @@
+//! Agent provider controls and session metadata adapters.
+//!
+//! Inbound tree: server client actions -> set_session_saved/rename_session_title.
+//! Outbound tree: session::metadata persisted operations -> existing save/journal;
+//! other provider controls below retain their own routing and persistence policies.
 use super::*;
+
+#[cfg(test)]
+#[path = "provider_metadata_tests.rs"]
+mod metadata_tests;
 
 impl Agent {
     pub fn set_premium_mode(&self, mode: crate::provider::copilot::PremiumMode) {
@@ -784,20 +793,41 @@ impl Agent {
         saved: bool,
         label: Option<String>,
     ) -> Result<Option<String>> {
-        if saved {
-            self.session.mark_saved(label);
-        } else {
-            self.session.unmark_saved();
+        let (label, outcome) = self.set_session_saved_with_receipt(saved, label)?;
+        if let Some(warning) = outcome.maintenance_warning() {
+            crate::logging::warn(&format!(
+                "Session bookmark applied, but checkpoint maintenance failed: {warning}"
+            ));
         }
-        self.session.save()?;
-        Ok(self.session.save_label.clone())
+        Ok(label)
+    }
+
+    pub(crate) fn set_session_saved_with_receipt(
+        &mut self,
+        saved: bool,
+        label: Option<String>,
+    ) -> Result<(Option<String>, crate::session::MetadataCommitOutcome)> {
+        let outcome = self.session.set_saved_persisted(saved, label)?;
+        Ok((self.session.save_label.clone(), outcome))
     }
 
     pub fn rename_session_title(&mut self, title: Option<String>) -> Result<String> {
-        self.session.rename_title(title);
-        self.log_env_snapshot("rename_session");
-        self.session.save()?;
-        Ok(self.session.display_title_or_name().to_string())
+        let (title, outcome) = self.rename_session_title_with_receipt(title)?;
+        if let Some(warning) = outcome.maintenance_warning() {
+            crate::logging::warn(&format!(
+                "Session rename applied, but checkpoint maintenance failed: {warning}"
+            ));
+        }
+        Ok(title)
+    }
+
+    pub(crate) fn rename_session_title_with_receipt(
+        &mut self,
+        title: Option<String>,
+    ) -> Result<(String, crate::session::MetadataCommitOutcome)> {
+        let snapshot = self.build_env_snapshot("rename_session", self.env_snapshot_detail());
+        let outcome = self.session.rename_title_persisted(title, Some(snapshot))?;
+        Ok((self.session.display_title_or_name().to_string(), outcome))
     }
 
     pub fn session_display_title_or_name(&self) -> String {

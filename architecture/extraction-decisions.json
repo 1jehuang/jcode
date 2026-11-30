@@ -1,1 +1,65 @@
-{"version": 1, "files": {}}
+{
+  "version": 1,
+  "files": {
+    ".github/workflows/ci.yml": {
+      "owner": "phase00-ci", "reviewer": "root coordinator snail", "reviewed": "2026-11-30", "expires": "2026-12-07", "disposition": "bounded-exception", "max_lines": 1000,
+      "sha256": "7db5c7de2f008932fcbe4df88d95c04053dc6567b281dbf15b0156d59f2cbc61",
+      "responsibilities": "Source quality checks, release contract fixtures, Linux/macOS cohorts, native Windows installers, cross-target checks, SDK packaging and setup probes. Root reviewed all838 original lines, implementation/ci.md records the assessment.",
+      "caller_effect_paths": "Push/PR source revision selects independent platform jobs and exact-SHA release authorization checks; architecture delegates to its dedicated workflow.",
+      "state_authority": "GitHub Actions owns job conclusions and artifact provenance; runtime policy and production publication remain separate authorities.",
+      "interfaces": "Workflow triggers, required job/check names, conclusions, source SHA, artifact names and check-run provenance.",
+      "destinations": "Extract complete release-automation contract cohort and native Windows build/installer job as dedicated workflows with unchanged required-check semantics.",
+      "checks": "Root reports actionlint for both workflows and8 test_ci_workflow_guards.py contracts pass. Hosted CI remains unexecuted because GitHub DNS fails.",
+      "migration": "Preserve exact-SHA authorization first; qualify independent job extraction against release provenance and status naming fixtures before switching.",
+      "rollback": "Remove architecture workflow and call together without changing preexisting platform checks or exact-SHA release authorization.",
+      "alternatives": "Immediate platform splitting changes required check names and release authorization assumptions without dedicated hosted qualification.",
+      "reason": "Seven-day orchestration checkpoint approved by root, not a repository-wide exemption or completed release qualification.",
+      "rereview_trigger": "Release authorization, required status names, platform feature selection, job extraction, any source byte change or2026-12-07."
+    },
+    "crates/jcode-base/src/hooks.rs": {
+      "owner": "phase04-extensions", "reviewer": "snail", "reviewed": "2026-11-30", "expires": "2026-12-07", "disposition": "bounded-exception", "max_lines": 614,
+      "sha256": "ab2a88b7efbc345a0a8e703ff4e0f9cdb1847a256c74293715d88725b0eabee4",
+      "responsibilities": "Public native dispatch, plugin/native gate composition and bounded helper invocation. Shared event/verdict DTOs and task identity/environment codec now live in dedicated types.rs/context.rs.",
+      "caller_effect_paths": "Native lifecycle dispatch composes configured hook payloads, calls hooks/process.rs and translates child result to existing gate/rewrite/feedback outcomes.",
+      "state_authority": "Hook dispatch owns verdict composition; hooks/process.rs owns child IO/deadline/group lifetime; task-scoped terminal identity remains caller supplied.",
+      "interfaces": "HookEvent, GateDecision and existing lifecycle hook dispatch interfaces remain compatible.",
+      "destinations": "Next extract gate codec <=250 lines and native routes <=350 lines with actual caller trees.",
+      "checks": "Root observed 38 hook regressions and 8 MCP regressions plus diff checks. Actual process fixtures cover blocked stdin and owned process group cleanup.",
+      "migration": "Bounded process helper extracted first; separate codec and route responsibilities under focused conformance fixtures next.",
+      "rollback": "Restore native dispatch and process helper together if timeout or verdict conformance changes.",
+      "alternatives": "Simultaneously splitting serialization and gate verdict composition broadens semantic review and risks rewrite ordering, UTF-8 and environment contracts.",
+      "reason": "Seven-day checkpoint retention only after actual parent review; preserve gate composition while bounded child lifecycle change integrates.",
+      "rereview_trigger": "First new execution change, canonical adapter switch or 2026-12-07, whichever comes first. Any source byte change invalidates this decision."
+    },
+    "crates/jcode-base/src/hooks/plugin_hooks.rs": {
+      "owner": "phase04-extensions", "reviewer": "snail", "reviewed": "2026-11-30", "expires": "2026-12-07", "disposition": "bounded-exception", "max_lines": 1038,
+      "sha256": "9f0ebfb897b0088e5c9642d42a346c9d026f60c9b63a33ed700400dbc6590405",
+      "responsibilities": "Manifest canonical containment/dedup, matching/schema diagnostics, trusted plugin/data identity, command construction, result translation and inline trust fixtures.",
+      "caller_effect_paths": "Native hook composition discovers enabled plugin registrations, matches event policy, invokes bounded process helper and translates outcomes to native gate/feedback contracts.",
+      "state_authority": "Discovery remains inert and scoped to enabled plugin roots; only execution runner owns child effects.",
+      "interfaces": "Existing plugin hook dispatch and native GateDecision/HookEvent remain stable.",
+      "destinations": "Next split discovery <=250 lines, execution <=300 lines and two cohesive fixture modules <=300 lines each.",
+      "checks": "Root approved rereview2026-11-30 after test-only import cleanup and explicit10-second argv fixture deadline, preserving unchanged runtime trust policy. Root observed 38 hook regressions and 8 MCP regressions. Existing canonical containment and plugin fixture checks remain in the retained module.",
+      "migration": "Preserve current trusted discovery first; move fixtures with explicit nested module paths, then extract discovery and execution independently.",
+      "rollback": "Restore plugin discovery/runner and matching fixture paths together if enabled-root selection or verdict conformance changes.",
+      "alternatives": "Moving inline tests and runtime together requires nested super-path and fixture-scope changes that could weaken trust discovery assertions during the process lifetime patch.",
+      "reason": "Seven-day checkpoint retention only, preserving reviewed trust discovery while shared owned-process execution integrates.",
+      "rereview_trigger": "First new execution change, canonical adapter switch or 2026-12-07, whichever comes first. Any source byte change invalidates this decision."
+    },
+    "crates/jcode-base/src/mcp/client.rs": {
+      "owner": "phase04-extensions", "reviewer": "snail", "reviewed": "2026-11-30", "expires": "2026-12-07", "disposition": "bounded-exception", "max_lines": 1019,
+      "sha256": "83005078223f710e9f2cb02d03a5cb9e61e74492d3e2c0cbdbc9f226c57278f2",
+      "responsibilities": "Pending-request RAII/correlation, notifications, stdio child startup/tasks, remote handshake/fallback, initialization/tools and backend shutdown/Drop.",
+      "caller_effect_paths": "MCP client selects stdio or remote backend, constructs effective child environment before spawn, correlates requests with replies and owns cleanup on shutdown/drop.",
+      "state_authority": "Client backend owns Child lifetime, pending request cancellation and closed state; child_env.rs constructs filtered explicit environment without IO.",
+      "interfaces": "Existing McpClient connection/request lifecycle remains stable; environment policy is a dedicated reusable helper.",
+      "destinations": "Next extract handle <=350 lines, stdio <=300 lines, remote <=200 lines and fixtures <=250 lines.",
+      "checks": "Root observed 8 MCP and 38 hook regressions, including actual child launch environment sentinel isolation and configured credential preservation.",
+      "migration": "Define transport lifetime contract before separating child startup/tasks from backend shutdown; move request handle and remote transport with cancellation fixtures.",
+      "rollback": "Restore child startup, cleanup and environment helper integration together if launch or request correlation behavior changes.",
+      "alternatives": "Separating Child ownership from startup tasks, closed state and PendingRequest cancellation without a transport lifetime contract could orphan wrappers or detach stale readers.",
+      "reason": "Seven-day checkpoint retention only after parent review of actual child cleanup and environment isolation behavior.",
+      "rereview_trigger": "First new execution change, canonical adapter switch or 2026-12-07, whichever comes first. Any source byte change invalidates this decision."
+    }
+  }
+}

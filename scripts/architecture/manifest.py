@@ -13,7 +13,7 @@ import json
 from pathlib import Path, PurePosixPath
 
 KINDS = {'first-party', 'vendor', 'generated', 'artifact'}
-EDGE_KINDS = {'static', 'dynamic', 'include', 'macro', 'conditional', 'host-service'}
+EDGE_KINDS = {'declaration', 'static', 'dynamic', 'include', 'macro', 'conditional', 'host-service'}
 
 
 def valid_path(value):
@@ -97,6 +97,9 @@ def validate(manifest: dict, paths: set[str]) -> list[str]:
                 errors.append(prefix + 'unknown edge target ' + target)
             if edge.get('kind') not in EDGE_KINDS:
                 errors.append(prefix + 'invalid edge kind')
+            if edge.get('kind') == 'declaration' and (
+                    edge.get('relation') != 'module-declaration' or not edge.get('evidence', '').strip()):
+                errors.append(prefix + 'declaration needs module-declaration relation and evidence')
             if edge.get('usage') not in {'runtime', 'build', 'test'}:
                 errors.append(prefix + 'invalid edge usage')
             if not isinstance(edge.get('evidence'), str) or not edge['evidence'].strip():

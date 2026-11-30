@@ -1,3 +1,8 @@
+//! Local slash-command adapters and presentation.
+//!
+//! Inbound tree: commands_dispatch -> handle_session_command save/unsave/rename.
+//! Outbound tree: Session persisted metadata policy -> save/journal -> UI/cache updates.
+//! Other command families below retain existing focused modules and handlers.
 #[path = "commands_release_prompts.rs"]
 mod release_prompts;
 pub(super) use release_prompts::*;
@@ -1564,6 +1569,10 @@ pub(super) fn handle_git_status_completed(app: &mut App, completed: GitStatusCom
     }
 }
 
+#[cfg(test)]
+#[path = "commands_metadata_tests.rs"]
+mod metadata_tests;
+
 pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
     if handle_subagent_model_command(app, trimmed)
         || app.handle_hotkeys_command(trimmed)
@@ -1705,13 +1714,21 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
         } else {
             Some(label.to_string())
         };
-        app.session.mark_saved(label.clone());
-        if let Err(e) = app.session.save() {
-            app.push_display_message(DisplayMessage::error(format!(
-                "Failed to save session: {}",
-                e
-            )));
-            return true;
+        match app.session.set_saved_persisted(true, label.clone()) {
+            Ok(outcome) => {
+                if let Some(warning) = outcome.maintenance_warning() {
+                    app.push_display_message(DisplayMessage::system(format!(
+                        "Session bookmark applied, but checkpoint maintenance failed: {warning}"
+                    )));
+                }
+            }
+            Err(e) => {
+                app.push_display_message(DisplayMessage::error(format!(
+                    "Failed to save session: {}",
+                    e
+                )));
+                return true;
+            }
         }
         crate::tui::session_picker::invalidate_session_list_cache();
         app.trigger_save_memory_extraction();
@@ -1733,13 +1750,21 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
     }
 
     if trimmed == "/unsave" {
-        app.session.unmark_saved();
-        if let Err(e) = app.session.save() {
-            app.push_display_message(DisplayMessage::error(format!(
-                "Failed to save session: {}",
-                e
-            )));
-            return true;
+        match app.session.set_saved_persisted(false, None) {
+            Ok(outcome) => {
+                if let Some(warning) = outcome.maintenance_warning() {
+                    app.push_display_message(DisplayMessage::system(format!(
+                        "Bookmark removal applied, but checkpoint maintenance failed: {warning}"
+                    )));
+                }
+            }
+            Err(e) => {
+                app.push_display_message(DisplayMessage::error(format!(
+                    "Failed to save session: {}",
+                    e
+                )));
+                return true;
+            }
         }
         crate::tui::session_picker::invalidate_session_list_cache();
         let name = app.session.display_name().to_string();
@@ -1761,13 +1786,21 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
         }
 
         if title == "--clear" {
-            app.session.rename_title(None);
-            if let Err(e) = app.session.save() {
-                app.push_display_message(DisplayMessage::error(format!(
-                    "Failed to clear session name: {}",
-                    e
-                )));
-                return true;
+            match app.session.rename_title_persisted(None, None) {
+                Ok(outcome) => {
+                    if let Some(warning) = outcome.maintenance_warning() {
+                        app.push_display_message(DisplayMessage::system(format!(
+                            "Session name cleared, but checkpoint maintenance failed: {warning}"
+                        )));
+                    }
+                }
+                Err(e) => {
+                    app.push_display_message(DisplayMessage::error(format!(
+                        "Failed to clear session name: {}",
+                        e
+                    )));
+                    return true;
+                }
             }
             crate::tui::session_picker::invalidate_session_list_cache();
             app.update_terminal_title();
@@ -1780,13 +1813,24 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
             return true;
         }
 
-        app.session.rename_title(Some(title.to_string()));
-        if let Err(e) = app.session.save() {
-            app.push_display_message(DisplayMessage::error(format!(
-                "Failed to rename session: {}",
-                e
-            )));
-            return true;
+        match app
+            .session
+            .rename_title_persisted(Some(title.to_string()), None)
+        {
+            Ok(outcome) => {
+                if let Some(warning) = outcome.maintenance_warning() {
+                    app.push_display_message(DisplayMessage::system(format!(
+                        "Session rename applied, but checkpoint maintenance failed: {warning}"
+                    )));
+                }
+            }
+            Err(e) => {
+                app.push_display_message(DisplayMessage::error(format!(
+                    "Failed to rename session: {}",
+                    e
+                )));
+                return true;
+            }
         }
         crate::tui::session_picker::invalidate_session_list_cache();
         app.update_terminal_title();

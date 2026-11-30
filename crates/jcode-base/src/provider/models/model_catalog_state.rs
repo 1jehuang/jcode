@@ -1,3 +1,8 @@
+//! Purpose: persist and hydrate native model catalog snapshots and availability.
+//! Inbound: model routing, refresh completion, and account availability callers.
+//! Outbound: scoped catalog services, JSON storage, and model update publication.
+
+use super::catalog_scope::*;
 use super::*;
 
 pub(crate) fn normalize_model_id(model: &str) -> String {
@@ -6,102 +11,6 @@ pub(crate) fn normalize_model_id(model: &str) -> String {
 
 pub(super) fn normalize_provider_id(provider: &str) -> String {
     provider.trim().to_ascii_lowercase()
-}
-
-pub(super) fn openai_account_scope_from_label(label: Option<String>) -> String {
-    label
-        .map(|label| label.trim().to_string())
-        .filter(|label| !label.is_empty())
-        .unwrap_or_else(|| "default".to_string())
-}
-
-/// Catalog scope for the ChatGPT/Codex OAuth route of the active account.
-/// Kept as the bare account label for compatibility with existing on-disk
-/// snapshots.
-pub(super) fn current_openai_account_scope() -> String {
-    openai_account_scope_from_label(auth::codex::active_account_label())
-}
-
-const OPENAI_API_KEY_SCOPE_PREFIX: &str = "api-key::";
-
-/// Catalog scope for an OpenAI credential.
-///
-/// The ChatGPT/Codex OAuth catalog (`backend-api/codex/models`) and the
-/// platform API-key catalog (`/v1/models`) list different models for the same
-/// person, so they must never share a scope. Sharing one let whichever refresh
-/// landed last overwrite the other, and switching to a model that only one
-/// route offers failed with "Unsupported OpenAI model" until the other route
-/// refreshed again. API keys are fingerprinted so changing keys cannot reuse
-/// another key's availability; the key itself never becomes a cache key.
-pub fn openai_catalog_scope_for_credential(is_chatgpt_mode: bool, access_token: &str) -> String {
-    if is_chatgpt_mode {
-        current_openai_account_scope()
-    } else {
-        openai_api_key_catalog_scope(access_token)
-    }
-}
-
-pub(super) fn openai_api_key_catalog_scope(api_key: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = format!("{:x}", Sha256::digest(api_key.trim().as_bytes()));
-    format!("{OPENAI_API_KEY_SCOPE_PREFIX}{}", &digest[..16])
-}
-
-pub(super) fn is_openai_api_key_catalog_scope(scope: &str) -> bool {
-    scope.starts_with(OPENAI_API_KEY_SCOPE_PREFIX)
-}
-
-/// Scope of the configured platform API key, if any.
-pub(super) fn configured_openai_api_key_catalog_scope() -> Option<String> {
-    crate::provider_catalog::load_api_key_from_env_or_config("OPENAI_API_KEY", "openai.env")
-        .map(|key| key.trim().to_string())
-        .filter(|key| !key.is_empty())
-        .map(|key| openai_api_key_catalog_scope(&key))
-}
-
-/// The `openai-api` OpenAI-compatible profile lists the same platform
-/// `/v1/models` for the same key. Use it to seed the API-key scope before the
-/// native runtime has fetched its own snapshot, so a model the picker offered
-/// from that listing is not rejected against the static fallback list.
-pub(super) fn openai_api_profile_cached_model_ids() -> Option<Vec<String>> {
-    let resolved = crate::provider_catalog::resolve_openai_compatible_profile(
-        crate::provider_catalog::OPENAI_NATIVE_OPENAI_COMPAT_PROFILE,
-    );
-    super::super::cached_live_models_for_openai_compatible_profile(&resolved)
-        .map(|(models, _)| models)
-}
-
-pub(super) fn current_claude_account_scope() -> String {
-    auth::claude::active_account_label()
-        .map(|label| label.trim().to_string())
-        .filter(|label| !label.is_empty())
-        .unwrap_or_else(|| "default".to_string())
-}
-
-pub(super) fn current_anthropic_catalog_scope() -> String {
-    // Match the credential-resolution order used by the Anthropic provider:
-    // the API key can come from the process env *or* the persisted
-    // anthropic.env file. Checking only the env var made env-file-keyed
-    // sessions read/write the OAuth scope while requests actually used the
-    // API key, so the `api-key` catalog scope went permanently stale.
-    if super::super::anthropic::load_anthropic_api_key().is_ok() {
-        anthropic_catalog_scope_for_route(false)
-    } else {
-        anthropic_catalog_scope_for_route(true)
-    }
-}
-
-/// Resolve a catalog scope for the credential route actually being used.
-/// API keys are fingerprinted so changing organizations cannot reuse access
-/// claims from a different key. OAuth refresh tokens never form cache keys.
-pub fn anthropic_catalog_scope_for_route(oauth: bool) -> String {
-    if oauth {
-        format!("oauth::{}", current_claude_account_scope())
-    } else {
-        use sha2::{Digest, Sha256};
-        let key = super::super::anthropic::load_anthropic_api_key().unwrap_or_default();
-        format!("api-key::{:x}", Sha256::digest(key.as_bytes()))
-    }
 }
 
 pub(super) fn provider_runtime_scope_key(provider: &str, account_label: Option<&str>) -> String {
@@ -153,6 +62,7 @@ pub(super) fn anthropic_static_model_ids() -> Vec<String> {
     ALL_CLAUDE_MODELS.iter().map(|m| (*m).to_string()).collect()
 }
 
+#[cfg(test)]
 pub(super) fn model_ids_with_context_aliases(models: Vec<String>) -> Vec<String> {
     let mut deduped = Vec::new();
     let mut seen = HashSet::new();
@@ -184,6 +94,7 @@ pub(super) fn model_ids_with_context_aliases(models: Vec<String>) -> Vec<String>
 /// 200K-only models (Sonnet 4.5, which the live catalog wrongly advertises as
 /// 1M) get no alias. Unknown/future Claude ids and all non-Claude models keep
 /// the prior behavior: alias when the cached catalog limit is >= 1M.
+#[cfg(test)]
 pub(super) fn model_exposes_1m_alias(normalized_model: &str) -> bool {
     if normalized_model.starts_with("claude-") {
         let mode = jcode_provider_core::anthropic_context_mode(normalized_model);
@@ -197,11 +108,52 @@ pub(super) fn model_exposes_1m_alias(normalized_model: &str) -> bool {
     cached_context_limit_for_model(normalized_model).unwrap_or_default() >= 1_000_000
 }
 
+pub(super) fn model_ids_with_context_aliases_for_scope(
+    models: Vec<String>,
+    provider: &str,
+    scope: &str,
+) -> Vec<String> {
+    let mut result = Vec::new();
+    let mut seen = HashSet::new();
+    for model in models {
+        let normalized = normalize_model_id(&model);
+        if normalized.is_empty() {
+            continue;
+        }
+        if seen.insert(model.clone()) {
+            result.push(model);
+        }
+        let mode = jcode_provider_core::anthropic_context_mode(&normalized);
+        let exposes_alias = if normalized.starts_with("claude-")
+            && mode != jcode_provider_core::AnthropicContextMode::Standard
+        {
+            mode.exposes_1m_alias()
+        } else {
+            cached_context_limit_for_scope(provider, scope, &normalized).unwrap_or_default()
+                >= 1_000_000
+        };
+        if exposes_alias {
+            let alias = format!("{normalized}[1m]");
+            if seen.insert(alias.clone()) {
+                result.push(alias);
+            }
+        }
+    }
+    result
+}
+
 pub(super) fn live_catalog_model_ids(
     service: &ModelCatalogService,
     scope: &str,
 ) -> Option<Vec<String>> {
-    service.model_ids(scope).map(model_ids_with_context_aliases)
+    let provider = if std::ptr::eq(service, &*ANTHROPIC_MODEL_CATALOG_SERVICE) {
+        "claude"
+    } else {
+        "openai"
+    };
+    service
+        .model_ids(scope)
+        .map(|models| model_ids_with_context_aliases_for_scope(models, provider, scope))
 }
 
 pub(super) fn load_openai_catalog_from_disk(scope: &str) -> Option<Vec<String>> {
@@ -229,17 +181,6 @@ pub(super) fn observed_at_unix_secs(observed_at: SystemTime) -> u64 {
 
 pub(super) fn system_time_from_unix_secs(secs: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(secs)
-}
-
-pub(super) fn model_catalog_cache_path(file_name: &str) -> Result<PathBuf> {
-    Ok(crate::storage::app_config_dir()?.join(file_name))
-}
-
-pub(super) fn load_persisted_model_catalog_store(
-    file_name: &str,
-) -> Option<PersistedModelCatalogStore> {
-    let path = model_catalog_cache_path(file_name).ok()?;
-    crate::storage::read_json(&path).ok()
 }
 
 pub(super) fn save_persisted_model_catalog_store(
@@ -317,10 +258,24 @@ pub(super) fn hydrate_catalog_cache_from_disk(
     let observed_at = system_time_from_unix_secs(persisted.observed_at_unix_secs);
     service.hydrate_scope_models_from_snapshot(scope, normalized, observed_at);
     if !persisted.context_limits.is_empty() {
-        populate_context_limits(persisted.context_limits);
+        let provider = if file_name == ANTHROPIC_MODEL_CATALOG_CACHE_FILE {
+            "claude"
+        } else {
+            "openai"
+        };
+        populate_context_limits_for_scope(provider, scope, persisted.context_limits);
     }
 
-    Some(model_ids_with_context_aliases(persisted.models))
+    let provider = if file_name == ANTHROPIC_MODEL_CATALOG_CACHE_FILE {
+        "claude"
+    } else {
+        "openai"
+    };
+    Some(model_ids_with_context_aliases_for_scope(
+        persisted.models,
+        provider,
+        scope,
+    ))
 }
 
 pub fn cached_anthropic_model_ids() -> Option<Vec<String>> {
@@ -338,13 +293,10 @@ pub fn cached_openai_model_ids() -> Option<Vec<String>> {
 }
 
 pub fn cached_openai_model_ids_for_scope(scope: &str) -> Option<Vec<String>> {
+    // Compatible profile snapshots have no credential provenance. They cannot
+    // seed native availability after key rotation, even at the same endpoint.
     live_catalog_model_ids(&OPENAI_MODEL_CATALOG_SERVICE, scope)
         .or_else(|| load_openai_catalog_from_disk(scope))
-        .or_else(|| {
-            is_openai_api_key_catalog_scope(scope)
-                .then(openai_api_profile_cached_model_ids)
-                .flatten()
-        })
 }
 
 /// Return model-specific OpenAI reasoning capabilities for the active account
@@ -428,8 +380,8 @@ pub fn persist_anthropic_model_catalog_for_scope(scope: &str, catalog: &Anthropi
 
 /// Look up a cached context limit for a model.
 pub fn cached_context_limit_for_model(model: &str) -> Option<usize> {
-    let cache = CONTEXT_LIMIT_CACHE.read().ok()?;
-    cache.get(model).copied()
+    let cached = CONTEXT_LIMIT_CACHE.read().ok()?.get(model).copied();
+    cached.or_else(|| catalog_metadata::current_native_context_limit(model, None))
 }
 
 /// Populate the context limit cache from API-provided model data.
@@ -609,16 +561,42 @@ pub fn refresh_openai_model_catalog_in_background_for_scope(
     context: &'static str,
     scope: String,
 ) {
+    let endpoint = super::super::openai::resolve_api_base();
+    refresh_openai_model_catalog_in_background_at_endpoint(
+        access_token,
+        is_chatgpt_mode,
+        context,
+        scope,
+        endpoint,
+    );
+}
+
+/// Refresh the endpoint captured by a native runtime when it was constructed.
+pub fn refresh_openai_model_catalog_in_background_at_endpoint(
+    access_token: String,
+    is_chatgpt_mode: bool,
+    context: &'static str,
+    scope: String,
+    endpoint: String,
+) {
     if access_token.trim().is_empty() {
         finish_openai_model_catalog_refresh_for_scope(&scope);
         return;
     }
 
     let use_platform_api = !is_chatgpt_mode;
+    // Caller scopes may have been captured before an await. Fail closed if the
+    // effective endpoint changed rather than putting data in the wrong snapshot.
+    if use_platform_api
+        && scope != openai_catalog_scope_for_endpoint(false, &access_token, &endpoint)
+    {
+        finish_openai_model_catalog_refresh_for_scope(&scope);
+        return;
+    }
 
     tokio::spawn(async move {
         let refresh_result = if use_platform_api {
-            fetch_openai_api_key_model_catalog(&access_token).await
+            fetch_openai_api_key_model_catalog_at_endpoint(&access_token, &endpoint).await
         } else {
             fetch_openai_model_catalog(&access_token).await
         };
@@ -639,7 +617,7 @@ pub fn refresh_openai_model_catalog_in_background_for_scope(
                 ));
                 persist_openai_model_catalog_for_scope(&scope, &catalog);
                 if !catalog.context_limits.is_empty() {
-                    populate_context_limits(catalog.context_limits);
+                    populate_context_limits_for_scope("openai", &scope, catalog.context_limits);
                 }
                 if !catalog.available_models.is_empty() {
                     populate_account_models_for_scope(&scope, catalog.available_models);

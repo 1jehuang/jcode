@@ -2193,6 +2193,21 @@ server_resumes: false,
                 handle_set_transport(id, transport, &agent, &client_event_tx).await;
             }
 
+            Request::SetPlanningMode { id, enabled } => {
+                if reject_if_agent_busy_for_request(id, "set_planning_mode", &client_session_id, client_is_processing, &agent, &client_event_tx) {
+                    continue;
+                }
+                let result = match agent.try_lock() {
+                    Ok(mut guard) if client_session_id.as_str() == guard.session_id() => guard.set_planning_mode(enabled),
+                    Ok(_) => Err(anyhow::anyhow!("Planning mode requires the current attached session")),
+                    Err(_) => Err(anyhow::anyhow!("Session is busy. Cancel the active turn before changing planning mode")),
+                };
+                let _ = client_event_tx.send(match result {
+                    Ok(()) => ServerEvent::Done { id },
+                    Err(error) => ServerEvent::Error { id, message: error.to_string(), retry_after_secs: None, server_resumes: false },
+                });
+            }
+
             Request::SetCompactionMode { id, mode } => {
                 handle_set_compaction_mode(id, mode, &agent, &client_event_tx).await;
             }

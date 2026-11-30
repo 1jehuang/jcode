@@ -142,10 +142,20 @@ impl PrewarmSlot {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
+    #[cfg(test)]
     pub(super) fn start(
         self: &Arc<Self>,
         credentials: Arc<RwLock<CodexCredentials>>,
         request: &Value,
+    ) {
+        self.start_at_endpoint(credentials, request, transport_scope::api_base());
+    }
+
+    pub(super) fn start_at_endpoint(
+        self: &Arc<Self>,
+        credentials: Arc<RwLock<CodexCredentials>>,
+        request: &Value,
+        api_base: String,
     ) {
         let request = prewarm_request(request);
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -159,7 +169,7 @@ impl PrewarmSlot {
         let started_at = Instant::now();
         let weak = Arc::downgrade(self);
         let payload = Arc::clone(&request);
-        let task = tokio::spawn(async move {
+        let task = tokio::spawn(transport_scope::with_api_base(api_base, async move {
             let model = openai_request_model(&payload);
             let result = tokio::time::timeout(PREWARM_TIMEOUT, async {
                 let creds = credentials.read().await;
@@ -226,7 +236,7 @@ impl PrewarmSlot {
                     guard.take();
                 }
             }
-        });
+        }));
         *guard = Some(PrewarmJob {
             request,
             started_at,

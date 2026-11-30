@@ -11,7 +11,11 @@
 
 def analyze(files: dict, boundaries: dict) -> dict:
     adjacency = {path: sorted({edge['target'] for edge in node['outbound']
-                              if edge['target'] in files}) for path, node in files.items()}
+                              if edge['target'] in files and edge.get('usage') != 'test'
+                              and not (edge.get('kind') == 'declaration'
+                                       and edge.get('relation') == 'module-declaration'
+                                       and bool(edge.get('evidence', '').strip()))})
+                 for path, node in files.items()}
     # Iterative reachability avoids recursion limits on large source inventories.
     order, visited = [], set()
     for start in sorted(adjacency):
@@ -43,6 +47,8 @@ def analyze(files: dict, boundaries: dict) -> dict:
             stack.extend(reverse[path])
         if len(component) > 1 or start in adjacency[start]:
             components.append(sorted(component))
+    references = {path: sorted({edge['target'] for edge in node['outbound']
+                               if edge['target'] in files}) for path, node in files.items()}
     errors = []
     rules = boundaries.get('forbidden', [])
     if not isinstance(rules, list):
@@ -59,4 +65,4 @@ def analyze(files: dict, boundaries: dict) -> dict:
                     errors.append(f'{source}: forbidden dependency {target}: {rule["reason"]}')
     if boundaries.get('reject_cycles', False):
         errors += ['dependency cycle: ' + ', '.join(c) for c in sorted(components)]
-    return {'cycles': sorted(components), 'errors': sorted(errors)}
+    return {'cycles': sorted(components), 'references': references, 'execution_edges': adjacency, 'errors': sorted(errors)}

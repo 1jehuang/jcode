@@ -326,7 +326,7 @@ fn sdk_inheritance_and_deferred_mcp_policy() {
     let (tx, _rx) = mpsc::unbounded_channel();
     set_session_tool_policy(
         session,
-        Some(HashSet::from(["read".into()])),
+        Some(HashSet::from(["read".into(), "mcp_call".into()])),
         HashSet::from(["read".into()]),
     );
     sdk::configure(

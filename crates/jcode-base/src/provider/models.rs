@@ -1,3 +1,7 @@
+//! Purpose: native model catalogs, capability caches, and route availability.
+//! Inbound: provider runtimes, picker listings, and structured model routes.
+//! Outbound: endpoint-scoped services, catalog HTTP fetchers, and disk snapshots.
+
 use crate::auth;
 use crate::provider::cursor;
 
@@ -26,7 +30,8 @@ pub(crate) use catalog::parse_anthropic_model_catalog;
 pub use catalog::{
     AnthropicModelCatalog, ModelCatalogHttpStatus, OpenAIModelCatalog,
     fetch_anthropic_model_catalog, fetch_anthropic_model_catalog_oauth,
-    fetch_openai_api_key_model_catalog, fetch_openai_context_limits, fetch_openai_model_catalog,
+    fetch_openai_api_key_model_catalog, fetch_openai_api_key_model_catalog_at_endpoint,
+    fetch_openai_context_limits, fetch_openai_model_catalog,
 };
 use catalog_service::{ModelCatalogService, RuntimeModelUnavailability};
 use jcode_provider_core::{
@@ -34,31 +39,20 @@ use jcode_provider_core::{
     context_limit_for_model_with_provider_and_cache, core_provider_for_model_with_hint,
     is_openai_api_only_pro_model, provider_key_from_hint, shared_http_client,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::RwLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const OPENAI_MODEL_CATALOG_CACHE_FILE: &str = "openai_model_catalog_cache.json";
 const ANTHROPIC_MODEL_CATALOG_CACHE_FILE: &str = "anthropic_model_catalog_cache.json";
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct PersistedModelCatalogStore {
-    scopes: HashMap<String, PersistedModelCatalogScope>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PersistedModelCatalogScope {
-    models: Vec<String>,
-    #[serde(default)]
-    context_limits: HashMap<String, usize>,
-    #[serde(default)]
-    reasoning_efforts: HashMap<String, Vec<String>>,
-    #[serde(default)]
-    service_tiers: HashMap<String, Vec<String>>,
-    observed_at_unix_secs: u64,
-}
+#[path = "models/catalog_store.rs"]
+mod catalog_store;
+use catalog_store::{
+    PersistedModelCatalogScope, PersistedModelCatalogStore, load_persisted_model_catalog_store,
+    model_catalog_cache_path,
+};
 
 // Keep field order identical to PersistedModelCatalogScope. Only the refreshed
 // payload is borrowed, avoiding deep copies made solely for serialization.
@@ -292,17 +286,36 @@ pub fn format_account_model_availability_detail(
     }
 }
 
+#[path = "models/catalog_metadata.rs"]
+mod catalog_metadata;
+pub use catalog_metadata::{
+    cached_context_limit_for_scope, context_limit_for_model_in_scope,
+    populate_context_limits_for_scope,
+};
+#[path = "models/catalog_scope.rs"]
+mod catalog_scope;
+pub use catalog_scope::{
+    anthropic_catalog_scope_for_endpoint, anthropic_catalog_scope_for_route,
+    openai_catalog_scope_for_credential, openai_catalog_scope_for_endpoint,
+};
+use catalog_scope::{
+    configured_openai_api_key_catalog_scope, current_anthropic_catalog_scope,
+    current_openai_account_scope,
+};
 #[path = "models/model_catalog_state.rs"]
 mod model_catalog_state;
 pub(crate) use model_catalog_state::normalize_model_id;
 pub(crate) use model_catalog_state::openai_route_context_limit_resolver;
+use model_catalog_state::{
+    anthropic_static_model_ids, current_provider_runtime_scope_key, openai_static_model_ids,
+    provider_runtime_scope_key,
+};
 pub use model_catalog_state::{
-    anthropic_catalog_scope_for_route, cached_anthropic_model_ids,
-    cached_anthropic_model_ids_for_scope, cached_context_limit_for_model, cached_openai_model_ids,
-    cached_openai_model_ids_for_scope, cached_openai_reasoning_efforts,
-    cached_openai_reasoning_efforts_for_scope, cached_openai_service_tiers_for_scope,
-    clear_model_unavailable_for_account, clear_model_unavailable_for_scope,
-    openai_catalog_scope_for_credential, persist_anthropic_model_catalog,
+    cached_anthropic_model_ids, cached_anthropic_model_ids_for_scope,
+    cached_context_limit_for_model, cached_openai_model_ids, cached_openai_model_ids_for_scope,
+    cached_openai_reasoning_efforts, cached_openai_reasoning_efforts_for_scope,
+    cached_openai_service_tiers_for_scope, clear_model_unavailable_for_account,
+    clear_model_unavailable_for_scope, persist_anthropic_model_catalog,
     persist_anthropic_model_catalog_for_scope, persist_openai_model_catalog,
     persist_openai_model_catalog_for_scope, populate_account_models,
     populate_account_models_for_scope, populate_anthropic_models,
@@ -310,18 +323,13 @@ pub use model_catalog_state::{
     populate_context_limits_from_config, populate_context_limits_from_config_value,
     record_model_unavailable_for_account, record_model_unavailable_for_scope,
     refresh_openai_model_catalog_in_background,
+    refresh_openai_model_catalog_in_background_at_endpoint,
     refresh_openai_model_catalog_in_background_for_scope,
-};
-use model_catalog_state::{
-    anthropic_static_model_ids, configured_openai_api_key_catalog_scope,
-    current_anthropic_catalog_scope, current_openai_account_scope,
-    current_provider_runtime_scope_key, openai_static_model_ids, provider_runtime_scope_key,
 };
 #[cfg(test)]
 use model_catalog_state::{
-    hydrate_catalog_cache_from_disk, load_persisted_model_catalog_store, model_catalog_cache_path,
-    model_ids_with_context_aliases, observed_at_unix_secs, persist_scoped_model_catalog,
-    save_persisted_model_catalog_store, system_time_from_unix_secs,
+    hydrate_catalog_cache_from_disk, model_ids_with_context_aliases, observed_at_unix_secs,
+    persist_scoped_model_catalog, save_persisted_model_catalog_store, system_time_from_unix_secs,
 };
 /// Test-only: clear the process-global in-memory model catalogs. The catalog
 /// services are statics shared by every test in the process; a test that
@@ -329,6 +337,7 @@ use model_catalog_state::{
 /// fixture models into later tests' `known_*_model_ids()` validation.
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_model_catalog_services_for_tests() {
+    catalog_metadata::reset_scoped_metadata_for_tests();
     OPENAI_MODEL_CATALOG_SERVICE.reset_for_tests();
     ANTHROPIC_MODEL_CATALOG_SERVICE.reset_for_tests();
 }
@@ -681,11 +690,10 @@ pub fn context_limit_for_model_with_provider(
     {
         return Some(tokens);
     }
-    context_limit_for_model_with_provider_and_cache(
-        model,
-        provider_hint,
-        cached_context_limit_for_model,
-    )
+    context_limit_for_model_with_provider_and_cache(model, provider_hint, |id| {
+        catalog_metadata::current_native_context_limit(id, provider_hint)
+            .or_else(|| CONTEXT_LIMIT_CACHE.read().ok()?.get(id).copied())
+    })
 }
 
 pub fn resolve_model_capabilities(model: &str, provider_hint: Option<&str>) -> ModelCapabilities {
@@ -1200,8 +1208,18 @@ mod catalog_ownership_tests {
         );
         assert_eq!(service.observed_at("account::selected"), Some(observed_at));
         assert_eq!(service.model_ids("endpoint::other"), None);
-        assert_eq!(cached_context_limit_for_model(&selected), Some(1_000_000));
-        assert_eq!(cached_context_limit_for_model(&other), None);
+        assert_eq!(
+            catalog_metadata::cached_context_limit_for_scope(
+                "openai",
+                "account::selected",
+                &selected,
+            ),
+            Some(1_000_000)
+        );
+        assert_eq!(
+            catalog_metadata::cached_context_limit_for_scope("openai", "endpoint::other", &other,),
+            None
+        );
         for scope in ["missing", "empty", "invalid"] {
             assert_eq!(
                 hydrate_catalog_cache_from_disk(file_name, scope, &service),
@@ -1210,11 +1228,19 @@ mod catalog_ownership_tests {
             assert_eq!(service.model_ids(scope), None);
         }
         assert_eq!(
-            cached_context_limit_for_model("catalog-ownership-empty"),
+            catalog_metadata::cached_context_limit_for_scope(
+                "openai",
+                "empty",
+                "catalog-ownership-empty",
+            ),
             None
         );
         assert_eq!(
-            cached_context_limit_for_model("catalog-ownership-invalid"),
+            catalog_metadata::cached_context_limit_for_scope(
+                "openai",
+                "invalid",
+                "catalog-ownership-invalid",
+            ),
             None
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
