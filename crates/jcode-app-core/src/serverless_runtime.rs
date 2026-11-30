@@ -57,6 +57,19 @@ pub fn jcode_account_verifier() -> jcode_serverless::gateway::AccountVerifier {
     })
 }
 
+/// Host-privileged tools that must never be exposed to multi-tenant serverless sessions.
+pub const SERVERLESS_BLOCKED_TOOLS: &[&str] = &["selfdev", "desktop_selfdev", "debug_socket"];
+
+/// Build a `Registry` safe for multi-tenant serverless execution (strips host-privileged
+/// tools such as `selfdev`, `desktop_selfdev`, and `debug_socket`).
+pub async fn serverless_registry(provider: Arc<dyn Provider>) -> Registry {
+    let registry = Registry::new(provider).await;
+    for tool in SERVERLESS_BLOCKED_TOOLS {
+        registry.unregister(tool).await;
+    }
+    registry
+}
+
 /// Start a `ServerlessGateway` backed by the real `Agent` loop and
 /// reverse-connected `remote_exec` workers.
 pub async fn start_agent_gateway(
@@ -85,7 +98,7 @@ pub async fn start_agent_gateway(
         Box::pin(async move {
             let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
             let provider = provider_factory(&ctx, &req.provider)?;
-            let registry = Registry::new(Arc::clone(&provider)).await;
+            let registry = serverless_registry(Arc::clone(&provider)).await;
             let mut session = Session::create(None, Some(format!("serverless:{session_id}")));
             session.id = scoped;
             let mut agent = Agent::new_with_session(provider, registry, session, None);
@@ -423,5 +436,20 @@ mod tests {
         remote_exec::unregister_session_worker(&scoped_b).await;
         wa.abort();
         wb.abort();
+    }
+
+    #[tokio::test]
+    async fn serverless_gateway_never_exposes_selfdev_tools() {
+        let provider: Arc<dyn Provider> = Arc::new(WriteToolProvider {
+            calls: AtomicUsize::new(0),
+        });
+        let registry = serverless_registry(provider).await;
+        let names = registry.tool_names().await;
+        for blocked in SERVERLESS_BLOCKED_TOOLS {
+            assert!(
+                !names.iter().any(|n| n == blocked),
+                "{blocked} must never be registered in serverless runtime: {names:?}"
+            );
+        }
     }
 }
