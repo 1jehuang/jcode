@@ -97,10 +97,36 @@ pub(super) fn decode_status(body: &[u8]) -> Result<super::GatewayStatusSnapshot>
     Ok(serde_json::from_str(text)?)
 }
 
+/// The operator token grants access to every tenant's status, so never send it
+/// over plaintext HTTP to a remote host. Loopback is exempt so local gateways
+/// and `--gateway 127.0.0.1:8788` keep working without TLS.
+pub(super) fn ensure_admin_token_transport(gateway_url: &str) -> Result<()> {
+    if gateway_url.starts_with("https://") {
+        return Ok(());
+    }
+    let rest = gateway_url.strip_prefix("http://").unwrap_or(gateway_url);
+    let authority = rest.split('/').next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = match host_port.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(v6),
+        None => host_port.split(':').next().unwrap_or(host_port),
+    };
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if loopback {
+        Ok(())
+    } else {
+        anyhow::bail!(
+            "refusing to send the admin token over plaintext HTTP to {host}; use https:// or a loopback gateway"
+        )
+    }
+}
+
 /// Mutations are explicit and one-shot. Do not forward credentials through a
 /// redirect or include an arbitrary server error body in the operator's shell.
 pub(super) fn update_resolution(base: &str, token: &str, update: &serde_json::Value) -> Result<()> {
     let base = base.trim_end_matches('/');
+    ensure_admin_token_transport(base)?;
     let url = format!("{base}/v1/admin/error-resolution");
     let mut header = HeaderValue::from_str(token).context("invalid admin header")?;
     header.set_sensitive(true);
@@ -145,6 +171,9 @@ fn read_into(
     static HTTPS: LazyLock<Agent> = LazyLock::new(|| agent(true));
     static HTTP: LazyLock<Agent> = LazyLock::new(|| agent(false));
     let base = gateway_url.trim_end_matches('/');
+    if admin_token.is_some() {
+        ensure_admin_token_transport(base)?;
+    }
     let mut request = if base.starts_with("https://") {
         HTTPS.get(format!("{base}{path}"))
     } else {
