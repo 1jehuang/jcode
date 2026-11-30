@@ -15,7 +15,7 @@ chrono = "0.4"
 anyhow = "1"
 crossterm = "0.28"
 jcode-serverless = { path = "../jcode-serverless" }
-ratatui = "0.29"
+ratatui = "0.30"
 semver = "1"
 serde_json = "1"
 unicode-width = "0.2"
