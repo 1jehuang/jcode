@@ -886,8 +886,8 @@ fn voice_waveform_is_newest_on_the_right_and_padded() {
     let preview = voice_preview(true, vec![0.0, 0.0, 1.0]);
     let text = line_text(&voice_waveform_line(&preview, 40));
     assert!(text.contains('·'), "short history pads on the left: {text}");
-    let wave_end = text.trim_end_matches(|c: char| !"▁▂▃▄▅▆▇█".contains(c));
-    assert!(wave_end.ends_with('█'), "{text}");
+    let wave_end = text.trim_end_matches(|c: char| !('\u{2800}'..='\u{28ff}').contains(&c));
+    assert!(wave_end.ends_with('⣸'), "{text}");
 }
 
 #[test]

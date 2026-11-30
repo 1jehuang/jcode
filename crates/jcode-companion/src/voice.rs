@@ -37,9 +37,10 @@ const HELD_POLL: Duration = Duration::from_millis(15);
 const FOCUS_REFRESH: Duration = Duration::from_millis(400);
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// Waveform update cadence to the focused TUI, matching its own meter tick.
-const WAVEFORM_TICK: Duration = Duration::from_millis(80);
-/// Enough samples to fill the TUI composer's waveform row (up to 48 cells).
-const WAVEFORM_HISTORY: usize = 48;
+const WAVEFORM_TICK: Duration = Duration::from_millis(50);
+/// Enough samples to fill the TUI composer's Braille waveform row (2 samples
+/// per cell, up to 48 cells).
+const WAVEFORM_HISTORY: usize = 96;
 const ACTIVITY_TIMEOUT: Duration = Duration::from_millis(500);
 /// How long a freshly opened Jarvis has to register before its pending words
 /// are dropped, and before another Fn hold may open a second one.
