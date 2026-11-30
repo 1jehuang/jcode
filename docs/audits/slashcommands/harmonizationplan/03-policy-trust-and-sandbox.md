@@ -10,6 +10,10 @@ This parallel track owns `/plan`, `/permissions`, `/allowed-tools`, `/sandbox`, 
 
 There is no generic equivalent of a vendor's classifier account. `/claude-approvals` may explain or import supported policy fields, but invoking an unavailable vendor engine returns `unavailable_vendor_service` with the provider, required capability, evidence provenance and supported Jcode alternative. An installed-but-disabled declaration never becomes an enabled menu item. `/auto-mode-setup` configures only a separately qualified Jcode classifier capability. If that capability is absent, status and proposal validation work and classifier activation returns `unavailable_backend`. Phase 09 must decide the product's supported classifier backend and ownership before implementation freeze.
 
+## Removed planning compatibility
+
+`/ultraplan` has a retired compatibility descriptor with a precise explanation and a supported `/plan` destination. Do not reactivate retained vendor cloud code or queue a prompt through fallback. P03-01 supplies the descriptor, P03-02 enforces read-only planning, and P03-03 binds approval to an immutable plan version. Qualification submits the removed name through TUI, ACP and direct protocol, verifies no cloud launch or write, then proves local planning still works during cloud outage. Historical browser review is not a current vendor requirement. Saved reviewable plans and approval remain required Jcode functionality.
+
 ## Recorded behavior and evidence boundary
 
 The prior command reports establish these bounded paths. Delegated investigators must reconcile them against the planning baseline and complete the enforcement path before freeze.

@@ -50,6 +50,12 @@ for (const file of expectedPhases) {
   const target = path.join(root, file);
   if (!existsSync(target)) { errors.push(`Missing phase ${file}`); continue; }
   const text = readFileSync(target, 'utf8');
+  for (const report of owners.primary_phases[file] ?? []) {
+    const audit = readFileSync(path.join(auditRoot, 'commands', report + '.md'), 'utf8');
+    const metadata = audit.match(/^Claude commands:\s*(.+)$/m)?.[1] ?? '';
+    const spellings = [...metadata.matchAll(/\/[a-z_?][\w:?-]*/g)].map(match => match[0]);
+    if (spellings.length && !spellings.some(spelling => text.includes(spelling))) errors.push(`${file}: assigned report ${report} has no explicit command disposition`);
+  }
   for (const [requirement, expression] of [
     ['modularity and line review', /500/],
     ['purpose header rule', /purpose|functionality/i],
