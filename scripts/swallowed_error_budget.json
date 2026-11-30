@@ -1,8 +1,8 @@
 {
-  "total": 3930,
+  "total": 3954,
   "totals_by_pattern": {
-    "dot_ok": 1564,
-    "let_underscore": 1423,
+    "dot_ok": 1583,
+    "let_underscore": 1428,
     "unwrap_or_default": 943
   },
   "tracked_files": {
@@ -424,6 +424,11 @@
     "crates/jcode-app-core/src/server_spawn.rs": {
       "dot_ok": 0,
       "let_underscore": 2,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-app-core/src/serverless_runtime.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
       "unwrap_or_default": 0
     },
     "crates/jcode-app-core/src/session_active_pids.rs": {
@@ -894,6 +899,11 @@
     "crates/jcode-base/src/claude_live.rs": {
       "dot_ok": 1,
       "let_underscore": 2,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-base/src/client_focus.rs": {
+      "dot_ok": 2,
+      "let_underscore": 0,
       "unwrap_or_default": 0
     },
     "crates/jcode-base/src/client_input.rs": {
@@ -1931,13 +1941,18 @@
       "let_underscore": 0,
       "unwrap_or_default": 0
     },
+    "crates/jcode-serverless-tui/src/main.rs": {
+      "dot_ok": 6,
+      "let_underscore": 2,
+      "unwrap_or_default": 0
+    },
     "crates/jcode-serverless/src/auth_proxy.rs": {
       "dot_ok": 0,
       "let_underscore": 1,
       "unwrap_or_default": 0
     },
     "crates/jcode-serverless/src/gateway.rs": {
-      "dot_ok": 2,
+      "dot_ok": 6,
       "let_underscore": 1,
       "unwrap_or_default": 1
     },
@@ -2558,7 +2573,7 @@
     },
     "crates/jcode-tui/src/tui/app/state_ui.rs": {
       "dot_ok": 2,
-      "let_underscore": 5,
+      "let_underscore": 6,
       "unwrap_or_default": 11
     },
     "crates/jcode-tui/src/tui/app/state_ui_input_helpers.rs": {
@@ -2742,7 +2757,7 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-tui/src/tui/mod.rs": {
-      "dot_ok": 2,
+      "dot_ok": 3,
       "let_underscore": 1,
       "unwrap_or_default": 0
     },
@@ -3017,8 +3032,8 @@
       "unwrap_or_default": 1
     },
     "src/cli/dispatch.rs": {
-      "dot_ok": 3,
-      "let_underscore": 4,
+      "dot_ok": 8,
+      "let_underscore": 6,
       "unwrap_or_default": 0
     },
     "src/cli/hibernate_wait.rs": {
