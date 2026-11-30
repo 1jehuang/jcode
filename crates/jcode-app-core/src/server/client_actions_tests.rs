@@ -220,7 +220,10 @@ fn fork_session_uses_the_requested_working_directory() {
     let child = crate::session::Session::load(&child_id).expect("load child");
 
     assert_eq!(child.parent_id.as_deref(), Some(parent.id.as_str()));
-    assert_eq!(child.working_dir.as_deref(), Some(child_working_dir.as_str()));
+    assert_eq!(
+        child.working_dir.as_deref(),
+        Some(child_working_dir.as_str())
+    );
 }
 
 #[test]

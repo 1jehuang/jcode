@@ -54,7 +54,10 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
 /// Verify that a client advertising `X-Jcode-Capabilities` supports all
 /// `required` capabilities. Clients that do not send the header are treated as
 /// unspecified (legacy/curl) so basic tooling keeps working.
-pub fn check_capabilities(header: Option<&str>, required: &[&str]) -> std::result::Result<(), Vec<String>> {
+pub fn check_capabilities(
+    header: Option<&str>,
+    required: &[&str],
+) -> std::result::Result<(), Vec<String>> {
     let Some(raw) = header else {
         return Ok(());
     };
@@ -197,10 +200,7 @@ fn sample_runtime_socket_clients() -> Vec<ConnectedClientSnapshot> {
                 .split_whitespace()
                 .find(|tok| tok.contains("jcode-runtime-"))
                 .unwrap_or("/tmp/jcode-runtime-1.sock");
-            let peer_id = line
-                .split_whitespace()
-                .nth(5)
-                .unwrap_or("-");
+            let peer_id = line.split_whitespace().nth(5).unwrap_or("-");
             out.push(ConnectedClientSnapshot {
                 id: format!("client-{idx}"),
                 kind: "tui-client".to_string(),
@@ -318,9 +318,7 @@ fn sample_host_resources(
         res.mem_used_mb = total_kb.saturating_sub(avail_kb) / 1024;
     }
 
-    if let Ok(out) = std::process::Command::new("df")
-        .args(["-k", "/"])
-        .output()
+    if let Ok(out) = std::process::Command::new("df").args(["-k", "/"]).output()
         && out.status.success()
         && let Ok(text) = String::from_utf8(out.stdout)
         && let Some(line) = text.lines().nth(1)
@@ -481,9 +479,8 @@ pub type WorkerAttachHandler = Arc<
         + Sync,
 >;
 
-pub type AccountVerifier = Arc<
-    dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<TenantId>> + Send>> + Send + Sync,
->;
+pub type AccountVerifier =
+    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<TenantId>> + Send>> + Send + Sync>;
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct AuthExchangeRequest {
@@ -666,7 +663,12 @@ impl Drop for ServerlessGateway {
     }
 }
 
-async fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) -> Result<()> {
+async fn respond(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) -> Result<()> {
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -720,7 +722,13 @@ async fn handle_request(
             tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_line(&mut line)).await
         else {
             drop(reader);
-            return respond(&mut stream, "408 Request Timeout", "text/plain", b"request timeout").await;
+            return respond(
+                &mut stream,
+                "408 Request Timeout",
+                "text/plain",
+                b"request timeout",
+            )
+            .await;
         };
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
@@ -770,7 +778,13 @@ async fn handle_request(
             tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_exact(&mut body)).await
         else {
             drop(reader);
-            return respond(&mut stream, "408 Request Timeout", "text/plain", b"body read timeout").await;
+            return respond(
+                &mut stream,
+                "408 Request Timeout",
+                "text/plain",
+                b"body read timeout",
+            )
+            .await;
         };
     }
     drop(reader);
@@ -915,14 +929,26 @@ async fn handle_request(
             .await;
         };
         let Ok(req) = serde_json::from_slice::<AuthExchangeRequest>(&body) else {
-            return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid exchange json").await;
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid exchange json",
+            )
+            .await;
         };
         let Ok(tenant_id) = verifier(req.account_token).await else {
             metrics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .auth_rejections += 1;
-            return respond(&mut stream, "401 Unauthorized", "text/plain", b"invalid account token").await;
+            return respond(
+                &mut stream,
+                "401 Unauthorized",
+                "text/plain",
+                b"invalid account token",
+            )
+            .await;
         };
         const GRANT_TTL_SECS: u64 = 3600;
         let grant = signer.issue(&tenant_id, &req.provider, GRANT_TTL_SECS);
@@ -933,7 +959,13 @@ async fn handle_request(
             .unwrap_or(proxy_endpoint.as_str());
         if !req.credentials.is_empty() {
             let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
-                return respond(&mut stream, "502 Bad Gateway", "text/plain", b"auth proxy unreachable").await;
+                return respond(
+                    &mut stream,
+                    "502 Bad Gateway",
+                    "text/plain",
+                    b"auth proxy unreachable",
+                )
+                .await;
             };
             let cred_json = serde_json::to_string(&req.credentials)?;
             let http_req = format!(
@@ -948,7 +980,13 @@ async fn handle_request(
             let mut raw = String::new();
             proxy_sock.read_to_string(&mut raw).await?;
             if !raw.starts_with("HTTP/1.1 200") {
-                return respond(&mut stream, "502 Bad Gateway", "text/plain", b"vault import failed").await;
+                return respond(
+                    &mut stream,
+                    "502 Bad Gateway",
+                    "text/plain",
+                    b"vault import failed",
+                )
+                .await;
             }
             if let Some((_, body_str)) = raw.split_once("\r\n\r\n")
                 && let Ok(v) = serde_json::from_str::<serde_json::Value>(body_str)
@@ -1005,17 +1043,35 @@ async fn handle_request(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .auth_rejections += 1;
-        return respond(&mut stream, "401 Unauthorized", "text/plain", b"missing tenant grant").await;
+        return respond(
+            &mut stream,
+            "401 Unauthorized",
+            "text/plain",
+            b"missing tenant grant",
+        )
+        .await;
     };
     let Ok((tenant_key, _provider)) = signer.verify(&token) else {
         metrics
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .auth_rejections += 1;
-        return respond(&mut stream, "403 Forbidden", "text/plain", b"invalid tenant grant").await;
+        return respond(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain",
+            b"invalid tenant grant",
+        )
+        .await;
     };
     let Ok(tenant_id) = TenantId::remote(tenant_key) else {
-        return respond(&mut stream, "403 Forbidden", "text/plain", b"invalid tenant id").await;
+        return respond(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain",
+            b"invalid tenant id",
+        )
+        .await;
     };
     metrics
         .lock()
@@ -1028,31 +1084,69 @@ async fn handle_request(
         proxy_endpoint,
         SecretString::new(token),
     ) else {
-        return respond(&mut stream, "500 Internal Server Error", "text/plain", b"store error").await;
+        return respond(
+            &mut stream,
+            "500 Internal Server Error",
+            "text/plain",
+            b"store error",
+        )
+        .await;
     };
 
     if let Some(rest) = path.strip_prefix("/v1/sessions/") {
         if let Some(session_id) = rest.strip_suffix("/worker") {
             if method != "POST" {
-                return respond(&mut stream, "405 Method Not Allowed", "text/plain", b"method not allowed").await;
+                return respond(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "text/plain",
+                    b"method not allowed",
+                )
+                .await;
             }
             if !valid_session_id(session_id) {
-                return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid session id").await;
+                return respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    b"invalid session id",
+                )
+                .await;
             }
-            if let Err(missing) = check_capabilities(capabilities_header.as_deref(), &[CAP_EXEC_WORKER_V1]) {
+            if let Err(missing) =
+                check_capabilities(capabilities_header.as_deref(), &[CAP_EXEC_WORKER_V1])
+            {
                 let err_body = serde_json::json!({
                     "error": "missing_capabilities",
                     "missing": missing,
                     "required": [CAP_EXEC_WORKER_V1],
                 })
                 .to_string();
-                return respond(&mut stream, "426 Upgrade Required", "application/json", err_body.as_bytes()).await;
+                return respond(
+                    &mut stream,
+                    "426 Upgrade Required",
+                    "application/json",
+                    err_body.as_bytes(),
+                )
+                .await;
             }
             if upgrade_proto.as_deref() != Some(WORKER_UPGRADE_PROTOCOL) {
-                return respond(&mut stream, "426 Upgrade Required", "text/plain", b"expected Upgrade: jcode-exec-worker").await;
+                return respond(
+                    &mut stream,
+                    "426 Upgrade Required",
+                    "text/plain",
+                    b"expected Upgrade: jcode-exec-worker",
+                )
+                .await;
             }
             let Some(attach) = handlers.worker_attach else {
-                return respond(&mut stream, "501 Not Implemented", "text/plain", b"worker attach handler not configured").await;
+                return respond(
+                    &mut stream,
+                    "501 Not Implemented",
+                    "text/plain",
+                    b"worker attach handler not configured",
+                )
+                .await;
             };
             let switch_resp = format!(
                 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {WORKER_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\n"
@@ -1077,21 +1171,43 @@ async fn handle_request(
         }
         if let Some(session_id) = rest.strip_suffix("/turn") {
             if method != "POST" {
-                return respond(&mut stream, "405 Method Not Allowed", "text/plain", b"method not allowed").await;
+                return respond(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "text/plain",
+                    b"method not allowed",
+                )
+                .await;
             }
             if !valid_session_id(session_id) {
-                return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid session id").await;
+                return respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    b"invalid session id",
+                )
+                .await;
             }
-            if let Err(missing) = check_capabilities(capabilities_header.as_deref(), &[CAP_TURNS_V1]) {
+            if let Err(missing) =
+                check_capabilities(capabilities_header.as_deref(), &[CAP_TURNS_V1])
+            {
                 let err_body = serde_json::json!({
                     "error": "missing_capabilities",
                     "missing": missing,
                     "required": [CAP_TURNS_V1],
                 })
                 .to_string();
-                return respond(&mut stream, "426 Upgrade Required", "application/json", err_body.as_bytes()).await;
+                return respond(
+                    &mut stream,
+                    "426 Upgrade Required",
+                    "application/json",
+                    err_body.as_bytes(),
+                )
+                .await;
             }
-            let max_rpm = handlers.max_turns_per_minute.unwrap_or(MAX_TURNS_PER_MINUTE);
+            let max_rpm = handlers
+                .max_turns_per_minute
+                .unwrap_or(MAX_TURNS_PER_MINUTE);
             let allowed = metrics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1117,19 +1233,51 @@ async fn handle_request(
         }
         let session_id = rest;
         if !valid_session_id(session_id) {
-            return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid session id").await;
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid session id",
+            )
+            .await;
         }
         let rel = format!("sessions/{session_id}.json");
         match method {
             "PUT" => match ctx.store.write_scoped(&rel, &body) {
-                Ok(_) => return respond(&mut stream, "200 OK", "application/json", br#"{"saved":true}"#).await,
-                Err(_) => return respond(&mut stream, "500 Internal Server Error", "text/plain", b"write failed").await,
+                Ok(_) => {
+                    return respond(
+                        &mut stream,
+                        "200 OK",
+                        "application/json",
+                        br#"{"saved":true}"#,
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    return respond(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        "text/plain",
+                        b"write failed",
+                    )
+                    .await;
+                }
             },
             "GET" => match ctx.store.read_scoped(&rel) {
                 Ok(data) => return respond(&mut stream, "200 OK", "application/json", &data).await,
-                Err(_) => return respond(&mut stream, "404 Not Found", "text/plain", b"not found").await,
+                Err(_) => {
+                    return respond(&mut stream, "404 Not Found", "text/plain", b"not found").await;
+                }
             },
-            _ => return respond(&mut stream, "405 Method Not Allowed", "text/plain", b"method not allowed").await,
+            _ => {
+                return respond(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "text/plain",
+                    b"method not allowed",
+                )
+                .await;
+            }
         }
     }
 
@@ -1160,7 +1308,13 @@ async fn handle_live_turn(
     metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
     let Ok(req) = serde_json::from_slice::<TurnRequest>(body) else {
-        return respond(stream, "400 Bad Request", "text/plain", b"invalid turn json").await;
+        return respond(
+            stream,
+            "400 Bad Request",
+            "text/plain",
+            b"invalid turn json",
+        )
+        .await;
     };
 
     let started = Instant::now();
@@ -1185,10 +1339,15 @@ async fn handle_live_turn(
         let _ = ctx.store.write_scoped(&cp_rel, &cp_bytes);
     }
 
-    let outcome: std::result::Result<String, (String, String)> = if let Some(executor) = turn_executor {
+    let outcome: std::result::Result<String, (String, String)> = if let Some(executor) =
+        turn_executor
+    {
         match executor(ctx.clone(), session_id.to_string(), req.clone()).await {
             Ok(result) => Ok(result.response),
-            Err(err) => Err(("502 Bad Gateway".to_string(), format!("turn execution failed: {err}"))),
+            Err(err) => Err((
+                "502 Bad Gateway".to_string(),
+                format!("turn execution failed: {err}"),
+            )),
         }
     } else {
         match &ctx.transport {
@@ -1197,7 +1356,10 @@ async fn handle_live_turn(
                     .strip_prefix("http://")
                     .unwrap_or(endpoint.as_str());
                 match TcpStream::connect(proxy_addr).await {
-                    Err(_) => Err(("502 Bad Gateway".to_string(), "auth proxy unreachable".to_string())),
+                    Err(_) => Err((
+                        "502 Bad Gateway".to_string(),
+                        "auth proxy unreachable".to_string(),
+                    )),
                     Ok(mut proxy_sock) => {
                         let upstream_body = serde_json::json!({ "prompt": req.prompt }).to_string();
                         let http_req = format!(
@@ -1311,7 +1473,13 @@ async fn handle_live_turn(
 mod tests {
     use super::*;
 
-    async fn http_call(addr: SocketAddr, method: &str, path: &str, grant: Option<&str>, body: &str) -> String {
+    async fn http_call(
+        addr: SocketAddr,
+        method: &str,
+        path: &str,
+        grant: Option<&str>,
+        body: &str,
+    ) -> String {
         let mut sock = TcpStream::connect(addr).await.unwrap();
         let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n");
         if let Some(g) = grant {
@@ -1342,8 +1510,14 @@ mod tests {
         .unwrap();
 
         let health = http_call(gw.addr(), "GET", "/health", None, "").await;
-        assert!(health.contains("200 OK") && health.contains(r#""ok":true"#), "{health}");
-        assert!(health.contains(CAP_EXEC_WORKER_V1) && health.contains(CAP_TURNS_V1), "{health}");
+        assert!(
+            health.contains("200 OK") && health.contains(r#""ok":true"#),
+            "{health}"
+        );
+        assert!(
+            health.contains(CAP_EXEC_WORKER_V1) && health.contains(CAP_TURNS_V1),
+            "{health}"
+        );
 
         // Self-dev / custom client missing a required capability gets 426 with exact missing list.
         let grant_cap = signer.issue(&TenantId::remote("tenant-cap").unwrap(), "anthropic", 60);
@@ -1367,15 +1541,42 @@ mod tests {
         let grant_a = signer.issue(&TenantId::remote("tenant-a").unwrap(), "gateway", 60);
         let grant_b = signer.issue(&TenantId::remote("tenant-b").unwrap(), "gateway", 60);
 
-        let put_a = http_call(gw.addr(), "PUT", "/v1/sessions/s1", Some(grant_a.expose()), r#"{"secret":"A"}"#).await;
+        let put_a = http_call(
+            gw.addr(),
+            "PUT",
+            "/v1/sessions/s1",
+            Some(grant_a.expose()),
+            r#"{"secret":"A"}"#,
+        )
+        .await;
         assert!(put_a.contains("200 OK"), "{put_a}");
 
         // Tenant A sees its own session; Tenant B gets 404 for the same session ID.
-        let get_a = http_call(gw.addr(), "GET", "/v1/sessions/s1", Some(grant_a.expose()), "").await;
-        assert!(get_a.contains("200 OK") && get_a.contains(r#"{"secret":"A"}"#), "{get_a}");
+        let get_a = http_call(
+            gw.addr(),
+            "GET",
+            "/v1/sessions/s1",
+            Some(grant_a.expose()),
+            "",
+        )
+        .await;
+        assert!(
+            get_a.contains("200 OK") && get_a.contains(r#"{"secret":"A"}"#),
+            "{get_a}"
+        );
 
-        let get_b = http_call(gw.addr(), "GET", "/v1/sessions/s1", Some(grant_b.expose()), "").await;
-        assert!(get_b.contains("404 Not Found") && !get_b.contains(r#"{"secret":"A"}"#), "{get_b}");
+        let get_b = http_call(
+            gw.addr(),
+            "GET",
+            "/v1/sessions/s1",
+            Some(grant_b.expose()),
+            "",
+        )
+        .await;
+        assert!(
+            get_b.contains("404 Not Found") && !get_b.contains(r#"{"secret":"A"}"#),
+            "{get_b}"
+        );
     }
 
     #[tokio::test]
@@ -1412,7 +1613,10 @@ mod tests {
                         let _ = reader.read_exact(&mut body).await;
                     }
                     drop(reader);
-                    let reply = format!("upstream_auth={auth}|body={}", String::from_utf8_lossy(&body));
+                    let reply = format!(
+                        "upstream_auth={auth}|body={}",
+                        String::from_utf8_lossy(&body)
+                    );
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
                         reply.len()
@@ -1471,18 +1675,50 @@ mod tests {
             ),
         );
 
-        assert!(turn_a.contains("200 OK") && turn_a.contains("Bearer LIVE_KEY_A"), "{turn_a}");
-        assert!(!turn_a.contains("LIVE_KEY_B") && !turn_a.contains("hello from B"), "{turn_a}");
+        assert!(
+            turn_a.contains("200 OK") && turn_a.contains("Bearer LIVE_KEY_A"),
+            "{turn_a}"
+        );
+        assert!(
+            !turn_a.contains("LIVE_KEY_B") && !turn_a.contains("hello from B"),
+            "{turn_a}"
+        );
 
-        assert!(turn_b.contains("200 OK") && turn_b.contains("Bearer LIVE_KEY_B"), "{turn_b}");
-        assert!(!turn_b.contains("LIVE_KEY_A") && !turn_b.contains("hello from A"), "{turn_b}");
+        assert!(
+            turn_b.contains("200 OK") && turn_b.contains("Bearer LIVE_KEY_B"),
+            "{turn_b}"
+        );
+        assert!(
+            !turn_b.contains("LIVE_KEY_A") && !turn_b.contains("hello from A"),
+            "{turn_b}"
+        );
 
         // 4. Verify persisted transcripts in TenantStore are strictly isolated.
-        let saved_a = http_call(gw.addr(), "GET", "/v1/sessions/s1", Some(grant_a.expose()), "").await;
-        assert!(saved_a.contains("hello from A") && !saved_a.contains("hello from B"), "{saved_a}");
+        let saved_a = http_call(
+            gw.addr(),
+            "GET",
+            "/v1/sessions/s1",
+            Some(grant_a.expose()),
+            "",
+        )
+        .await;
+        assert!(
+            saved_a.contains("hello from A") && !saved_a.contains("hello from B"),
+            "{saved_a}"
+        );
 
-        let saved_b = http_call(gw.addr(), "GET", "/v1/sessions/s1", Some(grant_b.expose()), "").await;
-        assert!(saved_b.contains("hello from B") && !saved_b.contains("hello from A"), "{saved_b}");
+        let saved_b = http_call(
+            gw.addr(),
+            "GET",
+            "/v1/sessions/s1",
+            Some(grant_b.expose()),
+            "",
+        )
+        .await;
+        assert!(
+            saved_b.contains("hello from B") && !saved_b.contains("hello from A"),
+            "{saved_b}"
+        );
     }
 
     #[tokio::test]
@@ -1533,7 +1769,10 @@ mod tests {
         sock.write_all(ok_req.as_bytes()).await.unwrap();
         let mut ok_resp = String::new();
         sock.read_to_string(&mut ok_resp).await.unwrap();
-        assert!(ok_resp.contains("200 OK") && ok_resp.contains(r#""ok":true"#), "{ok_resp}");
+        assert!(
+            ok_resp.contains("200 OK") && ok_resp.contains(r#""ok":true"#),
+            "{ok_resp}"
+        );
 
         // 2. Oversized Content-Length rejected with 413 before allocation.
         let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
@@ -1548,9 +1787,30 @@ mod tests {
 
         // 3. Per-tenant rate limit (2/min) blocks 3rd turn with 429.
         let grant = signer.issue(&TenantId::remote("rate-tenant").unwrap(), "anthropic", 60);
-        let r1 = http_call(gw.addr(), "POST", "/v1/sessions/s1/turn", Some(grant.expose()), r#"{"prompt":"1"}"#).await;
-        let r2 = http_call(gw.addr(), "POST", "/v1/sessions/s1/turn", Some(grant.expose()), r#"{"prompt":"2"}"#).await;
-        let r3 = http_call(gw.addr(), "POST", "/v1/sessions/s1/turn", Some(grant.expose()), r#"{"prompt":"3"}"#).await;
+        let r1 = http_call(
+            gw.addr(),
+            "POST",
+            "/v1/sessions/s1/turn",
+            Some(grant.expose()),
+            r#"{"prompt":"1"}"#,
+        )
+        .await;
+        let r2 = http_call(
+            gw.addr(),
+            "POST",
+            "/v1/sessions/s1/turn",
+            Some(grant.expose()),
+            r#"{"prompt":"2"}"#,
+        )
+        .await;
+        let r3 = http_call(
+            gw.addr(),
+            "POST",
+            "/v1/sessions/s1/turn",
+            Some(grant.expose()),
+            r#"{"prompt":"3"}"#,
+        )
+        .await;
         assert!(r1.contains("200 OK"), "{r1}");
         assert!(r2.contains("200 OK"), "{r2}");
         assert!(r3.contains("429 Too Many Requests"), "{r3}");
@@ -1671,7 +1931,10 @@ mod tests {
             r#"{"prompt":"hi","provider":"anthropic"}"#,
         )
         .await;
-        assert!(turn.contains("200 OK") && turn.contains("Bearer ALICE_BYOK_KEY"), "{turn}");
+        assert!(
+            turn.contains("200 OK") && turn.contains("Bearer ALICE_BYOK_KEY"),
+            "{turn}"
+        );
     }
 
     #[tokio::test]
