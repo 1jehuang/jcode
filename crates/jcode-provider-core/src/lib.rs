@@ -639,6 +639,12 @@ pub trait Provider: Send + Sync {
         false
     }
 
+    /// Whether the model can call jcode's `todo` tool. False when the provider
+    /// withholds it as a duplicate of its own (Claude Code's TodoWrite).
+    fn offers_todo_tool(&self) -> bool {
+        true
+    }
+
     /// Get a sender for native tool results (if the provider supports it).
     fn native_result_sender(&self) -> Option<NativeToolResultSender> {
         None
