@@ -1,4 +1,4 @@
-//! Purpose: Map daemon text and tool events to ACP content updates.
+//! Purpose: Map daemon text, reasoning, todo and tool events to ACP session updates.
 //! Invariants: Tool input buffers remain keyed by call ID and incomplete JSON is never emitted.
 //! Outbound module/file tree:
 //! src/cli/acp/event_mapper.rs
@@ -32,12 +32,22 @@ impl EventMapper {
             ServerEvent::TextSuffixReplace { new_text, .. } => {
                 vec![agent_message_chunk(format!("\n{new_text}"))]
             }
+            ServerEvent::ReasoningDelta { text } if !text.is_empty() => {
+                vec![
+                    json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":text}}),
+                ]
+            }
+            ServerEvent::Todos { payload, .. } => serde_json::from_str::<Value>(&payload)
+                .ok()
+                .and_then(|snapshot| plan_update(&snapshot))
+                .into_iter()
+                .collect(),
             ServerEvent::ToolStart { id, name } => {
                 self.current_tool_id = Some(id.clone());
                 self.tool_inputs.entry(id.clone()).or_default();
-                vec![
-                    json!({"sessionUpdate":"tool_call","toolCallId":id,"title":tool_title(&name),"kind":tool_kind(&name),"status":"pending"}),
-                ]
+                let mut update = tool_update("tool_call", &id, &name);
+                update["status"] = "pending".into();
+                vec![update]
             }
             ServerEvent::ToolInput { id, delta } => {
                 let Some(id) = id.or_else(|| self.current_tool_id.clone()) else {
@@ -52,27 +62,60 @@ impl EventMapper {
             }
             ServerEvent::ToolExec { id, name } => {
                 self.current_tool_id = Some(id.clone());
-                let mut update = json!({"sessionUpdate":"tool_call_update","toolCallId":id,"title":tool_title(&name),"kind":tool_kind(&name),"status":"in_progress"});
-                if let Some(input) = self
-                    .tool_inputs
-                    .get(update["toolCallId"].as_str().unwrap_or_default())
-                    .and_then(|s| parse_json_object(s))
-                {
-                    update
-                        .as_object_mut()
-                        .unwrap()
-                        .insert("rawInput".into(), input);
+                let mut update = tool_update("tool_call_update", &id, &name);
+                update["status"] = "in_progress".into();
+                let Some(input) = self.tool_inputs.get(&id).and_then(|s| parse_json_object(s))
+                else {
+                    return vec![update];
+                };
+                let kind = tool_kind(&name);
+                if let Some(locations) = tool_locations(kind, &input) {
+                    update["locations"] = locations;
                 }
-                vec![update]
+                let diffs = edit_diffs(kind, &input);
+                if !diffs.is_empty() {
+                    update["content"] = diffs.into();
+                }
+                // Claude Code's TodoWrite carries the whole list; jcode's own todo tool
+                // reaches the plan through the daemon's todo snapshot instead.
+                let plan = name
+                    .eq_ignore_ascii_case("todowrite")
+                    .then(|| plan_update(&input))
+                    .flatten();
+                update["rawInput"] = input;
+                std::iter::once(update).chain(plan).collect()
             }
             ServerEvent::ToolDone {
                 id,
                 name,
                 output,
                 error,
-            } => vec![
-                json!({"sessionUpdate":"tool_call_update","toolCallId":id,"title":tool_title(&name),"kind":tool_kind(&name),"status":if error.is_some(){"failed"}else{"completed"},"content":[{"type":"content","content":{"type":"text","text":output}}],"rawOutput":{"output":output,"error":error}}),
-            ],
+            } => {
+                let kind = tool_kind(&name);
+                let input = self
+                    .tool_inputs
+                    .remove(&id)
+                    .and_then(|s| parse_json_object(&s));
+                let mut update = tool_update("tool_call_update", &id, &name);
+                update["status"] = if error.is_some() {
+                    "failed"
+                } else {
+                    "completed"
+                }
+                .into();
+                // A completed update replaces the content list, so an edit keeps its diff here.
+                let mut content = match (&input, &error) {
+                    (Some(input), None) => edit_diffs(kind, input),
+                    _ => Vec::new(),
+                };
+                content.push(json!({"type":"content","content":{"type":"text","text":output}}));
+                update["content"] = content.into();
+                if let Some(locations) = input.as_ref().and_then(|i| tool_locations(kind, i)) {
+                    update["locations"] = locations;
+                }
+                update["rawOutput"] = json!({"output":output,"error":error});
+                vec![update]
+            }
             ServerEvent::GeneratedImage {
                 id,
                 path,
@@ -108,32 +151,125 @@ fn parse_json_object(input: &str) -> Option<Value> {
     value.as_object()?;
     Some(value)
 }
+/// `mcp__<server>__<tool>`, the name Claude Code and jcode give MCP tools.
+fn mcp_parts(name: &str) -> Option<(&str, &str)> {
+    name.strip_prefix("mcp__")?
+        .split_once("__")
+        .filter(|(server, tool)| !server.is_empty() && !tool.is_empty())
+}
+/// Fields every tool update repeats. ACP has no typed MCP calls, so an MCP tool
+/// also names itself in `_meta.toolName`, which T3 reads to show it as one.
+fn tool_update(session_update: &str, id: &str, name: &str) -> Value {
+    let mut update = json!({"sessionUpdate":session_update,"toolCallId":id,"title":tool_title(name),"kind":tool_kind(name)});
+    if mcp_parts(name).is_some() {
+        update["_meta"] = json!({"toolName":name});
+    }
+    update
+}
 fn tool_title(name: &str) -> String {
-    match name {
+    if let Some((server, tool)) = mcp_parts(name) {
+        return format!("{server}: {tool}");
+    }
+    match name.to_ascii_lowercase().as_str() {
         "bash" => "Running shell command".into(),
         "read" => "Reading file".into(),
-        "write" | "edit" | "multiedit" | "patch" | "apply_patch" | "replace" => {
+        "write" | "edit" | "multiedit" | "notebookedit" | "patch" | "apply_patch" | "replace" => {
             "Editing files".into()
         }
         "agentgrep" | "grep" | "glob" | "ls" => "Searching workspace".into(),
         "webfetch" | "websearch" => "Fetching web content".into(),
-        "todo" => "Updating plan".into(),
+        "todo" | "todowrite" => "Updating plan".into(),
+        "task" | "agent" | "subagent" => "Running subagent".into(),
+        "toolsearch" => "Loading tools".into(),
         "bg" => "Managing background tasks".into(),
         "skill_manage" => "Loading skill".into(),
         "swarm" => "Coordinating agents".into(),
         "codemode" => "Running script".into(),
-        other => other.replace('_', " "),
+        _ => name.replace('_', " "),
     }
 }
+/// ACP tool kind. Matching ignores case: Claude Code names its tools `Bash`, `Read`, ...
 pub(crate) fn tool_kind(name: &str) -> &'static str {
-    match name {
+    match name.to_ascii_lowercase().as_str() {
         "read" => "read",
-        "write" | "edit" | "multiedit" | "patch" | "apply_patch" | "replace" => "edit",
+        "write" | "edit" | "multiedit" | "notebookedit" | "patch" | "apply_patch" | "replace" => {
+            "edit"
+        }
         "bash" | "bg" | "selfdev" | "codemode" => "execute",
         "agentgrep" | "grep" | "glob" | "ls" | "session_search" | "conversation_search" => "search",
         "webfetch" | "websearch" | "codesearch" | "browser" => "fetch",
         "skill_manage" => "read",
-        "todo" => "think",
+        "todo" | "todowrite" => "think",
         _ => "other",
     }
+}
+/// The file a read or edit tool touches, as ACP `locations`.
+fn tool_locations(kind: &str, input: &Value) -> Option<Value> {
+    if !matches!(kind, "read" | "edit") {
+        return None;
+    }
+    let path = ["file_path", "notebook_path", "path"]
+        .iter()
+        .find_map(|key| input.get(*key)?.as_str())?;
+    let mut location = json!({"path":path});
+    // jcode's read takes `start_line`, Claude Code's Read an `offset` line.
+    if let Some(line) = ["start_line", "offset"]
+        .iter()
+        .find_map(|key| input.get(*key)?.as_u64())
+    {
+        location["line"] = line.into();
+    }
+    Some(json!([location]))
+}
+/// ACP `diff` content for edit tools whose input holds the text: `edits` arrays
+/// (jcode `edit`, Claude Code `MultiEdit`), a single `old_string`/`new_string`
+/// (Claude Code `Edit`), or a whole-file `content` (`write`/`Write`). Patches and
+/// notebook edits carry no old/new text pair and get none.
+fn edit_diffs(kind: &str, input: &Value) -> Vec<Value> {
+    let Some(path) = input
+        .get("file_path")
+        .and_then(Value::as_str)
+        .filter(|_| kind == "edit")
+    else {
+        return Vec::new();
+    };
+    if let Some(content) = input.get("content").and_then(Value::as_str) {
+        // shortcut: the overwritten text is unknown, so a rewrite shows as a new file.
+        return vec![json!({"type":"diff","path":path,"newText":content})];
+    }
+    let edits = match input.get("edits").and_then(Value::as_array) {
+        Some(edits) => edits.iter().collect(),
+        None => vec![input],
+    };
+    edits
+        .into_iter()
+        .filter_map(|edit| {
+            let old = edit.get("old_string")?.as_str()?;
+            let new = edit.get("new_string")?.as_str()?;
+            Some(json!({"type":"diff","path":path,"oldText":old,"newText":new}))
+        })
+        .collect()
+}
+/// ACP `plan` from a `todos` list: jcode's todo snapshot or Claude Code's TodoWrite input.
+fn plan_update(value: &Value) -> Option<Value> {
+    let entries: Vec<Value> = value
+        .get("todos")?
+        .as_array()?
+        .iter()
+        .filter_map(|todo| {
+            let content = todo.get("content")?.as_str()?;
+            // ACP has three states; a cancelled todo is no longer pending work.
+            let status = match todo.get("status").and_then(Value::as_str) {
+                Some("in_progress") => "in_progress",
+                Some("completed" | "cancelled") => "completed",
+                _ => "pending",
+            };
+            let priority = match todo.get("priority").and_then(Value::as_str) {
+                Some(priority @ ("high" | "low")) => priority,
+                _ => "medium",
+            };
+            Some(json!({"content":content,"priority":priority,"status":status}))
+        })
+        .collect();
+    Some(json!({"sessionUpdate":"plan","entries":entries}))
 }
