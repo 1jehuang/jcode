@@ -83,6 +83,9 @@ pub(super) fn planning_action_allowed(name: &str, input: &Value, custom: bool) -
     if custom {
         return false;
     }
+    if is_claude_code_plan_file(name, input) {
+        return true;
+    }
     match admission_category(name) {
         Some(AdmissionCategory::Inspect | AdmissionCategory::NestedRegistry) => true,
         Some(AdmissionCategory::InspectActions(actions)) => input
@@ -91,6 +94,41 @@ pub(super) fn planning_action_allowed(name: &str, input: &Value, custom: bool) -
             .is_some_and(|action| actions.contains(&action)),
         _ => false,
     }
+}
+
+/// Claude Code's plan mode saves its plan as `<CLAUDE_CONFIG_DIR>/plans/*.md`
+/// through jcode's file tools; planning allows exactly that file and no other.
+/// shortcut: a custom `plansDirectory` setting is not followed; read Claude's settings if users set one.
+fn is_claude_code_plan_file(name: &str, input: &Value) -> bool {
+    use std::path::{Component, Path};
+    if !matches!(name, "write" | "edit") {
+        return false;
+    }
+    let Some(path) = input
+        .get("file_path")
+        .and_then(Value::as_str)
+        .map(Path::new)
+    else {
+        return false;
+    };
+    if !path.is_absolute()
+        || path.components().any(|c| c == Component::ParentDir)
+        || path.extension().and_then(|ext| ext.to_str()) != Some("md")
+        || std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return false;
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    crate::config::config()
+        .provider
+        .claude_code
+        .effective_instances()
+        .iter()
+        .filter_map(|instance| instance.resolved_home())
+        .chain(dirs::home_dir().map(|home| home.join(".claude")))
+        .any(|home| parent == home.join("plans"))
 }
 
 /// Calls an attached approving client must allow first: everything planning

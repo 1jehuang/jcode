@@ -66,6 +66,58 @@ async fn planning_denies_write_before_parent_creation_and_preserves_normal() {
 }
 
 #[test]
+fn planning_allows_only_claude_codes_own_plan_file() {
+    use super::execution_guard::planning_action_allowed;
+    let plans = dirs::home_dir().unwrap().join(".claude/plans");
+    let at = |path: std::path::PathBuf| serde_json::json!({"file_path": path, "content": "plan"});
+    assert!(planning_action_allowed(
+        "write",
+        &at(plans.join("p.md")),
+        false
+    ));
+    assert!(planning_action_allowed(
+        "edit",
+        &at(plans.join("p.md")),
+        false
+    ));
+    assert!(!planning_action_allowed(
+        "write",
+        &at(plans.join("p.md")),
+        true
+    ));
+    assert!(!planning_action_allowed(
+        "bash",
+        &at(plans.join("p.md")),
+        false
+    ));
+    assert!(!planning_action_allowed(
+        "write",
+        &at(plans.join("p.txt")),
+        false
+    ));
+    assert!(!planning_action_allowed(
+        "write",
+        &at(plans.join("sub/p.md")),
+        false
+    ));
+    assert!(!planning_action_allowed(
+        "write",
+        &at(plans.join("../p.md")),
+        false
+    ));
+    assert!(!planning_action_allowed(
+        "write",
+        &serde_json::json!({"file_path": "plans/p.md"}),
+        false
+    ));
+    assert!(!planning_action_allowed(
+        "write",
+        &serde_json::json!({"file_path": "/tmp/plans/p.md"}),
+        false
+    ));
+}
+
+#[test]
 fn stale_agent_drop_cannot_remove_successor_restrictions_or_planning() {
     let session = "policy-stale-agent";
     let old = crate::tool::register_session_tool_policy(session, None, HashSet::new());
