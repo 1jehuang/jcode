@@ -205,26 +205,6 @@ impl AcpRuntime {
         Ok(())
     }
 }
-fn apply_catalog(state: &mut SessionUiState, event: ServerEvent) {
-    if let ServerEvent::History {
-        provider_name,
-        provider_model,
-        available_models,
-        available_model_routes,
-        reasoning_effort,
-        ..
-    } = event
-    {
-        apply_model_catalog(
-            state,
-            provider_name,
-            provider_model,
-            available_models,
-            available_model_routes,
-            reasoning_effort,
-        );
-    }
-}
 fn subscription(
     id: u64,
     cwd: &std::path::Path,

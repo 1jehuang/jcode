@@ -43,6 +43,7 @@ impl DaemonSession {
             always_allowed: Default::default(),
             prompt_queued: AtomicBool::new(false),
             own_turn: Default::default(),
+            catalog_fetch: Default::default(),
             ext: Default::default(),
         }
     }
@@ -101,6 +102,38 @@ impl DaemonSession {
         if *own == Some(*id) {
             *own = None;
         }
+    }
+
+    /// Ask for the full catalog without waiting; the reply comes back as an event.
+    /// One fetch at a time, unless the last went unanswered past the control timeout.
+    pub(super) async fn fetch_model_catalog(&self) {
+        let id = {
+            let mut fetch = self.catalog_fetch.lock().unwrap_or_else(|e| e.into_inner());
+            if fetch.is_some_and(|(_, at)| at.elapsed() < self.control_timeout) {
+                return;
+            }
+            let id = self.next_id();
+            *fetch = Some((id, tokio::time::Instant::now()));
+            id
+        };
+        let request = Request::GetModelCatalog {
+            id,
+            subscribe_usage_updates: false,
+        };
+        if let Err(error) = self.send(&request).await {
+            self.take_catalog_fetch(id);
+            crate::logging::warn(&format!("ACP model catalog refresh not sent: {error:#}"));
+        }
+    }
+
+    /// Whether `id` answers the pending catalog fetch; clears it if so.
+    pub(super) fn take_catalog_fetch(&self, id: u64) -> bool {
+        let mut fetch = self.catalog_fetch.lock().unwrap_or_else(|e| e.into_inner());
+        let answered = fetch.is_some_and(|(pending, _)| pending == id);
+        if answered {
+            *fetch = None;
+        }
+        answered
     }
 
     pub(super) async fn send(&self, request: &Request) -> Result<()> {

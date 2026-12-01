@@ -32,7 +32,7 @@ mod session_catalog;
 mod subscriptions;
 use builtins::*;
 mod model_state;
-use model_state::apply_model_catalog;
+use model_state::{apply_catalog, apply_model_catalog};
 mod turn_state;
 use turn_state::*;
 mod event_mapper;
@@ -176,6 +176,8 @@ struct DaemonSession {
     prompt_queued: AtomicBool,
     /// The last daemon turn a prompt here started, until its end is seen.
     own_turn: std::sync::Mutex<Option<u64>>,
+    /// The full model catalog asked for after a names-only update, and when.
+    catalog_fetch: std::sync::Mutex<Option<(u64, tokio::time::Instant)>>,
     ext: jcode_ext::SessionExt,
 }
 #[derive(Clone, Debug, Default)]

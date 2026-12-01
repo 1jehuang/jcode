@@ -55,9 +55,28 @@ impl AcpRuntime {
             }
             event @ (ServerEvent::ModelChanged { .. }
             | ServerEvent::AvailableModelsUpdated { .. }) => {
+                // The daemon strips routes from catalogs too large to broadcast, so fetch them.
+                let slim = matches!(&event, ServerEvent::AvailableModelsUpdated {
+                    available_models,
+                    available_model_routes,
+                    ..
+                } if available_model_routes.is_empty() && !available_models.is_empty());
                 if session.ui_state.lock().await.apply_model_event(&event) {
                     self.write_config_option_update(session).await?;
                 }
+                if slim {
+                    session.fetch_model_catalog().await;
+                }
+                Ok(())
+            }
+            event @ ServerEvent::History { id: reply, .. } if session.take_catalog_fetch(reply) => {
+                apply_catalog(&mut *session.ui_state.lock().await, event);
+                self.write_config_option_update(session).await
+            }
+            ServerEvent::Error {
+                id: reply, message, ..
+            } if session.take_catalog_fetch(reply) => {
+                crate::logging::warn(&format!("ACP model catalog refresh failed: {message}"));
                 Ok(())
             }
             ServerEvent::AskUser {
