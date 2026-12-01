@@ -86,6 +86,8 @@ impl Request {
             | Request::InvalidateAnthropicUsage { id, .. }
             | Request::StdinResponse { id, .. }
             | Request::AskUserResponse { id, .. }
+            | Request::SetToolApproval { id, .. }
+            | Request::ToolApprovalResponse { id, .. }
             | Request::AgentRegister { id, .. }
             | Request::AgentTask { id, .. }
             | Request::AgentCapabilities { id }

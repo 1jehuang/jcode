@@ -20,3 +20,24 @@ impl std::fmt::Debug for SessionLaunchContext {
             .finish()
     }
 }
+
+/// Asks the session's attached client to approve one provider-owned tool call
+/// (`tool_call_id`, `tool_name`, `input`). Resolves to whether it was allowed.
+pub type ToolApprover = std::sync::Arc<
+    dyn Fn(
+            String,
+            String,
+            serde_json::Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// How a provider that runs its own tools must gate them for this session.
+#[derive(Clone, Default)]
+pub struct ToolApprovalBinding {
+    /// Planning mode: only read-only tools may run.
+    pub planning: bool,
+    /// Set when the attached client answers approval prompts.
+    pub approver: Option<ToolApprover>,
+}

@@ -75,6 +75,7 @@
         {"target": "crates/jcode-app-core/src/tool/bridge_reload.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod bridge_reload"},
         {"target": "crates/jcode-app-core/src/tool/browser.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod browser"},
         {"target": "crates/jcode-app-core/src/tool/calendar.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod calendar"},
+        {"target": "crates/jcode-app-core/src/tool/client_approval.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "pub mod client_approval"},
         {"target": "crates/jcode-app-core/src/tool/codemode.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod codemode"},
         {"target": "crates/jcode-app-core/src/tool/communicate.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod communicate"},
         {"target": "crates/jcode-app-core/src/tool/computer/mod.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod computer"},

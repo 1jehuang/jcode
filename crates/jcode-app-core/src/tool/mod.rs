@@ -13,6 +13,7 @@
 //! ├── crates/jcode-app-core/src/tool/bridge_reload.rs
 //! ├── crates/jcode-app-core/src/tool/browser.rs
 //! ├── crates/jcode-app-core/src/tool/calendar.rs
+//! ├── crates/jcode-app-core/src/tool/client_approval.rs
 //! ├── crates/jcode-app-core/src/tool/codemode.rs
 //! ├── crates/jcode-app-core/src/tool/communicate.rs
 //! ├── crates/jcode-app-core/src/tool/computer/mod.rs
@@ -106,6 +107,7 @@ mod bg;
 pub(crate) mod bridge_reload;
 mod browser;
 mod calendar;
+pub mod client_approval;
 mod codemode;
 pub(crate) mod communicate;
 #[cfg(target_os = "macos")]
@@ -195,8 +197,8 @@ use tokio::sync::RwLock;
 pub(crate) use ask_user::route as ask_user_route;
 pub(crate) use jcode_tool_core::intent_schema_property;
 pub use jcode_tool_core::{
-    AskUserInputRequest, ClientInputRequest, StdinInputRequest, Tool, ToolContext,
-    ToolExecutionMode,
+    AskUserInputRequest, ClientInputRequest, StdinInputRequest, Tool, ToolApprovalInputRequest,
+    ToolContext, ToolExecutionMode,
 };
 pub use jcode_tool_types::{ToolImage, ToolOutput};
 pub(crate) use session_search::spawn_recent_index_warmup;
@@ -924,6 +926,8 @@ impl Registry {
         );
 
         let started_at = std::time::Instant::now();
+        client_approval::admit(resolved_name, &input, &ctx, is_custom).await?;
+
         // Hooks, policy, telemetry and the context guard stay in the runtime.
         // Only the workspace side effect moves to the execution environment.
         // Re-read current restrictions after every awaited transformer and gate.

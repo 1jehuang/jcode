@@ -134,6 +134,18 @@ fn deny(message: &str, reason: &'static str) -> PermissionDecision {
     }
 }
 
+/// Reason of a decision that an attached client may answer instead.
+pub const APPROVAL_UNAVAILABLE: &str = "approval unavailable";
+
+/// The attached client's answer to a `can_use_tool` request.
+pub fn client_decision(allowed: bool, input: &Value) -> PermissionDecision {
+    if allowed {
+        allow(input, "client approved")
+    } else {
+        deny("The user rejected this tool call.", "client rejected")
+    }
+}
+
 /// Decide a `can_use_tool` request.
 ///
 /// Claude Code only asks for tools its own settings did not pre-approve.
@@ -178,7 +190,7 @@ pub fn decide_permission(
             &format!(
                 "{tool_name} requires approval, but no interactive approval hook is available."
             ),
-            "approval unavailable",
+            APPROVAL_UNAVAILABLE,
         ),
     }
 }

@@ -24,7 +24,11 @@ mod session_endpoints;
 mod session_wire;
 use config_endpoints::compatibility_option_value;
 mod builtins;
+mod client_requests;
+use client_requests::ClientRpc;
+mod daemon_events;
 mod prompt_execution;
+mod session_catalog;
 mod subscriptions;
 use builtins::*;
 mod model_state;
@@ -32,9 +36,11 @@ use model_state::apply_model_catalog;
 mod turn_state;
 use turn_state::*;
 mod event_mapper;
+mod jcode_ext;
 use event_mapper::EventMapper;
 pub(crate) use event_mapper::tool_kind;
 mod output;
+mod permission;
 #[path = "acp/dispatch.rs"]
 mod rpc_dispatch;
 use rpc_dispatch::initialize_result;
@@ -160,6 +166,17 @@ struct DaemonSession {
     ui_state: Mutex<SessionUiState>,
     working_dir: Option<PathBuf>,
     active_skill: Mutex<Option<String>>,
+    /// Wakes the between-turn reader when a request needs the daemon reply or a prompt ends.
+    reader_handoff: tokio::sync::Notify,
+    /// Held by the between-turn reader while it reads; see `daemon_events`.
+    idle_reader: Mutex<()>,
+    /// Tools the user allowed for the rest of this session.
+    always_allowed: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The running prompt waits behind a turn the daemon started itself.
+    prompt_queued: AtomicBool,
+    /// The last daemon turn a prompt here started, until its end is seen.
+    own_turn: std::sync::Mutex<Option<u64>>,
+    ext: jcode_ext::SessionExt,
 }
 #[derive(Clone, Debug, Default)]
 struct SessionUiState {
@@ -169,6 +186,8 @@ struct SessionUiState {
     available_model_routes: Vec<crate::provider::ModelRoute>,
     selected_route: Option<crate::provider::RouteSelection>,
     reasoning_effort: Option<String>,
+    /// The daemon's planning mode: the ACP `plan` session mode.
+    planning_mode: bool,
 }
 #[derive(Clone)]
 struct AcpRuntime {
@@ -178,6 +197,9 @@ struct AcpRuntime {
     provider_choice: ProviderChoice,
     model: Option<String>,
     provider_profile: Option<String>,
+    client: Arc<ClientRpc>,
+    /// `_jcode/*` extensions the client opted into at `initialize`.
+    jcode_ext: Arc<std::sync::OnceLock<Vec<String>>>,
 }
 impl AcpRuntime {
     fn new(
@@ -193,6 +215,8 @@ impl AcpRuntime {
             provider_choice,
             model,
             provider_profile,
+            client: Arc::default(),
+            jcode_ext: Arc::default(),
         }
     }
     async fn run(self) -> Result<()> {
@@ -201,9 +225,11 @@ impl AcpRuntime {
         loop {
             line.clear();
             if reader.read_line(&mut line).await? == 0 {
+                // Open permission and ask_user requests end as rejected or dismissed.
+                self.client.disconnect();
                 return Ok(());
             }
-            if line.trim().is_empty() {
+            if line.trim().is_empty() || self.route_client_response(&line) {
                 continue;
             }
             let message = match JsonRpcMessage::parse(&line) {
@@ -244,11 +270,19 @@ pub(crate) async fn run_acp_command(
     .await
 }
 #[cfg(test)]
+mod client_feature_tests;
+#[cfg(test)]
 mod control_dispatch_tests;
 #[cfg(test)]
 mod control_edge_tests;
 #[cfg(test)]
 mod control_tests;
+#[cfg(test)]
+mod event_mapper_tests;
+#[cfg(test)]
+mod jcode_ext_tests;
+#[cfg(test)]
+mod mode_permission_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -20,6 +20,7 @@
 //! └── crates/jcode-app-core/src/tool/policy/tests.rs
 
 mod execution_guard;
+pub(crate) use execution_guard::requires_client_approval;
 // Issue/revoke have no production caller until the approval broker lands.
 #[cfg_attr(not(test), allow(dead_code))]
 mod grant_store;
@@ -87,10 +88,16 @@ pub fn set_session_execution_mode(session: &str, mode: SessionExecutionMode) -> 
 
 /// Native providers can perform effects outside Registry. Until a provider has
 /// a qualified restrictive execution boundary, reject before launching it.
-pub fn ensure_provider_execution_supported(session: &str, native_effects: bool) -> Result<()> {
+/// `enforces_planning`: the provider gates its own tools in planning mode.
+pub fn ensure_provider_execution_supported(
+    session: &str,
+    native_effects: bool,
+    enforces_planning: bool,
+) -> Result<()> {
     anyhow::ensure!(
         !native_effects
-            || (session_execution_mode(session).mode == SessionExecutionMode::Normal
+            || ((enforces_planning
+                || session_execution_mode(session).mode == SessionExecutionMode::Normal)
                 && super::session_tool_policy(session).is_none_or(|p| p.allowed_tools.is_none()
                     && p.disabled_tools.is_empty()
                     && p.additional_allowlists.is_empty()

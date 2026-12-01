@@ -4,6 +4,22 @@ use super::*;
 
 pub(super) const CONFIG_ID_MODEL: &str = "model";
 pub(super) const CONFIG_ID_EFFORT: &str = "reasoning_effort";
+pub(super) const MODE_DEFAULT: &str = "default";
+/// T3 Code and other ACP hosts recognize this id as their plan mode.
+pub(super) const MODE_PLAN: &str = "plan";
+pub(super) const PLAN_MODE_REMINDER: &str = "Plan mode is on. Research with read-only tools; edits, shell commands and other changes are blocked. Finish with your proposed plan as the final message: concrete steps, the files to change and how to verify them. Do not start implementing.";
+
+/// ACP session modes. Hosts keep their own permission levels (T3 Code's
+/// runtime modes) by answering `session/request_permission`.
+pub(super) fn session_modes(state: &SessionUiState) -> Value {
+    json!({
+        "currentModeId": if state.planning_mode { MODE_PLAN } else { MODE_DEFAULT },
+        "availableModes": [
+            {"id": MODE_DEFAULT, "name": "Default", "description": "Ask before edits, commands and other changes"},
+            {"id": MODE_PLAN, "name": "Plan", "description": "Research read-only and propose a plan; no edits"},
+        ],
+    })
+}
 
 fn route_id(selection: &crate::provider::RouteSelection) -> String {
     use sha2::{Digest, Sha256};
@@ -143,6 +159,7 @@ pub(super) fn insert_session_configuration(result: &mut Value, state: &SessionUi
     if let Some(models) = session_models(state) {
         object.insert("models".to_string(), models);
     }
+    object.insert("modes".to_string(), session_modes(state));
 }
 
 pub(super) fn session_models(state: &SessionUiState) -> Option<Value> {

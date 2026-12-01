@@ -284,6 +284,12 @@ pub async fn spawn(launch: LaunchConfig, tools: &[ToolDefinition]) -> Result<Arc
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    command.envs(
+        settings::TODO_TOOL_ENV
+            .iter()
+            .filter(|(key, _)| std::env::var_os(key).is_none())
+            .copied(),
+    );
     // Claude Code runs this session's tools, so it gets the session tool env,
     // minus anything that would change Claude Code's own login or home.
     // Instance env is applied after it and wins.

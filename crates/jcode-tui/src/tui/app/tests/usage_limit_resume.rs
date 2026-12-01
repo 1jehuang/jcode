@@ -275,6 +275,7 @@ fn test_usage_limit_recovery_releases_only_a_fresh_matching_held_turn() {
                 account_label: label.into(),
                 checked_at_unix_ms: at,
             }],
+            cli_accounts: vec![],
         };
         app.handle_server_event(event("other-account", since + 1), &mut remote);
         app.handle_server_event(event("held-account", since), &mut remote);

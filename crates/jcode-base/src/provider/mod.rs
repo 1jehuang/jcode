@@ -3015,6 +3015,19 @@ impl Provider for MultiProvider {
         }
     }
 
+    fn bind_tool_approval(&self, binding: jcode_provider_core::ToolApprovalBinding) {
+        if let Some(provider) = self.claude_code_provider() {
+            provider.bind_tool_approval(binding);
+        }
+    }
+
+    fn enforces_planning_mode(&self) -> bool {
+        self.active_provider() == ActiveProvider::ClaudeCode
+            && self
+                .claude_code_provider()
+                .is_some_and(|p| p.enforces_planning_mode())
+    }
+
     async fn reset_conversation_state(&self) -> Result<()> {
         self.reset_existing_conversation_state().await
     }

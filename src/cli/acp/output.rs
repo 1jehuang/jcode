@@ -42,7 +42,7 @@ impl AcpRuntime {
         )
         .await
     }
-    async fn write_value(&self, value: Value) -> Result<()> {
+    pub(super) async fn write_value(&self, value: Value) -> Result<()> {
         tokio::time::timeout(control::CONTROL_TIMEOUT, async {
             let mut output = self.stdout.lock().await;
             let mut line = serde_json::to_string(&value)?;
