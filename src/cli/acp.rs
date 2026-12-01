@@ -36,6 +36,7 @@ use model_state::apply_model_catalog;
 mod turn_state;
 use turn_state::*;
 mod event_mapper;
+mod jcode_ext;
 use event_mapper::EventMapper;
 pub(crate) use event_mapper::tool_kind;
 mod output;
@@ -171,6 +172,7 @@ struct DaemonSession {
     idle_reader: Mutex<()>,
     /// Tools the user allowed for the rest of this session.
     always_allowed: std::sync::Mutex<std::collections::HashSet<String>>,
+    ext: jcode_ext::SessionExt,
 }
 #[derive(Clone, Debug, Default)]
 struct SessionUiState {
@@ -193,6 +195,8 @@ struct AcpRuntime {
     provider_profile: Option<String>,
     client: Arc<ClientRpc>,
     client_requests: Arc<permission::ClientRequests>,
+    /// `_jcode/*` extensions the client opted into at `initialize`.
+    jcode_ext: Arc<std::sync::OnceLock<Vec<String>>>,
 }
 impl AcpRuntime {
     fn new(
@@ -210,6 +214,7 @@ impl AcpRuntime {
             provider_profile,
             client: Arc::default(),
             client_requests: Default::default(),
+            jcode_ext: Arc::default(),
         }
     }
     async fn run(self) -> Result<()> {
@@ -274,6 +279,8 @@ mod control_edge_tests;
 mod control_tests;
 #[cfg(test)]
 mod event_mapper_tests;
+#[cfg(test)]
+mod jcode_ext_tests;
 #[cfg(test)]
 mod mode_permission_tests;
 #[cfg(test)]

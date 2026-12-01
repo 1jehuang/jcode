@@ -116,6 +116,7 @@ impl AcpRuntime {
         let mut usage = TurnUsage::default();
         // In plan mode the reply after the last tool call is the plan.
         let mut plan = String::new();
+        self.open_steering(&session, prompt_id).await;
         loop {
             let event = session.read_event().await?;
             if planning {
@@ -130,21 +131,39 @@ impl AcpRuntime {
                 self.write_jcode_extension_event(&session.session_id, &event)
                     .await?;
             }
+            self.write_ext_notes(session.ext.observe(&session.session_id, &event))
+                .await?;
+            // Done ends the prompt only once steers are delivered (jcode_ext.rs).
+            if self.observe_steering(&session, &event).await? {
+                break;
+            }
             outcome.observe(&event, prompt_id);
             match event {
-                ServerEvent::Ack { .. } => {}
-                ServerEvent::Done { id } if id == prompt_id => break,
+                ServerEvent::Ack { .. } | ServerEvent::Done { .. } => {}
                 ServerEvent::Interrupted
                 | ServerEvent::TurnStopped { .. }
                 | ServerEvent::ProviderGuardrail { .. } => {}
-                ServerEvent::Error { id, message, .. } if id == prompt_id => {
+                ServerEvent::Error {
+                    id,
+                    message,
+                    retry_after_secs,
+                    server_resumes,
+                } if self.owns_turn(&session, id).await => {
+                    self.close_steering(&session).await?;
                     if session.cancel_requested.load(Ordering::SeqCst) {
                         self.write_result(rpc_id, prompt_response("cancelled", &usage))
                             .await?;
                     } else {
-                        self.write_error_value(rpc_id, JSONRPC_SERVER_ERROR, message)
+                        let mut error = json!({"code":JSONRPC_SERVER_ERROR,"message":message});
+                        if let Some(data) =
+                            jcode_ext::rate_limit_data(retry_after_secs, server_resumes)
+                        {
+                            error["data"] = data;
+                        }
+                        self.write_value(json!({"jsonrpc":"2.0","id":rpc_id,"error":error}))
                             .await?;
                     }
+                    self.push_account_usage(&session.session_id);
                     return Ok(());
                 }
                 ServerEvent::KvCacheRequest { .. } | ServerEvent::RetryRollback { .. } => {
@@ -192,6 +211,7 @@ impl AcpRuntime {
         }
         self.write_result(rpc_id, prompt_response(stop, &usage))
             .await?;
+        self.push_account_usage(&session.session_id);
         Ok(())
     }
 }

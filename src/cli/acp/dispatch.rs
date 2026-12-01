@@ -25,6 +25,7 @@ impl AcpRuntime {
         match method {
             "initialize" => {
                 self.client.observe_initialize(&message.params);
+                let _ = self.jcode_ext.set(jcode_ext::opted_in(&message.params));
                 if let Some(id) = message.id {
                     self.write_result(id, initialize_result(&message.params, self.profile))
                         .await?;
@@ -38,6 +39,17 @@ impl AcpRuntime {
             "session/close" => self.handle_session_close(message).await?,
             "session/list" => self.handle_session_list(message).await?,
             "session/fork" => self.handle_session_fork(message).await?,
+            "_jcode/steer" => self.handle_steer(message).await?,
+            "_jcode/account_usage" => {
+                let runtime = self.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = runtime.handle_account_usage(message).await {
+                        crate::logging::warn(&format!(
+                            "ACP account usage output failed: {error:#}"
+                        ));
+                    }
+                });
+            }
             "session/set_config_option" => {
                 let runtime = self.clone();
                 tokio::spawn(async move {
@@ -118,6 +130,7 @@ pub(super) fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
             json!({"jcode":{"profile":profile.as_str(),"extensions":["raw_server_event"]}}),
         );
     }
+    jcode_ext::announce(&mut capabilities, profile);
     json!({"protocolVersion":ACP_PROTOCOL_VERSION,"agentCapabilities":capabilities,
         "agentInfo":{"name":"jcode","title":"Jcode","version":jcode_build_meta::pkg_version()},"authMethods":[]})
 }

@@ -41,6 +41,7 @@ impl DaemonSession {
             reader_handoff: tokio::sync::Notify::new(),
             idle_reader: Mutex::new(()),
             always_allowed: Default::default(),
+            ext: Default::default(),
         }
     }
 
@@ -72,8 +73,10 @@ impl DaemonSession {
         let mut json = serde_json::to_string(request)?;
         json.push('\n');
         tokio::time::timeout(self.control_timeout, async {
-            if !matches!(request, Request::Cancel { .. })
-                && self.cancel_requested.load(Ordering::SeqCst)
+            if !matches!(
+                request,
+                Request::Cancel { .. } | Request::CancelSoftInterrupts { .. }
+            ) && self.cancel_requested.load(Ordering::SeqCst)
             {
                 anyhow::bail!("ACP request cancelled before send");
             }
