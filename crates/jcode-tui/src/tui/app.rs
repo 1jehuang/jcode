@@ -38,7 +38,7 @@ use helpers::*;
 use jcode_tui_messages::DisplayMessage;
 use ratatui::DefaultTerminal;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -71,6 +71,7 @@ mod commands_desktop;
 mod commands_dispatch;
 mod commands_improve;
 mod commands_overnight;
+mod commands_overview;
 mod commands_plan;
 mod commands_remote;
 mod commands_review;
@@ -803,6 +804,10 @@ struct TokenAccounting {
     // Total session token usage (accumulated across all turns)
     total_input_tokens: u64,
     total_output_tokens: u64,
+    // Recent streaming-output (tokens, elapsed) windows, one per completed
+    // turn, capped at [`TokenAccounting::MAX_STREAM_WINDOWS`]: the Overview's
+    // avg tok/s row averages over this rolling window, not the whole session.
+    recent_stream_windows: VecDeque<(u64, Duration)>,
     // Total session KV cache usage for turns where the provider reported cache telemetry.
     total_cache_reported_input_tokens: u64,
     total_cache_prompt_tokens: u64,
@@ -815,6 +820,40 @@ struct TokenAccounting {
     last_cache_creation_tokens: Option<u64>,
     last_cache_optimal_input_tokens: Option<u64>,
     cache_next_optimal_input_tokens: Option<u64>,
+}
+
+impl TokenAccounting {
+    /// Turns the Overview's avg tok/s row averages over.
+    const MAX_STREAM_WINDOWS: usize = 10;
+
+    /// Record one completed turn's observed streaming window and keep only
+    /// the most recent turns. A turn that streamed nothing is not a rate
+    /// sample, so it does not consume a slot.
+    fn record_stream_window(&mut self, tokens: u64, elapsed: Duration) {
+        if tokens == 0 || elapsed.is_zero() {
+            return;
+        }
+        self.recent_stream_windows.push_back((tokens, elapsed));
+        while self.recent_stream_windows.len() > Self::MAX_STREAM_WINDOWS {
+            self.recent_stream_windows.pop_front();
+        }
+    }
+
+    /// Average output tok/s across the recent-turn window, or `None` until
+    /// a completed turn reported a usable streaming window.
+    fn avg_tokens_per_second(&self) -> Option<f32> {
+        let tokens: u64 = self
+            .recent_stream_windows
+            .iter()
+            .map(|(tokens, _)| *tokens)
+            .sum();
+        let secs: f32 = self
+            .recent_stream_windows
+            .iter()
+            .map(|(_, elapsed)| elapsed.as_secs_f32())
+            .sum();
+        (secs > 0.1 && tokens > 0).then_some(tokens as f32 / secs)
+    }
 }
 
 /// KV cache baseline tracking and per-turn cache-miss attribution.
@@ -1456,6 +1495,10 @@ pub struct App {
     pub is_replay: bool,
     // Suppress terminal title updates for off-screen/silent replay instances.
     suppress_terminal_title_updates: bool,
+    /// Suppress floating info-widget overlays for deterministic render tests.
+    /// Tests that exercise pure transcript geometry (resize/anchor math) set
+    /// this so widget placement never perturbs their expected wrap widths.
+    pub(crate) suppress_info_widget_overlays: bool,
     /// Override for elapsed time during headless video replay.
     pub replay_elapsed_override: Option<Duration>,
     /// Sim-time at which processing started (video replay only)
@@ -1582,7 +1625,7 @@ pub struct App {
     /// Remote todo snapshot paired with its owning session. Never read SSH
     /// session IDs from laptop-local todo storage.
     remote_todos_payload: Option<(String, String)>,
-    remote_todos_cache: std::cell::RefCell<Option<todos_view::remote_cache::RemoteTodoCache>>,
+    remote_todos_cache: std::cell::RefCell<todos_view::remote_cache::RemoteTodoCache>,
     remote_todos_requested_at: Option<Instant>,
     /// The connected server sends a todo snapshot on every change, so no
     /// periodic poll is needed. Learned from the snapshots themselves and

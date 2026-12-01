@@ -230,6 +230,238 @@ pub(crate) fn clear_todos_cache_for_tests() {
     }
 }
 
+/// Compact TODO counts for the Overview row, through the same
+/// stale-while-revalidate `TODOS_CACHE` the todos view goals path uses, so a
+/// local todo write (invalidated on the `todo` tool call) reaches the row
+/// immediately and the frame thread never reads the todo store directly.
+/// Mirrors the status vocabulary of `build_todos_view_markdown`.
+pub(super) fn overview_todos_summary(
+    session_id: Option<&str>,
+) -> Option<crate::tui::info_widget::TodosSummary> {
+    if crate::tui::is_ssh_remote() || session_id.is_none() {
+        return None;
+    }
+    let session_id = session_id?;
+    #[cfg(not(test))]
+    const TTL: Duration = Duration::from_secs(1);
+
+    fn summarize(todos: &[TodoItem]) -> Option<crate::tui::info_widget::TodosSummary> {
+        if todos.is_empty() {
+            return None;
+        }
+        let blocked = todos
+            .iter()
+            .filter(|todo| todo.status != "completed" && !todo.blocked_by.is_empty())
+            .count();
+        Some(crate::tui::info_widget::TodosSummary {
+            total: todos.len(),
+            completed: todos
+                .iter()
+                .filter(|todo| todo.status == "completed")
+                .count(),
+            in_progress: todos
+                .iter()
+                .filter(|todo| todo.status == "in_progress")
+                .count(),
+            pending: todos.iter().filter(|todo| todo.status == "pending").count(),
+            blocked,
+        })
+    }
+
+    // Test binaries never touch the frame-thread refresh path: background
+    // threads would make the suite parallel-unsafe (see
+    // `spawn_ambient_info_refresh`). Tests seed the cache explicitly.
+    #[cfg(test)]
+    {
+        TODOS_CACHE
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(session_id).cloned())
+            .map(|(_, todos, _, _)| todos)
+            .and_then(|todos| summarize(&todos))
+    }
+
+    #[cfg(not(test))]
+    {
+        use std::time::Instant;
+
+        // Refresh the whole entry (todos + goals), like the seeded gather, so
+        // the cache stays consistent for every consumer.
+        fn refresh_entry(session_id: &str) {
+            let todos = crate::todo::load_todos(session_id).unwrap_or_default();
+            let goals = crate::todo::load_goals(session_id).unwrap_or_default();
+            if let Ok(mut cache) = TODOS_CACHE.lock() {
+                cache.insert(
+                    session_id.to_string(),
+                    (Instant::now(), todos, goals, false),
+                );
+            }
+        }
+
+        if let Ok(mut cache) = TODOS_CACHE.lock()
+            && let Some((ts, todos, _goals, refreshing)) = cache.get_mut(session_id)
+        {
+            if ts.elapsed() < TTL || *refreshing {
+                return summarize(todos);
+            }
+            let stale = summarize(todos);
+            *refreshing = true;
+            let session_id = session_id.to_string();
+            std::thread::spawn(move || refresh_entry(&session_id));
+            stale
+        } else {
+            let session_id = session_id.to_string();
+            if let Ok(mut cache) = TODOS_CACHE.lock() {
+                cache.insert(
+                    session_id.clone(),
+                    (
+                        backdated_now(TTL + Duration::from_secs(1)),
+                        Vec::new(),
+                        Vec::new(),
+                        true,
+                    ),
+                );
+            }
+            std::thread::spawn(move || refresh_entry(&session_id));
+            None
+        }
+    }
+}
+
+/// TODO rows for the Overview's closing list, from the same stale-while-revalidate
+/// `TODOS_CACHE` as the summary row. Only content text and status cross into
+/// the widget data; identity stays in the store.
+pub(super) fn overview_todo_rows(
+    session_id: Option<&str>,
+) -> Vec<crate::tui::info_widget::TodoRow> {
+    if crate::tui::is_ssh_remote() {
+        return Vec::new();
+    }
+    let Some(session_id) = session_id else {
+        return Vec::new();
+    };
+    let todos = TODOS_CACHE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(session_id).map(|(_, todos, _, _)| todos.clone()));
+    let Some(todos) = todos else {
+        return Vec::new();
+    };
+    todos
+        .into_iter()
+        .map(|todo: TodoItem| {
+            let blocked = todo.status != "completed" && !todo.blocked_by.is_empty();
+            crate::tui::info_widget::TodoRow {
+                content: todo.content,
+                status: todo.status,
+                blocked,
+            }
+        })
+        .collect()
+}
+
+/// Memory counts for the Overview: one row per scope in active use. The
+/// renderer turns them into a single `N project · M global` counts row, so
+/// no preview text loads here (issue #491). Project rows read the same store
+/// the memory tool writes, scoped to the session working dir like the
+/// removed `gather_memory_info` loader did.
+pub(super) fn overview_memory_rows_cached(
+    working_dir: Option<&str>,
+) -> Vec<crate::tui::info_widget::MemoryRow> {
+    overview_memory_snapshot(working_dir)
+        .map(|snapshot| snapshot.rows)
+        .unwrap_or_default()
+}
+
+struct MemorySnapshot {
+    rows: Vec<crate::tui::info_widget::MemoryRow>,
+}
+
+// Rows clone per frame; cheap enough for a five-row HUD list.
+impl Clone for MemorySnapshot {
+    fn clone(&self) -> Self {
+        Self {
+            rows: self.rows.clone(),
+        }
+    }
+}
+
+fn overview_memory_snapshot(working_dir: Option<&str>) -> Option<MemorySnapshot> {
+    use std::time::Instant;
+
+    static CACHE: Mutex<Option<(Instant, MemorySnapshot)>> = Mutex::new(None);
+    const TTL: Duration = Duration::from_secs(5);
+
+    fn fetch(working_dir: Option<&str>) -> MemorySnapshot {
+        let manager = match working_dir.map(str::trim).filter(|dir| !dir.is_empty()) {
+            Some(dir) => crate::memory::MemoryManager::new().with_project_dir(dir),
+            None => crate::memory::MemoryManager::new(),
+        };
+        // Load each graph once; the counts come straight from the loaded
+        // graph, never a second read.
+        let project_graph = manager.load_project_graph().ok();
+        let global_graph = manager.load_global_graph().ok();
+        // One count row per scope in active use; project first so locally
+        // relevant memories lead the counts row.
+        let mut rows: Vec<crate::tui::info_widget::MemoryRow> = Vec::new();
+        for (scope, graph) in [
+            (
+                crate::tui::info_widget::MemoryScope::Project,
+                project_graph.as_ref(),
+            ),
+            (
+                crate::tui::info_widget::MemoryScope::Global,
+                global_graph.as_ref(),
+            ),
+        ] {
+            let Some(graph) = graph else {
+                continue;
+            };
+            let active = graph.memories.values().filter(|entry| entry.active).count();
+            if active > 0 {
+                rows.push(crate::tui::info_widget::MemoryRow {
+                    preview: active.to_string(),
+                    scope,
+                });
+            }
+        }
+        MemorySnapshot { rows }
+    }
+
+    // Test binaries never touch the frame-thread refresh path: background
+    // threads would make the suite parallel-unsafe (see
+    // `spawn_ambient_info_refresh`). Tests seed the cache explicitly.
+    #[cfg(test)]
+    {
+        let _ = (TTL, fetch, working_dir);
+        CACHE
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|(_, snapshot)| snapshot.clone()))
+    }
+
+    #[cfg(not(test))]
+    {
+        if let Ok(guard) = CACHE.lock() {
+            if let Some((ts, snapshot)) = guard.as_ref()
+                && ts.elapsed() < TTL
+            {
+                return Some(snapshot.clone());
+            }
+            let stale = guard.as_ref().map(|(_, snapshot)| snapshot.clone());
+            let working_dir = working_dir.map(str::to_string);
+            std::thread::spawn(move || {
+                let snapshot = fetch(working_dir.as_deref());
+                if let Ok(mut guard) = CACHE.lock() {
+                    *guard = Some((Instant::now(), snapshot));
+                }
+            });
+            return stale;
+        }
+        None
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct CachedContextSnapshot {
     pub session_key: String,

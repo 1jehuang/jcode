@@ -385,6 +385,31 @@ impl App {
         }
     }
 
+    /// Effective worker model for one agent target ("swarm", "memory"),
+    /// resolving session > global exactly like the server's spawn path
+    /// (`session_swarm_model` + `effective_agent_model`). Live daemon-attached
+    /// sessions receive the per-session `/agents` picks through History, so
+    /// this reports the model workers actually run on instead of suppressing
+    /// the row. Prefers the in-memory overrides (kept current by History and
+    /// the pickers) so the per-frame widget data path does not hit the
+    /// sidecar file. SSH-remote sessions suppress the global-config fallback:
+    /// their server owns the config and the client's file may differ. The
+    /// returned string keeps "inherit"/"coordinator" sentinels verbatim,
+    /// which the runtime rows render as an inherit row.
+    fn effective_worker_model(&self, target: &str) -> Option<String> {
+        if let Some(model) = self.session.agent_model_overrides.get(target) {
+            return Some(model.clone());
+        }
+        if crate::tui::is_ssh_remote() {
+            return None;
+        }
+        match target {
+            "swarm" => crate::config::config().agents.swarm_model.clone(),
+            "memory" => crate::config::config().agents.memory_model.clone(),
+            _ => None,
+        }
+    }
+
     fn widget_route_info(&self, model: Option<&str>) -> WidgetRouteInfo {
         let uses_remote_widget_metadata = self.is_remote || self.is_replay_runtime();
         let remote_provider_name = if uses_remote_widget_metadata {
@@ -1465,6 +1490,10 @@ impl crate::tui::TuiState for App {
         self.has_newer_binary()
     }
 
+    fn info_widget_overlays_enabled(&self) -> bool {
+        !self.suppress_info_widget_overlays
+    }
+
     fn server_update_available(&self) -> Option<bool> {
         if self.is_remote {
             self.remote_server_has_update
@@ -1677,6 +1706,37 @@ impl crate::tui::TuiState for App {
         let auth_method = self.widget_auth_method(route);
         let usage_info = self.widget_usage_info(route, auth_method);
 
+        // Overview summary rows. The TODO list and memory previews come from
+        // disk-backed stores with their own refresh cadence (1s throttle, same
+        // as the pinned todo band), so the frame snapshot reads a cache, not the
+        // store.
+        let todos_summary = self.overview_todos_summary();
+        // The closing todo list, memory list, and agent-name list derive
+        // from the same already-gathered sources as the summary rows: no
+        // extra reads. Memory rows render whenever the store has entries;
+        // the list is the Overview's memory surface, so no separate count
+        // gate.
+        let todos_items = todos_summary.as_ref().map(|_| self.overview_todo_rows());
+        let todos_items = todos_items.unwrap_or_default();
+        let memory_items = self.overview_memory_rows();
+        let swarm_agent_names = swarm_info
+            .as_ref()
+            .map(|info| {
+                info.managed_members
+                    .iter()
+                    .filter(|member| {
+                        jcode_tui_render::swarm_gallery::is_active_status(&member.status)
+                    })
+                    .filter_map(|member| {
+                        member
+                            .friendly_name
+                            .clone()
+                            .or_else(|| Some(member.session_id.clone()))
+                    })
+                    .collect::<Vec<String>>()
+            })
+            .unwrap_or_default();
+
         let tokens_per_second = if matches!(self.status, ProcessingStatus::Streaming) {
             self.compute_streaming_tps()
         } else {
@@ -1771,6 +1831,8 @@ impl crate::tui::TuiState for App {
                 self.remote_startup_phase.is_some(),
                 crate::usage::remote_account_usage_received(),
             ),
+            overview_disabled: !crate::config::config().display.single_overview,
+            overview_pinned: crate::config::config().display.overview_pinned,
             context_info,
             context_info_stale: !context_snapshot.fresh,
             historical_context: false,
@@ -1778,6 +1840,26 @@ impl crate::tui::TuiState for App {
             context_limit: Some(self.context_limit as usize),
             model,
             reasoning_effort,
+            // Agent model overrides (agents.swarm_model / agents.memory_model
+            // plus per-session /agents picks). Replay stays unset: the
+            // recording's model is the truth and today's overrides would
+            // mislead. Live sessions (local or daemon-attached) resolve
+            // session > global, exactly like the spawn path does, so the
+            // panel shows the model workers actually run on. A concrete
+            // override renders its row; "inherit"/"coordinator" sentinels
+            // render an explicit inherit row so the setting is verifiable.
+            swarm_model_override: (!self.is_replay_runtime())
+                .then(|| self.effective_worker_model("swarm"))
+                .flatten(),
+            swarm_model_effort: (!self.is_replay_runtime())
+                .then(|| crate::config::config().agents.swarm_effort.clone())
+                .flatten(),
+            memory_model_override: (!self.is_replay_runtime())
+                .then(|| self.effective_worker_model("memory"))
+                .flatten(),
+            memory_model_effort: (!self.is_replay_runtime())
+                .then(|| crate::config::config().agents.memory_effort.clone())
+                .flatten(),
             service_tier: if !self.is_remote {
                 service_tier
             } else {
@@ -1822,6 +1904,7 @@ impl crate::tui::TuiState for App {
             // Memory remains available through commands and tools, but no longer
             // occupies a dedicated info widget.
             memory_info: None,
+            todos_summary,
             swarm_info,
             background_info,
             usage_info,
@@ -1862,6 +1945,20 @@ impl crate::tui::TuiState for App {
             cloud_working: self.is_processing,
             dual_git_info: crate::tui::cloud_git::gather(),
             agent_edited: self.agent_edited_paths(),
+            session_input_tokens: (self.token_accounting.total_input_tokens > 0)
+                .then_some(self.token_accounting.total_input_tokens),
+            session_output_tokens: (self.token_accounting.total_output_tokens > 0)
+                .then_some(self.token_accounting.total_output_tokens),
+            session_cost: self
+                .cost
+                .total_cost
+                .is_finite()
+                .then_some(self.cost.total_cost)
+                .filter(|cost| *cost > 0.0),
+            avg_tokens_per_second: self.token_accounting.avg_tokens_per_second(),
+            todos_items,
+            memory_items,
+            swarm_agent_names,
         }
     }
 
@@ -2298,7 +2395,50 @@ pub(crate) enum SwarmPanelView {
 }
 
 impl App {
-    /// Cycle chat → full live swarm page → chat.
+    /// Compact TODO summary for the Overview row. Reuses the same session
+    /// todo state as the todos view/pinned band, but only the counts cross
+    /// into the widget data: the Overview row carries no item text.
+    pub(super) fn overview_todos_summary(&self) -> Option<crate::tui::info_widget::TodosSummary> {
+        let session_id = self
+            .active_client_session_id()
+            .or(self.resume_session_id.as_deref());
+        if crate::tui::is_ssh_remote() || self.remote_todos_payload.is_some() {
+            // The session-bound summary is computed when the snapshot arrives.
+            return self
+                .remote_todos_payload
+                .as_ref()
+                .filter(|(id, _)| Some(id.as_str()) == session_id)
+                .and_then(|_| self.remote_todos_cache.borrow().summary.clone());
+        }
+        super::helpers::overview_todos_summary(session_id)
+    }
+
+    /// Todo items for the Overview's closing list. Same store and cache as
+    /// the summary row, so the two never disagree on item set or order.
+    pub(super) fn overview_todo_rows(&self) -> Vec<crate::tui::info_widget::TodoRow> {
+        let session_id = self
+            .active_client_session_id()
+            .or(self.resume_session_id.as_deref());
+        if crate::tui::is_ssh_remote() || self.remote_todos_payload.is_some() {
+            // Remote sessions: derive from the cached payload, same as the
+            // summary. Item rows keep the payload's order.
+            return self
+                .remote_todos_cache
+                .borrow()
+                .items
+                .clone()
+                .unwrap_or_default();
+        }
+        super::helpers::overview_todo_rows(session_id)
+    }
+
+    /// Memory preview rows for the Overview list, cached off the frame
+    /// thread.
+    pub(super) fn overview_memory_rows(&self) -> Vec<crate::tui::info_widget::MemoryRow> {
+        super::helpers::overview_memory_rows_cached(self.session.working_dir.as_deref())
+    }
+
+    /// Cycle chat → inline controls → full live swarm page → chat.
     pub(crate) fn cycle_swarm_panel_view(&mut self) -> SwarmPanelView {
         if !self.inline_swarm_gallery_active() {
             self.swarm_panel_focused = false;
