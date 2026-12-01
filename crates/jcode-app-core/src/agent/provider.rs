@@ -512,6 +512,23 @@ impl Agent {
         self.record_observed_account_pins();
     }
 
+    /// Run on `source`'s model, route, reasoning effort and account pins, the
+    /// way resuming `source` would. `/clear` builds its new session from the
+    /// connection's provider, which never saw the choices made on `source`.
+    pub(crate) fn inherit_model_choice_from(&mut self, source: &Agent) {
+        let from = &source.session;
+        self.session.model = from.model.clone();
+        self.session.provider_key = from.provider_key.clone();
+        self.session.route_api_method = from.route_api_method.clone();
+        self.session.reasoning_effort = from.reasoning_effort.clone();
+        self.session.account_pins = from.account_pins.clone();
+        self.session.account_failover = from.account_failover;
+        self.session.account_failover_home = from.account_failover_home.clone();
+        self.restore_session_model_from_session();
+        self.restore_reasoning_effort_from_session();
+        self.restore_account_pins_from_session();
+    }
+
     /// `SessionAccountChanged` events for pins that restore had to drop (the
     /// account was removed, or its label now names another login). Drained
     /// once, by whoever can reach the client first.

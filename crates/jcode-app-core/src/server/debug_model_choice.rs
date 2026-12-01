@@ -201,7 +201,14 @@ mod tests {
         fn model_routes(&self) -> Vec<ModelRoute> {
             let mut placeholder = route("remote-catalog");
             placeholder.model = "amazon.nova-pro-v1:0".into();
-            vec![route("openai-oauth"), route("openai-api-key"), placeholder]
+            let mut claude_code = route("claude-code:claude-fox");
+            claude_code.model = "claude-opus-5-5".into();
+            vec![
+                route("openai-oauth"),
+                route("openai-api-key"),
+                placeholder,
+                claude_code,
+            ]
         }
         fn available_models_display(&self) -> Vec<String> {
             vec![
@@ -461,5 +468,24 @@ mod tests {
             result.is_ok(),
             "native fallback routes must be accepted: {result:?}"
         );
+
+        // 30.11.2026: every level was refused on a saved Claude account's route.
+        let mut claude_code = route("claude-code:claude-fox");
+        claude_code.model = "claude-opus-5-5".into();
+        choice["selection"] =
+            serde_json::to_value(RouteSelection::from_model_route(&claude_code)).unwrap();
+        let output: serde_json::Value = serde_json::from_str(
+            &handle(
+                &choice.to_string(),
+                Some(&session),
+                &sessions,
+                &connections,
+                &members,
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(output["reasoning_effort"], "high");
     }
 }

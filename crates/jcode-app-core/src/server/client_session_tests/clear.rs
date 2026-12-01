@@ -21,11 +21,15 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
     crate::session_env::set_session_env(old_session_id, session_env.clone())?;
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider.clone()).await;
-    let agent = Arc::new(Mutex::new(build_test_agent_with_id(
+    let mut session = crate::session::Session::create_with_id(old_session_id.into(), None, None);
+    session.model = Some("mock".into());
+    session.route_api_method = Some("claude-code:claude-fox".into());
+    session.reasoning_effort = Some("xhigh".into());
+    let agent = Arc::new(Mutex::new(Agent::new_with_session(
         provider.clone(),
         registry.clone(),
-        old_session_id,
-        Vec::new(),
+        session,
+        None,
     )));
 
     let old_queue = {
@@ -203,6 +207,16 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
     .await;
 
     assert_ne!(client_session_id, old_session_id);
+    assert_eq!(
+        agent.lock().await.session_route_api_method().as_deref(),
+        Some("claude-code:claude-fox"),
+        "clear keeps the session's route"
+    );
+    assert_eq!(
+        crate::session_effort::session_effort(&client_session_id).as_deref(),
+        Some("xhigh"),
+        "clear keeps the session's reasoning effort"
+    );
     assert!(
         agent.lock().await.claim_server_turn().is_ok(),
         "fresh runtime gate must release after clear bookkeeping"

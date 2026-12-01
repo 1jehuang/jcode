@@ -181,6 +181,9 @@ pub(super) async fn handle_clear_session(
         working_dir.as_deref(),
     );
     let new_id = new_agent.session_id().to_string();
+    // A cleared lane kept its route and effort only when the connection's own
+    // provider happened to hold them (1.12.2026: lanes lost effort on clear).
+    new_agent.inherit_model_choice_from(&*agent.lock().await);
 
     if client_selfdev {
         new_agent.set_canary("self-dev");
