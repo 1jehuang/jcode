@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
 struct BrowserFixture {
-    _env_guard: std::sync::MutexGuard<'static, ()>,
+    _env_guard: crate::storage::TestEnvGuard,
     temp: tempfile::TempDir,
     previous_home: Option<std::ffi::OsString>,
     previous_session: Option<std::ffi::OsString>,
@@ -16,9 +16,10 @@ impl BrowserFixture {
         Self::with_temp(guard, tempfile::tempdir().unwrap())
     }
 
-    fn with_temp(guard: std::sync::MutexGuard<'static, ()>, temp: tempfile::TempDir) -> Self {
+    fn with_temp(guard: crate::storage::TestEnvGuard, temp: tempfile::TempDir) -> Self {
         let previous_home = jcode_env::var_os("JCODE_HOME");
         let previous_session = jcode_env::var_os("BROWSER_SESSION");
+>>>>>>> 5ed7bbd75 (fix: stop JCODE_HOME test racers from flipping locked tests mid-body)
         // macOS temp paths can start with /var, a symlink to /private/var.
         // Private cloud environment state deliberately rejects symlink ancestors,
         // so pass the real fixture root rather than weakening that guard.
