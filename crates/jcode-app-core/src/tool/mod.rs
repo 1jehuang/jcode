@@ -13,6 +13,7 @@
 //! ├── crates/jcode-app-core/src/tool/bridge_reload.rs
 //! ├── crates/jcode-app-core/src/tool/browser.rs
 //! ├── crates/jcode-app-core/src/tool/calendar.rs
+//! ├── crates/jcode-app-core/src/tool/client_approval.rs
 //! ├── crates/jcode-app-core/src/tool/codemode.rs
 //! ├── crates/jcode-app-core/src/tool/communicate.rs
 //! ├── crates/jcode-app-core/src/tool/computer/mod.rs

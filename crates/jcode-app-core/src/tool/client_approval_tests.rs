@@ -1,3 +1,5 @@
+//! Purpose: Verify that gated tool calls wait for the routed client and that unrouted sessions run unasked.
+//! Invariants: Routes are per test session id; no daemon or provider runs.
 use super::*;
 use serde_json::json;
 use tokio::sync::mpsc::unbounded_channel;

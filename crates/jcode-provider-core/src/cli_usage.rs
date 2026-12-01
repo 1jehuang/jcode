@@ -1,3 +1,6 @@
+//! Purpose: Keep the quota windows a provider CLI reported about its own login, in the account-usage shape.
+//! Invariants: Only reported values are stored; one entry per CLI instance, replaced on each report.
+//!
 //! Quota windows a provider CLI reported about its own login.
 //!
 //! The Claude Code CLI signs in on its own, so its account is not a saved
