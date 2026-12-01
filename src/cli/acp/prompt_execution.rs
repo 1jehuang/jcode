@@ -120,7 +120,7 @@ impl AcpRuntime {
             let event = match queue.retry_at {
                 None => session.read_event().await?,
                 Some(at) => match wait_queued(&session, at).await? {
-                    Queued::Event(event) => event,
+                    Queued::Event(event) => *event,
                     Queued::Retry => {
                         let next = session.next_id();
                         self.retry_turn(&session, prompt_id, next).await;
@@ -279,7 +279,7 @@ impl PromptQueue {
 }
 
 enum Queued {
-    Event(ServerEvent),
+    Event(Box<ServerEvent>),
     Retry,
     Cancelled,
 }
@@ -297,7 +297,7 @@ async fn wait_queued(session: &DaemonSession, retry_at: tokio::time::Instant) ->
         biased;
         _ = &mut cancelled => Ok(Queued::Cancelled),
         _ = tokio::time::sleep_until(retry_at) => Ok(Queued::Retry),
-        event = session.read_event() => Ok(Queued::Event(event?)),
+        event = session.read_event() => Ok(Queued::Event(Box::new(event?))),
     }
 }
 
