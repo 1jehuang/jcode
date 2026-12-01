@@ -517,17 +517,15 @@ pub(super) fn rate_limit_data(
         "serverResumes":server_resumes}}))
 }
 
-/// A worker's transcript. Its coordinator reads it live through the daemon
-/// (`comm_read_context`, which only reads); a worker still in its turn is
-/// busy, so the read is retried until the turn ends. When the daemon cannot
-/// serve it (the worker is gone), the session store has the transcript.
-async fn worker_history(
-    coordinator: &str,
-    child: &str,
-) -> Result<Vec<crate::protocol::HistoryMessage>> {
+/// A worker's transcript, read live through the daemon as the worker itself
+/// (`comm_read_context`, which only reads; its spawner is not necessarily a
+/// coordinator that may read it). A worker still in its turn is busy, so the
+/// read is retried until the turn ends. When the daemon cannot serve it (the
+/// worker is gone), the session store has the transcript.
+async fn worker_history(child: &str) -> Result<Vec<crate::protocol::HistoryMessage>> {
     let request = Request::CommReadContext {
         id: 1,
-        session_id: coordinator.into(),
+        session_id: child.into(),
         target_session: child.into(),
     };
     let deadline = tokio::time::Instant::now() + control::CONTROL_TIMEOUT;
@@ -579,14 +577,13 @@ pub(super) fn stored_history(session_id: &str) -> Result<Vec<crate::protocol::Hi
 }
 
 impl AcpRuntime {
-    /// The attached session that reported `child` as its swarm worker.
-    pub(super) async fn worker_coordinator(&self, child: &str) -> Option<String> {
+    /// Whether an attached session reported `child` as its swarm worker.
+    pub(super) async fn is_reported_worker(&self, child: &str) -> bool {
         self.sessions
             .lock()
             .await
             .values()
-            .find(|session| session.ext.reports_worker(child))
-            .map(|session| session.session_id.clone())
+            .any(|session| session.ext.reports_worker(child))
     }
 
     /// `session/load` (or resume) of a swarm worker: replay its transcript
@@ -596,11 +593,10 @@ impl AcpRuntime {
     pub(super) async fn replay_swarm_worker(
         &self,
         rpc_id: Value,
-        coordinator: String,
         child: String,
         replay: bool,
     ) -> Result<()> {
-        match worker_history(&coordinator, &child).await {
+        match worker_history(&child).await {
             Ok(messages) => {
                 if replay {
                     self.replay_history(&child, messages).await?;

@@ -256,8 +256,9 @@ Status mapping for `swarm`:
 `source: "swarm"`, under a session that is still loaded) replays the worker's
 transcript. jcode does not attach to the worker:
 
-- It reads the transcript through the daemon as the worker's coordinator
-  (`comm_read_context`, a read-only request). While the worker is still
+- It reads the worker's own context through the daemon
+  (`comm_read_context`, a read-only request, sent as the worker since its
+  spawner is not necessarily a swarm coordinator). While the worker is still
   finishing a turn the daemon reports it busy and jcode retries, for up to 30
   seconds, so a load sent right after the worker turns `idle` returns the
   whole turn. If the daemon no longer hosts the worker, jcode reads its stored

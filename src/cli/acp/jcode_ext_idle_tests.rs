@@ -296,9 +296,10 @@ fn fake_daemon(path: &std::path::Path, replies: Vec<ServerEvent>) -> tokio::task
             else {
                 panic!("expected comm_read_context, got {line}");
             };
+            // The worker reads its own context; its spawner may not be a coordinator.
             assert_eq!(
                 (session_id.as_str(), target_session.as_str()),
-                ("parent", WORKER)
+                (WORKER, WORKER)
             );
             let reply = format!("{}\n", serde_json::to_string(&reply).unwrap());
             write.write_all(reply.as_bytes()).await.unwrap();
@@ -368,7 +369,7 @@ async fn loading_a_swarm_worker_replays_its_transcript_without_attaching() {
             "params":{"sessionId":WORKER,"cwd":"/tmp","mcpServers":[]}})
     };
 
-    // The worker is busy finishing its turn, then the coordinator reads it live.
+    // The worker is busy finishing its turn, then its context is read live.
     fx.rpc(load("session/load", 9)).await;
     let mut frames = Vec::new();
     loop {
