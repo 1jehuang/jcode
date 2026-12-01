@@ -98,6 +98,7 @@ A blocked command must not silently execute against the laptop.
 | `/fix` | Runtime | Recover the attached daemon session using host conversation state. |
 | `/voice`, `/dictate`, `/dictation` | Client input | Capture the displaying client microphone using its configured transcription service/command, then submit text through the remote input path. Requires client microphone setup. |
 | `/memory`, `/swarm` | Wire | Session feature toggles go to the daemon. |
+| `/memory_optimize` | Blocked | Store maintenance reads the laptop memory store; SSH clients must run it on the host. |
 | `/test` | Prompt | Verification instruction is staged for the remote tick loop, not a laptop test process. |
 | `/initiatives`, `/goals` | Runtime | Explicit retired-feature notice, preserving old records. Does not resurrect obsolete tracking. |
 | `/overnight` | Runtime | Daemon-owned coordinator, status, log, review and cancellation scoped to the attached session. |
