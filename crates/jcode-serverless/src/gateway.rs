@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
@@ -22,6 +22,10 @@ pub const WORKDIR_HEADER: &str = "x-jcode-workdir";
 pub const ADMIN_TOKEN_HEADER: &str = "x-jcode-admin-token";
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_HEADER_LINES: usize = 64;
+/// Maximum bytes accepted for the HTTP request line, including CRLF.
+const MAX_REQUEST_LINE_BYTES: usize = 16 * 1024;
+/// Maximum bytes accepted for a single HTTP header line, including CRLF.
+const MAX_HEADER_LINE_BYTES: usize = 16 * 1024;
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_TURNS_PER_MINUTE: usize = 60;
 
@@ -685,6 +689,49 @@ fn valid_session_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+enum BoundedLine {
+    Eof,
+    Line(String),
+    TooLong,
+}
+
+/// Read a single line while capping how many bytes the client can make us
+/// buffer. `read_line` keeps appending until it sees a newline, so a client
+/// that never sends one can hold an unbounded amount of memory per connection
+/// until the read timeout fires.
+async fn read_line_bounded<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<BoundedLine> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(BoundedLine::Eof);
+            }
+            break;
+        }
+        let newline = available.iter().position(|&b| b == b'\n');
+        let take = newline.map_or(available.len(), |pos| pos + 1);
+        if buf.len().saturating_add(take) > max_bytes {
+            return Ok(BoundedLine::TooLong);
+        }
+        buf.extend_from_slice(&available[..take]);
+        reader.consume(take);
+        if newline.is_some() {
+            break;
+        }
+    }
+    let line = String::from_utf8(buf).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "request contains invalid UTF-8",
+        )
+    })?;
+    Ok(BoundedLine::Line(line))
+}
+
 async fn handle_request(
     mut stream: TcpStream,
     storage_root: PathBuf,
@@ -694,15 +741,26 @@ async fn handle_request(
     metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
     let mut reader = BufReader::new(&mut stream);
-    let mut request_line = String::new();
-    let Ok(Ok(n)) =
-        tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_line(&mut request_line)).await
-    else {
-        return Ok(());
+    let request_line = match tokio::time::timeout(
+        REQUEST_READ_TIMEOUT,
+        read_line_bounded(&mut reader, MAX_REQUEST_LINE_BYTES),
+    )
+    .await
+    {
+        Ok(Ok(BoundedLine::Line(line))) => line,
+        Ok(Ok(BoundedLine::Eof)) => return Ok(()),
+        Ok(Ok(BoundedLine::TooLong)) => {
+            drop(reader);
+            return respond(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                "text/plain",
+                b"request line too long",
+            )
+            .await;
+        }
+        _ => return Ok(()),
     };
-    if n == 0 {
-        return Ok(());
-    }
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
@@ -715,14 +773,36 @@ async fn handle_request(
     let mut content_length: usize = 0;
     let mut header_count: usize = 0;
     loop {
-        let mut line = String::new();
-        let Ok(Ok(n)) =
-            tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_line(&mut line)).await
-        else {
-            drop(reader);
-            return respond(&mut stream, "408 Request Timeout", "text/plain", b"request timeout").await;
+        let line = match tokio::time::timeout(
+            REQUEST_READ_TIMEOUT,
+            read_line_bounded(&mut reader, MAX_HEADER_LINE_BYTES),
+        )
+        .await
+        {
+            Ok(Ok(BoundedLine::Line(line))) => line,
+            Ok(Ok(BoundedLine::Eof)) => break,
+            Ok(Ok(BoundedLine::TooLong)) => {
+                drop(reader);
+                return respond(
+                    &mut stream,
+                    "431 Request Header Fields Too Large",
+                    "text/plain",
+                    b"header line too long",
+                )
+                .await;
+            }
+            _ => {
+                drop(reader);
+                return respond(
+                    &mut stream,
+                    "408 Request Timeout",
+                    "text/plain",
+                    b"request timeout",
+                )
+                .await;
+            }
         };
-        if n == 0 || line == "\r\n" || line == "\n" {
+        if line == "\r\n" || line == "\n" {
             break;
         }
         header_count += 1;
@@ -1554,6 +1634,131 @@ mod tests {
         assert!(r1.contains("200 OK"), "{r1}");
         assert!(r2.contains("200 OK"), "{r2}");
         assert!(r3.contains("429 Too Many Requests"), "{r3}");
+    }
+
+    async fn start_line_limit_gateway() -> (ServerlessGateway, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let signer = TenantGrantSigner::new(SecretString::new("line-limit-test-key"));
+        let gw = ServerlessGateway::start(
+            "127.0.0.1:0".parse().unwrap(),
+            dir.path().to_path_buf(),
+            "http://127.0.0.1:8787".to_string(),
+            signer,
+        )
+        .await
+        .unwrap();
+        (gw, dir)
+    }
+
+    /// Write a raw request while concurrently reading the response. Rejected
+    /// requests can make the server close the connection before the client has
+    /// finished writing, so write errors are expected and ignored.
+    async fn raw_http_call(addr: SocketAddr, request: &[u8]) -> String {
+        let sock = TcpStream::connect(addr).await.unwrap();
+        let (mut read_half, mut write_half) = sock.into_split();
+        let request = request.to_vec();
+        let write = async move {
+            let _ = write_half.write_all(&request).await;
+            let _ = write_half.shutdown().await;
+        };
+        let read = async move {
+            let mut resp = String::new();
+            let _ = read_half.read_to_string(&mut resp).await;
+            resp
+        };
+        let (_, resp) = tokio::join!(write, read);
+        resp
+    }
+
+    #[tokio::test]
+    async fn gateway_accepts_requests_within_line_limits() {
+        let (gw, _dir) = start_line_limit_gateway().await;
+        let pad_len = MAX_HEADER_LINE_BYTES - "X-Pad: ".len() - "\r\n".len();
+        let req = format!(
+            "GET /health HTTP/1.1\r\nHost: localhost\r\nX-Pad: {}\r\nConnection: close\r\n\r\n",
+            "A".repeat(pad_len)
+        );
+        let resp = raw_http_call(gw.addr(), req.as_bytes()).await;
+        assert!(resp.contains("200 OK"), "{resp}");
+    }
+
+    #[tokio::test]
+    async fn gateway_rejects_oversized_request_line_with_431() {
+        let (gw, _dir) = start_line_limit_gateway().await;
+        let req = format!(
+            "GET /{} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            "A".repeat(MAX_REQUEST_LINE_BYTES)
+        );
+        let resp = raw_http_call(gw.addr(), req.as_bytes()).await;
+        assert!(
+            resp.contains("431 Request Header Fields Too Large"),
+            "{resp}"
+        );
+    }
+
+    #[tokio::test]
+    async fn gateway_rejects_oversized_header_line_with_431() {
+        let (gw, _dir) = start_line_limit_gateway().await;
+        let req = format!(
+            "GET /health HTTP/1.1\r\nHost: localhost\r\nX-Pad: {}\r\nConnection: close\r\n\r\n",
+            "A".repeat(MAX_HEADER_LINE_BYTES)
+        );
+        let resp = raw_http_call(gw.addr(), req.as_bytes()).await;
+        assert!(
+            resp.contains("431 Request Header Fields Too Large"),
+            "{resp}"
+        );
+    }
+
+    /// Send a request whose final line is never terminated and keep the write
+    /// half open. Only a bounded reader can answer before
+    /// `REQUEST_READ_TIMEOUT`; a `read_line` followed by a length check would
+    /// wait for a newline or EOF while buffering the whole line.
+    async fn raw_http_call_unterminated(addr: SocketAddr, request: &[u8]) -> String {
+        let sock = TcpStream::connect(addr).await.unwrap();
+        let (mut read_half, mut write_half) = sock.into_split();
+        let request = request.to_vec();
+        let write = async move {
+            let _ = write_half.write_all(&request).await;
+            let _ = write_half.flush().await;
+            write_half
+        };
+        let read = async move {
+            let mut resp = String::new();
+            tokio::time::timeout(Duration::from_secs(5), read_half.read_to_string(&mut resp))
+                .await
+                .expect(
+                    "gateway must reject an oversized unterminated line before the read timeout",
+                )
+                .unwrap();
+            resp
+        };
+        let (_write_half, resp) = tokio::join!(write, read);
+        resp
+    }
+
+    #[tokio::test]
+    async fn gateway_rejects_unterminated_oversized_lines_before_timeout() {
+        let (gw, _dir) = start_line_limit_gateway().await;
+
+        let req = format!("GET /{}", "A".repeat(MAX_REQUEST_LINE_BYTES));
+        let resp = raw_http_call_unterminated(gw.addr(), req.as_bytes()).await;
+        assert!(
+            resp.contains("431 Request Header Fields Too Large")
+                && resp.contains("request line too long"),
+            "{resp}"
+        );
+
+        let req = format!(
+            "GET /health HTTP/1.1\r\nHost: localhost\r\nX-Pad: {}",
+            "A".repeat(MAX_HEADER_LINE_BYTES)
+        );
+        let resp = raw_http_call_unterminated(gw.addr(), req.as_bytes()).await;
+        assert!(
+            resp.contains("431 Request Header Fields Too Large")
+                && resp.contains("header line too long"),
+            "{resp}"
+        );
     }
 
     #[tokio::test]
