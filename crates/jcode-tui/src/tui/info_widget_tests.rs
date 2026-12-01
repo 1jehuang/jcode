@@ -852,7 +852,9 @@ fn workspace_widget_has_high_priority_when_enabled() {
 }
 
 #[test]
-fn model_widget_omits_connection_type() {
+fn model_widget_shows_connection_type() {
+    // The runtime widget owns the connection row (↔ icon, fix/info_fields
+    // layout): the status line keeps the icon, the widget keeps the label.
     let data = InfoWidgetData {
         model: Some("gpt-5.3-codex".to_string()),
         provider_name: Some("openai".to_string()),
@@ -867,7 +869,7 @@ fn model_widget_omits_connection_type() {
         .collect::<Vec<_>>()
         .join("\n")
         .to_lowercase();
-    assert!(!text.contains("websocket"));
+    assert!(text.contains("websocket"), "{text}");
 }
 
 fn managed_member(id: &str, status: &str, role: Option<&str>) -> SwarmMemberStatus {
