@@ -2,8 +2,8 @@ pub mod account_picker;
 pub(crate) mod app;
 pub mod jarvis;
 pub mod justrust_status;
-pub mod sync_wait_ratio;
 pub(crate) mod screen_context;
+pub mod sync_wait_ratio;
 
 #[derive(Clone)]
 pub struct ContextSnapshot {
@@ -2044,6 +2044,7 @@ pub struct PickerEntry {
     pub is_current: bool,
     pub is_default: bool,
     pub is_favorite: bool,
+    pub is_memory_model: bool,
     pub recommended: bool,
     /// Model recommendation rank, or effective account priority in /account.
     /// usize::MAX means no ranked account metadata (e.g. management actions).
