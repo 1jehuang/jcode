@@ -2231,8 +2231,9 @@ fn render_sections(data: &InfoWidgetData, inner: Rect, now: i64) -> Vec<Line<'st
     let mut lines: Vec<Line<'static>> = Vec::new();
 
     // Section order follows the session's information flow:
-    // where (project) → who (models) → cost (session spend) → reuse (KV)
-    // → identity (session) → plan state (todos) → limits (usage) → context
+    // where (project) → who (models) → cost (session spend, unless the
+    // usage section already carries it) → reuse (KV) → identity (session)
+    // → plan state (todos) → limits (usage) → context
     // hygiene (compaction) → knowledge (memory) → work products (git)
     // → helpers (agents) → the plan itself (todo list, last).
     // Detail layer only: context % and agent-edited markers live on the
@@ -2246,8 +2247,12 @@ fn render_sections(data: &InfoWidgetData, inner: Rect, now: i64) -> Vec<Line<'st
     // rows render without them.
     lines.extend(model::render_model_info_overview(data, inner));
 
-    // 3. Session spend: cost + tokens in/out + average tok/s.
-    lines.extend(render_session_usage_row(data, inner.width));
+    // 3. Session spend fallback: cost + tokens in/out + average tok/s.
+    // Cost-based usage rows already carry these facts, so the row renders
+    // only when the usage section does not (tokens appear exactly once).
+    if !super::info_widget_overview::usage_carries_session_spend(data) {
+        lines.extend(render_session_usage_row(data, inner.width));
+    }
 
     // 4. KV cache: one line (avg / last / session totals).
     lines.extend(render_kv_cache_one_line(data, inner.width));
@@ -2262,7 +2267,9 @@ fn render_sections(data: &InfoWidgetData, inner: Rect, now: i64) -> Vec<Line<'st
     // so the panel keeps task visibility without the standalone list.
     lines.extend(render_background_summary_row(data, inner.width));
 
-    // 7. Service tier + usage limits bars, when available.
+    // 7. Service tier + usage limits bars, when available. Cost-based usage
+    // rows also carry the session's avg tok/s, and the separate spend row
+    // above is suppressed, so the tokens facts appear exactly once.
     lines.extend(render_service_tier_row(data, inner.width));
     lines.extend(super::info_widget_overview::render_overview_usage(
         data,
@@ -2766,14 +2773,19 @@ fn render_swarm_agent_names(data: &InfoWidgetData, width: u16) -> Vec<Line<'stat
 
 /// Todo list at the panel's end: content text with status markers, capped.
 /// Mirrors the todos view's status vocabulary for the glyph per item.
-fn render_todo_list(data: &InfoWidgetData, width: u16) -> Vec<Line<'static>> {
+pub(crate) fn render_todo_list(data: &InfoWidgetData, width: u16) -> Vec<Line<'static>> {
     if data.todos_items.is_empty() {
         return Vec::new();
     }
     const MAX_ROWS: usize = 6;
-    let shown = data.todos_items.len().min(MAX_ROWS);
+    // Running/blocked first, then pending, completed last: when the list
+    // overflows, the `+N more` row carries the completed items and the
+    // active ones stay visible.
+    let mut items = data.todos_items.clone();
+    items.sort_by_key(todo_sort_rank);
+    let shown = items.len().min(MAX_ROWS);
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(shown + 1);
-    for item in &data.todos_items[..shown] {
+    for item in &items[..shown] {
         let (glyph, color) = if item.blocked {
             ("⛔", rgb(255, 120, 120))
         } else if item.status == "completed" {
@@ -2790,10 +2802,10 @@ fn render_todo_list(data: &InfoWidgetData, width: u16) -> Vec<Line<'static>> {
         };
         lines.push(icon_row(glyph, color, &text, rgb(180, 180, 190), width));
     }
-    if data.todos_items.len() > shown {
+    if items.len() > shown {
         lines.push(Line::from(Span::styled(
             clip(
-                &format!("+{} more", data.todos_items.len() - shown),
+                &format!("+{} more", items.len() - shown),
                 width.saturating_sub(2) as usize,
             ),
             Style::default().fg(rgb(140, 140, 150)),
@@ -2805,6 +2817,20 @@ fn render_todo_list(data: &InfoWidgetData, width: u16) -> Vec<Line<'static>> {
 fn non_empty(value: &str) -> Option<&str> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then_some(trimmed)
+}
+
+/// Rank for the Overview's todo ordering: active items first (blocked,
+/// in-progress, then pending), completed last.
+fn todo_sort_rank(item: &TodoRow) -> u8 {
+    if item.blocked {
+        0
+    } else if item.status == "in_progress" {
+        1
+    } else if item.status == "completed" {
+        3
+    } else {
+        2
+    }
 }
 
 /// One-row TODO summary for the Overview. Counts use the same status

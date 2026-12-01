@@ -8,8 +8,9 @@ pub(crate) fn compact_usage_rows(
     info: &UsageInfo,
     width: u16,
     display_used: bool,
+    session_avg_tok_s: Option<f32>,
 ) -> Vec<Line<'static>> {
-    render_usage_compact(info, width, display_used)
+    render_usage_compact(info, width, display_used, session_avg_tok_s)
         .into_iter()
         .map(|line| jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, width as usize))
         .collect()
@@ -198,6 +199,7 @@ pub(super) fn render_usage_compact(
     info: &UsageInfo,
     width: u16,
     usage_display_used: bool,
+    session_avg_tok_s: Option<f32>,
 ) -> Vec<Line<'static>> {
     if info.limit_reached {
         // The standalone widget's footer carries the reset time; keep that
@@ -227,13 +229,26 @@ pub(super) fn render_usage_compact(
     }
 
     if matches!(info.provider, UsageProvider::CostBased) {
+        let mut text = format!(
+            "${:.4} · {} in + {} out",
+            info.total_cost,
+            format_tokens(info.input_tokens),
+            format_tokens(info.output_tokens)
+        );
+        // Session avg tok/s rides the same row when the budget fits;
+        // chrome must not wrap, so drop it instead of truncating mid-word.
+        if let Some(part) = session_avg_tok_s
+            .filter(|tps| tps.is_finite() && *tps > 0.0)
+            .map(|tps| format!(" · {tps:.0} avg tok/s"))
+            .filter(|part| {
+                UnicodeWidthStr::width(text.as_str()) + UnicodeWidthStr::width(part.as_str())
+                    <= usize::from(width)
+            })
+        {
+            text.push_str(&part);
+        }
         return vec![Line::from(vec![Span::styled(
-            format!(
-                "${:.4} · {} in + {} out",
-                info.total_cost,
-                format_tokens(info.input_tokens),
-                format_tokens(info.output_tokens)
-            ),
+            text,
             Style::default().fg(rgb(140, 140, 150)),
         )])];
     }
@@ -671,7 +686,7 @@ mod tests {
             ..Default::default()
         };
 
-        let text = render_usage_compact(&info, 50, false)
+        let text = render_usage_compact(&info, 50, false, None)
             .iter()
             .map(line_text)
             .collect::<Vec<_>>()
@@ -691,14 +706,14 @@ mod tests {
             ..Default::default()
         };
 
-        let lines = render_usage_compact(&info, 40, false);
+        let lines = render_usage_compact(&info, 40, false, None);
         assert_eq!(lines.len(), 1);
         let text = line_text(&lines[0]);
         assert!(text.contains("Copilot: 12.0K in + 3.4K out"), "{text}");
         assert!(UnicodeWidthStr::width(text.as_str()) <= 40);
 
         // The row truncates instead of wrapping at pocket widths.
-        let narrow = render_usage_compact(&info, 20, false);
+        let narrow = render_usage_compact(&info, 20, false, None);
         assert_eq!(narrow.len(), 1);
         let narrow_text = line_text(&narrow[0]);
         assert!(
@@ -717,7 +732,7 @@ mod tests {
             ..Default::default()
         };
 
-        let lines = render_usage_compact(&info, 40, false);
+        let lines = render_usage_compact(&info, 40, false, None);
         let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
 
         assert!(text.contains("Monthly"));
@@ -737,9 +752,9 @@ mod tests {
             ..Default::default()
         };
 
-        let wide = render_usage_compact(&info, 48, false);
+        let wide = render_usage_compact(&info, 48, false, None);
         assert_eq!(line_text(&wide[0]), "OpenAI limits · j***5@gmail.com");
-        let narrow = render_usage_compact(&info, 20, false);
+        let narrow = render_usage_compact(&info, 20, false, None);
         assert_eq!(line_text(&narrow[0]), "OpenAI limits");
 
         let data = InfoWidgetData {
