@@ -205,8 +205,26 @@ pub(super) fn render_overview_usage(
     data.usage_info
         .as_ref()
         .filter(|info| info.available || info.limit_reached)
-        .map(|info| compact_usage_rows(info, width, data.usage_display_used))
+        .map(|info| {
+            compact_usage_rows(
+                info,
+                width,
+                data.usage_display_used,
+                data.avg_tokens_per_second,
+            )
+        })
         .unwrap_or_default()
+}
+
+/// True when the usage section's rows already carry the session spend facts
+/// (cost + tokens in/out): the cost-based compact row renders them, so the
+/// separate spend row must not render and duplicate them.
+pub(super) fn usage_carries_session_spend(data: &InfoWidgetData) -> bool {
+    data.usage_info.as_ref().is_some_and(|info| {
+        matches!(info.provider, super::info_widget::UsageProvider::CostBased)
+            && info.available
+            && !info.limit_reached
+    })
 }
 
 fn compact_usage_height(data: &InfoWidgetData) -> u16 {
@@ -263,16 +281,19 @@ pub(super) fn compact_project_height(data: &InfoWidgetData) -> u16 {
 
 /// Overview rows used by the session spend row, mirroring
 /// [`render_session_usage_row`]. Zero and non-finite costs render nothing,
-/// so they reserve nothing.
+/// so they reserve nothing. When the cost-based usage row already carries
+/// the spend facts, this row does not render at all.
 pub(super) fn compact_session_usage_height(data: &InfoWidgetData) -> u16 {
     u16::from(
-        data.session_cost
-            .is_some_and(|cost| cost.is_finite() && cost > 0.0)
-            || data.session_input_tokens.is_some()
-            || data.session_output_tokens.is_some()
-            || data
-                .avg_tokens_per_second
-                .is_some_and(|tps| tps.is_finite() && tps > 0.0),
+        !usage_carries_session_spend(data)
+            && (data
+                .session_cost
+                .is_some_and(|cost| cost.is_finite() && cost > 0.0)
+                || data.session_input_tokens.is_some()
+                || data.session_output_tokens.is_some()
+                || data
+                    .avg_tokens_per_second
+                    .is_some_and(|tps| tps.is_finite() && tps > 0.0)),
     )
 }
 
