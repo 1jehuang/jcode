@@ -1030,18 +1030,6 @@ fn handle_server_event_inner(
                 );
                 remote.clear_pending();
                 remote.reset_call_output_tokens_seen();
-                // Window-average tok/s: the remote path streams through
-                // `accumulate_streaming_output_tokens` too, so it must record
-                // this turn's observed stream window like the local
-                // `finish_turn` does, or the Overview's avg tok/s row never
-                // accrues for daemon sessions. No reset here: the local path
-                // leaves the window fields for the next turn's reset, and the
-                // footer still reads `response_output`.
-                app.snapshot_streaming_tps();
-                app.token_accounting.record_stream_window(
-                    app.streaming.streaming_tps_observed_output_tokens,
-                    app.streaming.streaming_tps_observed_elapsed,
-                );
                 app.note_runtime_memory_event_force("turn_completed", "remote_turn_finished");
                 crate::process_memory::release_retained_heap_debounced(
                     "client_turn_completed",
