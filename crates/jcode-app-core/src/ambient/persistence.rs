@@ -172,8 +172,16 @@ impl ScheduledQueue {
             .read(true)
             .write(true)
             .open(self.path.with_extension("json.lock"))?;
-        lock.try_lock()
-            .map_err(|error| anyhow::anyhow!("Scheduled queue is busy: {error}"))?;
+        // A concurrent process spawn briefly duplicates this process's open file
+        // descriptions, keeping a just-released flock alive; retry for a moment.
+        let mut attempts = 0;
+        while let Err(error) = lock.try_lock() {
+            attempts += 1;
+            if attempts >= 20 || !matches!(error, std::fs::TryLockError::WouldBlock) {
+                anyhow::bail!("Scheduled queue is busy: {error}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let mut latest = if self.path.exists() {
             read_records(&self.path)?
         } else {
