@@ -5,6 +5,7 @@
 //! the turn driver and never reach this module.
 
 use jcode_message_types::StreamEvent;
+use jcode_provider_core::cli_usage::{CliAccountUsage, CliUsageWindow};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -65,6 +66,66 @@ impl ClaudeCodeRateLimits {
                 .unwrap_or(false),
             observed_at: now,
         }
+    }
+
+    /// The windows this event reported, for the daemon's account-usage
+    /// report. `None` when it reported neither a window nor a rejection.
+    pub fn account_usage(&self, label: String) -> Option<CliAccountUsage> {
+        let rfc3339 = |secs: i64| {
+            chrono::DateTime::from_timestamp(secs, 0)
+                .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        };
+        let mut windows: Vec<CliUsageWindow> = Vec::new();
+        let mut push = |id: &str, window: RateLimitWindow| {
+            let Some(utilization) = window.utilization else {
+                return;
+            };
+            if windows.iter().any(|w| w.id == id) {
+                return;
+            }
+            let (kind, label, mins) = match id {
+                "five_hour" => ("session", "5h".to_string(), Some(300)),
+                "seven_day" => ("weekly", "7d".to_string(), Some(10_080)),
+                other => match window_label(Some(other)) {
+                    "usage" => ("other", other.replace('_', " "), None),
+                    known => ("other", known.to_string(), None),
+                },
+            };
+            windows.push(CliUsageWindow {
+                id: id.to_string(),
+                kind: kind.to_string(),
+                label,
+                used_percent: (utilization.clamp(0.0, 1.0) * 1000.0).round() / 10.0,
+                resets_at: window.resets_at.and_then(rfc3339),
+                window_duration_mins: mins,
+            });
+        };
+        for (id, window) in [("five_hour", self.five_hour), ("seven_day", self.seven_day)] {
+            if let Some(window) = window {
+                push(id, window);
+            }
+        }
+        // The window that triggered the event, when `unifiedWindows` lacks it
+        // (older CLIs, per-model limits).
+        if let Some(id) = self.rate_limit_type.as_deref() {
+            push(
+                id,
+                RateLimitWindow {
+                    utilization: self.utilization,
+                    resets_at: self.resets_at,
+                },
+            );
+        }
+        let exhausted = self.is_rejected();
+        (exhausted || !windows.is_empty()).then(|| CliAccountUsage {
+            provider: "anthropic".to_string(),
+            label,
+            // shortcut: stays set until the next event, even past the reset; the
+            // resumed turn's event clears it.
+            exhausted,
+            checked_at: rfc3339(self.observed_at).unwrap_or_default(),
+            windows,
+        })
     }
 }
 
@@ -862,6 +923,66 @@ mod tests {
         let out = t.handle(&json!({"type":"user","parent_tool_use_id":"toolu_1",
             "message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"x"}]}}));
         assert!(out.events.is_empty());
+    }
+
+    #[test]
+    fn captured_rate_limit_event_becomes_account_usage_windows() {
+        let (_, outcomes) = run(SIMPLE);
+        let limits = outcomes
+            .into_iter()
+            .find_map(|o| o.rate_limits)
+            .expect("fixture has a rate_limit_event");
+        let usage = limits.account_usage("Claude Code".into()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&usage).unwrap(),
+            json!({
+                "provider": "anthropic", "label": "Claude Code", "exhausted": false,
+                "checkedAt": "2026-10-04T07:46:40Z",
+                "windows": [
+                    {"id": "five_hour", "kind": "session", "label": "5h", "usedPercent": 6.0,
+                     "resetsAt": "2026-10-04T14:20:00Z", "windowDurationMins": 300},
+                    {"id": "seven_day", "kind": "weekly", "label": "7d", "usedPercent": 89.0,
+                     "resetsAt": "2026-10-09T20:00:00Z", "windowDurationMins": 10080}
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn account_usage_keeps_only_reported_windows() {
+        // A per-model limit that `unifiedWindows` does not carry is added as `other`.
+        let limits = ClaudeCodeRateLimits::from_event(
+            &json!({"status":"rejected","rateLimitType":"seven_day_opus","utilization":1.0,
+                "resetsAt": clock() + 3600,"isUsingOverage":false,
+                "unifiedWindows":{"five_hour":{"utilization":0.2}}}),
+            clock(),
+        );
+        let usage = limits.account_usage("Claude Code".into()).unwrap();
+        assert!(usage.exhausted);
+        let windows: Vec<_> = usage
+            .windows
+            .iter()
+            .map(|w| {
+                (
+                    w.id.as_str(),
+                    w.kind.as_str(),
+                    w.label.as_str(),
+                    w.used_percent,
+                )
+            })
+            .collect();
+        assert_eq!(
+            windows,
+            [
+                ("five_hour", "session", "5h", 20.0),
+                ("seven_day_opus", "other", "weekly Opus", 100.0)
+            ]
+        );
+        assert_eq!(usage.windows[0].resets_at, None, "no reset was reported");
+
+        // No utilization and no rejection: nothing to report, so no entry.
+        let empty = ClaudeCodeRateLimits::from_event(&json!({"status":"allowed"}), clock());
+        assert_eq!(empty.account_usage("Claude Code".into()), None);
     }
 
     #[test]

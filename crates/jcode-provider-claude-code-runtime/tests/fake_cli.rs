@@ -399,6 +399,12 @@ async fn text_turn_streams_once_and_reuses_the_child() {
 
     let limits = provider.rate_limit_snapshot().expect("rate limits stored");
     assert_eq!(limits.five_hour.unwrap().utilization, Some(0.25));
+    // The same report reaches the daemon's account-usage list.
+    assert!(
+        jcode_provider_core::cli_usage::cli_account_usage()
+            .iter()
+            .any(|u| u.label.starts_with("Claude Code") && !u.windows.is_empty())
+    );
 
     // Second turn goes to the same child: still one launch.
     let events = run_turn(

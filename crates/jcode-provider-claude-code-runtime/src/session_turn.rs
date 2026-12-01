@@ -26,7 +26,16 @@ impl ClaudeCodeProvider {
         let instance = self.active_instance();
         let login_hint = self.login_hint(&instance);
         let rate_limits = self.rate_limits.clone();
+        let usage_key = instance.id.clone();
+        let usage_label = if instance.id == jcode_base::config::CLAUDE_CODE_DEFAULT_INSTANCE_ID {
+            "Claude Code".to_string()
+        } else {
+            format!("Claude Code ({})", instance.display_label())
+        };
         let on_rate_limits = move |limits: ClaudeCodeRateLimits| {
+            if let Some(usage) = limits.account_usage(usage_label.clone()) {
+                jcode_provider_core::cli_usage::record_cli_account_usage(&usage_key, usage);
+            }
             *rate_limits.lock().unwrap_or_else(|p| p.into_inner()) = Some(limits);
         };
 
