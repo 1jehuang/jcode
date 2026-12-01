@@ -119,6 +119,8 @@ pub enum ProviderChoice {
     YoloAuto,
     #[value(alias = "lm-studio")]
     Lmstudio,
+    #[value(alias = "rapidmlx")]
+    RapidMlx,
     Ollama,
     Chutes,
     #[value(alias = "cerebrascode", alias = "cerberascode")]
@@ -198,6 +200,7 @@ impl ProviderChoice {
             Self::Venice => "venice",
             Self::YoloAuto => "yolo-auto",
             Self::Lmstudio => "lmstudio",
+            Self::RapidMlx => "rapid-mlx",
             Self::Ollama => "ollama",
             Self::Chutes => "chutes",
             Self::Cerebras => "cerebras",
@@ -389,6 +392,10 @@ const PROVIDER_CHOICE_LOGIN_PROVIDERS: &[(ProviderChoice, LoginProviderDescripto
     (
         ProviderChoice::Lmstudio,
         crate::provider_catalog::LMSTUDIO_LOGIN_PROVIDER,
+    ),
+    (
+        ProviderChoice::RapidMlx,
+        crate::provider_catalog::RAPIDMLX_LOGIN_PROVIDER,
     ),
     (
         ProviderChoice::Ollama,
@@ -1700,6 +1707,7 @@ async fn init_provider_with_model_policy(
         | ProviderChoice::Venice
         | ProviderChoice::YoloAuto
         | ProviderChoice::Lmstudio
+        | ProviderChoice::RapidMlx
         | ProviderChoice::Ollama
         | ProviderChoice::Chutes
         | ProviderChoice::Cerebras

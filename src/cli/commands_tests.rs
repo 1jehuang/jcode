@@ -92,7 +92,7 @@ fn run_auto_poke_default_skips_quality_reviews_but_keeps_unfinished_work() {
 
 #[test]
 fn run_report_names_local_profile_instead_of_openrouter_slot() {
-    // Ollama/LM Studio share the OpenRouter transport slot (#804).
+    // Local OpenAI-compatible profiles share the OpenRouter transport slot (#804).
     assert_eq!(
         run_report_provider_name(&OpenRouterSlotProvider, Some("ollama")),
         "ollama"
@@ -100,6 +100,10 @@ fn run_report_names_local_profile_instead_of_openrouter_slot() {
     assert_eq!(
         run_report_provider_name(&OpenRouterSlotProvider, Some("lmstudio")),
         "lmstudio"
+    );
+    assert_eq!(
+        run_report_provider_name(&OpenRouterSlotProvider, Some("rapid-mlx")),
+        "rapid-mlx"
     );
     // Public OpenRouter and unknown identities keep the slot id.
     assert_eq!(

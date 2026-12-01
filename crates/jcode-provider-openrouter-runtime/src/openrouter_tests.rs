@@ -1322,28 +1322,36 @@ fn make_custom_compatible_provider() -> OpenRouterProvider {
 }
 
 fn spawn_single_response_models_server(body: &'static str) -> (String, mpsc::Receiver<String>) {
+    spawn_models_server([body])
+}
+
+fn spawn_models_server<const N: usize>(
+    bodies: [&'static str; N],
+) -> (String, mpsc::Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake provider server");
     let addr = listener.local_addr().expect("fake provider addr");
     let (request_tx, request_rx) = mpsc::channel();
 
     std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept fake provider request");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .expect("set read timeout");
-        let mut request = vec![0u8; 8192];
-        let n = stream.read(&mut request).unwrap_or(0);
-        let request = String::from_utf8_lossy(&request[..n]).into_owned();
-        let _ = request_tx.send(request);
+        for body in bodies {
+            let (mut stream, _) = listener.accept().expect("accept fake provider request");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("set read timeout");
+            let mut request = vec![0u8; 8192];
+            let n = stream.read(&mut request).unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..n]).into_owned();
+            let _ = request_tx.send(request);
 
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        stream
-            .write_all(response.as_bytes())
-            .expect("write fake provider response");
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream
+                .write_all(response.as_bytes())
+                .expect("write fake provider response");
+        }
     });
 
     (format!("http://{addr}/v1"), request_rx)
@@ -1899,6 +1907,67 @@ fn openai_compatible_model_catalog_refresh_calls_models_endpoint_and_updates_dis
         ..make_custom_compatible_provider()
     };
     assert_eq!(fresh_provider.context_window(), 131_072);
+}
+
+#[tokio::test]
+async fn rapid_mlx_discovers_models_refreshes_fresh_cache_and_keeps_last_good_catalog() {
+    let _lock = ENV_LOCK.lock();
+    let temp = TempDir::new().expect("create temp home");
+    let _jcode_home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let (api_base, requests) = spawn_models_server([
+        r#"{"object":"list","data":[{"id":"future-mlx/atlas-9b","object":"model"}]}"#,
+        r#"{"object":"list","data":[{"id":"future-mlx/atlas-12b","object":"model"}]}"#,
+        "invalid JSON",
+    ]);
+    let mut provider = OpenRouterProvider::new_openai_compatible_profile_runtime(
+        jcode_base::provider_catalog::RAPIDMLX_PROFILE,
+    )
+    .expect("Rapid-MLX provider");
+    provider.api_base = api_base;
+
+    let first = "future-mlx/atlas-9b";
+    let latest = "future-mlx/atlas-12b";
+    assert!(provider.static_models.is_empty());
+    provider
+        .prefetch_models()
+        .await
+        .expect("prefetch live models");
+    provider.prefetch_models().await.expect("reuse fresh cache");
+    assert!(
+        provider
+            .available_models_for_switching()
+            .iter()
+            .any(|id| id == first)
+    );
+
+    provider
+        .refresh_model_catalog()
+        .await
+        .expect("refresh despite fresh cache");
+    provider
+        .refresh_model_catalog()
+        .await
+        .expect_err("reject malformed catalog");
+
+    let models = provider.available_models_for_switching();
+    assert!(models.iter().any(|id| id == latest));
+    assert!(!models.iter().any(|id| id == first));
+    let route = provider
+        .model_routes()
+        .into_iter()
+        .find(|route| route.model == latest)
+        .expect("last good model remains in picker routes");
+    assert_eq!(route.provider, "Rapid-MLX");
+    assert_eq!(route.api_method, "openai-compatible:rapid-mlx");
+    assert!(route.available);
+    for _ in 0..3 {
+        assert!(
+            requests
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .starts_with("GET /v1/models ")
+        );
+    }
 }
 
 #[test]
