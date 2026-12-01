@@ -1,3 +1,43 @@
+//! Purpose: Compose isolated connection, session recovery and wire acceptance fixtures.
+//! Invariants: New metadata fixtures install isolated storage and test-session mode; socket handlers finish or abort before their environment guards restore state.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/server/client_lifecycle_tests.rs
+//! ├── crates/jcode-app-core/src/server.rs
+//! ├── crates/jcode-app-core/src/server/client_checkpoint_tests.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_daemon_continuation_socket_tests.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_socket_tests.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/agent_profile.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/agent_task.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/control_requests.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/stream_coalescing.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/system_prompt.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_tests_additional_tests.rs
+//! ├── crates/jcode-app-core/src/server/client_response_capability_tests.rs
+//! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/turn_cancel_registry.rs
+//! ├── crates/jcode-base/src/auth/mod.rs
+//! ├── crates/jcode-base/src/bus.rs
+//! ├── crates/jcode-base/src/env.rs
+//! ├── crates/jcode-base/src/mcp/mod.rs
+//! ├── crates/jcode-base/src/provider/mod.rs
+//! ├── crates/jcode-base/src/session.rs
+//! ├── crates/jcode-base/src/storage.rs
+//! ├── crates/jcode-base/src/transport/mod.rs
+//! ├── crates/jcode-message-types/src/lib.rs
+//! ├── crates/jcode-protocol/src/lib.rs
+//! ├── external: anyhow [test]
+//! ├── external: async_trait [test]
+//! ├── external: futures [test]
+//! ├── external: serde_json [test]
+//! ├── external: std [test]
+//! ├── external: tempfile [test]
+//! └── external: tokio [test]
+//! Inbound consuming file tree:
+//! crates/jcode-app-core/src/server/client_lifecycle_tests.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle.rs
+//! └── crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 use super::*;
 use crate::message::{ContentBlock, Message, StreamEvent, ToolDefinition};
@@ -1741,6 +1781,9 @@ mod agent_profile;
 mod agent_task;
 #[path = "client_lifecycle_tests/system_prompt.rs"]
 mod system_prompt;
+
+#[path = "client_lifecycle_tests/session_metadata.rs"]
+mod session_metadata;
 
 #[path = "client_lifecycle_tests/stream_coalescing.rs"]
 mod stream_coalescing;

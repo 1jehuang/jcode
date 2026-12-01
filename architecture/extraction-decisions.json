@@ -18,13 +18,13 @@
     },
     "crates/jcode-base/src/hooks.rs": {
       "owner": "phase04-extensions", "reviewer": "snail", "reviewed": "2026-11-30", "expires": "2026-12-07", "disposition": "bounded-exception", "max_lines": 614,
-      "sha256": "ab2a88b7efbc345a0a8e703ff4e0f9cdb1847a256c74293715d88725b0eabee4",
+      "sha256": "7e873ad53580f9d79735b8d9be921634fcc15b2996da3d04e91c5605f5e2103c",
       "responsibilities": "Public native dispatch, plugin/native gate composition and bounded helper invocation. Shared event/verdict DTOs and task identity/environment codec now live in dedicated types.rs/context.rs.",
       "caller_effect_paths": "Native lifecycle dispatch composes configured hook payloads, calls hooks/process.rs and translates child result to existing gate/rewrite/feedback outcomes.",
       "state_authority": "Hook dispatch owns verdict composition; hooks/process.rs owns child IO/deadline/group lifetime; task-scoped terminal identity remains caller supplied.",
       "interfaces": "HookEvent, GateDecision and existing lifecycle hook dispatch interfaces remain compatible.",
       "destinations": "Next extract gate codec <=250 lines and native routes <=350 lines with actual caller trees.",
-      "checks": "Root observed 38 hook regressions and 8 MCP regressions plus diff checks. Actual process fixtures cover blocked stdin and owned process group cleanup.",
+      "checks": "Root observed 38 hook regressions and 8 MCP regressions plus diff checks. Actual process fixtures cover blocked stdin and owned process group cleanup. On 2026-12-01 root re-hashed after one generated inbound-header line (client_lifecycle.rs consumer); no code changed.",
       "migration": "Bounded process helper extracted first; separate codec and route responsibilities under focused conformance fixtures next.",
       "rollback": "Restore native dispatch and process helper together if timeout or verdict conformance changes.",
       "alternatives": "Simultaneously splitting serialization and gate verdict composition broadens semantic review and risks rewrite ordering, UTF-8 and environment contracts.",
@@ -60,6 +60,36 @@
       "alternatives": "Separating Child ownership from startup tasks, closed state and PendingRequest cancellation without a transport lifetime contract could orphan wrappers or detach stale readers.",
       "reason": "Seven-day checkpoint retention only after parent review of actual child cleanup and environment isolation behavior.",
       "rereview_trigger": "First new execution change, canonical adapter switch or 2026-12-07, whichever comes first. Any source byte change invalidates this decision."
+    },
+    "crates/jcode-app-core/src/server/client_lifecycle.rs": {
+      "owner": "application-server", "reviewer": "root coordinator kitten", "reviewed": "2026-12-01", "expires": "2026-12-08", "disposition": "bounded-exception", "max_lines": 3973,
+      "sha256": "9840a4f4375f8d7e2aa7257588b49eb232bce788bdb68a411307bdb5f0369391",
+      "responsibilities": "Connection attachment, Subscribe/resume/reload, the legacy Request match for every wire request, stream forwarding, request watchdog and disconnect cleanup. This slice added 93 lines: the 78-line ownership header, the session_metadata module declaration, peer authentication before the stream split and one RuntimeCommand branch.",
+      "caller_effect_paths": "Server accept loop calls handle_client; MetadataPeer::authenticate reads OS peer credentials before into_split; each request goes through the legacy match to client_actions, client_session, provider_control, comm and runtime handlers; session_metadata_inspect/invoke RuntimeCommands go to session_metadata::execute and Agent::execute_metadata_command.",
+      "state_authority": "client_connections and the canonical SessionAgents registry own attachments; the Agent mutex owns the Session; the session journal owns persistence.",
+      "interfaces": "handle_client signature, jcode-protocol Request and ServerEvent wire types, RuntimeCommand id/command/args and RuntimeCommandResult.",
+      "destinations": "Extract the Request match into per-family dispatch modules (session lifecycle, provider control, comm/swarm, runtime commands), each at most 500 lines. Replace the transitional session_metadata RuntimeCommand names with a typed wire request during protocol migration.",
+      "checks": "Three real-socket metadata tests in client_lifecycle_tests/session_metadata.rs and five session_commands tests pass; the lock-order scan found no sessions-then-connections nesting in server code.",
+      "migration": "Move one request family at a time behind the existing match arm, keeping wire names and error text, with socket fixtures per family.",
+      "rollback": "Remove the session_metadata branch, MetadataPeer authentication and module declaration together; legacy rename and save paths are unchanged.",
+      "alternatives": "Splitting the dispatcher in this slice would move every legacy handler without per-family socket fixtures and mix a large refactor into an authentication change.",
+      "reason": "Seven-day checkpoint for a pre-existing oversized dispatcher, not a completed extraction.",
+      "rereview_trigger": "Any new request arm, a typed wire metadata request, any source byte change or 2026-12-08, whichever comes first."
+    },
+    "crates/jcode-app-core/src/server/client_lifecycle_tests.rs": {
+      "owner": "application-server", "reviewer": "root coordinator kitten", "reviewed": "2026-12-01", "expires": "2026-12-08", "disposition": "bounded-exception", "max_lines": 1792,
+      "sha256": "bc1e0ecb9ab85b178ab654c655eb938481a86be0f5295e8ea1ca96e4555ef291",
+      "responsibilities": "Shared mock provider, isolated environment and reload/recovery fixtures, inline lifecycle tests and composition of eleven child test modules. This slice added the 40-line ownership header and the session_metadata child declaration.",
+      "caller_effect_paths": "cargo test compiles this module under client_lifecycle.rs cfg(test); child modules reuse its fixtures to drive handle_client over real socket pairs.",
+      "state_authority": "Test fixtures own isolated HOME, JCODE_TEST_SESSION and runtime roots through RAII guards; no fixture touches user session storage.",
+      "interfaces": "Test-only fixtures and imports consumed by child acceptance modules.",
+      "destinations": "Move the mock provider and environment guards to a fixtures module and the inline reload/recovery tests to a dedicated child module, each at most 500 lines.",
+      "checks": "The three new metadata socket tests pass with these fixtures.",
+      "migration": "Move fixtures first, then inline tests by family, keeping test names so history stays searchable.",
+      "rollback": "Remove the session_metadata child declaration with its test file.",
+      "alternatives": "Moving shared fixtures in this slice would touch every child test module for no behavior change.",
+      "reason": "Seven-day checkpoint for a pre-existing oversized test composition module.",
+      "rereview_trigger": "Any new shared fixture, any source byte change or 2026-12-08, whichever comes first."
     }
   }
 }

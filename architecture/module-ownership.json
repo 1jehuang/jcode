@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "includes": ["acp-ownership.json", "app-core-ownership.json", "artifact-ownership.json", "ci-ownership.json", "config-ownership.json", "extension-ownership.json", "gateway-ownership.json", "kernel-ownership.json", "protocol-ownership.json", "provider-ownership.json", "session-ownership.json", "tui-ownership.json", "workflow-ownership.json"],
+  "includes": ["acp-ownership.json", "app-core-ownership.json", "artifact-ownership.json", "ci-ownership.json", "config-ownership.json", "daemon-dispatch-ownership.json", "daemon-metadata-ownership.json", "extension-ownership.json", "gateway-ownership.json", "kernel-ownership.json", "protocol-ownership.json", "provider-ownership.json", "session-ownership.json", "tui-ownership.json", "workflow-ownership.json"],
   "files": {
     "scripts/architecture/rust_edges.py": {
       "owner": "phase00-architecture", "kind": "first-party", "role": "literal Rust file declaration freshness", "build_identity": "python-standard-library", "reusable": true,

@@ -12,6 +12,9 @@
 //! └── crates/jcode-protocol/src/command/validate.rs
 //! Inbound consuming file tree:
 //! crates/jcode-protocol/src/command/mod.rs
+//! ├── crates/jcode-app-core/src/agent/metadata_commands.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs
+//! ├── crates/jcode-app-core/src/server/session_metadata.rs
 //! ├── crates/jcode-app-core/src/session_commands/metadata.rs
 //! ├── crates/jcode-app-core/src/session_commands/mod.rs
 //! └── crates/jcode-protocol/src/lib.rs

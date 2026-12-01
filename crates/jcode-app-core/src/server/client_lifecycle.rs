@@ -1,3 +1,81 @@
+//! Purpose: Own one client connection's attachment, request dispatch, stream forwarding and disconnect lifecycle.
+//! Invariants: Connection and canonical session registries own attachments; metadata commands verify OS peer identity and execute through a bounded adapter; legacy request semantics remain compatible.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/server/client_lifecycle.rs
+//! ├── crates/jcode-app-core/src/agent.rs
+//! ├── crates/jcode-app-core/src/mobile_push.rs
+//! ├── crates/jcode-app-core/src/screen_context.rs
+//! ├── crates/jcode-app-core/src/server.rs
+//! ├── crates/jcode-app-core/src/server/account_usage.rs
+//! ├── crates/jcode-app-core/src/server/client_actions.rs
+//! ├── crates/jcode-app-core/src/server/client_checkpoint.rs
+//! ├── crates/jcode-app-core/src/server/client_comm.rs
+//! ├── crates/jcode-app-core/src/server/client_comm_swarms.rs
+//! ├── crates/jcode-app-core/src/server/client_disconnect_cleanup.rs
+//! ├── crates/jcode-app-core/src/server/client_event_control.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_cancel_resume_tests.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_catalog_retry_tests.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_logging.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_metadata_tests.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_tests.rs
+//! ├── crates/jcode-app-core/src/server/client_lightweight_control.rs
+//! ├── crates/jcode-app-core/src/server/client_processing.rs
+//! ├── crates/jcode-app-core/src/server/client_session.rs
+//! ├── crates/jcode-app-core/src/server/client_state.rs
+//! ├── crates/jcode-app-core/src/server/client_subscribe_context.rs
+//! ├── crates/jcode-app-core/src/server/client_target_attach_tests.rs
+//! ├── crates/jcode-app-core/src/server/client_writer.rs
+//! ├── crates/jcode-app-core/src/server/comm_await.rs
+//! ├── crates/jcode-app-core/src/server/comm_control.rs
+//! ├── crates/jcode-app-core/src/server/comm_plan.rs
+//! ├── crates/jcode-app-core/src/server/comm_session.rs
+//! ├── crates/jcode-app-core/src/server/comm_sync.rs
+//! ├── crates/jcode-app-core/src/server/connection_metadata.rs
+//! ├── crates/jcode-app-core/src/server/debug.rs
+//! ├── crates/jcode-app-core/src/server/live_turn.rs
+//! ├── crates/jcode-app-core/src/server/provider_control.rs
+//! ├── crates/jcode-app-core/src/server/request_watchdog.rs
+//! ├── crates/jcode-app-core/src/server/runtime_commands.rs
+//! ├── crates/jcode-app-core/src/server/runtime_ssh_accounts.rs
+//! ├── crates/jcode-app-core/src/server/runtime_ssh_host.rs
+//! ├── crates/jcode-app-core/src/server/runtime_ssh_loops.rs
+//! ├── crates/jcode-app-core/src/server/runtime_ssh_sessions.rs
+//! ├── crates/jcode-app-core/src/server/runtime_upgrade.rs
+//! ├── crates/jcode-app-core/src/server/session_accounts_tests.rs
+//! ├── crates/jcode-app-core/src/server/session_connections.rs
+//! ├── crates/jcode-app-core/src/server/session_metadata.rs
+//! ├── crates/jcode-app-core/src/server/state.rs
+//! ├── crates/jcode-app-core/src/server/usage_limit_resume.rs
+//! ├── crates/jcode-app-core/src/stream_batching.rs
+//! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/turn_cancel_registry.rs
+//! ├── crates/jcode-base/src/bus.rs
+//! ├── crates/jcode-base/src/config.rs
+//! ├── crates/jcode-base/src/hooks.rs
+//! ├── crates/jcode-base/src/id.rs
+//! ├── crates/jcode-base/src/logging.rs
+//! ├── crates/jcode-base/src/mcp/mod.rs
+//! ├── crates/jcode-base/src/process_memory.rs
+//! ├── crates/jcode-base/src/provider/mod.rs
+//! ├── crates/jcode-base/src/runtime_activity.rs
+//! ├── crates/jcode-base/src/runtime_memory_log.rs
+//! ├── crates/jcode-base/src/session.rs
+//! ├── crates/jcode-base/src/subscription_api.rs
+//! ├── crates/jcode-base/src/subscription_catalog.rs
+//! ├── crates/jcode-base/src/transport/mod.rs
+//! ├── crates/jcode-base/src/util.rs
+//! ├── crates/jcode-protocol/src/lib.rs
+//! ├── external: anyhow [runtime]
+//! ├── external: futures [runtime]
+//! ├── external: jcode_agent_runtime [runtime]
+//! ├── external: jcode_harness_api [runtime]
+//! ├── external: serde_json [runtime]
+//! ├── external: std [runtime]
+//! └── external: tokio [runtime]
+//! Inbound consuming file tree:
+//! crates/jcode-app-core/src/server/client_lifecycle.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_tests.rs
+//! └── crates/jcode-app-core/src/server/session_metadata.rs
 use super::client_actions::{
     AskUserResponses, NotifySessionContext, handle_ask_user_response, handle_compact,
     handle_input_shell, handle_notify_session, handle_rename_session, handle_run_subagent,
@@ -81,6 +159,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
 use super::SessionAgents;
+#[path = "session_metadata.rs"]
+mod session_metadata;
 type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
 const RELOAD_STARTING_GUARD_MAX_AGE: Duration = Duration::from_secs(30);
 const REQUEST_HANDLER_STALL_THRESHOLDS_MS: [u64; 3] = [2_000, 10_000, 60_000];
@@ -188,6 +268,7 @@ pub(super) async fn handle_client(
     swarm_mutation_runtime: SwarmMutationRuntime,
 ) -> Result<()> {
     let handler_start = Instant::now();
+    let metadata_peer = session_metadata::MetadataPeer::authenticate(&stream);
     let (reader, writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     let writer = Arc::new(Mutex::new(writer));
@@ -2559,6 +2640,18 @@ server_resumes: false,
 
             Request::RuntimeCommand { id, command, args } => {
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
+                    if session_metadata::handles(&command) {
+                        return session_metadata::execute(&command, &args,
+                            session_metadata::AttachedMetadataContext {
+                                peer: &metadata_peer,
+                                subscribed: client_subscribed,
+                                connection_id: &client_connection_id,
+                                session_id: &client_session_id,
+                                agent: &agent,
+                                sessions: &sessions,
+                                connections: &client_connections,
+                            }).await;
+                    }
                     // Stop/status must remain available while a loop's model or
                     // tool turn owns the Agent mutex.
                     if let Some(result) = super::runtime_ssh_loops::control(&client_session_id, &command, &args)? {
