@@ -3,9 +3,11 @@
 //! Outbound module/file tree:
 //! crates/jcode-app-core/src/tool/policy/mod.rs
 //! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/tool/policy/approval.rs
 //! ├── crates/jcode-app-core/src/tool/policy/execution_guard.rs
 //! ├── crates/jcode-app-core/src/tool/policy/grant_store.rs
 //! ├── crates/jcode-app-core/src/tool/policy/management.rs
+//! ├── crates/jcode-app-core/src/tool/policy/roots.rs
 //! ├── crates/jcode-app-core/src/tool/policy/session.rs
 //! ├── crates/jcode-app-core/src/tool/policy/tests.rs
 //! ├── external: anyhow [runtime]
@@ -14,17 +16,23 @@
 //! Inbound consuming file tree:
 //! crates/jcode-app-core/src/tool/policy/mod.rs
 //! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/tool/policy/approval.rs
+//! ├── crates/jcode-app-core/src/tool/policy/approval_tests.rs
 //! ├── crates/jcode-app-core/src/tool/policy/execution_guard.rs
 //! ├── crates/jcode-app-core/src/tool/policy/grant_store.rs
 //! ├── crates/jcode-app-core/src/tool/policy/management.rs
 //! └── crates/jcode-app-core/src/tool/policy/tests.rs
 
+mod approval;
 mod execution_guard;
 pub(crate) use execution_guard::requires_client_approval;
 // Issue/revoke have no production caller until the approval broker lands.
 #[cfg_attr(not(test), allow(dead_code))]
 mod grant_store;
 mod management;
+// Stage/commit/inherit have no production caller until /add-dir (phase 10).
+#[cfg_attr(not(test), allow(dead_code))]
+mod roots;
 pub(crate) use management::McpManagementAction;
 mod session;
 pub(super) use session::session_tool_policy;
