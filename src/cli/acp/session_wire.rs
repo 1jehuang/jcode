@@ -44,6 +44,7 @@ impl DaemonSession {
             prompt_queued: AtomicBool::new(false),
             own_turn: Default::default(),
             ext: Default::default(),
+            mcp_servers: Default::default(),
         }
     }
 

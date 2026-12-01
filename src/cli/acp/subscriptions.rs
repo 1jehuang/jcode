@@ -49,7 +49,7 @@ impl AcpRuntime {
                 1,
                 &cwd,
                 None,
-                mcp_servers,
+                mcp_servers.clone(),
                 self.client.asks_user(),
             ))
             .await?;
@@ -82,6 +82,7 @@ impl AcpRuntime {
         let mut session = session;
         session.session_id = id;
         session.ui_state = Mutex::new(state);
+        session.mcp_servers = mcp_servers;
         Ok(session.with_working_dir(cwd))
     }
     pub(super) async fn attach_existing_session(
@@ -110,7 +111,7 @@ impl AcpRuntime {
                 1,
                 &cwd,
                 Some(target.clone()),
-                mcp_servers,
+                mcp_servers.clone(),
                 self.client.asks_user(),
             ))
             .await?;
@@ -155,6 +156,7 @@ impl AcpRuntime {
         let mut session = session;
         session.session_id = id;
         session.ui_state = Mutex::new(state);
+        session.mcp_servers = mcp_servers;
         Ok(session.with_working_dir(cwd))
     }
     pub(super) async fn replay_history(
