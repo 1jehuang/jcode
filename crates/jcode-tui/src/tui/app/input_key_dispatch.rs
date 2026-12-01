@@ -3,16 +3,21 @@
 use super::*;
 
 impl App {
-    pub(super) fn handle_key_core(
+    /// Route a key that may belong to an OSC color reply through the composer's
+    /// reply filter. The terminal-event filter can release a reply as keys
+    /// (Alt+], text, Alt+\ or Ctrl+G); local and remote dispatch must both
+    /// consume it here, before any binding or composer sees it. Returns true
+    /// when the key was consumed.
+    pub(in crate::tui::app) fn consume_terminal_reply_key(
         &mut self,
         code: KeyCode,
         modifiers: KeyModifiers,
-        text_input: Option<String>,
-    ) -> Result<()> {
+        text_input: Option<&str>,
+    ) -> bool {
         if modifiers == KeyModifiers::ALT && code == KeyCode::Char(']') {
             self.terminal_reply_filter.reset();
             insert_input_text(self, "\x1b]");
-            return Ok(());
+            return true;
         }
         if self.terminal_reply_filter.is_pending() {
             let terminator = match (code, modifiers) {
@@ -23,17 +28,17 @@ impl App {
             };
             if let Some(terminator) = terminator {
                 insert_input_text(self, terminator);
-                return Ok(());
+                return true;
             }
             if !modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
                 && let Some(text) = text_input
-                    .clone()
+                    .map(str::to_string)
                     .or_else(|| text_input_for_key(code, modifiers))
             {
                 // Consume response characters before modal/suggestion routing.
                 insert_input_text_with_undo(self, &text, true);
-                return Ok(());
+                return true;
             }
         }
         // Editing/navigation/submit shortcuts end a response burst. Printable
@@ -43,6 +48,18 @@ impl App {
             || modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
         {
             self.terminal_reply_filter.reset();
+        }
+        false
+    }
+
+    pub(super) fn handle_key_core(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        text_input: Option<String>,
+    ) -> Result<()> {
+        if self.consume_terminal_reply_key(code, modifiers, text_input.as_deref()) {
+            return Ok(());
         }
         let mut code = code;
         let mut modifiers = modifiers;
