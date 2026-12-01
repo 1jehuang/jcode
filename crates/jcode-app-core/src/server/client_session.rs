@@ -217,6 +217,7 @@ pub(super) async fn handle_clear_session(
         return Arc::clone(agent);
     }
     crate::session_env::inherit_session_env(client_session_id, &new_id);
+    registry.rebind_mcp_session(&new_id).await;
     // Detach only this connection. Other viewers keep the canonical source,
     // its event senders, credentials, shutdown signal, and swarm membership.
     unregister_session_event_sender(swarm_members, &old_session_id, client_connection_id).await;

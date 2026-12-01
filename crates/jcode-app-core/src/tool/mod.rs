@@ -1454,6 +1454,31 @@ impl Registry {
             .await
     }
 
+    /// Point this registry's MCP servers at the session `/clear` made. The
+    /// servers keep running, and their channel pushes (claude-peers, amq) must
+    /// reach the new session: the one it replaced is retired and never reads.
+    pub async fn rebind_mcp_session(&self, session_id: &str) {
+        let manager = self
+            .plugin_mcp_refresh
+            .read()
+            .await
+            .as_ref()
+            .map(|state| std::sync::Arc::clone(&state.manager));
+        if let Some(manager) = manager {
+            manager.read().await.rebind_session(session_id).await;
+        }
+    }
+
+    /// Give a test registry an MCP manager without loading the user's config,
+    /// which would start their real servers.
+    #[cfg(test)]
+    pub(crate) async fn install_mcp_manager_for_test(
+        &self,
+        manager: std::sync::Arc<RwLock<crate::mcp::McpManager>>,
+    ) {
+        *self.plugin_mcp_refresh.write().await = Some(PluginMcpRefresh::new(manager));
+    }
+
     /// Like [`Self::register_mcp_tools`], but resolves project-local MCP config
     /// (`.mcp.json`, `.jcode/mcp.json`, `.claude/mcp.json`) against
     /// `working_dir` instead of the server process cwd. Remote/client sessions

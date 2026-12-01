@@ -3,7 +3,7 @@ use super::*;
 use std::path::PathBuf;
 
 pub(super) struct PluginMcpRefresh {
-    manager: Arc<RwLock<crate::mcp::McpManager>>,
+    pub(super) manager: Arc<RwLock<crate::mcp::McpManager>>,
     registry_path: Option<PathBuf>,
     // Exact bytes avoid mtime granularity races and work across CLI/TUI processes.
     // None also forces reconciliation on the first prompt after async startup.
