@@ -3004,6 +3004,12 @@ impl Provider for MultiProvider {
         self.bind_existing_claude_session(session_id);
     }
 
+    fn bind_session_context(&self, context: &jcode_provider_core::SessionLaunchContext) {
+        if let Some(provider) = self.claude_code_provider() {
+            provider.bind_session_context(context);
+        }
+    }
+
     async fn reset_conversation_state(&self) -> Result<()> {
         self.reset_existing_conversation_state().await
     }

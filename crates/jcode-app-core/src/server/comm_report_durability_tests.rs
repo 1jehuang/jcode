@@ -263,6 +263,7 @@ async fn report_roundtrip(subscribed: bool) {
                 account_pins: vec![],
                 supports_session_accounts: false,
                 client_name: None,
+                mcp_servers: Default::default(),
             })
             .await;
         connection

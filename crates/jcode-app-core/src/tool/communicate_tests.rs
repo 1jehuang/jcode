@@ -455,6 +455,7 @@ impl RawClient {
             account_pins: Vec::new(),
             supports_session_accounts: false,
             client_name: None,
+            mcp_servers: Default::default(),
         })
         .await?;
         self.read_until(

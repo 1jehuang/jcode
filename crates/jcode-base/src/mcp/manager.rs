@@ -69,7 +69,13 @@ pub struct McpManager {
     project_dir: Option<std::path::PathBuf>,
     /// Last connection error per server, cleared on success. Shown by `/mcp`.
     last_errors: std::sync::Mutex<HashMap<String, String>>,
+    /// Servers the session's client supplied (ACP `mcpServers`). Layered over
+    /// the loaded config, so they survive `reload`.
+    session_servers: std::collections::BTreeMap<String, McpServerConfig>,
 }
+
+/// `/mcp` source label for servers a client supplied for one session.
+pub const SESSION_MCP_SOURCE: &str = "client session";
 
 struct OwnedConnectionAttemptGuard {
     connecting: OwnedConnecting,
@@ -140,6 +146,7 @@ impl McpManager {
             session_id: "owned".to_string(),
             project_dir,
             last_errors: Default::default(),
+            session_servers: Default::default(),
         }
     }
 
@@ -165,6 +172,7 @@ impl McpManager {
             session_id,
             project_dir,
             last_errors: Default::default(),
+            session_servers: Default::default(),
         }
     }
 
@@ -179,6 +187,31 @@ impl McpManager {
             session_id: "owned".to_string(),
             project_dir: None,
             last_errors: Default::default(),
+            session_servers: Default::default(),
+        }
+    }
+
+    /// Add servers the session's client supplied. They replace configured
+    /// servers of the same name, need no project approval, and always run
+    /// owned by this session so they stop with it.
+    pub fn with_session_servers(
+        mut self,
+        servers: std::collections::BTreeMap<String, McpServerConfig>,
+    ) -> Self {
+        self.session_servers = servers;
+        self.apply_session_servers();
+        self
+    }
+
+    fn apply_session_servers(&mut self) {
+        for (name, config) in &self.session_servers {
+            let mut config = config.clone();
+            config.shared = false;
+            self.config.servers.insert(name.clone(), config);
+            self.config
+                .sources
+                .insert(name.clone(), SESSION_MCP_SOURCE.to_string());
+            self.config.pending_approval.remove(name);
         }
     }
 
@@ -794,6 +827,7 @@ impl McpManager {
 
         // Reload config
         self.config = McpConfig::load_for_dir(self.project_dir.as_deref());
+        self.apply_session_servers();
 
         // If we have a pool, reload it too (reconnects shared servers)
         if let Some(pool) = &self.pool {

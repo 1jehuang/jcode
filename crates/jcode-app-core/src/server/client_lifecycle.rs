@@ -1601,6 +1601,7 @@ server_resumes: false,
                 account_pins: requested_account_pins,
                 supports_session_accounts: requested_session_accounts,
                 client_name: _,
+                mcp_servers,
             } => {
                 if let Err(message) =
                     validated_subscribe_working_dir(
@@ -1661,6 +1662,19 @@ server_resumes: false,
                 supports_ask_user.store(requested_ask_user, std::sync::atomic::Ordering::Relaxed);
                 supports_server_failover = requested_server_failover;
                 active_terminal_env = terminal_env;
+                // Record the client's session MCP servers before the resume or
+                // subscribe below builds this session's MCP manager. A target
+                // that does not exist yet becomes a new session under this id.
+                let mcp_session_id = match target_session_id.as_deref() {
+                    Some(target)
+                        if crate::session::session_exists(target)
+                            || sessions.read().await.contains_key(target) =>
+                    {
+                        target.to_string()
+                    }
+                    _ => client_session_id.clone(),
+                };
+                crate::session_env::set_session_mcp_servers(&mcp_session_id, mcp_servers);
                 current_client_instance_id = client_instance_id.clone();
                 {
                     let mut connections = client_connections.write().await;

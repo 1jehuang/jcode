@@ -597,13 +597,16 @@ impl AcpRuntime {
                 return Ok(());
             }
         };
-        if let Err(err) = validate_acp_mcp_servers(&message.params) {
-            self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
-                .await?;
-            return Ok(());
-        }
+        let mcp_servers = match acp_mcp_servers(&message.params) {
+            Ok(servers) => servers,
+            Err(err) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
+                    .await?;
+                return Ok(());
+            }
+        };
 
-        match self.create_new_session(cwd).await {
+        match self.create_new_session(cwd, mcp_servers).await {
             Ok(session) => {
                 let session_id = session.session_id.clone();
                 let state = session.ui_state.lock().await.clone();
@@ -652,14 +655,17 @@ impl AcpRuntime {
                 return Ok(());
             }
         };
-        if let Err(err) = validate_acp_mcp_servers(&message.params) {
-            self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
-                .await?;
-            return Ok(());
-        }
+        let mcp_servers = match acp_mcp_servers(&message.params) {
+            Ok(servers) => servers,
+            Err(err) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
+                    .await?;
+                return Ok(());
+            }
+        };
 
         match self
-            .attach_existing_session(session_id.clone(), cwd, replay_history)
+            .attach_existing_session(session_id.clone(), cwd, replay_history, mcp_servers)
             .await
         {
             Ok(session) => {
@@ -981,14 +987,20 @@ impl AcpRuntime {
         Ok(stream.into_split())
     }
 
-    async fn create_new_session(&self, cwd: PathBuf) -> Result<DaemonSession> {
+    async fn create_new_session(
+        &self,
+        cwd: PathBuf,
+        mcp_servers: AcpMcpServers,
+    ) -> Result<DaemonSession> {
         let (reader, writer) = self.connect_daemon().await?;
-        self.create_new_session_connected(cwd, reader, writer).await
+        self.create_new_session_connected(cwd, mcp_servers, reader, writer)
+            .await
     }
 
     async fn create_new_session_connected(
         &self,
         cwd: PathBuf,
+        mcp_servers: AcpMcpServers,
         reader: ReadHalf,
         writer: WriteHalf,
     ) -> Result<DaemonSession> {
@@ -1017,9 +1029,11 @@ impl AcpRuntime {
                 account_pins: Vec::new(),
                 supports_session_accounts: false,
                 client_name: None,
+                mcp_servers,
             })
             .await?;
         wait_for_done(&session, subscribe_id).await?;
+        apply_host_tool_env(&session).await;
         let history = request_history(&session).await?;
         let catalog = request_model_catalog(&session).await?;
         let (session_id, mut ui_state) = match history {
@@ -1076,12 +1090,14 @@ impl AcpRuntime {
         target_session_id: String,
         cwd: PathBuf,
         replay_history: bool,
+        mcp_servers: AcpMcpServers,
     ) -> Result<DaemonSession> {
         let (reader, writer) = self.connect_daemon().await?;
         self.attach_existing_session_connected(
             target_session_id,
             cwd,
             replay_history,
+            mcp_servers,
             reader,
             writer,
         )
@@ -1093,6 +1109,7 @@ impl AcpRuntime {
         target_session_id: String,
         cwd: PathBuf,
         replay_history: bool,
+        mcp_servers: AcpMcpServers,
         reader: ReadHalf,
         writer: WriteHalf,
     ) -> Result<DaemonSession> {
@@ -1121,6 +1138,7 @@ impl AcpRuntime {
                 account_pins: Vec::new(),
                 supports_session_accounts: false,
                 client_name: None,
+                mcp_servers,
             })
             .await?;
 
@@ -1165,6 +1183,7 @@ impl AcpRuntime {
             }
         }
 
+        apply_host_tool_env(&session).await;
         let catalog = request_model_catalog(&session).await?;
         if let ServerEvent::History {
             provider_name,
@@ -1607,6 +1626,39 @@ async fn cleanup_prompt_state(session: &DaemonSession) {
     session.prompt_running.store(false, Ordering::SeqCst);
 }
 
+/// ACP `mcpServers` converted to Claude Code `mcpServers` entries by name.
+type AcpMcpServers = std::collections::BTreeMap<String, Value>;
+
+/// Variables an ACP host (T3 Code) puts in this process's environment for the
+/// agent's tools: its thread id and an MCP fallback reachable from the shell.
+fn is_host_tool_env_key(key: &str) -> bool {
+    key.starts_with("T3_") || key.starts_with("T3CODE_")
+}
+
+fn host_tool_env() -> HashMap<String, String> {
+    std::env::vars()
+        .filter(|(key, _)| is_host_tool_env_key(key))
+        .collect()
+}
+
+/// Hand the host's tool env to this daemon session only (the session env
+/// overlay reaches shell tools and the Claude Code child, never the daemon).
+/// Best effort: the session works without it.
+async fn apply_host_tool_env(session: &DaemonSession) {
+    let env = host_tool_env();
+    if env.is_empty() {
+        return;
+    }
+    let id = session.next_id();
+    let result = match session.send(&Request::SetSessionEnv { id, env }).await {
+        Ok(()) => wait_for_done(session, id).await,
+        Err(err) => Err(err),
+    };
+    if let Err(err) = result {
+        crate::logging::warn(&format!("ACP: could not forward host tool env: {err:#}"));
+    }
+}
+
 async fn wait_for_done(session: &DaemonSession, request_id: u64) -> Result<()> {
     loop {
         match session.read_event().await? {
@@ -1921,8 +1973,10 @@ fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
             "audio": false,
             "embeddedContext": true,
         },
+        // Stdio is mandatory in ACP. HTTP runs on jcode's Streamable HTTP
+        // client (and natively in Claude Code); legacy SSE is not accepted.
         "mcpCapabilities": {
-            "http": false,
+            "http": true,
             "sse": false,
         },
         "sessionCapabilities": {

@@ -217,6 +217,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
         account_pins: Vec::new(),
         supports_session_accounts: false,
         client_name: None,
+        mcp_servers: Default::default(),
     };
     let json = serde_json::to_string(&req)?;
     assert!(json.contains("\"type\":\"subscribe\""));
@@ -241,6 +242,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
         account_pins: _,
         supports_session_accounts: _,
         client_name: _,
+        mcp_servers: _,
     } = decoded
     else {
         return Err(anyhow!("expected Subscribe"));
@@ -285,6 +287,7 @@ fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
         account_pins: _,
         supports_session_accounts: _,
         client_name: _,
+        mcp_servers: _,
     } = decoded
     else {
         return Err(anyhow!("expected Subscribe"));

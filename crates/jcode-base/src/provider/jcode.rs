@@ -295,6 +295,10 @@ impl Provider for JcodeProvider {
         self.inner.bind_session(session_id)
     }
 
+    fn bind_session_context(&self, context: &jcode_provider_core::SessionLaunchContext) {
+        self.inner.bind_session_context(context)
+    }
+
     fn drain_startup_notices(&self) -> Vec<String> {
         self.inner.drain_startup_notices()
     }
