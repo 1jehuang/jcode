@@ -189,3 +189,199 @@ async fn broken_output_in_ordinary_prompt_releases_state_and_accepts_fresh_promp
     );
     assert!(!session.prompt_running.load(Ordering::SeqCst));
 }
+
+fn route(provider: &str) -> Value {
+    json!({"model":"shared","provider":provider,"api_method":"openai-compatible","available":true,"detail":""})
+}
+
+/// Model options in the next `config_option_update`, as (value, name).
+async fn next_model_options(
+    capture: &mut BufReader<tokio::io::DuplexStream>,
+) -> Vec<(String, String)> {
+    let mut line = String::new();
+    capture.read_line(&mut line).await.unwrap();
+    let update: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(
+        update["params"]["update"]["sessionUpdate"],
+        "config_option_update"
+    );
+    update["params"]["update"]["configOptions"][0]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| {
+            (
+                o["value"].as_str().unwrap().into(),
+                o["name"].as_str().unwrap().into(),
+            )
+        })
+        .collect()
+}
+
+fn has_route(options: &[(String, String)], label: &str) -> bool {
+    options
+        .iter()
+        .any(|(value, name)| value.starts_with("jcode-route:") && name == label)
+}
+
+/// A session that knows `shared` through OpenAI, and the update forwarder's mapper.
+async fn routed_session(session: &DaemonSession) -> EventMapper {
+    *session.ui_state.lock().await = SessionUiState::from_history_fields(
+        Some("OpenAI".into()),
+        Some("shared".into()),
+        vec!["shared".into()],
+        vec![serde_json::from_value(route("OpenAI")).unwrap()],
+        None,
+    );
+    EventMapper::new("fixture".into(), AcpProfile::Standard)
+}
+
+fn models_updated(routes: Vec<Value>) -> ServerEvent {
+    serde_json::from_value(json!({"type":"available_models_updated",
+        "available_models":["shared"],"available_model_routes":routes}))
+    .unwrap()
+}
+
+/// Every request the session sent until it closed its socket.
+async fn requests_until_closed(read: crate::transport::ReadHalf) -> Vec<Request> {
+    let mut read = BufReader::new(read);
+    let mut requests = Vec::new();
+    let mut line = String::new();
+    while read.read_line(&mut line).await.unwrap() > 0 {
+        requests.push(serde_json::from_str(&line).unwrap());
+        line.clear();
+    }
+    requests
+}
+
+#[tokio::test]
+async fn slim_models_update_fetches_full_catalog_once_and_pushes_new_provider_routes() {
+    let (runtime, session, daemon, capture) = fixture();
+    let mut capture = BufReader::new(capture);
+    let mut mapper = routed_session(&session).await;
+    for _ in 0..2 {
+        runtime
+            .forward_daemon_event(&session, &mut mapper, models_updated(vec![]))
+            .await
+            .unwrap();
+        assert!(has_route(
+            &next_model_options(&mut capture).await,
+            "shared (OpenAI, openai-compatible)"
+        ));
+    }
+    let (read, mut write) = daemon.into_split();
+    let peer = tokio::spawn(async move {
+        let mut read = BufReader::new(read);
+        let mut line = String::new();
+        read.read_line(&mut line).await.unwrap();
+        let Request::GetModelCatalog { id: fetch, .. } = serde_json::from_str(&line).unwrap()
+        else {
+            panic!("expected a catalog fetch, got {line}")
+        };
+        line.clear();
+        read.read_line(&mut line).await.unwrap();
+        let Request::GetHistory { id: control } = serde_json::from_str(&line).unwrap() else {
+            panic!("expected the pending control request, got {line}")
+        };
+        // The fetch reply lands while another control request owns the wire.
+        emit(
+            &mut write,
+            json!({"type":"history","id":fetch,"session_id":"fixture","messages":[],
+            "provider_name":"OpenAI","provider_model":"shared","available_models":["shared"],
+            "available_model_routes":[route("OpenAI"), route("NewGateway")]}),
+        )
+        .await;
+        emit(
+            &mut write,
+            json!({"type":"history","id":control,"session_id":"fixture","messages":[]}),
+        )
+        .await;
+        requests_until_closed(read.into_inner()).await
+    });
+    request_history(&session).await.unwrap();
+    let deferred = session.read_event().await.unwrap();
+    runtime
+        .forward_daemon_event(&session, &mut mapper, deferred)
+        .await
+        .unwrap();
+    let options = next_model_options(&mut capture).await;
+    assert!(
+        has_route(&options, "shared (NewGateway, openai-compatible)"),
+        "{options:?}"
+    );
+    assert!(has_route(&options, "shared (OpenAI, openai-compatible)"));
+    drop(session);
+    assert!(
+        peer.await.unwrap().is_empty(),
+        "the second slim update must not fetch again"
+    );
+}
+
+#[tokio::test]
+async fn models_update_with_routes_does_not_fetch_catalog() {
+    let (runtime, session, daemon, capture) = fixture();
+    let mut capture = BufReader::new(capture);
+    let mut mapper = routed_session(&session).await;
+    runtime
+        .forward_daemon_event(
+            &session,
+            &mut mapper,
+            models_updated(vec![route("NewGateway")]),
+        )
+        .await
+        .unwrap();
+    assert!(has_route(
+        &next_model_options(&mut capture).await,
+        "shared (NewGateway, openai-compatible)"
+    ));
+    drop(session);
+    let (read, _write) = daemon.into_split();
+    assert!(requests_until_closed(read).await.is_empty());
+}
+
+#[tokio::test]
+async fn failed_catalog_fetch_keeps_known_routes_and_allows_another() {
+    let (runtime, session, daemon, capture) = fixture();
+    let mut capture = BufReader::new(capture);
+    let mut mapper = routed_session(&session).await;
+    let (read, _write) = daemon.into_split();
+    runtime
+        .forward_daemon_event(&session, &mut mapper, models_updated(vec![]))
+        .await
+        .unwrap();
+    assert!(has_route(
+        &next_model_options(&mut capture).await,
+        "shared (OpenAI, openai-compatible)"
+    ));
+    let mut read = BufReader::new(read);
+    let mut line = String::new();
+    read.read_line(&mut line).await.unwrap();
+    let Request::GetModelCatalog { id, .. } = serde_json::from_str(&line).unwrap() else {
+        panic!("expected a catalog fetch, got {line}")
+    };
+    let failed: ServerEvent =
+        serde_json::from_value(json!({"type":"error","id":id,"message":"catalog failed"})).unwrap();
+    runtime
+        .forward_daemon_event(&session, &mut mapper, failed)
+        .await
+        .unwrap();
+    assert!(
+        session
+            .ui_state
+            .lock()
+            .await
+            .model_choices()
+            .iter()
+            .any(|(_, name)| name == "shared (OpenAI, openai-compatible)")
+    );
+    runtime
+        .forward_daemon_event(&session, &mut mapper, models_updated(vec![]))
+        .await
+        .unwrap();
+    line.clear();
+    read.read_line(&mut line).await.unwrap();
+    assert!(matches!(
+        serde_json::from_str(&line).unwrap(),
+        Request::GetModelCatalog { id: next, .. } if next != id
+    ));
+}

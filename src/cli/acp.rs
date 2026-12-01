@@ -176,6 +176,8 @@ struct DaemonSession {
     prompt_queued: AtomicBool,
     /// The last daemon turn a prompt here started, until its end is seen.
     own_turn: std::sync::Mutex<Option<u64>>,
+    /// The full model catalog asked for after a names-only update, and when.
+    catalog_fetch: std::sync::Mutex<Option<(u64, tokio::time::Instant)>>,
     ext: jcode_ext::SessionExt,
     /// The `mcpServers` the client attached with, kept to reattach after a daemon restart.
     mcp_servers: AcpMcpServers,
