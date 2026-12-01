@@ -1,6 +1,12 @@
 #!/bin/sh
 set -eu
 
+# Keep the pushed ref lines: the Gitleaks loop consumes stdin, the architecture ratchet rereads them.
+work_dir=$(mktemp -d)
+trap 'rm -rf "$work_dir"' EXIT
+cat >"$work_dir/refs"
+exec <"$work_dir/refs"
+
 if ! command -v gitleaks >/dev/null 2>&1; then
     echo 'Push blocked: install Gitleaks to scan outgoing commits for credentials.' >&2
     exit 1
@@ -20,3 +26,52 @@ while read -r local_ref local_oid remote_ref remote_oid; do
     gitleaks git --redact=100 --no-banner --ignore-gitleaks-allow \
         --log-opts="$revisions" .
 done
+
+# Architecture no-new-debt ratchet (architecture/README.md), run on the exact pushed
+# commit exported to a temporary tree, so uncommitted edits in this checkout never count.
+git_dir=$(git rev-parse --absolute-git-dir)
+while read -r local_ref local_oid remote_ref remote_oid; do
+    case "$local_oid" in
+        *[!0]*) ;;
+        *) continue ;;
+    esac
+    # Commits without a ratchet-capable checker (older branches) are left to CI.
+    git show "$local_oid:scripts/architecture/check.py" 2>/dev/null | grep -q -- "'--ratchet'" || continue
+    # An all-zero (new branch) or unknown remote oid falls back to the fork point from origin/master.
+    if ! base=$(git merge-base "$remote_oid" "$local_oid" 2>/dev/null ||
+                git merge-base origin/master "$local_oid" 2>/dev/null); then
+        echo "Architecture ratchet skipped for $remote_ref: no merge base with origin/master (run git fetch origin)." >&2
+        continue
+    fi
+    tree="$work_dir/tree"
+    rm -rf "$tree" "$work_dir/index"
+    GIT_INDEX_FILE="$work_dir/index" git read-tree "$local_oid"
+    GIT_INDEX_FILE="$work_dir/index" git checkout-index -a -u --prefix="$tree/"
+    status=0
+    (cd "$tree" && GIT_DIR="$git_dir" GIT_WORK_TREE="$tree" GIT_INDEX_FILE="$work_dir/index" \
+        PYTHONDONTWRITEBYTECODE=1 python3 -m scripts.architecture.check --changed-from "$base" --ratchet \
+        --output "$work_dir/report.json" </dev/null) || status=$?
+    if [ "$status" -eq 1 ]; then
+        python3 - "$work_dir/report.json" "$remote_ref" "$base" >&2 <<'PY'
+import json
+import sys
+
+report, ref, base = sys.argv[1:]
+errors = json.load(open(report, encoding='utf-8'))['errors']
+print(f'Push blocked: {len(errors)} new architecture finding(s) in {ref} since {base[:12]}:')
+for error in errors:
+    print('  ' + error)
+print(f'''How to fix:
+  "missing first-comment Purpose header" (new file): make its first comment line "Purpose: <one sentence>".
+  ">500 physical lines without reviewed extraction decision" (new file): split it to 500 lines or fewer.
+  Any finding on a file recorded in architecture/*-ownership.json: make its header match the record again,
+    python3 -m scripts.architecture.render_headers --write <path> (see architecture/README.md).
+  Other findings are repository-wide (manifest schema, dependency cycles, unknown file types).
+Reproduce: python3 -m scripts.architecture.check --changed-from {base} --ratchet --output /tmp/architecture.json''')
+PY
+        exit 1
+    elif [ "$status" -ne 0 ]; then
+        echo "Push blocked: the architecture checker could not run for $remote_ref (error above)." >&2
+        exit 1
+    fi
+done <"$work_dir/refs"

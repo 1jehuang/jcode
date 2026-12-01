@@ -35,7 +35,7 @@ jobs:
       - name: Exercise inventory, headers, graph, and extraction rules
         run: python3 -m unittest scripts.test_architecture -v
 
-      - name: Enforce changed-file architecture
+      - name: Enforce no-new-debt architecture ratchet
         if: ${{ !cancelled() }}
         shell: bash
         env:
@@ -44,7 +44,9 @@ jobs:
         run: |
           base="${PULL_REQUEST_BASE:-${PUSH_BASE:-}}"
           if [[ -n "$base" && "$base" != 0000000000000000000000000000000000000000 ]]; then
-            python3 -m scripts.architecture.check --changed-from "$base" --output architecture-changed.json
+            # Ratchet: governed files keep every rule, added files need a Purpose header and an
+            # extraction decision above 500 lines; legacy edits and ledger rows are not blocking.
+            python3 -m scripts.architecture.check --changed-from "$base" --ratchet --output architecture-changed.json
           else
             # A new branch or manual run has no event comparison base. Check all
             # tracked files so an absent base cannot silently authorize a release.

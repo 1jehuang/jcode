@@ -133,10 +133,15 @@ def main(argv=None):
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--only', action='append', default=[], help='check these tracked paths, repeatable')
     selection.add_argument('--changed-from', help='check tracked changes relative to this commit')
+    parser.add_argument('--ratchet', action='store_true',
+                        help='with --changed-from, fail only new debt (see architecture/README.md)')
     args = parser.parse_args(argv)
+    if args.ratchet and args.changed_from is None:
+        parser.error('--ratchet requires --changed-from')
     try:
         root = args.root.resolve()
-        report = check(root, manifest.load(root / args.ownership), manifest.load(root / args.ledger),
+        owners = manifest.load(root / args.ownership)
+        report = check(root, owners, manifest.load(root / args.ledger),
                        boundaries=manifest.load(root / args.boundaries),
                        cohort_rules=cohorts.load(root / args.cohorts))
         table = ledger.rows(report)
@@ -149,6 +154,10 @@ def main(argv=None):
                                                      [r['path'] for r in report['files']])
             report = scope.apply(report, selected, report['global_errors'])
             report['changed_from'] = resolved
+            if args.ratchet:
+                added = scope.changed_paths(root, resolved, selected, 'A')[0]
+                files = owners.get('files')
+                report = scope.ratchet(report, added, set(files) if isinstance(files, dict) else set())
         elif args.only:
             report = scope.apply(report, args.only, report['global_errors'])
         payload = json.dumps(report, indent=2, sort_keys=True) + '\n'

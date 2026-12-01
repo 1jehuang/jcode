@@ -327,6 +327,50 @@ class ArchitectureTests(unittest.TestCase):
         report = self.run_check('--only', 'architecture/inventory-cohorts.json')[1]
         self.assertTrue(any('removed path docs/b.md' in e for e in report['errors']))
 
+    def ratchet_repo(self):
+        """Baseline commit with one governed file and one 600-line headerless legacy file."""
+        self.inventory_repo()
+        record = node()
+        self.put('architecture/module-ownership.json', json.dumps({'version': 1, 'files': {'src/gov.py': record}}))
+        self.put('src/gov.py', source('src/gov.py', record) + 'def parse():\n    return 1\n')
+        self.put('src/legacy.py', 'x = 1\n' * 600)
+        self.run_check('--write-ledger')
+        self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                 'commit', '-qm', 'fixture baseline')
+
+    def test_ratchet_keeps_every_rule_for_governed_change(self):
+        self.ratchet_repo()
+        self.put('src/gov.py', (self.root / 'src/gov.py').read_text().replace('Revision validation', 'Late validation'))
+        status, report = self.run_check('--changed-from', 'HEAD', '--ratchet')
+        self.assertEqual(status, 1)
+        self.assertTrue(any(e.startswith('src/gov.py: stale') for e in report['errors']))
+        self.assertEqual(report['ratchet']['governed'], ['src/gov.py'])
+
+    def test_ratchet_passes_legacy_modification_and_rename(self):
+        self.ratchet_repo()
+        self.put('src/legacy.py', 'x = 1\n' * 601)
+        self.assertEqual(self.run_check('--changed-from', 'HEAD')[0], 1)
+        status, report = self.run_check('--changed-from', 'HEAD', '--ratchet')
+        self.assertEqual((status, report['errors']), (0, []))
+        self.git('mv', 'src/legacy.py', 'src/moved.py')
+        status, report = self.run_check('--changed-from', 'HEAD', '--ratchet')
+        self.assertEqual((status, report['errors'], report['ratchet']['added']), (0, [], []))
+        with self.assertRaises(SystemExit):
+            check.main(['--root', str(self.root), '--ratchet'])
+
+    def test_ratchet_rejects_added_headerless_file(self):
+        self.ratchet_repo()
+        self.put('src/new.py', 'x = 1\n')
+        status, report = self.run_check('--changed-from', 'HEAD', '--ratchet')
+        self.assertEqual((status, report['errors']), (1, ['src/new.py: missing first-comment Purpose header']))
+
+    def test_ratchet_rejects_added_large_file_without_decision(self):
+        self.ratchet_repo()
+        self.put('src/big.py', '# Purpose: Fixture table.\n' + 'x = 1\n' * 600)
+        status, report = self.run_check('--changed-from', 'HEAD', '--ratchet')
+        self.assertEqual((status, report['errors']),
+                         (1, ['src/big.py: >500 physical lines without reviewed extraction decision']))
+
     def test_unknown_owner_and_classification_fail_while_debt_is_named(self):
         self.inventory_repo()
         self.put('loose.txt', 'x\n')
