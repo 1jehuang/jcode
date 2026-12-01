@@ -66,11 +66,12 @@ impl AcpRuntime {
             .lock()
             .await
             .insert(session_id.clone(), Arc::clone(&session));
-        self.spawn_idle_events(session);
         let mut result = json!({"sessionId":session_id});
         insert_session_configuration(&mut result, &state);
         self.write_result(id, result).await?;
-        self.write_available_commands(&session_id).await
+        self.write_available_commands(&session_id).await?;
+        self.spawn_idle_events(session);
+        Ok(())
     }
 
     /// Copy the source's history into a new daemon session (the TUI's `/split`)
@@ -112,6 +113,8 @@ pub(super) fn list_sessions(params: &Value) -> Result<Value> {
     let mut matching = entries
         .iter()
         .filter_map(|entry| {
+            // Untitled rows are sessions with no prompt yet, such as the daemon's attach placeholders.
+            entry.display_title()?;
             let dir = entry.working_dir.as_deref()?;
             cwd.is_none_or(|cwd| Path::new(dir) == cwd)
                 .then_some((entry, dir))
@@ -121,10 +124,8 @@ pub(super) fn list_sessions(params: &Value) -> Result<Value> {
         .by_ref()
         .take(LIST_PAGE)
         .map(|(entry, dir)| {
-            let mut info = json!({"sessionId":entry.session_id,"cwd":dir});
-            if let Some(title) = entry.display_title() {
-                info["title"] = json!(title);
-            }
+            let mut info =
+                json!({"sessionId":entry.session_id,"cwd":dir,"title":entry.display_title()});
             let active = entry.last_active_at_ms.unwrap_or(entry.updated_at_ms);
             if let Some(at) = chrono::DateTime::from_timestamp_millis(active) {
                 info["updatedAt"] = json!(at.to_rfc3339());

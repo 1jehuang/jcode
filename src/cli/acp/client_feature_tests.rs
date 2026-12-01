@@ -98,10 +98,10 @@ fn client_capabilities_enable_ask_user_and_compaction_updates() {
 #[test]
 fn ask_user_questions_map_to_a_form_and_answers_map_back() {
     let questions = questions();
-    let params = ask_user_elicitation("s1", "call-1", &questions);
+    let params = ask_user_elicitation("s1", &questions);
     assert_eq!(params["mode"], "form");
     assert_eq!(params["sessionId"], "s1");
-    assert_eq!(params["toolCallId"], "call-1");
+    assert!(params.get("toolCallId").is_none());
     let properties = &params["requestedSchema"]["properties"];
     assert_eq!(properties["q1"]["type"], "string");
     assert_eq!(properties["q1"]["title"], "Color");
@@ -145,7 +145,6 @@ async fn ask_user_round_trips_through_a_client_elicitation() {
     .await;
     let request = next_json(&mut output).await;
     assert_eq!(request["method"], "elicitation/create");
-    assert_eq!(request["params"]["toolCallId"], "call-1");
     let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":{"action":"accept","content":{"q1":"Red"}}});
     assert!(runtime.route_client_response(&reply.to_string()));
     let Request::AskUserResponse {
@@ -379,6 +378,10 @@ fn session_list_pages_the_index_for_one_cwd() {
             .unwrap();
     }
     crate::recent_session_index::upsert(&entry("elsewhere".into(), "/other", 9_999)).unwrap();
+    // The daemon saves an untitled placeholder on each attach; it is not listed.
+    let mut placeholder = entry("placeholder".into(), "/proj", 99_999);
+    placeholder.generated_title = None;
+    crate::recent_session_index::upsert(&placeholder).unwrap();
 
     let first = list_sessions(&json!({"cwd":"/proj/"})).unwrap();
     let sessions = first["sessions"].as_array().unwrap();

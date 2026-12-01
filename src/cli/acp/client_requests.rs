@@ -119,12 +119,11 @@ impl AcpRuntime {
         &self,
         session: Arc<DaemonSession>,
         request_id: String,
-        tool_call_id: String,
         questions: Vec<AskUserQuestion>,
     ) {
         let runtime = self.clone();
         tokio::spawn(async move {
-            let params = ask_user_elicitation(&session.session_id, &tool_call_id, &questions);
+            let params = ask_user_elicitation(&session.session_id, &questions);
             let answers = match runtime.request_client("elicitation/create", params).await {
                 Ok(response) => ask_user_answers(&questions, &response),
                 Err(error) => {
@@ -146,11 +145,8 @@ impl AcpRuntime {
 }
 
 /// One form field per question (`q1`..`q4`), in the ACP form-elicitation schema.
-pub(super) fn ask_user_elicitation(
-    session_id: &str,
-    tool_call_id: &str,
-    questions: &[AskUserQuestion],
-) -> Value {
+/// No `toolCallId`: the daemon's id is not the one the client saw on the tool call.
+pub(super) fn ask_user_elicitation(session_id: &str, questions: &[AskUserQuestion]) -> Value {
     let properties: serde_json::Map<String, Value> = questions
         .iter()
         .enumerate()
@@ -173,7 +169,6 @@ pub(super) fn ask_user_elicitation(
         .map_or("Jcode has a question", |q| q.question.as_str());
     json!({
         "sessionId": session_id,
-        "toolCallId": tool_call_id,
         "mode": "form",
         "message": message,
         "requestedSchema": {"type":"object","properties":properties},

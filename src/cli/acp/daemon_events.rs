@@ -57,10 +57,10 @@ impl AcpRuntime {
             }
             ServerEvent::AskUser {
                 request_id,
-                tool_call_id,
                 questions,
+                ..
             } => {
-                self.answer_ask_user(Arc::clone(session), request_id, tool_call_id, questions);
+                self.answer_ask_user(Arc::clone(session), request_id, questions);
                 Ok(())
             }
             event => {
