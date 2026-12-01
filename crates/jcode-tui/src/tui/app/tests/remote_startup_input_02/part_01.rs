@@ -836,6 +836,25 @@ fn test_handle_key_ctrl_word_movement_and_delete() {
 }
 
 #[test]
+fn test_handle_key_ctrl_alt_hl_word_movement() {
+    let mut app = create_test_app();
+    app.set_input_for_test("hello world again");
+    let ctrl_alt = KeyModifiers::CONTROL | KeyModifiers::ALT;
+
+    app.handle_key(KeyCode::Char('h'), ctrl_alt).unwrap();
+    assert_eq!(app.cursor_pos(), "hello world ".len());
+
+    app.handle_key(KeyCode::Char('h'), ctrl_alt).unwrap();
+    assert_eq!(app.cursor_pos(), "hello ".len());
+
+    app.handle_key(KeyCode::Char('l'), ctrl_alt).unwrap();
+    assert_eq!(app.cursor_pos(), "hello world ".len());
+
+    app.handle_key(KeyCode::Char('l'), ctrl_alt).unwrap();
+    assert_eq!(app.cursor_pos(), "hello world again".len());
+}
+
+#[test]
 fn test_handle_key_ctrl_backspace_csi_u_char_fallback_deletes_word() {
     let mut app = create_test_app();
     app.set_input_for_test("hello world again");

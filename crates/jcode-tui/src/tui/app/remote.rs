@@ -1199,17 +1199,15 @@ pub(super) async fn handle_remote_event<B: Backend>(
             Ok((RemoteEventOutcome::Continue, command.trim() == "hibernate"))
         }
         RemoteRead::Event(ServerEvent::Transcript { text, mode }) => {
-            let mut needs_redraw = false;
             if let Err(error) = apply_remote_transcript_event(app, remote, text, mode).await {
                 app.push_display_message(DisplayMessage::error(format!(
                     "Failed to apply transcript: {}",
                     error
                 )));
                 app.set_status_notice("Transcript failed");
-                needs_redraw = true;
             }
             process_remote_followups(app, remote).await;
-            Ok((RemoteEventOutcome::Continue, needs_redraw))
+            Ok((RemoteEventOutcome::Continue, true))
         }
         RemoteRead::Event(server_event) => {
             if ssh_sessions::handle_event(app, remote, &server_event).await? {
@@ -1965,6 +1963,10 @@ fn handle_disconnected_key_internal(
     }
 
     if input::handle_navigation_shortcuts(app, code, modifiers) {
+        return Ok(());
+    }
+
+    if input::handle_ctrl_alt_word_navigation(app, code, modifiers) {
         return Ok(());
     }
 

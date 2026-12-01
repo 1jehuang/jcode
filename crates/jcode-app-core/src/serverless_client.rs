@@ -1,0 +1,445 @@
+//! SSH-free HTTPS client for connecting any Jcode account user to the shared
+//! multi-tenant `ServerlessGateway` (`jcode --serverless`).
+//!
+//! Flow:
+//! 1. Load the user's Jcode account token (`jcode-subscription.env` / `JCODE_API_KEY`).
+//! 2. Collect the user's own local BYOK provider credentials (never platform inference).
+//! 3. Call `POST /v1/auth/exchange` to verify the Jcode account, import BYOK
+//!    credentials into the out-of-process `AuthProxy` vault, and receive a 1-hour
+//!    signed `X-Jcode-Tenant-Grant`.
+//! 4. Send turns to `POST /v1/sessions/<id>/turn` authenticated with that grant.
+
+use anyhow::{Context, Result};
+use jcode_serverless::auth_proxy::GRANT_HEADER;
+use std::collections::HashMap;
+use std::io::{self, Write};
+use std::time::Duration;
+
+pub const DEFAULT_SERVERLESS_URL: &str = "https://runtime.jcode.sh";
+pub const SERVERLESS_URL_ENV: &str = "JCODE_SERVERLESS_URL";
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct GrantExchange {
+    pub tenant_id: String,
+    pub provider: String,
+    pub grant: String,
+    pub expires_in: u64,
+    #[serde(default)]
+    pub imported_providers: usize,
+    #[serde(default)]
+    pub stored_providers: Vec<String>,
+}
+
+pub const SERVERLESS_GRANT_ENV: &str = "JCODE_SERVERLESS_GRANT";
+pub const SERVERLESS_PROVIDER_ENV: &str = "JCODE_SERVERLESS_PROVIDER";
+pub const SERVERLESS_TENANT_ENV: &str = "JCODE_SERVERLESS_TENANT";
+pub const SERVERLESS_STORED_PROVIDERS_ENV: &str = "JCODE_SERVERLESS_STORED_PROVIDERS";
+
+/// Exchange the user's Jcode account token + local BYOK auths and populate the
+/// process environment so the full Jcode TUI launches directly against the
+/// serverless runtime.
+pub async fn bootstrap_serverless_tui_env(
+    gateway_url: &str,
+    provider_arg: &str,
+) -> Result<GrantExchange> {
+    let account_token = crate::subscription_catalog::configured_api_key().ok_or_else(|| {
+        anyhow::anyhow!(
+            "No Jcode account token found. Sign in with `jcode login jcode` (or set JCODE_API_KEY) first."
+        )
+    })?;
+    let creds = collect_local_byok_credentials();
+    let norm = provider_arg.trim().to_ascii_lowercase();
+    let provider = match norm.as_str() {
+        "" | "auto" | "claude" | "anthropic" | "anthropic-api" => {
+            if creds.contains_key("anthropic") || !creds.contains_key("openai") {
+                "anthropic"
+            } else {
+                "openai"
+            }
+        }
+        "openai" | "openai-api" => "openai",
+        other => other,
+    };
+    let ex = exchange_grant(gateway_url, &account_token, provider, creds).await?;
+    crate::env::set_var(SERVERLESS_URL_ENV, gateway_url);
+    crate::env::set_var(SERVERLESS_GRANT_ENV, &ex.grant);
+    crate::env::set_var(SERVERLESS_PROVIDER_ENV, &ex.provider);
+    crate::env::set_var(SERVERLESS_TENANT_ENV, &ex.tenant_id);
+    crate::env::set_var(
+        SERVERLESS_STORED_PROVIDERS_ENV,
+        ex.stored_providers.join(","),
+    );
+    Ok(ex)
+}
+
+/// Provider backed by the remote multi-tenant `ServerlessGateway` so the full
+/// local Jcode TUI can run turns seamlessly over HTTPS using `X-Jcode-Tenant-Grant`.
+pub struct ServerlessGatewayProvider {
+    gateway_url: String,
+    grant: String,
+    provider_name: String,
+    session_id: String,
+}
+
+impl ServerlessGatewayProvider {
+    pub fn from_env() -> Result<Self> {
+        let gateway_url = std::env::var(SERVERLESS_URL_ENV)
+            .unwrap_or_else(|_| DEFAULT_SERVERLESS_URL.to_string());
+        let grant = std::env::var(SERVERLESS_GRANT_ENV)
+            .context("JCODE_SERVERLESS_GRANT is not set")?;
+        let provider_name = std::env::var(SERVERLESS_PROVIDER_ENV)
+            .unwrap_or_else(|_| "anthropic".to_string());
+        let session_id = format!(
+            "sess_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        );
+        Ok(Self {
+            gateway_url,
+            grant,
+            provider_name,
+            session_id,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::provider::Provider for ServerlessGatewayProvider {
+    async fn complete(
+        &self,
+        messages: &[crate::message::Message],
+        _tools: &[crate::message::ToolDefinition],
+        _system: &str,
+        resume_session_id: Option<&str>,
+    ) -> Result<crate::provider::EventStream> {
+        use crate::message::{ContentBlock, Role, StreamEvent};
+        let prompt = messages
+            .iter()
+            .rev()
+            .find(|m| matches!(m.role, Role::User))
+            .map(|m| {
+                m.content
+                    .iter()
+                    .filter_map(|b| match b {
+                        ContentBlock::Text { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        let sid = resume_session_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.session_id);
+        let reply = send_turn(
+            &self.gateway_url,
+            sid,
+            &self.grant,
+            &self.provider_name,
+            &prompt,
+        )
+        .await?;
+        let events: Vec<Result<StreamEvent>> = vec![
+            Ok(StreamEvent::TextDelta(reply)),
+            Ok(StreamEvent::MessageEnd {
+                stop_reason: Some("end_turn".to_string()),
+            }),
+        ];
+        Ok(Box::pin(futures::stream::iter(events)))
+    }
+
+    fn name(&self) -> &str {
+        "serverless"
+    }
+
+    fn model(&self) -> String {
+        let host = self
+            .gateway_url
+            .strip_prefix("https://")
+            .or_else(|| self.gateway_url.strip_prefix("http://"))
+            .unwrap_or(&self.gateway_url);
+        format!("{} ({host})", self.provider_name)
+    }
+
+    fn fork(&self) -> std::sync::Arc<dyn crate::provider::Provider> {
+        std::sync::Arc::new(Self {
+            gateway_url: self.gateway_url.clone(),
+            grant: self.grant.clone(),
+            provider_name: self.provider_name.clone(),
+            session_id: self.session_id.clone(),
+        })
+    }
+}
+
+fn is_raw_ip_https(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    let host = host.split(':').next().unwrap_or(host);
+    host.parse::<std::net::IpAddr>().is_ok()
+}
+
+fn build_http_client(gateway_url: &str) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(120));
+    if is_raw_ip_https(gateway_url) {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
+    builder.build().context("failed to build HTTP client")
+}
+
+/// Collect the user's local BYOK provider keys from environment variables and
+/// saved local Jcode OAuth/auth files so they can be imported into the
+/// out-of-process `AuthProxy` vault for this session. Platform inference is
+/// never provided.
+pub fn collect_local_byok_credentials() -> HashMap<String, String> {
+    let mut creds = HashMap::new();
+    let mappings = [
+        ("anthropic", "ANTHROPIC_API_KEY"),
+        ("openai", "OPENAI_API_KEY"),
+        ("openrouter", "OPENROUTER_API_KEY"),
+        ("gemini", "GEMINI_API_KEY"),
+    ];
+    for (provider, env_key) in mappings {
+        if let Ok(val) = std::env::var(env_key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                creds.insert(provider.to_string(), trimmed.to_string());
+            }
+        }
+    }
+    if !creds.contains_key("anthropic")
+        && let Ok(c) = crate::auth::claude::load_credentials()
+        && !c.access_token.trim().is_empty()
+    {
+        creds.insert("anthropic".to_string(), c.access_token);
+    }
+    if !creds.contains_key("openai")
+        && let Ok(c) = crate::auth::codex::load_credentials()
+        && !c.access_token.trim().is_empty()
+    {
+        creds.insert("openai".to_string(), c.access_token);
+    }
+    if !creds.contains_key("gemini")
+        && let Ok(t) = crate::auth::gemini::load_tokens()
+        && !t.access_token.trim().is_empty()
+    {
+        creds.insert("gemini".to_string(), t.access_token);
+    }
+    creds
+}
+
+/// Exchange a Jcode account token (+ optional BYOK credentials) for a signed
+/// `X-Jcode-Tenant-Grant` from `POST /v1/auth/exchange`.
+pub async fn exchange_grant(
+    gateway_url: &str,
+    account_token: &str,
+    provider: &str,
+    credentials: HashMap<String, String>,
+) -> Result<GrantExchange> {
+    let client = build_http_client(gateway_url)?;
+    let url = format!("{}/v1/auth/exchange", gateway_url.trim_end_matches('/'));
+    let resp = client
+        .post(&url)
+        .json(&serde_json::json!({
+            "account_token": account_token,
+            "provider": provider,
+            "credentials": credentials,
+        }))
+        .send()
+        .await
+        .with_context(|| format!("could not reach serverless gateway at {url}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        anyhow::bail!("auth exchange failed ({status}): {}", body.trim());
+    }
+    resp.json::<GrantExchange>()
+        .await
+        .context("invalid JSON from /v1/auth/exchange")
+}
+
+/// Execute a single turn on `POST /v1/sessions/<session_id>/turn`.
+pub async fn send_turn(
+    gateway_url: &str,
+    session_id: &str,
+    grant: &str,
+    provider: &str,
+    prompt: &str,
+) -> Result<String> {
+    let client = build_http_client(gateway_url)?;
+    let url = format!(
+        "{}/v1/sessions/{session_id}/turn",
+        gateway_url.trim_end_matches('/')
+    );
+    let resp = client
+        .post(&url)
+        .header(GRANT_HEADER, grant)
+        .json(&serde_json::json!({
+            "prompt": prompt,
+            "provider": provider,
+        }))
+        .send()
+        .await
+        .with_context(|| format!("failed to send turn to {url}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        anyhow::bail!("turn failed ({status}): {}", body.trim());
+    }
+    let val: serde_json::Value = resp
+        .json()
+        .await
+        .context("invalid JSON from /v1/sessions/:id/turn")?;
+    Ok(val["response"].as_str().unwrap_or("").to_string())
+}
+
+/// Run an interactive SSH-free serverless session for any signed-in Jcode
+/// account user.
+pub async fn run_interactive_session(
+    gateway_url: &str,
+    provider: &str,
+    session_id: Option<String>,
+) -> Result<()> {
+    let account_token = crate::subscription_catalog::configured_api_key().ok_or_else(|| {
+        anyhow::anyhow!(
+            "No Jcode account token found. Run `jcode account login` first (free accounts supported)."
+        )
+    })?;
+    let creds = collect_local_byok_credentials();
+    let provider = if provider.eq_ignore_ascii_case("auto") || provider.trim().is_empty() {
+        "anthropic"
+    } else {
+        provider
+    };
+
+    let exch = exchange_grant(gateway_url, &account_token, provider, creds).await?;
+    let session_id = session_id.unwrap_or_else(|| {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format!("sess_{ts}")
+    });
+
+    // If connecting over plain HTTP (e.g., local/dev gateway), attach a reverse
+    // exec-worker so workspace tools execute on this machine.
+    let worker_task = if gateway_url.starts_with("http://") {
+        let addr = gateway_url.to_string();
+        let sid = session_id.clone();
+        let grant = exch.grant.clone();
+        let cwd = std::env::current_dir().ok();
+        Some(tokio::spawn(async move {
+            let _ = crate::tool::remote_exec::connect_worker_to_gateway(
+                &addr,
+                &sid,
+                &grant,
+                cwd.as_deref(),
+            )
+            .await;
+        }))
+    } else {
+        None
+    };
+
+    eprintln!(
+        "Connected to Jcode Serverless Runtime ({gateway_url}) as tenant `{}` · session `{session_id}` · provider `{}` (imported {} BYOK key(s))",
+        exch.tenant_id, exch.provider, exch.imported_providers
+    );
+    eprintln!("Type a prompt and press Enter (Ctrl-D or `/quit` to exit).");
+
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    loop {
+        print!("\n> ");
+        stdout.flush()?;
+        let mut line = String::new();
+        if stdin.read_line(&mut line)? == 0 {
+            break;
+        }
+        let prompt = line.trim();
+        if prompt.is_empty() {
+            continue;
+        }
+        if prompt == "/quit" || prompt == "/exit" {
+            break;
+        }
+        match send_turn(gateway_url, &session_id, &exch.grant, &exch.provider, prompt).await {
+            Ok(reply) => println!("\n{reply}"),
+            Err(err) => eprintln!("\nerror: {err}"),
+        }
+    }
+
+    if let Some(task) = worker_task {
+        task.abort();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jcode_serverless::auth_proxy::TenantGrantSigner;
+    use jcode_serverless::gateway::{
+        AccountVerifier, GatewayHandlers, ServerlessGateway, TurnExecutor, TurnResult,
+    };
+    use jcode_serverless::{SecretString, TenantId};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn ssh_free_client_exchanges_grant_and_runs_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let signer = TenantGrantSigner::new(SecretString::new("client-test-key"));
+        let verifier: AccountVerifier = Arc::new(|tok| {
+            Box::pin(async move {
+                if tok == "jcode-free-user-token" {
+                    TenantId::remote("free-user-42")
+                } else {
+                    anyhow::bail!("unauthorized")
+                }
+            })
+        });
+        let exec: TurnExecutor = Arc::new(|ctx, sid, req| {
+            Box::pin(async move {
+                Ok(TurnResult {
+                    response: format!(
+                        "tenant={} session={} echo={}",
+                        ctx.tenant_id.as_key(),
+                        sid,
+                        req.prompt
+                    ),
+                })
+            })
+        });
+
+        let gw = ServerlessGateway::start_with_handlers(
+            "127.0.0.1:0".parse().unwrap(),
+            dir.path().to_path_buf(),
+            "http://127.0.0.1:8787".to_string(),
+            signer,
+            GatewayHandlers {
+                turn_executor: Some(exec),
+                worker_attach: None,
+                account_verifier: Some(verifier),
+                reload_handler: None,
+                admin_token: None,
+                max_turns_per_minute: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let url = format!("http://{}", gw.addr());
+        let exch = exchange_grant(&url, "jcode-free-user-token", "anthropic", HashMap::new())
+            .await
+            .unwrap();
+        assert_eq!(exch.tenant_id, "free-user-42");
+
+        let reply = send_turn(&url, "s-public", &exch.grant, "anthropic", "hello world")
+            .await
+            .unwrap();
+        assert_eq!(reply, "tenant=free-user-42 session=s-public echo=hello world");
+    }
+}

@@ -230,6 +230,36 @@ pub(super) fn inventory_lines(
             Style::default().fg(dim_color()),
         )));
     }
+    if std::env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+    {
+        let host = std::env::var(crate::serverless_client::SERVERLESS_URL_ENV)
+            .unwrap_or_else(|_| crate::serverless_client::DEFAULT_SERVERLESS_URL.to_string());
+        let host = host
+            .strip_prefix("https://")
+            .or_else(|| host.strip_prefix("http://"))
+            .unwrap_or(&host)
+            .to_string();
+        let stored = std::env::var(crate::serverless_client::SERVERLESS_STORED_PROVIDERS_ENV)
+            .unwrap_or_default();
+        let vault_text = if stored.trim().is_empty() {
+            "none".to_string()
+        } else {
+            stored.replace(',', ", ")
+        };
+        lines.insert(
+            0,
+            Line::from(vec![
+                Span::styled("● ", Style::default().fg(rgb(100, 200, 100))),
+                Span::styled(format!("serverless {host}"), Style::default().fg(rgb(186, 139, 255))),
+                Span::styled(
+                    format!(" · vault: {vault_text} + local"),
+                    Style::default().fg(dim_color()),
+                ),
+            ]),
+        );
+    }
     lines
 }
 

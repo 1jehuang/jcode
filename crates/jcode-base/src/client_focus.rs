@@ -9,7 +9,7 @@
 use anyhow::{Context, Result};
 use std::sync::{Mutex, OnceLock};
 
-fn last_focused_session_write_cache() -> &'static Mutex<Option<String>> {
+fn client_session_write_cache() -> &'static Mutex<Option<String>> {
     static CACHE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
 }
@@ -28,22 +28,41 @@ pub fn remember_last_focused_session(session_id: &str) -> Result<()> {
     }
     std::fs::write(&path, session_id).context("failed to persist last focused jcode session")?;
 
-    if let Ok(cache) = last_focused_session_write_cache().lock()
+    // Best effort: lets a global voice hold map a focused terminal window to
+    // exactly this client's session, even with several CLIs open.
+    if let Err(error) = remember_current_client_session(session_id) {
+        crate::logging::warn(&format!("Cannot record focused client session: {error:#}"));
+    }
+
+    Ok(())
+}
+
+/// Record which session this TUI client process is showing without updating
+/// the global last-focused session marker. Used when an unfocused background
+/// client attaches or reloads so it never steals focus routing from the
+/// foreground window.
+pub fn remember_current_client_session(session_id: &str) -> Result<()> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return Ok(());
+    }
+    if let Ok(cache) = client_session_write_cache().lock()
         && cache.as_deref() == Some(session_id)
     {
         return Ok(());
     }
-    // Best effort: lets a global voice hold map a focused terminal window to
-    // exactly this client's session, even with several CLIs open.
-    if let Err(error) = remember_client_session(std::process::id(), session_id) {
-        crate::logging::warn(&format!("Cannot record focused client session: {error:#}"));
-    }
-
-    if let Ok(mut cache) = last_focused_session_write_cache().lock() {
+    remember_client_session(std::process::id(), session_id)?;
+    if let Ok(mut cache) = client_session_write_cache().lock() {
         *cache = Some(session_id.to_string());
     }
-
     Ok(())
+}
+
+/// Last modification time of the global last-focused session marker, if any.
+/// Used by focus caches to detect focus/tab switches without re-walking `/proc`.
+pub fn last_focused_session_modified() -> Option<std::time::SystemTime> {
+    let path = last_focused_session_path().ok()?;
+    std::fs::metadata(path).ok()?.modified().ok()
 }
 
 pub fn last_focused_session() -> Result<Option<String>> {
@@ -210,6 +229,43 @@ mod tests {
         let found = clients_showing_session_in(dir.path(), "a", 13, |pid| pid != 14);
         assert_eq!(found, vec![10, 11]);
         assert!(clients_showing_session_in(dir.path(), " ", 13, |_| true).is_empty());
+    }
+
+    #[test]
+    fn remember_current_client_session_does_not_clobber_last_focused_session() {
+        let _guard = crate::storage::lock_test_env();
+        let prev = std::env::var_os("JCODE_HOME");
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        crate::env::set_var("JCODE_HOME", temp.path());
+        if let Ok(mut cache) = super::client_session_write_cache().lock() {
+            *cache = None;
+        }
+
+        let active_dir = temp.path().join("active_pids");
+        std::fs::create_dir_all(&active_dir).expect("create active_pids");
+        std::fs::write(active_dir.join("session_focused_1"), "111").expect("active focused");
+        std::fs::write(active_dir.join("session_bg_2"), "222").expect("active bg");
+
+        super::remember_last_focused_session("session_focused_1").expect("remember focused");
+        super::remember_current_client_session("session_bg_2").expect("remember current only");
+
+        assert_eq!(
+            super::last_focused_session().expect("read last focused"),
+            Some("session_focused_1".to_string()),
+            "background client session update must not overwrite last_focused_session"
+        );
+        assert_eq!(
+            super::registered_client_session(std::process::id()),
+            Some("session_bg_2".to_string()),
+            "per-PID client session marker should still be updated"
+        );
+        assert!(super::last_focused_session_modified().is_some());
+
+        if let Some(prev) = prev {
+            crate::env::set_var("JCODE_HOME", prev);
+        } else {
+            crate::env::remove_var("JCODE_HOME");
+        }
     }
 }
 

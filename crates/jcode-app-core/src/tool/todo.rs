@@ -732,6 +732,51 @@ use todo_telemetry::*;
 /// assessments). Score histories are tool-maintained: whatever the model sends
 /// for them is discarded in favor of the stored trail plus this write's
 /// observation.
+fn clear_resumed_goal_cannot_complete(
+    goals: &mut [TodoGoal],
+    incoming_goals: Option<&[TodoGoal]>,
+    previous: &[TodoItem],
+    todos: &[TodoItem],
+) {
+    let mut explicitly_declared: std::collections::HashSet<Option<String>> =
+        std::collections::HashSet::new();
+    if let Some(incoming) = incoming_goals {
+        for goal in incoming {
+            if goal
+                .cannot_complete
+                .as_deref()
+                .is_some_and(|reason| !reason.trim().is_empty())
+            {
+                explicitly_declared.insert(goal_group_key(goal.group.as_deref()));
+            }
+        }
+    }
+    let mut resumed_groups: std::collections::HashSet<Option<String>> =
+        std::collections::HashSet::new();
+    for todo in todos {
+        if !crate::todo::is_incomplete_todo(todo) {
+            continue;
+        }
+        let previous_item = previous.iter().find(|old| old.id == todo.id);
+        let resumed = match previous_item {
+            None => true,
+            Some(old) => {
+                old != todo
+                    && (todo.status == "in_progress" || !crate::todo::is_incomplete_todo(old))
+            }
+        };
+        if resumed {
+            resumed_groups.insert(goal_group_key(todo.group.as_deref()));
+        }
+    }
+    for goal in goals {
+        let key = goal_group_key(goal.group.as_deref());
+        if resumed_groups.contains(&key) && !explicitly_declared.contains(&key) {
+            goal.cannot_complete = None;
+        }
+    }
+}
+
 fn merge_goals(stored: &[TodoGoal], incoming: Option<Vec<TodoGoal>>) -> Vec<TodoGoal> {
     let Some(incoming) = incoming else {
         return stored.to_vec();
@@ -1521,9 +1566,17 @@ impl Tool for TodoTool {
             (|| {
                 let stored_goals = load_goals(&ctx.session_id).unwrap_or_default();
                 let stored_plan = load_plan(&ctx.session_id).unwrap_or_default();
+                let incoming_goals = params.goals;
                 let ignored_goals =
-                    ignored_goal_groups_note(params.goals.as_deref().unwrap_or_default(), &todos);
-                let goals = prune_orphaned_goals(merge_goals(&stored_goals, params.goals), &todos);
+                    ignored_goal_groups_note(incoming_goals.as_deref().unwrap_or_default(), &todos);
+                let mut goals =
+                    prune_orphaned_goals(merge_goals(&stored_goals, incoming_goals.clone()), &todos);
+                clear_resumed_goal_cannot_complete(
+                    &mut goals,
+                    incoming_goals.as_deref(),
+                    &previous,
+                    &todos,
+                );
                 let plan = merge_plan(&stored_plan, params.plan);
                 let (observations, mut nudges) =
                     record_reframe_observations(&plan, &goals, &todos, &previous);
