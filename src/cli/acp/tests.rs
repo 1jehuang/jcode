@@ -18,6 +18,7 @@ async fn acp_new_and_resumed_sessions_advertise_server_failover() {
                 id,
                 supports_server_failover,
                 target_session_id,
+                mcp_servers,
                 ..
             } = request
             else {
@@ -28,6 +29,10 @@ async fn acp_new_and_resumed_sessions_advertise_server_failover() {
                 "ACP must delegate account failover to the daemon"
             );
             assert_eq!(target_session_id.as_deref(), resume.then_some("existing"));
+            // session/new and session/load both hand the session's MCP servers
+            // to the daemon session.
+            assert_eq!(mcp_servers["bridge"]["command"], "node");
+            assert_eq!(mcp_servers["bridge"]["env"]["BRIDGE_ENDPOINT"], "http://x");
             // Stop after the subscription, without needing a live provider or daemon.
             let response = json!({"type": "error", "id": id, "message": "subscription captured"});
             writer
@@ -37,6 +42,13 @@ async fn acp_new_and_resumed_sessions_advertise_server_failover() {
         });
         let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
         let cwd = PathBuf::from("/acp-test");
+        let mcp_servers = acp_mcp_servers(&json!({"mcpServers": [{
+            "name": "bridge",
+            "command": "node",
+            "args": ["mcp-bridge"],
+            "env": [{"name": "BRIDGE_ENDPOINT", "value": "http://x"}],
+        }]}))
+        .unwrap();
         let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             if resume {
                 runtime
@@ -44,13 +56,14 @@ async fn acp_new_and_resumed_sessions_advertise_server_failover() {
                         "existing".into(),
                         cwd,
                         false,
+                        mcp_servers,
                         reader,
                         writer,
                     )
                     .await
             } else {
                 runtime
-                    .create_new_session_connected(cwd, reader, writer)
+                    .create_new_session_connected(cwd, mcp_servers, reader, writer)
                     .await
             }
         })
@@ -342,7 +355,7 @@ fn fork_cwd_is_optional_but_must_be_absolute() {
 }
 
 #[test]
-fn fork_rejects_unsupported_options_instead_of_ignoring_them() {
+fn fork_rejects_cursors_instead_of_ignoring_them() {
     assert!(validate_session_fork_params(&json!({"sessionId": "s"})).is_ok());
     assert!(
         validate_session_fork_params(
@@ -355,17 +368,12 @@ fn fork_rejects_unsupported_options_instead_of_ignoring_them() {
             .unwrap_err()
             .contains("cursors")
     );
+    // Fork reads mcpServers like session/new and session/load.
     assert!(
         validate_session_fork_params(
-            &json!({"sessionId": "s", "mcpServers": [{"name": "server"}]})
+            &json!({"sessionId": "s", "mcpServers": [{"name": "server", "command": "x"}]})
         )
-        .unwrap_err()
-        .contains("not supported")
-    );
-    assert!(
-        validate_session_fork_params(&json!({"sessionId": "s", "mcpServers": "server"}))
-            .unwrap_err()
-            .contains("must be an array")
+        .is_ok()
     );
 }
 
@@ -487,12 +495,88 @@ fn event_mapper_suppresses_incomplete_legacy_tool_input() {
 }
 
 #[test]
-fn non_empty_mcp_servers_are_tolerated_until_session_scoped_mcp_is_supported() {
-    let params = json!({"mcpServers": [{"name": "fs"}]});
-    assert!(validate_acp_mcp_servers(&params).is_ok());
+fn acp_mcp_servers_become_mcp_config_entries() {
+    let servers = acp_mcp_servers(&json!({"mcpServers": [
+        {
+            "name": "bridge",
+            "command": "/opt/host app/bridge",
+            "args": ["/x/main.js", "mcp-bridge"],
+            "env": [
+                {"name": "RUN_AS_NODE", "value": "1"},
+                {"name": "BRIDGE_AUTHORIZATION", "value": "Bearer secret"},
+            ],
+        },
+        {
+            "type": "http",
+            "name": "web",
+            "url": "https://example.test/mcp",
+            "headers": [{"name": "Authorization", "value": "Bearer h"}],
+        },
+    ]}))
+    .unwrap();
+    assert_eq!(
+        servers["bridge"],
+        json!({
+            "type": "stdio",
+            "command": "/opt/host app/bridge",
+            "args": ["/x/main.js", "mcp-bridge"],
+            "env": {"RUN_AS_NODE": "1", "BRIDGE_AUTHORIZATION": "Bearer secret"},
+        })
+    );
+    assert_eq!(
+        servers["web"],
+        json!({"type": "http", "url": "https://example.test/mcp", "headers": {"Authorization": "Bearer h"}})
+    );
+    assert!(
+        acp_mcp_servers(&json!({"mcpServers": []}))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(acp_mcp_servers(&json!({})).unwrap().is_empty());
+}
 
-    let params = json!({"mcpServers": []});
-    assert!(validate_acp_mcp_servers(&params).is_ok());
+#[test]
+fn malformed_acp_mcp_servers_are_rejected_with_their_index() {
+    for (servers, needle) in [
+        (json!({"name": "fs"}), "command"),
+        (json!({"command": "x"}), "name"),
+        (json!({"name": "fs", "command": "x", "args": [1]}), "args"),
+        (
+            json!({"name": "fs", "command": "x", "env": [{"name": "A"}]}),
+            "env",
+        ),
+        (
+            json!({"type": "sse", "name": "s", "url": "http://x"}),
+            "sse",
+        ),
+        (
+            json!({"type": "http", "name": "h", "url": "file:///x"}),
+            "url",
+        ),
+        (json!("fs"), "object"),
+    ] {
+        let err = acp_mcp_servers(&json!({"mcpServers": [servers]})).unwrap_err();
+        assert!(err.starts_with("ACP mcpServers[0]:"), "{err}");
+        assert!(err.contains(needle), "{err}");
+    }
+    let duplicate = json!({"mcpServers": [
+        {"name": "a", "command": "x"},
+        {"name": "a", "command": "y"},
+    ]});
+    assert!(
+        acp_mcp_servers(&duplicate)
+            .unwrap_err()
+            .contains("duplicate")
+    );
+    assert!(acp_mcp_servers(&json!({"mcpServers": {}})).is_err());
+}
+
+#[test]
+fn initialize_advertises_only_working_mcp_transports() {
+    let result = initialize_result(&json!({}), AcpProfile::Standard);
+    let mcp = &result["agentCapabilities"]["mcpCapabilities"];
+    assert_eq!(mcp["http"], true);
+    assert_eq!(mcp["sse"], false);
 }
 
 #[test]
