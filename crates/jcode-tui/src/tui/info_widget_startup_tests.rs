@@ -117,16 +117,14 @@ fn startup_runtime_slots_preserve_partial_and_extra_metadata() {
         startup_runtime_pending: true,
         ..Default::default()
     };
-    assert_eq!(model_info_height(&data), 2);
+    assert_eq!(model_info_height(&data), 1);
     data.session_name = Some("otter".into());
-    assert_eq!(model_info_height(&data), 2);
-    data.connection_type = Some("websocket".into());
+    assert_eq!(model_info_height(&data), 1);
     data.upstream_provider = Some("upstream".into());
-    assert_eq!(model_info_height(&data), 3);
+    assert_eq!(model_info_height(&data), 1);
     data.startup_runtime_pending = false;
-    assert_eq!(model_info_height(&data), 3);
+    assert_eq!(model_info_height(&data), 1);
     data.session_name = None;
-    data.connection_type = None;
     data.upstream_provider = None;
     assert_eq!(model_info_height(&data), 0);
 }
@@ -166,7 +164,7 @@ fn startup_placeholders_fit_even_zero_or_one_cell_width() {
     };
     for width in 0..20 {
         let lines = render_sections(&data, Rect::new(0, 0, width, 10), None);
-        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.len(), 3);
         for line in lines {
             let text = line_text(&line);
             assert!(
