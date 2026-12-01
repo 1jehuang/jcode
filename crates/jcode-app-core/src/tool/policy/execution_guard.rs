@@ -90,6 +90,13 @@ pub(super) fn planning_action_allowed(name: &str, input: &Value, custom: bool) -
     }
 }
 
+/// Calls an attached approving client must allow first: everything planning
+/// denies except session-local bookkeeping (todo, ask_user, panels).
+pub(crate) fn requires_client_approval(name: &str, input: &Value, custom: bool) -> bool {
+    !planning_action_allowed(name, input, custom)
+        && (custom || admission_category(name) != Some(AdmissionCategory::SessionState))
+}
+
 impl Registry {
     /// The single admission guard. Registry calls it at entry to fail fast and
     /// again on the final transformed arguments with no await before dispatch.

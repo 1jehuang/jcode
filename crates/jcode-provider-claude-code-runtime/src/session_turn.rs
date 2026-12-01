@@ -110,6 +110,7 @@ impl ClaudeCodeProvider {
                 turn_uuid,
                 tools: &tools,
                 permission_mode: &child.launch.spec.permission_mode,
+                approver: self.tool_approval_binding().approver,
                 login_hint: login_hint.clone(),
                 out: &out,
                 results: &mut results,

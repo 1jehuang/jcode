@@ -337,6 +337,7 @@ impl Agent {
             drop(ephemeral_signature_messages);
             let mut keepalive = stream_keepalive_ticker();
             provider.set_host_tool_executor_available(true);
+            provider.bind_tool_approval(self.tool_approval_binding());
             provider.bind_session(&self.session.id);
             provider.bind_session_context(&crate::session_env::session_launch_context(
                 &self.session.id,

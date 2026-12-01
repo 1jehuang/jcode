@@ -1181,6 +1181,20 @@ pub enum ServerEvent {
         questions: Vec<jcode_message_types::ask_user::AskUserQuestion>,
     },
 
+    /// A tool call waits for this client's approval (see `set_tool_approval`).
+    /// Answer with `tool_approval_response`.
+    #[serde(rename = "tool_approval")]
+    ToolApproval {
+        request_id: String,
+        tool_call_id: String,
+        tool_name: String,
+        input: serde_json::Value,
+    },
+
+    /// Reply to `set_tool_approval`, with the session's persisted planning mode.
+    #[serde(rename = "tool_approval_state")]
+    ToolApprovalState { id: u64, planning_mode: bool },
+
     /// The `ask_user` request ended without this client's answer (the call was
     /// interrupted), or an answer arrived for a request that no longer waits.
     #[serde(rename = "ask_user_closed")]

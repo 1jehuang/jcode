@@ -577,6 +577,70 @@ async fn instance_permission_arguments_control_native_tool_replies() {
     }
 }
 
+/// Permission mode `claude` was launched with.
+fn launched_permission_mode(fake: &Fake) -> String {
+    let launch = &fake.launches()[0];
+    let argv: Vec<&str> = launch["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    let at = argv.iter().position(|a| *a == "--permission-mode").unwrap();
+    argv[at + 1].to_string()
+}
+
+#[tokio::test]
+async fn approving_client_answers_native_permission_requests() {
+    for allow in [false, true] {
+        let fake = Fake::new();
+        // The configured bypass default must yield to the approving client.
+        let provider = fake.provider();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        provider.bind_tool_approval(jcode_provider_core::ToolApprovalBinding {
+            planning: false,
+            approver: Some(std::sync::Arc::new(move |id, name, input: Value| {
+                seen.lock()
+                    .unwrap()
+                    .push((id, name, input["file_path"].clone()));
+                Box::pin(async move { allow })
+            })),
+        });
+        let events = run_turn(&provider, &[Message::user("perm Bash")], None).await;
+        let expected = if allow {
+            "permission:allow"
+        } else {
+            "permission:deny"
+        };
+        assert_eq!(text(&events), expected);
+        assert_eq!(launched_permission_mode(&fake), "default");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![(
+                "toolu_w".to_string(),
+                "Bash".to_string(),
+                json!("/tmp/p.txt")
+            )]
+        );
+        provider.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn planning_binding_launches_plan_mode_and_denies_edits() {
+    let fake = Fake::new();
+    let provider = fake.provider();
+    provider.bind_tool_approval(jcode_provider_core::ToolApprovalBinding {
+        planning: true,
+        approver: Some(std::sync::Arc::new(|_, _, _| Box::pin(async { true }))),
+    });
+    let events = run_turn(&provider, &[Message::user("perm Write")], None).await;
+    assert_eq!(text(&events), "permission:deny");
+    assert_eq!(launched_permission_mode(&fake), "plan");
+    provider.shutdown().await;
+}
+
 async fn native_permission_behavior(mode: &str, tool_name: &str) -> String {
     let fake = Fake::new();
     let provider = ClaudeCodeProvider::with_settings(ClaudeCodeSettings {

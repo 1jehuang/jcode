@@ -699,6 +699,19 @@ pub enum Request {
         answers: Option<Vec<jcode_message_types::ask_user::AskUserAnswer>>,
     },
 
+    /// Route approval of gated tool calls in this session to this client,
+    /// which answers `tool_approval` events. Off when the client disconnects.
+    #[serde(rename = "set_tool_approval")]
+    SetToolApproval { id: u64, enabled: bool },
+
+    /// Answer to a `tool_approval` event.
+    #[serde(rename = "tool_approval_response")]
+    ToolApprovalResponse {
+        id: u64,
+        request_id: String,
+        allow: bool,
+    },
+
     /// Send stdin input to a running command that requested it
     #[serde(rename = "stdin_response")]
     StdinResponse {

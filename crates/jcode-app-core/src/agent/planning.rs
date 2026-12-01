@@ -7,7 +7,7 @@ impl Agent {
     pub fn set_planning_mode(&mut self, enabled: bool) -> Result<()> {
         if enabled {
             anyhow::ensure!(
-                !self.provider.handles_tools_internally(),
+                !self.provider.handles_tools_internally() || self.provider.enforces_planning_mode(),
                 "unsupported_policy_enforcement: provider-owned tools cannot enforce planning mode"
             );
         }
@@ -35,6 +35,18 @@ impl Agent {
         policy::ensure_provider_execution_supported(
             &self.session.id,
             self.provider.handles_tools_internally(),
+            self.provider.enforces_planning_mode(),
         )
+    }
+
+    /// Planning and client approval for tools the provider runs itself.
+    pub(super) fn tool_approval_binding(&self) -> jcode_provider_core::ToolApprovalBinding {
+        jcode_provider_core::ToolApprovalBinding {
+            planning: self.session.planning_mode,
+            approver: crate::tool::client_approval::approver(
+                &self.session.id,
+                self.stdin_request_tx.clone(),
+            ),
+        }
     }
 }
