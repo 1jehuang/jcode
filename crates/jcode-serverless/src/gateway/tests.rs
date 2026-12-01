@@ -652,3 +652,65 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
         "{resp}"
     );
 }
+
+#[tokio::test]
+async fn gateway_drops_worker_from_active_workers_when_connection_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let signer = TenantGrantSigner::new(SecretString::new("worker-lifecycle-key"));
+    // Mirror the real handler's lifetime contract: stay pending until the
+    // upgraded stream reaches EOF.
+    let attach: WorkerAttachHandler = Arc::new(|_ctx, _session_id, mut stream, _workdir| {
+        Box::pin(async move {
+            let mut buf = [0u8; 64];
+            while let Ok(n) = stream.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+            }
+        })
+    });
+    let gw = ServerlessGateway::start_with_handlers(
+        "127.0.0.1:0".parse().unwrap(),
+        dir.path().to_path_buf(),
+        "http://127.0.0.1:8787".to_string(),
+        signer.clone(),
+        GatewayHandlers {
+            worker_attach: Some(attach),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let grant = signer.issue(&TenantId::remote("worker-tenant").unwrap(), "gateway", 60);
+    let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
+    let req = format!(
+        "POST /v1/sessions/s1/worker HTTP/1.1\r\nHost: localhost\r\n{GRANT_HEADER}: {}\r\n{CAPABILITIES_HEADER}: {CAP_EXEC_WORKER_V1}\r\nUpgrade: {WORKER_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\n",
+        grant.expose()
+    );
+    sock.write_all(req.as_bytes()).await.unwrap();
+    sock.flush().await.unwrap();
+    let mut switch = [0u8; 128];
+    let n = sock.read(&mut switch).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&switch[..n]).contains("101 Switching Protocols"),
+        "{}",
+        String::from_utf8_lossy(&switch[..n])
+    );
+
+    let live = http_call(gw.addr(), "GET", "/v1/admin/status", None, "").await;
+    assert!(live.contains(r#""session_id":"s1""#), "{live}");
+    assert!(live.contains(r#""active_workers":["#), "{live}");
+
+    // Closing the upgraded connection must remove the worker entry.
+    drop(sock);
+    let mut gone = String::new();
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        gone = http_call(gw.addr(), "GET", "/v1/admin/status", None, "").await;
+        if gone.contains(r#""active_workers":[]"#) {
+            break;
+        }
+    }
+    assert!(gone.contains(r#""active_workers":[]"#), "{gone}");
+}
