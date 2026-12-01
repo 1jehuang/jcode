@@ -1,8 +1,21 @@
+//! Purpose: Validate maintainer feedback input and report its delivery outcome truthfully through the report layer.
+//! Invariants: User-originated feedback needs explicit confirmation; the tool never claims delivery the report layer did not confirm.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/tool/feedback.rs
+//! ├── crates/jcode-app-core/src/tool/feedback/report.rs
+//! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-base/src/lib.rs
+//! ├── external: anyhow [runtime]
+//! ├── external: async_trait [runtime]
+//! ├── external: serde [runtime]
+//! └── external: serde_json [runtime]
 use super::{Tool, ToolContext, ToolOutput};
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+pub mod report;
 
 const MAX_SUMMARY_CHARS: usize = 240;
 const MAX_DETAILS_CHARS: usize = 1500;
@@ -124,15 +137,16 @@ impl Tool for MaintainerFeedbackTool {
 
     async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput> {
         let text = payload(serde_json::from_value(input)?)?;
-        if !crate::telemetry::is_enabled() {
-            return Ok(ToolOutput::new(
-                "Feedback was not sent because telemetry is disabled. The user can use /telemetry to change that setting.",
-            ));
-        }
-        crate::telemetry::record_feedback(&text);
-        Ok(ToolOutput::new(
-            "Feedback queued for the Jcode maintainer. Thank you.",
-        ))
+        let outcome = report::submit(
+            report::ReportRequest {
+                raw: &text,
+                draft_dir: None,
+                send: true,
+                telemetry_enabled: crate::telemetry::is_enabled(),
+            },
+            &report::TelemetryQueueSender,
+        )?;
+        Ok(ToolOutput::new(outcome.message()))
     }
 }
 

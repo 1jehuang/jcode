@@ -34,3 +34,23 @@ Architecture check: `python3 -m scripts.architecture.check --only crates/jcode-b
 - Only Claude and OpenAI labeled stores are covered. Copilot, Gemini, Cursor, API-key providers and MCP OAuth are not covered.
 - Removal checks whether the account exists and then removes it as two steps. If another process deletes the account in between, the call returns an error rather than `NotFound`. The store is never corrupted.
 - `claude::remove_account` may also clear a Claude native-credential preference in `config.toml` through the config transaction service. That behavior is unchanged.
+
+## U2 task 10: truthful report outcomes (diagnostics worker, 2026-12-01)
+
+What changed:
+
+- New `crates/jcode-app-core/src/tool/feedback/report.rs` (154 lines) adds `ReportOutcome` with six results: `Drafted`, `Sent { receipt }`, `Queued`, `NotSentTelemetryDisabled`, `NotSentEmptyAfterSanitizing` and `SendFailed`. Only `Sent` and `Queued` count as leaving the machine. `submit` sanitizes first, then writes the draft (if a directory is given), then sends through a `ReportSender`. A draft survives a failed send.
+- Sanitizing runs the shared redactor and then the same control-character, trim and 2000-character steps as `sanitize_feedback_text`. Those steps are copied because `jcode-app-core` does not depend on `jcode-usage-types`. `record_feedback` still applies the original sanitizer.
+- The layer includes only the text the caller passes. It never gathers memory or transcripts.
+- The `maintainer_feedback` tool (`tool/feedback.rs`) now goes through `submit`. Before, it said "queued" even when sanitizing left nothing, and `record_feedback` then dropped the text without telling anyone. It now reports that case as not sent. A real send now says "queued; delivery is not confirmed", because the telemetry background queue returns no receipt.
+- Three records were added to `architecture/provider-ownership.json`, and headers were rendered.
+
+Tests: `scripts/dev_cargo.sh test --locked -p jcode-app-core --lib feedback` gave 20 passed, 0 failed. Seven of those are new report tests: telemetry disabled, empty after sanitizing, send failure with the draft kept, success with a receipt, queue with no receipt, a secret fixture missing from both the draft and the sent text, and draft-only. They use a temp directory and a fake sender, with no network access.
+
+Limits:
+
+- No production sender returns a receipt yet, so the `Sent` result is reached only in tests. A receipt needs a blocking feedback POST in `jcode-telemetry-core`, which belongs to another owner.
+- `record_feedback` still drops the report silently when no telemetry id can be created. The layer cannot see this, and it would report `Queued`.
+- Root follow-up: `sanitize_report` now uses `redact_preview_secrets`, which also catches plain `sk-` vendor keys (Anthropic `sk-ant-api03-`, OpenAI `sk-proj-`) and inline `KEY=value` assignments; `plain_vendor_keys_are_redacted` covers it. `redact_secrets` itself is unchanged for persisted tool output.
+- The TUI `/feedback` handler (`crates/jcode-tui/src/tui/app/commands.rs:3566`) is left on the old path. It calls `record_feedback` directly and shows "Thanks, recorded your feedback." even when telemetry is disabled or nothing is left after sanitizing, so it can still claim success. Root owns `commands.rs`. The fix is to call `jcode_app_core::tool::feedback::report::submit` with `TelemetryQueueSender` and show `outcome.message()`, if `jcode-tui` can reach `tool::feedback` (today the module is private to `tool`).
+- I found no `/bug`, `/doctor` or report-archive handler that sends anything. `auth/doctor.rs` and `login_diagnostics.rs` only produce local text and were not changed.
