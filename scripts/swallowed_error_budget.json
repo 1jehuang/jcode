@@ -1,7 +1,7 @@
 {
-  "total": 3980,
+  "total": 3987,
   "totals_by_pattern": {
-    "dot_ok": 1595,
+    "dot_ok": 1602,
     "let_underscore": 1433,
     "unwrap_or_default": 952
   },
@@ -2815,6 +2815,11 @@
       "dot_ok": 0,
       "let_underscore": 0,
       "unwrap_or_default": 2
+    },
+    "crates/jcode-tui/src/tui/terminal_events.rs": {
+      "dot_ok": 7,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
     },
     "crates/jcode-tui/src/tui/terminal_setup.rs": {
       "dot_ok": 0,
