@@ -22,6 +22,8 @@ pub mod retry_after;
 pub mod selection;
 pub mod service_tier;
 pub use native_tool::{NativeToolResult, NativeToolResultPayload, NativeToolResultSender};
+mod session_launch;
+pub use session_launch::SessionLaunchContext;
 mod simple_completion;
 pub use simple_completion::collect_simple_completion;
 pub mod transport;
@@ -620,6 +622,11 @@ pub trait Provider: Send + Sync {
     /// Providers that report activity outside a turn (Claude Code background
     /// tasks) need it to address the session; the default ignores it.
     fn bind_session(&self, _session_id: &str) {}
+
+    /// Session-scoped launch context (client MCP servers, tool env), before
+    /// each turn. Only providers that run their own tool processes (Claude
+    /// Code) use it; the default ignores it.
+    fn bind_session_context(&self, _context: &SessionLaunchContext) {}
 
     /// Get a sender for native tool results (if the provider supports it).
     fn native_result_sender(&self) -> Option<NativeToolResultSender> {

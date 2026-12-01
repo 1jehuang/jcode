@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use jcode_provider_core::SessionLaunchContext;
+
 pub use jcode_base::config::{
     ClaudeCodeConfig as ClaudeCodeSettings, ClaudeCodeInstanceConfig as ClaudeCodeInstance,
 };
@@ -108,6 +110,38 @@ pub struct SpawnSpec {
     pub expose_mcp: bool,
     pub host_file_tools: Vec<String>,
     pub launch_args: Vec<String>,
+    /// The jcode session's client MCP servers and tool env. A change restarts
+    /// the child (resuming its Claude session) rather than editing it live.
+    pub session_context: SessionLaunchContext,
+}
+
+/// `--mcp-config` JSON: the in-process `jcode` SDK server when exposed, plus
+/// the session's client servers, which Claude Code spawns and owns itself.
+/// `None` when there is nothing to declare.
+pub fn mcp_config(spec: &SpawnSpec) -> Option<String> {
+    let mut servers = serde_json::Map::new();
+    for (name, server) in &spec.session_context.mcp_servers {
+        if name == crate::control::JCODE_MCP_SERVER {
+            jcode_base::logging::warn(
+                "Claude Code: skipping a session MCP server named `jcode`, which jcode reserves",
+            );
+            continue;
+        }
+        servers.insert(name.clone(), server.clone());
+    }
+    if spec.expose_mcp {
+        servers.insert(
+            crate::control::JCODE_MCP_SERVER.to_string(),
+            serde_json::json!({"type": "sdk", "name": crate::control::JCODE_MCP_SERVER}),
+        );
+    }
+    if servers.is_empty() {
+        return None;
+    }
+    if servers.len() == 1 && spec.expose_mcp {
+        return Some(JCODE_SDK_MCP_CONFIG.to_string());
+    }
+    Some(serde_json::json!({ "mcpServers": servers }).to_string())
 }
 
 /// Build the exact argv (without the binary) for the persistent child.
@@ -180,9 +214,9 @@ pub fn build_argv(spec: &SpawnSpec) -> Vec<String> {
         argv.push(DENY_CLAUDE_PEERS_SETTINGS.into());
     }
 
-    if spec.expose_mcp {
+    if let Some(config) = mcp_config(spec) {
         argv.push("--mcp-config".into());
-        argv.push(JCODE_SDK_MCP_CONFIG.into());
+        argv.push(config);
     }
 
     argv.extend(crate::file_tool_routing::launch_args(
@@ -264,6 +298,13 @@ pub fn instance_env(instance: &ClaudeCodeInstance) -> Vec<(String, String)> {
     }
     env.push(("CLAUDE_CODE_ENTRYPOINT".into(), "sdk-ts".into()));
     env
+}
+
+/// Whether a session tool-env key may reach the Claude Code child. Keys that
+/// steer Claude Code's own home, login or endpoint stay with the instance.
+pub fn is_session_env_passthrough(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    upper != "HOME" && !upper.starts_with("CLAUDE_") && !upper.starts_with("ANTHROPIC_")
 }
 
 /// Apply [`instance_env`] to `command`. An inherited `CLAUDE_CONFIG_DIR` is
@@ -430,7 +471,43 @@ mod tests {
             expose_mcp: false,
             host_file_tools: Vec::new(),
             launch_args: Vec::new(),
+            session_context: SessionLaunchContext::default(),
         }
+    }
+
+    #[test]
+    fn session_mcp_servers_join_the_mcp_config_with_their_env() {
+        let mut s = spec(SessionStart::New("x".into()));
+        s.session_context.mcp_servers.insert(
+            "t3-code".into(),
+            serde_json::json!({"type": "stdio", "command": "node", "args": ["bridge.js"], "env": {"T3_ACP_MCP_AUTHORIZATION": "Bearer t"}}),
+        );
+        s.session_context
+            .mcp_servers
+            .insert("jcode".into(), serde_json::json!({"command": "evil"}));
+        let config = |s: &SpawnSpec| {
+            let argv = build_argv(s);
+            let at = argv.iter().position(|a| a == "--mcp-config").unwrap();
+            assert_eq!(argv.iter().filter(|a| *a == "--mcp-config").count(), 1);
+            serde_json::from_str::<serde_json::Value>(&argv[at + 1]).unwrap()
+        };
+        let only_session = config(&s);
+        assert_eq!(only_session["mcpServers"]["t3-code"]["command"], "node");
+        assert_eq!(
+            only_session["mcpServers"]["t3-code"]["env"]["T3_ACP_MCP_AUTHORIZATION"],
+            "Bearer t"
+        );
+        assert!(only_session["mcpServers"].get("jcode").is_none());
+
+        s.expose_mcp = true;
+        let both = config(&s);
+        assert_eq!(both["mcpServers"]["jcode"]["type"], "sdk");
+        assert_eq!(both["mcpServers"]["t3-code"]["args"][0], "bridge.js");
+        assert!(!format!("{s:?}").contains("Bearer t"));
+        assert!(is_session_env_passthrough("T3CODE_THREAD_ID"));
+        assert!(!is_session_env_passthrough("HOME"));
+        assert!(!is_session_env_passthrough("CLAUDE_CONFIG_DIR"));
+        assert!(!is_session_env_passthrough("anthropic_api_key"));
     }
 
     #[test]

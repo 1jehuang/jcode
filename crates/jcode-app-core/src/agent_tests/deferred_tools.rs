@@ -499,3 +499,59 @@ async fn an_allowlist_without_the_loader_defers_nothing() {
     let tools = agent.tool_definitions().await;
     assert_eq!(eager_names(&tools), ["bash", "gmail"]);
 }
+
+/// Claude Code style provider: it runs its own tool loop and never offers
+/// `mcp_search`/`mcp_call`.
+struct InternalToolsProvider;
+
+#[async_trait]
+impl Provider for InternalToolsProvider {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        let (_tx, rx) = tokio_mpsc::channel::<Result<StreamEvent>>(1);
+        Ok(Box::pin(ReceiverStream::new(rx)))
+    }
+
+    fn name(&self) -> &str {
+        "claude-code"
+    }
+
+    fn handles_tools_internally(&self) -> bool {
+        true
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self)
+    }
+}
+
+#[tokio::test]
+async fn late_mcp_reminder_is_not_injected_for_internal_tool_providers() {
+    let _guard = crate::storage::lock_test_env();
+    let provider: Arc<dyn Provider> = Arc::new(InternalToolsProvider);
+    let registry = Registry::new(provider.clone()).await;
+    register_fake_deferred_mcp_surface(&registry).await;
+    let mut agent = Agent::new(provider, registry);
+    agent.mcp_tools_mode = crate::config::McpToolsMode::Auto;
+    agent
+        .registry
+        .register(
+            "mcp__late__tool".to_string(),
+            Arc::new(FakeMcpTool {
+                name: "tool".to_string(),
+            }) as Arc<dyn crate::tool::Tool>,
+        )
+        .await;
+    agent.announce_late_mcp_tools().await;
+    assert!(
+        !transcript_texts(&agent)
+            .iter()
+            .any(|text| text.contains("mcp_search") || text.contains("mcp_call")),
+        "no reminder may name tools the provider does not offer"
+    );
+}

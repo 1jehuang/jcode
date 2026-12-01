@@ -227,6 +227,8 @@ pub struct ClaudeCodeProvider {
     /// jcode session served, for background-task rows between turns.
     jcode_session: background::SessionSlot,
     host_tool_executor: Arc<AtomicBool>,
+    /// Client MCP servers and tool env of the jcode session served.
+    session_context: Arc<StdMutex<jcode_provider_core::SessionLaunchContext>>,
 }
 
 impl Default for ClaudeCodeProvider {
@@ -278,6 +280,7 @@ impl ClaudeCodeProvider {
             probe_lock: Arc::new(Mutex::new(())),
             jcode_session: Default::default(),
             host_tool_executor: Arc::new(AtomicBool::new(false)),
+            session_context: Default::default(),
         }
     }
 
@@ -468,6 +471,11 @@ impl ClaudeCodeProvider {
             .unwrap_or_default();
         let permission_mode =
             settings::effective_permission_mode(&settings.permission_mode, &launch_args);
+        let session_context = self
+            .session_context
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
 
         if let Some(child) = state.child.take() {
             let launch = &child.launch;
@@ -479,7 +487,8 @@ impl ClaudeCodeProvider {
                 && launch.spec.host_file_tools == host_file_tools
                 && launch.spec.effort == effort
                 && launch.cwd == cwd
-                && launch.append_system_prompt == append_system_prompt;
+                && launch.append_system_prompt == append_system_prompt
+                && launch.spec.session_context == session_context;
             let mut reusable = child.is_alive() && same_home && same_token && same_shape;
             if reusable && child.model() != model {
                 let request = serde_json::json!({"subtype": "set_model", "model": model});
@@ -531,6 +540,7 @@ impl ClaudeCodeProvider {
                 expose_mcp,
                 host_file_tools: host_file_tools.clone(),
                 launch_args: launch_args.clone(),
+                session_context: session_context.clone(),
             },
             cwd: cwd.clone(),
             append_system_prompt: append_system_prompt.to_string(),
@@ -594,6 +604,7 @@ impl ClaudeCodeProvider {
             probe_lock: self.probe_lock.clone(),
             jcode_session: Default::default(),
             host_tool_executor: Arc::new(AtomicBool::new(false)),
+            session_context: Default::default(),
         }
     }
 }
@@ -802,6 +813,13 @@ impl Provider for ClaudeCodeProvider {
             Some(session_id.to_string());
     }
 
+    fn bind_session_context(&self, context: &jcode_provider_core::SessionLaunchContext) {
+        *self
+            .session_context
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = context.clone();
+    }
+
     async fn complete_simple(&self, prompt_text: &str, system: &str) -> Result<String> {
         self.complete_simple_with_usage(prompt_text, system)
             .await
@@ -924,6 +942,7 @@ impl ClaudeCodeProvider {
             probe_lock: self.probe_lock.clone(),
             jcode_session: self.jcode_session.clone(),
             host_tool_executor: self.host_tool_executor.clone(),
+            session_context: self.session_context.clone(),
         }
     }
 }
