@@ -1,5 +1,7 @@
 use super::*;
 const MAX_MESSAGE: usize = 1024 * 1024;
+pub(super) const MAX_PROMPT_BYTES: usize = 24 * 1024 * 1024;
+const MAX_OUTGOING_MESSAGE: usize = MAX_PROMPT_BYTES + 64 * 1024;
 
 pub(super) struct Agent {
     // kill_on_drop applies even when cancellation interrupts a read or handshake.
@@ -7,25 +9,52 @@ pub(super) struct Agent {
     rpc: Rpc<ChildStdout, ChildStdin>,
     session: String,
     pub catalog: CatalogSnapshot,
+    pub can_restore: bool,
     selected: String,
     model_option: Option<String>,
     legacy_models: bool,
+    supports_images: bool,
 }
 impl Agent {
     pub async fn start(cwd: &std::path::Path) -> Result<Self> {
-        let path = jcode_base::auth::antigravity::official_cli_path().context(
-            "Official Antigravity CLI not found. Install agy or set JCODE_ANTIGRAVITY_CLI_PATH",
-        )?;
+        Self::start_session(cwd, None).await
+    }
+    pub async fn start_session(cwd: &std::path::Path, app_session: Option<&str>) -> Result<Self> {
+        let path = jcode_base::auth::antigravity::official_cli_path()
+            .context(
+                "Official Antigravity CLI not found. Install agy or set JCODE_ANTIGRAVITY_CLI",
+            )?
+            .canonicalize()
+            .context("Resolve official Antigravity executable")?;
+        let state_dir = if app_session.is_some() {
+            Some(jcode_base::storage::jcode_dir()?.join("antigravity-acp-sessions"))
+        } else {
+            None
+        };
         tokio::time::timeout(
             Duration::from_secs(30),
-            Self::start_command(tokio::process::Command::new(path), cwd),
+            Self::start_command_session(
+                tokio::process::Command::new(path),
+                cwd,
+                app_session,
+                state_dir.as_deref(),
+            ),
         )
         .await
         .context("Antigravity ACP startup timed out")?
     }
+    #[cfg(test)]
     pub(super) async fn start_command(
+        command: tokio::process::Command,
+        cwd: &std::path::Path,
+    ) -> Result<Self> {
+        Self::start_command_session(command, cwd, None, None).await
+    }
+    pub(super) async fn start_command_session(
         mut command: tokio::process::Command,
         cwd: &std::path::Path,
+        app_session: Option<&str>,
+        state_dir: Option<&std::path::Path>,
     ) -> Result<Self> {
         let cwd = cwd
             .canonicalize()
@@ -34,6 +63,19 @@ impl Agent {
             cwd.is_dir(),
             "Antigravity agent working directory is not a directory"
         );
+        // Resolve before current_dir changes the subprocess's relative path base.
+        let executable = std::path::Path::new(command.as_std().get_program())
+            .canonicalize()
+            .context("Resolve official Antigravity executable scope")?;
+        let mapping = match (app_session, state_dir) {
+            (Some(app), Some(dir)) => Some(SessionMapping::new(dir, app, &cwd, &executable)?),
+            _ => None,
+        };
+        let saved = mapping
+            .as_ref()
+            .map(SessionMapping::read)
+            .transpose()?
+            .flatten();
         let mut child = command
             .arg("acp")
             .current_dir(&cwd)
@@ -54,19 +96,41 @@ impl Agent {
             init["protocolVersion"] == 1,
             "Unsupported ACP protocol version"
         );
-        let result = rpc
-            .request(
-                "session/new",
-                json!({"cwd":cwd.to_str().context("ACP cwd must be UTF-8")?,"mcpServers":[]}),
+        let load_session = init["agentCapabilities"]["loadSession"].as_bool() == Some(true);
+        let (session, result) = if let Some(session) = saved {
+            ensure!(
+                load_session,
+                "Antigravity ACP has saved conversation context but this agent does not advertise loadSession. Cannot safely resume. Use an agent supporting session/load or start a new Jcode session"
+            );
+            // session/load re-emits the old transcript as session/update notifications.
+            // Drain them for protocol correctness, never forward them as new output.
+            let result = rpc.request(
+                "session/load",
+                json!({"sessionId":session,"cwd":cwd.to_str().context("ACP cwd must be UTF-8")?,"mcpServers":[]}),
+                Some(&session),
                 None,
-                None,
-            )
-            .await?;
-        let session = result["sessionId"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .context("ACP session/new omitted sessionId")?
-            .to_owned();
+            ).await.context("Restore Antigravity ACP conversation with session/load. Existing context was preserved, no new prompt was sent")?;
+            (session, result)
+        } else {
+            let result = rpc
+                .request(
+                    "session/new",
+                    json!({"cwd":cwd.to_str().context("ACP cwd must be UTF-8")?,"mcpServers":[]}),
+                    None,
+                    None,
+                )
+                .await?;
+            let session = result["sessionId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("ACP session/new omitted sessionId")?
+                .to_owned();
+            // Must be durable before the first prompt (including cancellation while streaming).
+            if let Some(mapping) = &mapping {
+                mapping.save(&session)?;
+            }
+            (session, result)
+        };
         let (catalog, model_option) = catalog(&result)?;
         let selected = catalog.default_model_id.clone().unwrap_or_default();
         Ok(Self {
@@ -74,17 +138,25 @@ impl Agent {
             rpc,
             session,
             catalog,
+            can_restore: load_session && mapping.is_some(),
             selected,
             model_option,
             legacy_models: result["models"].is_object(),
+            supports_images: init["agentCapabilities"]["promptCapabilities"]["image"] == true,
         })
+    }
+    /// Validate locally before sending any session RPC, so a rejected attachment
+    /// cannot discard a healthy conversation on agents without session/load.
+    pub fn validate_prompt(&self, task: &[Value]) -> Result<()> {
+        validate_prompt_capabilities(task, self.supports_images)
     }
     pub async fn prompt(
         &mut self,
         model: &str,
-        task: &str,
+        task: &[Value],
         tx: &mpsc::Sender<Result<StreamEvent>>,
     ) -> Result<()> {
+        validate_prompt_capabilities(task, self.supports_images)?;
         let model = if model == "default" {
             self.catalog
                 .default_model_id
@@ -119,7 +191,7 @@ impl Agent {
             .rpc
             .request(
                 "session/prompt",
-                json!({"sessionId":self.session,"prompt":[{"type":"text","text":task}]}),
+                json!({"sessionId":self.session,"prompt":task}),
                 Some(&self.session),
                 Some(tx),
             )
@@ -134,6 +206,14 @@ impl Agent {
         .context("ACP stream closed")?;
         Ok(())
     }
+}
+
+pub(super) fn validate_prompt_capabilities(task: &[Value], supports_images: bool) -> Result<()> {
+    ensure!(
+        supports_images || !task.iter().any(|block| block["type"] == "image"),
+        "The official Antigravity runtime did not advertise ACP image input support. Update its CLI or use a text task"
+    );
+    Ok(())
 }
 
 pub(super) fn catalog(result: &Value) -> Result<(CatalogSnapshot, Option<String>)> {
@@ -221,7 +301,7 @@ impl<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin> Rpc<R, W
     async fn send(&mut self, value: Value) -> Result<()> {
         let mut bytes = serde_json::to_vec(&value)?;
         ensure!(
-            bytes.len() <= MAX_MESSAGE,
+            bytes.len() <= MAX_OUTGOING_MESSAGE,
             "ACP outgoing message exceeds size limit"
         );
         bytes.push(b'\n');
@@ -329,5 +409,58 @@ impl<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin> Rpc<R, W
                 .cloned()
                 .context("ACP response omitted result");
         }
+    }
+}
+
+/// Only public ACP identifiers and their exact scope are persisted, never credentials.
+struct SessionMapping {
+    path: std::path::PathBuf,
+    scope: Value,
+}
+impl SessionMapping {
+    fn new(
+        dir: &std::path::Path,
+        app: &str,
+        cwd: &std::path::Path,
+        executable: &std::path::Path,
+    ) -> Result<Self> {
+        let scope = json!({"appSessionId":app,"cwd":cwd.to_str().context("ACP cwd must be UTF-8")?,"executable":executable.to_str().context("ACP executable must be UTF-8")?});
+        // Stable FNV-1a filename, not a security boundary. Verify the full scope on read
+        // so even a hash collision fails closed rather than loading another context.
+        let mut hash = 0xcbf29ce484222325u64;
+        for byte in serde_json::to_vec(&scope)? {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+        }
+        Ok(Self {
+            path: dir.join(format!("{hash:016x}.json")),
+            scope,
+        })
+    }
+    fn read(&self) -> Result<Option<String>> {
+        let bytes = match std::fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error).context("Read saved Antigravity ACP session mapping"),
+        };
+        // A malformed mapping must not silently turn into a fresh empty conversation.
+        let value: Value = serde_json::from_slice(&bytes).context(
+            "Invalid saved Antigravity ACP session mapping. Refusing to discard existing context",
+        )?;
+        ensure!(
+            value["version"] == 1 && value["scope"] == self.scope,
+            "Saved Antigravity ACP session scope mismatch. Refusing to load another conversation"
+        );
+        let session = value["sessionId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .context("Saved Antigravity ACP session mapping omitted sessionId")?;
+        Ok(Some(session.into()))
+    }
+    fn save(&self, session: &str) -> Result<()> {
+        jcode_base::storage::write_json_secret(
+            &self.path,
+            &json!({"version":1,"scope":self.scope,"sessionId":session}),
+        )
+        .context("Persist Antigravity ACP session before sending prompt")
     }
 }

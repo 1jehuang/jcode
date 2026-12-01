@@ -75,6 +75,27 @@ impl AntigravityProvider {
         }
         Agent::start(cwd).await
     }
+    async fn start_session_agent(&self, cwd: &std::path::Path, app_session: &str) -> Result<Agent> {
+        // Unbound discovery/doctor probes must never attach to a user conversation.
+        if app_session.is_empty() {
+            return self.start_agent(cwd).await;
+        }
+        #[cfg(test)]
+        if let Some(path) = &self.test_command {
+            let state = path
+                .parent()
+                .context("Synthetic ACP executable parent")?
+                .join("session-state");
+            return Agent::start_command_session(
+                tokio::process::Command::new(path),
+                cwd,
+                Some(app_session),
+                Some(&state),
+            )
+            .await;
+        }
+        Agent::start_session(cwd, Some(app_session)).await
+    }
     async fn discover(&self) -> Result<CatalogSnapshot> {
         // Discovery never disturbs the ongoing conversation's session.
         let cwd = self
@@ -117,37 +138,49 @@ impl AntigravityProvider {
     }
 }
 
-fn latest_task(messages: &[Message]) -> Result<String> {
+fn latest_task(messages: &[Message]) -> Result<Vec<Value>> {
     let message = messages
         .iter()
         .rev()
         .find(|m| m.role == Role::User)
         .context("Antigravity requires a user task")?;
+    let mut prompt = Vec::new();
+    for block in &message.content {
+        match block {
+            ContentBlock::Text { text, .. } => {
+                if !text.trim().is_empty() {
+                    prompt.push(json!({"type":"text", "text":text}));
+                }
+            }
+            ContentBlock::Image { media_type, data } => {
+                ensure!(
+                    media_type.starts_with("image/") && !data.is_empty(),
+                    "ACP image needs an image MIME type and base64 data"
+                );
+                prompt.push(json!({"type":"image", "mimeType":media_type, "data":data}));
+            }
+            _ => anyhow::bail!(
+                "Antigravity ACP supports text and image user input, not this attachment type"
+            ),
+        }
+    }
     ensure!(
-        message
-            .content
-            .iter()
-            .all(|block| matches!(block, ContentBlock::Text { .. })),
-        "Antigravity ACP currently accepts text-only tasks. Attachments and non-text content are not supported"
+        !prompt.is_empty(),
+        "Antigravity requires a text or image user task"
     );
-    let text = message
-        .content
-        .iter()
-        .filter_map(|b| match b {
-            ContentBlock::Text { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
     ensure!(
-        !text.trim().is_empty(),
-        "Antigravity requires a text user task"
+        serde_json::to_vec(&prompt)?.len() <= transport::MAX_PROMPT_BYTES,
+        "Antigravity ACP prompt exceeds 24 MiB limit"
     );
-    Ok(text)
+    Ok(prompt)
 }
 
 #[async_trait]
 impl Provider for AntigravityProvider {
+    fn supports_image_input(&self) -> bool {
+        // The runtime's negotiated capability is checked again before sending.
+        true
+    }
     fn owns_agent_loop(&self) -> bool {
         true
     }
@@ -170,18 +203,22 @@ impl Provider for AntigravityProvider {
         let task = latest_task(messages)?;
         let provider = self.clone();
         let model = self.model();
-        let binding = self
+        let mut binding = self
             .binding
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        binding.1 = binding
+            .1
+            .canonicalize()
+            .context("Resolve Antigravity working directory")?;
         ensure!(
             self.context_lost
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .contains(&binding)
                 == false,
-            "Antigravity ACP conversation context was lost after cancellation or transport failure. Start a new Jcode session to begin a fresh agent conversation. ACP session restore is not implemented"
+            "Antigravity ACP conversation context was lost after cancellation or transport failure and this agent does not advertise loadSession. Start a new Jcode session or use an agent supporting session/load"
         );
         let (tx, rx) = mpsc::channel(64);
         tokio::spawn(async move {
@@ -193,14 +230,16 @@ impl Provider for AntigravityProvider {
                 .unwrap_or_else(|e| e.into_inner())
                 .contains(&binding)
             {
-                let _ = tx.send(Err(anyhow::anyhow!("Antigravity ACP context was lost. Start a new Jcode session. Session restore is not implemented"))).await;
+                let _ = tx.send(Err(anyhow::anyhow!("Antigravity ACP context was lost and this agent does not advertise loadSession. Start a new Jcode session or use an agent supporting session/load"))).await;
                 return;
             }
             if slot
                 .as_ref()
                 .is_some_and(|(session, cwd, _)| session != &binding.0 || cwd != &binding.1)
             {
-                if let Some((session, cwd, _)) = slot.as_ref() {
+                if let Some((session, cwd, _)) =
+                    slot.as_ref().filter(|(_, _, agent)| !agent.can_restore)
+                {
                     provider
                         .context_lost
                         .write()
@@ -209,23 +248,35 @@ impl Provider for AntigravityProvider {
                 }
                 *slot = None;
             }
+            let mut prompt_started = false;
             let result = tokio::select! {
                 _ = tx.closed() => {
-                    if slot.is_some() { provider.context_lost.write().unwrap_or_else(|e| e.into_inner()).insert(binding.clone()); }
+                    if slot.as_ref().is_some_and(|(_, _, agent)| !agent.can_restore) { provider.context_lost.write().unwrap_or_else(|e| e.into_inner()).insert(binding.clone()); }
                     *slot = None; return;
                 }
                 result = async {
                     if slot.is_none() {
-                        let agent = provider.start_agent(&binding.1).await?;
+                        let agent = provider.start_session_agent(&binding.1, &binding.0).await?;
                         if provider.snapshot().models.is_empty() { provider.remember(agent.catalog.clone()); }
                         *slot = Some((binding.0.clone(), binding.1.clone(), agent));
                     }
                     let (_, _, agent) = slot.as_mut().context("Missing ACP agent")?;
+                    agent.validate_prompt(&task)?;
+                    prompt_started = true;
                     agent.prompt(&model, &task, &tx).await
                 } => result
             };
             if let Err(error) = result {
-                if slot.is_some() {
+                if !prompt_started && slot.is_some() {
+                    // Local input rejection did not touch the agent's session.
+                    // Retain it even when the server cannot load old sessions.
+                    let _ = tx.send(Err(error)).await;
+                    return;
+                }
+                if slot
+                    .as_ref()
+                    .is_some_and(|(_, _, agent)| !agent.can_restore)
+                {
                     provider
                         .context_lost
                         .write()
@@ -350,3 +401,6 @@ impl Provider for AntigravityProvider {
 #[cfg(test)]
 #[path = "antigravity_tests.rs"]
 mod antigravity_tests;
+
+#[cfg(all(test, unix))]
+mod session_restore_tests;

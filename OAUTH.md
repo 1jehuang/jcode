@@ -453,10 +453,18 @@ Set `JCODE_ANTIGRAVITY_CLI_PATH` to override the executable path (default `agy`)
 Jcode supplies the current workspace and user input through ACP, not its own
 inference system prompt, tools, memory injections, or automatic continuations.
 The Antigravity agent owns conversation state and executes its own tools.
-The current bridge accepts text tasks only. It retains the ACP conversation
-while its subprocess lives, but does not yet restore ACP sessions across a
-Jcode restart, cancellation, or transport failure. When a live conversation is
-lost, Jcode asks for a new session instead of silently replaying prior actions.
+The bridge accepts text and images using native ACP content blocks. Image
+prompts require the official runtime to advertise its ACP `image` capability;
+otherwise Jcode reports the limitation without sending or dropping the image.
+Serialized prompts are bounded at 24 MiB.
+
+For runtimes advertising `loadSession`, Jcode saves the ACP conversation ID
+before sending the first task and uses `session/load` after a restart,
+cancellation, or transport failure. The mapping contains no credentials and is
+scoped to the Jcode session, canonical workspace, and executable. Loaded history
+is not displayed as a new answer, and prior tasks are never replayed. If the
+runtime cannot load a saved session, Jcode stops with an explanation instead
+of silently discarding its context.
 Model choices come from the official runtime's ACP session metadata rather
 than a private inference catalog.
 

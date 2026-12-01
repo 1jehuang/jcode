@@ -164,7 +164,7 @@ for line in sys.stdin:
     result = {}
     if method == 'initialize':
         assert p['clientCapabilities'] == {}
-        result = {'protocolVersion':1}
+        result = {'protocolVersion':1, 'agentCapabilities': {'promptCapabilities': {'image': (root/'images').exists()}}}
     elif method == 'session/new':
         assert p['mcpServers'] == []
         model = (root/'model').read_text()
@@ -176,8 +176,12 @@ for line in sys.stdin:
         else:
             result['models'] = {'currentModelId':model,'availableModels':[{'modelId':model,'name':'Future'}]}
     elif method == 'session/prompt':
-        assert len(p['prompt']) == 1 and p['prompt'][0]['type'] == 'text'
-        text = p['prompt'][0]['text']
+        if (root/'images').exists():
+            assert p['prompt'] == [{'type':'image','mimeType':'image/png','data':'c3ludGhldGlj'}, {'type':'text','text':'inspect'}]
+            text = 'image accepted'
+        else:
+            assert len(p['prompt']) == 1 and p['prompt'][0]['type'] == 'text'
+            text = p['prompt'][0]['text']
         send({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':p['sessionId'],'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':text}}}})
         if text == 'stall':
             while True: time.sleep(60)
@@ -253,6 +257,7 @@ async fn subprocess_preserves_session_ignores_jcode_inputs_and_switches_models()
             "session/set_model"
         }));
         let fork = provider.fork();
+        fork.set_session_id("fork-app-session");
         let mut stream = fork
             .complete(&[Message::user("fork")], &[], "", None)
             .await
@@ -369,17 +374,99 @@ async fn native_permission_denial_is_visible_without_jcode_tool_events() {
 }
 
 #[test]
-fn native_agent_rejects_attachments_instead_of_silently_discarding() {
+fn native_agent_preserves_text_and_image_blocks_in_order() {
     let provider = AntigravityProvider::new();
     assert!(provider.owns_agent_loop());
+    assert!(provider.supports_image_input());
     let with_image =
-        Message::user_with_images("task", vec![("image/png".into(), "synthetic".into())]);
+        Message::user_with_images("task", vec![("image/png".into(), "c3ludGhldGlj".into())]);
+    assert_eq!(
+        latest_task(&[with_image]).unwrap(),
+        vec![
+            json!({"type":"image","mimeType":"image/png","data":"c3ludGhldGlj"}),
+            json!({"type":"text","text":"task"}),
+        ]
+    );
+}
+
+#[test]
+fn native_image_capability_is_required_and_image_only_prompts_work() {
+    let message = Message::user_with_images("", vec![("image/jpeg".into(), "aW1hZ2U=".into())]);
+    let prompt = latest_task(&[message]).unwrap();
+    assert_eq!(prompt.len(), 1);
+    assert!(transport::validate_prompt_capabilities(&prompt, true).is_ok());
     assert!(
-        latest_task(&[with_image])
+        transport::validate_prompt_capabilities(&prompt, false)
             .unwrap_err()
             .to_string()
-            .contains("text-only")
+            .contains("did not advertise")
     );
+    assert!(
+        transport::validate_prompt_capabilities(&[json!({"type":"text","text":"task"})], false)
+            .is_ok()
+    );
+    let bad = Message::user_with_images("", vec![("text/plain".into(), "data".into())]);
+    assert!(latest_task(&[bad]).is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn image_prompt_uses_official_acp_blocks_and_declines_unsupported_runtime() {
+    for supported in [false, true] {
+        let (dir, provider) = synthetic_agent(false);
+        if supported {
+            std::fs::write(dir.path().join("images"), "").unwrap();
+        }
+        let input =
+            Message::user_with_images("inspect", vec![("image/png".into(), "c3ludGhldGlj".into())]);
+        let mut stream = provider.complete(&[input], &[], "", None).await.unwrap();
+        let mut text = String::new();
+        let mut error = None;
+        while let Some(event) = stream.next().await {
+            match event {
+                Ok(StreamEvent::TextDelta(chunk)) => text.push_str(&chunk),
+                Err(e) => error = Some(e.to_string()),
+                _ => {}
+            }
+        }
+        if supported {
+            assert!(error.is_none(), "{error:?}");
+            assert_eq!(text, "image accepted");
+        } else {
+            assert!(error.unwrap().contains("did not advertise"));
+            let requests = std::fs::read_to_string(dir.path().join("requests")).unwrap();
+            assert!(!requests.contains("session/prompt"));
+            // An unsupported image must not poison a healthy conversation.
+            let mut followup = provider.complete(&[Message::user("text followup")], &[], "", None).await.unwrap();
+            let mut answer = String::new();
+            while let Some(event) = followup.next().await {
+                if let StreamEvent::TextDelta(chunk) = event.unwrap() { answer.push_str(&chunk); }
+            }
+            assert_eq!(answer, "text followup");
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_image_payload_larger_than_old_text_limit_is_sent_without_loss() {
+    let data = "A".repeat(2 * 1024 * 1024);
+    let message = Message::user_with_images("inspect", vec![("image/png".into(), data.clone())]);
+    let prompt = latest_task(&[message]).unwrap();
+    let reply = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"stopReason\":\"end_turn\"}}\n";
+    let mut output = Vec::new();
+    let mut rpc = transport::Rpc::new(&reply[..], &mut output);
+    rpc.request(
+        "session/prompt",
+        json!({"sessionId":"synthetic-image","prompt":prompt}),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    drop(rpc);
+    let sent: Value = serde_json::from_slice(&output).unwrap();
+    assert!(sent["params"]["prompt"][0]["data"].as_str().is_some_and(|sent| sent == data));
+    assert_eq!(sent["params"]["prompt"][0]["mimeType"], "image/png");
 }
 
 #[cfg(unix)]
