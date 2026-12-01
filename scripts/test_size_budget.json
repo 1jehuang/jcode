@@ -8,7 +8,7 @@
     "crates/jcode-app-core/src/server/provider_control_tests.rs": 1310,
     "crates/jcode-app-core/src/tool/browser_fast_tests.rs": 1286,
     "crates/jcode-app-core/src/tool/selfdev/tests.rs": 1324,
-    "crates/jcode-app-core/src/tool/tests.rs": 1944,
+    "crates/jcode-app-core/src/tool/tests.rs": 1947,
     "crates/jcode-app-core/src/tool/todo_tests.rs": 1209,
     "crates/jcode-base/src/auth/tests.rs": 1206,
     "crates/jcode-base/src/compaction_tests.rs": 1238,
