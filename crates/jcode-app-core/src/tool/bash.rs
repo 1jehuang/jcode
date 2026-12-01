@@ -1,3 +1,21 @@
+//! Purpose: Run the `bash` tool (cmd.exe on Windows) in foreground, background or reload-detached shells, with progress, timeout promotion and an optional OS write sandbox.
+//! Invariants: Every spawn path builds its shell through the sandbox plan prepared before any spawn; Off leaves the command line unchanged; Required with no backend fails before spawning.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/tool/bash.rs
+//! ├── crates/jcode-app-core/src/tool/bash_destructive_gate.rs
+//! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/tool/policy/sandbox.rs
+//! ├── external: anyhow [runtime]
+//! ├── external: async_trait [runtime]
+//! ├── external: chrono [runtime]
+//! ├── external: libc [runtime]
+//! ├── external: serde [runtime]
+//! ├── external: serde_json [runtime]
+//! ├── external: std [runtime]
+//! ├── external: tokio [runtime]
+//! └── external: tokio_util [runtime]
+
+use super::policy::sandbox::{self, SandboxPlan};
 use super::{BACKGROUND_WAIT_GUIDANCE, Tool, ToolContext, ToolOutput};
 use crate::background::TaskResult;
 use crate::bus::{
@@ -616,7 +634,6 @@ fn spawn_detached_progress_follower(task_id: String, output_file: std::path::Pat
     });
 }
 
-#[cfg(not(windows))]
 fn tool_scratch_dir() -> Option<std::path::PathBuf> {
     let dir = std::env::var_os("JCODE_SCRATCH_DIR")
         .filter(|value| !value.is_empty())
@@ -696,9 +713,16 @@ impl Drop for ProcessGroupKillGuard {
     }
 }
 
+#[cfg(test)]
 fn build_shell_command(cmd_str: &str) -> TokioCommand {
+    build_contained_shell_command(cmd_str, None)
+}
+
+fn build_contained_shell_command(cmd_str: &str, sandbox: Option<&SandboxPlan>) -> TokioCommand {
     #[cfg(windows)]
     {
+        // prepare() refuses Required on Windows before reaching here.
+        let _ = sandbox;
         let mut cmd = TokioCommand::new("cmd.exe");
         // cmd.exe does not use the standard C runtime argument-decoding rules.
         // Passing the command through `arg` makes Rust escape nested quotes for
@@ -716,7 +740,7 @@ fn build_shell_command(cmd_str: &str) -> TokioCommand {
     }
     #[cfg(not(windows))]
     {
-        let mut cmd = TokioCommand::new("bash");
+        let mut cmd = TokioCommand::from(sandbox::shell_command(sandbox));
         cmd.arg("-c").arg(cmd_str);
         configure_tool_env(cmd.as_std_mut());
         configure_non_interactive(&mut cmd);
@@ -746,8 +770,8 @@ fn cloud_command_environment(
 }
 
 #[cfg(unix)]
-fn build_detached_shell_wrapper(command: &str) -> StdCommand {
-    let mut cmd = StdCommand::new("bash");
+fn build_detached_shell_wrapper(command: &str, sandbox: Option<&SandboxPlan>) -> StdCommand {
+    let mut cmd = sandbox::shell_command(sandbox);
     cmd.arg("-lc")
         .arg(
             r#"eval "$JCODE_RELOAD_DETACH_COMMAND"; status=$?; printf '\n--- Command finished with exit code: %s ---\n' "$status"; exit "$status""#,
@@ -881,6 +905,13 @@ impl Tool for BashTool {
             return Err(anyhow::anyhow!(refusal));
         }
 
+        // Fails closed (sandbox_required_unavailable) before any spawn below.
+        let sandbox = sandbox::prepare(
+            &ctx.session_id,
+            ctx.working_dir.as_deref(),
+            tool_scratch_dir,
+        )?;
+
         #[cfg(unix)]
         if let Some(wrapped) = wrap_repo_cargo_commands(&params.command, ctx.working_dir.as_deref())
         {
@@ -888,14 +919,18 @@ impl Tool for BashTool {
         }
 
         if run_in_background {
-            return self.execute_background(params, ctx).await;
+            return self
+                .execute_background(params, ctx, sandbox.clone())
+                .await
+                .map(|output| sandbox::annotate(output, sandbox.as_ref()));
         }
 
         // Auto-detect browser bridge commands and rewrite them to the installed
         // binary when available, but do not run setup automatically. Browser
         // setup should stay an explicit status/setup flow rather than a default
         // side effect of trying to use the browser.
-        if crate::browser::is_browser_command(&params.command) {
+        // The browser session helper spawns outside the sandbox; skip it when contained.
+        if sandbox.is_none() && crate::browser::is_browser_command(&params.command) {
             params.command = crate::browser::rewrite_command_with_full_path(&params.command);
 
             // Give each agent its own browser session without blocking async workers.
@@ -910,12 +945,14 @@ impl Tool for BashTool {
 
         // Foreground execution with stdin detection
         let hint = file_edit_hint(&params.command);
-        let mut output = self.execute_foreground(&params, &ctx).await?;
+        let mut output = self
+            .execute_foreground(&params, &ctx, sandbox.as_ref())
+            .await?;
         if let Some(hint) = hint {
             output.output.push_str("\n\n");
             output.output.push_str(hint);
         }
-        Ok(output)
+        Ok(sandbox::annotate(output, sandbox.as_ref()))
     }
 }
 
@@ -962,18 +999,19 @@ impl BashTool {
         &self,
         params: &BashInput,
         ctx: &ToolContext,
+        sandbox: Option<&SandboxPlan>,
     ) -> Result<ToolOutput> {
         #[cfg(unix)]
         if self.supports_reload_persistence(ctx) {
             return self
-                .execute_reload_persistable_foreground(params, ctx)
+                .execute_reload_persistable_foreground(params, ctx, sandbox)
                 .await;
         }
 
         let timeout_ms = params.timeout.unwrap_or(DEFAULT_TIMEOUT_MS).min(600000);
         let timeout_duration = Duration::from_millis(timeout_ms);
 
-        let mut command = build_shell_command(&params.command);
+        let mut command = build_contained_shell_command(&params.command, sandbox);
         command.envs(cloud_command_environment(ctx.working_dir.as_deref())?);
         command.envs(crate::session_env::session_env(&ctx.session_id));
         command
@@ -1134,6 +1172,7 @@ impl BashTool {
         &self,
         params: &BashInput,
         ctx: &ToolContext,
+        sandbox: Option<&SandboxPlan>,
     ) -> Result<ToolOutput> {
         let timeout_ms = params.timeout.unwrap_or(DEFAULT_TIMEOUT_MS).min(600000);
         let timeout_duration = Duration::from_millis(timeout_ms);
@@ -1143,7 +1182,7 @@ impl BashTool {
         let info = manager.reserve_task_info();
         let display_name = summarize_background_command(params.intent.as_deref(), &params.command);
 
-        let mut cmd = build_detached_shell_wrapper(&params.command);
+        let mut cmd = build_detached_shell_wrapper(&params.command, sandbox);
         cmd.envs(cloud_command_environment(ctx.working_dir.as_deref())?);
         cmd.envs(crate::session_env::session_env(&ctx.session_id));
         cmd.env("JCODE_SESSION_ID", &ctx.session_id);
@@ -1289,7 +1328,12 @@ impl BashTool {
     }
 
     /// Execute a command in the background
-    async fn execute_background(&self, params: BashInput, ctx: ToolContext) -> Result<ToolOutput> {
+    async fn execute_background(
+        &self,
+        params: BashInput,
+        ctx: ToolContext,
+        sandbox: Option<SandboxPlan>,
+    ) -> Result<ToolOutput> {
         let command = params.command.clone();
         let description = params.intent.clone();
         let display_name = summarize_background_command(description.as_deref(), &command);
@@ -1314,7 +1358,7 @@ impl BashTool {
 				move |output_path| async move {
                     #[cfg(all(test, not(windows)))]
                     tests::wait_for_session_env_launch_gate(&session_id_env).await;
-					let mut cmd = build_shell_command(&command);
+					let mut cmd = build_contained_shell_command(&command, sandbox.as_ref());
 					cmd.envs(cloud_environment);
 					cmd.envs(session_environment);
 					cmd.env("JCODE_SESSION_ID", &session_id_env);

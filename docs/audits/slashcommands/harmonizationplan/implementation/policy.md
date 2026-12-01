@@ -121,3 +121,35 @@ Limits:
 - Approval state is in-memory; a restart drops pending/executing state (issued session grants persist in the store until revoked or expired).
 - No TUI/CLI/protocol wiring (phase 10); no production caller of `propose`/`approve` yet.
 - Root must regenerate the inventory ledger for `approval.rs` and `approval_tests.rs`.
+
+## P03-04 sandbox (2026-12-01)
+
+What changed:
+- New `tool/policy/sandbox.rs` (+ `sandbox_tests.rs`). Two modes. **Off** (default) builds exactly `bash`, as before, and adds no metadata. **Required** applies when the session has access roots (`roots_revision > 0`) or the daemon runs with `JCODE_SANDBOX` set to anything other than empty or `off` (a typo fails closed to Required). There is no best-effort mode.
+- Under Required, `prepare` runs the backend probe once per process (`OnceLock`, one log line) and fails with `sandbox_required_unavailable: <reason>` before any spawn. Then it collects canonical writable directories: the working dir (or the daemon cwd), the session's write roots, the tool scratch dir (`TMPDIR`/`JCODE_SCRATCH_DIR`), `/dev`, and on macOS the per-user temp dir (`confstr(_CS_DARWIN_USER_TEMP_DIR)`).
+- macOS backend: `/usr/bin/sandbox-exec -p <profile> bash …`. The probe runs a real `sandbox-exec … /usr/bin/true`, so a daemon that cannot apply a nested profile is detected. `sandbox-exec` execs bash with the same PID, so process-group kill and timeout promotion are unchanged. Profile, with each path canonicalized and `\` and `"` escaped:
+  ```
+  (version 1)
+  (allow default)
+  (deny file-write*)
+  (allow file-write* (subpath "<dir>") ...)
+  ```
+- Linux backend: a Landlock ruleset built in the parent that handles write-class access (WRITE_FILE, REMOVE_*, MAKE_*, REFER, TRUNCATE; ABI >= 3), with `PR_SET_NO_NEW_PRIVS` and `landlock_restrict_self` in `pre_exec`. The code is compiled and type-checked for `aarch64-unknown-linux-gnu`, but it has not run on a Linux host. Until it does, the probe returns `backend not qualified`, so Required fails closed on Linux. Windows and other platforms return `no qualified Windows backend` or `no qualified backend for this platform`.
+- `tool/bash.rs`: `prepare` runs in `execute` before background dispatch, before the cargo wrapper and before the browser session helper. Under Required the browser helper is skipped, because it spawns outside the sandbox. The plan reaches all three spawn paths: foreground `build_contained_shell_command`, background (the same builder inside the task closure) and reload-detached `build_detached_shell_wrapper`. Under Required, ToolOutput metadata gets `sandbox: {backend, filesystem_write: "contained", filesystem_read: "not_contained", network: "not_contained"}`.
+- `execution_guard.rs` under Required: `write`/`edit` must name a `file_path` that resolves (symlinks included) inside the working dir or a write root, even when the session has no roots. These tools are refused with `sandbox_required_uncontained`: apply_patch, lsp, open, macos_computer_use, browser, mcp, mcp_call, `mcp__*`, swarm, codemode, `schedule*`, selfdev, desktop_selfdev, debug_socket, and custom SDK callbacks. `ensure_provider_execution_supported` now rejects provider-owned tools whenever Required holds, including through the env var.
+
+Empirical notes (macOS 26, `/bin/bash` 3.2): heredocs need a writable `TMPDIR`. Without one they fail with "cannot create temp file for here document", and the scratch dir covers this. `mktemp` ignores `TMPDIR` and writes to the per-user temp dir (`/var/folders/…/T`), so that directory is allowed. `/tmp` is not allowed. Herestrings, `$(…)`, `/dev/null` and nested `bash -c` behave normally, and nested shells stay contained.
+
+Not contained: filesystem reads, the network, hooks (transform/pre_tool/post_tool subprocesses), the user `!` shell, host subprocesses outside tools, `skill_manage`/`memory` writes into the Jcode home (in-process tools outside the refused list), and the remote execution worker. The worker runs `BashTool::execute` in another process that does not hold the session's roots, so only `JCODE_SANDBOX` in the worker's environment makes it Required there.
+
+Known risks:
+- Apple has deprecated `sandbox-exec` and SBPL. It still ships and works on macOS 26, but a future release may remove it, in which case the probe fails closed.
+- `(allow default)` leaves IPC open, so a contained shell can ask another process to write for it. Verified: `defaults write` succeeds through cfprefsd. `osascript`, `open` and launchd jobs are similar routes. Only the shell's own filesystem writes are contained.
+- A linked git worktree keeps its `.git` data in the main checkout, outside the working dir, so `git commit` fails under Required until that path is added as a write root. Caches outside the boundary (`~/.cargo`, `~/.npm`) are also read-only, so fetches fail.
+- The probe result is cached for the daemon's lifetime, so a later change in sandbox availability needs a daemon restart.
+
+Tests (`scripts/dev_cargo.sh test --locked -p jcode-app-core --lib …`):
+- `tool::policy`: 40 passed, 0 failed (10 new sandbox tests: env mode parsing, Off is plain bash with no metadata, SBPL escaping, write tools confined without roots including through a symlink, refused tools, fail closed with no child process in foreground or background, foreground/background/detached containment including nested `bash -c`, and a working dir containing `"` and `\`).
+- `tool::bash -- --test-threads=1`: 61 passed, 0 failed.
+
+Root must add ownership records for `sandbox.rs` and `sandbox_tests.rs`, update the outbound edges for `bash.rs`, `policy/mod.rs` and `execution_guard.rs` (each gains `tool/policy/sandbox.rs`), and regenerate the inventory ledger.

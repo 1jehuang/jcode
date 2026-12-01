@@ -6,6 +6,7 @@
 //! ├── crates/jcode-app-core/src/tool/policy/grant_store.rs
 //! ├── crates/jcode-app-core/src/tool/policy/mod.rs
 //! ├── crates/jcode-app-core/src/tool/policy/roots.rs
+//! ├── crates/jcode-app-core/src/tool/policy/sandbox.rs
 //! ├── crates/jcode-app-core/src/tool/policy/session.rs
 //! ├── crates/jcode-base/src/storage.rs
 //! ├── external: anyhow [runtime]
@@ -189,9 +190,27 @@ impl Registry {
                 name
             );
         }
+        // Under a required OS sandbox, effects the shell sandbox cannot contain
+        // are refused, and in-process writes must stay inside the boundary.
+        let sandboxed = super::sandbox::required(&ctx.session_id);
+        anyhow::ensure!(
+            !sandboxed || !super::sandbox::uncontained_tool(name, custom),
+            "sandbox_required_uncontained: tool '{}' has effects outside the OS sandbox",
+            name
+        );
+        let file_path = input.get("file_path").and_then(Value::as_str);
+        if sandboxed && matches!(name, "write" | "edit") {
+            let path = ctx.resolve_path(std::path::Path::new(file_path.unwrap_or_default()));
+            let wd = ctx.working_dir.as_deref();
+            anyhow::ensure!(
+                file_path.is_some() && super::sandbox::write_contained(&ctx.session_id, wd, &path),
+                "sandbox_required_uncontained: '{}' is outside the working dir and write roots",
+                path.display()
+            );
+        }
         // Explicit file-tool paths obey session roots; no roots means no change.
         // The admitted working directory stays writable.
-        if let Some(path) = input.get("file_path").and_then(Value::as_str)
+        if let Some(path) = file_path
             && matches!(name, "read" | "write" | "edit")
         {
             let path = ctx.resolve_path(std::path::Path::new(path));

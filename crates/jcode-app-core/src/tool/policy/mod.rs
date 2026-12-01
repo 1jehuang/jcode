@@ -8,6 +8,7 @@
 //! ├── crates/jcode-app-core/src/tool/policy/grant_store.rs
 //! ├── crates/jcode-app-core/src/tool/policy/management.rs
 //! ├── crates/jcode-app-core/src/tool/policy/roots.rs
+//! ├── crates/jcode-app-core/src/tool/policy/sandbox.rs
 //! ├── crates/jcode-app-core/src/tool/policy/session.rs
 //! ├── crates/jcode-app-core/src/tool/policy/tests.rs
 //! ├── external: anyhow [runtime]
@@ -33,6 +34,7 @@ mod management;
 // Stage/commit/inherit have no production caller until /add-dir (phase 10).
 #[cfg_attr(not(test), allow(dead_code))]
 mod roots;
+pub(crate) mod sandbox;
 pub(crate) use management::McpManagementAction;
 mod session;
 pub(super) use session::session_tool_policy;
@@ -110,7 +112,7 @@ pub fn ensure_provider_execution_supported(
                     && p.disabled_tools.is_empty()
                     && p.additional_allowlists.is_empty()
                     && p.grant.as_ref().is_none_or(|grant| !grant.is_restrictive()))
-                && roots::roots_revision(session) == 0),
+                && !sandbox::required(session)),
         "unsupported_policy_enforcement: provider-owned tools cannot enforce this session policy"
     );
     Ok(())
