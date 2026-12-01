@@ -33,6 +33,16 @@ pub const DISABLE_HOOKS_SETTINGS: &str = r#"{"disableAllHooks":true}"#;
 pub const DENY_CLAUDE_PEERS_SETTINGS: &str =
     r#"{"deniedMcpServers":[{"serverName":"claude-peers"}]}"#;
 
+/// Claude Code 2.1 offers its todo tools only to models on its legacy list, so
+/// a Claude 5 session has none, while jcode withholds its own `todo` as a
+/// duplicate. Opt back in to TodoWrite (not the incremental Task tools), whose
+/// full-list input the ACP adapter turns into a plan. Inherited or instance
+/// settings win.
+pub const TODO_TOOL_ENV: &[(&str, &str)] = &[
+    ("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"),
+    ("CLAUDE_CODE_ENABLE_TASKS", "0"),
+];
+
 /// `--mcp-config` value that declares the in-process `jcode` SDK MCP server.
 pub const JCODE_SDK_MCP_CONFIG: &str = r#"{"mcpServers":{"jcode":{"type":"sdk","name":"jcode"}}}"#;
 
