@@ -92,14 +92,14 @@
       "rereview_trigger": "Any new shared fixture, any source byte change or 2026-12-08, whichever comes first."
     },
     "crates/jcode-app-core/src/tool/mod.rs": {
-      "owner": "phase00-crate-jcode-app-core", "reviewer": "root coordinator kitten", "reviewed": "2026-12-01", "expires": "2026-12-08", "disposition": "bounded-exception", "max_lines": 1778,
-      "sha256": "5d4881907cc534b1dde91329f68f4f7a71b26745f64f02ba54ce2914e742fc7d",
+      "owner": "phase00-crate-jcode-app-core", "reviewer": "root coordinator kitten", "reviewed": "2026-12-01", "expires": "2026-12-08", "disposition": "bounded-exception", "max_lines": 1803,
+      "sha256": "c089e15e727c4652717fb2d7c3df035373ccd994733d3dc5ab476fca2f0420b2",
       "responsibilities": "Tool trait and Registry construction, the execute dispatch path with context-overflow and withheld-output guards, MCP alias/identity indexing and refresh, and selfdev/ambient registration. The P2 slice deleted about 60 lines of duplicated allow/deny checks and routed them through SessionToolPolicy; it added only the generated header.",
       "caller_effect_paths": "Agent turns, batch, deferred MCP, SDK callbacks and remote execution all enter Registry::execute, which calls admit_session_action before any tool runs.",
       "state_authority": "Registry owns the tool map and MCP policy index; session ceilings, grants and planning mode live in tool/policy.",
       "interfaces": "Registry, Tool, ToolContext and ToolOutput public API used across app-core, TUI and SDK.",
       "destinations": "Move MCP index/refresh/registration (about 1150-1680) to tool/registry_mcp.rs, the output-size and withheld-call guards to tool/output_guard.rs, and base_tools construction to tool/registry_builtin.rs, each at most 500 lines, leaving execute and the trait here.",
-      "checks": "tool::policy tests (18) and the registry_execute policy tests pass on these bytes. Re-review 2026-12-01 (root): PR #28 added an awaited client_approval::admit before the final admit_session_action, which still runs with no await before dispatch; wave 4 added pub mod feedback and mod skill_generation. No new dispatch path.",
+      "checks": "tool::policy tests (18) and the registry_execute policy tests pass on these bytes. Re-review 2026-12-01 (root): PR #28 added an awaited client_approval::admit before the final admit_session_action, which still runs with no await before dispatch; wave 4 added pub mod feedback and mod skill_generation. No new dispatch path. Upstream PR #18 then added Registry::rebind_mcp_session and a test-only MCP installer, MCP lifecycle helpers outside dispatch.",
       "migration": "Extract MCP registry first because it has its own allow-list tests, then the output guard, keeping public paths re-exported from tool/mod.rs.",
       "rollback": "Revert the policy delegation commit; SessionToolPolicy methods are additive.",
       "alternatives": "Splitting the registry inside the policy slice would mix a large move with an admission change on the security path.",
