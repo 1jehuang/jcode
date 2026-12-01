@@ -194,7 +194,9 @@ impl Provider for ByokTenantProvider {
                     ContentBlock::Text { text, .. } if !text.is_empty() => {
                         blocks.push(serde_json::json!({"type": "text", "text": text}));
                     }
-                    ContentBlock::ToolUse { id, name, input, .. } => {
+                    ContentBlock::ToolUse {
+                        id, name, input, ..
+                    } => {
                         blocks.push(serde_json::json!({
                             "type": "tool_use",
                             "id": id,
@@ -547,7 +549,10 @@ mod tests {
         let mut resp = String::new();
         sock.read_to_string(&mut resp).await.unwrap();
 
-        assert!(resp.contains("200 OK"), "unexpected gateway response: {resp}");
+        assert!(
+            resp.contains("200 OK"),
+            "unexpected gateway response: {resp}"
+        );
         assert!(
             resp.contains("done after"),
             "expected agent reply in response: {resp}"
@@ -654,8 +659,9 @@ mod tests {
         let wa = tokio::spawn({
             let gw_addr = gw_addr.clone();
             async move {
-                let _ = remote_exec::connect_worker_to_gateway(&gw_addr, "s-shared", &ga, Some(&pa))
-                    .await;
+                let _ =
+                    remote_exec::connect_worker_to_gateway(&gw_addr, "s-shared", &ga, Some(&pa))
+                        .await;
             }
         });
         let wb = tokio::spawn(async move {
@@ -703,9 +709,15 @@ mod tests {
             ),
         );
 
-        assert!(resp_a.contains("200 OK") && resp_a.contains("ok-tenant-alpha"), "{resp_a}");
+        assert!(
+            resp_a.contains("200 OK") && resp_a.contains("ok-tenant-alpha"),
+            "{resp_a}"
+        );
         assert!(!resp_a.contains("tenant-beta"), "{resp_a}");
-        assert!(resp_b.contains("200 OK") && resp_b.contains("ok-tenant-beta"), "{resp_b}");
+        assert!(
+            resp_b.contains("200 OK") && resp_b.contains("ok-tenant-beta"),
+            "{resp_b}"
+        );
         assert!(!resp_b.contains("tenant-alpha"), "{resp_b}");
 
         assert_eq!(

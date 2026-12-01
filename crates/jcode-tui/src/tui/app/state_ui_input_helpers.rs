@@ -158,10 +158,7 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
         "/skills",
         "Show loaded skills and jcode-endorsed recommendations",
     ),
-    RegisteredCommand::public(
-        "/id",
-        "Show and copy server, client, and session ID info",
-    ),
+    RegisteredCommand::public("/id", "Show and copy server, client, and session ID info"),
     RegisteredCommand::public("/version", "Show current version"),
     RegisteredCommand::public("/changelog", "Show recent changes in this build"),
     RegisteredCommand::public("/info", "Show session info and tokens"),
@@ -212,7 +209,10 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
         "/update-rehearsal",
         "Self-dev: run the real updater against a fake local release in a sandbox (Alt+Shift+U)",
     ),
-    RegisteredCommand::public("/resume", "Open session picker"),
+    RegisteredCommand::public(
+        "/resume",
+        "Open session picker (/resume <search> to filter)",
+    ),
     RegisteredCommand::public("/sessions", "Alias for /resume"),
     RegisteredCommand::public("/session", "Alias for /resume"),
     RegisteredCommand::public("/active", "Manage live sessions (working vs ready)"),
