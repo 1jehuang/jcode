@@ -250,6 +250,8 @@ mod control_edge_tests;
 #[cfg(test)]
 mod control_tests;
 #[cfg(test)]
+mod event_mapper_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod turn_envelope_tests;

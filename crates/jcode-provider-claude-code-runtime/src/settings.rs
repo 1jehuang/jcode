@@ -33,6 +33,16 @@ pub const DISABLE_HOOKS_SETTINGS: &str = r#"{"disableAllHooks":true}"#;
 pub const DENY_CLAUDE_PEERS_SETTINGS: &str =
     r#"{"deniedMcpServers":[{"serverName":"claude-peers"}]}"#;
 
+/// Claude Code 2.1 offers its todo tools only to models on its legacy list, so
+/// a Claude 5 session has none, while jcode withholds its own `todo` as a
+/// duplicate. Opt back in to TodoWrite (not the incremental Task tools), whose
+/// full-list input the ACP adapter turns into a plan. Inherited or instance
+/// settings win.
+pub const TODO_TOOL_ENV: &[(&str, &str)] = &[
+    ("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"),
+    ("CLAUDE_CODE_ENABLE_TASKS", "0"),
+];
+
 /// `--mcp-config` value that declares the in-process `jcode` SDK MCP server.
 pub const JCODE_SDK_MCP_CONFIG: &str = r#"{"mcpServers":{"jcode":{"type":"sdk","name":"jcode"}}}"#;
 
@@ -178,6 +188,16 @@ pub fn build_argv(spec: &SpawnSpec) -> Vec<String> {
         .any(|arg| arg == "--autocompact" || arg.starts_with("--autocompact="))
     {
         argv.push("--autocompact=300000".into());
+    }
+
+    // Unset, a stream-json child leaves Claude 5 thinking blocks empty, so
+    // jcode (and ACP clients) would get no reasoning text.
+    if !spec
+        .launch_args
+        .iter()
+        .any(|arg| arg == "--thinking-display" || arg.starts_with("--thinking-display="))
+    {
+        argv.push("--thinking-display=summarized".into());
     }
 
     if let Some(effort) = spec.effort.as_deref().and_then(map_effort) {
@@ -528,6 +548,7 @@ mod tests {
                 "--model",
                 "claude-opus-5-5",
                 "--autocompact=300000",
+                "--thinking-display=summarized",
                 "--permission-mode",
                 "default",
                 "--session-id=abc",
@@ -555,6 +576,17 @@ mod tests {
             s.launch_args = parse_launch_args(args);
             let argv = build_argv(&s);
             assert!(!argv.contains(&"--autocompact=300000".to_string()));
+            assert!(argv.ends_with(&s.launch_args));
+        }
+    }
+
+    #[test]
+    fn explicit_thinking_display_launch_args_override_the_default() {
+        for args in ["--thinking-display omitted", "--thinking-display=omitted"] {
+            let mut s = spec(SessionStart::New("x".into()));
+            s.launch_args = parse_launch_args(args);
+            let argv = build_argv(&s);
+            assert!(!argv.contains(&"--thinking-display=summarized".to_string()));
             assert!(argv.ends_with(&s.launch_args));
         }
     }
