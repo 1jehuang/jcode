@@ -605,3 +605,5 @@ fn account_usage_maps_to_usage_windows() {
 
 #[path = "jcode_ext_idle_tests.rs"]
 mod idle;
+#[path = "jcode_ext_subagent_tests.rs"]
+mod subagents;
