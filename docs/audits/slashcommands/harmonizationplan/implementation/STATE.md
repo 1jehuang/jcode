@@ -29,14 +29,16 @@ Only root stages, commits and pushes. All workers share this checkout. Preserve 
 
 Wave-2 validation (2026-12-01): full `jcode-app-core --lib` ran 2519 passed, 5 failed, 43 ignored. Four failures pass alone (cross-test env interference: `explicit_model_and_effort_on_empty_session_survive_reload_resume`, `resume_all_does_not_bypass_pending_usage_limit_reset`, `busy_agent_checkpoint_never_waits_and_idle_index_stays_reserved`, `transformed_inspection_cannot_become_memory_mutation`). `system_prompt_socket_creation_attach_resume_fork_and_no_leaking` fails alone with "still has a runtime owner" from `server/session_manager.rs`, outside every harmonization lane; baseline check at `ba3050323c` pending. Architecture unit tests 25 pass; repository-wide M1 debt is 3059 header, 3088 record and 817 extraction items.
 
-| Lane | Worker | Exclusive scope |
+| Lane (wave 3, spawned 2026-12-01) | Worker | Exclusive scope |
 | --- | --- | --- |
-| P2 completion (done, `3798eac8ea`) | `session_dromedary_1796113774226_1c5a75f844795684` | Fix the 3 failing tests (root decisions: keep fail-closed drop and attenuating successors; SDK custom callbacks pass their own owner's `enabled` overlay), the SDK test hang, then wire the one-use grant store into admission |
-| WR adapter | `session_hog_1796113785661_43253140628bf03b` | App-core workflow adapter; ambient scheduler as first consumer; one Cargo.toml path dependency |
-| E2 native sources | `session_kitten_1796113794474_fbd3e1c1aa4edbb8` | Native skills through extension_runtime generations; vendor tool-name mapping; MCP prompts if time remains |
-| S2 compaction | `session_poodle_1796113802518_69feb8d9d2427f9e` | S2 task 6: typed compaction and request-budget service |
-| U2 auth | `session_hare_1796113811410_88243646c678a6b5` | U2 task 6: transactional login/logout/account control with isolated credential fixtures |
-| Root | `kitten` | Manifests, ledger, extraction decisions, `jcode-base/src/lib.rs`, `tool/mod.rs` hash, Cargo queue, commits |
+| P03-03 plan approval | `session_guppy_1796115403211_404b3e126de54987` | `tool/policy/approval.rs` and tests; plan version/digest lifecycle; first production caller of `GrantStore::issue`; no client wiring |
+| P03-05 access roots | `session_hatchling_1796115427176_ff1c9afe83343a0f` | `tool/policy/roots.rs` and tests; staged/committed directory transition with identity recheck; opt-in guard hook |
+| E2 partial publication and native refresh | `session_calf_1796115438477_97d38aa7333aac18` | `jcode-base/src/extension_runtime/`; per-contribution blocking; last-good native generation |
+| Root | `kitten` | Manifests, ledger, extraction decisions, shared exports, Cargo queue, commits |
+
+Wave 3 integrated on `origin/master` `5d330e295`: E2 partial publication `344b07f40`, P03-03 approval and P03-05 roots `2a9211f6e`, then provider-owned tools refused while a session has roots. `tool::bash` + `tool::policy` 91 of 91 pass single-threaded; two bash failures seen in a parallel run (`bash_executes_with_null_optional_arguments`, `indirect_dispatch_paths_cannot_bypass_the_gate`) are `HOME` env interference, not code faults. Wave-3 workers ended with the daemon disconnect.
+
+All wave-2 workers finished and were stopped. Held back from wave 3: TUI `/feedback` and `/compact` routing (`jcode-tui/src/tui/app/commands.rs`, 3658 lines without header or exception) and the app-core skill-refresh caller (`agent.rs`, `skill.rs`, also ungoverned large files). Both are phase-10 client adoption and need a full-inspection extraction decision first. P03-04 real sandbox backends and M1 strict closure remain open.
 
 Workers may inspect/edit but must not run Cargo, stage, commit, push or spawn workers without root authorization. Root must await all workers before handback.
 

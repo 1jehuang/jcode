@@ -109,7 +109,8 @@ pub fn ensure_provider_execution_supported(
                 && super::session_tool_policy(session).is_none_or(|p| p.allowed_tools.is_none()
                     && p.disabled_tools.is_empty()
                     && p.additional_allowlists.is_empty()
-                    && p.grant.as_ref().is_none_or(|grant| !grant.is_restrictive()))),
+                    && p.grant.as_ref().is_none_or(|grant| !grant.is_restrictive()))
+                && roots::roots_revision(session) == 0),
         "unsupported_policy_enforcement: provider-owned tools cannot enforce this session policy"
     );
     Ok(())

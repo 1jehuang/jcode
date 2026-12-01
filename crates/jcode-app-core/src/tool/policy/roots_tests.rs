@@ -186,6 +186,10 @@ fn only_intended_session_and_children_inherit() {
     let empty = sid("empty");
     inherit(&parent, &empty, &[]);
     assert_eq!(roots_allow(&empty, &ca, false), Some(false));
+    // Provider-owned tools cannot honour roots, so such providers are refused.
+    let ensure = super::super::ensure_provider_execution_supported;
+    assert!(ensure(&empty, true, true).is_err());
+    assert!(ensure(&other, true, true).is_ok());
     for s in [parent, child, grandchild, empty] {
         clear_roots(&s);
     }
