@@ -192,10 +192,14 @@ fn prompt_response_omits_unreported_usage_and_cache_fields() {
 }
 
 #[test]
-fn initialize_standard_omits_jcode_meta() {
+fn initialize_standard_announces_only_opt_in_extensions() {
     let result = initialize_result(&json!({"protocolVersion": 1}), AcpProfile::Standard);
     assert_eq!(result["protocolVersion"], 1);
-    assert!(result["agentCapabilities"].get("_meta").is_none());
+    let jcode = &result["agentCapabilities"]["_meta"]["jcode"];
+    assert_eq!(
+        jcode["extensions"],
+        json!(["steer", "subagents", "background_tasks", "usage"])
+    );
     assert_eq!(result["agentCapabilities"]["loadSession"], true);
 }
 

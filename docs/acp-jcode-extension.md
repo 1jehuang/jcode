@@ -375,8 +375,9 @@ The same payload is used for the notification and for the request's result:
 
 When it is sent:
 
-- The notification is sent after every `session/prompt` ends, whether it
-  succeeded or failed.
+- The notification is sent after every `session/prompt` that ran a model
+  turn ends, whether it succeeded or failed. Slash-command prompts that only
+  ran a jcode command do not send it.
 - The request `_jcode/account_usage` (params `{}`, or `{sessionId}`) returns the
   same payload on demand, for a status probe or when the panel opens.
 

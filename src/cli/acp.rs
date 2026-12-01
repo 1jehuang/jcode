@@ -32,6 +32,7 @@ use model_state::apply_model_catalog;
 mod turn_state;
 use turn_state::*;
 mod event_mapper;
+mod jcode_ext;
 use event_mapper::EventMapper;
 pub(crate) use event_mapper::tool_kind;
 mod output;
@@ -160,6 +161,7 @@ struct DaemonSession {
     ui_state: Mutex<SessionUiState>,
     working_dir: Option<PathBuf>,
     active_skill: Mutex<Option<String>>,
+    ext: jcode_ext::SessionExt,
 }
 #[derive(Clone, Debug, Default)]
 struct SessionUiState {
@@ -178,6 +180,8 @@ struct AcpRuntime {
     provider_choice: ProviderChoice,
     model: Option<String>,
     provider_profile: Option<String>,
+    /// `_jcode/*` extensions the client opted into at `initialize`.
+    jcode_ext: Arc<std::sync::OnceLock<Vec<String>>>,
 }
 impl AcpRuntime {
     fn new(
@@ -193,6 +197,7 @@ impl AcpRuntime {
             provider_choice,
             model,
             provider_profile,
+            jcode_ext: Arc::default(),
         }
     }
     async fn run(self) -> Result<()> {
@@ -249,6 +254,8 @@ mod control_dispatch_tests;
 mod control_edge_tests;
 #[cfg(test)]
 mod control_tests;
+#[cfg(test)]
+mod jcode_ext_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
