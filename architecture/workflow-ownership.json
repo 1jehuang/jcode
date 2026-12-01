@@ -1,4 +1,65 @@
 {"version":1,"files":{
+"crates/jcode-app-core/src/session_commands/mod.rs":{"owner":"phase04-session","kind":"first-party","role":"typed session metadata command facade","build_identity":"jcode-app-core","reusable":true,"purpose":"Expose four structured bookmark and title metadata descriptors without migrating legacy aliases or clients.","invariants":"Descriptors are internal, caller admission remains required, and this facade performs no independent authorization or persistence.","public_api":["metadata_descriptors","metadata_catalog","execute_metadata","metadata_revision"],"tests":["crates/jcode-app-core/src/session_commands/tests.rs"],"registrations":["lib.rs pub mod session_commands"],"outbound":[{"target":"crates/jcode-app-core/src/session_commands/metadata.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod metadata and public exports"},{"target":"crates/jcode-app-core/src/session_commands/tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) mod tests"},{"target":"crates/jcode-protocol/src/command/mod.rs","kind":"static","usage":"runtime","evidence":"typed descriptors, invocation and outcomes"}]},
+"crates/jcode-app-core/src/session_commands/metadata.rs":{"owner":"phase04-session","kind":"first-party","role":"session metadata command admission and persistence","build_identity":"jcode-app-core","reusable":true,"purpose":"Validate typed session metadata invocations against explicit trusted caller context and persist bookmark/title changes.","invariants":"The caller supplies authenticated ownership and holds the live session lock; expected digest binds current relevant metadata but is not durable CAS or monotonic revision; receipts disclose non-durable commit and maintenance warnings truthfully.","public_api":["MetadataAuthorityContext","execute_metadata","metadata_revision"],"tests":["crates/jcode-app-core/src/session_commands/tests.rs"],"registrations":[],"outbound":[{"target":"crates/jcode-app-core/src/session_commands/mod.rs","kind":"static","usage":"runtime","evidence":"command IDs, capability and descriptor contracts"},{"target":"crates/jcode-base/src/session.rs","kind":"static","usage":"runtime","evidence":"persisted bookmark and title methods"},{"target":"crates/jcode-base/src/session/metadata.rs","kind":"static","usage":"runtime","evidence":"truthful metadata commit outcome"},{"target":"crates/jcode-protocol/src/command/mod.rs","kind":"static","usage":"runtime","evidence":"validate invocation and typed result receipts"},{"target":"external: sha2","kind":"static","usage":"runtime","evidence":"metadata revision digest"},{"target":"external: serde_json","kind":"static","usage":"runtime","evidence":"canonical metadata serialization"}]},
+"crates/jcode-app-core/src/session_commands/tests.rs":{"owner":"phase04-session","kind":"first-party","role":"session metadata persistence acceptance fixtures","build_identity":"jcode-app-core","reusable":false,"purpose":"Exercise authorization, scope, revision mismatch, restored metadata, failed writes and committed maintenance warnings against isolated storage.","invariants":"Tests use isolated HOME and JCODE_TEST_SESSION and never inspect normal session data.","public_api":[],"tests":["crates/jcode-app-core/src/session_commands/tests.rs"],"registrations":["session_commands/mod.rs cfg(test) mod tests"],"outbound":[{"target":"crates/jcode-app-core/src/session_commands/metadata.rs","kind":"static","usage":"test","evidence":"actual admission and persistence handler"},{"target":"crates/jcode-app-core/src/session_commands/mod.rs","kind":"static","usage":"test","evidence":"descriptors and command IDs"},{"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"test","evidence":"isolated environment locking"},{"target":"crates/jcode-base/src/session.rs","kind":"static","usage":"test","evidence":"real session save and restore"},{"target":"external: tempfile","kind":"static","usage":"test","evidence":"isolated home"},{"target":"external: std","kind":"static","usage":"test","evidence":"test environment guard"}]},
+"crates/jcode-workflow-store/src/lib.rs":{
+"owner":"phase05-workflows","kind":"first-party","role":"durable workflow storage contracts and facade","build_identity":"jcode-workflow-store","reusable":true,
+"purpose":"Expose path-explicit transactional workflow storage with scoped records, bounded payloads and opaque claim fences.",
+"invariants":"The store performs no execution or network effects; trusted callers supply scope and clock, and pending cancellation is distinct from confirmed teardown.",
+"public_api":["WorkflowStore","Scope","Snapshot","Claim","Completion","EffectEntry","EffectStatus","types"],"tests":["crates/jcode-workflow-store/src/tests.rs"],"registrations":["Cargo.toml workspace member crates/jcode-workflow-store"],
+"outbound":[
+{"target":"crates/jcode-workflow-store/src/repository.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod repository and WorkflowStore export"},
+{"target":"crates/jcode-workflow-store/src/effects.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod effects and effect entry exports"},
+{"target":"crates/jcode-workflow-store/src/tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) mod tests"},
+{"target":"crates/jcode-workflow-types/src/lib.rs","kind":"static","usage":"runtime","evidence":"public types reexport and WorkflowRecord validation"},
+{"target":"external: anyhow","kind":"macro","usage":"runtime","evidence":"bounded record validation errors"},
+{"target":"external: chrono","kind":"static","usage":"runtime","evidence":"trusted host timestamps and lease bounds"},
+{"target":"external: serde","kind":"static","usage":"runtime","evidence":"snapshot serialization"},
+{"target":"external: serde_json","kind":"static","usage":"runtime","evidence":"bounded stored JSON encoding and decoding"}
+]},
+"crates/jcode-workflow-store/src/repository.rs":{
+"owner":"phase05-workflows","kind":"first-party","role":"transactional workflow state, claims and event outbox","build_identity":"jcode-workflow-store","reusable":true,
+"purpose":"Persist workflow transitions and outbox events together while fencing expired, replaced and cancelled claims.",
+"invariants":"SQLite transactions commit state and event together; private files reject final symlinks and unsupported schemas; callers must protect parent directories and provide a trusted clock.",
+"public_api":["WorkflowStore::open","create","get","ready","claim","start","renew","complete","cancel","acknowledge_cancel","pending_events","acknowledge"],"tests":["crates/jcode-workflow-store/src/tests.rs"],"registrations":[],
+"outbound":[
+{"target":"crates/jcode-workflow-store/src/lib.rs","kind":"static","usage":"runtime","evidence":"Scope, Snapshot, Claim, Completion and record validators"},
+{"target":"crates/jcode-workflow-types/src/lib.rs","kind":"static","usage":"runtime","evidence":"WorkflowRecord, WorkflowEvent, state and cancellation contracts"},
+{"target":"external: anyhow","kind":"macro","usage":"runtime","evidence":"transaction and fencing errors"},
+{"target":"external: rusqlite","kind":"static","usage":"runtime","evidence":"SQLite immediate transactions, WAL, full synchronous writes and NOFOLLOW open"},
+{"target":"external: chrono","kind":"static","usage":"runtime","evidence":"claim and event timestamps"},
+{"target":"external: uuid","kind":"static","usage":"runtime","evidence":"unpredictable attempt, claim and event identities"},
+{"target":"external: std","kind":"static","usage":"runtime","evidence":"explicit paths, private file creation and busy timeout"},
+{"target":"external: libc","kind":"conditional","usage":"runtime","evidence":"Unix O_NOFOLLOW open flag"}
+]},
+"crates/jcode-workflow-store/src/effects.rs":{
+"owner":"phase05-workflows","kind":"first-party","role":"attempt-bound immutable effect ledger","build_identity":"jcode-workflow-store","reusable":true,
+"purpose":"Persist immutable effect identity before single dispatch exposure and require reconciliation after uncertain outcomes.",
+"invariants":"Exposing an intent commits uncertainty first; replacement attempts cannot directly settle prior effects and resolved receipts cannot be rebound.",
+"public_api":["EffectEntry","EffectStatus","prepare_effect","expose_effect","effect","settle_effect","reconcile_effect"],"tests":["crates/jcode-workflow-store/src/tests.rs"],"registrations":[],
+"outbound":[
+{"target":"crates/jcode-workflow-store/src/lib.rs","kind":"static","usage":"runtime","evidence":"Scope, Claim, Snapshot and bounded serialization helpers"},
+{"target":"crates/jcode-workflow-store/src/repository.rs","kind":"static","usage":"runtime","evidence":"WorkflowStore and transactional load/fence helpers"},
+{"target":"crates/jcode-workflow-types/src/lib.rs","kind":"static","usage":"runtime","evidence":"EffectIntent and EffectOutcome contracts"},
+{"target":"external: rusqlite","kind":"static","usage":"runtime","evidence":"effect ledger immediate transactions and queries"},
+{"target":"external: anyhow","kind":"macro","usage":"runtime","evidence":"fail-closed effect identity and state errors"},
+{"target":"external: chrono","kind":"static","usage":"runtime","evidence":"trusted timestamp in effect fence admission"}
+]},
+"crates/jcode-workflow-store/src/tests.rs":{
+"owner":"phase05-workflows","kind":"first-party","role":"real SQLite recovery, fencing and fault fixtures","build_identity":"jcode-workflow-store","reusable":false,
+"purpose":"Exercise durable reopen, stale writers, cancellation races, effect reconciliation, schema rejection and transaction rollback.",
+"invariants":"Tests own disposable database paths and perform no real external effects or user-history writes.",
+"public_api":[],"tests":["crates/jcode-workflow-store/src/tests.rs"],"registrations":[],
+"outbound":[
+{"target":"crates/jcode-workflow-store/src/lib.rs","kind":"static","usage":"test","evidence":"Scope, Claim and snapshot fixtures"},
+{"target":"crates/jcode-workflow-store/src/repository.rs","kind":"static","usage":"test","evidence":"real WorkflowStore transitions and failure injection"},
+{"target":"crates/jcode-workflow-store/src/effects.rs","kind":"static","usage":"test","evidence":"effect identity and recovery fixtures"},
+{"target":"crates/jcode-workflow-types/src/lib.rs","kind":"static","usage":"test","evidence":"state, cancellation and effect contracts"},
+{"target":"external: tempfile","kind":"static","usage":"test","evidence":"isolated database directories"},
+{"target":"external: chrono","kind":"static","usage":"test","evidence":"expiry and trusted clock fixtures"},
+{"target":"external: rusqlite","kind":"static","usage":"test","evidence":"schema corruption and injected journal failure"},
+{"target":"external: std","kind":"static","usage":"test","evidence":"file corruption, permission and symlink fixtures"}
+]},
 "crates/jcode-app-core/src/tool/ambient/session_registry.rs":{"owner":"actual05-workflows","kind":"first-party","role":"ambient session permission admission","build_identity":"jcode-app-core","reusable":true,"purpose":"Own ambient session registration and admission to ambient-only permission workflows.","invariants":"Registration is process-local; poisoned registry locks deny admission and public registration behavior remains unchanged.","public_api":["register_ambient_session","unregister_ambient_session","ensure_ambient_session"],"tests":["crates/jcode-app-core/src/tool/ambient/tests.rs"],"registrations":["tool/ambient.rs mod session_registry"],"outbound":[{"target":"crates/jcode-app-core/src/tool/mod.rs","kind":"static","usage":"runtime","evidence":"ToolContext session identity"},{"target":"external: anyhow","kind":"macro","usage":"runtime","evidence":"fail-closed ambient admission rejection"},{"target":"external: std","kind":"static","usage":"runtime","evidence":"OnceLock Mutex HashSet process-local registration"}]},
 
 "crates/jcode-app-core/src/ambient/delivery_types.rs":{"owner":"actual05-workflows","kind":"first-party","role":"serialized delivery journal contracts","build_identity":"jcode-app-core","reusable":true,"purpose":"Define the serialized scheduled delivery journal data contract below its services.","invariants":"Preserve flattened legacy item fields, default pending state and exact tagged state serde; perform no I/O or journal mutations.","public_api":["DeliveryState","DeliveryRecord"],"tests":["crates/jcode-app-core/src/ambient/delivery_types.rs"],"registrations":["ambient.rs mod delivery_types"],"outbound":[{"target":"crates/jcode-app-core/src/ambient.rs","kind":"static","usage":"runtime","evidence":"ScheduledItem flattened record contract"},{"target":"external: chrono","kind":"static","usage":"runtime","evidence":"UTC receipt and retry timestamps"},{"target":"external: serde","kind":"macro","usage":"runtime","evidence":"tagged state and flattened record derives"},{"target":"external: serde_json","kind":"static","usage":"test","evidence":"inline exact serde and legacy record fixtures"}]},

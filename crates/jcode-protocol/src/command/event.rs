@@ -1,4 +1,4 @@
-//! Purpose: validate operation replay ordering, recovery snapshots, authority binding and terminal receipts.
+//! Purpose: Validate operation replay ordering, recovery snapshots, authority binding and terminal receipts.
 //! Invariants: Event cursors increase strictly; snapshots bind exact authority/operation/cursor and terminal results cannot repeat.
 //! Outbound module/file tree:
 //! crates/jcode-protocol/src/command/event.rs

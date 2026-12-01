@@ -11,8 +11,8 @@ Only root stages, commits and pushes. All workers share this checkout. Preserve 
 | K2 command catalog, typed DTOs, operation recovery | `be5501ff4c` | Protocol command tests passed; no universal client dispatch or durable executor |
 | P2 policy grants and admission | `be5501ff4c` | App-core policy tests passed; in-memory ceilings only, no persisted approval or OS sandbox |
 | S2 transcript snapshot | `be5501ff4c` | Base transcript tests passed; no transactional lifecycle/context/checkpoint service |
-| S1 session ports | pending root integration | In-memory snapshot/CAS contract only; no persistence adapter |
-| E2 inert import staging | `be5501ff4c` | Import staging tests passed; no activation, trust commit or execution |
+| S1 session ports | replacement pending validation | Prior file-tree CAS placeholder replaced by owning-host session references, detached snapshot metadata, transition/delivery receipts and context/summary DTOs. No durable owner or persistence adapter |
+| E2 inert import staging | `be5501ff4c` | Import staging tests passed; captured Skill preparation adapter now pending validation, no activation, trust commit or execution |
 | W1 workflow ports | `0ca5b7eb58` | Workflow crate tests passed; no executor, timer, persistence or delivery |
 | A1 artifact ports | `40ae36f0f1` | Artifact port test passed; no ACL enforcement, hosted storage or publication |
 | C1 connection services | `40ae36f0f1` | Four protocol service tests passed; no credential resolver, hosted adapter or companion consumer |
@@ -34,11 +34,11 @@ Workers may inspect/edit but must not run Cargo, stage, commit, push or spawn wo
 - Preserve existing command semantics until phase10 all-client adoption. Native entries remain migration-pending until actual domain bindings exist.
 - Credentials and personal provider registrations stay out of tracked files. Synthetic sessions require dedicated JCODE_HOME, unique socket and JCODE_TEST_SESSION=1. Do not restart the user's shared daemon or change launcher during isolated checks.
 - Use configured Git identity. Scan outgoing commits with Gitleaks and retain the pre-push hook. Never force-push or merge unrelated branches merely to clear divergence.
-- T3 orchestration tools discovery again returned no tools and terminal bridge env is absent. Native same-provider swarm is available.
+- T3 orchestration discovery on 2026-12-01 returned no tools and terminal bridge env is absent. Native same-provider swarm is available. Active root scopes remain architecture metadata, shared exports/manifests, validation and commits.
 
 ## Repository integration
 
-At resumption the checkout was clean. `master` is 471 commits ahead and 465 behind `origin/master`, with multiple merge bases. `origin` is `https://github.com/SiavZ/jcode.git`, `upstream` is `https://github.com/1jehuang/jcode.git`. `git ls-remote origin HEAD` now succeeds and reports `af86361929287b48c2a2b199885ec201ba886b11`. Remote reachability is restored. Safe publication still requires handling branch divergence without force or unrelated integration.
+At 2026-12-01 resumption the checkout contained interrupted protocol service ownership edits. After fetch, `master` is 478 commits ahead and 465 behind `origin/master`, with multiple merge bases. `origin` is `https://github.com/SiavZ/jcode.git`, `upstream` is `https://github.com/1jehuang/jcode.git`. `git ls-remote origin HEAD` now succeeds and reports `af86361929287b48c2a2b199885ec201ba886b11`. Remote reachability is restored. Safe publication still requires handling branch divergence without force or unrelated integration.
 
 ## Prior validated work
 
@@ -49,9 +49,9 @@ The full base suite reported 2,839 passes and 7 unrelated environment-sensitive 
 ## Current implementation and validation queue
 
 1. Root integrates completed bounded contract slices and keeps their limitations explicit.
-2. Advance dependency-ready S1 session snapshot/mutation ports and E1 immutable contribution/invocation preparation ports.
-3. Continue dependency-aware domain implementation, with real effects and persistence owned by their domain lanes.
-4. Run architecture/header closure checks and package validation after each integrated slice.
+2. Validate replacement S1 contracts and captured Skill invocation adapter. Source files and reviewed ownership are integrated in the working tree. `cargo test --locked -p jcode-protocol --lib` passed 145 tests, 1 ignored, on 2026-12-01.
+3. On 2026-12-01, root moved the implementation to the standalone `crates/jcode-workflow-store/` crate. Its real-file SQLite transactions, fencing, event/outbox and effect recovery passed 10 focused tests; this remains storage infrastructure, not a running workflow executor or production runtime.
+4. S1 session ports passed 10 focused contract tests. Captured Skill preparation passed 6 app-core extension port tests. The standalone workflow store passed 10 tests. Typed bookmark/title command service passed 5 isolated storage tests. These are bounded implementations and remain separate from daemon authorization, dispatch, native promotion, client migration and end-to-end production acceptance. The plan-link validator checked 1,274 local links with no errors or warnings; architecture tests passed 22 cases after header and ownership corrections.
 5. Commit scoped milestones, run the configured secret scan, and attempt publication only after handling branch divergence safely.
 6. Continue remaining plan milestones and complete real acceptance before any production completion claim.
 

@@ -1,4 +1,4 @@
-//! Purpose: immutable validated command catalog and safe public help and callability projections.
+//! Purpose: Describe an immutable validated command catalog and safe public help and callability projections.
 //! Invariants: Catalog construction rejects ambiguous spellings and invalid grammar; availability never authorizes effects and migration-only commands remain uncallable.
 //! Outbound module/file tree:
 //! crates/jcode-protocol/src/command/catalog.rs
@@ -8,8 +8,7 @@
 //! crates/jcode-protocol/src/command/catalog.rs
 //! ├── crates/jcode-protocol/src/command/mod.rs
 //! ├── crates/jcode-protocol/src/command/parse.rs
-//! ├── crates/jcode-protocol/src/command/tests.rs
-//! └── crates/jcode-protocol/src/command/validate.rs
+//! └── crates/jcode-protocol/src/command/tests.rs
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 

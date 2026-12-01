@@ -1,18 +1,21 @@
-//! Purpose: inert extension contribution identity, capability declarations, and invocation preparation ports.
-//! Invariants: validation is structural and side-effect free. These values do not discover
-//! files, authenticate sources, grant capabilities, execute commands, contact a remote host,
-//! or authorize model, fork, filesystem, network, or process effects. Consumers must perform
-//! admission and authorization separately.
+//! Purpose: Validate captured contribution identities, capability declarations and prepared invocation consistency without effects.
+//! Invariants: Content identities and declared capabilities never grant trust or execution authority; preparation remains inert.
 //! Outbound module/file tree:
 //! crates/jcode-base/src/extension_ports.rs
+//! ├── crates/jcode-base/src/skill/preparation.rs
 //! ├── external: serde [runtime]
 //! └── external: std [runtime]
 //! Inbound consuming file tree:
 //! crates/jcode-base/src/extension_ports.rs
-//! └── crates/jcode-base/src/lib.rs
+//! ├── crates/jcode-base/src/skill/preparation.rs
+//! └── crates/jcode-base/src/skill/preparation_tests.rs
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+#[path = "skill/preparation.rs"]
+mod preparation;
+pub use preparation::{CapturedSkillPreparation, SkillPreparationContext, SkillRestrictions};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -119,6 +122,10 @@ impl ContributionDescriptor {
         }
         if self.capabilities.iter().any(|cap| cap.validate().is_err()) {
             return Err("invalid contribution capability declaration");
+        }
+        let mut names = std::collections::HashSet::new();
+        if self.capabilities.iter().any(|cap| !names.insert(&cap.name)) {
+            return Err("duplicate contribution capability declaration");
         }
         Ok(())
     }
@@ -237,6 +244,32 @@ impl InvocationPreparation {
         }) {
             return Err("invocation requires an undeclared capability");
         }
+        if descriptor.capabilities.iter().any(|declared| {
+            declared.required && !self.required_capabilities.contains(&declared.name)
+        }) {
+            return Err("invocation omits a required capability");
+        }
+        if self
+            .required_capabilities
+            .iter()
+            .any(|required| !snapshot.supported_capabilities.contains(required))
+        {
+            return Err("snapshot does not support a required capability");
+        }
+        for (present, capability) in [
+            (self.model_request.is_some(), "skill.model-request"),
+            (self.fork_request.is_some(), "skill.fork-request"),
+            (!self.inline_actions.is_empty(), "skill.inline-actions"),
+        ] {
+            if present
+                && !self
+                    .required_capabilities
+                    .iter()
+                    .any(|name| name == capability)
+            {
+                return Err("invocation request lacks its required capability");
+            }
+        }
         Ok(())
     }
 }
@@ -329,7 +362,7 @@ mod tests {
             original_arguments: "hello\nworld".into(),
             parsed_arguments: vec!["hello".into()],
             expanded_prompt: "inert\nmultiline prompt".into(),
-            required_capabilities: vec!["model".into()],
+            required_capabilities: vec!["skill.model-request".into()],
             model_request: Some("model-x".into()),
             fork_request: None,
             inline_actions: vec![],
@@ -357,7 +390,7 @@ mod tests {
             identity: preparation.contribution.clone(),
             display_name: "Example".into(),
             capabilities: vec![CapabilityDeclaration {
-                name: "model".into(),
+                name: "skill.model-request".into(),
                 required: true,
                 reason: "prepare a model request".into(),
             }],
@@ -365,9 +398,38 @@ mod tests {
         let snapshot = ExtensionSnapshot {
             revision: 4,
             contributions: vec![descriptor],
-            supported_capabilities: vec!["model".into()],
+            supported_capabilities: vec!["skill.model-request".into()],
         };
         assert!(preparation.validate_against(&snapshot).is_ok());
+        assert!(
+            InvocationPreparation {
+                required_capabilities: vec![],
+                ..preparation.clone()
+            }
+            .validate_against(&snapshot)
+            .is_err()
+        );
+        assert!(
+            preparation
+                .validate_against(&ExtensionSnapshot {
+                    supported_capabilities: vec![],
+                    ..snapshot.clone()
+                })
+                .is_err()
+        );
+        assert!(
+            InvocationPreparation {
+                fork_request: Some("fork".into()),
+                ..preparation.clone()
+            }
+            .validate_against(&snapshot)
+            .is_err()
+        );
+        let mut duplicate = snapshot.contributions[0].clone();
+        duplicate
+            .capabilities
+            .push(duplicate.capabilities[0].clone());
+        assert!(duplicate.validate().is_err());
         assert!(
             ExtensionSnapshot {
                 contributions: vec![

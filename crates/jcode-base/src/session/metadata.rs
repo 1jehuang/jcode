@@ -9,7 +9,7 @@
 //! └── external: anyhow [runtime]
 //! Inbound consuming file tree:
 //! crates/jcode-base/src/session/metadata.rs
-//! └── none
+//! └── crates/jcode-app-core/src/session_commands/metadata.rs
 use super::{EnvSnapshot, Session};
 
 /// Persistence uses existing fast writes, without a power-loss fsync guarantee.

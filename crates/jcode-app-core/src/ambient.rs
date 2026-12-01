@@ -31,6 +31,7 @@
 //! ├── crates/jcode-app-core/src/ambient/runner_durable_tests.rs
 //! ├── crates/jcode-app-core/src/ambient/runner_live_delivery_tests.rs
 //! ├── crates/jcode-app-core/src/ambient/runner_projection.rs
+//! ├── crates/jcode-app-core/src/lib.rs
 //! ├── crates/jcode-app-core/src/tool/ambient.rs
 //! └── crates/jcode-app-core/src/tool/ambient/schedule.rs
 use anyhow::Result;

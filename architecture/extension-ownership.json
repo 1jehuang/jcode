@@ -1,6 +1,46 @@
 {
   "version": 1,
   "files": {
+    "crates/jcode-base/src/extension_ports.rs": {
+      "owner":"phase04-extensions","kind":"first-party","role":"inert extension contribution and invocation contracts","build_identity":"jcode-base","reusable":true,
+      "purpose":"Validate captured contribution identities, capability declarations and prepared invocation consistency without effects.",
+      "invariants":"Content identities and declared capabilities never grant trust or execution authority; preparation remains inert.",
+      "public_api":["ContributionIdentity","CapabilityDeclaration","ContributionDescriptor","ExtensionSnapshot","InvocationPreparation","SourceKind","Scope","SCHEMA_VERSION","CapturedSkillPreparation","SkillPreparationContext","SkillRestrictions"],
+      "tests":["crates/jcode-base/src/extension_ports.rs"],"registrations":["crates/jcode-base/src/lib.rs pub mod extension_ports"],
+      "outbound":[
+        {"target":"crates/jcode-base/src/skill/preparation.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path skill/preparation.rs mod preparation and public adapter reexports"},
+        {"target":"external: serde","kind":"static","usage":"runtime","evidence":"serializable contribution and preparation contracts"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"relative source path validation"}
+      ]
+    },
+    "crates/jcode-base/src/skill/preparation.rs": {
+      "owner":"phase04-extensions","kind":"first-party","role":"captured skill invocation preparation adapter","build_identity":"jcode-base","reusable":true,
+      "purpose":"Bind captured Skill definitions and provenance to digest-identified inert invocation preparations.",
+      "invariants":"Preparation never reads source files or grants authority; all captured restrictions remain admission inputs and snapshots are fingerprints rather than publication sequences.",
+      "public_api":["CapturedSkillPreparation","SkillPreparationContext","SkillRestrictions"],"tests":["crates/jcode-base/src/skill/preparation_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/skill.rs","kind":"static","usage":"runtime","evidence":"captured actual Skill metadata and content"},
+        {"target":"crates/jcode-base/src/extension_ports.rs","kind":"static","usage":"runtime","evidence":"contribution descriptor and prepared invocation contracts"},
+        {"target":"crates/jcode-base/src/skill/preparation_tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) path preparation_tests.rs"},
+        {"target":"external: sha2","kind":"static","usage":"runtime","evidence":"SHA256 captured identity and snapshot fingerprints"},
+        {"target":"external: serde","kind":"static","usage":"runtime","evidence":"serializable preparation context"},
+        {"target":"external: serde_json","kind":"static","usage":"runtime","evidence":"canonical identity tuple encoding"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"captured path and text handling"}
+      ]
+    },
+    "crates/jcode-base/src/skill/preparation_tests.rs": {
+      "owner":"phase04-extensions","kind":"first-party","role":"captured skill preparation contract fixtures","build_identity":"jcode-base","reusable":false,
+      "purpose":"Exercise actual skill parsing, deleted-source capture, metadata identity and capability consistency.",
+      "invariants":"Only disposable fixture files are read or removed; preparation itself performs no I/O or execution.",
+      "public_api":[],"tests":["crates/jcode-base/src/skill/preparation_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/skill/preparation.rs","kind":"static","usage":"test","evidence":"captured preparation adapter fixtures"},
+        {"target":"crates/jcode-base/src/extension_ports.rs","kind":"static","usage":"test","evidence":"capability and source identity contracts"},
+        {"target":"crates/jcode-base/src/skill.rs","kind":"static","usage":"test","evidence":"production SkillRegistry::parse_skill"},
+        {"target":"external: tempfile","kind":"static","usage":"test","evidence":"isolated skill fixture directory"},
+        {"target":"external: std","kind":"static","usage":"test","evidence":"fixture write and deleted-source checks"}
+      ]
+    },
     "crates/jcode-base/src/hooks/types.rs": {
       "owner":"phase04-extensions","kind":"first-party","role":"pure shared hook event and verdict contracts","build_identity":"jcode-base","reusable":true,
       "purpose":"Define hook lifecycle events and gate outcomes shared by native and plugin execution.","invariants":"These contracts perform no discovery, configuration writes or subprocess execution.",

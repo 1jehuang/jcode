@@ -79,7 +79,7 @@
     },
     "crates/jcode-protocol/src/command/catalog.rs": {
       "owner": "phase01-command-kernel", "kind": "first-party", "role": "validated command descriptor catalog", "build_identity": "jcode-protocol", "reusable": true,
-      "purpose": "immutable validated command catalog and safe public help and callability projections.", "invariants": "Catalog construction rejects ambiguous spellings and invalid grammar; availability never authorizes effects and migration-only commands remain uncallable.",
+      "purpose": "Describe an immutable validated command catalog and safe public help and callability projections.", "invariants": "Catalog construction rejects ambiguous spellings and invalid grammar; availability never authorizes effects and migration-only commands remain uncallable.",
       "public_api": ["CommandCatalog", "CatalogError", "availability"], "tests": ["crates/jcode-protocol/src/command/tests.rs"], "registrations": [],
       "outbound": [
         {"target": "crates/jcode-protocol/src/command/contracts.rs", "kind": "static", "usage": "runtime", "evidence": "super reexported contract DTOs"},
@@ -98,7 +98,7 @@
     },
     "crates/jcode-protocol/src/command/event.rs": {
       "owner": "phase01-command-kernel", "kind": "first-party", "role": "operation event replay validation", "build_identity": "jcode-protocol", "reusable": true,
-      "purpose": "validate operation replay ordering and one terminal result per stream.", "invariants": "Event cursors increase strictly and terminal results cannot repeat.",
+      "purpose": "Validate operation replay ordering, recovery snapshots, authority binding and terminal receipts.", "invariants": "Event cursors increase strictly; snapshots bind exact authority/operation/cursor and terminal results cannot repeat.",
       "public_api": ["EventError", "OperationCursor", "validate_operation_snapshot"], "tests": ["crates/jcode-protocol/src/command/tests.rs"], "registrations": [],
       "outbound": [{"target": "crates/jcode-protocol/src/command/contracts.rs", "kind": "static", "usage": "runtime", "evidence": "super reexported operation DTOs"}]
     },

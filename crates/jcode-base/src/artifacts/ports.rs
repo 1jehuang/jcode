@@ -1,22 +1,13 @@
-//! Purpose: Define reusable, transport-neutral contracts for artifact access and execution.
-//!
-//! Invariants: These are data contracts and validators only. They do not persist data,
-//! authenticate principals, enforce ACLs, host blobs, execute content, publish artifacts,
-//! or revoke already-issued capabilities.
-//!
+//! Purpose: Define transport-neutral artifact version, principal, sharing, consent and runtime capability contracts.
+//! Invariants: Contracts validate bounded identifiers and epochs only; they do not authenticate principals, persist grants, enforce ACLs, host, execute, publish or revoke.
 //! Outbound module/file tree:
 //! crates/jcode-base/src/artifacts/ports.rs
-//! ├── external: anyhow [validation errors]
-//! ├── external: serde [wire serialization]
-//! └── crates/jcode-base/src/artifacts/schema.rs [opaque IDs and digest validation]
-//!
+//! ├── crates/jcode-base/src/artifacts/schema.rs
+//! ├── external: anyhow [runtime]
+//! └── external: serde [runtime]
 //! Inbound consuming file tree:
 //! crates/jcode-base/src/artifacts/ports.rs
-//! └── crates/jcode-base/src/artifacts/mod.rs [public export]
-//!
-//! No runtime or application consumer exists in this checkout yet. Future repository,
-//! application, hosted-service, and client adapters must treat these values as negotiated
-//! inputs and perform their own authorization and effect handling.
+//! └── crates/jcode-base/src/artifacts/mod.rs
 
 use super::schema::{SCHEMA, valid_digest, valid_id};
 use anyhow::{Result, bail};

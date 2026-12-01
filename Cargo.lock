@@ -4983,6 +4983,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "jcode-workflow-store"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "jcode-workflow-types",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "jcode-workflow-types"
 version = "0.1.0"
 dependencies = [

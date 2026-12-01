@@ -6,6 +6,7 @@
       "purpose":"Expose explicit local artifact storage and migration APIs.", "invariants":"Local storage never claims hosted publication or account authority.",
       "public_api":["Repository","LocalPrincipal","RecoveryReceipt","schema","transfer","migration"], "tests":["crates/jcode-base/src/artifacts/tests.rs","crates/jcode-base/src/artifacts/transfer_tests.rs","crates/jcode-base/src/artifacts/migration_tests.rs"], "registrations":[],
       "outbound":[
+        {"target":"crates/jcode-base/src/artifacts/ports.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"pub mod ports"},
         {"target":"crates/jcode-base/src/artifacts/blobs.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod blobs"},
         {"target":"crates/jcode-base/src/artifacts/repository.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod repository and public Repository/LocalPrincipal reexport"},
         {"target":"crates/jcode-base/src/artifacts/schema.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"pub mod schema and public glob reexport"},
@@ -16,6 +17,12 @@
         {"target":"crates/jcode-base/src/artifacts/transfer_tests.rs","kind":"declaration","relation":"module-declaration","usage":"test","evidence":"cfg(test) mod transfer_tests"},
         {"target":"crates/jcode-base/src/artifacts/migration_tests.rs","kind":"declaration","relation":"module-declaration","usage":"test","evidence":"cfg(test) mod migration_tests"}
       ]
+    },
+    "crates/jcode-base/src/artifacts/ports.rs": {
+      "owner":"phase06-artifacts", "kind":"first-party", "role":"artifact authorization and effect DTO contracts", "build_identity":"jcode-base", "reusable":true,
+      "purpose":"Define transport-neutral artifact version, principal, sharing, consent and runtime capability contracts.", "invariants":"Contracts validate bounded identifiers and epochs only; they do not authenticate principals, persist grants, enforce ACLs, host, execute, publish or revoke.",
+      "public_api":["ArtifactDescriptor","VersionRef","PrincipalRole","ShareGrant","Consent","RuntimeCapabilityGrant"], "tests":["crates/jcode-base/src/artifacts/ports.rs"], "registrations":["artifacts/mod.rs pub mod ports"],
+      "outbound":[{"target":"crates/jcode-base/src/artifacts/schema.rs","kind":"static","usage":"runtime","evidence":"SCHEMA and valid_digest/valid_id validators"},{"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"Result and bail validation"},{"target":"external: serde","kind":"macro","usage":"runtime","evidence":"Serialize and Deserialize contracts"}]
     },
     "crates/jcode-base/src/artifacts/schema.rs": {
       "owner":"phase06-artifacts", "kind":"first-party", "role":"bounded artifact manifests and receipts", "build_identity":"jcode-base", "reusable":true,
