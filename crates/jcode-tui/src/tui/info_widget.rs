@@ -2619,13 +2619,21 @@ fn render_git_summary_rows(data: &InfoWidgetData, width: u16, _now: i64) -> Vec<
     };
     let mut lines: Vec<Line<'static>> = Vec::new();
 
-    // Unpushed commits with summed +/− lines.
+    // Unpushed commits with summed +/− lines. `ahead` is the true count
+    // from `rev-list`; the recent-log sample only holds the eight newest
+    // commits, so its line totals cover every unpushed commit only while
+    // `ahead` fits inside the sample.
     let unpushed: Vec<&RecentCommit> = git
         .recent_commits
         .iter()
         .filter(|commit| commit.unpushed)
         .collect();
-    if !unpushed.is_empty() {
+    let unpushed_count = if git.ahead > 0 {
+        git.ahead
+    } else {
+        unpushed.len()
+    };
+    if unpushed_count > 0 {
         let added: usize = unpushed
             .iter()
             .map(|commit| commit.added.unwrap_or(0))
@@ -2634,21 +2642,21 @@ fn render_git_summary_rows(data: &InfoWidgetData, width: u16, _now: i64) -> Vec<
             .iter()
             .map(|commit| commit.removed.unwrap_or(0))
             .sum();
-        let text = format!(
-            "{} unpushed · +{} −{}",
-            unpushed.len(),
-            compact_line_count(added),
-            compact_line_count(removed)
-        );
-        lines.push(icon_row(
-            "⬆",
-            rgb(255, 200, 100),
-            &text,
-            rgb(180, 180, 190),
-            width,
-        ));
-    } else if git.ahead > 0 {
-        let text = format!("{} unpushed", git.ahead);
+        let text = if unpushed.is_empty() {
+            format!("{unpushed_count} unpushed")
+        } else if unpushed_count > unpushed.len() {
+            format!(
+                "{unpushed_count} unpushed · recent +{} −{}",
+                compact_line_count(added),
+                compact_line_count(removed)
+            )
+        } else {
+            format!(
+                "{unpushed_count} unpushed · +{} −{}",
+                compact_line_count(added),
+                compact_line_count(removed)
+            )
+        };
         lines.push(icon_row(
             "⬆",
             rgb(255, 200, 100),
@@ -2677,7 +2685,10 @@ fn render_git_summary_rows(data: &InfoWidgetData, width: u16, _now: i64) -> Vec<
 
     // Total commits on the branch: plain count plus the summed +/− lines
     // across the recent-commit window, so the row carries both the number of
-    // commits and the line totals like the rows above it.
+    // commits and the line totals like the rows above it. The line totals
+    // only cover every commit while the recent window holds them all;
+    // otherwise the figures are labeled as a recent sample so they are not
+    // mistaken for the branch totals.
     if let Some(total) = git.total_commits
         && total > 0
     {
@@ -2693,9 +2704,15 @@ fn render_git_summary_rows(data: &InfoWidgetData, width: u16, _now: i64) -> Vec<
             .sum();
         let text = if git.recent_commits.is_empty() {
             format!("{total} commits")
-        } else {
+        } else if git.recent_commits.len() >= total {
             format!(
                 "{total} commits · +{} −{}",
+                compact_line_count(added),
+                compact_line_count(removed)
+            )
+        } else {
+            format!(
+                "{total} commits · recent +{} −{}",
                 compact_line_count(added),
                 compact_line_count(removed)
             )
