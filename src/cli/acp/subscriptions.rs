@@ -157,19 +157,49 @@ impl AcpRuntime {
         session.ui_state = Mutex::new(state);
         Ok(session.with_working_dir(cwd))
     }
-    async fn replay_history(
+    pub(super) async fn replay_history(
         &self,
         id: &str,
         messages: Vec<crate::protocol::HistoryMessage>,
     ) -> Result<()> {
-        for message in messages {
+        for (index, message) in messages.into_iter().enumerate() {
+            // A tool replays as the updates it streamed live: call, input, result.
+            if message.role == "tool"
+                && let Some(call) = message.tool_data
+            {
+                let mut mapper = EventMapper::new(id.to_owned(), self.profile);
+                let events = [
+                    ServerEvent::ToolStart {
+                        id: call.id.clone(),
+                        name: call.name.clone(),
+                    },
+                    ServerEvent::ToolInput {
+                        id: Some(call.id.clone()),
+                        delta: call.input.to_string(),
+                    },
+                    ServerEvent::ToolDone {
+                        id: call.id,
+                        name: call.name,
+                        output: message.content,
+                        error: None,
+                    },
+                ];
+                for update in events.into_iter().flat_map(|event| mapper.map_event(event)) {
+                    self.write_notification(
+                        "session/update",
+                        json!({"sessionId":id,"update":update}),
+                    )
+                    .await?;
+                }
+                continue;
+            }
             let kind = if message.role == "user" {
                 "user_message_chunk"
             } else {
                 "agent_message_chunk"
             };
-            // One messageId per message, so consecutive replies stay apart.
-            let message_id = crate::id::new_id("msg");
+            // One stable messageId per message, so consecutive replies stay apart.
+            let message_id = format!("{id}:history:{index}");
             self.write_notification("session/update",json!({"sessionId":id,"update":{"sessionUpdate":kind,"messageId":message_id,"content":{"type":"text","text":message.content}}})).await?;
         }
         Ok(())

@@ -103,6 +103,15 @@ struct Observer {
 type Note = (&'static str, &'static str, Value);
 
 impl SessionExt {
+    /// Whether this session reported `child` as one of its swarm workers.
+    pub(super) fn reports_worker(&self, child: &str) -> bool {
+        self.observer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .members
+            .contains_key(child)
+    }
+
     /// Derive subagent and background-task notifications from one daemon event.
     pub(super) fn observe(&self, session_id: &str, event: &ServerEvent) -> Vec<Note> {
         let mut observer = self.observer.lock().unwrap_or_else(|e| e.into_inner());
@@ -452,12 +461,27 @@ fn usage_account(provider: &str, a: &AccountUsageSnapshot) -> Value {
 /// Ask the daemon for account usage on a one-shot connection, so the session's
 /// event stream (owned by a running prompt) is never read concurrently.
 pub(super) async fn fetch_account_usage() -> Result<Value> {
-    let stream = crate::server::connect_socket(&crate::server::socket_path()).await?;
-    let (reader, mut writer) = stream.into_split();
-    let mut line = serde_json::to_string(&Request::AccountUsage {
+    let request = Request::AccountUsage {
         id: 1,
         recovery: false,
-    })?;
+    };
+    one_shot_request(&request, |event| match event {
+        ServerEvent::Error { message, .. } => Some(Err(anyhow::anyhow!(message))),
+        event => account_usage(&event).map(Ok),
+    })
+    .await
+    .context("account usage request failed")
+}
+
+/// Send `request` on a connection of its own and return what `pick` makes of
+/// the first reply it accepts, so no session's event stream is read twice.
+async fn one_shot_request<T>(
+    request: &Request,
+    mut pick: impl FnMut(ServerEvent) -> Option<Result<T>>,
+) -> Result<T> {
+    let stream = crate::server::connect_socket(&crate::server::socket_path()).await?;
+    let (reader, mut writer) = stream.into_split();
+    let mut line = serde_json::to_string(request)?;
     line.push('\n');
     writer.write_all(line.as_bytes()).await?;
     writer.flush().await?;
@@ -466,21 +490,18 @@ pub(super) async fn fetch_account_usage() -> Result<Value> {
         loop {
             line.clear();
             if reader.read_line(&mut line).await? == 0 {
-                anyhow::bail!("Jcode daemon closed the usage connection");
+                anyhow::bail!("Jcode daemon closed the connection");
             }
             let Ok(event) = serde_json::from_str::<ServerEvent>(&line) else {
                 continue;
             };
-            if let Some(usage) = account_usage(&event) {
-                return Ok(usage);
-            }
-            if let ServerEvent::Error { message, .. } = event {
-                anyhow::bail!(message);
+            if let Some(result) = pick(event) {
+                return result;
             }
         }
     })
     .await
-    .context("account usage request timed out")?
+    .context("Jcode daemon did not answer in time")?
 }
 
 /// `data` for a JSON-RPC error that ends a prompt, when the daemon classified
@@ -496,7 +517,108 @@ pub(super) fn rate_limit_data(
         "serverResumes":server_resumes}}))
 }
 
+/// A worker's transcript. Its coordinator reads it live through the daemon
+/// (`comm_read_context`, which only reads); a worker still in its turn is
+/// busy, so the read is retried until the turn ends. When the daemon cannot
+/// serve it (the worker is gone), the session store has the transcript.
+async fn worker_history(
+    coordinator: &str,
+    child: &str,
+) -> Result<Vec<crate::protocol::HistoryMessage>> {
+    let request = Request::CommReadContext {
+        id: 1,
+        session_id: coordinator.into(),
+        target_session: child.into(),
+    };
+    let deadline = tokio::time::Instant::now() + control::CONTROL_TIMEOUT;
+    let live = loop {
+        let reply = one_shot_request(&request, |event| match event {
+            ServerEvent::CommContextHistory { messages, .. } => Some(Ok(Ok(messages))),
+            ServerEvent::Error {
+                message,
+                retry_after_secs,
+                ..
+            } => Some(Ok(Err((message, retry_after_secs)))),
+            _ => None,
+        })
+        .await;
+        match reply {
+            Ok(Err((_, Some(wait)))) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_secs(wait.max(1))).await;
+            }
+            Ok(Err((message, _))) => break Err(anyhow::anyhow!(message)),
+            Ok(Ok(messages)) => break Ok(messages),
+            Err(error) => break Err(error),
+        }
+    };
+    match live {
+        Ok(messages) => Ok(messages),
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "ACP: worker {child} transcript from the session store: {error:#}"
+            ));
+            let id = child.to_owned();
+            tokio::task::spawn_blocking(move || stored_history(&id)).await?
+        }
+    }
+}
+
+/// A session's stored transcript, as the daemon would send it in `History`.
+pub(super) fn stored_history(session_id: &str) -> Result<Vec<crate::protocol::HistoryMessage>> {
+    let session = crate::session::Session::load(session_id)?;
+    Ok(crate::session::render_messages(&session)
+        .into_iter()
+        .map(|message| crate::protocol::HistoryMessage {
+            response_stats: None,
+            role: message.role,
+            content: message.content,
+            tool_calls: (!message.tool_calls.is_empty()).then_some(message.tool_calls),
+            tool_data: message.tool_data,
+        })
+        .collect())
+}
+
 impl AcpRuntime {
+    /// The attached session that reported `child` as its swarm worker.
+    pub(super) async fn worker_coordinator(&self, child: &str) -> Option<String> {
+        self.sessions
+            .lock()
+            .await
+            .values()
+            .find(|session| session.ext.reports_worker(child))
+            .map(|session| session.session_id.clone())
+    }
+
+    /// `session/load` (or resume) of a swarm worker: replay its transcript
+    /// under its own id, read-only. Attaching would route the worker's tool
+    /// approvals, environment and questions to this client, and a later
+    /// `session/close` would interrupt it.
+    pub(super) async fn replay_swarm_worker(
+        &self,
+        rpc_id: Value,
+        coordinator: String,
+        child: String,
+        replay: bool,
+    ) -> Result<()> {
+        match worker_history(&coordinator, &child).await {
+            Ok(messages) => {
+                if replay {
+                    self.replay_history(&child, messages).await?;
+                }
+                self.write_result(rpc_id, json!({"_meta":{"jcode":{"readOnly":true}}}))
+                    .await
+            }
+            Err(error) => {
+                self.write_error_value(
+                    rpc_id,
+                    JSONRPC_SERVER_ERROR,
+                    format!("No transcript for swarm worker '{child}': {error:#}"),
+                )
+                .await
+            }
+        }
+    }
+
     pub(super) fn ext_enabled(&self, extension: &str) -> bool {
         self.jcode_ext
             .get()

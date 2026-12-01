@@ -77,6 +77,12 @@ impl AcpRuntime {
                 return Ok(());
             }
         };
+        // A swarm worker is never attached; see replay_swarm_worker.
+        if let Some(coordinator) = self.worker_coordinator(&session_id).await {
+            return self
+                .replay_swarm_worker(id, coordinator, session_id, replay_history)
+                .await;
+        }
         let cwd = match cwd_from_params(&message.params) {
             Ok(value) => value,
             Err(error) => {

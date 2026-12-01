@@ -245,16 +245,46 @@ Status mapping for `swarm`:
   subagents.
 - Child timeline. For `swarm` workers, the child's own messages and tool calls
   are not streamed on this connection; jcode subscribes only to the parent
-  session. To show the transcript, T3 can call
-  `session/load {sessionId: childSessionId, cwd, mcpServers: []}` once the
-  subagent is `idle` or terminal. jcode replays the history as `session/update`
-  frames under `childSessionId`, which T3 already routes to a known child
-  thread. Live streaming of a child turn is not in version 1. This backfill
-  path is untested: the daemon may refuse to attach while the worker's
-  runtime still owns the session, so wait for a terminal status and treat a
-  load error as "no transcript".
+  session. To show the transcript, use the transcript backfill below.
 - Capabilities: `supportsSubagents: true`, `exposesSubagentThreadIds: true`
   (swarm only), `emitsSubagentLifecycle: true`.
+
+### Transcript backfill for `swarm` workers
+
+`session/load {sessionId: childSessionId, cwd, mcpServers: []}` on a
+`childSessionId` this connection reported (as `_jcode/subagent` with
+`source: "swarm"`, under a session that is still loaded) replays the worker's
+transcript. jcode does not attach to the worker:
+
+- It reads the transcript through the daemon as the worker's coordinator
+  (`comm_read_context`, a read-only request). While the worker is still
+  finishing a turn the daemon reports it busy and jcode retries, for up to 30
+  seconds, so a load sent right after the worker turns `idle` returns the
+  whole turn. If the daemon no longer hosts the worker, jcode reads its stored
+  session instead (`jcode acp` and the daemon share a jcode home on one host).
+- The transcript goes out as `session/update` frames under `childSessionId`,
+  before the response: `user_message_chunk` and `agent_message_chunk` per
+  message, each with a stable `messageId` (`<childSessionId>:history:<n>`),
+  and each tool as `tool_call` (pending), `tool_call_update` (input) and
+  `tool_call_update` (completed, with its output, plus `locations` and
+  `diff` content for file tools). Other notes in the transcript, such as the
+  worker's task instruction or a todo reminder, come as
+  `agent_message_chunk`.
+- The response is `{"_meta": {"jcode": {"readOnly": true}}}`, with no
+  `configOptions`, `models` or `modes`. `session/resume` of a worker gives the
+  same response without replaying.
+- The worker is not touched: no tool-approval route, environment, questions,
+  idle reader or cancel reach it from this connection, and it keeps running
+  and taking instructions from its coordinator (the parent session's model,
+  through jcode's `swarm` tool). Requests for `childSessionId` itself, such as
+  `session/prompt` or `session/set_mode`, fail with "Unknown ACP session id".
+  To instruct a worker, prompt the parent.
+- Each call replays the full transcript again. Call it when the worker turns
+  `idle` or terminal, and replace the child's earlier backfill rather than
+  appending to it.
+- An error means no transcript (unknown session or unreadable store). For a
+  `childSessionId` jcode has not reported on this connection, `session/load`
+  is the normal attach, which is not meant for workers.
 
 Backend notes:
 
