@@ -620,15 +620,27 @@ impl SelfDevTool {
             props.insert("request_id".into(), json!({ "type": "string" }));
             props.insert("task_id".into(), json!({ "type": "string" }));
             props.insert("size".into(), json!({ "type": "string", "description": "Terminal WxH cells for screenshot/before-after (default 110x34)." }));
-            props.insert("label".into(), json!({ "type": "string", "description": "Slug for screenshot output filename." }));
+            props.insert(
+                "label".into(),
+                json!({ "type": "string", "description": "Slug for screenshot output filename." }),
+            );
             props.insert("crop_rows".into(), json!({ "type": "string", "description": "0-based start:end row crop for screenshot." }));
             props.insert("before".into(), json!({ "type": "string", "description": "Before cells JSON or PNG path for action=before-after." }));
             props.insert("after".into(), json!({ "type": "string", "description": "After cells JSON or PNG path for action=before-after; omit to capture live TUI now." }));
             props.insert("before_crop_rows".into(), json!({ "type": "string", "description": "0-based start:end row crop for before panel." }));
             props.insert("after_crop_rows".into(), json!({ "type": "string", "description": "0-based start:end row crop for after panel." }));
-            props.insert("before_label".into(), json!({ "type": "string", "description": "Before badge text." }));
-            props.insert("after_label".into(), json!({ "type": "string", "description": "After badge text." }));
-            props.insert("title".into(), json!({ "type": "string", "description": "Header title for action=before-after." }));
+            props.insert(
+                "before_label".into(),
+                json!({ "type": "string", "description": "Before badge text." }),
+            );
+            props.insert(
+                "after_label".into(),
+                json!({ "type": "string", "description": "After badge text." }),
+            );
+            props.insert(
+                "title".into(),
+                json!({ "type": "string", "description": "Header title for action=before-after." }),
+            );
             props.insert("output".into(), json!({ "type": "string", "description": "Output PNG path for screenshot/before-after." }));
             props.insert("highlight_diff".into(), json!({ "type": "boolean", "description": "Draw red/green diff highlight boxes (default true; false for whole-widget size/layout changes)." }));
             props.insert("auto_crop".into(), json!({ "type": "boolean", "description": "Auto-crop both panels around the diff bounding box." }));

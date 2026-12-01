@@ -237,10 +237,9 @@ impl App {
                         continue;
                     }
                     if role == "assistant" && self.display_messages[i].content.contains(sentinel) {
-                        let stripped =
-                            super::reasoning_transcript::strip_reasoning_lines(
-                                &self.display_messages[i].content,
-                            );
+                        let stripped = super::reasoning_transcript::strip_reasoning_lines(
+                            &self.display_messages[i].content,
+                        );
                         if stripped.trim().is_empty() {
                             self.display_messages.remove(i);
                             changed = true;
