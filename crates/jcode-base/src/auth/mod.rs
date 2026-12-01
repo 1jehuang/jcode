@@ -1,3 +1,51 @@
+//! Purpose: Declare provider authentication modules and compute the cached AuthStatus readiness snapshot for every login provider.
+//! Invariants: Status snapshots are cached per home and invalidated by generation bumps; at most one background status refresh runs at a time.
+//! Outbound module/file tree:
+//! crates/jcode-base/src/auth/mod.rs
+//! ├── crates/jcode-base/src/auth/account_control.rs
+//! ├── crates/jcode-base/src/auth/account_pin_tests.rs
+//! ├── crates/jcode-base/src/auth/account_pool.rs
+//! ├── crates/jcode-base/src/auth/account_store.rs
+//! ├── crates/jcode-base/src/auth/active_method.rs
+//! ├── crates/jcode-base/src/auth/antigravity.rs
+//! ├── crates/jcode-base/src/auth/api_key_login.rs
+//! ├── crates/jcode-base/src/auth/azure.rs
+//! ├── crates/jcode-base/src/auth/claude.rs
+//! ├── crates/jcode-base/src/auth/claude_code.rs
+//! ├── crates/jcode-base/src/auth/codex.rs
+//! ├── crates/jcode-base/src/auth/commands.rs
+//! ├── crates/jcode-base/src/auth/copilot.rs
+//! ├── crates/jcode-base/src/auth/credential_signal.rs
+//! ├── crates/jcode-base/src/auth/cursor.rs
+//! ├── crates/jcode-base/src/auth/doctor.rs
+//! ├── crates/jcode-base/src/auth/env_facts.rs
+//! ├── crates/jcode-base/src/auth/external.rs
+//! ├── crates/jcode-base/src/auth/gemini.rs
+//! ├── crates/jcode-base/src/auth/google.rs
+//! ├── crates/jcode-base/src/auth/google_oauth.rs
+//! ├── crates/jcode-base/src/auth/grok_build.rs
+//! ├── crates/jcode-base/src/auth/integration.rs
+//! ├── crates/jcode-base/src/auth/lifecycle.rs
+//! ├── crates/jcode-base/src/auth/login_diagnostics.rs
+//! ├── crates/jcode-base/src/auth/login_ui.rs
+//! ├── crates/jcode-base/src/auth/muse.rs
+//! ├── crates/jcode-base/src/auth/oauth.rs
+//! ├── crates/jcode-base/src/auth/refresh_coordinator.rs
+//! ├── crates/jcode-base/src/auth/refresh_state.rs
+//! ├── crates/jcode-base/src/auth/router_transfer.rs
+//! ├── crates/jcode-base/src/auth/status_detail.rs
+//! ├── crates/jcode-base/src/auth/status_types.rs
+//! ├── crates/jcode-base/src/auth/test_harness.rs
+//! ├── crates/jcode-base/src/auth/test_sandbox.rs
+//! ├── crates/jcode-base/src/auth/tests.rs
+//! ├── crates/jcode-base/src/auth/transfer.rs
+//! └── crates/jcode-base/src/auth/validation.rs
+//! Inbound consuming file tree:
+//! crates/jcode-base/src/auth/mod.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_tests.rs
+//! ├── crates/jcode-base/src/auth/account_control.rs
+//! └── crates/jcode-base/src/lib.rs
+pub mod account_control;
 pub mod account_pool;
 pub mod account_store;
 pub mod active_method;

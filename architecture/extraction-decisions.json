@@ -105,6 +105,21 @@
       "alternatives": "Splitting the registry inside the policy slice would mix a large move with an admission change on the security path.",
       "reason": "Seven-day checkpoint for a pre-existing oversized registry, not a completed extraction.",
       "rereview_trigger": "Any new dispatch path, any source byte change or 2026-12-08, whichever comes first."
+    },
+    "crates/jcode-base/src/auth/mod.rs": {
+      "owner": "phase08-provider-controls", "reviewer": "root coordinator kitten", "reviewed": "2026-12-01", "expires": "2026-12-08", "disposition": "bounded-exception", "max_lines": 1685,
+      "responsibilities": "About 36 provider auth module declarations, the AuthStatus snapshot and its two caches, per-provider status probes and readiness labels. The U2 slice added only the account_control declaration and the generated header.",
+      "caller_effect_paths": "TUI, CLI and daemon status and login flows call AuthStatus::check variants; account_control calls invalidate_cache after removal or a saved login.",
+      "state_authority": "Credentials stay in each provider module's store; this file owns only the in-process status caches and generation counter.",
+      "interfaces": "AuthStatus and readiness helpers used across TUI, CLI, server and provider crates.",
+      "destinations": "Move per-provider probes (about 1018 onward) to auth/status_probes.rs and the AuthStatus impl and caches (about 60-900) to auth/status.rs, each at most 500 lines, leaving declarations and re-exports here.",
+      "checks": "auth::account_control tests (7) pass on these bytes.",
+      "migration": "Move probes first behind the existing AuthStatus API, then the cache, keeping public paths re-exported from auth/mod.rs.",
+      "rollback": "Remove the account_control declaration with its two files.",
+      "alternatives": "Splitting status probing inside the account-control slice would mix a large move into a credential-safety change.",
+      "reason": "Seven-day checkpoint for a pre-existing oversized auth registry, not a completed extraction.",
+      "rereview_trigger": "Any new provider probe, any source byte change or 2026-12-08, whichever comes first.",
+      "sha256": "7a9514fe4b80b2d2ad0b59348ec8dbcc9da106cfe752c1e23553d66d5171570f"
     }
   }
 }

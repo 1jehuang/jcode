@@ -1,6 +1,34 @@
 {
   "version": 1,
   "files": {
+    "crates/jcode-base/src/auth/account_control.rs": {
+      "owner":"phase08-provider-controls","kind":"first-party","role":"transactional account control outcomes","build_identity":"jcode-base","reusable":true,
+      "purpose":"Report login and account removal outcomes truthfully for one explicit provider account.","invariants":"Login success is reported only after the credential save returns; local removal never claims provider revocation.",
+      "public_api":["AccountProvider","AccountTarget","LocalRemoval","Revocation","RemovalReceipt","remove_local_credential","LoginOutcome","PendingLogin","MAX_CALLBACK_TTL"],"tests":["crates/jcode-base/src/auth/account_control_tests.rs"],"registrations":["crates/jcode-base/src/auth/mod.rs"],
+      "outbound":[
+        {"target":"crates/jcode-base/src/auth/claude.rs","kind":"static","usage":"runtime","evidence":"list_accounts remove_account"},
+        {"target":"crates/jcode-base/src/auth/codex.rs","kind":"static","usage":"runtime","evidence":"list_accounts remove_account"},
+        {"target":"crates/jcode-base/src/auth/mod.rs","kind":"static","usage":"runtime","evidence":"AuthStatus invalidate_cache"},
+        {"target":"crates/jcode-base/src/auth/account_control_tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) path tests module"},
+        {"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"Result ensure"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"Duration Instant"},
+        {"target":"external: uuid","kind":"static","usage":"runtime","evidence":"random OAuth state"}
+      ]
+    },
+    "crates/jcode-base/src/auth/account_control_tests.rs": {
+      "owner":"phase08-provider-controls","kind":"first-party","role":"account control regression","build_identity":"jcode-base","reusable":false,
+      "purpose":"Verify account removal, login cancel, save failure and revocation outcomes against isolated credential stores.","invariants":"Every store path points at a sandbox temporary JCODE_HOME with fixture credentials only.",
+      "public_api":[],"tests":["crates/jcode-base/src/auth/account_control_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/auth/account_control.rs","kind":"static","usage":"test","evidence":"service under test"},
+        {"target":"crates/jcode-base/src/auth/claude.rs","kind":"static","usage":"test","evidence":"fixture account store"},
+        {"target":"crates/jcode-base/src/auth/codex.rs","kind":"static","usage":"test","evidence":"fixture account store"},
+        {"target":"crates/jcode-base/src/auth/test_sandbox.rs","kind":"static","usage":"test","evidence":"AuthTestSandbox"},
+        {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"test","evidence":"jcode_dir"},
+        {"target":"external: anyhow","kind":"static","usage":"test","evidence":"bail"},
+        {"target":"external: std","kind":"static","usage":"test","evidence":"fs Duration Instant"}
+      ]
+    },
     "crates/jcode-base/src/provider/models/catalog_metadata.rs": {
       "owner":"phase08-provider-controls","kind":"first-party","role":"native catalog context metadata authority","build_identity":"jcode-base","reusable":true,
       "purpose":"Resolve native context metadata only within its catalog credential and endpoint.","invariants":"Live native metadata never enters the unscoped configuration cache.",
@@ -70,6 +98,58 @@
         {"target":"external: tokio","kind":"static","usage":"test","evidence":"TcpListener delayed response and oneshot coordination"},
         {"target":"external: tempfile","kind":"static","usage":"test","evidence":"temporary settings home"},
         {"target":"external: std","kind":"static","usage":"test","evidence":"environment restoration and metadata map"}
+      ]
+    },
+    "crates/jcode-base/src/auth/mod.rs": {
+      "owner": "phase08-provider-controls",
+      "kind": "first-party",
+      "role": "authentication module registry and status cache",
+      "build_identity": "jcode-base",
+      "reusable": true,
+      "purpose": "Declare provider authentication modules and compute the cached AuthStatus readiness snapshot for every login provider.",
+      "invariants": "Status snapshots are cached per home and invalidated by generation bumps; at most one background status refresh runs at a time.",
+      "public_api": ["AuthStatus", "AuthState", "auth_status_generation", "browser_suppressed", "running_in_test_harness"],
+      "tests": ["crates/jcode-base/src/auth/account_control_tests.rs"],
+      "registrations": ["lib.rs pub mod auth"],
+      "outbound": [
+        {"target": "crates/jcode-base/src/auth/account_control.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod account_control"},
+        {"target": "crates/jcode-base/src/auth/account_pin_tests.rs", "kind": "declaration", "relation": "module-declaration", "usage": "test", "evidence": "mod account_pin_tests"},
+        {"target": "crates/jcode-base/src/auth/account_pool.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod account_pool"},
+        {"target": "crates/jcode-base/src/auth/account_store.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod account_store"},
+        {"target": "crates/jcode-base/src/auth/active_method.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod active_method"},
+        {"target": "crates/jcode-base/src/auth/antigravity.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod antigravity"},
+        {"target": "crates/jcode-base/src/auth/api_key_login.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod api_key_login"},
+        {"target": "crates/jcode-base/src/auth/azure.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod azure"},
+        {"target": "crates/jcode-base/src/auth/claude.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod claude"},
+        {"target": "crates/jcode-base/src/auth/claude_code.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod claude_code"},
+        {"target": "crates/jcode-base/src/auth/codex.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod codex"},
+        {"target": "crates/jcode-base/src/auth/commands.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod commands"},
+        {"target": "crates/jcode-base/src/auth/copilot.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod copilot"},
+        {"target": "crates/jcode-base/src/auth/credential_signal.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod credential_signal"},
+        {"target": "crates/jcode-base/src/auth/cursor.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod cursor"},
+        {"target": "crates/jcode-base/src/auth/doctor.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod doctor"},
+        {"target": "crates/jcode-base/src/auth/env_facts.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod env_facts"},
+        {"target": "crates/jcode-base/src/auth/external.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod external"},
+        {"target": "crates/jcode-base/src/auth/gemini.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod gemini"},
+        {"target": "crates/jcode-base/src/auth/google.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod google"},
+        {"target": "crates/jcode-base/src/auth/google_oauth.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod google_oauth"},
+        {"target": "crates/jcode-base/src/auth/grok_build.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod grok_build"},
+        {"target": "crates/jcode-base/src/auth/integration.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod integration"},
+        {"target": "crates/jcode-base/src/auth/lifecycle.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod lifecycle"},
+        {"target": "crates/jcode-base/src/auth/login_diagnostics.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod login_diagnostics"},
+        {"target": "crates/jcode-base/src/auth/login_ui.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod login_ui"},
+        {"target": "crates/jcode-base/src/auth/muse.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod muse"},
+        {"target": "crates/jcode-base/src/auth/oauth.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod oauth"},
+        {"target": "crates/jcode-base/src/auth/refresh_coordinator.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod refresh_coordinator"},
+        {"target": "crates/jcode-base/src/auth/refresh_state.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod refresh_state"},
+        {"target": "crates/jcode-base/src/auth/router_transfer.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod router_transfer"},
+        {"target": "crates/jcode-base/src/auth/status_detail.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod status_detail"},
+        {"target": "crates/jcode-base/src/auth/status_types.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod status_types"},
+        {"target": "crates/jcode-base/src/auth/test_harness.rs", "kind": "declaration", "relation": "module-declaration", "usage": "test", "evidence": "mod test_harness"},
+        {"target": "crates/jcode-base/src/auth/test_sandbox.rs", "kind": "declaration", "relation": "module-declaration", "usage": "test", "evidence": "mod test_sandbox"},
+        {"target": "crates/jcode-base/src/auth/tests.rs", "kind": "declaration", "relation": "module-declaration", "usage": "test", "evidence": "mod tests"},
+        {"target": "crates/jcode-base/src/auth/transfer.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod transfer"},
+        {"target": "crates/jcode-base/src/auth/validation.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod validation"}
       ]
     }
   }
