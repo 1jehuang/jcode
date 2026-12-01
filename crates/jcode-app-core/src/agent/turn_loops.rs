@@ -649,6 +649,9 @@ impl Agent {
                         is_error,
                     } => {
                         executed_native_tool = true;
+                        if !is_error {
+                            self.mirror_native_todo_write(&tool_calls, &tool_use_id);
+                        }
                         // SDK already executed this tool, store the result
                         if trace {
                             eprintln!(

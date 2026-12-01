@@ -388,6 +388,15 @@ pub(super) async fn run_reserved_followups(
         if agent.graceful_shutdown_signal().is_set() {
             return Ok(());
         }
+        // Without jcode's todo tool the model cannot close its seeded lane
+        // tasks, so its finished turn closes them before any poke is decided.
+        if !agent.provider_handle().offers_todo_tool()
+            && let Err(error) = todo::complete_unmirrored_worker_lane(&session_id)
+        {
+            crate::logging::warn(&format!(
+                "Failed to close hidden lane tasks for {session_id}: {error}"
+            ));
+        }
         let mut snapshot = snapshot(&session_id)?;
         snapshot.running_workers = snapshot
             .todos

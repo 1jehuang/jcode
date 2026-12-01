@@ -854,6 +854,10 @@ impl Provider for ClaudeCodeProvider {
         true
     }
 
+    fn offers_todo_tool(&self) -> bool {
+        control::is_exposed_tool("todo")
+    }
+
     async fn complete_simple(&self, prompt_text: &str, system: &str) -> Result<String> {
         self.complete_simple_with_usage(prompt_text, system)
             .await
