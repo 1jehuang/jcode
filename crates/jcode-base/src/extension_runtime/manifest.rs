@@ -14,6 +14,7 @@
 //! Inbound consuming file tree:
 //! crates/jcode-base/src/extension_runtime/manifest.rs
 //! ├── crates/jcode-base/src/extension_runtime/mod.rs
+//! ├── crates/jcode-base/src/extension_runtime/native.rs
 //! └── crates/jcode-base/src/extension_runtime/publication.rs
 
 use super::restriction::{ToolCeiling, parse_tool_list};
@@ -199,13 +200,16 @@ impl Candidate {
     }
 
     fn push_unique(&mut self, snapshot: ContributionSnapshot, path: &str) {
-        let duplicate = self.contributions.iter().any(|other| {
+        let duplicate = self.contributions.iter().find(|other| {
             other.kind == snapshot.kind
                 && other.descriptor.identity.namespace == snapshot.descriptor.identity.namespace
                 && other.name() == snapshot.name()
         });
-        if duplicate {
+        if let Some(other) = duplicate {
+            // Withhold both sides: partial publication must not pick a winner.
+            let first = other.descriptor.identity.canonical_source.clone();
             let message = format!("{:?} {:?} is staged twice", snapshot.kind, snapshot.name());
+            self.block("collision", &first, Some("name"), message.clone());
             self.block("collision", path, Some("name"), message);
         } else {
             self.contributions.push(snapshot);

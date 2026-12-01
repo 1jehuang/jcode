@@ -1,4 +1,4 @@
-//! Purpose: Exercise generation atomicity, failed-refresh retention, the trust gate, attenuation and unenforceable restriction blocking.
+//! Purpose: Exercise generation atomicity, failed-refresh retention, native partial publication, the trust gate, attenuation and unenforceable restriction blocking.
 //! Invariants: Only disposable temp directories are written; nothing is executed and ~/.jcode is never touched.
 //! Outbound module/file tree:
 //! crates/jcode-base/src/extension_runtime/tests.rs
@@ -396,21 +396,17 @@ fn native_registry_skills_publish_and_failed_refresh_keeps_last_good() {
         format!("Run tidy in {}", skill_dir.display())
     );
 
-    // An argument-scoped native rule blocks the refresh; revision 1 stays published.
+    // An argument-scoped native rule blocks only its own skill (see native_tests.rs).
     write_project_skill(&workspace, "push", "allowed-tools: Bash(git:*)\n");
-    let failure = runtime
+    let partial = runtime
         .refresh(
             1,
             &registry_candidate(&workspace),
             &trust,
             &tools(&["edit", "read"]),
         )
-        .unwrap_err();
-    assert_eq!(failure.retained_revision, 1);
-    assert_eq!(
-        codes(&failure.diagnostics),
-        vec!["unenforceable-restriction"]
-    );
-    assert_eq!(runtime.current().revision(), 1);
+        .unwrap();
+    // "tidy" is unchanged, so the digest set and revision stay the same.
+    assert_eq!(partial.revision(), 1);
     assert_eq!(runtime.current().contributions().len(), 1);
 }

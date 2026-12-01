@@ -26,4 +26,12 @@ Nothing here runs hooks, MCP servers, inline shell or processes.
 
 ## Open
 
-Partial publication of dependency closures, persistent revisions and a restart journal, leases and revocation on disable, a caller that feeds `add_registry` from session skill loading (app-core), legacy commands, MCP prompts and skills, and guidance. One native skill with an argument-scoped rule such as `Bash(git:*)` blocks the whole native refresh. This is the same all-or-nothing rule imported content follows. Partial publication would fix it. `Skill` still has no public constructor. Native skills do not need one, because the registry already holds `Skill` values. Staged imported skills still do not reuse `CapturedSkillPreparation`. Adding a constructor means editing `skill.rs`, which has no header and no ownership record yet.
+Persistent revisions and a restart journal, leases and revocation on disable, an app-core caller of `NativeRefresh::refresh` (not added), legacy commands, MCP prompts and skills, and guidance. MCP prompts were not built: the repo holds no loaded, in-memory MCP prompt store, only a `prompts` capability flag, and listing prompts needs a live server call. `Skill` still has no public constructor; adding one means editing `skill.rs`, which has no header or ownership record. Staged imported skills still do not reuse `CapturedSkillPreparation`.
+
+### E2 partial publication and native refresh (2026-12-01)
+
+- `publication.rs`: a blocked contribution (for example a native skill with `Bash(git:*)`) blocks only itself and its dependents; diagnostics name each blocked item; the rest publishes. Applied to native and imported items alike.
+- `native.rs` (new): `NativeRefresh` builds a generation from `SkillRegistry::shared_snapshot()` through `Candidate::add_registry`, keeps the last good generation on failure, and bumps the revision only when the contribution digest set changes.
+- `native_tests.rs` (new): bad native item blocks only itself; bad imported item blocks only itself; last-good survives a failed refresh; unchanged digest set keeps the revision and changed content bumps it. Temp dirs only.
+- Test: `scripts/dev_cargo.sh test --locked -p jcode-base --lib extension_runtime` → 11 passed, 0 failed.
+- Limits: not wired to any caller; revisions are in-memory only.

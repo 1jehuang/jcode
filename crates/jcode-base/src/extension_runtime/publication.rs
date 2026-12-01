@@ -1,5 +1,5 @@
 //! Purpose: Publish whole contribution generations by atomic swap and prepare inert invocations with attenuated tool exposure.
-//! Invariants: Readers see one whole generation; a failed or conflicting refresh retains the last good generation with diagnostics; exposed tools are a subset of the caller-supplied set.
+//! Invariants: Readers see one whole generation; a blocked contribution is withheld alone with a diagnostic naming it, while a global blocker or an all-blocked refresh retains the last good generation; an unchanged digest set keeps the revision; exposed tools are a subset of the caller-supplied set.
 //! Outbound module/file tree:
 //! crates/jcode-base/src/extension_runtime/publication.rs
 //! ├── crates/jcode-base/src/extension_ports.rs
@@ -9,12 +9,14 @@
 //! └── external: std [runtime]
 //! Inbound consuming file tree:
 //! crates/jcode-base/src/extension_runtime/publication.rs
-//! └── crates/jcode-base/src/extension_runtime/mod.rs
+//! ├── crates/jcode-base/src/extension_runtime/mod.rs
+//! └── crates/jcode-base/src/extension_runtime/native.rs
 
 use super::manifest::{Candidate, ContributionKind, ContributionSnapshot, ENFORCED_CAPABILITIES};
 use super::restriction::ToolCeiling;
 use super::{Diagnostic, Severity, TrustedRoots};
 use crate::extension_ports::{ExtensionSnapshot, InvocationPreparation};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
@@ -116,8 +118,8 @@ impl Generation {
     }
 }
 
-/// Generation-swap publisher. A refresh either replaces the whole set or leaves
-/// the last good generation untouched and records why.
+/// Generation-swap publisher. A refresh publishes every unblocked contribution
+/// or leaves the last good generation untouched and records why.
 #[derive(Debug)]
 pub struct ExtensionRuntime {
     current: RwLock<Arc<Generation>>,
@@ -157,7 +159,7 @@ impl ExtensionRuntime {
             .clone()
     }
 
-    /// Trust-gated, all-or-nothing publication. `expected_revision` makes
+    /// Trust-gated partial publication. `expected_revision` makes
     /// concurrent refreshes conflict instead of overwriting each other.
     pub fn refresh(
         &self,
@@ -212,13 +214,23 @@ impl ExtensionRuntime {
                 message,
             ));
         }
+        // Partial publication: a blocker naming one source withholds only that
+        // contribution (its closure; no cross-contribution dependencies exist yet).
+        // Blockers on "." are global and fail the whole refresh.
+        let blocked: Vec<String> = diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Blocking)
+            .map(|d| d.path.clone())
+            .collect();
+        let publishable: Vec<ContributionSnapshot> = candidate
+            .contributions()
+            .iter()
+            .filter(|c| !blocked.contains(&c.descriptor().identity.canonical_source))
+            .cloned()
+            .collect();
         let snapshot = ExtensionSnapshot {
             revision: current.revision() + 1,
-            contributions: candidate
-                .contributions()
-                .iter()
-                .map(|c| c.descriptor().clone())
-                .collect(),
+            contributions: publishable.iter().map(|c| c.descriptor().clone()).collect(),
             supported_capabilities: ENFORCED_CAPABILITIES.map(str::to_owned).to_vec(),
         };
         if let Err(message) = snapshot.validate() {
@@ -230,7 +242,11 @@ impl ExtensionRuntime {
                 message,
             ));
         }
-        if diagnostics.iter().any(|d| d.severity == Severity::Blocking) {
+        let global = diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Blocking && d.path == ".");
+        let nothing_left = publishable.is_empty() && !blocked.is_empty();
+        if global || nothing_left {
             let failure = RefreshFailure {
                 retained_revision: current.revision(),
                 diagnostics,
@@ -241,16 +257,42 @@ impl ExtensionRuntime {
                 .unwrap_or_else(PoisonError::into_inner) = Some(failure.clone());
             return Err(failure);
         }
-        let generation = Arc::new(Generation {
-            contributions: candidate.contributions().to_vec(),
-            diagnostics,
-            snapshot,
-        });
-        *current = generation.clone();
         *self
             .last_failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
+        // Same contribution digests keep the revision; diagnostics still update so
+        // a newly blocked item is reported.
+        let unchanged = current.revision() > 0
+            && digest_set(&current.contributions) == digest_set(&publishable);
+        let generation = Arc::new(Generation {
+            contributions: publishable,
+            diagnostics,
+            snapshot: ExtensionSnapshot {
+                revision: if unchanged {
+                    current.revision()
+                } else {
+                    snapshot.revision
+                },
+                ..snapshot
+            },
+        });
+        *current = generation.clone();
         Ok(generation)
     }
+}
+
+fn digest_set(contributions: &[ContributionSnapshot]) -> BTreeSet<(bool, &str, &str, &str)> {
+    contributions
+        .iter()
+        .map(|c| {
+            let id = &c.descriptor().identity;
+            (
+                c.kind() == ContributionKind::Skill,
+                id.namespace.as_str(),
+                id.local_name.as_str(),
+                id.content_digest.as_str(),
+            )
+        })
+        .collect()
 }
