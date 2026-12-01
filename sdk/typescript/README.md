@@ -342,6 +342,9 @@ Node treats an unlistened `error` event as a fatal throw, so the plain channel
 is reserved for transport and framing faults. A malformed frame emits
 `protocol_error` there and closes the connection; pending requests reject
 rather than waiting for a reply that the desynchronized stream cannot deliver.
+An `events()` iterator yields frames already buffered, then rejects with the
+connection error, so an interrupted `run()` throws instead of returning a
+partial turn. An intentional `client.close()` still ends the iterator normally.
 
 ### All-session events
 

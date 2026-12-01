@@ -1121,7 +1121,10 @@ export class JcodeClient extends EventEmitter {
    * Async iterator over stream events, optionally filtered to one session.
    *
    * Buffers frames that arrive between `next()` calls, so a consumer that
-   * awaits slow work in the loop body does not silently drop deltas.
+   * awaits slow work in the loop body does not silently drop deltas. If the
+   * connection fails, already-buffered frames are yielded first and `next()`
+   * then rejects with the connection error. An intentional `close()` ends the
+   * iterator normally.
    */
   /**
    * Typed as the known event union so `switch (event.ev)` narrows each case.
@@ -1133,20 +1136,38 @@ export class JcodeClient extends EventEmitter {
   events(sessionId?: string): AsyncIterableIterator<ApiEvent> {
     const queue: ApiEvent[] = [];
     let resolveNext: ((result: IteratorResult<ApiEvent>) => void) | undefined;
+    let rejectNext: ((error: Error) => void) | undefined;
     let done = false;
+    let failure: Error | undefined;
 
     const onEvent = (frame: ServerFrame) => {
       if (sessionId && "session_id" in frame && frame.session_id !== sessionId) return;
       if (resolveNext) {
         const resolve = resolveNext;
         resolveNext = undefined;
+        rejectNext = undefined;
         resolve({ value: frame as ApiEvent, done: false });
       } else {
         queue.push(frame as ApiEvent);
       }
     };
-    const onClose = () => {
-      void stop();
+    const onClose = (error?: Error) => {
+      done = true;
+      this.off("event", onEvent);
+      this.off("close", onClose);
+      failure = error;
+      if (resolveNext) {
+        const resolve = resolveNext;
+        const reject = rejectNext!;
+        resolveNext = undefined;
+        rejectNext = undefined;
+        if (failure) reject(failure);
+        else resolve({ value: undefined as never, done: true });
+      } else if (!failure) {
+        // An intentional close ends the stream. A failure keeps queued frames
+        // so the consumer can drain what arrived before the connection died.
+        queue.length = 0;
+      }
     };
 
     const stop = (): Promise<IteratorResult<ApiEvent>> => {
@@ -1157,6 +1178,7 @@ export class JcodeClient extends EventEmitter {
       if (resolveNext) {
         const resolve = resolveNext;
         resolveNext = undefined;
+        rejectNext = undefined;
         resolve({ value: undefined as never, done: true });
       }
       return Promise.resolve({ value: undefined as never, done: true });
@@ -1173,9 +1195,11 @@ export class JcodeClient extends EventEmitter {
         if (queue.length > 0) {
           return Promise.resolve({ value: queue.shift()!, done: false });
         }
+        if (failure) return Promise.reject(failure);
         if (done) return stop();
-        return new Promise<IteratorResult<ApiEvent>>((resolve) => {
+        return new Promise<IteratorResult<ApiEvent>>((resolve, reject) => {
           resolveNext = resolve;
+          rejectNext = reject;
         });
       },
       return: stop,
@@ -1320,6 +1344,12 @@ export class JcodeClient extends EventEmitter {
         const pump = (async () => {
           try {
             for await (const event of stream) enqueue(event);
+          } catch (error) {
+            // A failed child must fail the aggregate iterator; otherwise its
+            // rejection would be unhandled and the stream would end silently.
+            if (!stopped) {
+              void finish(error instanceof Error ? error : new Error(String(error)));
+            }
           } finally {
             if (children.get(sessionId) === childState) children.delete(sessionId);
             await childState.client.close();
