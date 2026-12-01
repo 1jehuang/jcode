@@ -96,7 +96,9 @@ pub(super) fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
     let mut capabilities = json!({
         "loadSession":true,
         "promptCapabilities":{"image":true,"audio":false,"embeddedContext":true},
-        "mcpCapabilities":{"http":false,"sse":false},
+        // Stdio is mandatory in ACP. HTTP runs on jcode's Streamable HTTP
+        // client (and natively in Claude Code); legacy SSE is not accepted.
+        "mcpCapabilities":{"http":true,"sse":false},
         "sessionCapabilities":{"close":{},"resume":{}}
     });
     if profile.is_extended() {

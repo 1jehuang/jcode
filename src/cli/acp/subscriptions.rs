@@ -27,19 +27,28 @@ impl AcpRuntime {
             .await?
             .into_split())
     }
-    pub(super) async fn create_new_session(&self, cwd: PathBuf) -> Result<DaemonSession> {
+    pub(super) async fn create_new_session(
+        &self,
+        cwd: PathBuf,
+        mcp_servers: AcpMcpServers,
+    ) -> Result<DaemonSession> {
         let (reader, writer) = self.connect_daemon().await?;
-        self.create_new_session_connected(cwd, reader, writer).await
+        self.create_new_session_connected(cwd, mcp_servers, reader, writer)
+            .await
     }
     pub(super) async fn create_new_session_connected(
         &self,
         cwd: PathBuf,
+        mcp_servers: AcpMcpServers,
         reader: ReadHalf,
         writer: WriteHalf,
     ) -> Result<DaemonSession> {
         let session = DaemonSession::new(String::new(), reader, writer, 2);
-        session.send(&subscription(1, &cwd, None)).await?;
+        session
+            .send(&subscription(1, &cwd, None, mcp_servers))
+            .await?;
         wait_for_done(&session, 1).await?;
+        apply_host_tool_env(&session).await;
         let history = request_history(&session).await?;
         let catalog = request_model_catalog(&session).await?;
         let (id, mut state) = match history {
@@ -74,9 +83,10 @@ impl AcpRuntime {
         id: String,
         cwd: PathBuf,
         replay: bool,
+        mcp_servers: AcpMcpServers,
     ) -> Result<DaemonSession> {
         let (reader, writer) = self.connect_daemon().await?;
-        self.attach_existing_session_connected(id, cwd, replay, reader, writer)
+        self.attach_existing_session_connected(id, cwd, replay, mcp_servers, reader, writer)
             .await
     }
     pub(super) async fn attach_existing_session_connected(
@@ -84,12 +94,13 @@ impl AcpRuntime {
         target: String,
         cwd: PathBuf,
         replay: bool,
+        mcp_servers: AcpMcpServers,
         reader: ReadHalf,
         writer: WriteHalf,
     ) -> Result<DaemonSession> {
         let session = DaemonSession::new(String::new(), reader, writer, 2);
         session
-            .send(&subscription(1, &cwd, Some(target.clone())))
+            .send(&subscription(1, &cwd, Some(target.clone()), mcp_servers))
             .await?;
         let mut id = target;
         let mut state = SessionUiState::default();
@@ -127,6 +138,7 @@ impl AcpRuntime {
                 }
             }
         }
+        apply_host_tool_env(&session).await;
         apply_catalog(&mut state, request_model_catalog(&session).await?);
         let mut session = session;
         session.session_id = id;
@@ -169,7 +181,12 @@ fn apply_catalog(state: &mut SessionUiState, event: ServerEvent) {
         );
     }
 }
-fn subscription(id: u64, cwd: &std::path::Path, target_session_id: Option<String>) -> Request {
+fn subscription(
+    id: u64,
+    cwd: &std::path::Path,
+    target_session_id: Option<String>,
+    mcp_servers: AcpMcpServers,
+) -> Request {
     Request::Subscribe {
         agent_profile_name: None,
         system_prompt: None,
@@ -192,5 +209,6 @@ fn subscription(id: u64, cwd: &std::path::Path, target_session_id: Option<String
         account_pins: Vec::new(),
         supports_session_accounts: false,
         client_name: None,
+        mcp_servers,
     }
 }

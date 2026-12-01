@@ -482,6 +482,7 @@ impl RemoteConnection {
             account_pins,
             supports_session_accounts,
             client_name: None,
+            mcp_servers: Default::default(),
         })
         .await?;
         let subscribe_ms = subscribe_start.elapsed().as_millis();

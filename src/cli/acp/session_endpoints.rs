@@ -24,12 +24,15 @@ impl AcpRuntime {
                 return Ok(());
             }
         };
-        if let Err(error) = validate_acp_mcp_servers(&message.params) {
-            self.write_error_value(id, JSONRPC_INVALID_PARAMS, error)
-                .await?;
-            return Ok(());
-        }
-        match self.create_new_session(cwd).await {
+        let mcp_servers = match acp_mcp_servers(&message.params) {
+            Ok(servers) => servers,
+            Err(error) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, error)
+                    .await?;
+                return Ok(());
+            }
+        };
+        match self.create_new_session(cwd, mcp_servers).await {
             Ok(session) => {
                 let session_id = session.session_id.clone();
                 let state = session.ui_state.lock().await.clone();
@@ -78,13 +81,16 @@ impl AcpRuntime {
                 return Ok(());
             }
         };
-        if let Err(error) = validate_acp_mcp_servers(&message.params) {
-            self.write_error_value(id, JSONRPC_INVALID_PARAMS, error)
-                .await?;
-            return Ok(());
-        }
+        let mcp_servers = match acp_mcp_servers(&message.params) {
+            Ok(servers) => servers,
+            Err(error) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, error)
+                    .await?;
+                return Ok(());
+            }
+        };
         match self
-            .attach_existing_session(session_id.clone(), cwd, replay_history)
+            .attach_existing_session(session_id.clone(), cwd, replay_history, mcp_servers)
             .await
         {
             Ok(session) => {

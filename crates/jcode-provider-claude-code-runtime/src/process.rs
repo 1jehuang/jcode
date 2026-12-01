@@ -284,6 +284,17 @@ pub async fn spawn(launch: LaunchConfig, tools: &[ToolDefinition]) -> Result<Arc
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // Claude Code runs this session's tools, so it gets the session tool env,
+    // minus anything that would change Claude Code's own login or home.
+    // Instance env is applied after it and wins.
+    command.envs(
+        launch
+            .spec
+            .session_context
+            .env
+            .iter()
+            .filter(|(key, _)| settings::is_session_env_passthrough(key)),
+    );
     settings::apply_instance_env(&mut command, &launch.instance);
     if let Some(cwd) = launch.cwd.as_ref().filter(|dir| dir.is_dir()) {
         command.current_dir(cwd);

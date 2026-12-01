@@ -305,6 +305,10 @@ impl Agent {
             self.last_status_detail = None;
             self.provider.set_host_tool_executor_available(true);
             self.provider.bind_session(&self.session.id);
+            self.provider
+                .bind_session_context(&crate::session_env::session_launch_context(
+                    &self.session.id,
+                ));
             self.provider.set_session_id(&self.session.id);
             let completion = self
                 .provider

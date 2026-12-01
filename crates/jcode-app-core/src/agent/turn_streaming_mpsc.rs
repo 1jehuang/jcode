@@ -338,6 +338,9 @@ impl Agent {
             let mut keepalive = stream_keepalive_ticker();
             provider.set_host_tool_executor_available(true);
             provider.bind_session(&self.session.id);
+            provider.bind_session_context(&crate::session_env::session_launch_context(
+                &self.session.id,
+            ));
             let mut stream = {
                 provider.set_session_id(&self.session.id);
                 let mut complete_future = std::pin::pin!(provider.complete_split(

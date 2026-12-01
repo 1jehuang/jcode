@@ -48,6 +48,39 @@ mod prompt_content;
 use prompt_content::*;
 
 const ACP_PROTOCOL_VERSION: u64 = 1;
+
+/// ACP `mcpServers` converted to Claude Code `mcpServers` entries by name.
+type AcpMcpServers = std::collections::BTreeMap<String, Value>;
+
+/// Variables an ACP host (T3 Code) puts in this process's environment for the
+/// agent's tools: its thread id and an MCP fallback reachable from the shell.
+fn is_host_tool_env_key(key: &str) -> bool {
+    key.starts_with("T3_") || key.starts_with("T3CODE_")
+}
+
+fn host_tool_env() -> HashMap<String, String> {
+    std::env::vars()
+        .filter(|(key, _)| is_host_tool_env_key(key))
+        .collect()
+}
+
+/// Hand the host's tool env to this daemon session only (the session env
+/// overlay reaches shell tools and the Claude Code child, never the daemon).
+/// Best effort: the session works without it.
+async fn apply_host_tool_env(session: &DaemonSession) {
+    let env = host_tool_env();
+    if env.is_empty() {
+        return;
+    }
+    let id = session.next_id();
+    let result = match session.send(&Request::SetSessionEnv { id, env }).await {
+        Ok(()) => wait_for_done(session, id).await,
+        Err(err) => Err(err),
+    };
+    if let Err(err) = result {
+        crate::logging::warn(&format!("ACP: could not forward host tool env: {err:#}"));
+    }
+}
 const JSONRPC_PARSE_ERROR: i64 = -32700;
 const JSONRPC_INVALID_REQUEST: i64 = -32600;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;

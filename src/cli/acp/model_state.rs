@@ -16,12 +16,13 @@ pub(super) fn apply_model_catalog(
     routes: Vec<crate::provider::ModelRoute>,
     effort: Option<String>,
 ) {
+    let provider_changed = provider
+        .as_ref()
+        .is_some_and(|p| state.provider_name.as_ref() != Some(p));
     if model
         .as_ref()
         .is_some_and(|m| state.model.as_ref() != Some(m))
-        || provider
-            .as_ref()
-            .is_some_and(|p| state.provider_name.as_ref() != Some(p))
+        || provider_changed
     {
         state.selected_route = None;
     }
@@ -32,7 +33,11 @@ pub(super) fn apply_model_catalog(
         state.model = model;
     }
     state.available_models = models;
-    state.available_model_routes = routes;
+    // The daemon strips routes from catalogs too large to broadcast. Like the TUI,
+    // keep the routes this session knows until the provider changes.
+    if !routes.is_empty() || provider_changed {
+        state.available_model_routes = routes;
+    }
     if effort.is_some() {
         state.reasoning_effort = effort;
     }

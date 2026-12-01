@@ -17,6 +17,7 @@ async fn acp_new_and_resumed_sessions_advertise_server_failover() {
                 id,
                 supports_server_failover,
                 target_session_id,
+                mcp_servers,
                 ..
             } = request
             else {
@@ -27,6 +28,13 @@ async fn acp_new_and_resumed_sessions_advertise_server_failover() {
                 "ACP must delegate account failover to the daemon"
             );
             assert_eq!(target_session_id.as_deref(), resume.then_some("existing"));
+            // session/new and session/load both hand the session's MCP servers
+            // to the daemon session.
+            assert_eq!(mcp_servers["t3-code"]["command"], "node");
+            assert_eq!(
+                mcp_servers["t3-code"]["env"]["T3_ACP_MCP_ENDPOINT"],
+                "http://x"
+            );
             // Stop after the subscription, without needing a live provider or daemon.
             let response = json!({"type": "error", "id": id, "message": "subscription captured"});
             writer
@@ -36,6 +44,13 @@ async fn acp_new_and_resumed_sessions_advertise_server_failover() {
         });
         let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
         let cwd = PathBuf::from("/acp-test");
+        let mcp_servers = acp_mcp_servers(&json!({"mcpServers": [{
+            "name": "t3-code",
+            "command": "node",
+            "args": ["acp-mcp-bridge"],
+            "env": [{"name": "T3_ACP_MCP_ENDPOINT", "value": "http://x"}],
+        }]}))
+        .unwrap();
         let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             if resume {
                 runtime
@@ -43,13 +58,14 @@ async fn acp_new_and_resumed_sessions_advertise_server_failover() {
                         "existing".into(),
                         cwd,
                         false,
+                        mcp_servers,
                         reader,
                         writer,
                     )
                     .await
             } else {
                 runtime
-                    .create_new_session_connected(cwd, reader, writer)
+                    .create_new_session_connected(cwd, mcp_servers, reader, writer)
                     .await
             }
         })
@@ -301,12 +317,98 @@ fn event_mapper_suppresses_incomplete_legacy_tool_input() {
 }
 
 #[test]
-fn non_empty_mcp_servers_are_tolerated_until_session_scoped_mcp_is_supported() {
-    let params = json!({"mcpServers": [{"name": "fs"}]});
-    assert!(validate_acp_mcp_servers(&params).is_ok());
+fn acp_mcp_servers_become_claude_code_entries() {
+    // T3 Code's stdio bridge entry shape.
+    let servers = acp_mcp_servers(&json!({"mcpServers": [
+        {
+            "name": "t3-code",
+            "command": "/Applications/T3 Code.app/Contents/MacOS/T3 Code",
+            "args": ["/x/main.js", "acp-mcp-bridge"],
+            "env": [
+                {"name": "ELECTRON_RUN_AS_NODE", "value": "1"},
+                {"name": "T3_ACP_MCP_AUTHORIZATION", "value": "Bearer secret"},
+            ],
+        },
+        {
+            "type": "http",
+            "name": "web",
+            "url": "https://example.test/mcp",
+            "headers": [{"name": "Authorization", "value": "Bearer h"}],
+        },
+    ]}))
+    .unwrap();
+    assert_eq!(
+        servers["t3-code"],
+        json!({
+            "type": "stdio",
+            "command": "/Applications/T3 Code.app/Contents/MacOS/T3 Code",
+            "args": ["/x/main.js", "acp-mcp-bridge"],
+            "env": {"ELECTRON_RUN_AS_NODE": "1", "T3_ACP_MCP_AUTHORIZATION": "Bearer secret"},
+        })
+    );
+    assert_eq!(
+        servers["web"],
+        json!({"type": "http", "url": "https://example.test/mcp", "headers": {"Authorization": "Bearer h"}})
+    );
+    assert!(
+        acp_mcp_servers(&json!({"mcpServers": []}))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(acp_mcp_servers(&json!({})).unwrap().is_empty());
+}
 
-    let params = json!({"mcpServers": []});
-    assert!(validate_acp_mcp_servers(&params).is_ok());
+#[test]
+fn malformed_acp_mcp_servers_are_rejected_with_their_index() {
+    for (servers, needle) in [
+        (json!({"name": "fs"}), "command"),
+        (json!({"command": "x"}), "name"),
+        (json!({"name": "fs", "command": "x", "args": [1]}), "args"),
+        (
+            json!({"name": "fs", "command": "x", "env": [{"name": "A"}]}),
+            "env",
+        ),
+        (
+            json!({"type": "sse", "name": "s", "url": "http://x"}),
+            "sse",
+        ),
+        (
+            json!({"type": "http", "name": "h", "url": "file:///x"}),
+            "url",
+        ),
+        (json!("fs"), "object"),
+    ] {
+        let err = acp_mcp_servers(&json!({"mcpServers": [servers]})).unwrap_err();
+        assert!(err.starts_with("ACP mcpServers[0]:"), "{err}");
+        assert!(err.contains(needle), "{err}");
+    }
+    let duplicate = json!({"mcpServers": [
+        {"name": "a", "command": "x"},
+        {"name": "a", "command": "y"},
+    ]});
+    assert!(
+        acp_mcp_servers(&duplicate)
+            .unwrap_err()
+            .contains("duplicate")
+    );
+    assert!(acp_mcp_servers(&json!({"mcpServers": {}})).is_err());
+}
+
+#[test]
+fn only_host_tool_env_is_forwarded() {
+    assert!(is_host_tool_env_key("T3CODE_THREAD_ID"));
+    assert!(is_host_tool_env_key("T3_ACP_MCP_ENTRYPOINT"));
+    assert!(!is_host_tool_env_key("HOME"));
+    assert!(!is_host_tool_env_key("T3"));
+    assert!(!is_host_tool_env_key("OPENAI_API_KEY"));
+}
+
+#[test]
+fn initialize_advertises_only_working_mcp_transports() {
+    let result = initialize_result(&json!({}), AcpProfile::Standard);
+    let mcp = &result["agentCapabilities"]["mcpCapabilities"];
+    assert_eq!(mcp["http"], true);
+    assert_eq!(mcp["sse"], false);
 }
 
 #[test]
@@ -685,9 +787,20 @@ fn route_catalog_restore_and_push_do_not_guess_ambiguous_runtime() {
         None,
     );
     assert_eq!(state.current_model_id().unwrap(), pinned_id);
+    // A names-only catalog is an oversized broadcast with its routes stripped.
     apply_model_catalog(
         &mut state,
         None,
+        None,
+        vec!["shared".into()],
+        Vec::new(),
+        None,
+    );
+    assert_eq!(state.current_model_id().unwrap(), pinned_id);
+    assert!(state.model_choices().iter().any(|(id, _)| id == &pinned_id));
+    apply_model_catalog(
+        &mut state,
+        Some("Anthropic".into()),
         None,
         vec!["shared".into()],
         Vec::new(),

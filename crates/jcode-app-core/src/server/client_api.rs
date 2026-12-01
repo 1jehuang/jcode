@@ -103,6 +103,7 @@ impl Client {
             account_pins: Vec::new(),
             supports_session_accounts: false,
             client_name: None,
+            mcp_servers: Default::default(),
         };
         let json = serde_json::to_string(&request)? + "\n";
         self.writer.write_all(json.as_bytes()).await?;
