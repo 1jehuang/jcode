@@ -69,8 +69,18 @@ impl AcpRuntime {
                 }
                 Ok(())
             }
-            event @ ServerEvent::History { id: reply, .. } if session.take_catalog_fetch(reply) => {
-                apply_catalog(&mut *session.ui_state.lock().await, event);
+            ServerEvent::History {
+                id: reply,
+                available_models,
+                available_model_routes,
+                ..
+            } if session.take_catalog_fetch(reply) => {
+                // Only the catalog: a model switch made since the fetch must stand.
+                {
+                    let mut state = session.ui_state.lock().await;
+                    state.available_models = available_models;
+                    state.available_model_routes = available_model_routes;
+                }
                 self.write_config_option_update(session).await
             }
             ServerEvent::Error {

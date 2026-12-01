@@ -42,26 +42,6 @@ pub(super) fn apply_model_catalog(
         state.reasoning_effort = effort;
     }
 }
-pub(super) fn apply_catalog(state: &mut SessionUiState, event: ServerEvent) {
-    if let ServerEvent::History {
-        provider_name,
-        provider_model,
-        available_models,
-        available_model_routes,
-        reasoning_effort,
-        ..
-    } = event
-    {
-        apply_model_catalog(
-            state,
-            provider_name,
-            provider_model,
-            available_models,
-            available_model_routes,
-            reasoning_effort,
-        );
-    }
-}
 impl SessionUiState {
     pub(super) fn apply_model_event(&mut self, event: &ServerEvent) -> bool {
         match event {

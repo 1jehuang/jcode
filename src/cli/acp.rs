@@ -32,7 +32,7 @@ mod session_catalog;
 mod subscriptions;
 use builtins::*;
 mod model_state;
-use model_state::{apply_catalog, apply_model_catalog};
+use model_state::apply_model_catalog;
 mod turn_state;
 use turn_state::*;
 mod event_mapper;
