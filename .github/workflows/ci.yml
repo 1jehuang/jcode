@@ -73,6 +73,17 @@ jobs:
           JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
         run: bash scripts/justrust_ci_run.sh clippy --locked --all-targets --all-features -- -D warnings
 
+      - name: Check and test serverless dashboard
+        # `jcode-serverless-tui` is a workspace member but not a default member,
+        # and no package in the default set depends on it. The workspace-wide
+        # steps above therefore never compile it, so keep an explicit gate.
+        if: ${{ !cancelled() }}
+        env:
+          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
+        run: |
+          bash scripts/justrust_ci_run.sh clippy --locked -p jcode-serverless-tui --all-targets -- -D warnings
+          bash scripts/justrust_ci_run.sh test --locked -p jcode-serverless-tui
+
       - name: Enforce Cargo.lock is up to date
         if: ${{ !cancelled() }}
         shell: bash
