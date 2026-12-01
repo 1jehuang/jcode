@@ -735,8 +735,9 @@ async fn jcode_tool_is_bridged_over_sdk_mcp() {
     assert!(
         events.iter().any(|e| matches!(
             e,
-            StreamEvent::NativeToolCall { tool_name, input, .. }
-                if tool_name == "echo" && input["text"] == "MCPOK"
+            // The call carries the CLI's tool_use id, not the control request id.
+            StreamEvent::NativeToolCall { request_id, tool_name, input }
+                if request_id == "toolu_m" && tool_name == "echo" && input["text"] == "MCPOK"
         )),
         "{events:?}"
     );

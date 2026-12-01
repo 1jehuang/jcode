@@ -86,7 +86,7 @@ pub async fn drive_turn(req: TurnRequest<'_>) -> TurnOutcome {
 
     let mut translator = Translator::new(login_hint, Some(turn_uuid.clone()));
     let mut queued = false;
-    let mut pending_tools: HashMap<String, Value> = HashMap::new();
+    let mut pending_tools: PendingTools = HashMap::new();
     let mut reported_session: Option<String> = None;
     let mut native_history = NativeHistory::default();
 
@@ -206,6 +206,9 @@ pub async fn drive_turn(req: TurnRequest<'_>) -> TurnOutcome {
     }
 }
 
+/// Bridged jcode tool calls awaiting results: call id -> (control request id, MCP JSON-RPC id).
+type PendingTools = HashMap<String, (String, Value)>;
+
 async fn emit_all(
     out: &mpsc::Sender<Result<StreamEvent>>,
     events: Vec<StreamEvent>,
@@ -232,7 +235,7 @@ async fn handle_control(
         &jcode_provider_core::ToolApprover,
         &mpsc::Sender<Result<StreamEvent>>,
     )>,
-    pending_tools: &mut HashMap<String, Value>,
+    pending_tools: &mut PendingTools,
 ) -> Vec<StreamEvent> {
     let request_id = line
         .get("request_id")
@@ -290,9 +293,17 @@ async fn handle_control(
                     tool_name,
                     arguments,
                 } => {
-                    pending_tools.insert(request_id.clone(), jsonrpc_id);
+                    // The CLI names the tool_use in `_meta`; that id is the one clients
+                    // saw on the tool call, so approvals and questions can point at it.
+                    let call_id = message
+                        .pointer("/params/_meta/claudecode~1toolUseId")
+                        .and_then(Value::as_str)
+                        .filter(|id| !pending_tools.contains_key(*id))
+                        .unwrap_or(&request_id)
+                        .to_string();
+                    pending_tools.insert(call_id.clone(), (request_id, jsonrpc_id));
                     events.push(StreamEvent::NativeToolCall {
-                        request_id,
+                        request_id: call_id,
                         tool_name,
                         input: arguments,
                     });
@@ -314,10 +325,10 @@ async fn handle_control(
 
 async fn answer_tool_call(
     child: &Arc<ChildHandle>,
-    pending_tools: &mut HashMap<String, Value>,
+    pending_tools: &mut PendingTools,
     result: NativeToolResult,
 ) {
-    let Some(jsonrpc_id) = pending_tools.remove(&result.request_id) else {
+    let Some((control_id, jsonrpc_id)) = pending_tools.remove(&result.request_id) else {
         jcode_base::logging::debug(&format!(
             "Claude Code: dropping tool result for unknown request {}",
             result.request_id
@@ -325,7 +336,7 @@ async fn answer_tool_call(
         return;
     };
     let reply = control::control_success(
-        &result.request_id,
+        &control_id,
         control::mcp_response_body(control::mcp_tool_result(&jsonrpc_id, &result)),
     );
     if let Err(err) = child.send(&reply).await {
@@ -337,16 +348,16 @@ async fn answer_tool_call(
 async fn interrupt(
     child: &Arc<ChildHandle>,
     line_rx: &mut mpsc::UnboundedReceiver<ChildEvent>,
-    pending_tools: &mut HashMap<String, Value>,
+    pending_tools: &mut PendingTools,
     permission_mode: &str,
 ) -> bool {
     // Unblock tool calls jcode will no longer answer.
-    for (request_id, jsonrpc_id) in pending_tools.drain() {
+    for (call_id, (control_id, jsonrpc_id)) in pending_tools.drain() {
         let reply = control::control_success(
-            &request_id,
+            &control_id,
             control::mcp_response_body(control::mcp_tool_result(
                 &jsonrpc_id,
-                &NativeToolResult::error(request_id.clone(), "Cancelled by the user.".into()),
+                &NativeToolResult::error(call_id, "Cancelled by the user.".into()),
             )),
         );
         let _ = child.send(&reply).await;
