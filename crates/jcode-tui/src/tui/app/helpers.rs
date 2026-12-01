@@ -360,10 +360,11 @@ pub(super) fn overview_todo_rows(
         .collect()
 }
 
-/// Memory preview rows for the Overview list, cached off the frame thread
-/// (issue #491). Project rows read the same store the memory tool writes,
-/// scoped to the session working dir like the removed `gather_memory_info`
-/// loader did.
+/// Memory counts for the Overview: one row per scope in active use. The
+/// renderer turns them into a single `N project · M global` counts row, so
+/// no preview text loads here (issue #491). Project rows read the same store
+/// the memory tool writes, scoped to the session working dir like the
+/// removed `gather_memory_info` loader did.
 pub(super) fn overview_memory_rows_cached(
     working_dir: Option<&str>,
 ) -> Vec<crate::tui::info_widget::MemoryRow> {
@@ -371,12 +372,6 @@ pub(super) fn overview_memory_rows_cached(
         .map(|snapshot| snapshot.rows)
         .unwrap_or_default()
 }
-
-/// Cap for the Overview memory list: five previews plus a `+N more` row.
-const OVERVIEW_MEMORY_ROWS_MAX: usize = 5;
-
-/// Preview length for one Overview memory row.
-const OVERVIEW_MEMORY_PREVIEW_CHARS: usize = 60;
 
 struct MemorySnapshot {
     rows: Vec<crate::tui::info_widget::MemoryRow>,
@@ -402,12 +397,12 @@ fn overview_memory_snapshot(working_dir: Option<&str>) -> Option<MemorySnapshot>
             Some(dir) => crate::memory::MemoryManager::new().with_project_dir(dir),
             None => crate::memory::MemoryManager::new(),
         };
-        // Load each graph once; preview rows come straight from the loaded
+        // Load each graph once; the counts come straight from the loaded
         // graph, never a second read.
         let project_graph = manager.load_project_graph().ok();
         let global_graph = manager.load_global_graph().ok();
-        // Newest-first preview rows, capped. Both scopes' entries feed the
-        // list, project first so locally relevant memories lead.
+        // One count row per scope in active use; project first so locally
+        // relevant memories lead the counts row.
         let mut rows: Vec<crate::tui::info_widget::MemoryRow> = Vec::new();
         for (scope, graph) in [
             (
@@ -422,23 +417,14 @@ fn overview_memory_snapshot(working_dir: Option<&str>) -> Option<MemorySnapshot>
             let Some(graph) = graph else {
                 continue;
             };
-            let mut scoped: Vec<_> = graph
-                .memories
-                .values()
-                .filter(|entry| entry.active)
-                .collect();
-            scoped.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-            for entry in scoped.into_iter().take(OVERVIEW_MEMORY_ROWS_MAX) {
-                let preview: String = entry
-                    .content
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let preview = clip_chars(&preview, OVERVIEW_MEMORY_PREVIEW_CHARS);
-                rows.push(crate::tui::info_widget::MemoryRow { preview, scope });
+            let active = graph.memories.values().filter(|entry| entry.active).count();
+            if active > 0 {
+                rows.push(crate::tui::info_widget::MemoryRow {
+                    preview: active.to_string(),
+                    scope,
+                });
             }
         }
-        rows.truncate(OVERVIEW_MEMORY_ROWS_MAX);
         MemorySnapshot { rows }
     }
 
@@ -474,17 +460,6 @@ fn overview_memory_snapshot(working_dir: Option<&str>) -> Option<MemorySnapshot>
         }
         None
     }
-}
-
-/// Clip a string to `max_chars` visible chars, appending an ellipsis when
-/// truncation happened. Cheap char-boundary clip for already-short previews.
-fn clip_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    let mut clipped: String = text.chars().take(max_chars).collect();
-    clipped.push('…');
-    clipped
 }
 
 #[derive(Clone)]

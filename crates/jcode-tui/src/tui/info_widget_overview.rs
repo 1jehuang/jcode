@@ -318,14 +318,10 @@ pub(super) fn compact_service_tier_height(data: &InfoWidgetData) -> u16 {
     )
 }
 
-/// Overview rows used by the memory list, mirroring [`render_memory_list`].
+/// Overview rows used by the memory counts row, mirroring
+/// [`render_memory_list`]: one row whenever any scope is in active use.
 pub(super) fn compact_memory_list_height(data: &InfoWidgetData) -> u16 {
-    let len = data.memory_items.len();
-    if len > 0 {
-        len.min(5) as u16 + u16::from(len > 5)
-    } else {
-        0
-    }
+    u16::from(!data.memory_items.is_empty())
 }
 
 /// Overview rows used by the git summary rows, mirroring
@@ -466,11 +462,11 @@ mod tests {
         assert!(!layout.show_dots);
         assert_eq!(layout.max_page_height, 0);
 
-        // The preview list is the Overview's only memory surface, and it
+        // The counts row is the Overview's only memory surface, and it
         // comes from `memory_items`, not `memory_info`.
         let data = InfoWidgetData {
             memory_items: vec![MemoryRow {
-                preview: "prefers tabs".to_string(),
+                preview: "2".to_string(),
                 scope: MemoryScope::Project,
             }],
             ..Default::default()
@@ -478,7 +474,7 @@ mod tests {
         let layout = compute_page_layout(&data, 40, 8);
         assert_eq!(layout.pages.len(), 1);
         assert_eq!(layout.pages[0].kind, InfoPageKind::CompactOnly);
-        assert_eq!(layout.pages[0].height, 1, "one preview row");
+        assert_eq!(layout.pages[0].height, 1, "one counts row");
     }
 
     #[test]
