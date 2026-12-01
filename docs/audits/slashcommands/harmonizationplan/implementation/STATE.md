@@ -19,10 +19,19 @@ Only root stages, commits and pushes. All workers share this checkout. Preserve 
 | U1 provider ports | `e93bbd45c1` | Three provider fixture tests passed; no provider/account runtime or live API |
 | Daemon session metadata | `51d4dc47a2` | 3 real-socket and 5 service tests; same-UID peer check, Windows disabled, `durable: false` receipts |
 | P2 guard, S2 lookup/export, E2 activation runtime, WD/WR worker store, M0 ledger | `9bb0070f24` | 33 app-core, 5 extension, 17 workflow-store and 5 socket tests passed; 25 architecture tests. Not wired to clients. Three app-core tests from `ebc6d60a60` fail (2 Agent-drop policy, 1 SDK nested callback) and the SDK test group hangs |
+| U2 truthful account removal and pending login | `ba3050323c` | 7 isolated credential-store tests; provider token revocation reported Unsupported, never claimed |
+| WR ambient workflow mirror | `b99ddf8b88` | 5 mirror tests plus ambient suite; queue stays authoritative, store errors logged, outbox receipt only logged |
+| E2 native SkillRegistry adapter and vendor tool names | `c33d341242` | 7 extension_runtime tests; no app-core caller feeds `add_registry` yet |
+| U2 truthful maintainer feedback outcomes | `88f26ae4f5` | 8 report tests; TUI `/feedback` still on the old path; no sender returns a receipt |
+| P2 durable grants in admission, fixed policy/agent/SDK tests | `3798eac8ea` | Grant, SDK and policy tests pass; nothing in production issues grants yet |
+| S2 typed compaction and request budget | `19179f9f47` | 5 compaction tests; TUI `/compact` still on the old path |
+| Ambient queue lock retry | `375c1beaeb` | Ambient + compaction run 8 of 8 green after the fix, 4 of 8 failing before |
+
+Wave-2 validation (2026-12-01): full `jcode-app-core --lib` ran 2519 passed, 5 failed, 43 ignored. Four failures pass alone (cross-test env interference: `explicit_model_and_effort_on_empty_session_survive_reload_resume`, `resume_all_does_not_bypass_pending_usage_limit_reset`, `busy_agent_checkpoint_never_waits_and_idle_index_stays_reserved`, `transformed_inspection_cannot_become_memory_mutation`). `system_prompt_socket_creation_attach_resume_fork_and_no_leaking` fails alone with "still has a runtime owner" from `server/session_manager.rs`, outside every harmonization lane; baseline check at `ba3050323c` pending. Architecture unit tests 25 pass; repository-wide M1 debt is 3059 header, 3088 record and 817 extraction items.
 
 | Lane | Worker | Exclusive scope |
 | --- | --- | --- |
-| P2 completion | `session_dromedary_1796113774226_1c5a75f844795684` | Fix the 3 failing tests (root decisions: keep fail-closed drop and attenuating successors; SDK custom callbacks pass their own owner's `enabled` overlay), the SDK test hang, then wire the one-use grant store into admission |
+| P2 completion (done, `3798eac8ea`) | `session_dromedary_1796113774226_1c5a75f844795684` | Fix the 3 failing tests (root decisions: keep fail-closed drop and attenuating successors; SDK custom callbacks pass their own owner's `enabled` overlay), the SDK test hang, then wire the one-use grant store into admission |
 | WR adapter | `session_hog_1796113785661_43253140628bf03b` | App-core workflow adapter; ambient scheduler as first consumer; one Cargo.toml path dependency |
 | E2 native sources | `session_kitten_1796113794474_fbd3e1c1aa4edbb8` | Native skills through extension_runtime generations; vendor tool-name mapping; MCP prompts if time remains |
 | S2 compaction | `session_poodle_1796113802518_69feb8d9d2427f9e` | S2 task 6: typed compaction and request-budget service |

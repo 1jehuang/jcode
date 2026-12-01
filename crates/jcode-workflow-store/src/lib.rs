@@ -15,6 +15,8 @@
 //! └── external: serde_json [runtime]
 //! Inbound consuming file tree:
 //! crates/jcode-workflow-store/src/lib.rs
+//! ├── crates/jcode-app-core/src/ambient/workflow_mirror.rs
+//! ├── crates/jcode-app-core/src/ambient/workflow_mirror_tests.rs
 //! ├── crates/jcode-workflow-store/src/effects.rs
 //! ├── crates/jcode-workflow-store/src/recovery_tests.rs
 //! ├── crates/jcode-workflow-store/src/repository.rs

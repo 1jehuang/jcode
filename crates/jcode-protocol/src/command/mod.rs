@@ -16,6 +16,7 @@
 //! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs
 //! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/session_services.rs
 //! ├── crates/jcode-app-core/src/server/session_metadata.rs
+//! ├── crates/jcode-app-core/src/session_commands/compaction.rs
 //! ├── crates/jcode-app-core/src/session_commands/metadata.rs
 //! ├── crates/jcode-app-core/src/session_commands/mod.rs
 //! ├── crates/jcode-app-core/src/session_commands/service_tests.rs

@@ -118,7 +118,9 @@
 //! └── crates/jcode-base/src/voice_intent.rs
 //! Inbound consuming file tree:
 //! crates/jcode-base/src/lib.rs
-//! └── crates/jcode-app-core/src/lib.rs
+//! ├── crates/jcode-app-core/src/lib.rs
+//! ├── crates/jcode-app-core/src/tool/feedback.rs
+//! └── crates/jcode-app-core/src/tool/feedback/report.rs
 // Tests hold the std env/home serialization lock across awaits on purpose.
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 #![allow(
