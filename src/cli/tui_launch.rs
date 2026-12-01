@@ -134,6 +134,9 @@ mod turn_envelope_tests {
     }
 }
 
+// Launch entry point: each argument is a distinct launch parameter and the
+// callers (dispatch, ssh, selfdev) all pass them positionally.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_tui_client(
     resume_session: Option<String>,
     startup_hints: Option<setup_hints::StartupHints>,
