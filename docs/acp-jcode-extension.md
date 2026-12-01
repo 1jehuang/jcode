@@ -245,7 +245,10 @@ Status mapping for `swarm`:
   `session/load {sessionId: childSessionId, cwd, mcpServers: []}` once the
   subagent is `idle` or terminal. jcode replays the history as `session/update`
   frames under `childSessionId`, which T3 already routes to a known child
-  thread. Live streaming of a child turn is not in version 1.
+  thread. Live streaming of a child turn is not in version 1. This backfill
+  path is untested: the daemon may refuse to attach while the worker's
+  runtime still owns the session, so wait for a terminal status and treat a
+  load error as "no transcript".
 - Capabilities: `supportsSubagents: true`, `exposesSubagentThreadIds: true`
   (swarm only), `emitsSubagentLifecycle: true`.
 
@@ -362,9 +365,9 @@ The same payload is used for the notification and for the request's result:
 ```
 
 - `sessionId` is only present on the notification.
-- `accounts` lists every OAuth account on the daemon host: Anthropic (including
-  the accounts the Claude Code runtime uses) and OpenAI. API-key profiles have
-  no quota windows and are not listed.
+- `accounts` lists the OAuth accounts saved in jcode on the daemon host
+  (`jcode login`): Anthropic and OpenAI. API-key profiles have no quota
+  windows and are not listed. The list can be empty.
 - Each window has the shape of T3's `ServerProviderUsageWindow`: `id`, `kind`
   (`session`, `weekly`, `monthly` or `other`), `label`, `usedPercent` (0 to
   100), and optional `resetsAt` and `windowDurationMins`.
@@ -395,6 +398,17 @@ minutes. Polling more often returns cached data and costs nothing.
   label and set `providerIds`.
 - Call `_jcode/account_usage` once when the provider snapshot is built, so the
   panel is filled before the first turn.
+- With an empty `accounts` list, mark the panel `unavailable` rather than
+  showing 0%.
+
+Backend gap: on the Claude Code runtime, the Claude Code CLI's own login is
+not a saved jcode account. Its `rate_limit_event` utilization is kept inside
+jcode's Claude Code provider and is not exposed over the daemon protocol yet.
+So a Claude Code session shows quota windows only when the same Anthropic
+account is also saved in jcode. Exposing the CLI's windows needs a daemon
+change (provider → daemon → `AccountUsage`), which version 1 does not
+include. Rate-limit rejections from Claude Code do reach T3, through the
+prompt error below.
 
 `TokenUsage` (context fill) is already sent as the standard
 `session/update` `usage_update {used, size}`, and per-turn token totals go in

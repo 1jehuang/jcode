@@ -370,10 +370,9 @@ fn notification(message: String) -> ServerEvent {
 
 #[test]
 fn background_task_progress_and_completion_are_structured() {
-    use crate::bus::{BackgroundTaskCompleted, BackgroundTaskStatus};
-    use jcode_background_types::{
-        BackgroundTaskProgress, BackgroundTaskProgressEvent, BackgroundTaskProgressKind,
-        BackgroundTaskProgressSource,
+    use crate::bus::{
+        BackgroundTaskCompleted, BackgroundTaskProgress, BackgroundTaskProgressEvent,
+        BackgroundTaskProgressKind, BackgroundTaskProgressSource, BackgroundTaskStatus,
     };
     let ext = SessionExt::default();
     let progress =
