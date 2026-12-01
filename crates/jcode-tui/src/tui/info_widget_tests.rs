@@ -723,7 +723,7 @@ fn overview_requires_multiple_sections() {
     assert!(!one_section.has_data_for(WidgetKind::Overview));
 
     let two_sections = InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         queue_mode: Some(true),
         ..Default::default()
     };
@@ -743,7 +743,7 @@ fn overview_widget_is_placed_when_space_allows() {
     }
 
     let data = InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         queue_mode: Some(true),
         ..Default::default()
     };
@@ -801,7 +801,7 @@ fn workspace_widget_has_high_priority_when_enabled() {
 }
 
 #[test]
-fn model_widget_renders_connection_type() {
+fn model_widget_omits_connection_type() {
     let data = InfoWidgetData {
         model: Some("gpt-5.3-codex".to_string()),
         provider_name: Some("openai".to_string()),
@@ -816,7 +816,7 @@ fn model_widget_renders_connection_type() {
         .collect::<Vec<_>>()
         .join("\n")
         .to_lowercase();
-    assert!(text.contains("websocket"));
+    assert!(!text.contains("websocket"));
 }
 
 fn managed_member(id: &str, status: &str, role: Option<&str>) -> SwarmMemberStatus {
@@ -1402,7 +1402,7 @@ fn sticky_placement_clamps_width_to_current_margin() {
     }
 
     let data = InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         queue_mode: Some(true),
         ..Default::default()
     };

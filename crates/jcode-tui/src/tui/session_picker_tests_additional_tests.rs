@@ -76,7 +76,7 @@ fn copy_shortcut_and_result_are_visible() {
         false,
         SessionStatus::Closed,
     )]);
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 40)).unwrap();
     terminal.draw(|frame| picker.render(frame)).unwrap();
     let text: String = terminal
         .backend()
@@ -85,7 +85,10 @@ fn copy_shortcut_and_result_are_visible() {
         .iter()
         .map(|cell| cell.symbol())
         .collect();
-    assert!(text.contains("y copy ID"));
+    // The resume-card footer is capped at 52 columns, so "y copy ID" no longer
+    // fits the fitted hint line. Whole segments drop instead of clipping.
+    assert!(text.contains("Enter open · Ctrl+Enter new terminal · q close"));
+    assert!(!text.contains("y copy ID"));
     picker
         .handle_overlay_key(KeyCode::Char('y'), KeyModifiers::empty())
         .unwrap();

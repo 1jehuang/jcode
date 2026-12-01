@@ -212,10 +212,7 @@ fn sync_wait_ratio_renders_below_todos_and_never_wraps() {
         state.pinned_todos_payload = None;
         let (lines, _) = viewport::pinned_todo_band_lines(&state, 100, 24);
         assert_eq!(lines.len(), 1);
-        assert_eq!(
-            lines[0].spans[1].style.fg,
-            Some(Color::Yellow)
-        );
+        assert_eq!(lines[0].spans[1].style.fg, Some(Color::Yellow));
 
         state.sync_wait_ratio_row.as_mut().unwrap().severity =
             crate::tui::sync_wait_ratio::Severity::High;

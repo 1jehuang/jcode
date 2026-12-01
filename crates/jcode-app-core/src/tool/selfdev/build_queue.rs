@@ -747,11 +747,7 @@ impl SelfDevTool {
                 build_request
                     .as_ref()
                     .and_then(|request| request.output_file.as_deref())
-                    .or_else(|| {
-                        metadata
-                            .get("output_file")
-                            .and_then(|value| value.as_str())
-                    }),
+                    .or_else(|| metadata.get("output_file").and_then(|value| value.as_str())),
                 25,
             );
             let mut message = format!(
