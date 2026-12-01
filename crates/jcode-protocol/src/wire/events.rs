@@ -97,6 +97,7 @@ mod account_usage_tests {
                 account_label: "remote-account".into(),
                 checked_at_unix_ms: 1234,
             }],
+            cli_accounts: Vec::new(),
         };
         let decoded: ServerEvent =
             serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap();
@@ -105,6 +106,7 @@ mod account_usage_tests {
             anthropic,
             openai,
             recoveries,
+            ..
         } = decoded
         else {
             panic!("wrong response")
@@ -117,8 +119,15 @@ mod account_usage_tests {
             "type": "account_usage", "id": 71, "anthropic": [], "openai": []
         }))
         .unwrap();
+        // No CLI report yet: the field stays off the wire for older clients.
         assert!(
-            matches!(legacy, ServerEvent::AccountUsage { recoveries, .. } if recoveries.is_empty())
+            !serde_json::to_string(&legacy)
+                .unwrap()
+                .contains("cli_accounts")
+        );
+        assert!(
+            matches!(legacy, ServerEvent::AccountUsage { recoveries, cli_accounts, .. }
+            if recoveries.is_empty() && cli_accounts.is_empty())
         );
         let mut legacy = serde_json::to_value(&snapshot).unwrap();
         legacy.as_object_mut().unwrap().remove("additional_windows");
@@ -177,6 +186,11 @@ pub enum ServerEvent {
         openai: Vec<AccountUsageSnapshot>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         recoveries: Vec<AccountUsageRecovery>,
+        /// Provider CLI logins that are not saved jcode accounts (the Claude
+        /// Code CLI), with the quota windows they last reported. Absent until
+        /// one reported and on older daemons.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cli_accounts: Vec<jcode_provider_core::cli_usage::CliAccountUsage>,
     },
     #[serde(rename = "runtime_command_result")]
     RuntimeCommandResult {
