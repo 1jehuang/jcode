@@ -330,3 +330,49 @@ async fn set_mode_gets_its_reply_while_the_idle_reader_runs() {
     let later = acp_output(&mut output, |v| v["method"] == "session/update").await;
     assert_eq!(later["params"]["update"]["content"]["text"], "meanwhile");
 }
+
+#[tokio::test]
+async fn plan_mode_todos_and_proposed_plan_are_separate_plans() {
+    let (runtime, session, mut daemon, mut write, mut output) = fixture();
+    session.ui_state.lock().await.planning_mode = true;
+    let task = prompt(&runtime, &session, "add caching");
+    let Request::Message { id: prompt_id, .. } = daemon_request(&mut daemon).await else {
+        panic!("expected the prompt");
+    };
+    let todos = json!({"todos":[{"content":"Read the catalog","status":"in_progress"}]});
+    emit(
+        &mut write,
+        ServerEvent::Todos {
+            session_id: "fixture".into(),
+            payload: todos.to_string(),
+            pushes: true,
+        },
+    )
+    .await;
+    emit(
+        &mut write,
+        ServerEvent::TextDelta {
+            text: "1. Cache the catalog.".into(),
+        },
+    )
+    .await;
+    emit(&mut write, ServerEvent::Done { id: prompt_id }).await;
+    task.await.unwrap().unwrap();
+    // T3 keeps `plan` as the turn's todo list and each plan_update planId as a
+    // proposed plan, so the two never overwrite each other.
+    let todo = acp_output(&mut output, |v| {
+        v["params"]["update"]["sessionUpdate"] == "plan"
+    })
+    .await;
+    assert_eq!(
+        todo["params"]["update"]["entries"][0]["content"],
+        "Read the catalog"
+    );
+    let proposed = acp_output(&mut output, |v| {
+        v["params"]["update"]["sessionUpdate"] == "plan_update"
+    })
+    .await;
+    let plan = &proposed["params"]["update"]["plan"];
+    assert_eq!(plan["planId"], format!("jcode-plan-{prompt_id}"));
+    assert_eq!(plan["content"], "1. Cache the catalog.");
+}

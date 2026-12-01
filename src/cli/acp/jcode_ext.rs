@@ -604,13 +604,14 @@ impl AcpRuntime {
                     }
                     // The turn ended before a safe point: run it as a follow-up turn.
                     let turn = session.next_id();
+                    let planning = session.ui_state.lock().await.planning_mode;
                     session
                         .send(&Request::Message {
                             id: turn,
                             jarvis_voice: false,
                             content: steer.content.clone(),
                             images: steer.images.clone(),
-                            system_reminder: None,
+                            system_reminder: planning.then(|| PLAN_MODE_REMINDER.to_string()),
                             active_skill: None,
                             no_reply: false,
                         })

@@ -744,3 +744,25 @@ async fn account_usage_answers_while_the_idle_reader_runs() {
     assert_eq!(reply["result"]["accounts"][0]["label"], "Claude Code");
     daemon.await.unwrap();
 }
+
+#[tokio::test]
+async fn plan_mode_followup_turn_keeps_the_plan_reminder() {
+    let mut fx = Fixture::new(&["steer"]).await;
+    fx.session.ui_state.lock().await.planning_mode = true;
+    fx.prompt_and_steer().await;
+    fx.event(json!({"type":"done","id":1})).await;
+    let Request::CancelSoftInterrupts { id, .. } = fx.request().await else {
+        panic!("undelivered steer must be withdrawn first");
+    };
+    fx.event(
+        json!({"type":"soft_interrupts_cancelled","id":id,"cancelled":["s1"],"not_queued":[]}),
+    )
+    .await;
+    let Request::Message {
+        system_reminder, ..
+    } = fx.request().await
+    else {
+        panic!("expected the follow-up turn");
+    };
+    assert_eq!(system_reminder.as_deref(), Some(PLAN_MODE_REMINDER));
+}
