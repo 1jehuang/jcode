@@ -41,7 +41,10 @@ async fn invalidate_openai_usage_acknowledges_after_clearing_pinned_daemon_coold
     })
     .await
     .unwrap_or(false);
-    assert!(refreshed, "expected AccountUsage refresh after OpenAI reset invalidation");
+    assert!(
+        refreshed,
+        "expected AccountUsage refresh after OpenAI reset invalidation"
+    );
     crate::provider::clear_openai_provider_unavailability_for_account_label(Some(other));
     crate::auth::codex::set_active_account_override(None);
 }
@@ -85,7 +88,10 @@ async fn invalidate_anthropic_usage_acknowledges_after_clearing_only_pinned_clau
     })
     .await
     .unwrap_or(false);
-    assert!(refreshed, "expected AccountUsage refresh after Anthropic reset invalidation");
+    assert!(
+        refreshed,
+        "expected AccountUsage refresh after Anthropic reset invalidation"
+    );
     crate::provider::clear_claude_provider_unavailability_for_account_label(Some(other));
     crate::auth::claude::set_active_account_override(None);
 }
