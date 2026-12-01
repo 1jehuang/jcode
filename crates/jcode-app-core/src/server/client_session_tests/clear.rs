@@ -21,6 +21,13 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
     crate::session_env::set_session_env(old_session_id, session_env.clone())?;
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider.clone()).await;
+    let mcp = Arc::new(RwLock::new(crate::mcp::McpManager::with_shared_pool(
+        Arc::new(crate::mcp::SharedMcpPool::new(Default::default())),
+        old_session_id.to_string(),
+    )));
+    registry
+        .install_mcp_manager_for_test(Arc::clone(&mcp))
+        .await;
     let agent = Arc::new(Mutex::new(build_test_agent_with_id(
         provider.clone(),
         registry.clone(),
@@ -203,6 +210,9 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
     .await;
 
     assert_ne!(client_session_id, old_session_id);
+    // The connection's MCP servers (claude-peers, amq) now push to the new
+    // session; pushes to the old one were queued where nothing read them.
+    assert_eq!(mcp.read().await.session_id(), client_session_id);
     assert!(
         agent.lock().await.claim_server_turn().is_ok(),
         "fresh runtime gate must release after clear bookkeeping"

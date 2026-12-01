@@ -63,7 +63,10 @@ pub struct McpManager {
     /// the same session server at the same time.
     connecting: OwnedConnecting,
     config: McpConfig,
-    session_id: String,
+    /// The session this manager serves. `/clear` moves a connection to a new
+    /// session, so it can change; a lock rather than `&mut self`, because
+    /// connects and tool calls hold the manager's read lock for a long time.
+    session_id: std::sync::Mutex<String>,
     /// Project directory used to resolve project-local MCP config. `None`
     /// loads only global config and never consults the process working directory.
     project_dir: Option<std::path::PathBuf>,
@@ -143,7 +146,7 @@ impl McpManager {
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
             config: McpConfig::load_for_dir(project_dir.as_deref()),
-            session_id: "owned".to_string(),
+            session_id: std::sync::Mutex::new("owned".to_string()),
             project_dir,
             last_errors: Default::default(),
             session_servers: Default::default(),
@@ -169,7 +172,7 @@ impl McpManager {
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
             config: McpConfig::load_for_dir(project_dir.as_deref()),
-            session_id,
+            session_id: std::sync::Mutex::new(session_id),
             project_dir,
             last_errors: Default::default(),
             session_servers: Default::default(),
@@ -184,7 +187,7 @@ impl McpManager {
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
             config,
-            session_id: "owned".to_string(),
+            session_id: std::sync::Mutex::new("owned".to_string()),
             project_dir: None,
             last_errors: Default::default(),
             session_servers: Default::default(),
@@ -262,7 +265,7 @@ impl McpManager {
                 );
 
                 // Acquire handles for shared servers only
-                let all_handles = pool.acquire_handles(&self.session_id).await;
+                let all_handles = pool.acquire_handles(&self.session_id()).await;
                 let shared_names: std::collections::HashSet<&String> =
                     shared_servers.iter().map(|(name, _)| *name).collect();
                 let mut pool_handles = self.pool_handles.write().await;
@@ -469,10 +472,9 @@ impl McpManager {
                     .env
                     .entry("YARAN_SESSION_ID".to_string())
                     .or_insert(client_agent);
-                config.env.insert(
-                    "JCODE_MCP_CHANNEL_SESSION".to_string(),
-                    self.session_id.clone(),
-                );
+                config
+                    .env
+                    .insert("JCODE_MCP_CHANNEL_SESSION".to_string(), self.session_id());
             }
             McpClient::connect_in_dir(name.to_string(), &config, self.project_dir.as_deref()).await
         }
@@ -483,7 +485,7 @@ impl McpManager {
         let result = match connection {
             Ok(client) => {
                 if self.pool.is_some() {
-                    client.handle().set_channel_owner(&self.session_id);
+                    client.handle().set_channel_owner(&self.session_id());
                 }
                 clients.insert(name.to_string(), client);
                 Ok(())
@@ -503,6 +505,29 @@ impl McpManager {
         result.map_err(anyhow::Error::msg)
     }
 
+    /// The session this manager serves.
+    pub fn session_id(&self) -> String {
+        self.session_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Serve `session_id` from now on, as `/clear` needs: the servers this
+    /// session owns keep running, and their channel pushes go to the new
+    /// session instead of the one it replaced, which nothing reads any more.
+    pub async fn rebind_session(&self, session_id: &str) {
+        *self
+            .session_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = session_id.to_string();
+        if self.pool.is_some() {
+            for client in self.owned_clients.read().await.values() {
+                client.handle().set_channel_owner(session_id);
+            }
+        }
+    }
+
     /// Disconnect from a server
     pub async fn disconnect(&self, name: &str) -> Result<()> {
         // Check if it's a pool handle
@@ -510,7 +535,7 @@ impl McpManager {
             let mut handles = self.pool_handles.write().await;
             if handles.remove(name).is_some() {
                 if let Some(pool) = &self.pool {
-                    pool.release_handles(&self.session_id, &[name.to_string()])
+                    pool.release_handles(&self.session_id(), &[name.to_string()])
                         .await;
                 }
                 return Ok(());
@@ -536,7 +561,7 @@ impl McpManager {
             let names: Vec<String> = handles.keys().cloned().collect();
             handles.clear();
             if let Some(pool) = &self.pool {
-                pool.release_handles(&self.session_id, &names).await;
+                pool.release_handles(&self.session_id(), &names).await;
             }
         }
 
@@ -1382,7 +1407,15 @@ done
     #[tokio::test]
     async fn channel_server_runs_per_session_and_delivers_to_its_session() {
         // Session children never carry a yaran id inherited from the daemon.
-        channel_server_case("daemon", None).await;
+        channel_server_case("daemon", None, false).await;
+    }
+
+    /// `/clear` gives a connection a new session but keeps the servers the old
+    /// one owned. Their pushes must reach the new session: the old one is
+    /// retired, and a push queued for it was lost without a word (1.12.2026).
+    #[tokio::test]
+    async fn channel_pushes_follow_the_session_after_a_clear() {
+        channel_server_case("rebind", None, true).await;
     }
 
     /// A session serving a yaran agent's client hands its MCP children that
@@ -1391,11 +1424,14 @@ done
     #[tokio::test]
     async fn channel_server_children_speak_as_the_client_agent() {
         let env = vec![("YARAN_SESSION_ID".to_string(), "agent-7".to_string())];
-        crate::hooks::with_client_terminal_env(env, channel_server_case("client", Some("agent-7")))
-            .await;
+        crate::hooks::with_client_terminal_env(
+            env,
+            channel_server_case("client", Some("agent-7"), false),
+        )
+        .await;
     }
 
-    async fn channel_server_case(tag: &str, client_agent: Option<&str>) {
+    async fn channel_server_case(tag: &str, client_agent: Option<&str>, rebind: bool) {
         let script = r#"
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -1432,7 +1468,7 @@ done
         let pool = Arc::new(SharedMcpPool::new(config.clone()));
         let mut manager = McpManager::with_config(config);
         manager.pool = Some(Arc::clone(&pool));
-        manager.session_id = session_id.clone();
+        manager.session_id = std::sync::Mutex::new(session_id.clone());
         let mut events = crate::bus::Bus::global().subscribe();
 
         let (_, failures) = manager.connect_all().await.unwrap();
@@ -1474,6 +1510,26 @@ done
             notification.contains(&format!(r#"child="{session_id}[{agent}]""#)),
             "{notification}"
         );
+
+        if rebind {
+            // The server pushes again on every tools/list.
+            let cleared = format!("{session_id}-cleared");
+            manager.rebind_session(&cleared).await;
+            let handle = manager.owned_clients.read().await[&name].handle();
+            handle.refresh_tools().await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    if let Ok(crate::bus::BusEvent::PeerMessageReceived(event)) =
+                        events.recv().await
+                        && event.session_id == cleared
+                    {
+                        return;
+                    }
+                }
+            })
+            .await
+            .expect("channel message reaches the session that replaced it");
+        }
 
         manager.disconnect_all().await;
     }
