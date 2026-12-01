@@ -138,6 +138,10 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
     needs_redraw |= app.retire_expired_status_notice();
     needs_redraw |= app.poll_usage_reset();
     needs_redraw |= app.poll_cloud_job();
+    // Queue an automatic memory optimization pass when idle/bg-waiting. The
+    // poll guards itself (SSH remote, replay, busy, queue), so calling it on
+    // the remote tick is safe even while streaming.
+    app.poll_memory_optimize();
     if app.take_cloud_remote_interrupt() {
         if let Err(error) = remote.cancel_with_reason("cloud_handoff_ready").await {
             crate::logging::warn(&format!(
