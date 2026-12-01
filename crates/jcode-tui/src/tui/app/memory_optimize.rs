@@ -13,8 +13,9 @@ pub(super) struct MemoryOptimizeRuntime {
 }
 
 /// Common guards + trigger decision for automatic passes. Returns true when a
-/// pass should fire. `now` drives the idle and throttle clocks, `utc` the
-/// persisted cooldown. `throttle` applies the once-per-minute poll limit.
+/// pass should fire. `now` drives the idle clock, `utc` the persisted
+/// cooldown. The once-per-minute poll throttle lives in the callers, so it can
+/// gate (and stamp) before this check runs.
 ///
 /// The cooldown state is a plain file without locking: two concurrent sessions
 /// can both pass the cooldown check inside one tick and queue one pass each.
@@ -25,9 +26,14 @@ fn memory_optimize_should_fire(
     cfg: &crate::config::MemoryOptimizeConfig,
     now: Instant,
     utc: chrono::DateTime<chrono::Utc>,
-    throttle: bool,
 ) -> bool {
-    if app.is_remote || app.is_replay {
+    // SSH remotes run tools on the host, but the turn queue the poll feeds
+    // only works for the local run loop and the daemon-attached tick loop.
+    // SSH clients historically never polled here; keep that behavior.
+    if crate::tui::is_ssh_remote() {
+        return false;
+    }
+    if app.is_replay {
         return false;
     }
     if app.is_processing() || app.pending_turn || app.pending_queued_dispatch {
@@ -38,14 +44,6 @@ fn memory_optimize_should_fire(
     }
     // Do not race queued work: same guard the queued-command dispatcher uses.
     if !app.queued_messages.is_empty() || !app.queued_commands.is_empty() {
-        return false;
-    }
-    if throttle
-        && app
-            .memory_optimize
-            .last_poll
-            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(60))
-    {
         return false;
     }
     let bg_running = app
@@ -67,36 +65,14 @@ fn memory_optimize_should_fire(
 
 impl App {
     pub(super) fn poll_memory_optimize(&mut self) {
-        let mut cfg = crate::config::config().memory_optimize.clone();
-        cfg.enabled = super::commands::memory_optimize_effective_enabled(self);
-        if !cfg.enabled {
-            return;
-        }
-        // One check per minute is plenty; ticks run at ~4fps.
-        let now = Instant::now();
-        let utc = chrono::Utc::now();
-        let fire = memory_optimize_should_fire(self, &cfg, now, utc, true);
-        // Stamp the throttle either way so a busy or failing pass cannot
-        // re-enter on every tick.
-        self.memory_optimize.last_poll = Some(now);
-        if !fire {
-            return;
-        }
-        // Cooldown stamp first: a failed save still counts as attempted, so a
-        // read-only home cannot loop-queue passes every tick.
-        let _ = crate::memory_optimize::mark_started(utc).save();
-        super::commands::queue_memory_optimize_turn(
-            self,
-            "Memory optimize: queued automatic pass.".to_string(),
-            "Session is idle: running automatic memory optimization.".to_string(),
-        );
+        self.poll_memory_optimize_with(Instant::now(), chrono::Utc::now(), true);
     }
 
-    /// Test hook: same logic as `poll_memory_optimize` with injected clocks.
-    /// `throttle: false` skips the once-per-minute poll limit so tests can
-    /// drive the trigger decision directly; pass `true` to exercise it.
-    #[cfg(test)]
-    pub(super) fn poll_memory_optimize_at(
+    /// Shared core of the automatic-pass poll. `throttle` gates (and stamps)
+    /// the once-per-minute limit with the same semantics for production and
+    /// tests: a rejection inside the window never moves the stamp, so every
+    /// tick cannot restart the wait.
+    fn poll_memory_optimize_with(
         &mut self,
         now: Instant,
         utc: chrono::DateTime<chrono::Utc>,
@@ -107,9 +83,21 @@ impl App {
         if !cfg.enabled {
             return false;
         }
-        if !memory_optimize_should_fire(self, &cfg, now, utc, throttle) {
+        if throttle {
+            let throttled = self
+                .memory_optimize
+                .last_poll
+                .is_some_and(|last| now.duration_since(last) < Duration::from_secs(60));
+            if throttled {
+                return false;
+            }
+            self.memory_optimize.last_poll = Some(now);
+        }
+        if !memory_optimize_should_fire(self, &cfg, now, utc) {
             return false;
         }
+        // Cooldown stamp first: a failed save still counts as attempted, so a
+        // read-only home cannot loop-queue passes every tick.
         let _ = crate::memory_optimize::mark_started(utc).save();
         super::commands::queue_memory_optimize_turn(
             self,
@@ -117,6 +105,19 @@ impl App {
             "Session is idle: running automatic memory optimization.".to_string(),
         );
         true
+    }
+
+    /// Test hook: same shared core as `poll_memory_optimize` with injected
+    /// clocks. `throttle: false` skips the once-per-minute poll limit so tests
+    /// can drive the trigger decision directly; pass `true` to exercise it.
+    #[cfg(test)]
+    pub(super) fn poll_memory_optimize_at(
+        &mut self,
+        now: Instant,
+        utc: chrono::DateTime<chrono::Utc>,
+        throttle: bool,
+    ) -> bool {
+        self.poll_memory_optimize_with(now, utc, throttle)
     }
 }
 
