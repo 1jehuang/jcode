@@ -1,4 +1,29 @@
-//! MCP Client - handles communication with a single MCP server
+//! Purpose: Own MCP connection transports and correlate shared requests with server replies.
+//! Invariants: MCP children receive the effective filtered environment and process cleanup remains owned by the client backend.
+//! Outbound module/file tree:
+//! crates/jcode-base/src/mcp/client.rs
+//! ├── crates/jcode-base/src/bus.rs
+//! ├── crates/jcode-base/src/inherited_children.rs
+//! ├── crates/jcode-base/src/logging.rs
+//! ├── crates/jcode-base/src/mcp/child_env.rs
+//! ├── crates/jcode-base/src/mcp/process_isolation_tests.rs
+//! ├── crates/jcode-base/src/mcp/protocol.rs
+//! ├── crates/jcode-base/src/mcp/remote.rs
+//! ├── external: anyhow [runtime]
+//! ├── external: libc [runtime]
+//! ├── external: serde_json [runtime]
+//! ├── external: std [runtime]
+//! ├── external: tempfile [test]
+//! └── external: tokio [runtime]
+//! Inbound consuming file tree:
+//! crates/jcode-base/src/mcp/client.rs
+//! └── crates/jcode-base/src/mcp/process_isolation_tests.rs
+
+#[path = "child_env.rs"]
+mod child_env;
+#[cfg(test)]
+use child_env::is_sensitive_inherited_env_key;
+use child_env::mcp_child_env;
 
 use super::protocol::*;
 use anyhow::{Context, Result};
@@ -344,6 +369,7 @@ impl McpClient {
         }
         command
             .args(&config.args)
+            .env_clear()
             .envs(&env)
             .env(crate::inherited_children::MCP_CHILD_MARKER_ENV, "1")
             .stdin(Stdio::piped())
@@ -775,34 +801,6 @@ fn suppress_browser_launch(env: &mut HashMap<String, String>, explicit: &HashMap
     }
 }
 
-/// Secrets that an MCP child must not receive merely because jcode has them.
-///
-/// This intentionally applies only to inherited values. A server can still be
-/// given any of these names through `McpServerConfig::env`.
-fn is_sensitive_inherited_env_key(key: &str) -> bool {
-    let key = key.to_ascii_uppercase();
-    key.ends_with("_API_KEY")
-        || key.ends_with("_ACCESS_TOKEN")
-        || key.ends_with("_AUTH_TOKEN")
-        || matches!(
-            key.as_str(),
-            "AWS_ACCESS_KEY_ID"
-                | "AWS_SECRET_ACCESS_KEY"
-                | "AWS_SESSION_TOKEN"
-                | "AZURE_CLIENT_SECRET"
-                | "GOOGLE_APPLICATION_CREDENTIALS"
-        )
-}
-
-fn mcp_child_env(
-    mut inherited: HashMap<String, String>,
-    explicit: &HashMap<String, String>,
-) -> HashMap<String, String> {
-    inherited.retain(|key, _| !is_sensitive_inherited_env_key(key));
-    inherited.extend(explicit.clone());
-    inherited
-}
-
 impl Drop for McpClient {
     fn drop(&mut self) {
         if let Backend::Stdio(child) = &mut self.backend {
@@ -825,6 +823,10 @@ fn kill_process_group(child: &Child) {
     #[cfg(not(unix))]
     let _ = child;
 }
+
+#[cfg(all(test, unix))]
+#[path = "process_isolation_tests.rs"]
+mod process_isolation_tests;
 
 #[cfg(all(test, unix))]
 mod tests {
@@ -894,7 +896,7 @@ mod tests {
 
     /// A minimal fake stdio MCP server (shell script) that reports its own
     /// process cwd as the serverInfo name.
-    fn fake_server_config() -> McpServerConfig {
+    pub(super) fn fake_server_config() -> McpServerConfig {
         let script = r#"
 while IFS= read -r line; do
   case "$line" in

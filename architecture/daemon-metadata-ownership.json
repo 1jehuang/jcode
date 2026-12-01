@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "files": {
+    "crates/jcode-app-core/src/agent/metadata_commands.rs": {
+      "owner": "phase02-sessions", "kind": "first-party", "role": "Agent typed metadata boundary", "build_identity": "jcode-app-core", "reusable": true,
+      "purpose": "Dispatch typed metadata changes without exposing the Agent's mutable session.",
+      "invariants": "Callers hold the canonical Agent lock and supply server-owned admission context.",
+      "public_api": ["Agent::metadata_command_revision", "Agent::execute_metadata_command"],
+      "tests": ["crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs"], "registrations": ["agent/status.rs path metadata_commands.rs"],
+      "outbound": [
+        {"target":"crates/jcode-app-core/src/agent.rs","kind":"static","usage":"runtime","evidence":"Agent impl accesses its private Session"},
+        {"target":"crates/jcode-app-core/src/session_commands/mod.rs","kind":"static","usage":"runtime","evidence":"execute_metadata, metadata_revision and trusted context"},
+        {"target":"crates/jcode-protocol/src/command/mod.rs","kind":"static","usage":"runtime","evidence":"CommandInvocation and CommandOutcome"}
+      ]
+    },
+    "crates/jcode-app-core/src/agent/status.rs": {
+      "owner": "application-agent", "kind": "first-party", "role": "Agent read projections and provider restore", "build_identity": "jcode-app-core", "reusable": true,
+      "purpose": "Project Agent transcript and provider status and restore its persisted provider route.",
+      "invariants": "Assistant output previews exclude tool and private reasoning blocks; metadata mutation remains in a narrow child adapter.",
+      "public_api": ["Agent status and transcript projections", "restore_session_model_from_session"],
+      "tests": ["crates/jcode-app-core/src/agent/status.rs", "crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs"], "registrations": ["agent.rs mod status"],
+      "outbound": [
+        {"target":"crates/jcode-app-core/src/agent/metadata_commands.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path metadata_commands.rs mod metadata_commands"},
+        {"target":"crates/jcode-app-core/src/agent.rs","kind":"static","usage":"runtime","evidence":"super imports Agent, StoredMessage and shared provider types"},
+        {"target":"crates/jcode-app-core/src/session_accounts.rs","kind":"static","usage":"runtime","evidence":"refresh_bound_account_route"},
+        {"target":"crates/jcode-base/src/provider/mod.rs","kind":"static","usage":"runtime","evidence":"restore_session_model and MultiProvider route selection"},
+        {"target":"crates/jcode-base/src/session.rs","kind":"static","usage":"runtime","evidence":"session memory profile and stored transcript"},
+        {"target":"crates/jcode-base/src/util.rs","kind":"static","usage":"runtime","evidence":"truncate_str preview"},
+        {"target":"crates/jcode-base/src/logging.rs","kind":"static","usage":"runtime","evidence":"provider route restore diagnostics"},
+        {"target":"crates/jcode-message-types/src/lib.rs","kind":"static","usage":"runtime","evidence":"Role and ContentBlock matching through parent imports"},
+        {"target":"crates/jcode-swarm-core/src/lib.rs","kind":"static","usage":"runtime","evidence":"normalize_completion_report and report size constant"},
+        {"target":"crates/jcode-provider-core/src/lib.rs","kind":"static","usage":"runtime","evidence":"CredentialMode and ResolvedCredential"},
+        {"target":"external: serde_json","kind":"static","usage":"test","evidence":"inline transcript fixture serialization"}
+      ]
+    },
+    "crates/jcode-app-core/src/server/session_metadata.rs": {
+      "owner": "phase02-sessions", "kind": "first-party", "role": "authenticated attached metadata runtime bridge", "build_identity": "jcode-app-core", "reusable": true,
+      "purpose": "Bind internal typed metadata, lookup and transcript export commands to the daemon's canonical attached session.",
+      "invariants": "Same-user Unix peer authentication precedes stream splitting; connection, registry and Agent identities stay bound through synchronous commit; client claims never grant authority, exports write only under the daemon-owned exports directory, and unsupported platforms remain unavailable.",
+      "public_api": ["MetadataPeer::authenticate", "AttachedMetadataContext", "handles", "execute"],
+      "tests": ["crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs", "crates/jcode-app-core/src/server/client_lifecycle_tests/session_services.rs"], "registrations": ["client_lifecycle.rs path session_metadata.rs"],
+      "outbound": [
+        {"target":"crates/jcode-app-core/src/server/client_lifecycle.rs","kind":"static","usage":"runtime","evidence":"parent imports ClientConnectionInfo and SessionAgents"},
+        {"target":"crates/jcode-app-core/src/server/debug.rs","kind":"static","usage":"runtime","evidence":"server-owned connection client_id and session_id"},
+        {"target":"crates/jcode-app-core/src/server/session_manager.rs","kind":"static","usage":"runtime","evidence":"canonical session registry read and pointer check"},
+        {"target":"crates/jcode-app-core/src/agent/metadata_commands.rs","kind":"static","usage":"runtime","evidence":"narrow Agent revision and dispatch methods"},
+        {"target":"crates/jcode-app-core/src/agent.rs","kind":"static","usage":"runtime","evidence":"Agent lock and session_id projection"},
+        {"target":"crates/jcode-app-core/src/session_commands/mod.rs","kind":"static","usage":"runtime","evidence":"metadata and service capabilities, trusted context, descriptors, lookup and export handlers"},
+        {"target":"crates/jcode-app-core/src/agent/turn_execution.rs","kind":"static","usage":"runtime","evidence":"session_for_history borrow for export snapshot and transcript revision"},
+        {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"runtime","evidence":"daemon-owned exports directory under jcode_dir"},
+        {"target":"crates/jcode-protocol/src/command/mod.rs","kind":"static","usage":"runtime","evidence":"typed invocation, target and outcomes"},
+        {"target":"crates/jcode-base/src/session_list_cache.rs","kind":"static","usage":"runtime","evidence":"invalidate after committed metadata"},
+        {"target":"crates/jcode-base/src/transport/mod.rs","kind":"static","usage":"runtime","evidence":"local Stream peer credentials"},
+        {"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"bounded errors and ownership checks"},
+        {"target":"external: serde_json","kind":"static","usage":"runtime","evidence":"temporary RuntimeCommand structured envelope"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"Arc pointer comparison, LazyLock and HashMap"},
+        {"target":"external: tokio","kind":"static","usage":"runtime","evidence":"connection/registry locks and non-waiting Agent lock"},
+        {"target":"external: libc","kind":"static","usage":"runtime","evidence":"geteuid compared with OS peer uid on Unix"},
+        {"target":"external: uuid","kind":"static","usage":"runtime","evidence":"ephemeral daemon authority identity"}
+      ]
+    },
+    "crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs": {
+      "owner": "phase02-sessions", "kind": "first-party", "role": "real socket metadata acceptance", "build_identity": "jcode-app-core", "reusable": false,
+      "purpose": "Exercise typed metadata inspection and mutation over real same-user Unix sockets.",
+      "invariants": "Isolated home and test-session environment protect user history; rejected requests cannot persist or queue effects and receipts never claim power-loss durability.",
+      "public_api": ["SocketClient", "TestSessionEnv"], "tests": ["crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs", "crates/jcode-app-core/src/server/client_lifecycle_tests/session_services.rs"], "registrations": ["client_lifecycle_tests.rs path session_metadata.rs"],
+      "outbound": [
+        {"target":"crates/jcode-app-core/src/server/client_lifecycle_tests.rs","kind":"static","usage":"test","evidence":"IsolatedReloadRecoveryEnv and shared imports"},
+        {"target":"crates/jcode-app-core/src/server/client_lifecycle_tests/system_prompt.rs","kind":"static","usage":"test","evidence":"SystemPromptSocketFixture connects actual handle_client"},
+        {"target":"crates/jcode-app-core/src/server/session_manager.rs","kind":"static","usage":"test","evidence":"hold canonical Agent to verify immediate busy failure"},
+        {"target":"crates/jcode-app-core/src/session_commands/mod.rs","kind":"static","usage":"test","evidence":"metadata descriptors, command constants and disk digest"},
+        {"target":"crates/jcode-base/src/env.rs","kind":"static","usage":"test","evidence":"RAII JCODE_TEST_SESSION restoration"},
+        {"target":"crates/jcode-base/src/session.rs","kind":"static","usage":"test","evidence":"reload actual persisted metadata"},
+        {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"test","evidence":"lock isolated environment"},
+        {"target":"crates/jcode-protocol/src/command/mod.rs","kind":"static","usage":"test","evidence":"structured invocations and receipt assertions"},
+        {"target":"crates/jcode-protocol/src/wire.rs","kind":"static","usage":"test","evidence":"Request::RuntimeCommand"},
+        {"target":"crates/jcode-protocol/src/wire/events.rs","kind":"static","usage":"test","evidence":"RuntimeCommandResult and Error decode"},
+        {"target":"crates/jcode-transport/src/lib.rs","kind":"static","usage":"test","evidence":"actual socket pair stream halves"},
+        {"target":"external: serde_json","kind":"static","usage":"test","evidence":"wire JSON requests and result decoding"},
+        {"target":"external: std","kind":"static","usage":"test","evidence":"environment snapshot and timeout durations"},
+        {"target":"external: tokio","kind":"static","usage":"test","evidence":"async IO and bounded task cleanup"}
+      ]
+    }
+  }
+}

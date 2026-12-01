@@ -1,0 +1,159 @@
+{
+  "version": 1,
+  "files": {
+    "crates/jcode-base/src/auth/account_control.rs": {
+      "owner":"phase08-provider-controls","kind":"first-party","role":"transactional account control outcomes","build_identity":"jcode-base","reusable":true,
+      "purpose":"Report login and account removal outcomes truthfully for one explicit provider account.","invariants":"Login success is reported only after the credential save returns; local removal never claims provider revocation.",
+      "public_api":["AccountProvider","AccountTarget","LocalRemoval","Revocation","RemovalReceipt","remove_local_credential","LoginOutcome","PendingLogin","MAX_CALLBACK_TTL"],"tests":["crates/jcode-base/src/auth/account_control_tests.rs"],"registrations":["crates/jcode-base/src/auth/mod.rs"],
+      "outbound":[
+        {"target":"crates/jcode-base/src/auth/claude.rs","kind":"static","usage":"runtime","evidence":"list_accounts remove_account"},
+        {"target":"crates/jcode-base/src/auth/codex.rs","kind":"static","usage":"runtime","evidence":"list_accounts remove_account"},
+        {"target":"crates/jcode-base/src/auth/mod.rs","kind":"static","usage":"runtime","evidence":"AuthStatus invalidate_cache"},
+        {"target":"crates/jcode-base/src/auth/account_control_tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) path tests module"},
+        {"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"Result ensure"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"Duration Instant"},
+        {"target":"external: uuid","kind":"static","usage":"runtime","evidence":"random OAuth state"}
+      ]
+    },
+    "crates/jcode-base/src/auth/account_control_tests.rs": {
+      "owner":"phase08-provider-controls","kind":"first-party","role":"account control regression","build_identity":"jcode-base","reusable":false,
+      "purpose":"Verify account removal, login cancel, save failure and revocation outcomes against isolated credential stores.","invariants":"Every store path points at a sandbox temporary JCODE_HOME with fixture credentials only.",
+      "public_api":[],"tests":["crates/jcode-base/src/auth/account_control_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/auth/account_control.rs","kind":"static","usage":"test","evidence":"service under test"},
+        {"target":"crates/jcode-base/src/auth/claude.rs","kind":"static","usage":"test","evidence":"fixture account store"},
+        {"target":"crates/jcode-base/src/auth/codex.rs","kind":"static","usage":"test","evidence":"fixture account store"},
+        {"target":"crates/jcode-base/src/auth/test_sandbox.rs","kind":"static","usage":"test","evidence":"AuthTestSandbox"},
+        {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"test","evidence":"jcode_dir"},
+        {"target":"external: anyhow","kind":"static","usage":"test","evidence":"bail"},
+        {"target":"external: std","kind":"static","usage":"test","evidence":"fs Duration Instant"}
+      ]
+    },
+    "crates/jcode-base/src/provider/models/catalog_metadata.rs": {
+      "owner":"phase08-provider-controls","kind":"first-party","role":"native catalog context metadata authority","build_identity":"jcode-base","reusable":true,
+      "purpose":"Resolve native context metadata only within its catalog credential and endpoint.","invariants":"Live native metadata never enters the unscoped configuration cache.",
+      "public_api":["populate_context_limits_for_scope","cached_context_limit_for_scope","context_limit_for_model_in_scope"],"tests":["crates/jcode-base/src/provider/models/catalog_metadata_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/provider/models/model_catalog_state.rs","kind":"static","usage":"runtime","evidence":"load_persisted_model_catalog_store snapshot fallback and normalize_model_id"},
+        {"target":"crates/jcode-base/src/provider/models/catalog_scope.rs","kind":"static","usage":"runtime","evidence":"current route credential and endpoint scope resolution"},
+        {"target":"crates/jcode-provider-core/src/models.rs","kind":"static","usage":"runtime","evidence":"context_limit_for_model_with_provider_and_cache static fallback"},
+        {"target":"crates/jcode-base/src/provider/models/catalog_metadata_tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) path tests module"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"LazyLock RwLock HashMap scope storage"}
+      ]
+    },
+    "crates/jcode-base/src/provider/models/catalog_metadata_tests.rs": {
+      "owner":"phase08-provider-controls","kind":"first-party","role":"scoped context metadata consumer regression","build_identity":"jcode-base","reusable":false,
+      "purpose":"Verify identical future model IDs cannot share context observations across endpoints or credentials.","invariants":"Fixtures use isolated settings and actual provider response schemas without external accounts.",
+      "public_api":[],"tests":["crates/jcode-base/src/provider/models/catalog_metadata_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/provider/models/catalog_metadata.rs","kind":"static","usage":"test","evidence":"scope publisher resolver and reset fixture"},
+        {"target":"crates/jcode-base/src/provider/models/catalog_scope.rs","kind":"static","usage":"test","evidence":"endpoint and credential scope constructors"},
+        {"target":"crates/jcode-base/src/provider/models_catalog.rs","kind":"static","usage":"test","evidence":"parse_openai_model_catalog parse_anthropic_model_catalog actual schemas"},
+        {"target":"crates/jcode-base/src/provider/models/model_catalog_state.rs","kind":"static","usage":"test","evidence":"persist model catalog for scope and reload metadata"},
+        {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"test","evidence":"lock_test_env isolated storage"},
+        {"target":"crates/jcode-base/src/env.rs","kind":"static","usage":"test","evidence":"set_var remove_var fixture restoration"},
+        {"target":"external: tempfile","kind":"static","usage":"test","evidence":"temporary settings directory"},
+        {"target":"external: serde_json","kind":"static","usage":"test","evidence":"json provider schema fixtures"},
+        {"target":"external: std","kind":"static","usage":"test","evidence":"environment restoration and HashMap limits"}
+      ]
+    },
+    "crates/jcode-base/src/provider/models/catalog_scope.rs": {
+      "owner":"phase08-provider-controls","kind":"first-party","role":"native endpoint and credential catalog scope","build_identity":"jcode-base","reusable":true,
+      "purpose":"Isolate native model catalogs by effective endpoint and credential route.","invariants":"Endpoint-unknown API snapshots are never reused and fixed production OAuth labels retain compatibility.",
+      "public_api":["openai_catalog_scope_for_endpoint","openai_catalog_scope_for_credential","anthropic_catalog_scope_for_endpoint","anthropic_catalog_scope_for_route"],"tests":["crates/jcode-base/src/provider/models/catalog_scope_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/auth/codex.rs","kind":"static","usage":"runtime","evidence":"active_account_label OAuth scope"},
+        {"target":"crates/jcode-base/src/auth/claude.rs","kind":"static","usage":"runtime","evidence":"active_account_label OAuth scope"},
+        {"target":"crates/jcode-base/src/provider/openai.rs","kind":"static","usage":"runtime","evidence":"resolve_api_base effective endpoint"},
+        {"target":"crates/jcode-base/src/provider/anthropic.rs","kind":"static","usage":"runtime","evidence":"load_anthropic_api_key credential route"},
+        {"target":"crates/jcode-base/src/provider_catalog.rs","kind":"static","usage":"runtime","evidence":"load_api_key_from_env_or_config native configured key"},
+        {"target":"crates/jcode-base/src/provider/models/catalog_scope_tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) path scope tests"},
+        {"target":"external: sha2","kind":"static","usage":"runtime","evidence":"SHA256 length framed route endpoint identity digest"},
+        {"target":"external: reqwest","kind":"static","usage":"runtime","evidence":"Url endpoint normalization"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"environment endpoint overrides"}
+      ]
+    },
+    "crates/jcode-provider-openai-runtime/src/transport_scope.rs": {
+      "owner":"phase08-provider-controls","kind":"first-party","role":"immutable endpoint transport task context","build_identity":"jcode-provider-openai-runtime","reusable":true,
+      "purpose":"Carry one provider's immutable Responses endpoint through asynchronous transport retries.","invariants":"Task-local scope wraps future polling and separately spawned prewarm tasks receive an explicit endpoint.",
+      "public_api":["with_api_base","api_base"],"tests":["crates/jcode-provider-openai-runtime/src/transport_scope_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-provider-openai-runtime/src/lib.rs","kind":"static","usage":"runtime","evidence":"OpenAIProvider::resolve_api_base fallback for legacy standalone helpers"},
+        {"target":"external: tokio","kind":"macro","usage":"runtime","evidence":"task_local endpoint scope across polling"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"Future output contract"}
+      ]
+    },
+    "crates/jcode-provider-openai-runtime/src/transport_scope_tests.rs": {
+      "owner":"phase08-provider-controls","kind":"first-party","role":"pinned transport and context integration fixture","build_identity":"jcode-provider-openai-runtime","reusable":false,
+      "purpose":"Prove native context consumers and Responses HTTP transport keep their creation endpoint.","invariants":"Delayed loopback SSE is drained after an environment change and new providers use the new endpoint.",
+      "public_api":[],"tests":["crates/jcode-provider-openai-runtime/src/transport_scope_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-provider-openai-runtime/src/lib.rs","kind":"static","usage":"test","evidence":"OpenAIProvider constructor catalog scope and endpoint helpers"},
+        {"target":"crates/jcode-provider-openai-runtime/src/openai_provider_impl.rs","kind":"static","usage":"test","evidence":"complete context_window fork_concrete actual consumers"},
+        {"target":"crates/jcode-provider-openai-runtime/src/transport_scope.rs","kind":"static","usage":"test","evidence":"pinned websocket URL check"},
+        {"target":"crates/jcode-base/src/provider/models/catalog_metadata.rs","kind":"static","usage":"test","evidence":"publish same future model different endpoint capacity"},
+        {"target":"crates/jcode-base/src/provider/models/model_catalog_state.rs","kind":"static","usage":"test","evidence":"populate_account_models_for_scope future model availability"},
+        {"target":"crates/jcode-base/src/env.rs","kind":"static","usage":"test","evidence":"isolated endpoint and home environment restoration"},
+        {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"test","evidence":"shared test environment lock"},
+        {"target":"external: tokio","kind":"static","usage":"test","evidence":"TcpListener delayed response and oneshot coordination"},
+        {"target":"external: tempfile","kind":"static","usage":"test","evidence":"temporary settings home"},
+        {"target":"external: std","kind":"static","usage":"test","evidence":"environment restoration and metadata map"}
+      ]
+    },
+    "crates/jcode-base/src/auth/mod.rs": {
+      "owner": "phase08-provider-controls",
+      "kind": "first-party",
+      "role": "authentication module registry and status cache",
+      "build_identity": "jcode-base",
+      "reusable": true,
+      "purpose": "Declare provider authentication modules and compute the cached AuthStatus readiness snapshot for every login provider.",
+      "invariants": "Status snapshots are cached per home and invalidated by generation bumps; at most one background status refresh runs at a time.",
+      "public_api": ["AuthStatus", "AuthState", "auth_status_generation", "browser_suppressed", "running_in_test_harness"],
+      "tests": ["crates/jcode-base/src/auth/account_control_tests.rs"],
+      "registrations": ["lib.rs pub mod auth"],
+      "outbound": [
+        {"target": "crates/jcode-base/src/auth/account_control.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod account_control"},
+        {"target": "crates/jcode-base/src/auth/account_pin_tests.rs", "kind": "declaration", "relation": "module-declaration", "usage": "test", "evidence": "mod account_pin_tests"},
+        {"target": "crates/jcode-base/src/auth/account_pool.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod account_pool"},
+        {"target": "crates/jcode-base/src/auth/account_store.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod account_store"},
+        {"target": "crates/jcode-base/src/auth/active_method.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod active_method"},
+        {"target": "crates/jcode-base/src/auth/antigravity.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod antigravity"},
+        {"target": "crates/jcode-base/src/auth/api_key_login.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod api_key_login"},
+        {"target": "crates/jcode-base/src/auth/azure.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod azure"},
+        {"target": "crates/jcode-base/src/auth/claude.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod claude"},
+        {"target": "crates/jcode-base/src/auth/claude_code.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod claude_code"},
+        {"target": "crates/jcode-base/src/auth/codex.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod codex"},
+        {"target": "crates/jcode-base/src/auth/commands.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod commands"},
+        {"target": "crates/jcode-base/src/auth/copilot.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod copilot"},
+        {"target": "crates/jcode-base/src/auth/credential_signal.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod credential_signal"},
+        {"target": "crates/jcode-base/src/auth/cursor.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod cursor"},
+        {"target": "crates/jcode-base/src/auth/doctor.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod doctor"},
+        {"target": "crates/jcode-base/src/auth/env_facts.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod env_facts"},
+        {"target": "crates/jcode-base/src/auth/external.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod external"},
+        {"target": "crates/jcode-base/src/auth/gemini.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod gemini"},
+        {"target": "crates/jcode-base/src/auth/google.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod google"},
+        {"target": "crates/jcode-base/src/auth/google_oauth.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod google_oauth"},
+        {"target": "crates/jcode-base/src/auth/grok_build.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod grok_build"},
+        {"target": "crates/jcode-base/src/auth/integration.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod integration"},
+        {"target": "crates/jcode-base/src/auth/lifecycle.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod lifecycle"},
+        {"target": "crates/jcode-base/src/auth/login_diagnostics.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod login_diagnostics"},
+        {"target": "crates/jcode-base/src/auth/login_ui.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod login_ui"},
+        {"target": "crates/jcode-base/src/auth/muse.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod muse"},
+        {"target": "crates/jcode-base/src/auth/oauth.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod oauth"},
+        {"target": "crates/jcode-base/src/auth/refresh_coordinator.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod refresh_coordinator"},
+        {"target": "crates/jcode-base/src/auth/refresh_state.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod refresh_state"},
+        {"target": "crates/jcode-base/src/auth/router_transfer.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod router_transfer"},
+        {"target": "crates/jcode-base/src/auth/status_detail.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod status_detail"},
+        {"target": "crates/jcode-base/src/auth/status_types.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod status_types"},
+        {"target": "crates/jcode-base/src/auth/test_harness.rs", "kind": "declaration", "relation": "module-declaration", "usage": "test", "evidence": "mod test_harness"},
+        {"target": "crates/jcode-base/src/auth/test_sandbox.rs", "kind": "declaration", "relation": "module-declaration", "usage": "test", "evidence": "mod test_sandbox"},
+        {"target": "crates/jcode-base/src/auth/tests.rs", "kind": "declaration", "relation": "module-declaration", "usage": "test", "evidence": "mod tests"},
+        {"target": "crates/jcode-base/src/auth/transfer.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod transfer"},
+        {"target": "crates/jcode-base/src/auth/validation.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod validation"}
+      ]
+    },
+    "crates/jcode-app-core/src/tool/feedback.rs": {"owner": "phase08-provider-controls", "kind": "first-party", "build_identity": "jcode-app-core", "role": "maintainer feedback tool", "reusable": false, "purpose": "Validate maintainer feedback input and report its delivery outcome truthfully through the report layer.", "invariants": "User-originated feedback needs explicit confirmation; the tool never claims delivery the report layer did not confirm.", "public_api": ["MaintainerFeedbackTool"], "tests": ["crates/jcode-app-core/src/tool/feedback.rs"], "registrations": ["crates/jcode-app-core/src/tool/mod.rs"], "outbound": [{"target": "crates/jcode-app-core/src/tool/mod.rs", "kind": "static", "usage": "runtime", "evidence": "Tool ToolContext ToolOutput"}, {"target": "crates/jcode-app-core/src/tool/feedback/report.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod report"}, {"target": "crates/jcode-base/src/lib.rs", "kind": "static", "usage": "runtime", "evidence": "telemetry::is_enabled"}, {"target": "external: anyhow", "kind": "static", "usage": "runtime", "evidence": "Result bail"}, {"target": "external: async_trait", "kind": "static", "usage": "runtime", "evidence": "async_trait"}, {"target": "external: serde", "kind": "static", "usage": "runtime", "evidence": "Deserialize"}, {"target": "external: serde_json", "kind": "static", "usage": "runtime", "evidence": "Value json"}]},
+    "crates/jcode-app-core/src/tool/feedback/report.rs": {"owner": "phase08-provider-controls", "kind": "first-party", "build_identity": "jcode-app-core", "role": "diagnostic report outcomes", "reusable": true, "purpose": "Sanitize a report draft and record whether it was drafted, sent with a receipt, queued, or not sent and why.", "invariants": "Text is redacted before any write or send; no not-sent outcome counts as leaving the machine; only caller-supplied text is included, never memory or transcripts.", "public_api": ["ReportOutcome", "ReportSender", "TelemetryQueueSender", "ReportRequest", "sanitize_report", "submit"], "tests": ["crates/jcode-app-core/src/tool/feedback/report_tests.rs"], "registrations": ["crates/jcode-app-core/src/tool/feedback.rs"], "outbound": [{"target": "crates/jcode-base/src/message.rs", "kind": "static", "usage": "runtime", "evidence": "redact_secrets"}, {"target": "crates/jcode-base/src/lib.rs", "kind": "static", "usage": "runtime", "evidence": "telemetry::record_feedback"}, {"target": "crates/jcode-app-core/src/tool/feedback/report_tests.rs", "kind": "conditional", "usage": "test", "evidence": "cfg(test) path tests module"}, {"target": "external: anyhow", "kind": "static", "usage": "runtime", "evidence": "Result bail"}, {"target": "external: std", "kind": "static", "usage": "runtime", "evidence": "fs path"}, {"target": "external: uuid", "kind": "static", "usage": "runtime", "evidence": "draft file name"}]},
+    "crates/jcode-app-core/src/tool/feedback/report_tests.rs": {"owner": "phase08-provider-controls", "kind": "first-party", "build_identity": "jcode-app-core", "role": "diagnostic report outcome regression", "reusable": false, "purpose": "Verify report outcomes for disabled telemetry, empty sanitized text, send failure, receipts and secret redaction.", "invariants": "Uses a temporary directory and a fake sender only; never contacts a network endpoint or reads user data.", "public_api": [], "tests": ["crates/jcode-app-core/src/tool/feedback/report_tests.rs"], "registrations": [], "outbound": [{"target": "crates/jcode-app-core/src/tool/feedback/report.rs", "kind": "static", "usage": "test", "evidence": "service under test"}, {"target": "external: tempfile", "kind": "static", "usage": "test", "evidence": "tempdir"}, {"target": "external: anyhow", "kind": "static", "usage": "test", "evidence": "bail"}, {"target": "external: std", "kind": "static", "usage": "test", "evidence": "fs RefCell"}]}
+  }
+}

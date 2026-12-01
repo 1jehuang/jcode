@@ -1,0 +1,731 @@
+{
+  "version": 1,
+  "files": {
+    "crates/jcode-app-core/src/tool/policy/mod.rs": {
+      "owner": "phase03-policy",
+      "kind": "first-party",
+      "role": "session execution mode and policy facade",
+      "build_identity": "jcode-app-core",
+      "reusable": true,
+      "purpose": "Own revisioned normal/planning session modes and expose the policy guard, grant ceilings and grant store to Registry.",
+      "invariants": "Disconnect never returns a planning session to normal; native providers with restrictive policy are rejected before launch.",
+      "public_api": [
+        "SessionExecutionMode",
+        "ModeRevision",
+        "session_execution_mode",
+        "set_session_execution_mode",
+        "ensure_provider_execution_supported"
+      ],
+      "tests": [
+        "crates/jcode-app-core/src/tool/policy/tests.rs"
+      ],
+      "registrations": [
+        "tool/mod.rs pub mod policy"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/execution_guard.rs",
+          "kind": "declaration",
+          "relation": "module-declaration",
+          "usage": "runtime",
+          "evidence": "mod execution_guard"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/grant_store.rs",
+          "kind": "declaration",
+          "relation": "module-declaration",
+          "usage": "runtime",
+          "evidence": "mod grant_store"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/management.rs",
+          "kind": "declaration",
+          "relation": "module-declaration",
+          "usage": "runtime",
+          "evidence": "mod management with McpManagementAction reexport"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/session.rs",
+          "kind": "declaration",
+          "relation": "module-declaration",
+          "usage": "runtime",
+          "evidence": "mod session with grant and registration reexports"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/tests.rs",
+          "kind": "conditional",
+          "usage": "test",
+          "evidence": "cfg(test) mod tests"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "session_tool_policy read for provider support check"
+        },
+        {
+          "target": "external: anyhow",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "ensure_provider_execution_supported result"
+        },
+        {
+          "target": "external: serde",
+          "kind": "macro",
+          "usage": "runtime",
+          "evidence": "SessionExecutionMode persistence derive"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "LazyLock RwLock HashMap mode table"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/tool/policy/execution_guard.rs": {
+      "owner": "phase03-policy",
+      "kind": "first-party",
+      "role": "final Registry admission guard",
+      "build_identity": "jcode-app-core",
+      "reusable": true,
+      "purpose": "Classify every executable tool by admission category and admit actions against current session policy immediately before dispatch.",
+      "invariants": "Registry calls the guard on final transformed arguments with no await before dispatch; uncategorized and custom tools are denied in planning; model-supplied fields never grant authority; only a stored human grant overrides session-list denials, consumed at the final pass, never past the immutable grant ceiling or planning.",
+      "public_api": [
+        "AdmissionCategory",
+        "admission_category",
+        "Registry::admit_session_action"
+      ],
+      "tests": [
+        "crates/jcode-app-core/src/tool/policy/guard_tests.rs",
+        "crates/jcode-app-core/src/tool/policy/tests.rs",
+        "crates/jcode-app-core/src/tool/policy/effect_tests.rs"
+      ],
+      "registrations": [
+        "policy/mod.rs mod execution_guard"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/tool/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "Registry, ToolContext and MCP-aware tool_is_allowed/tool_is_disabled"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/grant_store.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "GrantStore active and consume at admission"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "session_execution_mode and session_tool_policy reexport"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/session.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "SessionToolPolicy fields and PolicyGrant::allows"
+        },
+        {
+          "target": "crates/jcode-base/src/storage.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "jcode_dir for the grant store path"
+        },
+        {
+          "target": "external: anyhow",
+          "kind": "macro",
+          "usage": "runtime",
+          "evidence": "admission denial errors"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "Value action inspection"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "SystemTime for grant expiry"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/tool/policy/session.rs": {
+      "owner": "phase03-policy",
+      "kind": "first-party",
+      "role": "session tool ceilings and SDK composition",
+      "build_identity": "jcode-app-core",
+      "reusable": true,
+      "purpose": "Own Agent-registered session tool ceilings, immutable grants and restrictive SDK overlay composition.",
+      "invariants": "Denies compose by union, grants only attenuate, stale owners cannot clear successors, and deferred MCP identities face every ceiling including the grant.",
+      "public_api": [
+        "PolicyGrant",
+        "SessionToolPolicyRegistration",
+        "register_session_tool_policy",
+        "register_session_tool_policy_with_grant",
+        "SessionToolPolicy::admits_mcp_identities",
+        "SessionToolPolicy::admit_mcp_surface"
+      ],
+      "tests": [
+        "crates/jcode-app-core/src/tool/policy/tests.rs",
+        "crates/jcode-app-core/src/tool/policy/guard_tests.rs"
+      ],
+      "registrations": [
+        "policy/mod.rs mod session"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/tool/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "super::super glob imports and tool_name_is_disabled"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/name_policy.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "tool_name_is_allowed MCP surface matching"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/sdk.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "sdk::config enabled and disabled overlays"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "LazyLock RwLock HashMap HashSet atomics"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/tool/policy/management.rs": {
+      "owner": "phase03-policy",
+      "kind": "first-party",
+      "role": "typed MCP management adapter",
+      "build_identity": "jcode-app-core",
+      "reusable": true,
+      "purpose": "Dispatch closed host MCP inspect, connect and disconnect actions through the registered MCP adapter.",
+      "invariants": "Planning permits inspection only and is rechecked after the awaited adapter lock immediately before dispatch.",
+      "public_api": [
+        "McpManagementAction",
+        "Registry::execute_mcp_management"
+      ],
+      "tests": [
+        "crates/jcode-app-core/src/tool/policy/management_tests.rs"
+      ],
+      "registrations": [
+        "policy/mod.rs mod management"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/tool/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "Registry tools map, Tool, ToolContext and ToolOutput"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "session_execution_mode planning recheck"
+        },
+        {
+          "target": "external: anyhow",
+          "kind": "macro",
+          "usage": "runtime",
+          "evidence": "adapter and planning errors"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "macro",
+          "usage": "runtime",
+          "evidence": "management action arguments"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/tool/policy/grant_store.rs": {
+      "owner": "phase03-policy",
+      "kind": "first-party",
+      "role": "persisted attenuated grant store",
+      "build_identity": "jcode-app-core",
+      "reusable": true,
+      "purpose": "Persist human-approved tool grants at a caller-supplied path with expiry, one-use consumption and revocation.",
+      "invariants": "Mutations are locked read-modify-write transactions published by atomic rename; corrupt or unknown stores fail closed without backup resurrection; grants never exceed the session ceiling.",
+      "public_api": [
+        "GrantStore",
+        "GrantRequest",
+        "GrantLifetime",
+        "StoredGrant",
+        "arguments_digest"
+      ],
+      "tests": [
+        "crates/jcode-app-core/src/tool/policy/grant_store_tests.rs"
+      ],
+      "registrations": [
+        "policy/mod.rs mod grant_store"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/session.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "PolicyGrant ceiling checks at issue and consume"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "super PolicyGrant reexport"
+        },
+        {
+          "target": "crates/jcode-base/src/storage.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "write_json_secret atomic durable write and ensure_dir"
+        },
+        {
+          "target": "crates/jcode-base/src/id.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "new_id grant identifiers"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/grant_store_tests.rs",
+          "kind": "conditional",
+          "usage": "test",
+          "evidence": "cfg(test) mod tests"
+        },
+        {
+          "target": "external: anyhow",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "store errors and context"
+        },
+        {
+          "target": "external: serde",
+          "kind": "macro",
+          "usage": "runtime",
+          "evidence": "grant file derive"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "store encoding and argument canonicalization"
+        },
+        {
+          "target": "external: sha2",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "argument digest"
+        },
+        {
+          "target": "external: libc",
+          "kind": "conditional",
+          "usage": "runtime",
+          "evidence": "Unix flock on sidecar lock"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "file IO and process-local mutex"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/tool/policy/tests.rs": {
+      "owner": "phase03-policy",
+      "kind": "first-party",
+      "role": "Registry entry-to-effect policy fixtures",
+      "build_identity": "jcode-app-core",
+      "reusable": false,
+      "purpose": "Exercise planning, stale owners, native-provider rejection and grant ceilings through the production Registry.",
+      "invariants": "Tests use temporary roots and unique session ids and restore normal mode.",
+      "public_api": [],
+      "tests": [
+        "crates/jcode-app-core/src/tool/policy/tests.rs"
+      ],
+      "registrations": [
+        "policy/mod.rs cfg(test) mod tests"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/effect_tests.rs",
+          "kind": "declaration",
+          "relation": "module-declaration",
+          "usage": "test",
+          "evidence": "path effect_tests.rs mod effect_tests"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/management_tests.rs",
+          "kind": "declaration",
+          "relation": "module-declaration",
+          "usage": "test",
+          "evidence": "path management_tests.rs mod management_tests"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/guard_tests.rs",
+          "kind": "declaration",
+          "relation": "module-declaration",
+          "usage": "test",
+          "evidence": "path guard_tests.rs mod guard_tests"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/mod.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "super glob mode and grant APIs"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/mod.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "Registry, ToolContext and session policy helpers"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/write.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "WriteTool effect fixture"
+        },
+        {
+          "target": "external: tempfile",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "isolated roots"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "macro",
+          "usage": "test",
+          "evidence": "tool arguments"
+        },
+        {
+          "target": "external: tokio",
+          "kind": "macro",
+          "usage": "test",
+          "evidence": "async tests"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "HashSet and Arc"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/tool/policy/effect_tests.rs": {
+      "owner": "phase03-policy",
+      "kind": "first-party",
+      "role": "hook, SDK and batch admission fixtures",
+      "build_identity": "jcode-app-core",
+      "reusable": false,
+      "purpose": "Prove real hook transforms, awaited revocation, SDK ceilings and batch children re-enter final admission.",
+      "invariants": "Tests hold the storage env lock, restore environment variables and use temporary roots.",
+      "public_api": [],
+      "tests": [
+        "crates/jcode-app-core/src/tool/policy/tests.rs"
+      ],
+      "registrations": [
+        "tests.rs path effect_tests.rs"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/tests.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "super glob context helper"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/mod.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "Registry execution and session policy registration"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/batch.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "BatchTool child dispatch"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/sdk.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "SDK configure and connection guard"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/memory.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "MemoryTool test fixture"
+        },
+        {
+          "target": "crates/jcode-base/src/env.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "set_var and remove_var"
+        },
+        {
+          "target": "crates/jcode-base/src/config.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "invalidate_config_cache"
+        },
+        {
+          "target": "crates/jcode-base/src/storage.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "lock_test_env"
+        },
+        {
+          "target": "crates/jcode-protocol/src/wire.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "SessionToolConfig fixtures"
+        },
+        {
+          "target": "external: tempfile",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "isolated roots"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "macro",
+          "usage": "test",
+          "evidence": "tool arguments"
+        },
+        {
+          "target": "external: tokio",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "async tests and timeouts"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "env, fs and permissions"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/tool/policy/management_tests.rs": {
+      "owner": "phase03-policy",
+      "kind": "first-party",
+      "role": "typed MCP management fixtures",
+      "build_identity": "jcode-app-core",
+      "reusable": false,
+      "purpose": "Prove planning admits only typed MCP inspection through the management adapter.",
+      "invariants": "Counted fixture records dispatches; tests restore normal mode.",
+      "public_api": [],
+      "tests": [
+        "crates/jcode-app-core/src/tool/policy/tests.rs"
+      ],
+      "registrations": [
+        "tests.rs path management_tests.rs"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/tests.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "super glob context helper"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/management.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "McpManagementAction and execute_mcp_management"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/mod.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "Tool trait and Registry"
+        },
+        {
+          "target": "external: async_trait",
+          "kind": "macro",
+          "usage": "test",
+          "evidence": "Tool fixture"
+        },
+        {
+          "target": "external: tokio",
+          "kind": "macro",
+          "usage": "test",
+          "evidence": "async tests"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "atomic counter"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/tool/policy/guard_tests.rs": {
+      "owner": "phase03-policy",
+      "kind": "first-party",
+      "role": "admission category coverage and bypass fixtures",
+      "build_identity": "jcode-app-core",
+      "reusable": false,
+      "purpose": "Fail when any registered built-in tool lacks an admission category and prove justification and deferred MCP cannot bypass ceilings.",
+      "invariants": "Registry enumeration runs under an isolated JCODE_HOME with JCODE_TEST_SESSION and the storage env lock.",
+      "public_api": [],
+      "tests": [
+        "crates/jcode-app-core/src/tool/policy/guard_tests.rs"
+      ],
+      "registrations": [
+        "tests.rs path guard_tests.rs"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/tool/mod.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "Registry::new, opt-in registrations, MCP alias and action checks"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/effect_tests.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "HookEnv environment guard"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/execution_guard.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "admission_category and planning_action_allowed"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/grant_store.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "GrantStore issue and revoke in stored-grant admission test"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/tests.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "super glob context and grant helpers"
+        },
+        {
+          "target": "crates/jcode-base/src/message.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "Message type in Provider fixture"
+        },
+        {
+          "target": "crates/jcode-base/src/provider/mod.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "Provider trait fixture"
+        },
+        {
+          "target": "crates/jcode-base/src/storage.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "lock_test_env"
+        },
+        {
+          "target": "crates/jcode-message-types/src/lib.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "ToolDefinition in Provider fixture"
+        },
+        {
+          "target": "external: anyhow",
+          "kind": "macro",
+          "usage": "test",
+          "evidence": "Provider fixture error"
+        },
+        {
+          "target": "external: async_trait",
+          "kind": "macro",
+          "usage": "test",
+          "evidence": "Provider fixture"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "macro",
+          "usage": "test",
+          "evidence": "tool arguments"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "Arc and Path"
+        },
+        {
+          "target": "external: tempfile",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "isolated home and roots"
+        },
+        {
+          "target": "external: tokio",
+          "kind": "macro",
+          "usage": "test",
+          "evidence": "async test"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/tool/policy/grant_store_tests.rs": {
+      "owner": "phase03-policy",
+      "kind": "first-party",
+      "role": "grant store persistence fixtures",
+      "build_identity": "jcode-app-core",
+      "reusable": false,
+      "purpose": "Prove one-use, expiry, revocation, attenuation, fail-closed corruption and concurrent single consumption of persisted grants.",
+      "invariants": "Tests write only under temporary directories.",
+      "public_api": [],
+      "tests": [
+        "crates/jcode-app-core/src/tool/policy/grant_store_tests.rs"
+      ],
+      "registrations": [
+        "grant_store.rs path grant_store_tests.rs"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/grant_store.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "super glob GrantStore API"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/session.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "PolicyGrant ceiling fixtures"
+        },
+        {
+          "target": "external: tempfile",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "isolated store paths"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "macro",
+          "usage": "test",
+          "evidence": "argument fixtures"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "HashSet, fs and scoped threads"
+        }
+      ]
+    }
+  }
+}

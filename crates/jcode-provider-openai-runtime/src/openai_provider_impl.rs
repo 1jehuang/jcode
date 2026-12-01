@@ -310,9 +310,11 @@ impl Provider for OpenAIProvider {
             OpenAITransportMode::Auto => Self::should_prefer_websocket(&model_id),
         };
         if use_websocket_transport {
-            let warmed = self
-                .prewarm
-                .take_ready(&request, &*self.credentials.read().await);
+            let warmed = transport_scope::with_api_base(self.api_base.clone(), async {
+                self.prewarm
+                    .take_ready(&request, &*self.credentials.read().await)
+            })
+            .await;
             if let Some(state) = warmed {
                 let mut guard = persistent_ws.lock().await;
                 if guard.is_none() {
@@ -443,6 +445,7 @@ impl Provider for OpenAIProvider {
         let websocket_failure_streaks = Arc::clone(&self.websocket_failure_streaks);
         let model_for_transport = model_id.clone();
         let client = self.client.clone();
+        let api_base = self.api_base.clone();
         let panic_tx = tx.clone();
 
         tokio::spawn(async move {
@@ -935,7 +938,9 @@ impl Provider for OpenAIProvider {
             // Transport waits observe consumer closure. Do not cancel this
             // entire future: an OAuth refresh must finish its rotated-token
             // persistence and in-memory commit even if its consumer leaves.
-            let result = AssertUnwindSafe(stream_task).catch_unwind().await;
+            let result = AssertUnwindSafe(transport_scope::with_api_base(api_base, stream_task))
+                .catch_unwind()
+                .await;
 
             if let Err(panic_payload) = result {
                 let msg = if let Some(text) = panic_payload.downcast_ref::<&str>() {
@@ -1287,8 +1292,12 @@ impl Provider for OpenAIProvider {
         {
             return tokens;
         }
-        jcode_provider_core::context_limit_for_model_with_provider(&model, Some(self.name()))
-            .unwrap_or(jcode_provider_core::DEFAULT_CONTEXT_LIMIT)
+        jcode_base::provider::context_limit_for_model_in_scope(
+            &model,
+            "openai",
+            &self.catalog_scope(),
+        )
+        .unwrap_or(jcode_provider_core::DEFAULT_CONTEXT_LIMIT)
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
@@ -1340,6 +1349,7 @@ impl OpenAIProvider {
             expires_at: None,
         });
         OpenAIProvider {
+            api_base: self.api_base.clone(),
             client: self.client.clone(),
             // Each fork is its own session with its own credential cache and
             // pin. Sharing the slot let one session's account switch or

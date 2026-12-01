@@ -1,0 +1,571 @@
+{
+  "version": 1,
+  "files": {
+    "crates/jcode-app-core/src/session_commands/lookup.rs": {
+      "owner": "phase02-sessions",
+      "kind": "first-party",
+      "role": "exact session lookup by ID or sanitized title",
+      "build_identity": "jcode-app-core",
+      "reusable": true,
+      "purpose": "Resolve a session by exact ID or exact sanitized title on the owning host, returning candidates instead of guessing.",
+      "invariants": "Read-only; never completes pending rewind recovery or writes metadata; an exact valid ID wins over titles; duplicates are reported, never ranked into a single match.",
+      "public_api": [
+        "sanitize_title",
+        "lookup_session",
+        "LookupOutcome",
+        "LookupCandidate"
+      ],
+      "tests": [
+        "crates/jcode-app-core/src/session_commands/service_tests.rs"
+      ],
+      "registrations": [
+        "session_commands/mod.rs mod lookup"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-base/src/session.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "Session::load_startup_stub and display_title"
+        },
+        {
+          "target": "crates/jcode-base/src/storage.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "jcode_dir sessions directory"
+        },
+        {
+          "target": "external: anyhow",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "lookup error propagation"
+        },
+        {
+          "target": "external: chrono",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "candidate updated_at"
+        },
+        {
+          "target": "external: serde",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "serializable outcomes"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "directory scan and recovery marker check"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/session_commands/export.rs": {
+      "owner": "phase02-sessions",
+      "kind": "first-party",
+      "role": "detached transcript export snapshot and rendering",
+      "build_identity": "jcode-app-core",
+      "reusable": true,
+      "purpose": "Capture a detached transcript snapshot through the shared session renderer and format it as Markdown or plain text.",
+      "invariants": "Capture borrows the session only synchronously and copies rows; reply ordinals count rendered assistant replies, never tool rows; output redacts secrets and neutralizes terminal controls without mutating stored data.",
+      "public_api": [
+        "ExportFormat",
+        "ExportSelection",
+        "ExportSnapshot",
+        "transcript_revision",
+        "render"
+      ],
+      "tests": [
+        "crates/jcode-app-core/src/session_commands/service_tests.rs"
+      ],
+      "registrations": [
+        "session_commands/mod.rs mod export"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-base/src/session.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "shared renderer, RenderedMessage and compaction state"
+        },
+        {
+          "target": "crates/jcode-base/src/message.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "redact_secrets"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/lookup.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "sanitize_title for labels"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/session_commands/destination.rs": {
+      "owner": "phase02-sessions",
+      "kind": "first-party",
+      "role": "atomic create-new export destination writer",
+      "build_identity": "jcode-app-core",
+      "reusable": true,
+      "purpose": "Write export bytes to a new file inside a caller-trusted destination root with atomic create-new semantics.",
+      "invariants": "The root is chosen by the trusted owner, never by a client; names are one plain component; complete contents appear atomically through link(2), which never replaces an existing entry or follows a planted symlink; partial files are removed.",
+      "public_api": [
+        "DestinationError",
+        "valid_file_name",
+        "write_create_new"
+      ],
+      "tests": [
+        "crates/jcode-app-core/src/session_commands/service_tests.rs"
+      ],
+      "registrations": [
+        "session_commands/mod.rs mod destination"
+      ],
+      "outbound": [
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "create_new temp file, sync and hard_link"
+        },
+        {
+          "target": "external: uuid",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "unique partial file name"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/session_commands/services.rs": {
+      "owner": "phase02-sessions",
+      "kind": "first-party",
+      "role": "typed lookup and export descriptors and admission",
+      "build_identity": "jcode-app-core",
+      "reusable": true,
+      "purpose": "Typed descriptors and admission for read-only session lookup and transcript export over trusted owner context.",
+      "invariants": "Authority, caller, scope and capabilities come only from the trusted context; client claims are compared, never granted; export captures under the caller's session lock and writes only under the trusted destination root.",
+      "public_api": [
+        "LOOKUP_CAPABILITY",
+        "EXPORT_CAPABILITY",
+        "SESSION_LOOKUP",
+        "TRANSCRIPT_EXPORT",
+        "service_descriptors",
+        "execute_lookup",
+        "PreparedExport",
+        "prepare_export",
+        "commit_export"
+      ],
+      "tests": [
+        "crates/jcode-app-core/src/session_commands/service_tests.rs",
+        "crates/jcode-app-core/src/server/client_lifecycle_tests/session_services.rs"
+      ],
+      "registrations": [
+        "session_commands/mod.rs mod services"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/session_commands/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "MetadataAuthorityContext trusted context"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/lookup.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "lookup_session"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/export.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "snapshot capture and rendering"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/destination.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "write_create_new"
+        },
+        {
+          "target": "crates/jcode-base/src/session.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "borrowed Session for export capture"
+        },
+        {
+          "target": "crates/jcode-protocol/src/command/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "descriptors, validate_invocation and typed outcomes"
+        },
+        {
+          "target": "external: chrono",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "default export file timestamp"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "outcome data"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "destination root path"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/session_commands/service_tests.rs": {
+      "owner": "phase02-sessions",
+      "kind": "first-party",
+      "role": "session lookup and export isolated-storage tests",
+      "build_identity": "jcode-app-core",
+      "reusable": false,
+      "purpose": "Exercise session lookup, transcript export rendering, typed admission and create-new destinations against isolated storage.",
+      "invariants": "Tests use isolated JCODE_HOME and JCODE_TEST_SESSION through the shared helper and temporary destination roots, never normal user data.",
+      "public_api": [],
+      "tests": [
+        "crates/jcode-app-core/src/session_commands/service_tests.rs"
+      ],
+      "registrations": [
+        "session_commands/mod.rs cfg(test) mod service_tests"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/session_commands/services.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "typed admission handlers"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/lookup.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "lookup and sanitization"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/export.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "capture and rendering"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/destination.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "create-new writer and race"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/tests.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "isolated JCODE_HOME helper"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/mod.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "public service exports"
+        },
+        {
+          "target": "crates/jcode-base/src/session.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "real sessions, TranscriptSnapshot oracle and compaction state"
+        },
+        {
+          "target": "crates/jcode-base/src/message.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "ContentBlock and Role fixtures"
+        },
+        {
+          "target": "crates/jcode-protocol/src/command/mod.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "structured invocations"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "tool input and message comparison"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "threads, filesystem and symlinks"
+        },
+        {
+          "target": "external: tempfile",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "temporary destination roots"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/server/client_lifecycle_tests/session_services.rs": {
+      "owner": "phase02-sessions",
+      "kind": "first-party",
+      "role": "real socket session lookup and export acceptance",
+      "build_identity": "jcode-app-core",
+      "reusable": false,
+      "purpose": "Exercise typed session lookup and transcript export over real same-user Unix sockets.",
+      "invariants": "Isolated home and test-session environment protect user history; client-claimed capabilities, authorities, scopes and paths never widen access; exports land only as new files under the daemon-owned exports directory.",
+      "public_api": [],
+      "tests": [
+        "crates/jcode-app-core/src/server/client_lifecycle_tests/session_services.rs"
+      ],
+      "registrations": [
+        "client_lifecycle_tests.rs path session_services.rs"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/server/client_lifecycle_tests.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "IsolatedReloadRecoveryEnv and shared imports"
+        },
+        {
+          "target": "crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "SocketClient and TestSessionEnv"
+        },
+        {
+          "target": "crates/jcode-app-core/src/server/client_lifecycle_tests/system_prompt.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "SystemPromptSocketFixture connects actual handle_client"
+        },
+        {
+          "target": "crates/jcode-app-core/src/server/session_manager.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "hold canonical Agent for busy checks"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/mod.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "command constants"
+        },
+        {
+          "target": "crates/jcode-base/src/session.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "persisted fixture sessions"
+        },
+        {
+          "target": "crates/jcode-base/src/message.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "ContentBlock and Role fixtures"
+        },
+        {
+          "target": "crates/jcode-base/src/storage.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "lock isolated environment"
+        },
+        {
+          "target": "crates/jcode-protocol/src/command/mod.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "structured invocations and outcomes"
+        },
+        {
+          "target": "crates/jcode-protocol/src/wire/events.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "RuntimeCommandResult and Error decode"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "wire JSON"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "export directory inspection"
+        },
+        {
+          "target": "external: tokio",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "async socket tests and timeouts"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/session_commands/compaction.rs": {
+      "owner": "phase02-sessions",
+      "kind": "first-party",
+      "role": "typed context compaction and request-budget service",
+      "build_identity": "jcode-app-core",
+      "reusable": true,
+      "purpose": "Typed compaction command with disjoint mode, threshold and focus grammar, model-relative threshold budgets and actual request-budget accounting over the existing CompactionManager.",
+      "invariants": "Admission reuses the trusted session-service context; a model switch or applied compaction changes the revision; providers without compaction and unwired focus or threshold overrides return Unsupported; a failed summary never advances the compacted view; retention uses the manager's tool-pair-safe cutoff.",
+      "public_api": [
+        "COMPACT_CAPABILITY",
+        "CONTEXT_COMPACT",
+        "compaction_descriptors",
+        "RequestedThreshold",
+        "parse_threshold",
+        "ThresholdBudget",
+        "request_budget",
+        "compaction_revision",
+        "CompactIntent",
+        "parse_compact_text",
+        "execute_compact"
+      ],
+      "tests": [
+        "crates/jcode-app-core/src/session_commands/compaction_tests.rs"
+      ],
+      "registrations": [
+        "session_commands/mod.rs mod compaction"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/session_commands/compaction_tests.rs",
+          "kind": "conditional",
+          "usage": "test",
+          "evidence": "cfg(test) path compaction_tests.rs mod tests"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "MetadataAuthorityContext trusted context"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/services.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "shared admit and error helpers; descriptors passed by caller"
+        },
+        {
+          "target": "crates/jcode-base/src/compaction.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "CompactionManager, thresholds and force_compact_with"
+        },
+        {
+          "target": "crates/jcode-base/src/message.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "Message history slice"
+        },
+        {
+          "target": "crates/jcode-base/src/provider/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "Provider capability and model"
+        },
+        {
+          "target": "crates/jcode-config-types/src/lib.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "CompactionMode parsing"
+        },
+        {
+          "target": "crates/jcode-protocol/src/command/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "descriptors and typed outcomes"
+        },
+        {
+          "target": "external: serde",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "serializable threshold budget"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "outcome data"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "Arc provider handle"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/session_commands/compaction_tests.rs": {
+      "owner": "phase02-sessions",
+      "kind": "first-party",
+      "role": "compaction service tests with fake providers",
+      "build_identity": "jcode-app-core",
+      "reusable": false,
+      "purpose": "Exercise compaction grammar, model-change recompute, capability outcomes, failed-summary preservation and tool-pair retention with in-process fake providers.",
+      "invariants": "Fake providers never reach the network; summary-running tests use the isolated JCODE_HOME and JCODE_TEST_SESSION helper.",
+      "public_api": [],
+      "tests": [
+        "crates/jcode-app-core/src/session_commands/compaction_tests.rs"
+      ],
+      "registrations": [
+        "session_commands/compaction.rs cfg(test) mod tests"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/session_commands/compaction.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "service under test"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/tests.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "isolated JCODE_HOME helper"
+        },
+        {
+          "target": "crates/jcode-base/src/message.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "tool call and result fixtures"
+        },
+        {
+          "target": "crates/jcode-base/src/provider/mod.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "fake Provider implementation"
+        },
+        {
+          "target": "external: anyhow",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "fake provider errors"
+        },
+        {
+          "target": "external: async_trait",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "Provider impl"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "request comparison"
+        },
+        {
+          "target": "external: tokio",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "runtime for background summary"
+        }
+      ]
+    }
+  }
+}

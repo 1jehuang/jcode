@@ -14,6 +14,8 @@ pub(crate) use soft_interrupts::soft_interrupt_client_id;
 
 pub use debug_events::{DebugEvent, DebugMessage};
 
+#[path = "backend_planning.rs"]
+mod planning;
 #[path = "backend_protocol_io.rs"]
 mod protocol_io;
 
@@ -167,6 +169,7 @@ pub struct RemoteConnection {
     pending_runtime_commands: std::collections::HashSet<u64>,
     // Bootstrap Done is not turn completion. Retain ids for duplicate acks.
     control_done_ids: std::sync::Mutex<std::collections::VecDeque<u64>>,
+    deferred_events: std::collections::VecDeque<ServerEvent>,
     request_timings: super::cloud_latency::RequestTimings,
     tool_diff: RemoteDiffTracker,
     /// Bytes pulled from the socket that have not yet been split into complete
@@ -417,6 +420,7 @@ impl RemoteConnection {
             next_request_id: (rand::random::<u64>() & ((1_u64 << 62) - 1)) | (1_u64 << 62),
             pending_runtime_commands: Default::default(),
             control_done_ids: Default::default(),
+            deferred_events: Default::default(),
             request_timings: Default::default(),
             tool_diff: RemoteDiffTracker::default(),
             read_buffer: Vec::new(),
@@ -1435,6 +1439,7 @@ impl RemoteConnection {
             next_request_id: 1,
             pending_runtime_commands: Default::default(),
             control_done_ids: Default::default(),
+            deferred_events: Default::default(),
             request_timings: Default::default(),
             tool_diff: RemoteDiffTracker::default(),
             read_buffer: Vec::new(),

@@ -1,6 +1,8 @@
 #![cfg_attr(test, allow(clippy::clone_on_copy))]
 #[path = "tests/agent_profile_commands.rs"]
 mod agent_profile_commands;
+#[path = "tests/completion_contract_boundaries.rs"]
+mod completion_contract_boundaries;
 #[path = "tests/plugin_commands.rs"]
 mod plugin_commands;
 #[path = "tests/rewind_checkpoint.rs"]

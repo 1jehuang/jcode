@@ -1,3 +1,17 @@
+//! Purpose: Create schedules and expose ambient state and queue transactions.
+//! Invariants: Accepted schedules persist before returning IDs.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/ambient/manager.rs
+//! ├── crates/jcode-app-core/src/ambient.rs
+//! ├── crates/jcode-app-core/src/ambient/paths.rs
+//! ├── crates/jcode-app-core/src/ambient/persistence.rs
+//! ├── crates/jcode-base/src/config.rs
+//! ├── external: anyhow [runtime]
+//! ├── external: chrono [runtime]
+//! └── external: rand [runtime]
+//! Inbound consuming file tree:
+//! crates/jcode-app-core/src/ambient/manager.rs
+//! └── crates/jcode-app-core/src/ambient.rs
 use anyhow::Result;
 use chrono::Utc;
 
@@ -17,6 +31,9 @@ pub struct AmbientManager {
 }
 
 impl AmbientManager {
+    pub fn queue_mut(&mut self) -> &mut ScheduledQueue {
+        &mut self.queue
+    }
     pub fn new() -> Result<Self> {
         // Ensure storage layout exists
         let _ = ambient_dir()?;

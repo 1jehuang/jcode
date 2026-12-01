@@ -375,6 +375,8 @@ async fn model_facing_definitions_advertise_canonical_names_only() {
 
 #[tokio::test]
 async fn test_batch_resolves_function_namespaced_tools() {
+    // SDK tests swap JCODE_HOME under this lock.
+    let _lock = crate::storage::lock_test_env();
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;
     let ctx = ToolContext {
@@ -438,6 +440,8 @@ async fn test_batch_rejects_function_namespaced_batch_recursion() {
 
 #[tokio::test]
 async fn test_batch_resolves_oauth_names() {
+    // SDK tests swap JCODE_HOME under this lock.
+    let _lock = crate::storage::lock_test_env();
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;
     let temp_dir = std::env::temp_dir();
@@ -547,7 +551,7 @@ async fn registry_execute_pre_tool_hook_blocks_and_allows() {
     // jcode's own bookkeeping calls (the `/mcp` dialog, MCP status checks) are
     // not tool calls, so user hooks never see them.
     let internal = registry
-        .execute_internal("bash", serde_json::json!({"command": "echo secret"}), ctx())
+        .execute_mcp_management(crate::tool::policy::McpManagementAction::Inspect, ctx())
         .await;
 
     match prev {
@@ -562,7 +566,10 @@ async fn registry_execute_pre_tool_hook_blocks_and_allows() {
         "hook stderr should surface in the error: {error}"
     );
     assert!(allowed.is_ok(), "non-matching input should pass the gate");
-    assert!(internal.is_ok(), "internal calls bypass the pre_tool gate");
+    assert!(
+        internal.is_err(),
+        "empty management adapter is unavailable, never a shell bypass"
+    );
 }
 
 #[tokio::test]

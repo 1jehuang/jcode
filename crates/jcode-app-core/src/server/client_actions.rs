@@ -1,3 +1,8 @@
+//! Server adapters for notifications, manual tools and session actions.
+//!
+//! Inbound tree: client lifecycle metadata requests -> save/rename handlers.
+//! Outbound tree: Agent receipt helpers -> Session metadata commit -> notification,
+//! cache invalidation and SessionRenamed/Done; failures publish Error only.
 #![cfg_attr(test, allow(clippy::items_after_test_module))]
 
 use super::{
@@ -616,15 +621,35 @@ pub(super) async fn handle_set_session_saved(
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
-    let result = agent.lock().await.set_session_saved(saved, label.clone());
-    if let Err(error) = result {
-        let _ = client_event_tx.send(ServerEvent::Error {
-            id,
-            message: crate::util::format_error_chain(&error),
-            retry_after_secs: None,
-            server_resumes: false,
+    let result = agent
+        .lock()
+        .await
+        .set_session_saved_with_receipt(saved, label.clone());
+    let outcome = match result {
+        Ok((_, outcome)) => outcome,
+        Err(error) => {
+            let _ = client_event_tx.send(ServerEvent::Error {
+                id,
+                message: crate::util::format_error_chain(&error),
+                retry_after_secs: None,
+                server_resumes: false,
+            });
+            return;
+        }
+    };
+    if let Some(warning) = outcome.maintenance_warning() {
+        let _ = client_event_tx.send(ServerEvent::Notification {
+            from_session: client_session_id.to_string(),
+            from_name: Some("session metadata".into()),
+            notification_type: NotificationType::Message {
+                scope: None,
+                channel: None,
+                tldr: None,
+            },
+            message: format!(
+                "Session bookmark change applied, but checkpoint maintenance failed: {warning}"
+            ),
         });
-        return;
     }
     crate::session_list_cache::invalidate();
     let label = label
@@ -707,8 +732,24 @@ pub(super) async fn handle_rename_session(
 
     let (renamed_session_id, display_title) = {
         let mut agent_guard = agent.lock().await;
-        match agent_guard.rename_session_title(normalized_title.clone()) {
-            Ok(display_title) => (agent_guard.session_id().to_string(), display_title),
+        match agent_guard.rename_session_title_with_receipt(normalized_title.clone()) {
+            Ok((display_title, outcome)) => {
+                if let Some(warning) = outcome.maintenance_warning() {
+                    let _ = client_event_tx.send(ServerEvent::Notification {
+                        from_session: client_session_id.to_string(),
+                        from_name: Some("session metadata".into()),
+                        notification_type: NotificationType::Message {
+                            scope: None,
+                            channel: None,
+                            tldr: None,
+                        },
+                        message: format!(
+                            "Session rename applied, but checkpoint maintenance failed: {warning}"
+                        ),
+                    });
+                }
+                (agent_guard.session_id().to_string(), display_title)
+            }
             Err(error) => {
                 crate::logging::event_warn(
                     "SESSION_LIFECYCLE",
@@ -968,6 +1009,10 @@ pub(super) async fn handle_transfer(
         new_session_name,
     });
 }
+
+#[cfg(test)]
+#[path = "client_actions_metadata_tests.rs"]
+mod metadata_tests;
 
 #[cfg(test)]
 #[path = "client_actions_tests.rs"]

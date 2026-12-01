@@ -1,3 +1,33 @@
+//! Purpose: Drive ambient polling and expose shared runner lifecycle.
+//! Invariants: Direct schedules remain serviceable with ambient disabled.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/ambient/runner.rs
+//! ├── crates/jcode-app-core/src/ambient.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_cycle.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_delivery.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_projection.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_tests.rs
+//! ├── crates/jcode-app-core/src/ambient/workflow_mirror.rs
+//! ├── crates/jcode-app-core/src/ambient_scheduler.rs
+//! ├── crates/jcode-app-core/src/channel.rs
+//! ├── crates/jcode-app-core/src/notifications.rs
+//! ├── crates/jcode-app-core/src/tool/ambient.rs
+//! ├── crates/jcode-base/src/config.rs
+//! ├── crates/jcode-base/src/logging.rs
+//! ├── crates/jcode-base/src/safety.rs
+//! ├── external: chrono [runtime]
+//! ├── external: jcode-agent-runtime [runtime]
+//! ├── external: std [runtime]
+//! └── external: tokio [runtime]
+//! Inbound consuming file tree:
+//! crates/jcode-app-core/src/ambient/runner.rs
+//! ├── crates/jcode-app-core/src/ambient.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_cycle.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_delivery.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_durable_tests.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_live_delivery_tests.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_projection.rs
+//! └── crates/jcode-app-core/src/ambient/runner_tests.rs
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 
 //! Background ambient mode runner.
@@ -25,6 +55,13 @@ use chrono::Utc;
 use jcode_agent_runtime::{SoftInterruptMessage, SoftInterruptQueue, SoftInterruptSource};
 use std::sync::Arc;
 use tokio::sync::{Notify, RwLock};
+
+#[path = "runner_cycle.rs"]
+mod cycle;
+#[path = "runner_delivery.rs"]
+mod delivery;
+#[path = "runner_projection.rs"]
+mod projection;
 
 const MAX_IDLE_POLL_SECS: u64 = 30;
 
@@ -57,6 +94,8 @@ struct AmbientRunnerInner {
     notifier: NotificationDispatcher,
     /// Number of active user sessions (for pause logic)
     active_user_sessions: RwLock<usize>,
+    /// Daemon-owned workflow store, opened lazily beside the scheduled queue.
+    workflows: std::sync::Mutex<Option<ambient::workflow_mirror::WorkflowMirror>>,
     /// Soft interrupt queue for the currently-running ambient agent (if any).
     /// Telegram replies push messages here so they arrive mid-cycle.
     active_cycle_queue: RwLock<Option<SoftInterruptQueue>>,
@@ -75,6 +114,7 @@ impl AmbientRunnerHandle {
                 safety,
                 notifier: NotificationDispatcher::new(),
                 active_user_sessions: RwLock::new(0),
+                workflows: std::sync::Mutex::new(None),
                 active_cycle_queue: RwLock::new(None),
             }),
         }
@@ -177,380 +217,6 @@ impl AmbientRunnerHandle {
         true
     }
 
-    /// Get status JSON for debug socket.
-    pub async fn status_json(&self) -> String {
-        let state = self.state().await;
-        let running = self.is_running().await;
-        let active_sessions = *self.inner.active_user_sessions.read().await;
-
-        let (
-            queue_count,
-            next_preview,
-            next_due,
-            overdue_queue_count,
-            reminder_count,
-            next_reminder_preview,
-            next_reminder_due,
-            overdue_reminder_count,
-        ) = match AmbientManager::new() {
-            Ok(mgr) => {
-                let now = Utc::now();
-                let items = mgr.queue().items();
-                let queue_count = items.len();
-                let next_item = items.iter().min_by_key(|item| item.scheduled_for);
-                let overdue_queue_count = items
-                    .iter()
-                    .filter(|item| item.scheduled_for <= now)
-                    .count();
-                let reminder_items: Vec<_> = items
-                    .iter()
-                    .filter(|item| item.target.is_direct_delivery())
-                    .collect();
-                let reminder_count = reminder_items.len();
-                let next_reminder = reminder_items
-                    .iter()
-                    .min_by_key(|item| item.scheduled_for)
-                    .copied();
-                let overdue_reminder_count = reminder_items
-                    .iter()
-                    .filter(|item| item.scheduled_for <= now)
-                    .count();
-
-                (
-                    queue_count,
-                    next_item.map(|item| {
-                        item.task_description
-                            .as_deref()
-                            .unwrap_or(&item.context)
-                            .to_string()
-                    }),
-                    next_item.map(|item| item.scheduled_for.to_rfc3339()),
-                    overdue_queue_count,
-                    reminder_count,
-                    next_reminder.map(|item| {
-                        item.task_description
-                            .as_deref()
-                            .unwrap_or(&item.context)
-                            .to_string()
-                    }),
-                    next_reminder.map(|item| item.scheduled_for.to_rfc3339()),
-                    overdue_reminder_count,
-                )
-            }
-            Err(_) => (0, None, None, 0, 0, None, None, 0),
-        };
-
-        let status_str = match &state.status {
-            AmbientStatus::Idle => "idle".to_string(),
-            AmbientStatus::Running { detail } => format!("running: {}", detail),
-            AmbientStatus::Scheduled { next_wake } => {
-                let until = *next_wake - Utc::now();
-                let mins = until.num_minutes().max(0) as u32;
-                format!(
-                    "scheduled (in {})",
-                    crate::ambient::format_minutes_human(mins)
-                )
-            }
-            AmbientStatus::Paused { reason } => format!("paused: {}", reason),
-            AmbientStatus::Disabled => "disabled".to_string(),
-        };
-
-        serde_json::json!({
-            "enabled": config().ambient.enabled,
-            "status": status_str,
-            "loop_running": running,
-            "total_cycles": state.total_cycles,
-            "last_run": state.last_run.map(|t| t.to_rfc3339()),
-            "last_summary": state.last_summary,
-            "last_memories_modified": state.last_memories_modified,
-            "last_compactions": state.last_compactions,
-            "queue_count": queue_count,
-            "next_queue_preview": next_preview,
-            "next_queue_due": next_due,
-            "overdue_queue_count": overdue_queue_count,
-            "reminder_count": reminder_count,
-            "next_reminder_preview": next_reminder_preview,
-            "next_reminder_due": next_reminder_due,
-            "overdue_reminder_count": overdue_reminder_count,
-            "scheduled_task_count": reminder_count,
-            "next_scheduled_task_preview": next_reminder_preview,
-            "next_scheduled_task_due": next_reminder_due,
-            "overdue_scheduled_task_count": overdue_reminder_count,
-            "active_user_sessions": active_sessions,
-        })
-        .to_string()
-    }
-
-    /// Get queue items JSON for debug socket.
-    pub async fn queue_json(&self) -> String {
-        match AmbientManager::new() {
-            Ok(mgr) => {
-                let items: Vec<serde_json::Value> = mgr
-                    .queue()
-                    .items()
-                    .iter()
-                    .map(|item| {
-                        let (target_kind, target_session_id, target_parent_session_id) =
-                            match &item.target {
-                                ScheduleTarget::Ambient => ("ambient", None, None),
-                                ScheduleTarget::Session { session_id } => {
-                                    ("session", Some(session_id.clone()), None)
-                                }
-                                ScheduleTarget::Spawn { parent_session_id } => {
-                                    ("spawn", None, Some(parent_session_id.clone()))
-                                }
-                            };
-                        let overdue_seconds =
-                            (Utc::now() - item.scheduled_for).num_seconds().max(0);
-                        serde_json::json!({
-                            "id": item.id,
-                            "scheduled_for": item.scheduled_for.to_rfc3339(),
-                            "context": item.context,
-                            "task_description": item.task_description,
-                            "priority": format!("{:?}", item.priority),
-                            "created_at": item.created_at.to_rfc3339(),
-                            "target_kind": target_kind,
-                            "target_session_id": target_session_id,
-                            "target_parent_session_id": target_parent_session_id,
-                            "working_dir": item.working_dir,
-                            "relevant_files": item.relevant_files,
-                            "git_branch": item.git_branch,
-                            "overdue": item.scheduled_for <= Utc::now(),
-                            "overdue_seconds": overdue_seconds,
-                        })
-                    })
-                    .collect();
-                serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".to_string())
-            }
-            Err(e) => format!("{{\"error\": \"{}\"}}", e),
-        }
-    }
-
-    /// Get recent transcript log summaries.
-    pub async fn log_json(&self) -> String {
-        let transcripts_dir = match crate::storage::jcode_dir() {
-            Ok(d) => d.join("ambient").join("transcripts"),
-            Err(e) => return format!("{{\"error\": \"{}\"}}", e),
-        };
-
-        if !transcripts_dir.exists() {
-            return "[]".to_string();
-        }
-
-        let mut entries: Vec<serde_json::Value> = Vec::new();
-        if let Ok(dir) = std::fs::read_dir(&transcripts_dir) {
-            let mut files: Vec<_> = dir.flatten().collect();
-            files.sort_by_key(|entry| std::cmp::Reverse(entry.file_name()));
-            files.truncate(20);
-
-            for entry in files {
-                if let Ok(content) = std::fs::read_to_string(entry.path())
-                    && let Ok(transcript) =
-                        serde_json::from_str::<crate::safety::AmbientTranscript>(&content)
-                {
-                    entries.push(serde_json::json!({
-                        "session_id": transcript.session_id,
-                        "started_at": transcript.started_at.to_rfc3339(),
-                        "ended_at": transcript.ended_at.map(|t| t.to_rfc3339()),
-                        "status": format!("{:?}", transcript.status),
-                        "summary": transcript.summary,
-                        "memories_modified": transcript.memories_modified,
-                        "compactions": transcript.compactions,
-                    }));
-                }
-            }
-        }
-
-        serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".to_string())
-    }
-
-    async fn wait_for_request_done(
-        client: &mut crate::server::Client,
-        request_id: u64,
-    ) -> anyhow::Result<()> {
-        loop {
-            match client.read_event().await? {
-                crate::protocol::ServerEvent::Done { id } if id == request_id => return Ok(()),
-                crate::protocol::ServerEvent::Error { id, message, .. } if id == request_id => {
-                    anyhow::bail!(message)
-                }
-                _ => continue,
-            }
-        }
-    }
-
-    async fn notify_live_session(&self, session_id: &str, message: &str) -> anyhow::Result<()> {
-        let mut client = crate::server::Client::connect().await?;
-        let request_id = client.notify_session(session_id, message).await?;
-        Self::wait_for_request_done(&mut client, request_id).await
-    }
-
-    async fn resume_dead_session_with_reminder(
-        &self,
-        provider: &Arc<dyn Provider>,
-        item: &ScheduledItem,
-        session_id: &str,
-    ) -> anyhow::Result<()> {
-        let session = Session::load(session_id)?;
-        let cycle_provider = provider.fork();
-        let registry = tool::Registry::new(cycle_provider.clone()).await;
-        if session.is_canary {
-            registry.register_selfdev_tools().await;
-        }
-
-        let mut agent = Agent::new(cycle_provider, registry);
-        agent.set_debug(session.is_debug);
-        agent.restore_session(session_id)?;
-
-        let reminder = ambient::format_scheduled_session_message(item);
-        let _ = agent
-            .run_once_capture_with_display_role(
-                &reminder,
-                Some(crate::session::StoredDisplayRole::System),
-            )
-            .await?;
-        agent.mark_closed();
-        Ok(())
-    }
-
-    async fn spawn_session_for_scheduled_item(
-        &self,
-        provider: &Arc<dyn Provider>,
-        item: &ScheduledItem,
-        parent_session_id: &str,
-    ) -> anyhow::Result<String> {
-        let mut child = match Session::load(parent_session_id) {
-            Ok(parent) => {
-                let mut child = Session::create(
-                    Some(parent_session_id.to_string()),
-                    Some(
-                        item.task_description
-                            .clone()
-                            .unwrap_or_else(|| "Scheduled task".to_string()),
-                    ),
-                );
-                child.replace_messages(parent.messages.clone());
-                child.compaction = parent.compaction.clone();
-                child.provider_key = parent.provider_key.clone();
-                child.route_api_method = parent.route_api_method.clone();
-                child.model = parent
-                    .effective_agent_model("ambient", crate::config::Config::load().ambient.model)
-                    .filter(|model| model != "inherit")
-                    .or_else(|| parent.model.clone());
-                child.agent_model_overrides = parent.agent_model_overrides.clone();
-                child.subagent_model = parent.subagent_model.clone();
-                child.improve_mode = parent.improve_mode;
-                child.autoreview_enabled = parent.autoreview_enabled;
-                child.autojudge_enabled = parent.autojudge_enabled;
-                child.is_canary = parent.is_canary;
-                child.testing_build = parent.testing_build.clone();
-                child.is_debug = parent.is_debug;
-                child.memory_injections = parent.memory_injections.clone();
-                child.replay_events = parent.replay_events.clone();
-                child.working_dir = item.working_dir.clone().or(parent.working_dir.clone());
-                child
-            }
-            Err(err) => {
-                logging::warn(&format!(
-                    "Ambient runner: failed to load parent session {} for spawned scheduled task {}; creating a fresh child instead: {}",
-                    parent_session_id, item.id, err
-                ));
-                let mut child = Session::create(
-                    Some(parent_session_id.to_string()),
-                    Some(
-                        item.task_description
-                            .clone()
-                            .unwrap_or_else(|| "Scheduled task".to_string()),
-                    ),
-                );
-                child.working_dir = item.working_dir.clone();
-                child
-            }
-        };
-        child.status = crate::session::SessionStatus::Closed;
-        child.save()?;
-
-        let child_session_id = child.id.clone();
-        let child_is_canary = child.is_canary;
-        let child_is_debug = child.is_debug;
-        let cycle_provider = provider.fork();
-        let registry = tool::Registry::new(cycle_provider.clone()).await;
-        if child_is_canary {
-            registry.register_selfdev_tools().await;
-        }
-
-        let mut agent = Agent::new_with_session(cycle_provider, registry, child, None);
-        agent.set_debug(child_is_debug);
-        if item.working_dir.is_some() {
-            agent.set_working_dir_for_pending_context(item.working_dir.clone());
-        }
-
-        let reminder = ambient::format_scheduled_session_message(item);
-        let _ = agent
-            .run_once_capture_with_display_role(
-                &reminder,
-                Some(crate::session::StoredDisplayRole::System),
-            )
-            .await?;
-        agent.mark_closed();
-        Ok(child_session_id)
-    }
-
-    async fn deliver_scheduled_direct_item(
-        &self,
-        provider: &Arc<dyn Provider>,
-        item: &ScheduledItem,
-    ) -> anyhow::Result<()> {
-        match &item.target {
-            ScheduleTarget::Ambient => Ok(()),
-            ScheduleTarget::Session { session_id } => {
-                let reminder = ambient::format_scheduled_session_message(item);
-                match self.notify_live_session(session_id, &reminder).await {
-                    Ok(()) => {
-                        logging::info(&format!(
-                            "Ambient runner: delivered scheduled task {} to live session {}",
-                            item.id, session_id
-                        ));
-                        Ok(())
-                    }
-                    Err(err) => {
-                        logging::info(&format!(
-                            "Ambient runner: live delivery for {} fell back to headless resume: {}",
-                            session_id, err
-                        ));
-                        self.resume_dead_session_with_reminder(provider, item, session_id)
-                            .await
-                    }
-                }
-            }
-            ScheduleTarget::Spawn { parent_session_id } => {
-                let spawned_session_id = self
-                    .spawn_session_for_scheduled_item(provider, item, parent_session_id)
-                    .await?;
-                logging::info(&format!(
-                    "Ambient runner: spawned scheduled task {} into child session {} from {}",
-                    item.id, spawned_session_id, parent_session_id
-                ));
-                Ok(())
-            }
-        }
-    }
-
-    async fn deliver_ready_direct_items(
-        &self,
-        provider: &Arc<dyn Provider>,
-        items: Vec<ScheduledItem>,
-    ) {
-        for item in items {
-            if let Err(e) = self.deliver_scheduled_direct_item(provider, &item).await {
-                logging::error(&format!(
-                    "Ambient runner: failed to deliver scheduled direct item {}: {}",
-                    item.id, e
-                ));
-            }
-        }
-    }
-
     /// Start the background ambient loop. Call from a tokio::spawn.
     pub async fn run_loop(self, provider: Arc<dyn Provider>) {
         {
@@ -643,9 +309,8 @@ impl AmbientRunnerHandle {
             }
 
             // Load manager to check should_run and update queue info
-            let (should_run, ready_direct_items, next_direct_due) = match AmbientManager::new() {
-                Ok(mut mgr) => {
-                    let ready_direct_items = mgr.take_ready_direct_items();
+            let (should_run, next_direct_due) = match AmbientManager::new() {
+                Ok(mgr) => {
                     let next_direct_due = mgr
                         .queue()
                         .items()
@@ -665,19 +330,17 @@ impl AmbientRunnerHandle {
                     // Also run if there are pending email reply directives
                     (
                         ambient_allowed && (mgr.should_run() || ambient::has_pending_directives()),
-                        ready_direct_items,
                         next_direct_due,
                     )
                 }
                 Err(e) => {
                     logging::error(&format!("Ambient runner: failed to load manager: {}", e));
-                    (false, Vec::new(), None)
+                    (false, None)
                 }
             };
 
-            if !ready_direct_items.is_empty() {
-                self.deliver_ready_direct_items(&provider, ready_direct_items)
-                    .await;
+            if let Err(error) = self.deliver_ready_direct_items(&provider).await {
+                logging::error(&format!("Scheduled delivery failed: {error:#}"));
             }
 
             if !should_run {
@@ -825,282 +488,6 @@ impl AmbientRunnerHandle {
             }
         }
     }
-
-    /// Update the running status detail and persist to disk for waybar.
-    async fn set_running_detail(&self, detail: &str) {
-        let mut s = self.inner.state.write().await;
-        s.status = AmbientStatus::Running {
-            detail: detail.to_string(),
-        };
-        let _ = s.save();
-    }
-
-    /// Build the ambient system prompt and initial message for a cycle.
-    async fn build_cycle_context(
-        &self,
-        provider: &Arc<dyn Provider>,
-    ) -> anyhow::Result<(String, String)> {
-        let state = self.inner.state.read().await.clone();
-
-        let mgr = AmbientManager::new()?;
-        let queue_items: Vec<_> = mgr.queue().items().to_vec();
-
-        let memory_manager = MemoryManager::new();
-        let graph_health = ambient::gather_memory_graph_health(&memory_manager);
-        let recent_sessions = ambient::gather_recent_sessions(state.last_run);
-        let feedback_memories = ambient::gather_feedback_memories(&memory_manager);
-
-        let budget = ambient::ResourceBudget {
-            provider: provider.name().to_string(),
-            tokens_remaining_desc: "unknown (adaptive)".to_string(),
-            window_resets_desc: "unknown".to_string(),
-            user_usage_rate_desc: "estimated from history".to_string(),
-            cycle_budget_desc: "stay under 50k tokens".to_string(),
-        };
-
-        let active_sessions = *self.inner.active_user_sessions.read().await;
-
-        let system_prompt = ambient::build_ambient_system_prompt(
-            &state,
-            &queue_items,
-            &graph_health,
-            &recent_sessions,
-            &feedback_memories,
-            &budget,
-            active_sessions,
-        );
-
-        let initial_message = "Begin your ambient cycle. Check the scheduled queue, assess memory graph health, and plan your work using the `todo` tool.".to_string();
-
-        Ok((system_prompt, initial_message))
-    }
-
-    /// Run a single ambient cycle. Returns the cycle result.
-    async fn run_cycle(&self, provider: &Arc<dyn Provider>) -> anyhow::Result<AmbientCycleResult> {
-        self.run_cycle_with_visible_launcher(provider, config().ambient.visible, || {
-            let jcode_bin =
-                std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("jcode"));
-
-            std::process::Command::new("kitty")
-                .args([
-                    "--title",
-                    "🤖 jcode ambient cycle",
-                    "-e",
-                    &jcode_bin.to_string_lossy(),
-                    "ambient",
-                    "run-visible",
-                ])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-        })
-        .await
-    }
-
-    async fn run_cycle_with_visible_launcher<F>(
-        &self,
-        provider: &Arc<dyn Provider>,
-        visible: bool,
-        launch_visible: F,
-    ) -> anyhow::Result<AmbientCycleResult>
-    where
-        F: FnOnce() -> std::io::Result<std::process::Child> + Send,
-    {
-        let started_at = Utc::now();
-
-        self.set_running_detail("gathering context").await;
-        let (system_prompt, initial_message) = self.build_cycle_context(provider).await?;
-
-        // Visible mode: spawn a full TUI instead of running headlessly
-        if visible {
-            match self
-                .run_cycle_visible(
-                    started_at,
-                    system_prompt.clone(),
-                    initial_message.clone(),
-                    launch_visible,
-                )
-                .await?
-            {
-                VisibleCycleOutcome::Completed(result) => return Ok(*result),
-                VisibleCycleOutcome::FallBackHeadless => {}
-            }
-        }
-
-        // Headless mode: run agent directly
-        self.set_running_detail("setting up tools").await;
-
-        let cycle_provider = provider.fork();
-        let registry = tool::Registry::new(cycle_provider.clone()).await;
-        registry.register_ambient_tools().await;
-
-        let mut agent = Agent::new(cycle_provider.clone(), registry);
-        agent.set_debug(true);
-        agent.set_system_prompt(&system_prompt);
-        let ambient_session_id = agent.session_id().to_string();
-        ambient_tools::register_ambient_session(ambient_session_id.clone());
-
-        // Clear any previous cycle result
-        ambient_tools::take_cycle_result();
-
-        // Expose the agent's soft interrupt queue so Telegram replies can be injected mid-cycle
-        {
-            let mut aq = self.inner.active_cycle_queue.write().await;
-            *aq = Some(agent.soft_interrupt_queue());
-        }
-
-        self.set_running_detail("running agent").await;
-
-        let run_result = agent.run_once_capture(&initial_message).await;
-
-        // Check if end_ambient_cycle was called
-        if let Some(result) = ambient_tools::take_cycle_result() {
-            ambient_tools::unregister_ambient_session(&ambient_session_id);
-            let conversation = agent.export_conversation_markdown();
-            agent.mark_closed();
-            return Ok(AmbientCycleResult {
-                started_at,
-                ended_at: Utc::now(),
-                conversation: Some(conversation),
-                ..result
-            });
-        }
-
-        // Agent didn't call end_ambient_cycle - try continuation
-        if run_result.is_err() {
-            logging::warn("Ambient cycle: agent error without calling end_ambient_cycle");
-        }
-
-        self.set_running_detail("continuation turn").await;
-        logging::info("Ambient cycle: sending continuation message (no end_ambient_cycle called)");
-        let continuation = "You stopped unexpectedly without calling end_ambient_cycle. \
-            If you are done with your work, call end_ambient_cycle with a summary of \
-            what you accomplished and schedule your next wake. \
-            If you are not done, continue what you were doing.";
-
-        let _ = agent.run_once_capture(continuation).await;
-
-        // Check again
-        if let Some(result) = ambient_tools::take_cycle_result() {
-            ambient_tools::unregister_ambient_session(&ambient_session_id);
-            let conversation = agent.export_conversation_markdown();
-            agent.mark_closed();
-            return Ok(AmbientCycleResult {
-                started_at,
-                ended_at: Utc::now(),
-                conversation: Some(conversation),
-                ..result
-            });
-        }
-
-        // Forced end
-        ambient_tools::unregister_ambient_session(&ambient_session_id);
-        logging::warn("Ambient cycle: forced end after 2 attempts without end_ambient_cycle");
-        let forced = AmbientCycleResult {
-            summary: "Cycle ended without calling end_ambient_cycle (forced end after 2 attempts)"
-                .to_string(),
-            memories_modified: 0,
-            compactions: 0,
-            proactive_work: None,
-            next_schedule: None,
-            started_at,
-            ended_at: Utc::now(),
-            status: CycleStatus::Incomplete,
-            conversation: Some(agent.export_conversation_markdown()),
-        };
-        agent.mark_closed();
-        Ok(forced)
-    }
-
-    /// Run a visible ambient cycle by spawning a full TUI in a kitty window.
-    async fn run_cycle_visible<F>(
-        &self,
-        started_at: chrono::DateTime<Utc>,
-        system_prompt: String,
-        initial_message: String,
-        launch_visible: F,
-    ) -> anyhow::Result<VisibleCycleOutcome>
-    where
-        F: FnOnce() -> std::io::Result<std::process::Child> + Send,
-    {
-        use crate::ambient::VisibleCycleContext;
-
-        self.set_running_detail("launching visible TUI").await;
-
-        // Save context for the spawned process
-        let context = VisibleCycleContext {
-            system_prompt,
-            initial_message,
-        };
-        context.save()?;
-
-        // Clear any previous result file
-        if let Ok(result_path) = VisibleCycleContext::result_path() {
-            let _ = std::fs::remove_file(&result_path);
-        }
-
-        // Spawn kitty with `jcode ambient run-visible`
-        logging::info("Ambient visible: spawning kitty with jcode TUI");
-        let child = launch_visible();
-
-        match child {
-            Ok(mut child) => {
-                self.set_running_detail("waiting for TUI cycle").await;
-
-                // Wait for the kitty process to exit (user closes window or cycle completes)
-                let status = tokio::task::spawn_blocking(move || child.wait()).await?;
-                match status {
-                    Ok(s) => logging::info(&format!("Ambient visible: TUI exited with {}", s)),
-                    Err(e) => logging::warn(&format!("Ambient visible: wait error: {}", e)),
-                }
-
-                // Try to read the cycle result from the file
-                if let Ok(result_path) = VisibleCycleContext::result_path()
-                    && result_path.exists()
-                    && let Ok(result) =
-                        crate::storage::read_json::<AmbientCycleResult>(&result_path)
-                {
-                    let _ = std::fs::remove_file(&result_path);
-                    return Ok(VisibleCycleOutcome::Completed(Box::new(
-                        AmbientCycleResult {
-                            started_at,
-                            ended_at: Utc::now(),
-                            ..result
-                        },
-                    )));
-                }
-
-                // No result file — user closed the window without end_ambient_cycle
-                Ok(VisibleCycleOutcome::Completed(Box::new(
-                    AmbientCycleResult {
-                        summary: "Visible cycle ended (user closed window)".to_string(),
-                        memories_modified: 0,
-                        compactions: 0,
-                        proactive_work: None,
-                        next_schedule: None,
-                        started_at,
-                        ended_at: Utc::now(),
-                        status: CycleStatus::Incomplete,
-                        conversation: None,
-                    },
-                )))
-            }
-            Err(e) => {
-                logging::warn(&format!(
-                    "Ambient visible: failed to spawn kitty ({}), falling back to headless",
-                    e
-                ));
-                // Fall back to headless mode
-                Ok(VisibleCycleOutcome::FallBackHeadless)
-            }
-        }
-    }
-}
-
-enum VisibleCycleOutcome {
-    Completed(Box<AmbientCycleResult>),
-    FallBackHeadless,
 }
 
 // ---------------------------------------------------------------------------

@@ -1,3 +1,47 @@
+//! Purpose: Compose application agents, server, tools and session services over the foundational base crate.
+//! Invariants: Foundational public reexports preserve existing crate paths; session identity tracking is process-local and module registration does not authorize requests.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/lib.rs
+//! ├── crates/jcode-app-core/src/agent.rs
+//! ├── crates/jcode-app-core/src/agents_status.rs
+//! ├── crates/jcode-app-core/src/ambient.rs
+//! ├── crates/jcode-app-core/src/ambient_runner.rs
+//! ├── crates/jcode-app-core/src/ambient_scheduler.rs
+//! ├── crates/jcode-app-core/src/build.rs
+//! ├── crates/jcode-app-core/src/catchup.rs
+//! ├── crates/jcode-app-core/src/channel.rs
+//! ├── crates/jcode-app-core/src/mission.rs
+//! ├── crates/jcode-app-core/src/mobile_push.rs
+//! ├── crates/jcode-app-core/src/network_retry.rs
+//! ├── crates/jcode-app-core/src/notifications.rs
+//! ├── crates/jcode-app-core/src/overnight.rs
+//! ├── crates/jcode-app-core/src/perf.rs
+//! ├── crates/jcode-app-core/src/replay.rs
+//! ├── crates/jcode-app-core/src/restart_snapshot.rs
+//! ├── crates/jcode-app-core/src/running_tool_registry.rs
+//! ├── crates/jcode-app-core/src/screen_context.rs
+//! ├── crates/jcode-app-core/src/server.rs
+//! ├── crates/jcode-app-core/src/server_spawn.rs
+//! ├── crates/jcode-app-core/src/session_accounts.rs
+//! ├── crates/jcode-app-core/src/session_commands/mod.rs
+//! ├── crates/jcode-app-core/src/session_effort.rs
+//! ├── crates/jcode-app-core/src/session_env.rs
+//! ├── crates/jcode-app-core/src/session_launch.rs
+//! ├── crates/jcode-app-core/src/session_rebuild.rs
+//! ├── crates/jcode-app-core/src/session_window.rs
+//! ├── crates/jcode-app-core/src/setup_hints.rs
+//! ├── crates/jcode-app-core/src/ssh_remote.rs
+//! ├── crates/jcode-app-core/src/startup_profile.rs
+//! ├── crates/jcode-app-core/src/stream_batching.rs
+//! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/turn_cancel_registry.rs
+//! ├── crates/jcode-app-core/src/update.rs
+//! ├── crates/jcode-app-core/src/wait_registry.rs
+//! ├── crates/jcode-base/src/lib.rs
+//! └── external: std [runtime]
+//! Inbound consuming file tree:
+//! crates/jcode-app-core/src/lib.rs
+//! └── none
 #![allow(
     unknown_lints,
     clippy::collapsible_match,
@@ -46,6 +90,7 @@ pub mod screen_context;
 pub mod server;
 pub mod server_spawn;
 pub mod session_accounts;
+pub mod session_commands;
 pub mod session_effort;
 pub mod session_env;
 pub mod session_launch;

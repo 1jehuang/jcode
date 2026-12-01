@@ -11,6 +11,7 @@ mod interrupts;
 mod messages;
 #[cfg(test)]
 mod model_usage_tests;
+mod planning;
 mod prompting;
 mod provider;
 mod response_recovery;
@@ -481,10 +482,17 @@ impl Agent {
         let agents_md_snapshot = crate::prompt::load_agents_md_files_from_dir(working_dir);
         let agents_md_ms = t.elapsed().as_millis();
         let initial_provider_model = provider.model();
-        let tool_policy_registration = crate::tool::register_session_tool_policy(
+        // Production caller: every Agent, including delegated child Agents, enters
+        // Registry with a grant derived from its session tool ceiling. Reconnects
+        // are attenuated by the policy module before replacing the registration.
+        let tool_policy_registration = crate::tool::register_session_tool_policy_with_grant(
             &session.id,
             allowed_tools.clone(),
             disabled_tools.clone(),
+            Some(crate::tool::PolicyGrant::new(
+                allowed_tools.clone(),
+                disabled_tools.clone(),
+            )),
         );
         let mut agent = Self {
             turn_ownership: Default::default(),

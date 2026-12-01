@@ -1,5 +1,9 @@
 //! Session-specific worker routing. A separate atomic metadata file permits
 //! updates while a turn owns the agent mutex, without rewriting its transcript.
+//!
+//! Inbound tree: Session worker selection and clone_policy child configuration.
+//! Outbound tree: current_agent_model_overrides -> path/read_saved -> storage::read_json;
+//! set_agent_model_override -> storage::write_json under UPDATE_LOCK.
 use super::Session;
 use anyhow::{Result, bail};
 use std::collections::BTreeMap;
@@ -82,13 +86,18 @@ impl Session {
         Ok(())
     }
 
+    /// Read current routing metadata, preserving explicit sidecar clears.
+    pub(super) fn current_agent_model_overrides(&self) -> AgentModelOverrides {
+        path(&self.id)
+            .ok()
+            .and_then(|path| read_saved(&path))
+            .unwrap_or_else(|| self.agent_model_overrides.clone())
+    }
+
     /// Resolve session > global. "inherit" remains explicit for downstream
     /// routing, rather than becoming indistinguishable from use-global.
     pub fn effective_agent_model(&self, target: &str, global: Option<String>) -> Option<String> {
-        let current = path(&self.id)
-            .ok()
-            .and_then(|path| read_saved(&path))
-            .unwrap_or_else(|| self.agent_model_overrides.clone());
+        let current = self.current_agent_model_overrides();
         current.get(target).cloned().or(global)
     }
 }

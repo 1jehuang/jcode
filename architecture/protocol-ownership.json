@@ -1,0 +1,151 @@
+{
+  "version": 1,
+  "files": {
+    "crates/jcode-protocol/src/lib.rs": {
+      "owner": "shared-protocol", "kind": "first-party", "role": "compatible public protocol facade", "build_identity": "jcode-protocol", "reusable": true,
+      "purpose": "Expose the shared client-server protocol and register its focused payload modules.",
+      "invariants": "Public root paths and newline JSON wire contracts remain compatible with existing clients.",
+      "public_api": ["command", "services", "protocol payload and helper reexports", "TranscriptMode", "VoiceActivity", "CommDeliveryMode", "TokenUsageTotals", "ReloadRecoverySnapshot", "CLIENT_FOCUS_CAPABILITY"],
+      "tests": ["crates/jcode-protocol/src/protocol_tests.rs", "crates/jcode-protocol/src/planning_mode_tests.rs"], "registrations": [],
+      "outbound": [
+        {"target":"crates/jcode-protocol/src/auth_identity.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod auth_identity and explicit public reexports"},
+        {"target":"crates/jcode-protocol/src/history.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod history and explicit public reexports"},
+        {"target":"crates/jcode-protocol/src/plan_status.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod plan_status and PlanGraphStatus reexport"},
+        {"target":"crates/jcode-protocol/src/swarm_status.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod swarm_status and explicit public reexports"},
+        {"target":"crates/jcode-protocol/src/transport.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod transport and encoding helper reexports"},
+        {"target":"crates/jcode-protocol/src/command/mod.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"pub mod command"},
+        {"target":"crates/jcode-protocol/src/services/mod.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"pub mod services"},
+        {"target":"crates/jcode-protocol/src/screen.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod screen and public reexport"},
+        {"target":"crates/jcode-protocol/src/comm_format.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod comm_format and public reexport"},
+        {"target":"crates/jcode-protocol/src/notifications.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod notifications and public reexport"},
+        {"target":"crates/jcode-protocol/src/wire.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod wire and explicit public reexports"},
+        {"target":"crates/jcode-protocol/src/protocol_memory.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path protocol_memory.rs mod memory_snapshots"},
+        {"target":"crates/jcode-protocol/src/protocol_tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) path protocol_tests.rs mod tests"},
+        {"target":"crates/jcode-protocol/src/planning_mode_tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) mod planning_mode_tests"},
+        {"target":"external: serde","kind":"static","usage":"runtime","evidence":"Serialize Deserialize derives"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"BTreeMap imported for existing wire child scope"},
+        {"target":"crates/jcode-batch-types/src/lib.rs","kind":"static","usage":"runtime","evidence":"BatchProgress imported for existing wire child scope"},
+        {"target":"crates/jcode-message-types/src/lib.rs","kind":"static","usage":"runtime","evidence":"ask_user reexports and InputShellResult ToolCall imports"},
+        {"target":"crates/jcode-plan/src/lib.rs","kind":"static","usage":"runtime","evidence":"PlanItem imported for existing wire child scope"},
+        {"target":"crates/jcode-side-panel-types/src/lib.rs","kind":"static","usage":"runtime","evidence":"SidePanelSnapshot snapshot_is_empty imports"},
+        {"target":"crates/jcode-session-types/src/lib.rs","kind":"static","usage":"runtime","evidence":"Rewind DTO and TurnStopReason reexports"},
+        {"target":"crates/jcode-selfdev-types/src/lib.rs","kind":"static","usage":"runtime","evidence":"ReloadRecoverySnapshot type alias"},
+        {"target":"crates/jcode-applet-types/src/lib.rs","kind":"static","usage":"runtime","evidence":"applets_is_empty AgentApplets input"}
+      ]
+    },
+    "crates/jcode-protocol/src/auth_identity.rs": {
+      "owner":"shared-protocol", "kind":"first-party", "role":"provider authentication identity payloads", "build_identity":"jcode-protocol", "reusable":true,
+      "purpose":"Carry provider identity and credential-change notices across the protocol.",
+      "invariants":"OAuth email Debug output is redacted and identity wrappers serialize transparently.",
+      "public_api":["ProviderOAuthEmail","AuthProviderId","RuntimeProviderKey","CatalogNamespace","AuthCredentialSource","AuthMethod","AuthChanged"],
+      "tests":["crates/jcode-protocol/src/protocol_tests/core_events.rs","crates/jcode-protocol/src/protocol_tests/session_accounts.rs"],"registrations":[],
+      "outbound":[{"target":"external: serde","kind":"static","usage":"runtime","evidence":"Serialize Deserialize derives"},{"target":"external: std","kind":"static","usage":"runtime","evidence":"redacted std::fmt::Debug implementation"}]
+    },
+    "crates/jcode-protocol/src/history.rs": {
+      "owner":"shared-protocol", "kind":"first-party", "role":"transcript sync payloads and fingerprints", "build_identity":"jcode-protocol", "reusable":true,
+      "purpose":"Define transcript synchronization payloads and deterministic prefix fingerprints.",
+      "invariants":"Fingerprints preserve field order, separators and FNV-1a constants across client and server builds.",
+      "public_api":["HistoryBase","HistoryFingerprinter","HistoryMessage","HistoryMessageRef","RECENT_HISTORY_MARKER_PREFIX","history_images_fingerprint","history_prefix_fingerprint"],
+      "tests":["crates/jcode-protocol/src/protocol_tests/core_events.rs"],"registrations":[],
+      "outbound":[{"target":"external: serde","kind":"static","usage":"runtime","evidence":"Serialize Deserialize derives"},{"target":"external: serde_json","kind":"static","usage":"runtime","evidence":"image metadata and tool input fingerprint serialization"},{"target":"crates/jcode-message-types/src/lib.rs","kind":"static","usage":"runtime","evidence":"ToolCall history payload and borrowed fingerprint view"},{"target":"crates/jcode-session-types/src/lib.rs","kind":"static","usage":"runtime","evidence":"RenderedImage fingerprint input and ResponseStats payload"}]
+    },
+    "crates/jcode-protocol/src/plan_status.rs": {
+      "owner":"shared-protocol", "kind":"first-party", "role":"planner-facing graph status projection", "build_identity":"jcode-protocol", "reusable":true,
+      "purpose":"Project durable plan graphs into planner-facing protocol summaries.",
+      "invariants":"Failed task reasons come from durable checkpoints and readiness uses the shared plan algorithms.",
+      "public_api":["PlanGraphStatus"],"tests":["crates/jcode-protocol/src/protocol_tests/comm_responses.rs"],"registrations":[],
+      "outbound":[{"target":"external: serde","kind":"static","usage":"runtime","evidence":"Serialize Deserialize derives"},{"target":"external: std","kind":"static","usage":"runtime","evidence":"BTreeMap failure reasons"},{"target":"crates/jcode-plan/src/lib.rs","kind":"static","usage":"runtime","evidence":"VersionedPlan summarize_plan_graph next_runnable_item_ids"}]
+    },
+    "crates/jcode-protocol/src/swarm_status.rs": {
+      "owner":"shared-protocol", "kind":"first-party", "role":"swarm discovery lifecycle and telemetry payloads", "build_identity":"jcode-protocol", "reusable":true,
+      "purpose":"Carry swarm discovery, member lifecycle and live activity snapshots.",
+      "invariants":"Optional telemetry remains absent for legacy producers and tool correlation IDs never serialize.",
+      "public_api":["SessionActivitySnapshot","ToolCallSummary","SwarmChannelInfo","SwarmInfo","ContextEntry","AgentInfo","AgentStatusSnapshot","SwarmMemberStatus","SwarmMemberRuntime","SwarmLiveStatus","SwarmTodoItem","SwarmToolIntent","SwarmToolProgress","AwaitedMemberStatus"],
+      "tests":["crates/jcode-protocol/src/protocol_tests.rs","crates/jcode-protocol/src/protocol_tests/comm_responses.rs"],"registrations":[],
+      "outbound":[{"target":"external: serde","kind":"static","usage":"runtime","evidence":"Serialize Deserialize derives"}]
+    },
+    "crates/jcode-protocol/src/transport.rs": {
+      "owner":"shared-protocol", "kind":"first-party", "role":"request identity control classification and frame codec", "build_identity":"jcode-protocol", "reusable":true,
+      "purpose":"Classify protocol requests and encode newline-delimited JSON frames.",
+      "invariants":"Request IDs and control classification remain exhaustive and legacy model routes retain their decoding fallback.",
+      "public_api":["Request::id","Request::is_lightweight_control_request","encode_event","encode_event_into","decode_request"],
+      "tests":["crates/jcode-protocol/src/protocol_tests.rs","crates/jcode-protocol/src/protocol_tests/misc_events.rs","crates/jcode-protocol/src/planning_mode_tests.rs"],"registrations":[],
+      "outbound":[{"target":"crates/jcode-protocol/src/wire.rs","kind":"static","usage":"runtime","evidence":"use crate::wire::{Request, ServerEvent}; exhaustive request matches and event encoding"},{"target":"external: serde_json","kind":"static","usage":"runtime","evidence":"JSON frame serialization and legacy route parsing"}]
+    },
+    "crates/jcode-protocol/src/services/mod.rs": {
+      "owner":"phase07-connected", "kind":"first-party", "role":"connection service contract facade", "build_identity":"jcode-protocol", "reusable":true,
+      "purpose":"Expose shared connection-service contract modules for clients and adapters.",
+      "invariants":"These types describe authority and availability only. They never resolve credentials, contact hosted services, or imply that an unavailable capability is supported.",
+      "public_api":["ServiceCapability","ServiceOperation","AvailabilityReason","ConnectionRef","ConnectionLifecycle","OpaqueSecretRef","ContinuationKind","ContinuationTicket","ContinuationResult","Omission","DesktopLaunchRequest","DesktopLaunchAck","DesktopAttachment"],
+      "tests":["crates/jcode-protocol/src/services/tests.rs"],"registrations":["lib.rs pub mod services"],
+      "outbound":[
+        {"target":"crates/jcode-protocol/src/services/capability.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"pub mod capability and public reexports"},
+        {"target":"crates/jcode-protocol/src/services/connection.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"pub mod connection and public reexports"},
+        {"target":"crates/jcode-protocol/src/services/continuation.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"pub mod continuation and public reexports"},
+        {"target":"crates/jcode-protocol/src/services/desktop.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"pub mod desktop and public reexports"},
+        {"target":"crates/jcode-protocol/src/services/tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) mod tests"}
+      ]
+    },
+    "crates/jcode-protocol/src/services/capability.rs": {
+      "owner":"phase07-connected", "kind":"first-party", "role":"capability availability contracts", "build_identity":"jcode-protocol", "reusable":true,
+      "purpose":"Describe capability availability with truthful unsupported and offline states.",
+      "invariants":"Supported is authoritative only with a source; unavailable reasons never imply a fallback.",
+      "public_api":["ServiceCapability","ServiceOperation","AvailabilityReason"],
+      "tests":["crates/jcode-protocol/src/services/tests.rs"],"registrations":["services/mod.rs pub mod capability"],
+      "outbound":[
+        {"target":"crates/jcode-protocol/src/services/connection.rs","kind":"static","usage":"runtime","evidence":"ConnectionRef optional capability binding"},
+        {"target":"external: serde","kind":"static","usage":"runtime","evidence":"Serialize Deserialize derives"}
+      ]
+    },
+    "crates/jcode-protocol/src/services/connection.rs": {
+      "owner":"phase07-connected", "kind":"first-party", "role":"connection identity and lifecycle contracts", "build_identity":"jcode-protocol", "reusable":true,
+      "purpose":"Describe connection identity and lifecycle without storing credential values.",
+      "invariants":"Opaque references confer no authority and are never resolved by this module.",
+      "public_api":["ConnectionRef","ConnectionLifecycle","OpaqueSecretRef"],
+      "tests":["crates/jcode-protocol/src/services/tests.rs"],"registrations":["services/mod.rs pub mod connection"],
+      "outbound":[
+        {"target":"external: serde","kind":"static","usage":"runtime","evidence":"Serialize Deserialize derives"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"redacted Debug formatting"}
+      ]
+    },
+    "crates/jcode-protocol/src/services/continuation.rs": {
+      "owner":"phase07-connected", "kind":"first-party", "role":"continuation ticket contracts", "build_identity":"jcode-protocol", "reusable":true,
+      "purpose":"Bind remote continuation requests to audience, revision and one-time redemption state.",
+      "invariants":"Tickets are not bearer credentials, never contain secrets, and stale or expired epochs cannot execute.",
+      "public_api":["ContinuationKind","ContinuationTicket","ContinuationResult","Omission"],
+      "tests":["crates/jcode-protocol/src/services/tests.rs"],"registrations":["services/mod.rs pub mod continuation"],
+      "outbound":[
+        {"target":"external: serde","kind":"static","usage":"runtime","evidence":"Serialize Deserialize derives"}
+      ]
+    },
+    "crates/jcode-protocol/src/services/desktop.rs": {
+      "owner":"phase07-connected", "kind":"first-party", "role":"desktop launch acknowledgement contracts", "build_identity":"jcode-protocol", "reusable":true,
+      "purpose":"Separate Desktop process launch acknowledgement from daemon and session attachment.",
+      "invariants":"Accepted launch does not claim connection or session attachment; each state is explicit.",
+      "public_api":["DesktopLaunchRequest","DesktopLaunchAck","DesktopAttachment"],
+      "tests":["crates/jcode-protocol/src/services/tests.rs"],"registrations":["services/mod.rs pub mod desktop"],
+      "outbound":[
+        {"target":"external: serde","kind":"static","usage":"runtime","evidence":"Serialize Deserialize derives"}
+      ]
+    },
+    "crates/jcode-protocol/src/services/tests.rs": {
+      "owner":"phase07-connected", "kind":"first-party", "role":"connection service invariant fixtures", "build_identity":"jcode-protocol", "reusable":false,
+      "purpose":"Exercise secret redaction, capability truthfulness and continuation binding invariants.",
+      "invariants":"Tests reject secret-like debug output, unsupported and supported ambiguity, and stale bindings.",
+      "public_api":[],"tests":["crates/jcode-protocol/src/services/tests.rs"],"registrations":["services/mod.rs cfg(test) mod tests"],
+      "outbound":[
+        {"target":"crates/jcode-protocol/src/services/capability.rs","kind":"static","usage":"test","evidence":"capability truthfulness fixture"},
+        {"target":"crates/jcode-protocol/src/services/connection.rs","kind":"static","usage":"test","evidence":"opaque secret redaction fixture"},
+        {"target":"crates/jcode-protocol/src/services/continuation.rs","kind":"static","usage":"test","evidence":"ticket binding fixture"},
+        {"target":"crates/jcode-protocol/src/services/desktop.rs","kind":"static","usage":"test","evidence":"launch acknowledgement fixture"}
+      ]
+    },
+    "crates/jcode-protocol/src/planning_mode_tests.rs": {
+      "owner":"shared-protocol", "kind":"first-party", "role":"planning request wire compatibility regression", "build_identity":"jcode-protocol", "reusable":false,
+      "purpose":"Verify the planning mode request crosses the protocol without losing its ID or session requirement.",
+      "invariants":"Both planning transitions round-trip and require an attached session.",
+      "public_api":[],"tests":["crates/jcode-protocol/src/planning_mode_tests.rs"],"registrations":[],
+      "outbound":[{"target":"crates/jcode-protocol/src/wire.rs","kind":"static","usage":"test","evidence":"root reexport Request::SetPlanningMode"},{"target":"crates/jcode-protocol/src/transport.rs","kind":"static","usage":"test","evidence":"root reexport decode_request and Request id/control helpers"},{"target":"external: serde_json","kind":"static","usage":"test","evidence":"exact wire payload serialization assertions"}]
+    }
+  }
+}

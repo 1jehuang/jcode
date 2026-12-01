@@ -1,3 +1,8 @@
+//! Session journal metadata and append records shared by save and replay.
+//!
+//! Inbound tree: persistence save/checkpoint and replay -> metadata records.
+//! Outbound tree: serde snapshot-compatible fields -> apply_journal_meta;
+//! metadata_requires_snapshot selects checkpoint versus append for changed state.
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +51,8 @@ pub(super) struct SessionJournalMeta {
     pub(super) account_failover_home: std::collections::BTreeMap<String, super::AccountPin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) context_cap: Option<usize>,
+    #[serde(default)]
+    pub(super) planning_mode: bool,
     pub(super) subagent_model: Option<String>,
     #[serde(default)]
     pub(super) agent_model_overrides: super::AgentModelOverrides,
@@ -118,6 +125,7 @@ pub(super) fn metadata_requires_snapshot(
         || prev.route_api_method != current.route_api_method
         || prev.reasoning_effort != current.reasoning_effort
         || prev.context_cap != current.context_cap
+        || prev.planning_mode != current.planning_mode
         || prev.subagent_model != current.subagent_model
         || prev.agent_model_overrides != current.agent_model_overrides
         || prev.improve_mode != current.improve_mode

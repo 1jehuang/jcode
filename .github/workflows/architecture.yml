@@ -1,0 +1,86 @@
+# Purpose: Enforce reviewed architecture for changed files and retain complete repository findings.
+# Invariants: Changed-file failures block CI; the full report remains visible while remediation is open.
+# Outbound module/file tree:
+# .github/workflows/architecture.yml
+# ├── architecture/dependency-boundaries.json
+# ├── architecture/extraction-decisions.json
+# ├── architecture/module-ownership.json
+# ├── external: actions/checkout [build]
+# ├── external: actions/upload-artifact [build]
+# ├── external: git [build]
+# ├── external: python3 [build]
+# ├── scripts/architecture/check.py
+# └── scripts/test_architecture.py
+# Inbound consuming file tree:
+# .github/workflows/architecture.yml
+# └── .github/workflows/ci.yml
+name: Architecture
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  architecture:
+    name: Architecture ownership and dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Exercise inventory, headers, graph, and extraction rules
+        run: python3 -m unittest scripts.test_architecture -v
+
+      - name: Enforce changed-file architecture
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          PULL_REQUEST_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          base="${PULL_REQUEST_BASE:-${PUSH_BASE:-}}"
+          if [[ -n "$base" && "$base" != 0000000000000000000000000000000000000000 ]]; then
+            python3 -m scripts.architecture.check --changed-from "$base" --output architecture-changed.json
+          else
+            # A new branch or manual run has no event comparison base. Check all
+            # tracked files so an absent base cannot silently authorize a release.
+            python3 -m scripts.architecture.check --output architecture-changed.json
+          fi
+
+      - name: Record complete architecture findings
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          status=0
+          python3 -m scripts.architecture.check --output architecture-full.json || status=$?
+          if [[ "$status" -gt 1 ]]; then
+            exit "$status"
+          fi
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          report = json.loads(Path('architecture-full.json').read_text())
+          counts = report['summary']
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write('Architecture inventory covers {} tracked files and {} code files.\n\n'.format(
+                  counts['tracked'], counts['code']))
+              summary.write('{} full-repository findings remain, including reviews for {} files above 500 lines. '
+                            'Download architecture-reports for every finding. Full production qualification '
+                            'requires this report to have no findings.\n'.format(
+                                counts['errors'], counts['oversized_code']))
+          PY
+
+      - name: Upload changed-file and complete reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: architecture-reports
+          path: |
+            architecture-changed.json
+            architecture-full.json
+          if-no-files-found: error

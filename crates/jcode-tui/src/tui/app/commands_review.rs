@@ -1,3 +1,8 @@
+//! Local feedback commands, fork persistence and terminal launch adapters.
+//!
+//! Inbound tree: commands dispatch -> launch_forked_session_local -> clone_session_for_prompt.
+//! Outbound tree: shared Session clone policy -> save -> startup submission -> terminal spawn.
+//! Review/judge transcript filtering and reset helpers retain their separate policies.
 use super::commands::{REVIEW_PREFERRED_MODEL, active_session_id, active_working_dir};
 use super::{App, DisplayMessage};
 use crate::id;
@@ -691,25 +696,20 @@ fn clone_session_for_review(
     Ok((child.id.clone(), child.display_name().to_string()))
 }
 
+#[cfg(test)]
+#[path = "commands_review_clone_tests.rs"]
+mod clone_tests;
+
 fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, String)> {
-    let parent_session_id = active_session_id(app);
-    let mut child = Session::create(Some(parent_session_id.clone()), None);
-    child.replace_messages(app.session.messages.clone());
-    child.compaction = app.session.compaction.clone();
-    child.system_prompt = app.session.system_prompt.clone();
-    child.agent_profile = app.session.agent_profile.clone();
-    child.working_dir = app.session.working_dir.clone();
-    child.model = app.session.model.clone();
-    child.provider_key = app.session.provider_key.clone();
-    child.route_api_method = app.session.route_api_method.clone();
-    child.subagent_model = app.session.subagent_model.clone();
-    child.autoreview_enabled = app.session.autoreview_enabled;
-    child.autojudge_enabled = app.session.autojudge_enabled;
-    child.status = crate::session::SessionStatus::Closed;
-    // The parent agent keeps ownership of any in-flight request; tell the
-    // forked agent so it treats the next prompt as fresh work instead of
-    // continuing (and duplicating) the parent's current turn.
-    child.append_fork_notice(&parent_session_id, app.session.display_name());
+    // Purpose: persist the exact local fork before terminal/startup submission.
+    // Inbound: launch_forked_session_local -> clone_session_for_prompt.
+    // Outbound: Session::clone_for_fork -> save. Shared policy owns inheritance
+    // and fresh runtime boundaries for this and the daemon snapshot consumer.
+    let mut child = app.session.clone_for_fork();
+    // Local effort changes are held by the provider before session persistence.
+    child.reasoning_effort = app.provider.reasoning_effort();
+    child.autoreview_enabled = Some(app.autoreview_enabled);
+    child.autojudge_enabled = Some(app.autojudge_enabled);
     child.save()?;
     Ok((child.id.clone(), child.display_name().to_string()))
 }

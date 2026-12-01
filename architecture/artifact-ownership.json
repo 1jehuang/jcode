@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "files": {
+    "crates/jcode-base/src/artifacts/mod.rs": {
+      "owner":"phase06-artifacts", "kind":"first-party", "role":"local artifact public facade", "build_identity":"jcode-base", "reusable":true,
+      "purpose":"Expose explicit local artifact storage and migration APIs.", "invariants":"Local storage never claims hosted publication or account authority.",
+      "public_api":["Repository","LocalPrincipal","RecoveryReceipt","schema","transfer","migration"], "tests":["crates/jcode-base/src/artifacts/tests.rs","crates/jcode-base/src/artifacts/transfer_tests.rs","crates/jcode-base/src/artifacts/migration_tests.rs"], "registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/artifacts/ports.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"pub mod ports"},
+        {"target":"crates/jcode-base/src/artifacts/blobs.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod blobs"},
+        {"target":"crates/jcode-base/src/artifacts/repository.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod repository and public Repository/LocalPrincipal reexport"},
+        {"target":"crates/jcode-base/src/artifacts/schema.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"pub mod schema and public glob reexport"},
+        {"target":"crates/jcode-base/src/artifacts/migration.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"pub mod migration"},
+        {"target":"crates/jcode-base/src/artifacts/transfer.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"pub mod transfer"},
+        {"target":"crates/jcode-base/src/artifacts/recovery.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod recovery and RecoveryReceipt reexport"},
+        {"target":"crates/jcode-base/src/artifacts/tests.rs","kind":"declaration","relation":"module-declaration","usage":"test","evidence":"cfg(test) mod tests"},
+        {"target":"crates/jcode-base/src/artifacts/transfer_tests.rs","kind":"declaration","relation":"module-declaration","usage":"test","evidence":"cfg(test) mod transfer_tests"},
+        {"target":"crates/jcode-base/src/artifacts/migration_tests.rs","kind":"declaration","relation":"module-declaration","usage":"test","evidence":"cfg(test) mod migration_tests"}
+      ]
+    },
+    "crates/jcode-base/src/artifacts/ports.rs": {
+      "owner":"phase06-artifacts", "kind":"first-party", "role":"artifact authorization and effect DTO contracts", "build_identity":"jcode-base", "reusable":true,
+      "purpose":"Define transport-neutral artifact version, principal, sharing, consent and runtime capability contracts.", "invariants":"Contracts validate bounded identifiers and epochs only; they do not authenticate principals, persist grants, enforce ACLs, host, execute, publish or revoke.",
+      "public_api":["ArtifactDescriptor","VersionRef","PrincipalRole","ShareGrant","Consent","RuntimeCapabilityGrant"], "tests":["crates/jcode-base/src/artifacts/ports.rs"], "registrations":["artifacts/mod.rs pub mod ports"],
+      "outbound":[{"target":"crates/jcode-base/src/artifacts/schema.rs","kind":"static","usage":"runtime","evidence":"SCHEMA and valid_digest/valid_id validators"},{"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"Result and bail validation"},{"target":"external: serde","kind":"macro","usage":"runtime","evidence":"Serialize and Deserialize contracts"}]
+    },
+    "crates/jcode-base/src/artifacts/schema.rs": {
+      "owner":"phase06-artifacts", "kind":"first-party", "role":"bounded artifact manifests and receipts", "build_identity":"jcode-base", "reusable":true,
+      "purpose":"Validate local artifact manifests, mutation payloads and immutable identities.", "invariants":"Schema, MIME, digests, names and aggregate sizes are checked before commit.",
+      "public_api":["BlobRef","Kind","Revision","Mutation","Receipt","digest"], "tests":["crates/jcode-base/src/artifacts/tests.rs","crates/jcode-base/src/artifacts/transfer_tests.rs"], "registrations":[],
+      "outbound":[{"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"Result and bail validation"},{"target":"external: serde","kind":"static","usage":"runtime","evidence":"Serialize Deserialize derives"},{"target":"external: serde_json","kind":"static","usage":"runtime","evidence":"canonical revision serialization"},{"target":"external: sha2","kind":"static","usage":"runtime","evidence":"Sha256 digest"},{"target":"external: hex","kind":"static","usage":"runtime","evidence":"hex encode"},{"target":"external: std","kind":"static","usage":"runtime","evidence":"BTreeMap"}]
+    },
+    "crates/jcode-base/src/artifacts/blobs.rs": {
+      "owner":"phase06-artifacts", "kind":"first-party", "role":"immutable bounded filesystem blobs", "build_identity":"jcode-base", "reusable":true,
+      "purpose":"Finalize bounded content addressed blobs before atomic metadata replacement.", "invariants":"Regular files, byte limits and SHA256 digests are verified without following leaf symlinks on Unix.",
+      "public_api":[], "tests":["crates/jcode-base/src/artifacts/tests.rs","crates/jcode-base/src/artifacts/transfer_tests.rs"], "registrations":[],
+      "outbound":[{"target":"crates/jcode-base/src/artifacts/schema.rs","kind":"static","usage":"runtime","evidence":"schema glob import"},{"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"Result and bail"},{"target":"external: std","kind":"static","usage":"runtime","evidence":"filesystem, bounded read and write"},{"target":"external: tempfile","kind":"static","usage":"runtime","evidence":"NamedTempFile atomic persistence"},{"target":"external: libc","kind":"conditional","usage":"runtime","evidence":"cfg(unix) O_NOFOLLOW O_NONBLOCK"}]
+    },
+    "crates/jcode-base/src/artifacts/repository.rs": {
+      "owner":"phase06-artifacts", "kind":"first-party", "role":"authenticated local owner CAS repository", "build_identity":"jcode-base", "reusable":true,
+      "purpose":"Commit owner authorized immutable revisions, CAS heads and operation receipts atomically.", "invariants":"Every operation authenticates the opaque local principal and staged blobs cannot be adopted by digest knowledge alone.",
+      "public_api":["Repository","LocalPrincipal"], "tests":["crates/jcode-base/src/artifacts/tests.rs"], "registrations":[],
+      "outbound":[{"target":"crates/jcode-base/src/artifacts/blobs.rs","kind":"static","usage":"runtime","evidence":"blob staging, verification and atomic index persistence"},{"target":"crates/jcode-base/src/artifacts/schema.rs","kind":"static","usage":"runtime","evidence":"schema glob import"},{"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"Result and bail"},{"target":"external: std","kind":"static","usage":"runtime","evidence":"filesystem paths and try_lock"},{"target":"external: serde_json","kind":"static","usage":"runtime","evidence":"index/request serialization"},{"target":"external: uuid","kind":"static","usage":"runtime","evidence":"random local identities and credentials"},{"target":"external: libc","kind":"conditional","usage":"runtime","evidence":"cfg(unix) lock O_NOFOLLOW"}]
+    },
+    "crates/jcode-base/src/artifacts/transfer.rs": {
+      "owner":"phase06-artifacts", "kind":"first-party", "role":"bounded local artifact bundle transfer", "build_identity":"jcode-base", "reusable":true,
+      "purpose":"Export and validate flat digest bundles before importing local owner mutations.", "invariants":"Bundles exclude grants and reject unsafe names, symlinks, undeclared members and digest mismatches.",
+      "public_api":["TransferManifest","Repository::export_bundle","Repository::import_bundle"], "tests":["crates/jcode-base/src/artifacts/transfer_tests.rs"], "registrations":[],
+      "outbound":[{"target":"crates/jcode-base/src/artifacts/mod.rs","kind":"static","usage":"runtime","evidence":"super Repository and LocalPrincipal reexports"},{"target":"crates/jcode-base/src/artifacts/schema.rs","kind":"static","usage":"runtime","evidence":"schema glob import"},{"target":"crates/jcode-base/src/artifacts/blobs.rs","kind":"static","usage":"runtime","evidence":"bounded file verification and durable bundle writes"},{"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"Result and bail"},{"target":"external: serde","kind":"static","usage":"runtime","evidence":"manifest Serialize Deserialize"},{"target":"external: serde_json","kind":"static","usage":"runtime","evidence":"manifest serialization"},{"target":"external: tempfile","kind":"static","usage":"runtime","evidence":"export staging directory"},{"target":"external: std","kind":"static","usage":"runtime","evidence":"filesystem and ordered collections"}]
+    },
+    "crates/jcode-base/src/artifacts/migration.rs": {
+      "owner":"phase06-artifacts", "kind":"first-party", "role":"explicit legacy snapshot migration", "build_identity":"jcode-base", "reusable":true,
+      "purpose":"Snapshot legacy panel and applet content while retaining local compatibility identities.", "invariants":"Original sources remain intact and linked panel materialization requires explicit admission.",
+      "public_api":["panel","applet"], "tests":["crates/jcode-base/src/artifacts/migration_tests.rs"], "registrations":[],
+      "outbound":[{"target":"crates/jcode-base/src/artifacts/mod.rs","kind":"static","usage":"runtime","evidence":"Repository LocalPrincipal reexports"},{"target":"crates/jcode-base/src/artifacts/schema.rs","kind":"static","usage":"runtime","evidence":"schema glob import"},{"target":"crates/jcode-base/src/artifacts/blobs.rs","kind":"static","usage":"runtime","evidence":"bounded source read"},{"target":"crates/jcode-side-panel-types/src/lib.rs","kind":"static","usage":"runtime","evidence":"PersistedSidePanelPage, format and source imports"},{"target":"crates/jcode-applet-types/src/lib.rs","kind":"static","usage":"runtime","evidence":"Instance, validate_document, Limits and agent manifest"},{"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"Result and bail"},{"target":"external: serde_json","kind":"static","usage":"runtime","evidence":"instance and operation serialization"},{"target":"external: std","kind":"static","usage":"runtime","evidence":"BTreeMap and Path"}]
+    },
+    "crates/jcode-base/src/artifacts/recovery.rs": {
+      "owner":"phase06-artifacts", "kind":"first-party", "role":"explicit recovery inventory and orphan collection", "build_identity":"jcode-base", "reusable":true,
+      "purpose":"Record verified recovery inventories and reclaim only aged unreferenced local blobs.", "invariants":"All committed revisions and durable upload grants pin their content against reclamation.",
+      "public_api":["RecoveryReceipt","Repository::recover"], "tests":["crates/jcode-base/src/artifacts/tests.rs"], "registrations":[],
+      "outbound":[{"target":"crates/jcode-base/src/artifacts/mod.rs","kind":"static","usage":"runtime","evidence":"Repository LocalPrincipal reexports"},{"target":"crates/jcode-base/src/artifacts/schema.rs","kind":"static","usage":"runtime","evidence":"schema glob import"},{"target":"crates/jcode-base/src/artifacts/blobs.rs","kind":"static","usage":"runtime","evidence":"recovery receipt atomic write and directory sync"},{"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"Result and bail"},{"target":"external: serde","kind":"static","usage":"runtime","evidence":"RecoveryReceipt serialization"},{"target":"external: serde_json","kind":"static","usage":"runtime","evidence":"recovery receipt encoding"},{"target":"external: std","kind":"static","usage":"runtime","evidence":"filesystem inventory, time and pins"}]
+    },
+    "crates/jcode-base/src/artifacts/tests.rs": {
+      "owner":"phase06-artifacts", "kind":"first-party", "role":"local artifact storage acceptance fixtures", "build_identity":"jcode-base", "reusable":false,
+      "purpose":"Exercise concurrent CAS, authentication, corruption, restart and recovery in isolated directories.", "invariants":"Tests never read normal settings, history or credentials.",
+      "public_api":[], "tests":["crates/jcode-base/src/artifacts/tests.rs"], "registrations":[],
+      "outbound":[{"target":"crates/jcode-base/src/artifacts/mod.rs","kind":"static","usage":"test","evidence":"super glob service import"},{"target":"external: std","kind":"static","usage":"test","evidence":"thread barriers and filesystem fault fixtures"},{"target":"external: tempfile","kind":"static","usage":"test","evidence":"IsolatedTempDir"},{"target":"external: serde_json","kind":"static","usage":"test","evidence":"malformed durable index fixtures"}]
+    },
+    "crates/jcode-base/src/artifacts/transfer_tests.rs": {
+      "owner":"phase06-artifacts", "kind":"first-party", "role":"bundle acceptance and attack fixtures", "build_identity":"jcode-base", "reusable":false,
+      "purpose":"Exercise actual bundle round trips and malformed filesystem bundle rejection.", "invariants":"Malicious bundle fixtures cannot commit destination artifact heads.",
+      "public_api":[], "tests":["crates/jcode-base/src/artifacts/transfer_tests.rs"], "registrations":[],
+      "outbound":[{"target":"crates/jcode-base/src/artifacts/mod.rs","kind":"static","usage":"test","evidence":"super glob service import"},{"target":"crates/jcode-base/src/artifacts/tests.rs","kind":"static","usage":"test","evidence":"fixture and IsolatedTempDir imports"},{"target":"external: std","kind":"static","usage":"test","evidence":"filesystem and Unix symlink fixtures"},{"target":"external: serde_json","kind":"static","usage":"test","evidence":"tampered manifest fixtures"}]
+    },
+    "crates/jcode-base/src/artifacts/migration_tests.rs": {
+      "owner":"phase06-artifacts", "kind":"first-party", "role":"real legacy adapter acceptance workflow", "build_identity":"jcode-base", "reusable":false,
+      "purpose":"Import real persisted panels and applets and prove original content and identities survive.", "invariants":"The temporary JCODE_HOME is serialized and restored after each fixture.",
+      "public_api":[], "tests":["crates/jcode-base/src/artifacts/migration_tests.rs"], "registrations":[],
+      "outbound":[{"target":"crates/jcode-base/src/artifacts/mod.rs","kind":"static","usage":"test","evidence":"super glob service import"},{"target":"crates/jcode-base/src/artifacts/tests.rs","kind":"static","usage":"test","evidence":"IsolatedTempDir import"},{"target":"crates/jcode-base/src/side_panel.rs","kind":"static","usage":"test","evidence":"write/load/snapshot/import_artifact real calls"},{"target":"crates/jcode-base/src/applets.rs","kind":"static","usage":"test","evidence":"mount/snapshot/import_artifact real calls"},{"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"test","evidence":"lock_test_env"},{"target":"crates/jcode-base/src/env.rs","kind":"static","usage":"test","evidence":"set_var and remove_var isolated home"},{"target":"crates/jcode-applet-types/src/lib.rs","kind":"static","usage":"test","evidence":"Instance fixture"},{"target":"external: std","kind":"static","usage":"test","evidence":"filesystem and environment restore"},{"target":"external: serde_json","kind":"static","usage":"test","evidence":"Instance serialization fixtures"}]
+    }
+  }
+}

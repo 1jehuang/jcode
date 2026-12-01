@@ -1,15 +1,57 @@
+//! Purpose: Define ambient schedule, target and cycle contracts and register implementations.
+//! Invariants: Legacy scheduled item fields and public exports remain compatible.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/ambient.rs
+//! ├── crates/jcode-app-core/src/ambient/delivery.rs
+//! ├── crates/jcode-app-core/src/ambient/delivery_types.rs
+//! ├── crates/jcode-app-core/src/ambient/directives.rs
+//! ├── crates/jcode-app-core/src/ambient/manager.rs
+//! ├── crates/jcode-app-core/src/ambient/paths.rs
+//! ├── crates/jcode-app-core/src/ambient/persistence.rs
+//! ├── crates/jcode-app-core/src/ambient/prompt.rs
+//! ├── crates/jcode-app-core/src/ambient/runner.rs
+//! ├── crates/jcode-app-core/src/ambient/scheduler.rs
+//! ├── crates/jcode-app-core/src/ambient/workflow_mirror.rs
+//! ├── crates/jcode-app-core/src/ambient_tests.rs
+//! ├── crates/jcode-base/src/storage.rs
+//! ├── external: anyhow [runtime]
+//! ├── external: chrono [runtime]
+//! ├── external: serde [runtime]
+//! └── external: std [runtime]
+//! Inbound consuming file tree:
+//! crates/jcode-app-core/src/ambient.rs
+//! ├── crates/jcode-app-core/src/ambient/delivery.rs
+//! ├── crates/jcode-app-core/src/ambient/delivery_tests.rs
+//! ├── crates/jcode-app-core/src/ambient/delivery_types.rs
+//! ├── crates/jcode-app-core/src/ambient/manager.rs
+//! ├── crates/jcode-app-core/src/ambient/persistence.rs
+//! ├── crates/jcode-app-core/src/ambient/queue_transaction_tests.rs
+//! ├── crates/jcode-app-core/src/ambient/runner.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_cycle.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_delivery.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_durable_tests.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_live_delivery_tests.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_projection.rs
+//! ├── crates/jcode-app-core/src/lib.rs
+//! ├── crates/jcode-app-core/src/tool/ambient.rs
+//! └── crates/jcode-app-core/src/tool/ambient/schedule.rs
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+mod delivery;
+mod delivery_types;
 mod directives;
+pub use delivery::DeliveryClaim;
+pub use delivery_types::DeliveryState;
 mod manager;
 mod paths;
 mod persistence;
 mod prompt;
 pub mod runner;
 pub mod scheduler;
+pub mod workflow_mirror;
 
 pub use directives::{
     UserDirective, add_directive, has_pending_directives, load_directives, take_pending_directives,

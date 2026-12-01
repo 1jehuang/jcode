@@ -16,6 +16,7 @@ pub mod models;
 mod native_tool;
 pub mod openai_schema;
 pub mod pricing;
+pub mod provider_ports;
 pub mod reasoning;
 pub mod request_compression;
 pub mod retry_after;

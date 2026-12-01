@@ -1,3 +1,7 @@
+//! Purpose: fetch native model catalogs using provider response schemas.
+//! Inbound: discovery refreshes and explicit endpoint-bound requests.
+//! Outbound: provider HTTP endpoints and parsed catalog values.
+
 use super::*;
 
 /// Total per-request timeout for model catalog fetches. The shared HTTP
@@ -363,16 +367,17 @@ where
 /// not currently expose context windows, so callers keep any built-in/cached
 /// limits and only update account model availability.
 pub async fn fetch_openai_api_key_model_catalog(api_key: &str) -> Result<OpenAIModelCatalog> {
-    note_openai_model_catalog_refresh_attempt();
+    let endpoint = crate::provider::openai::resolve_api_base();
+    fetch_openai_api_key_model_catalog_at_endpoint(api_key, &endpoint).await
+}
 
+/// Fetch a captured effective endpoint without consulting mutable configuration.
+pub async fn fetch_openai_api_key_model_catalog_at_endpoint(
+    api_key: &str,
+    endpoint: &str,
+) -> Result<OpenAIModelCatalog> {
     let client = shared_http_client();
-    // Honor the same API-base override as the Responses request path so a
-    // custom/proxied endpoint is probed for models instead of the real
-    // api.openai.com (issue #343).
-    let models_url = format!(
-        "{}/models",
-        crate::provider::openai::resolve_api_base().trim_end_matches('/')
-    );
+    let models_url = format!("{}/models", endpoint.trim_end_matches('/'));
     let resp = client
         .get(&models_url)
         .header("Authorization", format!("Bearer {}", api_key))

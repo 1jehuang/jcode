@@ -554,9 +554,17 @@ pub(super) async fn mcp(
 ) -> Result<(Value, String)> {
     // UI actions, not tool calls: no tool hooks or telemetry.
     let run = |action: &str, server: Option<&str>| {
-        registry.execute_internal(
-            "mcp",
-            json!({"action": action, "server": server}),
+        registry.execute_mcp_management(
+            match (action, server) {
+                ("inspect", None) => crate::tool::policy::McpManagementAction::Inspect,
+                ("connect", Some(server)) => {
+                    crate::tool::policy::McpManagementAction::Connect(server.into())
+                }
+                ("disconnect", Some(server)) => {
+                    crate::tool::policy::McpManagementAction::Disconnect(server.into())
+                }
+                _ => unreachable!("host MCP route uses only typed inspection/connect/disconnect"),
+            },
             crate::tool::ToolContext {
                 session_id: session_id.into(),
                 message_id: crate::id::new_id("msg"),

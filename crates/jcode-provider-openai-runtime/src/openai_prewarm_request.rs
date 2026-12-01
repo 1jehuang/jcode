@@ -58,6 +58,10 @@ impl OpenAIProvider {
         {
             return;
         }
-        self.prewarm.start(Arc::clone(&self.credentials), &request);
+        self.prewarm.start_at_endpoint(
+            Arc::clone(&self.credentials),
+            &request,
+            self.api_base.clone(),
+        );
     }
 }

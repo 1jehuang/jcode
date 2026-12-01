@@ -1,4 +1,16 @@
-//! Real OS-process regression tests for the public role update API.
+//! Purpose: Exercise independent process setters and migrations under observed OS lock contention.
+//! Invariants: Child homes are isolated and barrier messages establish real lock contention before the first writer is released.
+//! Outbound module/file tree:
+//! crates/jcode-base/src/config/role_transaction_tests.rs
+//! ├── crates/jcode-base/src/config/config_file.rs
+//! ├── crates/jcode-base/src/config/config_migrations.rs
+//! ├── crates/jcode-base/src/config/config_preferences.rs
+//! ├── crates/jcode-base/src/config/config_transaction.rs
+//! ├── crates/jcode-base/src/env.rs
+//! ├── crates/jcode-base/src/storage.rs
+//! ├── external: std [test]
+//! ├── external: tempfile [test]
+//! └── external: toml [test]
 use super::Config;
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
@@ -12,9 +24,11 @@ thread_local! {
 
 pub(super) fn loaded() {
     BARRIER.with(|barrier| {
-        if let Some((stream, hold, _)) = barrier.borrow_mut().as_mut()
+        if let Some((stream, hold, notified)) = barrier.borrow_mut().as_mut()
             && *hold
+            && !*notified
         {
+            *notified = true;
             stream.write_all(b"LOADED\n").unwrap();
             let mut release = String::new();
             BufReader::new(stream).read_line(&mut release).unwrap();
@@ -45,8 +59,21 @@ fn role_update_process_worker() {
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
-    BARRIER.with(|barrier| *barrier.borrow_mut() = Some((stream, role == "review", false)));
-    Config::set_agent_model_default(&role, Some(&format!("server-{role}"))).unwrap();
+    BARRIER.with(|barrier| {
+        *barrier.borrow_mut() = Some((
+            stream,
+            matches!(role.as_str(), "review" | "effort" | "migration"),
+            false,
+        ))
+    });
+    match role.as_str() {
+        "effort" => Config::set_openai_reasoning_effort(Some("high")).unwrap(),
+        "display" => Config::set_display_centered(true).unwrap(),
+        "migration" => {
+            assert!(Config::migrate_idle_animation_off_once());
+        }
+        _ => Config::set_agent_model_default(&role, Some(&format!("server-{role}"))).unwrap(),
+    }
 }
 
 struct Worker(Child);
@@ -67,6 +94,8 @@ fn worker(home: &std::path::Path, target: &str) -> (Worker, BufReader<TcpStream>
             "--nocapture",
         ])
         .env("JCODE_HOME", home)
+        .env("JCODE_GLOBAL_HOME", home)
+        .env("JCODE_OPENAI_REASONING_EFFORT", "low")
         .env("JCODE_ROLE_TEST_BARRIER", address.to_string())
         .env("JCODE_ROLE_TEST_TARGET", target)
         .spawn()
@@ -123,6 +152,53 @@ fn distinct_process_role_updates_preserve_both_roles() {
     );
     assert!(!saved.display.centered);
     assert!(home.path().join("config.toml.lock").exists());
+}
+
+#[test]
+fn distinct_process_preferences_preserve_both_fields_without_env_overrides() {
+    process_preferences(
+        "effort",
+        "[provider]\nopenai_reasoning_effort = 'low'\n[display]\ncentered = false\n",
+    );
+}
+
+#[test]
+fn migration_and_preference_processes_share_writer_lock() {
+    process_preferences(
+        "migration",
+        "[display]\ncentered = false\nidle_animation = true # retain comment\n[future]\nkeep = 42\n",
+    );
+}
+
+fn process_preferences(first_target: &str, original: &str) {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.toml");
+    std::fs::write(&path, original).unwrap();
+    let (mut first, mut first_barrier) = worker(home.path(), first_target);
+    let mut signal = String::new();
+    first_barrier.read_line(&mut signal).unwrap();
+    assert_eq!(signal, "LOADED\n");
+    let (mut second, mut second_barrier) = worker(home.path(), "display");
+    signal.clear();
+    second_barrier.read_line(&mut signal).unwrap();
+    assert_eq!(signal, "BLOCKED\n");
+    first_barrier.get_mut().write_all(b"RELEASE\n").unwrap();
+    assert!(first.0.wait().unwrap().success());
+    assert!(second.0.wait().unwrap().success());
+    let content = std::fs::read_to_string(path).unwrap();
+    let saved: Config = toml::from_str(&content).unwrap();
+    assert!(saved.display.centered);
+    if first_target == "effort" {
+        assert_eq!(
+            saved.provider.openai_reasoning_effort.as_deref(),
+            Some("high")
+        );
+    } else {
+        assert!(!saved.display.idle_animation);
+        assert!(content.contains("# retain comment"));
+        let raw: toml::Value = toml::from_str(&content).unwrap();
+        assert_eq!(raw["future"]["keep"].as_integer(), Some(42));
+    }
 }
 
 struct TestHome {

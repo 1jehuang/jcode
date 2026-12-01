@@ -1,3 +1,8 @@
+//! Canonical session records, identity, history and focused lifecycle modules.
+//!
+//! Inbound tree: Agent, TUI and storage adapters -> Session and session modules.
+//! Outbound tree: constructors -> field defaults; persistence -> snapshot/journal;
+//! clone_policy and metadata reuse canonical state without provider runtime ownership.
 use crate::id::{extract_session_name, new_id, new_memorable_session_id_avoiding};
 use crate::message::{ContentBlock, Message, Role};
 pub use crate::storage::{
@@ -18,19 +23,24 @@ pub use window_closures::{clear_window_closed, recent_window_closures, record_wi
 
 pub use jcode_provider_core::AccountPin;
 mod agent_models;
+mod clone_policy;
 mod crash;
 pub use agent_models::AgentModelOverrides;
 mod journal;
 mod load_telemetry;
 mod maintenance;
+mod metadata;
+pub use metadata::MetadataCommitOutcome;
 mod memory_profile;
 mod model;
 mod parallel_messages;
 mod persistence;
+pub mod ports;
 pub mod prewarm;
 mod render;
 mod rewind;
 mod storage_paths;
+mod transcript;
 pub use crash::{
     CrashedSessionsInfo, detect_crashed_sessions, find_recent_crashed_sessions,
     find_session_by_name_or_id, recover_crashed_sessions, recover_crashed_sessions_by_ids,
@@ -60,6 +70,7 @@ pub(crate) mod resume_cache;
 pub(crate) use storage_paths::session_path_in_dir;
 use storage_paths::{estimate_json_bytes, persist_vector_mode_label};
 pub use storage_paths::{session_exists, session_journal_path, session_path};
+pub use transcript::{TranscriptSelection, TranscriptSnapshot};
 pub use {jcode_session_types::prompt_title, persistence::drain_saves_for_shutdown};
 
 #[path = "session/message_helpers.rs"]
@@ -124,6 +135,9 @@ pub struct Session {
     /// Per-session context ceiling. Missing values follow the global cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_cap: Option<usize>,
+    /// Restrict this session and its descendants to planning tools.
+    #[serde(default)]
+    pub planning_mode: bool,
     /// Optional fixed model to use for subagents launched from this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_model: Option<String>,
@@ -236,6 +250,8 @@ struct SessionStartupStub {
     account_failover_home: BTreeMap<String, AccountPin>,
     context_cap: Option<usize>,
     #[serde(default)]
+    planning_mode: bool,
+    #[serde(default)]
     subagent_model: Option<String>,
     #[serde(default)]
     agent_model_overrides: AgentModelOverrides,
@@ -317,6 +333,7 @@ impl Session {
         session.account_failover = stub.account_failover;
         session.account_failover_home = stub.account_failover_home;
         session.context_cap = stub.context_cap;
+        session.planning_mode = stub.planning_mode;
         session.subagent_model = stub.subagent_model;
         session.agent_model_overrides = stub.agent_model_overrides;
         session.improve_mode = stub.improve_mode;
@@ -362,6 +379,7 @@ impl Session {
         session.account_failover = snapshot.account_failover;
         session.account_failover_home = snapshot.account_failover_home;
         session.context_cap = snapshot.context_cap;
+        session.planning_mode = snapshot.planning_mode;
         session.subagent_model = snapshot.subagent_model;
         session.agent_model_overrides = snapshot.agent_model_overrides;
         session.improve_mode = snapshot.improve_mode;
@@ -573,6 +591,7 @@ impl Session {
             account_failover: self.account_failover,
             account_failover_home: self.account_failover_home.clone(),
             context_cap: self.context_cap,
+            planning_mode: self.planning_mode,
             subagent_model: self.subagent_model.clone(),
             agent_model_overrides: self.agent_model_overrides.clone(),
             improve_mode: self.improve_mode,
@@ -785,6 +804,7 @@ impl Session {
         self.account_failover = meta.account_failover;
         self.account_failover_home = meta.account_failover_home;
         self.context_cap = meta.context_cap;
+        self.planning_mode = meta.planning_mode;
         self.subagent_model = meta.subagent_model;
         self.agent_model_overrides = meta.agent_model_overrides;
         self.improve_mode = meta.improve_mode;
@@ -834,6 +854,7 @@ impl Session {
             account_failover: None,
             account_failover_home: BTreeMap::new(),
             context_cap: None,
+            planning_mode: false,
             subagent_model: None,
             agent_model_overrides: AgentModelOverrides::new(),
             improve_mode: None,
@@ -898,6 +919,7 @@ impl Session {
             account_failover: None,
             account_failover_home: BTreeMap::new(),
             context_cap: None,
+            planning_mode: false,
             subagent_model: None,
             agent_model_overrides: AgentModelOverrides::new(),
             improve_mode: None,
@@ -1757,6 +1779,8 @@ struct RemoteStartupSessionSnapshot {
     #[serde(default)]
     account_failover_home: BTreeMap<String, AccountPin>,
     context_cap: Option<usize>,
+    #[serde(default)]
+    planning_mode: bool,
     #[serde(default)]
     subagent_model: Option<String>,
     #[serde(default)]

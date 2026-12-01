@@ -1,5 +1,8 @@
 //! Persistence for agent-mounted applet instances, one file per session at
 //! `~/.jcode/agent_applets/<session_id>.json`.
+//! Purpose: legacy applet persistence and explicit immutable artifact import.
+//! Outbound: storage, bus, artifacts::migration, jcode-applet-types.
+//! Inbound: app-core applet tools, server hydration, artifacts migration tests.
 use anyhow::{Context, Result, anyhow, bail};
 pub use jcode_applet_types::agent::{self, AgentApplets};
 use jcode_applet_types::{
@@ -80,6 +83,25 @@ fn find<'a>(state: &'a mut AgentApplets, id: &str) -> Result<&'a mut Instance> {
 pub fn snapshot_for_session(session_id: &str) -> Result<AgentApplets> {
     let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
     load(session_id)
+}
+
+/// Explicit snapshot import preserving the legacy instance and its identity.
+/// The host must authorize access to this source session before calling.
+pub fn import_artifact(
+    repository: &crate::artifacts::Repository,
+    principal: &crate::artifacts::LocalPrincipal,
+    session_id: &str,
+    instance_id: &str,
+) -> Result<crate::artifacts::Receipt> {
+    crate::artifacts::schema::valid_id(session_id)?;
+    validate_id(instance_id)?;
+    let snapshot = snapshot_for_session(session_id)?;
+    let instance = snapshot
+        .instances
+        .iter()
+        .find(|i| i.id == instance_id)
+        .ok_or_else(|| anyhow!("applet instance unavailable"))?;
+    crate::artifacts::migration::applet(repository, principal, session_id, instance)
 }
 
 /// Insert or replace (by id, keeping position) an instance. The applet id is

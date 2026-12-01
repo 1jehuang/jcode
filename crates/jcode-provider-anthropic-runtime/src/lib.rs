@@ -1,3 +1,7 @@
+//! Purpose: execute native Anthropic requests with credential-bound catalog scopes.
+//! Inbound: registered provider operations and account route selections.
+//! Outbound: Messages transport, scoped model catalogs, and OAuth credential storage.
+//!
 //! Direct Anthropic Messages API provider runtime (OAuth subscription + API
 //! key, SSE streaming, service tiers, reasoning efforts), moved out of
 //! `jcode-base` so provider edits compile only this crate plus a binary
@@ -1149,10 +1153,25 @@ impl AnthropicProvider {
     }
 
     fn catalog_scope_for_route(&self, oauth: bool) -> String {
-        if oauth && let Some(pin) = self.account_pin.get() {
-            format!("oauth::{}", pin.label)
+        if oauth {
+            let label = self
+                .oauth_account_label()
+                .or_else(auth::claude::active_account_label)
+                .unwrap_or_else(|| "default".to_string());
+            let endpoint = oauth_api_url();
+            #[cfg(test)]
+            let endpoint = self
+                .direct_transport
+                .oauth_api_url
+                .clone()
+                .unwrap_or(endpoint);
+            jcode_base::provider::anthropic_catalog_scope_for_endpoint(true, &label, &endpoint)
         } else {
-            jcode_base::provider::anthropic_catalog_scope_for_route(oauth)
+            jcode_base::provider::anthropic_catalog_scope_for_endpoint(
+                false,
+                &self.direct_api_key().unwrap_or_default(),
+                &self.direct_transport.api_url,
+            )
         }
     }
 
@@ -1827,7 +1846,15 @@ impl Provider for AnthropicProvider {
     }
 
     fn context_window(&self) -> usize {
-        context_window::resolve(&self.model())
+        let oauth = match self.active_resolved_credential() {
+            Some(jcode_provider_core::ResolvedCredential::Oauth) => true,
+            Some(jcode_provider_core::ResolvedCredential::ApiKey) => false,
+            _ => {
+                self.credential_mode_snapshot() != AnthropicCredentialMode::ApiKey
+                    && self.load_oauth_credentials().is_ok()
+            }
+        };
+        context_window::resolve_for_scope(&self.model(), &self.catalog_scope_for_route(oauth))
     }
 
     fn supports_image_input(&self) -> bool {

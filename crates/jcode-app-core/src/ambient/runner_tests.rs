@@ -1,3 +1,18 @@
+//! Purpose: Exercise ambient configuration, visible fallback and scheduled child execution.
+//! Invariants: Runtime fixtures isolate their persisted home and use local test providers.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/ambient/runner_tests.rs
+//! ├── crates/jcode-app-core/src/ambient/runner.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_durable_tests.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_live_delivery_tests.rs
+//! ├── crates/jcode-base/src/config.rs
+//! ├── crates/jcode-base/src/provider/mod.rs
+//! ├── crates/jcode-base/src/session.rs
+//! ├── external: async_stream [test]
+//! ├── external: async_trait [test]
+//! ├── external: std [test]
+//! ├── external: tempfile [test]
+//! └── external: tokio [test]
 use super::{AmbientRunnerHandle, ambient_allowed};
 use crate::ambient::{AmbientStatus, Priority, ScheduleTarget, ScheduledItem};
 use crate::config::Config;
@@ -12,6 +27,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+#[path = "runner_durable_tests.rs"]
+mod durable;
 #[path = "runner_live_delivery_tests.rs"]
 mod live_delivery;
 

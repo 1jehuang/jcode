@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "files": {
+    "crates/jcode-base/src/session/ports.rs": {
+      "owner":"phase02-sessions","kind":"first-party","role":"session identity and detached snapshot contracts","build_identity":"jcode-base","reusable":true,
+      "purpose":"Validate owning-host session identities and capture detached snapshot metadata from canonical session records.",
+      "invariants":"Revisions are caller-supplied equality tokens; observation and validation do not authenticate authority or implement a durable store.",
+      "public_api":["SessionRef","WorkspaceRef","SessionRevision","SnapshotRef","SnapshotSelection","SnapshotProvenance","ContractError","context and transition contract reexports"],
+      "tests":["crates/jcode-base/src/session/ports/tests.rs"],"registrations":["session.rs pub mod ports"],
+      "outbound":[
+        {"target":"crates/jcode-base/src/session.rs","kind":"static","usage":"runtime","evidence":"Session identity, message IDs and provenance capture"},
+        {"target":"crates/jcode-base/src/session/ports/context.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod context and reexports"},
+        {"target":"crates/jcode-base/src/session/ports/transition.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"mod transition and reexports"},
+        {"target":"crates/jcode-base/src/session/ports/tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) mod tests"},
+        {"target":"external: serde","kind":"static","usage":"runtime","evidence":"serializable session contracts"},
+        {"target":"external: chrono","kind":"static","usage":"runtime","evidence":"snapshot provenance timestamp"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"duplicate message identity validation"}
+      ]
+    },
+    "crates/jcode-base/src/session/ports/context.rs": {
+      "owner":"phase02-sessions","kind":"first-party","role":"context accounting and summary snapshot contracts","build_identity":"jcode-base","reusable":true,
+      "purpose":"Represent observed, estimated and unknown request counts and validate summary completion against captured revisions.",
+      "invariants":"Budgets remain observations; summaries never mutate source transcripts or claim provider request reconstruction.",
+      "public_api":["ContextBudget","TokenCount","ModelRef","SummaryRequest"],"tests":["crates/jcode-base/src/session/ports/tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/session/ports.rs","kind":"static","usage":"runtime","evidence":"ContractError, SnapshotRef and bounded text validation"},
+        {"target":"external: serde","kind":"static","usage":"runtime","evidence":"context and summary serialization"}
+      ]
+    },
+    "crates/jcode-base/src/session/ports/transition.rs": {
+      "owner":"phase02-sessions","kind":"first-party","role":"session transition requests and commit receipts","build_identity":"jcode-base","reusable":true,
+      "purpose":"Validate lifecycle intent, attachment outcomes and snapshot delivery receipts without executing transitions.",
+      "invariants":"Precommit rejection is distinct from committed activation with failed delivery; receipt validation never performs effects.",
+      "public_api":["SessionTransition","TransitionReceipt","TransitionOutcome","TransitionIntent","CommittedTransition","SnapshotDelivery","RetryRule"],"tests":["crates/jcode-base/src/session/ports/tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/session/ports.rs","kind":"static","usage":"runtime","evidence":"SessionRef, WorkspaceRef, SnapshotRef and contract validation"},
+        {"target":"external: serde","kind":"static","usage":"runtime","evidence":"transition and receipt serialization"}
+      ]
+    },
+    "crates/jcode-base/src/session/ports/tests.rs": {
+      "owner":"phase02-sessions","kind":"first-party","role":"session identity and receipt contract fixtures","build_identity":"jcode-base","reusable":false,
+      "purpose":"Exercise session ownership claims, snapshot detachment, transition outcomes and stale summary rejection.",
+      "invariants":"Fixtures construct isolated in-memory sessions without changing user storage.",
+      "public_api":[],"tests":["crates/jcode-base/src/session/ports/tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/session/ports.rs","kind":"static","usage":"test","evidence":"session reference and snapshot fixtures"},
+        {"target":"crates/jcode-base/src/session/ports/context.rs","kind":"static","usage":"test","evidence":"budget and summary contract fixtures"},
+        {"target":"crates/jcode-base/src/session/ports/transition.rs","kind":"static","usage":"test","evidence":"transition and delivery receipt fixtures"},
+        {"target":"crates/jcode-base/src/session.rs","kind":"static","usage":"test","evidence":"canonical in-memory Session fixture"},
+        {"target":"external: serde_json","kind":"static","usage":"test","evidence":"contract serialization round trips"}
+      ]
+    },
+    "crates/jcode-base/src/session/clone_policy.rs": {
+      "owner": "phase02-sessions", "kind": "first-party", "role": "fresh child inheritance policy", "build_identity": "jcode-base", "reusable": true,
+      "purpose": "Construct fresh fork and summary-only handoff children with explicit configuration inheritance.",
+      "invariants": "Children retain restrictive planning policy but never inherit parent runtime ownership or provider conversation identities.",
+      "public_api": ["Session::clone_for_fork", "Session::create_handoff_child"], "tests": ["crates/jcode-base/src/session/clone_policy_tests.rs"], "registrations": ["session.rs mod clone_policy"],
+      "outbound": [
+        {"target": "crates/jcode-base/src/session.rs", "kind": "static", "usage": "runtime", "evidence": "Session::create, replace_messages and append_fork_notice"},
+        {"target": "crates/jcode-base/src/session/agent_models.rs", "kind": "static", "usage": "runtime", "evidence": "current_agent_model_overrides inheritance"},
+        {"target": "crates/jcode-base/src/session/clone_policy_tests.rs", "kind": "conditional", "usage": "test", "evidence": "cfg(test) path clone_policy_tests.rs"},
+        {"target": "external: std", "kind": "static", "usage": "runtime", "evidence": "Arc compaction state"}
+      ]
+    },
+    "crates/jcode-base/src/session/metadata.rs": {
+      "owner": "phase02-sessions", "kind": "first-party", "role": "transactional session metadata receipts", "build_identity": "jcode-base", "reusable": true,
+      "purpose": "Commit session bookmark, title and planning metadata with truthful persistence receipts.",
+      "invariants": "Rejected writes restore live metadata; accepted journal writes retain committed state and report checkpoint maintenance warnings.",
+      "public_api": ["MetadataCommitOutcome", "Session::set_saved_persisted", "Session::rename_title_persisted", "Session::set_planning_mode_persisted"], "tests": ["crates/jcode-base/src/session/metadata_tests.rs"], "registrations": ["session.rs mod metadata"],
+      "outbound": [
+        {"target": "crates/jcode-base/src/session.rs", "kind": "static", "usage": "runtime", "evidence": "Session::save and metadata mutation methods with bounded snapshots"},
+        {"target": "crates/jcode-base/src/session/journal.rs", "kind": "static", "usage": "runtime", "evidence": "persist_state.last_meta commit detection after Session::save"},
+        {"target": "crates/jcode-base/src/util.rs", "kind": "static", "usage": "runtime", "evidence": "format_error_chain maintenance warning"},
+        {"target": "crates/jcode-base/src/session/metadata_tests.rs", "kind": "conditional", "usage": "test", "evidence": "cfg(test) path metadata_tests.rs"},
+        {"target": "external: anyhow", "kind": "macro", "usage": "runtime", "evidence": "migration lease rejection and persistence Result"}
+      ]
+    },
+    "crates/jcode-app-core/src/server/session_transfer_snapshot.rs": {
+      "owner": "phase02-sessions", "kind": "first-party", "role": "daemon fork and handoff persistence adapter", "build_identity": "jcode-app-core", "reusable": true,
+      "purpose": "Persist daemon fork snapshots and summary-only handoff children before returning their identities.",
+      "invariants": "Only missing persisted parents permit live fallback; handoff copies todo intent without source task wake ownership.",
+      "public_api": ["clone_split_session_with_feedback", "create_transfer_child_session", "transfer_active_messages"], "tests": ["crates/jcode-app-core/src/server/session_transfer_snapshot_clone_tests.rs"], "registrations": ["server.rs mod session_transfer_snapshot"],
+      "outbound": [
+        {"target": "crates/jcode-base/src/session.rs", "kind": "static", "usage": "runtime", "evidence": "Session::load, save and StoredMessage::to_message"},
+        {"target": "crates/jcode-base/src/session/clone_policy.rs", "kind": "static", "usage": "runtime", "evidence": "clone_for_fork and create_handoff_child"},
+        {"target": "crates/jcode-base/src/session/agent_models.rs", "kind": "static", "usage": "runtime", "evidence": "effective_agent_model feedback role selection"},
+        {"target": "crates/jcode-base/src/config.rs", "kind": "static", "usage": "runtime", "evidence": "Config::load_strict feedback model policy"},
+        {"target": "crates/jcode-base/src/auth/codex.rs", "kind": "static", "usage": "runtime", "evidence": "load_credentials one-shot feedback provider fallback"},
+        {"target": "crates/jcode-app-core/src/session_env.rs", "kind": "static", "usage": "runtime", "evidence": "inherit_session_env after child save"},
+        {"target": "crates/jcode-base/src/todo.rs", "kind": "static", "usage": "runtime", "evidence": "load_todos and save_todos handoff intent"},
+        {"target": "crates/jcode-app-core/src/server/session_transfer_snapshot_clone_tests.rs", "kind": "conditional", "usage": "test", "evidence": "cfg(test) path session_transfer_snapshot_clone_tests.rs"},
+        {"target": "external: std", "kind": "static", "usage": "runtime", "evidence": "Arc compaction and io ErrorKind missing-snapshot detection"},
+        {"target": "external: anyhow", "kind": "macro", "usage": "runtime", "evidence": "unknown feedback role rejection and persistence errors"}
+      ]
+    }
+  }
+}

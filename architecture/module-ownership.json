@@ -1,0 +1,158 @@
+{
+  "version": 1,
+  "includes": ["acp-ownership.json", "app-core-ownership.json", "artifact-ownership.json", "base-ownership.json", "ci-ownership.json", "config-ownership.json", "daemon-dispatch-ownership.json", "daemon-metadata-ownership.json", "extension-ownership.json", "extension-runtime-ownership.json", "gateway-ownership.json", "kernel-ownership.json", "policy-guard-ownership.json", "protocol-ownership.json", "provider-ownership.json", "session-ownership.json", "session-services-ownership.json", "tui-ownership.json", "workflow-ownership.json", "workflow-runtime-ownership.json"],
+  "files": {
+    "scripts/architecture/rust_edges.py": {
+      "owner": "phase00-architecture", "kind": "first-party", "role": "literal Rust file declaration freshness", "build_identity": "python-standard-library", "reusable": true,
+      "purpose": "Resolve literal Rust module and include declarations to repository files.", "invariants": "Unresolved declarations remain findings; lexical candidates are not calls.",
+      "public_api": ["resolve", "verify"], "tests": ["scripts/test_architecture.py"], "registrations": [],
+      "outbound": [{"target": "external: pathlib", "kind": "static", "usage": "runtime", "evidence": "import:pathlib"}, {"target": "external: re", "kind": "static", "usage": "runtime", "evidence": "import:re"}]
+    },
+    "scripts/architecture/render_headers.py": {
+      "owner": "phase00-architecture", "kind": "first-party", "role": "explicit reviewed-header rendering CLI", "build_identity": "python-standard-library", "reusable": true,
+      "purpose": "Render reviewed dependency headers for explicitly selected source files.", "invariants": "Only existing leading comments are replaced; metadata supplies all prose.",
+      "public_api": ["render", "main"], "tests": ["scripts/test_architecture.py"], "registrations": [],
+      "outbound": [{"target": "external: argparse", "kind": "static", "usage": "runtime", "evidence": "import:argparse"}, {"target": "external: pathlib", "kind": "static", "usage": "runtime", "evidence": "import:pathlib"}, {"target": "scripts/architecture/headers.py", "kind": "static", "usage": "runtime", "evidence": "import:.headers"}, {"target": "scripts/architecture/manifest.py", "kind": "static", "usage": "runtime", "evidence": "import:.manifest"}]
+    },
+    "scripts/architecture/scope.py": {
+      "owner": "phase00-architecture", "kind": "first-party", "role": "changed revision selection with global failure preservation", "build_identity": "python-standard-library",
+      "purpose": "Select changed tracked files while retaining global architecture failures.", "invariants": "Git revisions resolve before diffing; scopes never erase release evidence.", "reusable": true, "public_api": ["changed_paths", "apply"], "tests": ["scripts/test_architecture.py"], "registrations": [],
+      "outbound": [{"target": "external: subprocess", "kind": "static", "usage": "runtime", "evidence": "import:subprocess"}]
+    },
+    "scripts/architecture/graph.py": {
+      "owner": "phase00-architecture", "kind": "first-party", "role": "SCC and ownership layering verification", "build_identity": "python-standard-library",
+      "purpose": "Find dependency cycles and forbidden direct ownership-layer edges.", "invariants": "Only reviewed internal file edges enter graph traversal.", "reusable": true, "public_api": ["analyze"], "tests": ["scripts/test_architecture.py"], "registrations": [], "outbound": []
+    },
+    "scripts/test_architecture.py": {
+      "owner": "phase00-architecture",
+      "kind": "first-party",
+      "role": "isolated guardrail acceptance tests",
+      "build_identity": "python-standard-library",
+      "purpose": "Exercise architecture gates against isolated Git fixtures and live package files.",
+      "invariants": "Fixtures own temporary directories and never touch user settings.",
+      "reusable": false,
+      "public_api": [],
+      "tests": ["scripts/test_architecture.py"],
+      "registrations": [],
+      "outbound": [
+        {"target": "external: copy", "kind": "static", "usage": "test", "evidence": "import:copy"},
+        {"target": "external: datetime", "kind": "static", "usage": "test", "evidence": "import:datetime"},
+        {"target": "external: json", "kind": "static", "usage": "test", "evidence": "import:json"},
+        {"target": "external: pathlib", "kind": "static", "usage": "test", "evidence": "import:pathlib"},
+        {"target": "external: subprocess", "kind": "static", "usage": "test", "evidence": "import:subprocess"},
+        {"target": "external: tempfile", "kind": "static", "usage": "test", "evidence": "import:tempfile"},
+        {"target": "external: unittest", "kind": "static", "usage": "test", "evidence": "import:unittest"},
+        {"target": "scripts/architecture/check.py", "kind": "static", "usage": "test", "evidence": "import:scripts.architecture"},
+        {"target": "scripts/architecture/cohorts.py", "kind": "static", "usage": "test", "evidence": "import:scripts.architecture"},
+        {"target": "scripts/architecture/ledger.py", "kind": "static", "usage": "test", "evidence": "import:scripts.architecture"},
+        {"target": "scripts/architecture/edges.py", "kind": "static", "usage": "test", "evidence": "import:scripts.architecture"},
+        {"target": "scripts/architecture/extraction_ledger.py", "kind": "static", "usage": "test", "evidence": "import:scripts.architecture"},
+        {"target": "scripts/architecture/graph.py", "kind": "static", "usage": "test", "evidence": "import:scripts.architecture"},
+        {"target": "scripts/architecture/headers.py", "kind": "static", "usage": "test", "evidence": "import:scripts.architecture"},
+        {"target": "scripts/architecture/inventory.py", "kind": "static", "usage": "test", "evidence": "import:scripts.architecture"},
+        {"target": "scripts/architecture/manifest.py", "kind": "static", "usage": "test", "evidence": "import:scripts.architecture"},
+        {"target": "scripts/architecture/rust_edges.py", "kind": "static", "usage": "test", "evidence": "import:scripts.architecture"},
+        {"target": "scripts/architecture/render_headers.py", "kind": "static", "usage": "test", "evidence": "import:scripts.architecture"},
+        {"target": "scripts/architecture/scope.py", "kind": "static", "usage": "test", "evidence": "import:scripts.architecture"},
+        {"target": "scripts/architecture/physical_lines.py", "kind": "static", "usage": "test", "evidence": "import:scripts.architecture"}
+      ]
+    },
+    "scripts/architecture/physical_lines.py": {
+      "owner": "phase00-architecture", "kind": "first-party", "role": "byte line counter and lexical language scope", "build_identity": "python-standard-library",
+      "purpose": "Count physical source lines without decoding or dropping inline tests.", "invariants": "LF terminates a line; a final non-LF byte adds one line.", "reusable": true, "public_api": ["physical_lines", "language"], "tests": ["scripts/test_architecture.py"], "registrations": [],
+      "outbound": [{"target": "external: pathlib", "kind": "static", "usage": "runtime", "evidence": "import:pathlib"}]
+    },
+    "scripts/architecture/inventory.py": {
+      "owner": "phase00-architecture", "kind": "first-party", "role": "tracked worktree measurement", "build_identity": "python-standard-library",
+      "purpose": "Inventory every index-tracked path against current worktree bytes.", "invariants": "Discovery never follows symlinks or silently drops missing files.", "reusable": true, "public_api": ["inventory", "tracked_paths"], "tests": ["scripts/test_architecture.py"], "registrations": [],
+      "outbound": [
+        {"target": "scripts/architecture/physical_lines.py", "kind": "static", "usage": "runtime", "evidence": "import:.physical_lines"},
+        {"target": "external: hashlib", "kind": "static", "usage": "runtime", "evidence": "import:hashlib"},
+        {"target": "external: pathlib", "kind": "static", "usage": "runtime", "evidence": "import:pathlib"},
+        {"target": "external: subprocess", "kind": "static", "usage": "runtime", "evidence": "import:subprocess"}
+      ]
+    },
+    "scripts/architecture/manifest.py": {
+      "owner": "phase00-architecture", "kind": "first-party", "role": "versioned reviewed metadata validation", "build_identity": "python-standard-library",
+      "purpose": "Validate reviewed ownership and dependency records without inferred owners.", "invariants": "Paths are repository-relative; every edge carries evidence and usage.", "reusable": true, "public_api": ["load", "validate", "inbound"], "tests": ["scripts/test_architecture.py"], "registrations": [],
+      "outbound": [{"target": "external: json", "kind": "static", "usage": "runtime", "evidence": "import:json"}, {"target": "external: pathlib", "kind": "static", "usage": "runtime", "evidence": "import:pathlib"}]
+    },
+    "scripts/architecture/headers.py": {
+      "owner": "phase00-architecture", "kind": "first-party", "role": "leading comment and direct tree verifier", "build_identity": "python-standard-library",
+      "purpose": "Verify first-comment purpose and exact direct dependency trees.", "invariants": "Header text is reviewed metadata, never inferred from filenames.", "reusable": true, "public_api": ["first_comment", "expected", "verify"], "tests": ["scripts/test_architecture.py"], "registrations": [],
+      "outbound": [{"target": "external: re", "kind": "static", "usage": "runtime", "evidence": "import:re"}]
+    },
+    "scripts/architecture/edges.py": {
+      "owner": "phase00-architecture", "kind": "first-party", "role": "static import evidence and uncertain Rust candidates", "build_identity": "python-standard-library",
+      "purpose": "Extract Python import evidence and Rust lexical dependency candidates.", "invariants": "Candidates never claim call-graph completeness or execute source.", "reusable": true, "public_api": ["candidates", "uncovered_python"], "tests": ["scripts/test_architecture.py"], "registrations": [],
+      "outbound": [{"target": "external: ast", "kind": "static", "usage": "runtime", "evidence": "import:ast"}, {"target": "external: re", "kind": "static", "usage": "runtime", "evidence": "import:re"}]
+    },
+    "scripts/architecture/extraction_ledger.py": {
+      "owner": "phase00-architecture", "kind": "first-party", "role": "large file review invalidation", "build_identity": "python-standard-library",
+      "purpose": "Reject unreviewed or stale large-file extraction decisions.", "invariants": "Every decision binds exact bytes, reviewer and bounded disposition.", "reusable": true, "public_api": ["validate"], "tests": ["scripts/test_architecture.py"], "registrations": [],
+      "outbound": [{"target": "external: datetime", "kind": "static", "usage": "runtime", "evidence": "import:datetime"}]
+    },
+    "scripts/architecture/check.py": {
+      "owner": "phase00-architecture",
+      "kind": "first-party",
+      "role": "inventory gate CLI",
+      "build_identity": "python-standard-library",
+      "purpose": "Run tracked inventory, cohort, ownership, header, extraction and ledger gates as one CLI.",
+      "invariants": "Unknown records fail; output ordering and source hashes are stable.",
+      "reusable": true,
+      "public_api": ["check", "main"],
+      "tests": ["scripts/test_architecture.py"],
+      "registrations": [],
+      "outbound": [
+        {"target": "scripts/architecture/cohorts.py", "kind": "static", "usage": "runtime", "evidence": "import:.cohorts"},
+        {"target": "scripts/architecture/edges.py", "kind": "static", "usage": "runtime", "evidence": "import:.edges"},
+        {"target": "scripts/architecture/ledger.py", "kind": "static", "usage": "runtime", "evidence": "import:.ledger"},
+        {"target": "scripts/architecture/extraction_ledger.py", "kind": "static", "usage": "runtime", "evidence": "import:.extraction_ledger"},
+        {"target": "scripts/architecture/graph.py", "kind": "static", "usage": "runtime", "evidence": "import:.graph"},
+        {"target": "scripts/architecture/headers.py", "kind": "static", "usage": "runtime", "evidence": "import:.headers"},
+        {"target": "scripts/architecture/inventory.py", "kind": "static", "usage": "runtime", "evidence": "import:.inventory"},
+        {"target": "scripts/architecture/rust_edges.py", "kind": "static", "usage": "runtime", "evidence": "import:.rust_edges"},
+        {"target": "scripts/architecture/scope.py", "kind": "static", "usage": "runtime", "evidence": "import:.scope"},
+        {"target": "scripts/architecture/manifest.py", "kind": "static", "usage": "runtime", "evidence": "import:.manifest"},
+        {"target": "external: argparse", "kind": "static", "usage": "runtime", "evidence": "import:argparse"},
+        {"target": "external: json", "kind": "static", "usage": "runtime", "evidence": "import:json"},
+        {"target": "external: pathlib", "kind": "static", "usage": "runtime", "evidence": "import:pathlib"},
+        {"target": "external: sys", "kind": "static", "usage": "runtime", "evidence": "import:sys"}
+      ]
+    },
+    "scripts/architecture/cohorts.py": {
+      "owner": "phase00-architecture",
+      "kind": "first-party",
+      "role": "reviewed inventory cohort assignment",
+      "build_identity": "python-standard-library",
+      "reusable": true,
+      "purpose": "Assign every tracked path a reviewed classification, build identity and owner cohort.",
+      "invariants": "Rules match in file order; vendor and generated status come only from explicit rules.",
+      "public_api": ["glob", "validate", "load", "build_identities", "derive", "assign"],
+      "tests": ["scripts/test_architecture.py"],
+      "registrations": [],
+      "outbound": [
+        {"target": "external: json", "kind": "static", "usage": "runtime", "evidence": "import:json"},
+        {"target": "external: pathlib", "kind": "static", "usage": "runtime", "evidence": "import:pathlib"},
+        {"target": "external: re", "kind": "static", "usage": "runtime", "evidence": "import:re"}
+      ]
+    },
+    "scripts/architecture/ledger.py": {
+      "owner": "phase00-architecture",
+      "kind": "first-party",
+      "role": "generated inventory ledger and debt reporting",
+      "build_identity": "python-standard-library",
+      "reusable": true,
+      "purpose": "Project the checked inventory into the committed ledger and report its staleness and debts.",
+      "invariants": "Ledger bytes are a pure function of tracked files and reviewed metadata; any drift fails.",
+      "public_api": ["rows", "dump", "load", "apply", "categories"],
+      "tests": ["scripts/test_architecture.py"],
+      "registrations": [],
+      "outbound": [
+        {"target": "external: json", "kind": "static", "usage": "runtime", "evidence": "import:json"},
+        {"target": "external: pathlib", "kind": "static", "usage": "runtime", "evidence": "import:pathlib"},
+        {"target": "scripts/architecture/physical_lines.py", "kind": "static", "usage": "runtime", "evidence": "import:.physical_lines"}
+      ]
+    }
+  }
+}

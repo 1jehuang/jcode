@@ -1,3 +1,7 @@
+//! Purpose: execute native OpenAI requests with endpoint-scoped catalog validation.
+//! Inbound: provider model selection, refresh, and account binding operations.
+//! Outbound: Responses transport, credential storage, and scoped catalog services.
+//!
 //! OpenAI provider runtime (Codex OAuth + API key, Responses API over SSE and
 //! persistent WebSocket), moved out of `jcode-base` so provider edits compile
 //! only this crate plus a binary relink instead of rebuilding the
@@ -43,6 +47,9 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 mod model_selection;
 mod openai_ws_connect;
 mod response_request;
+mod transport_scope;
+#[cfg(test)]
+mod transport_scope_tests;
 use openai_ws_connect::connect_ws;
 mod native_compaction;
 mod openai_retry_diagnostics;
@@ -714,6 +721,7 @@ fn spawn_persistent_ws_keepalive_with_interval(
 
 pub struct OpenAIProvider {
     client: Client,
+    api_base: String,
     credentials: Arc<RwLock<CodexCredentials>>,
     /// Per-session account pin, read on every credential resolution
     /// (including the spawned stream task and its retries).
@@ -810,7 +818,16 @@ impl OpenAIProvider {
         };
 
         // Check for model override from environment
-        let catalog_scope = Self::catalog_scope_for(&credentials);
+        let api_base = Self::resolve_api_base();
+        let catalog_scope = if Self::is_chatgpt_mode(&credentials) {
+            Self::catalog_scope_for(&credentials)
+        } else {
+            jcode_base::provider::openai_catalog_scope_for_endpoint(
+                false,
+                &credentials.access_token,
+                &api_base,
+            )
+        };
         let (mut model, browser_model_unset) = if browser_only {
             let selection = std::env::var("JCODE_OPENAI_MODEL")
                 .ok()
@@ -895,6 +912,7 @@ impl OpenAIProvider {
 
         let provider = Self {
             client: jcode_provider_core::shared_http_client(),
+            api_base,
             credentials: Arc::new(RwLock::new(credentials)),
             account_pin: AccountPinSlot::default(),
             credential_mode: Arc::new(RwLock::new(credential_mode)),
@@ -1115,7 +1133,18 @@ impl OpenAIProvider {
             && let Some(label) =
                 jcode_base::auth::codex::account_label_for_credentials(&accounts, credentials)
         {
-            return label;
+            return jcode_base::provider::openai_catalog_scope_for_endpoint(
+                true,
+                &label,
+                CHATGPT_API_BASE,
+            );
+        }
+        if !Self::is_chatgpt_mode(credentials) {
+            return jcode_base::provider::openai_catalog_scope_for_endpoint(
+                false,
+                &credentials.access_token,
+                &transport_scope::api_base(),
+            );
         }
         // Unmatched legacy OAuth credentials retain the existing account fallback.
         jcode_base::provider::openai_catalog_scope_for_credential(
@@ -1128,7 +1157,13 @@ impl OpenAIProvider {
         if Self::is_chatgpt_mode(credentials)
             && let Some(label) = self.oauth_account_label()
         {
-            label
+            jcode_base::provider::openai_catalog_scope_for_endpoint(true, &label, CHATGPT_API_BASE)
+        } else if !Self::is_chatgpt_mode(credentials) {
+            jcode_base::provider::openai_catalog_scope_for_endpoint(
+                false,
+                &credentials.access_token,
+                &self.api_base,
+            )
         } else {
             Self::catalog_scope_for(credentials)
         }
@@ -1366,7 +1401,7 @@ impl OpenAIProvider {
             // to API-key usage of the native Responses API.
             CHATGPT_API_BASE.to_string()
         } else {
-            Self::resolve_api_base()
+            transport_scope::api_base()
         };
         format!("{}/{}", base.trim_end_matches('/'), RESPONSES_PATH)
     }
@@ -1447,11 +1482,12 @@ impl OpenAIProvider {
                             Err(_) if self.oauth_account_label().is_some() => String::new(),
                             Err(_) => self.credentials.read().await.access_token.clone(),
                         };
-                    jcode_base::provider::refresh_openai_model_catalog_in_background_for_scope(
+                    jcode_base::provider::refresh_openai_model_catalog_in_background_at_endpoint(
                         token,
                         is_chatgpt_mode,
                         "openai-request-setup",
                         scope.clone(),
+                        self.api_base.clone(),
                     );
                 }
             }

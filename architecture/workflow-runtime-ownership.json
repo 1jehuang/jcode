@@ -1,0 +1,331 @@
+{
+  "version": 1,
+  "files": {
+    "crates/jcode-workflow-store/src/runtime.rs": {
+      "owner": "phase05-workflows",
+      "kind": "first-party",
+      "role": "common durable worker runtime over the workflow store",
+      "build_identity": "jcode-workflow-store",
+      "reusable": true,
+      "purpose": "Register workers, claim runnable work with fencing tokens, heartbeat leases, observe cooperative cancellation and commit results with outbox effect intents.",
+      "invariants": "Claims, heartbeats and results are fenced by claim token and generation, never by caller revision alone; takeover only follows lease expiry; cancelled work is never claimable; a result and its effect intents commit or roll back together.",
+      "public_api": [
+        "Worker",
+        "Worker::id",
+        "register_worker",
+        "claim_next",
+        "heartbeat",
+        "finish"
+      ],
+      "tests": [
+        "crates/jcode-workflow-store/src/runtime_tests.rs",
+        "crates/jcode-workflow-store/src/recovery_tests.rs"
+      ],
+      "registrations": [],
+      "outbound": [
+        {
+          "target": "crates/jcode-workflow-store/src/lib.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "Scope, Claim, Snapshot, Completion, identifier and lease bounds"
+        },
+        {
+          "target": "crates/jcode-workflow-store/src/repository.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "WorkflowStore change, claim_as, extend and settle helpers"
+        },
+        {
+          "target": "crates/jcode-workflow-store/src/effects.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "record_outbox inside the result transaction"
+        },
+        {
+          "target": "crates/jcode-workflow-types/src/lib.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "EffectIntent and WorkflowState contracts"
+        },
+        {
+          "target": "external: anyhow",
+          "kind": "macro",
+          "usage": "runtime",
+          "evidence": "fencing and registration errors"
+        },
+        {
+          "target": "external: chrono",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "trusted clock for lease expiry"
+        },
+        {
+          "target": "external: rusqlite",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "worker rows and runnable candidate queries"
+        }
+      ]
+    },
+    "crates/jcode-workflow-store/src/runtime_tests.rs": {
+      "owner": "phase05-workflows",
+      "kind": "first-party",
+      "role": "real SQLite worker runtime race fixtures",
+      "build_identity": "jcode-workflow-store",
+      "reusable": false,
+      "purpose": "Exercise worker claims, stale-fence rejection after takeover, concurrent claimers, cancel races and atomic result-with-effect commits.",
+      "invariants": "Tests own disposable database paths and perform no real external effects or user-history writes.",
+      "public_api": [],
+      "tests": [
+        "crates/jcode-workflow-store/src/runtime_tests.rs"
+      ],
+      "registrations": [],
+      "outbound": [
+        {
+          "target": "crates/jcode-workflow-store/src/lib.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "Scope, Claim, Completion and Worker fixtures"
+        },
+        {
+          "target": "crates/jcode-workflow-store/src/runtime.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "claim_next, heartbeat and finish under races"
+        },
+        {
+          "target": "crates/jcode-workflow-store/src/repository.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "WorkflowStore create, ready, start and cancel"
+        },
+        {
+          "target": "crates/jcode-workflow-store/src/effects.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "outbox listing, single dispatch and reconciliation"
+        },
+        {
+          "target": "crates/jcode-workflow-types/src/lib.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "record, cancellation and effect contracts"
+        },
+        {
+          "target": "external: chrono",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "expiry and trusted clock fixtures"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "scoped threads, barrier and hash set"
+        },
+        {
+          "target": "external: tempfile",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "isolated database directories"
+        }
+      ]
+    },
+    "crates/jcode-workflow-store/src/recovery_tests.rs": {
+      "owner": "phase05-workflows",
+      "kind": "first-party",
+      "role": "crash and reopen recovery fixtures",
+      "build_identity": "jcode-workflow-store",
+      "reusable": false,
+      "purpose": "Exercise simulated crashes and reopen recovery: expired lease reclaim, immutable results, undispatched outbox survival, no effect replay and version 1 migration.",
+      "invariants": "Tests own disposable database paths and perform no real external effects or user-history writes.",
+      "public_api": [],
+      "tests": [
+        "crates/jcode-workflow-store/src/recovery_tests.rs"
+      ],
+      "registrations": [],
+      "outbound": [
+        {
+          "target": "crates/jcode-workflow-store/src/lib.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "Scope, Completion and MAX_PAGE"
+        },
+        {
+          "target": "crates/jcode-workflow-store/src/runtime_tests.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "shared scope, ready, run and effect fixtures"
+        },
+        {
+          "target": "crates/jcode-workflow-store/src/runtime.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "worker reclaim and finish after reopen"
+        },
+        {
+          "target": "crates/jcode-workflow-store/src/repository.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "reopen, migration and immutable terminal records"
+        },
+        {
+          "target": "crates/jcode-workflow-store/src/effects.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "outbox and in-flight effect recovery"
+        },
+        {
+          "target": "crates/jcode-workflow-types/src/lib.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "state, cancellation and effect status contracts"
+        },
+        {
+          "target": "external: chrono",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "expiry fixtures"
+        },
+        {
+          "target": "external: rusqlite",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "downgrade to version 1 schema"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "mem::forget crash simulation"
+        },
+        {
+          "target": "external: tempfile",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "isolated database directories"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/ambient/workflow_mirror.rs": {
+      "owner": "phase05-workflows",
+      "kind": "first-party",
+      "role": "ambient scheduler consumer of the workflow store",
+      "build_identity": "jcode-app-core",
+      "reusable": false,
+      "purpose": "Own the daemon's workflow store beside the scheduled queue and record each admitted scheduled delivery as a claimed, heartbeated workflow whose success commits a notification outbox intent.",
+      "invariants": "The ScheduledQueue stays authoritative for delivery; the store path is canonicalized before a NOFOLLOW open; every result is fenced by the workflow claim; outbox intents are exposed at most once per idempotency key and send failures become NeedsReconciliation, never a resend.",
+      "public_api": [
+        "WorkflowMirror",
+        "MirrorClaim",
+        "WorkflowMirror::open_default",
+        "WorkflowMirror::open_in",
+        "WorkflowMirror::begin",
+        "WorkflowMirror::heartbeat",
+        "WorkflowMirror::finish",
+        "WorkflowMirror::cancel",
+        "WorkflowMirror::dispatch_outbox"
+      ],
+      "tests": [
+        "crates/jcode-app-core/src/ambient/workflow_mirror_tests.rs"
+      ],
+      "registrations": [],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/ambient/paths.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "ambient_dir beside queue.json"
+        },
+        {
+          "target": "crates/jcode-app-core/src/ambient/workflow_mirror_tests.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "workflow mirror tests"
+        },
+        {
+          "target": "crates/jcode-base/src/logging.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "recovered attempt warnings"
+        },
+        {
+          "target": "crates/jcode-workflow-store/src/lib.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "WorkflowStore, Scope, Claim, Completion, Worker"
+        },
+        {
+          "target": "crates/jcode-workflow-types/src/lib.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "records, cancellation and effect contracts"
+        },
+        {
+          "target": "external: anyhow",
+          "kind": "macro",
+          "usage": "runtime",
+          "evidence": "adapter errors"
+        },
+        {
+          "target": "external: chrono",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "trusted clock"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/ambient/workflow_mirror_tests.rs": {
+      "owner": "phase05-workflows",
+      "kind": "first-party",
+      "role": "ambient workflow adapter fixtures",
+      "build_identity": "jcode-app-core",
+      "reusable": false,
+      "purpose": "Exercise the ambient workflow adapter on real temp databases: restart recovery, stale-fence rejection, single dispatch, cancellation and symlinked directories.",
+      "invariants": "Tests own disposable directories and perform no real delivery, network effects or user-history writes.",
+      "public_api": [],
+      "tests": [
+        "crates/jcode-app-core/src/ambient/workflow_mirror_tests.rs"
+      ],
+      "registrations": [],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/ambient/workflow_mirror.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "adapter under test"
+        },
+        {
+          "target": "crates/jcode-workflow-store/src/lib.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "EffectStatus and direct cancel requests"
+        },
+        {
+          "target": "crates/jcode-workflow-types/src/lib.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "state and cancellation contracts"
+        },
+        {
+          "target": "external: chrono",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "fixed clock"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "symlink fixture"
+        },
+        {
+          "target": "external: tempfile",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "temp directories"
+        }
+      ]
+    }
+  }
+}

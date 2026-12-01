@@ -1,4 +1,25 @@
+//! Purpose: Project Agent transcript and provider status and restore its persisted provider route.
+//! Invariants: Assistant output previews exclude tool and private reasoning blocks; metadata mutation remains in a narrow child adapter.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/agent/status.rs
+//! ├── crates/jcode-app-core/src/agent.rs
+//! ├── crates/jcode-app-core/src/agent/metadata_commands.rs
+//! ├── crates/jcode-app-core/src/session_accounts.rs
+//! ├── crates/jcode-base/src/logging.rs
+//! ├── crates/jcode-base/src/provider/mod.rs
+//! ├── crates/jcode-base/src/session.rs
+//! ├── crates/jcode-base/src/util.rs
+//! ├── crates/jcode-message-types/src/lib.rs
+//! ├── crates/jcode-provider-core/src/lib.rs
+//! ├── crates/jcode-swarm-core/src/lib.rs
+//! └── external: serde_json [test]
+//! Inbound consuming file tree:
+//! crates/jcode-app-core/src/agent/status.rs
+//! └── none
 use super::*;
+
+#[path = "metadata_commands.rs"]
+mod metadata_commands;
 
 fn assistant_output_tail_after(messages: &[StoredMessage], start_index: usize) -> Option<String> {
     messages

@@ -1,0 +1,154 @@
+{
+  "version": 1,
+  "files": {
+    "crates/jcode-base/src/config/config_file.rs": {
+      "owner": "phase08-config", "kind": "first-party", "role": "configuration loading and persistence composition", "build_identity": "jcode-base", "reusable": true,
+      "purpose": "Load configuration snapshots and compose strict preference updates, trust decisions and migrations.",
+      "invariants": "Targeted writers read disk under a stable writer lock without environment overrides; explicit snapshot saves retain whole-config replacement semantics.",
+      "public_api": ["Config::load", "Config::load_strict", "Config::save", "Config::set_agent_model_default", "Config::invalidate_cache"],
+      "tests": ["crates/jcode-base/src/config/config_preference_tests.rs", "crates/jcode-base/src/config/role_transaction_tests.rs", "crates/jcode-base/src/config/trust_tests.rs"], "registrations": [],
+      "outbound": [
+        {"target":"crates/jcode-base/src/config.rs","kind":"static","usage":"runtime","evidence":"Config types, environment application and cache invalidation"},
+        {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"runtime","evidence":"jcode_dir config path"},
+        {"target":"crates/jcode-base/src/logging.rs","kind":"static","usage":"runtime","evidence":"strict load diagnostics"},
+        {"target":"crates/jcode-base/src/config/config_transaction.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path config_transaction.rs mod transaction"},
+        {"target":"crates/jcode-base/src/config/config_preferences.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path config_preferences.rs mod preferences"},
+        {"target":"crates/jcode-base/src/config/config_trust.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path config_trust.rs mod trust"},
+        {"target":"crates/jcode-base/src/config/config_hotkeys.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path config_hotkeys.rs mod hotkeys"},
+        {"target":"crates/jcode-base/src/config/config_migrations.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path config_migrations.rs mod migrations"},
+        {"target":"crates/jcode-base/src/config/config_preference_tests.rs","kind":"conditional","usage":"test","evidence":"cfg test issue_1056_tests path"},
+        {"target":"crates/jcode-base/src/config/role_transaction_tests.rs","kind":"conditional","usage":"test","evidence":"cfg test role_transaction_tests path"},
+        {"target":"crates/jcode-base/src/config/trust_tests.rs","kind":"conditional","usage":"test","evidence":"cfg test trust_tests path"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"filesystem, paths, environment and trust memo mutex"},
+        {"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"strict configuration error context"},
+        {"target":"external: toml","kind":"static","usage":"runtime","evidence":"typed configuration decoding"}
+      ]
+    },
+    "crates/jcode-base/src/config/config_preferences.rs": {
+      "owner":"phase08-config","kind":"first-party","role":"targeted provider and display preference updates","build_identity":"jcode-base","reusable":true,
+      "purpose":"Persist individual provider, model effort, update channel and display preferences while preserving unrelated raw TOML.",
+      "invariants":"Each preference update owns a strict writer transaction and never persists transient environment overrides.",
+      "public_api":["Config targeted preference setters"],"tests":["crates/jcode-base/src/config/config_preference_tests.rs","crates/jcode-base/src/config/role_transaction_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/config/config_file.rs","kind":"static","usage":"runtime","evidence":"Config::load_for_update entry point"},
+        {"target":"crates/jcode-base/src/config/config_transaction.rs","kind":"static","usage":"runtime","evidence":"ConfigUpdate mutation and durable save"},
+        {"target":"crates/jcode-base/src/config.rs","kind":"static","usage":"runtime","evidence":"named model and display preference types"},
+        {"target":"crates/jcode-base/src/auth/account_pool.rs","kind":"static","usage":"runtime","evidence":"sync_order_with_default_route after preference save"},
+        {"target":"crates/jcode-base/src/auth/copilot.rs","kind":"static","usage":"runtime","evidence":"CopilotEndpoints hostname validation"},
+        {"target":"crates/jcode-base/src/logging.rs","kind":"static","usage":"runtime","evidence":"preference persistence diagnostics"},
+        {"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"invalid profile and model errors"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"string normalization and preference collections"}
+      ]
+    },
+    "crates/jcode-base/src/config/config_trust.rs": {
+      "owner":"phase08-config","kind":"first-party","role":"external credential source trust authorization","build_identity":"jcode-base","reusable":true,
+      "purpose":"Authorize current external credential-source trust decisions and persist grants or revocations.",
+      "invariants":"Trust checks hash and parse identical current file bytes; saved trust decisions use strict writer transactions.",
+      "public_api":["Config external_auth_source_allowed APIs","Config allow/revoke_external_auth_source APIs"],"tests":["crates/jcode-base/src/config/trust_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/config/config_file.rs","kind":"static","usage":"runtime","evidence":"trust memo types and load_for_update"},
+        {"target":"crates/jcode-base/src/config/config_transaction.rs","kind":"static","usage":"runtime","evidence":"grant and revoke durable saves"},
+        {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"runtime","evidence":"validate_external_auth_file canonical path"},
+        {"target":"crates/jcode-base/src/logging.rs","kind":"static","usage":"runtime","evidence":"saved trust decision diagnostics"},
+        {"target":"external: sha2","kind":"static","usage":"runtime","evidence":"SHA256 content memo key"},
+        {"target":"external: toml","kind":"static","usage":"runtime","evidence":"parse trust lists from exact hashed bytes"},
+        {"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"invalid source and path errors"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"file reads environment override and shared memo"}
+      ]
+    },
+    "crates/jcode-base/src/config/config_hotkeys.rs": {
+      "owner":"phase08-config","kind":"first-party","role":"launch hotkey configuration lifecycle","build_identity":"jcode-base","reusable":true,
+      "purpose":"Persist explicit launch hotkey mappings and bake repository-derived mappings once.",
+      "invariants":"History scanning occurs outside the writer lock and imported state is checked again under the final transaction.",
+      "public_api":["Config::set_launch_hotkeys","Config::bake_launch_hotkeys_once"],"tests":["crates/jcode-base/src/config_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/config/config_file.rs","kind":"static","usage":"runtime","evidence":"Config loading and load_for_update"},
+        {"target":"crates/jcode-base/src/config/config_transaction.rs","kind":"static","usage":"runtime","evidence":"hotkey mapping update and save"},
+        {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"runtime","evidence":"session history storage directory"},
+        {"target":"crates/jcode-base/src/logging.rs","kind":"static","usage":"runtime","evidence":"bake and mapping diagnostics"},
+        {"target":"external: jcode-import-core","kind":"static","usage":"runtime","evidence":"repo_ranking::plan_launch_hotkeys_from_sessions"},
+        {"target":"external: jcode-config-types","kind":"static","usage":"runtime","evidence":"LaunchHotkeyEntry values"},
+        {"target":"external: chrono","kind":"static","usage":"runtime","evidence":"ranking current timestamp"},
+        {"target":"external: dirs","kind":"static","usage":"runtime","evidence":"home directory ranking boundary"},
+        {"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"mapping persistence errors"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"session file scan and mapping collections"}
+      ]
+    },
+    "crates/jcode-base/src/config/config_migrations.rs": {
+      "owner":"phase08-config","kind":"first-party","role":"serialized one-time preference migrations","build_identity":"jcode-base","reusable":true,
+      "purpose":"Migrate legacy spawn mode and idle animation preferences under the shared configuration writer lock.",
+      "invariants":"Invalid source TOML is unchanged; marker checks and writes share the writer lock and follow successful durable config edits.",
+      "public_api":["Config::migrate_legacy_swarm_spawn_mode_once","Config::migrate_idle_animation_off_once"],"tests":["crates/jcode-base/src/config_tests.rs","crates/jcode-base/src/config/config_preference_tests.rs","crates/jcode-base/src/config/role_transaction_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/config/config_file.rs","kind":"static","usage":"runtime","evidence":"Config method implementation"},
+        {"target":"crates/jcode-base/src/config/config_transaction.rs","kind":"static","usage":"runtime","evidence":"RawConfigUpdate locked source and durable save"},
+        {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"runtime","evidence":"migration directory and config location"},
+        {"target":"crates/jcode-base/src/logging.rs","kind":"static","usage":"runtime","evidence":"migration failure diagnostics"},
+        {"target":"external: toml_edit","kind":"static","usage":"runtime","evidence":"raw table value edit preserving comments"},
+        {"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"migration error propagation"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"migration marker filesystem writes"}
+      ]
+    },
+    "crates/jcode-base/src/config/config_transaction.rs": {
+      "owner":"phase08-config","kind":"first-party","role":"locked raw TOML mutation and atomic replacement","build_identity":"jcode-base","reusable":true,
+      "purpose":"Serialize targeted configuration edits and raw migrations while atomically committing preserved TOML.",
+      "invariants":"The stable sibling file lock spans strict read through durable replacement; snapshot replacement remains an explicit separate operation.",
+      "public_api":["ConfigUpdate","RawConfigUpdate","save_snapshot"],"tests":["crates/jcode-base/src/config/config_transaction_tests.rs","crates/jcode-base/src/config/role_transaction_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/config/config_file.rs","kind":"static","usage":"runtime","evidence":"Config typed snapshot and cache invalidation"},
+        {"target":"crates/jcode-base/src/config/config_transaction_tests.rs","kind":"conditional","usage":"test","evidence":"cfg test path config_transaction_tests.rs"},
+        {"target":"crates/jcode-base/src/config/role_transaction_tests.rs","kind":"conditional","usage":"test","evidence":"loaded and contended test process barriers"},
+        {"target":"external: std","kind":"static","usage":"runtime","evidence":"OS locks filesystem permissions synchronization and bounded wait"},
+        {"target":"external: tempfile","kind":"static","usage":"runtime","evidence":"same-directory temporary replacement file"},
+        {"target":"external: toml","kind":"static","usage":"runtime","evidence":"strict typed validation and diff values"},
+        {"target":"external: toml_edit","kind":"static","usage":"runtime","evidence":"raw TOML table and identified model array patches"},
+        {"target":"external: anyhow","kind":"static","usage":"runtime","evidence":"transaction error contexts"}
+      ]
+    },
+    "crates/jcode-base/src/config/config_preference_tests.rs": {
+      "owner":"phase08-config","kind":"first-party","role":"public configuration preservation regression fixtures","build_identity":"jcode-base","reusable":false,
+      "purpose":"Exercise public preference APIs against unknown model fields, environment overrides and malformed configuration.",
+      "invariants":"Each fixture owns a temporary home and restores environment state; malformed migrations leave source bytes and markers unchanged.",
+      "public_api":[],"tests":["crates/jcode-base/src/config/config_preference_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/config/config_file.rs","kind":"static","usage":"test","evidence":"public Config load save and global agent defaults"},
+        {"target":"crates/jcode-base/src/config/config_preferences.rs","kind":"static","usage":"test","evidence":"public effort and channel setters"},
+        {"target":"crates/jcode-base/src/config/config_migrations.rs","kind":"static","usage":"test","evidence":"invalid migration source checks"},
+        {"target":"crates/jcode-base/src/env.rs","kind":"static","usage":"test","evidence":"temporary environment guards"},
+        {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"test","evidence":"global test environment lock"},
+        {"target":"external: tempfile","kind":"static","usage":"test","evidence":"isolated configuration homes"},
+        {"target":"external: toml","kind":"static","usage":"test","evidence":"raw and typed saved configuration assertions"},
+        {"target":"external: std","kind":"static","usage":"test","evidence":"file bytes and environment restoration"}
+      ]
+    },
+    "crates/jcode-base/src/config/config_transaction_tests.rs": {
+      "owner":"phase08-config","kind":"first-party","role":"raw transaction serialization and replacement fixtures","build_identity":"jcode-base","reusable":false,
+      "purpose":"Verify raw TOML preservation, explicit snapshot defaults, failure atomicity and permission-preserving replacements.",
+      "invariants":"Fixtures own temporary paths and assert original bytes survive dropped or invalid mutations.",
+      "public_api":[],"tests":["crates/jcode-base/src/config/config_transaction_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/config/config_transaction.rs","kind":"static","usage":"test","evidence":"ConfigUpdate RawConfigUpdate and save_snapshot fixtures"},
+        {"target":"external: tempfile","kind":"static","usage":"test","evidence":"isolated raw configuration paths"},
+        {"target":"external: toml","kind":"static","usage":"test","evidence":"default snapshot and unknown raw table assertions"},
+        {"target":"external: std","kind":"static","usage":"test","evidence":"thread contention channels permissions and inode assertions"}
+      ]
+    },
+    "crates/jcode-base/src/config/role_transaction_tests.rs": {
+      "owner":"phase08-config","kind":"first-party","role":"OS process configuration writer contention fixtures","build_identity":"jcode-base","reusable":false,
+      "purpose":"Exercise independent process setters and migrations under observed OS lock contention.",
+      "invariants":"Child homes are isolated and barrier messages establish real lock contention before the first writer is released.",
+      "public_api":[],"tests":["crates/jcode-base/src/config/role_transaction_tests.rs"],"registrations":[],
+      "outbound":[
+        {"target":"crates/jcode-base/src/config/config_file.rs","kind":"static","usage":"test","evidence":"public role configuration and cache APIs"},
+        {"target":"crates/jcode-base/src/config/config_preferences.rs","kind":"static","usage":"test","evidence":"provider effort and display setters in child processes"},
+        {"target":"crates/jcode-base/src/config/config_migrations.rs","kind":"static","usage":"test","evidence":"child migration against simultaneous display update"},
+        {"target":"crates/jcode-base/src/config/config_transaction.rs","kind":"static","usage":"test","evidence":"common loaded and contended transaction barrier hooks"},
+        {"target":"crates/jcode-base/src/storage.rs","kind":"static","usage":"test","evidence":"environment test mutex"},
+        {"target":"crates/jcode-base/src/env.rs","kind":"static","usage":"test","evidence":"isolated test home guards"},
+        {"target":"external: std","kind":"static","usage":"test","evidence":"child processes TCP barriers deadlines permissions and cleanup"},
+        {"target":"external: tempfile","kind":"static","usage":"test","evidence":"per-test child home directories"},
+        {"target":"external: toml","kind":"static","usage":"test","evidence":"persisted different-field assertions"}
+      ]
+    }
+  }
+}

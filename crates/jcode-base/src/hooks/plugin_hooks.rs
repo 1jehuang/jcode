@@ -1,11 +1,28 @@
-//! Claude plugin command hooks. Discovery only reads trusted, enabled roots.
-//!
-//! SessionStart/SessionEnd are observers; PreToolUse is a gate/rewriter;
-//! PostToolUse observes successful tools with full jcode input and response.
-//! Stop and prompt/agent/http/async hooks require lifecycle semantics jcode
-//! does not expose here and are diagnosed, never silently remapped. Observer
-//! output cannot inject context. Tool input schemas remain jcode's schemas.
-use super::{GateDecision, HookEvent};
+//! Purpose: Discover enabled plugin command hooks and adapt their execution to native hook outcomes.
+//! Invariants: Discovery is inert and scoped to enabled plugin roots; execution uses the bounded owned-process runner.
+//! Outbound module/file tree:
+//! crates/jcode-base/src/hooks/plugin_hooks.rs
+//! ├── crates/jcode-base/src/config.rs
+//! ├── crates/jcode-base/src/env.rs
+//! ├── crates/jcode-base/src/hooks.rs
+//! ├── crates/jcode-base/src/hooks/context.rs
+//! ├── crates/jcode-base/src/hooks/process.rs
+//! ├── crates/jcode-base/src/hooks/types.rs
+//! ├── crates/jcode-base/src/logging.rs
+//! ├── crates/jcode-base/src/platform.rs
+//! ├── crates/jcode-base/src/plugin.rs
+//! ├── crates/jcode-base/src/storage.rs
+//! ├── external: regex [runtime]
+//! ├── external: serde_json [runtime]
+//! ├── external: std [runtime]
+//! ├── external: tempfile [test]
+//! ├── external: tokio [runtime]
+//! └── external: windows_sys [runtime]
+//! Inbound consuming file tree:
+//! crates/jcode-base/src/hooks/plugin_hooks.rs
+//! └── crates/jcode-base/src/hooks.rs
+use super::context;
+use super::types::{GateDecision, HookEvent};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -243,7 +260,7 @@ pub(super) fn configured(event: &str, cwd: &str) -> bool {
 }
 
 fn commands(event: &HookEvent) -> Vec<CommandHook> {
-    if super::hooks_suppressed() || !supported(event.event) {
+    if context::hooks_suppressed() || !supported(event.event) {
         return Vec::new();
     }
     // Never guess the daemon's cwd for a project-scoped event.
@@ -316,21 +333,6 @@ fn expand_plugin_paths(text: &str, root: &Path, data: Option<&Path>) -> String {
         .into_owned()
 }
 
-/// Kills a hook's process group on drop unless disarmed after the hook
-/// finished, so a timeout or a cancelled tool call leaves no descendants.
-struct HookGroup(Option<u32>);
-
-impl Drop for HookGroup {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.0 {
-            let _ = crate::platform::signal_detached_process_group(pid, libc::SIGKILL);
-        }
-        #[cfg(not(unix))]
-        let _ = self.0;
-    }
-}
-
 async fn execute(
     hook: &CommandHook,
     event: &HookEvent,
@@ -386,12 +388,12 @@ async fn execute(
             cmd
         }
     };
-    super::apply_event_env(&mut cmd, event);
+    context::apply_event_env(&mut cmd, event);
     cmd.env("CLAUDE_PLUGIN_ROOT", &hook.root);
     if let Some(cwd) = &event.cwd {
         cmd.current_dir(cwd);
     }
-    super::apply_current_client_terminal_env(&mut cmd);
+    context::apply_current_client_terminal_env(&mut cmd);
     if let Some(data) = &data {
         // Override a daemon/terminal's stale value with this hook's identity.
         cmd.env("CLAUDE_PLUGIN_DATA", data);
@@ -401,40 +403,9 @@ async fn execute(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     }
-    // Own process group, so HookGroup can stop the hook's descendants.
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-    let mut cmd = tokio::process::Command::from(cmd);
-    cmd.stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let result = tokio::time::timeout(hook.timeout, async {
-        let mut child = cmd.spawn()?;
-        let mut group = HookGroup(child.id());
-        let stdin = child.stdin.take();
-        // Write stdin while draining output: a hook that logs before reading
-        // a large request would otherwise deadlock on full pipes.
-        let write = async {
-            if let Some(mut stdin) = stdin {
-                use tokio::io::AsyncWriteExt;
-                let _ = stdin
-                    .write_all(payload(event, input).to_string().as_bytes())
-                    .await;
-            }
-        };
-        let ((), output) = tokio::join!(write, child.wait_with_output());
-        if output.is_ok() {
-            group.0 = None;
-        }
-        output
-    })
-    .await;
-    match result {
-        Ok(Ok(output)) => Some(output),
+    let input = payload(event, input).to_string();
+    match super::process::run(cmd, input.as_bytes(), hook.timeout).await {
+        Ok(output) => Some(output),
         other => {
             crate::logging::warn(&format!("Plugin hook {} failed: {other:?}", hook.event));
             None
@@ -454,7 +425,7 @@ async fn gate_commands(hooks: Vec<CommandHook>, event: &HookEvent, input: &str) 
             if output.status.code() == Some(2) {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 return GateDecision::Block {
-                    reason: super::truncate_bytes(stderr.trim(), super::BLOCK_REASON_LIMIT)
+                    reason: context::truncate_bytes(stderr.trim(), context::BLOCK_REASON_LIMIT)
                         .to_owned(),
                 };
             }
@@ -463,12 +434,12 @@ async fn gate_commands(hooks: Vec<CommandHook>, event: &HookEvent, input: &str) 
             {
                 if value["decision"] == "block" || value["continue"] == false {
                     return GateDecision::Block {
-                        reason: super::truncate_bytes(
+                        reason: context::truncate_bytes(
                             value["reason"]
                                 .as_str()
                                 .or_else(|| value["stopReason"].as_str())
                                 .unwrap_or("blocked by plugin hook"),
-                            super::BLOCK_REASON_LIMIT,
+                            context::BLOCK_REASON_LIMIT,
                         )
                         .to_owned(),
                     };
@@ -476,11 +447,11 @@ async fn gate_commands(hooks: Vec<CommandHook>, event: &HookEvent, input: &str) 
                 let specific = &value["hookSpecificOutput"];
                 if specific["permissionDecision"] == "deny" {
                     return GateDecision::Block {
-                        reason: super::truncate_bytes(
+                        reason: context::truncate_bytes(
                             specific["permissionDecisionReason"]
                                 .as_str()
                                 .unwrap_or("blocked by plugin hook"),
-                            super::BLOCK_REASON_LIMIT,
+                            context::BLOCK_REASON_LIMIT,
                         )
                         .to_owned(),
                     };
@@ -526,7 +497,7 @@ pub(super) fn observe(event: &HookEvent) {
         return;
     }
     let event = event.clone();
-    let terminal_env = super::CLIENT_TERMINAL_ENV
+    let terminal_env = context::CLIENT_TERMINAL_ENV
         .try_with(Clone::clone)
         .unwrap_or_default();
     // A bounded runner also works for session teardown outside a Tokio runtime.
@@ -535,7 +506,7 @@ pub(super) fn observe(event: &HookEvent) {
             .enable_all()
             .build()
         {
-            Ok(runtime) => runtime.block_on(super::with_client_terminal_env(terminal_env, async {
+            Ok(runtime) => runtime.block_on(context::with_client_terminal_env(terminal_env, async {
                 for hook in hooks {
                     if let Some(output) = execute(&hook, &event, None).await
                         && (output.status.code() == Some(2) || !output.stdout.is_empty()) {
@@ -752,9 +723,12 @@ mod tests {
     #[tokio::test]
     async fn argv_hooks_preserve_literal_arguments_and_expand_plugin_root() {
         use std::os::unix::fs::PermissionsExt;
+        // This fixture qualifies literal argv, not the environment-derived
+        // deadline that another native-hook fixture deliberately shortens.
         let temp = fixture(json!({"hooks":{"PreToolUse":[{"hooks":[{
             "type":"command", "command":"${CLAUDE_PLUGIN_ROOT}/runner with spaces.sh",
-            "args":["${CLAUDE_PLUGIN_ROOT}/a file; $(touch should-not-exist)"]
+            "args":["${CLAUDE_PLUGIN_ROOT}/a file; $(touch should-not-exist)"],
+            "timeout":10
         }]}]}}));
         let script = temp.path().join("runner with spaces.sh");
         std::fs::write(

@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "files": {
+    "crates/jcode-tui/src/tui/app/slash_command_parser.rs": {
+      "owner": "phase01-command-kernel", "kind": "first-party", "role": "TUI legacy scanner compatibility adapter", "build_identity": "jcode-tui", "reusable": true,
+      "purpose": "retain TUI embedded-command recognition and completion compatibility.", "invariants": "The adapter preserves legacy scanning and does not enable leading-only parsing.",
+      "public_api": ["SlashCommandMatch", "active_token_before_cursor", "find_known_commands"], "tests": ["crates/jcode-tui/src/tui/app/slash_command_parser.rs"], "registrations": [],
+      "outbound": [{"target": "crates/jcode-protocol/src/command/legacy.rs", "kind": "static", "usage": "runtime", "evidence": "public scanner reexport through crate protocol facade"}]
+    },
+    "crates/jcode-protocol/src/command/mod.rs": {
+      "owner": "phase01-command-kernel", "kind": "first-party", "role": "neutral command contract public facade", "build_identity": "jcode-protocol", "reusable": true,
+      "purpose": "versioned command contracts and pure catalog/parsing shared by adapters.", "invariants": "The facade has no application state or execution dependencies.",
+      "public_api": ["COMMAND_SCHEMA_VERSION", "command module reexports"], "tests": ["crates/jcode-protocol/src/command/tests.rs"], "registrations": [],
+      "outbound": [
+        {"target": "crates/jcode-protocol/src/command/catalog.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod catalog and public reexport"},
+        {"target": "crates/jcode-protocol/src/command/contracts.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod contracts and public reexport"},
+        {"target": "crates/jcode-protocol/src/command/event.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod event and public reexport"},
+        {"target": "crates/jcode-protocol/src/command/legacy.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "pub mod legacy"},
+        {"target": "crates/jcode-protocol/src/command/native.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "pub mod native"},
+        {"target": "crates/jcode-protocol/src/command/parse.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod parse and public reexport"},
+        {"target": "crates/jcode-protocol/src/command/validate.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod validate and public reexport"},
+        {"target": "crates/jcode-protocol/src/command/tests.rs", "kind": "conditional", "usage": "test", "evidence": "cfg(test) mod tests"}
+      ]
+    },
+    "crates/jcode-protocol/src/command/tests.rs": {
+      "owner": "phase01-command-kernel", "kind": "first-party", "role": "kernel conformance fixtures", "build_identity": "jcode-protocol", "reusable": false,
+      "purpose": "kernel grammar/catalog/recovery conformance and legacy compatibility fixtures.", "invariants": "Tests exercise conformance without executing application commands.",
+      "public_api": [], "tests": ["crates/jcode-protocol/src/command/tests.rs"], "registrations": [],
+      "outbound": [
+        {"target": "crates/jcode-protocol/src/command/catalog.rs", "kind": "static", "usage": "test", "evidence": "catalog construction and availability fixtures"},
+        {"target": "crates/jcode-protocol/src/command/contracts.rs", "kind": "static", "usage": "test", "evidence": "contract values and serialization"},
+        {"target": "crates/jcode-protocol/src/command/event.rs", "kind": "static", "usage": "test", "evidence": "operation cursor gap, recovery snapshot and terminal receipt fixtures"},
+        {"target": "crates/jcode-protocol/src/command/legacy.rs", "kind": "static", "usage": "test", "evidence": "legacy scanner parity"},
+        {"target": "crates/jcode-protocol/src/command/parse.rs", "kind": "static", "usage": "test", "evidence": "leading grammar fixtures"},
+        {"target": "crates/jcode-protocol/src/command/validate.rs", "kind": "static", "usage": "test", "evidence": "authority context validation"},
+        {"target": "crates/jcode-protocol/src/command/fixtures/legacy.json", "kind": "include", "usage": "test", "evidence": "include_str literal legacy fixture"},
+        {"target": "external: serde_json", "kind": "static", "usage": "test", "evidence": "JSON fixture decoding and recovery snapshot serialization"},
+        {"target": "external: std", "kind": "static", "usage": "test", "evidence": "collection and string fixtures"}
+      ]
+    },
+    "crates/jcode-protocol/src/command/native.rs": {
+      "owner": "phase01-command-kernel", "kind": "first-party", "role": "legacy native descriptor compatibility facade", "build_identity": "jcode-protocol", "reusable": true,
+      "purpose": "preserve native command metadata while domain execution contracts migrate.", "invariants": "Native order, hidden flags, help and legacy routes remain exact; migration-pending entries have no typed handler.",
+      "public_api": ["NativeCommandDescriptor", "NativeRouteClass", "native_command_entries", "native_command_names", "validate_native_catalog"], "tests": ["crates/jcode-protocol/src/command/native/tests.rs"], "registrations": [],
+      "outbound": [
+        {"target": "crates/jcode-protocol/src/command/contracts.rs", "kind": "static", "usage": "runtime", "evidence": "CommandId and CompatibilityDisposition"},
+        {"target": "crates/jcode-protocol/src/command/native/entries.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod entries and NATIVE_COMMANDS reexport"},
+        {"target": "crates/jcode-protocol/src/command/native/tests.rs", "kind": "conditional", "usage": "test", "evidence": "cfg(test) mod tests"},
+        {"target": "external: std", "kind": "static", "usage": "runtime", "evidence": "BTreeSet spelling validation and format"}
+      ]
+    },
+    "crates/jcode-protocol/src/command/native/entries.rs": {
+      "owner": "phase01-command-kernel", "kind": "first-party", "role": "ordered native compatibility descriptors", "build_identity": "jcode-protocol", "reusable": true,
+      "purpose": "preserve the ordered native command spellings, help and route metadata.", "invariants": "All 141 descriptors preserve their reviewed order, help, visibility and route class.",
+      "public_api": ["NATIVE_COMMANDS"], "tests": ["crates/jcode-protocol/src/command/native/tests.rs"], "registrations": [],
+      "outbound": [{"target": "crates/jcode-protocol/src/command/native.rs", "kind": "static", "usage": "runtime", "evidence": "NativeCommandDescriptor constructors and platform effort help"}]
+    },
+    "crates/jcode-protocol/src/command/native/tests.rs": {
+      "owner": "phase01-command-kernel", "kind": "first-party", "role": "native registry parity fixtures", "build_identity": "jcode-protocol", "reusable": false,
+      "purpose": "freeze native command ordering, help, visibility and legacy route parity.", "invariants": "Compatibility metadata does not claim typed execution support.",
+      "public_api": [], "tests": ["crates/jcode-protocol/src/command/native/tests.rs"], "registrations": [],
+      "outbound": [{"target": "crates/jcode-protocol/src/command/contracts.rs", "kind": "static", "usage": "test", "evidence": "authority DTO fixture"}, {"target": "crates/jcode-protocol/src/command/validate.rs", "kind": "static", "usage": "test", "evidence": "unsupported descriptor admission"}, {"target": "docs/audits/slashcommands/jcode-evidence/registry.json", "kind": "include", "usage": "test", "evidence": "literal include_str audited registry"}, {"target": "external: std", "kind": "static", "usage": "test", "evidence": "BTreeSet identity fixture"}, {"target": "crates/jcode-protocol/src/command/native.rs", "kind": "static", "usage": "test", "evidence": "super native descriptor API"}, {"target": "external: serde_json", "kind": "static", "usage": "test", "evidence": "registry fixture parsing"}]
+    },
+    "crates/jcode-protocol/src/command/contracts.rs": {
+      "owner": "phase01-command-kernel", "kind": "first-party", "role": "wire command contract DTOs", "build_identity": "jcode-protocol", "reusable": true,
+      "purpose": "wire-safe command identity, authority, availability and lifecycle DTOs.", "invariants": "Contracts carry no effects or credentials.",
+      "public_api": ["CommandDescriptor", "CommandInvocation", "CommandOutcome", "OperationEvent"], "tests": ["crates/jcode-protocol/src/command/tests.rs"], "registrations": [],
+      "outbound": [
+        {"target": "external: serde", "kind": "static", "usage": "runtime", "evidence": "Serialize Deserialize derives"},
+        {"target": "external: serde_json", "kind": "static", "usage": "runtime", "evidence": "serde_json Value fields"},
+        {"target": "external: std", "kind": "static", "usage": "runtime", "evidence": "std collections BTreeMap"}
+      ]
+    },
+    "crates/jcode-protocol/src/command/legacy.rs": {
+      "owner": "phase01-command-kernel", "kind": "first-party", "role": "legacy TUI slash token scanning", "build_identity": "jcode-protocol", "reusable": true,
+      "purpose": "preserve the TUI's existing embedded-command and completion scanner.", "invariants": "Existing TUI token boundaries and byte spans remain exact.",
+      "public_api": ["SlashCommandMatch", "find_known_commands", "active_token_before_cursor"], "tests": ["crates/jcode-protocol/src/command/tests.rs"], "registrations": [],
+      "outbound": [{"target": "external: std", "kind": "static", "usage": "runtime", "evidence": "standard string iteration and owned strings"}]
+    },
+    "crates/jcode-protocol/src/command/catalog.rs": {
+      "owner": "phase01-command-kernel", "kind": "first-party", "role": "validated command descriptor catalog", "build_identity": "jcode-protocol", "reusable": true,
+      "purpose": "Describe an immutable validated command catalog and safe public help and callability projections.", "invariants": "Catalog construction rejects ambiguous spellings and invalid grammar; availability never authorizes effects and migration-only commands remain uncallable.",
+      "public_api": ["CommandCatalog", "CatalogError", "availability"], "tests": ["crates/jcode-protocol/src/command/tests.rs"], "registrations": [],
+      "outbound": [
+        {"target": "crates/jcode-protocol/src/command/contracts.rs", "kind": "static", "usage": "runtime", "evidence": "super reexported contract DTOs"},
+        {"target": "external: std", "kind": "static", "usage": "runtime", "evidence": "ordered map and set"}
+      ]
+    },
+    "crates/jcode-protocol/src/command/parse.rs": {
+      "owner": "phase01-command-kernel", "kind": "first-party", "role": "opt-in typed leading command grammar", "build_identity": "jcode-protocol", "reusable": true,
+      "purpose": "opt-in leading-command grammar with typed positional arguments.", "invariants": "Leading-command parsing is opt-in and never performs shell expansion.",
+      "public_api": ["ParsePolicy", "ParsedCommand", "ParseResult", "parse_command"], "tests": ["crates/jcode-protocol/src/command/tests.rs"], "registrations": [],
+      "outbound": [
+        {"target": "crates/jcode-protocol/src/command/contracts.rs", "kind": "static", "usage": "runtime", "evidence": "super reexported argument and invocation DTOs"},
+        {"target": "crates/jcode-protocol/src/command/catalog.rs", "kind": "static", "usage": "runtime", "evidence": "super reexported CommandCatalog"},
+        {"target": "external: std", "kind": "static", "usage": "runtime", "evidence": "ordered argument map"}
+      ]
+    },
+    "crates/jcode-protocol/src/command/event.rs": {
+      "owner": "phase01-command-kernel", "kind": "first-party", "role": "operation event replay validation", "build_identity": "jcode-protocol", "reusable": true,
+      "purpose": "Validate operation replay ordering, recovery snapshots, authority binding and terminal receipts.", "invariants": "Event cursors increase strictly; snapshots bind exact authority/operation/cursor and terminal results cannot repeat.",
+      "public_api": ["EventError", "OperationCursor", "validate_operation_snapshot"], "tests": ["crates/jcode-protocol/src/command/tests.rs"], "registrations": [],
+      "outbound": [{"target": "crates/jcode-protocol/src/command/contracts.rs", "kind": "static", "usage": "runtime", "evidence": "super reexported operation DTOs"}]
+    },
+    "crates/jcode-protocol/src/command/validate.rs": {
+      "owner": "phase01-command-kernel", "kind": "first-party", "role": "service authority admission", "build_identity": "jcode-protocol", "reusable": true,
+      "purpose": "pure invocation validation using a server-owned authorization snapshot.", "invariants": "Service-owned authorization context overrides client claims.",
+      "public_api": ["InvocationContext", "validate_invocation"], "tests": ["crates/jcode-protocol/src/command/tests.rs"], "registrations": [],
+      "outbound": [{"target": "crates/jcode-protocol/src/command/contracts.rs", "kind": "static", "usage": "runtime", "evidence": "super reexported invocation contracts"}]
+    }
+  }
+}

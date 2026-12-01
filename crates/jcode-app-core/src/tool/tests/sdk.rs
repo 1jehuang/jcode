@@ -96,6 +96,13 @@ fn ctx(session: &str) -> ToolContext {
         execution_mode: ToolExecutionMode::Direct,
     }
 }
+// Bounded: a denied callback never sends and the config keeps tx alive (hang under lock_test_env).
+async fn next_event(rx: &mut mpsc::UnboundedReceiver<ServerEvent>) -> ServerEvent {
+    tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .expect("callback was not dispatched")
+        .expect("callback channel closed")
+}
 struct Cleanup(String);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -200,7 +207,7 @@ async fn sdk_callbacks_owner_scoped_override_errors_and_disconnect() {
             name,
             input,
             session_id,
-        } = rx.recv().await.unwrap()
+        } = next_event(&mut rx).await
         else {
             panic!("expected callback")
         };
@@ -246,7 +253,7 @@ async fn sdk_callbacks_owner_scoped_override_errors_and_disconnect() {
     let run_registry = registry.clone();
     let task =
         tokio::spawn(async move { run_registry.execute("read", json!({}), ctx(session)).await });
-    rx.recv().await.unwrap();
+    next_event(&mut rx).await;
     drop(sdk::ConnectionGuard("callback-owner".into()));
     assert!(
         task.await
@@ -298,7 +305,7 @@ async fn sdk_disabled_batch_subcalls_and_cancel_cleanup() {
     assert!(rx.try_recv().is_err());
     let task =
         tokio::spawn(async move { registry.execute("callback", json!({}), ctx(session)).await });
-    let ServerEvent::ToolCall { call_id, .. } = rx.recv().await.unwrap() else {
+    let ServerEvent::ToolCall { call_id, .. } = next_event(&mut rx).await else {
         panic!("expected callback")
     };
     assert!(
@@ -326,7 +333,7 @@ fn sdk_inheritance_and_deferred_mcp_policy() {
     let (tx, _rx) = mpsc::unbounded_channel();
     set_session_tool_policy(
         session,
-        Some(HashSet::from(["read".into()])),
+        Some(HashSet::from(["read".into(), "mcp_call".into()])),
         HashSet::from(["read".into()]),
     );
     sdk::configure(
@@ -439,10 +446,7 @@ async fn sdk_nested_alias_and_deferred_mcp_use_callbacks() {
         let run_registry = registry.clone();
         let task =
             tokio::spawn(async move { run_registry.execute(surface, input, ctx(session)).await });
-        let event = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
-            .await
-            .expect("nested path must dispatch callback")
-            .unwrap();
+        let event = next_event(&mut rx).await;
         let ServerEvent::ToolCall {
             call_id,
             name,

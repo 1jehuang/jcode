@@ -1,0 +1,12 @@
+[
+  ["/help", [0]],
+  ["prefix /help", [7]],
+  [" /help", [1]],
+  ["/plan now /review", [0, 10]],
+  ["https://example.com /tmp/file /helper", []],
+  ["\\/help '/help' \"/help\" `/help`", []],
+  ["```\n/help\n```\n/plan", [14]],
+  ["é /help", [3]],
+  ["/help\t/review", [0, 6]],
+  ["x/help /help/file", []]
+]

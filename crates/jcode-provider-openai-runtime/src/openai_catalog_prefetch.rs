@@ -1,3 +1,7 @@
+//! Purpose: refresh runtime catalogs using one captured endpoint and credential route.
+//! Inbound: native OpenAI prefetch and explicit refresh.
+//! Outbound: endpoint-bound catalog HTTP, scoped persistence, and capability updates.
+
 use super::*;
 
 impl OpenAIProvider {
@@ -14,6 +18,7 @@ impl OpenAIProvider {
         // user with only an OPENAI_API_KEY loads an API-key-shaped credential
         // while the mode stays Auto; routing by mode would send that platform
         // key to the ChatGPT/Codex endpoint and get a 401.
+        let endpoint = self.api_base.clone();
         let account_label = self.resolved_account_label(AccountProviderKind::OpenAi);
         let (access_token, is_chatgpt_mode, credential_identity, scope) = {
             let creds = self.credentials.read().await;
@@ -21,7 +26,15 @@ impl OpenAIProvider {
                 creds.access_token.clone(),
                 Self::is_chatgpt_mode(&creds),
                 Self::catalog_credential_identity(&creds),
-                self.selected_catalog_scope_for(&creds),
+                if Self::is_chatgpt_mode(&creds) {
+                    self.selected_catalog_scope_for(&creds)
+                } else {
+                    jcode_base::provider::openai_catalog_scope_for_endpoint(
+                        false,
+                        &creds.access_token,
+                        &endpoint,
+                    )
+                },
             )
         };
         let catalog = if is_chatgpt_mode {
@@ -62,7 +75,11 @@ impl OpenAIProvider {
                 Err(err) => return Err(err),
             }
         } else {
-            jcode_base::provider::fetch_openai_api_key_model_catalog(&access_token).await?
+            jcode_base::provider::fetch_openai_api_key_model_catalog_at_endpoint(
+                &access_token,
+                &endpoint,
+            )
+            .await?
         };
         let current_credential_identity = {
             let credentials = self.credentials.read().await;
@@ -88,7 +105,11 @@ impl OpenAIProvider {
         self.revalidate_reasoning_effort();
         jcode_base::provider::persist_openai_model_catalog_for_scope(&scope, &catalog);
         if !catalog.context_limits.is_empty() {
-            jcode_base::provider::populate_context_limits(catalog.context_limits);
+            jcode_base::provider::populate_context_limits_for_scope(
+                "openai",
+                &scope,
+                catalog.context_limits,
+            );
         }
         if !catalog.available_models.is_empty() {
             jcode_base::provider::populate_account_models_for_scope(

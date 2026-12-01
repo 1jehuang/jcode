@@ -1,4 +1,6 @@
-//! Live model discovery and persistent catalog lifecycle.
+//! Purpose: discover native Anthropic models and preserve scoped last-good catalogs.
+//! Inbound: runtime prefetch, explicit refresh, and doctor discovery.
+//! Outbound: official Anthropic catalog HTTP only for official credentials/routes.
 
 use super::*;
 
@@ -13,6 +15,11 @@ impl AnthropicProvider {
         let oauth_scope = self.catalog_scope_for_route(true);
         let api_scope = self.catalog_scope_for_route(false);
         let (token, is_oauth) = self.get_access_token().await?;
+        if !is_oauth && self.direct_transport.api_url != API_URL {
+            anyhow::bail!(
+                "Live model discovery is unavailable for this Anthropic-compatible endpoint; configure its models explicitly"
+            );
+        }
         let scope = if is_oauth { oauth_scope } else { api_scope };
         if token.trim().is_empty() {
             anyhow::bail!("resolved an empty Anthropic access token");
@@ -26,7 +33,11 @@ impl AnthropicProvider {
         // exactly like the runtime's own prefetch.
         jcode_base::provider::persist_anthropic_model_catalog_for_scope(&scope, &catalog);
         if !catalog.context_limits.is_empty() {
-            jcode_base::provider::populate_context_limits(catalog.context_limits.clone());
+            jcode_base::provider::populate_context_limits_for_scope(
+                "claude",
+                &scope,
+                catalog.context_limits.clone(),
+            );
         }
         if !catalog.available_models.is_empty() {
             jcode_base::provider::populate_anthropic_models_for_scope(
@@ -88,6 +99,11 @@ impl AnthropicProvider {
         oauth: bool,
         scope: &str,
     ) -> Result<()> {
+        if !oauth && self.direct_transport.api_url != API_URL {
+            anyhow::bail!(
+                "Live model discovery is unavailable for this Anthropic-compatible endpoint; configure its models explicitly"
+            );
+        }
         let catalog = if oauth {
             let (token, _) = self.get_oauth_access_token().await?;
             match jcode_base::provider::fetch_anthropic_model_catalog_oauth(&token).await {
@@ -107,9 +123,67 @@ impl AnthropicProvider {
         };
         jcode_base::provider::persist_anthropic_model_catalog_for_scope(scope, &catalog);
         if !catalog.context_limits.is_empty() {
-            jcode_base::provider::populate_context_limits(catalog.context_limits);
+            jcode_base::provider::populate_context_limits_for_scope(
+                "claude",
+                scope,
+                catalog.context_limits,
+            );
         }
         jcode_base::provider::populate_anthropic_models_for_scope(scope, catalog.available_models);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn gateway_catalog_discovery_stops_before_http() {
+        let _lock = jcode_base::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let previous = std::env::var_os("JCODE_HOME");
+        jcode_base::env::set_var("JCODE_HOME", home.path());
+        struct RestoreHome(Option<std::ffi::OsString>);
+        impl Drop for RestoreHome {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(value) => jcode_base::env::set_var("JCODE_HOME", value),
+                    None => jcode_base::env::remove_var("JCODE_HOME"),
+                }
+            }
+        }
+        let _restore = RestoreHome(previous);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut provider = AnthropicProvider::new();
+        provider.direct_transport.api_url =
+            format!("http://{}/v1/messages", listener.local_addr().unwrap());
+        provider.profile_api_key = Some(Ok("fixture-gateway-key".to_string()));
+        *provider.credential_mode.write().await = AnthropicCredentialMode::ApiKey;
+        let scope = provider.catalog_scope_for_route(false);
+        let err = provider
+            .fetch_live_model_ids_for_doctor()
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Live model discovery is unavailable")
+        );
+        let err = provider
+            .refresh_model_catalog_for_route(false, &scope)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Live model discovery is unavailable")
+        );
+        // Both return our local error before the fixed official HTTP fetch is
+        // called. They also issue no request to the gateway.
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert!(jcode_base::provider::cached_anthropic_model_ids_for_scope(&scope).is_none());
     }
 }

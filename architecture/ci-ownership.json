@@ -1,0 +1,463 @@
+{
+  "files": {
+    ".github/workflows/architecture.yml": {
+      "build_identity": "github-actions",
+      "classification": "code",
+      "invariants": "Changed-file failures block CI; the full report remains visible while remediation is open.",
+      "kind": "first-party",
+      "language": "yaml",
+      "outbound": [
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "architecture/dependency-boundaries.json",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "architecture/extraction-decisions.json",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "architecture/module-ownership.json",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/architecture/check.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/test_architecture.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root reviewed CI action or tool invocation",
+          "kind": "static",
+          "target": "external: actions/checkout",
+          "usage": "build"
+        },
+        {
+          "evidence": "root reviewed CI action or tool invocation",
+          "kind": "static",
+          "target": "external: actions/upload-artifact",
+          "usage": "build"
+        },
+        {
+          "evidence": "root reviewed CI action or tool invocation",
+          "kind": "static",
+          "target": "external: git",
+          "usage": "build"
+        },
+        {
+          "evidence": "root reviewed CI action or tool invocation",
+          "kind": "static",
+          "target": "external: python3",
+          "usage": "build"
+        }
+      ],
+      "owner": "phase00-ci",
+      "public_api": [
+        "workflow triggers and required job conclusions"
+      ],
+      "purpose": "Enforce reviewed architecture for changed files and retain complete repository findings.",
+      "registrations": [
+        "GitHub Actions workflow"
+      ],
+      "reusable": true,
+      "role": "CI workflow orchestration",
+      "tests": [
+        "tests/test_ci_workflow_guards.py"
+      ]
+    },
+    ".github/workflows/ci.yml": {
+      "build_identity": "github-actions",
+      "classification": "code",
+      "invariants": "Required jobs retain failing statuses; main-push runs bind release authorization to an exact SHA.",
+      "kind": "first-party",
+      "language": "yaml",
+      "outbound": [
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": ".github/workflows/architecture.yml",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": ".github/scripts/run_with_timeout.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": ".github/scripts/verify_windows_install.ps1",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "Cargo.lock",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "Cargo.toml",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/build_linux_compat.sh",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/check_code_size_budget.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/check_dependency_boundaries.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/check_module_files.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/check_panic_budget.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/check_powershell_syntax.ps1",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/check_swallowed_error_budget.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/check_test_size_budget.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/check_warning_budget.sh",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/check_wildcard_reexport_budget.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/compose_before_after.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/generate_release_notes.sh",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/install_justrust_ci.sh",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/invoke_cargo_with_timeout.ps1",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/post_discord_release.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/quick-release.sh",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/security_preflight.sh",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/setup_friction_eval.sh",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/test_check_warning_budget.sh",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/test_compose_before_after.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/test_generate_release_notes.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/test_install_conversion.sh",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/test_post_discord_release.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/test_preview_release.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/test_quick_release.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/test_reconcile_preview_release.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/test_refresh_selfdev_discord.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/test_safety_budgets.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/test_sdk_package.sh",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/test_selfdev_release_highlights.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/test_version_sdk_release.mjs",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/test_windows_launcher_install.ps1",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "scripts/test_windows_setup_evaluation.ps1",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "sdk/typescript/package.json",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "tests/test_bash_platform_guards.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "tests/test_ci_workflow_guards.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "tests/test_install_justrust_ci.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "tests/test_install_justrust_hosted_ci.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "tests/test_package_preview_linux_hosted.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "tests/test_preview_linux_hosted.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "tests/test_public_release_builds.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "tests/test_release_ci.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "tests/test_selfdev_linux_workflow.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "tests/test_verify_public_release.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root full workflow review and explicit direct invocation header",
+          "kind": "static",
+          "target": "tests/test_watch_release_run.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "root reviewed CI action or tool invocation",
+          "kind": "static",
+          "target": "external: actions",
+          "usage": "build"
+        },
+        {
+          "evidence": "root reviewed CI action or tool invocation",
+          "kind": "static",
+          "target": "external: dtolnay",
+          "usage": "build"
+        },
+        {
+          "evidence": "root reviewed CI action or tool invocation",
+          "kind": "static",
+          "target": "external: ilammy",
+          "usage": "build"
+        },
+        {
+          "evidence": "root reviewed CI action or tool invocation",
+          "kind": "static",
+          "target": "external: mozilla-actions",
+          "usage": "build"
+        },
+        {
+          "evidence": "root reviewed CI action or tool invocation",
+          "kind": "static",
+          "target": "external: Swatinem",
+          "usage": "build"
+        },
+        {
+          "evidence": "root reviewed CI action or tool invocation",
+          "kind": "static",
+          "target": "external: cargo",
+          "usage": "build"
+        },
+        {
+          "evidence": "root reviewed CI action or tool invocation",
+          "kind": "static",
+          "target": "external: node",
+          "usage": "build"
+        },
+        {
+          "evidence": "root reviewed CI action or tool invocation",
+          "kind": "static",
+          "target": "external: npm",
+          "usage": "build"
+        },
+        {
+          "evidence": "root reviewed CI action or tool invocation",
+          "kind": "static",
+          "target": "external: python3",
+          "usage": "build"
+        },
+        {
+          "evidence": "root reviewed CI action or tool invocation",
+          "kind": "static",
+          "target": "external: PowerShell",
+          "usage": "build"
+        }
+      ],
+      "owner": "phase00-ci",
+      "public_api": [
+        "workflow triggers and required job conclusions"
+      ],
+      "purpose": "Validate release source, supported platform builds, SDKs, installers, and architecture.",
+      "registrations": [
+        "GitHub Actions workflow"
+      ],
+      "reusable": false,
+      "role": "CI workflow orchestration",
+      "tests": [
+        "tests/test_ci_workflow_guards.py"
+      ]
+    }
+  },
+  "version": 1
+}
