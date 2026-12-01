@@ -602,3 +602,95 @@ fn account_usage_maps_to_usage_windows() {
     );
     assert!(account_usage(&ServerEvent::Done { id: 1 }).is_none());
 }
+
+impl Fixture {
+    /// The between-turn reader that session/new starts.
+    fn read_between_turns(&self) {
+        self.runtime.spawn_idle_events(self.session.clone());
+    }
+}
+
+#[tokio::test]
+async fn steer_gets_its_reply_and_one_update_while_the_idle_reader_runs() {
+    let mut fx = Fixture::new(&["steer"]).await;
+    fx.read_between_turns();
+    fx.prompt_and_steer().await;
+    fx.event(json!({"type":"soft_interrupt_injected","content":"also X","point":"C","client_ids":["s1"]}))
+        .await;
+    assert_eq!(steer_update(&fx.out().await), ("injected", Some("C")));
+    fx.event(json!({"type":"done","id":1})).await;
+    assert_eq!(fx.out().await["result"]["stopReason"], "end_turn");
+    // The idle reader takes over; the delivered steer is never reported again.
+    fx.event(json!({"type":"soft_interrupt_injected","content":"also X","point":"C","client_ids":["s1"]}))
+        .await;
+    fx.event(json!({"type":"text_delta","text":"after"})).await;
+    assert_eq!(
+        fx.out().await["params"]["update"]["content"]["text"],
+        "after"
+    );
+}
+
+#[tokio::test]
+async fn steer_landing_after_its_prompt_failed_is_reported_between_turns() {
+    let mut fx = Fixture::new(&["steer"]).await;
+    fx.read_between_turns();
+    fx.prompt_and_steer().await;
+    // The prompt stops reading on a broken frame; its steer is still queued.
+    fx.events.write_all(b"not json\n").await.unwrap();
+    assert!(fx.out().await.get("error").is_some());
+    fx.event(json!({"type":"soft_interrupt_injected","content":"also X","point":"D","client_ids":["s1"]}))
+        .await;
+    assert_eq!(steer_update(&fx.out().await), ("injected", Some("D")));
+}
+
+#[tokio::test]
+async fn subagent_and_background_notes_flow_between_turns() {
+    let mut fx = Fixture::new(&["subagents", "background_tasks"]).await;
+    fx.read_between_turns();
+    let started = "**Background task started** `bg1` · `shell: sleep probe`";
+    fx.event(json!({"type":"notification","from_session":"jcode",
+        "notification_type":{"kind":"message","scope":"background"},"message":started}))
+        .await;
+    let task = fx.out().await;
+    assert_eq!(task["method"], "_jcode/background_task");
+    assert_eq!(task["params"]["taskId"], "bg1");
+
+    // Claude Code names it `Agent`; the mapper and the subagent note agree on the id.
+    fx.event(json!({"type":"tool_start","id":"toolu_7","name":"Agent"}))
+        .await;
+    let call = fx.out().await;
+    assert_eq!(call["params"]["update"]["sessionUpdate"], "tool_call");
+    assert_eq!(call["params"]["update"]["title"], "Running subagent");
+    fx.event(json!({"type":"tool_input","id":"toolu_7","delta":r#"{"description":"Explore auth","prompt":"find login"}"#}))
+        .await;
+    fx.out().await;
+    fx.event(json!({"type":"tool_exec","id":"toolu_7","name":"Agent"}))
+        .await;
+    let subagent = fx.out().await;
+    assert_eq!(subagent["method"], "_jcode/subagent");
+    assert_eq!(subagent["params"]["status"], "running");
+    assert_eq!(
+        subagent["params"]["parentToolCallId"],
+        call["params"]["update"]["toolCallId"]
+    );
+}
+
+#[test]
+fn subagent_tool_names_match_the_event_mapper_ignoring_case() {
+    let ext = SessionExt::default();
+    for name in ["task", "AGENT", "Subagent"] {
+        let id = format!("call-{name}");
+        let start = ServerEvent::ToolStart {
+            id: id.clone(),
+            name: name.into(),
+        };
+        let mut mapper = EventMapper::new("parent".into(), AcpProfile::Standard);
+        assert_eq!(mapper.map_event(start.clone())[0]["toolCallId"], id);
+        ext.observe("parent", &start);
+        let exec = ServerEvent::ToolExec {
+            id: id.clone(),
+            name: name.into(),
+        };
+        assert_eq!(ext.observe("parent", &exec)[0].2["parentToolCallId"], id);
+    }
+}

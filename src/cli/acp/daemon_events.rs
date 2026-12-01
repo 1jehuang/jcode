@@ -26,6 +26,10 @@ impl AcpRuntime {
         event: ServerEvent,
     ) -> Result<()> {
         let id = &session.session_id;
+        // `_jcode/*` notes ride the same path, so they also flow between turns.
+        self.write_ext_notes(session.ext.observe(id, &event))
+            .await?;
+        self.report_injected_steers(session, &event).await?;
         match event {
             ServerEvent::TokenUsage {
                 input,

@@ -22,7 +22,14 @@ const EXTENSIONS: [&str; 4] = [STEER, SUBAGENTS, BACKGROUND_TASKS, USAGE];
 const VERSION: u64 = 1;
 
 /// Tool names whose call runs a subagent: jcode's `/subagent` and Claude Code's Task/Agent.
+/// Matched ignoring case, like the event mapper's tool kinds, so both name the same call.
 const SUBAGENT_TOOLS: [&str; 3] = ["subagent", "Task", "Agent"];
+
+fn is_subagent_tool(name: &str) -> bool {
+    SUBAGENT_TOOLS
+        .iter()
+        .any(|tool| tool.eq_ignore_ascii_case(name))
+}
 
 /// Announce the extension under `agentCapabilities._meta.jcode`, next to any
 /// profile metadata already there.
@@ -97,7 +104,7 @@ impl SessionExt {
     pub(super) fn observe(&self, session_id: &str, event: &ServerEvent) -> Vec<Note> {
         let mut observer = self.observer.lock().unwrap_or_else(|e| e.into_inner());
         match event {
-            ServerEvent::ToolStart { id, name } if SUBAGENT_TOOLS.contains(&name.as_str()) => {
+            ServerEvent::ToolStart { id, name } if is_subagent_tool(name) => {
                 observer
                     .tools
                     .insert(id.clone(), (name.clone(), String::new()));
@@ -539,6 +546,36 @@ impl AcpRuntime {
         session.ext.steer.lock().await.turns.contains(&id)
     }
 
+    /// Report steers the daemon injected. Called from the shared event path
+    /// (`forward_daemon_event`), so a steer that lands after its prompt ended
+    /// still gets its one `_jcode/steer_update`.
+    pub(super) async fn report_injected_steers(
+        &self,
+        session: &DaemonSession,
+        event: &ServerEvent,
+    ) -> Result<()> {
+        let ServerEvent::SoftInterruptInjected {
+            client_ids, point, ..
+        } = event
+        else {
+            return Ok(());
+        };
+        let mut state = session.ext.steer.lock().await;
+        for client_id in client_ids {
+            let Some(index) = state.pending.iter().position(|s| &s.client_id == client_id) else {
+                continue;
+            };
+            let steer = state.pending.remove(index);
+            // An idle daemon starts a new turn from a late steer; this prompt owns it.
+            if point == "turn_start" && state.open {
+                state.turns.push(steer.request_id);
+            }
+            self.write_steer_update(session, &steer, "injected", Some(point))
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Track steer delivery. Returns true when the prompt may finish: every
     /// owned turn is done and no steer is still undelivered.
     pub(super) async fn observe_steering(
@@ -548,24 +585,6 @@ impl AcpRuntime {
     ) -> Result<bool> {
         let mut state = session.ext.steer.lock().await;
         match event {
-            ServerEvent::SoftInterruptInjected {
-                client_ids, point, ..
-            } => {
-                for client_id in client_ids {
-                    let Some(index) = state.pending.iter().position(|s| &s.client_id == client_id)
-                    else {
-                        continue;
-                    };
-                    let steer = state.pending.remove(index);
-                    // An idle daemon starts a new turn from a late steer; this prompt owns it.
-                    if point == "turn_start" {
-                        state.turns.push(steer.request_id);
-                    }
-                    self.write_steer_update(session, &steer, "injected", Some(point))
-                        .await?;
-                }
-                return Ok(false);
-            }
             ServerEvent::Done { id } => {
                 state.turns.retain(|turn| turn != id);
             }

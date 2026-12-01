@@ -131,9 +131,8 @@ impl AcpRuntime {
                 self.write_jcode_extension_event(&session.session_id, &event)
                     .await?;
             }
-            self.write_ext_notes(session.ext.observe(&session.session_id, &event))
-                .await?;
-            // Done ends the prompt only once steers are delivered (jcode_ext.rs).
+            // Done ends the prompt only once steers are delivered (jcode_ext.rs);
+            // their notes and injections go out through forward_daemon_event.
             if self.observe_steering(&session, &event).await? {
                 break;
             }
