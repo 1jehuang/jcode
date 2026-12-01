@@ -1,9 +1,14 @@
 //! Purpose: Describe connection identity and lifecycle without storing credential values.
 //! Invariants: Opaque references confer no authority and are never resolved by this module.
 //! Outbound module/file tree:
-//! connection.rs -> external: serde, std
+//! crates/jcode-protocol/src/services/connection.rs
+//! ├── external: serde [runtime]
+//! └── external: std [runtime]
 //! Inbound consuming file tree:
-//! connection.rs <- services/{mod,capability,continuation,tests}.rs
+//! crates/jcode-protocol/src/services/connection.rs
+//! ├── crates/jcode-protocol/src/services/capability.rs
+//! ├── crates/jcode-protocol/src/services/mod.rs
+//! └── crates/jcode-protocol/src/services/tests.rs
 
 use serde::{Deserialize, Serialize};
 

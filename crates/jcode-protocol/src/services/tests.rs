@@ -1,7 +1,11 @@
-//! Purpose: Focused invariants for C1 connection and continuation wire contracts.
-//! Invariants: Tests reject secret-like debug output, unsupported/supported ambiguity and stale bindings.
+//! Purpose: Exercise secret redaction, capability truthfulness and continuation binding invariants.
+//! Invariants: Tests reject secret-like debug output, unsupported and supported ambiguity, and stale bindings.
 //! Outbound module/file tree:
-//! tests.rs -> services/{capability,connection,continuation,desktop}.rs
+//! crates/jcode-protocol/src/services/tests.rs
+//! ├── crates/jcode-protocol/src/services/capability.rs
+//! ├── crates/jcode-protocol/src/services/connection.rs
+//! ├── crates/jcode-protocol/src/services/continuation.rs
+//! └── crates/jcode-protocol/src/services/desktop.rs
 
 use super::*;
 

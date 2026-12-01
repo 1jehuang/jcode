@@ -9,7 +9,6 @@
 //! ├── crates/jcode-protocol/src/auth_identity.rs
 //! ├── crates/jcode-protocol/src/comm_format.rs
 //! ├── crates/jcode-protocol/src/command/mod.rs
-//! ├── crates/jcode-protocol/src/services/mod.rs
 //! ├── crates/jcode-protocol/src/history.rs
 //! ├── crates/jcode-protocol/src/notifications.rs
 //! ├── crates/jcode-protocol/src/plan_status.rs
@@ -17,6 +16,7 @@
 //! ├── crates/jcode-protocol/src/protocol_memory.rs
 //! ├── crates/jcode-protocol/src/protocol_tests.rs
 //! ├── crates/jcode-protocol/src/screen.rs
+//! ├── crates/jcode-protocol/src/services/mod.rs
 //! ├── crates/jcode-protocol/src/swarm_status.rs
 //! ├── crates/jcode-protocol/src/transport.rs
 //! ├── crates/jcode-protocol/src/wire.rs

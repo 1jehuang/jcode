@@ -1,9 +1,12 @@
 //! Purpose: Bind remote continuation requests to audience, revision and one-time redemption state.
-//! Invariants: Tickets are not bearer credentials, never contain secrets, and stale/expired epochs cannot execute.
+//! Invariants: Tickets are not bearer credentials, never contain secrets, and stale or expired epochs cannot execute.
 //! Outbound module/file tree:
-//! continuation.rs -> external: serde, std
+//! crates/jcode-protocol/src/services/continuation.rs
+//! └── external: serde [runtime]
 //! Inbound consuming file tree:
-//! continuation.rs <- services/{mod,desktop,tests}.rs
+//! crates/jcode-protocol/src/services/continuation.rs
+//! ├── crates/jcode-protocol/src/services/mod.rs
+//! └── crates/jcode-protocol/src/services/tests.rs
 
 use serde::{Deserialize, Serialize};
 

@@ -1,9 +1,12 @@
 //! Purpose: Separate Desktop process launch acknowledgement from daemon and session attachment.
 //! Invariants: Accepted launch does not claim connection or session attachment; each state is explicit.
 //! Outbound module/file tree:
-//! desktop.rs -> external: serde, std
+//! crates/jcode-protocol/src/services/desktop.rs
+//! └── external: serde [runtime]
 //! Inbound consuming file tree:
-//! desktop.rs <- services/{mod,tests}.rs
+//! crates/jcode-protocol/src/services/desktop.rs
+//! ├── crates/jcode-protocol/src/services/mod.rs
+//! └── crates/jcode-protocol/src/services/tests.rs
 
 use serde::{Deserialize, Serialize};
 

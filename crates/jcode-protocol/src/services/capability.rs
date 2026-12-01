@@ -1,9 +1,13 @@
-//! Purpose: Capability availability contracts with truthful unsupported and offline states.
-//! Invariants: `supported` is authoritative only with a source; unavailable reasons never imply a fallback.
+//! Purpose: Describe capability availability with truthful unsupported and offline states.
+//! Invariants: Supported is authoritative only with a source; unavailable reasons never imply a fallback.
 //! Outbound module/file tree:
-//! capability.rs -> external: serde, std
+//! crates/jcode-protocol/src/services/capability.rs
+//! ├── crates/jcode-protocol/src/services/connection.rs
+//! └── external: serde [runtime]
 //! Inbound consuming file tree:
-//! capability.rs <- services/{mod,tests}.rs
+//! crates/jcode-protocol/src/services/capability.rs
+//! ├── crates/jcode-protocol/src/services/mod.rs
+//! └── crates/jcode-protocol/src/services/tests.rs
 
 use super::connection::ConnectionRef;
 use serde::{Deserialize, Serialize};
