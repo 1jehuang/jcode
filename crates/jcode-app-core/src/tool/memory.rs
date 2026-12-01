@@ -331,9 +331,16 @@ impl Tool for MemoryTool {
                 } else {
                     let mut out = format!("Memories ({}):\n\n", all.len());
                     for e in all {
+                        // Tags ride along so optimization passes can copy
+                        // them onto replacements (same category and tags rule).
+                        let tags = if e.tags.is_empty() {
+                            String::new()
+                        } else {
+                            format!("  tags: {}\n", e.tags.join(", "))
+                        };
                         out.push_str(&format!(
-                            "- [{}] {}\n  id: {}\n\n",
-                            e.category, e.content, e.id
+                            "- [{}] {}\n  id: {}\n{}\n",
+                            e.category, e.content, e.id, tags
                         ));
                     }
                     Ok(ToolOutput::new(out))
@@ -597,6 +604,36 @@ mod tests {
             .await
             .unwrap();
         assert!(empty.output.starts_with("No memories found"));
+    }
+
+    #[tokio::test]
+    async fn local_memory_list_shows_tags() {
+        let _guard = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _env = OfflineEnv::new(home.path());
+        let project = tempfile::tempdir().unwrap();
+        let tool = MemoryTool::new();
+        let ctx = || test_ctx(Some(project.path().to_path_buf()));
+        let remembered = tool
+            .execute(
+                json!({"action":"remember", "content":"local-probe tagged fact", "scope":"global", "tags":["rust", "ci"]}),
+                ctx(),
+            )
+            .await
+            .unwrap()
+            .output;
+        assert!(remembered.contains("local-probe tagged fact"));
+        let listed = tool
+            .execute(json!({"action":"list", "scope":"global"}), ctx())
+            .await
+            .unwrap()
+            .output;
+        // The list must surface tags so optimization passes can copy them
+        // onto replacements (same category and tags rule).
+        assert!(
+            listed.contains("tags: rust, ci"),
+            "list output should include tags: {listed}"
+        );
     }
 
     #[tokio::test]

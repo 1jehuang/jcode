@@ -151,6 +151,14 @@ pub(super) fn queue_memory_optimize_turn(
     display_notice: String,
 ) {
     let prompt = crate::memory_optimize::optimize_prompt();
+    // A remote client must never set `pending_turn`: only the local run loop
+    // consumes it, so a remote pass would freeze in "Sending" forever. The
+    // staging helper queues the turn for `process_remote_followups`, the
+    // remote loop's dispatcher.
+    if super::remote::stage_turn_for_remote_tick_loop(app, &prompt) {
+        app.set_status_notice(&status_notice);
+        return;
+    }
     if app.is_processing {
         super::commands_improve::interrupt_and_queue_synthetic_message(
             app,
