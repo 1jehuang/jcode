@@ -58,13 +58,12 @@ fn cloud_overview_reflows_when_memory_rows_arrive_in_short_viewport() {
             .iter()
             .any(|p| p.kind == WidgetKind::CloudDirectories)
     );
-    // Memory previews arrive asynchronously and grow the Overview's rows.
-    data.memory_items = (0..4)
-        .map(|i| MemoryRow {
-            preview: format!("memory note {i}"),
-            scope: MemoryScope::Project,
-        })
-        .collect();
+    // The memory counts row arrives asynchronously and grows the Overview
+    // by one row.
+    data.memory_items = vec![MemoryRow {
+        preview: "4".into(),
+        scope: MemoryScope::Project,
+    }];
     // Reproduce the regression: ordinary anchoring cannot grow into the cloud
     // card above it or past the messages viewport below it.
     let blocked = calculate_placements_anchored(area, &margins, &data, true, &initial.anchors);
@@ -92,7 +91,7 @@ fn cloud_overview_reflows_when_memory_rows_arrive_in_short_viewport() {
         .find(|p| p.kind == WidgetKind::Overview)
         .unwrap();
     assert!(overview.rect.height > before.rect.height);
-    assert_eq!(overview.rect.height, 9);
+    assert_eq!(overview.rect.height, 6);
     let cloud = repaired
         .visible
         .iter()
@@ -100,7 +99,7 @@ fn cloud_overview_reflows_when_memory_rows_arrive_in_short_viewport() {
         .unwrap();
     // The repack keeps the cloud rail shared: compact CloudVm beside the
     // directories card, both below the grown Overview.
-    assert_eq!(cloud.rect.height, 7);
+    assert_eq!(cloud.rect.height, 10);
     assert!(
         repaired
             .visible
@@ -116,7 +115,7 @@ fn cloud_overview_reflows_when_memory_rows_arrive_in_short_viewport() {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
-    for expected in ["memory note 0", "memory note 3", "Cloud: Ready"] {
+    for expected in ["4 project", "Cloud: Ready"] {
         assert!(visible.contains(expected), "missing {expected}: {visible}");
     }
     // Once sized, the next frame keeps stable resident positions.
