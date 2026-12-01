@@ -3,9 +3,10 @@ use super::usage_render::render_usage_compact;
 use super::{
     BackgroundInfo, CacheHitInfo, CacheMissAttribution, GraphEdge, GraphNode, InfoWidgetData,
     Margins, MemoryActivity, MemoryEvent, MemoryEventKind, MemoryInfo, MemoryState, PipelineState,
-    StepStatus, SwarmInfo, UsageInfo, UsageProvider, WidgetKind, calculate_placements,
+    StepStatus, SwarmInfo, TodoRow, UsageInfo, UsageProvider, WidgetKind, calculate_placements,
     calculate_widget_height, effective_prompt_tokens, occasional_status_tip,
-    render_kv_cache_widget, render_memory_widget, render_model_widget, render_usage_widget,
+    render_kv_cache_widget, render_memory_widget, render_model_widget, render_todo_list,
+    render_usage_widget,
 };
 use crate::protocol::SwarmMemberStatus;
 use ratatui::layout::Rect;
@@ -153,7 +154,7 @@ fn assert_usage_limit_warning(usage: UsageInfo) {
             ..data.clone()
         };
         let expanded = render_usage_widget(&data, Rect::new(0, 0, 40, 4));
-        let compact = render_usage_compact(&usage, 40, display_used);
+        let compact = render_usage_compact(&usage, 40, display_used, None);
         let overview = super::render_sections(&data, Rect::new(0, 0, 40, 10), super::now_secs());
         for text in [
             lines_text(&expanded.all_lines()),
@@ -189,7 +190,7 @@ fn cost_based_usage_widgets_show_price_and_tokens() {
     assert!(expanded_text.contains("$0.0123"));
     assert!(expanded_text.contains("12.3K in + 678 out"));
 
-    let compact_text = lines_text(&render_usage_compact(&usage, 40, false));
+    let compact_text = lines_text(&render_usage_compact(&usage, 40, false, None));
     assert!(compact_text.contains("$0.0123"));
     assert!(compact_text.contains("12.3K in + 678 out"));
 }
@@ -2599,4 +2600,111 @@ fn overview_swarm_agent_names_rows_render_names_and_cap() {
         ..Default::default()
     };
     assert!(!none.has_data_for(WidgetKind::Overview));
+}
+
+#[test]
+fn overview_todo_list_orders_active_first_and_overflows_completed() {
+    let todo = |content: &str, status: &str, blocked: bool| TodoRow {
+        content: content.to_string(),
+        status: status.to_string(),
+        blocked,
+    };
+    // Eight items: two completed, one blocked, one in-progress, four pending.
+    // The cap is six rows plus one `+N more`, so the completed items must be
+    // the ones pushed into the overflow row.
+    let mut items = vec![
+        todo("done-early", "completed", false),
+        todo("pending-1", "pending", false),
+        todo("done-late", "completed", false),
+        todo("doing", "in_progress", false),
+        todo("blocked", "pending", true),
+        todo("pending-2", "pending", false),
+        todo("pending-3", "pending", false),
+        todo("pending-4", "pending", false),
+    ];
+    let data = InfoWidgetData {
+        todos_items: items.clone(),
+        ..Default::default()
+    };
+    let text = lines_text_concat(&render_todo_list(&data, 40));
+    let lines: Vec<&str> = text.split('\n').collect();
+    assert_eq!(lines.len(), 7, "six rows plus overflow: {text}");
+    assert!(lines[0].contains("blocked"), "{text}");
+    assert!(lines[1].contains("doing"), "{text}");
+    for line in &lines[..6] {
+        assert!(
+            !line.contains("done-"),
+            "completed leaked into visible rows: {text}"
+        );
+    }
+    assert!(lines[6].contains("+2 more"), "{text}");
+    // Stable within a rank: original order preserved among same-status items.
+    items.reverse();
+    let data = InfoWidgetData {
+        todos_items: items,
+        ..Default::default()
+    };
+    let reversed = lines_text_concat(&render_todo_list(&data, 40));
+    let reversed_lines: Vec<&str> = reversed.split('\n').collect();
+    assert!(reversed_lines[0].contains("blocked"), "{reversed}");
+    assert!(reversed_lines[1].contains("doing"), "{reversed}");
+}
+
+#[test]
+fn cost_based_usage_row_carries_session_tokens_and_tok_s_without_a_spend_row() {
+    // Cost-based usage row already renders cost + tokens in/out; the session
+    // avg tok/s rides the same row, and the Overview drops its separate spend
+    // row so the tokens fields appear exactly once.
+    let info = UsageInfo {
+        provider: UsageProvider::CostBased,
+        input_tokens: 12_000,
+        output_tokens: 3_400,
+        total_cost: 0.0421,
+        available: true,
+        ..Default::default()
+    };
+    let lines = render_usage_compact(&info, 60, false, Some(42.0));
+    assert_eq!(lines.len(), 1);
+    let text = lines_text_concat(&lines);
+    assert!(
+        text.contains("$0.0421 · 12.0K in + 3.4K out · 42 avg tok/s"),
+        "{text}"
+    );
+    assert!(unicode_width::UnicodeWidthStr::width(text.as_str()) <= 60);
+
+    // Narrow width: the tok/s suffix drops instead of wrapping mid-word.
+    let narrow = render_usage_compact(&info, 30, false, Some(42.0));
+    assert_eq!(narrow.len(), 1);
+    let narrow_text = lines_text_concat(&narrow);
+    assert!(
+        narrow_text.contains("$0.0421 · 12.0K in + 3.4K out"),
+        "{narrow_text}"
+    );
+    assert!(!narrow_text.contains("tok/s"), "{narrow_text}");
+
+    // And the Overview height/render agree: the spend row reserves nothing
+    // when the cost-based usage row carries the facts.
+    let data = InfoWidgetData {
+        usage_info: Some(info),
+        session_input_tokens: Some(12_000),
+        session_output_tokens: Some(3_400),
+        avg_tokens_per_second: Some(42.0),
+        ..Default::default()
+    };
+    assert!(crate::tui::info_widget_overview::usage_carries_session_spend(&data));
+    assert_eq!(
+        crate::tui::info_widget_overview::compact_session_usage_height(&data),
+        0
+    );
+
+    // Without usage info the spend row still renders on its own.
+    let fallback = InfoWidgetData {
+        session_input_tokens: Some(12_000),
+        session_output_tokens: Some(3_400),
+        ..Default::default()
+    };
+    assert_eq!(
+        crate::tui::info_widget_overview::compact_session_usage_height(&fallback),
+        1
+    );
 }

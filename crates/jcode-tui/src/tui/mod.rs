@@ -50,7 +50,7 @@ mod text_filter;
 mod focus_carryover;
 pub mod info_widget;
 mod info_widget_layout;
-mod info_widget_overview;
+pub(crate) mod info_widget_overview;
 mod info_widget_settle;
 pub mod info_widget_stability;
 pub mod keybind;
