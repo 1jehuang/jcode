@@ -855,6 +855,7 @@ pub(super) async fn handle_bus_event(
     match bus_event {
         Ok(BusEvent::UsageReport(results)) => {
             app.handle_usage_report(results);
+            let _ = remote.request_account_usage_now().await;
             true
         }
         Ok(BusEvent::ClipboardPasteCompleted(result)) => {

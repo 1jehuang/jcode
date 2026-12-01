@@ -858,8 +858,13 @@ impl RemoteConnection {
         if !account_usage_poll_due(self.last_account_usage_poll, now, interval) {
             return Ok(());
         }
+        self.request_account_usage_now().await
+    }
+
+    /// Immediately request account quotas from the daemon (e.g. after `/usage`).
+    pub async fn request_account_usage_now(&mut self) -> Result<()> {
         // Throttle failed sends too, so a slow connection cannot flood retries.
-        self.last_account_usage_poll = Some(now);
+        self.last_account_usage_poll = Some(Instant::now());
         let id = self.next_request_id;
         self.next_request_id += 1;
         self.send_request(Request::AccountUsage { id }).await
