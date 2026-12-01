@@ -932,7 +932,11 @@ impl Agent {
     /// list. The cached tool list never changes. Each tool is announced once.
     pub(crate) async fn announce_late_mcp_tools(&mut self) {
         self.announce_mcp_server_problems().await;
-        if self.mcp_tools_mode == crate::config::McpToolsMode::Eager {
+        // A provider that runs its own tool loop (Claude Code) never offers
+        // `mcp_search`/`mcp_call`, so a reminder naming them would mislead.
+        if self.mcp_tools_mode == crate::config::McpToolsMode::Eager
+            || self.provider.handles_tools_internally()
+        {
             return;
         }
         self.seed_announced_mcp_tools_from_transcript();
