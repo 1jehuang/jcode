@@ -206,6 +206,9 @@ pub fn register_session_worker(
 /// Attach a reverse-connected stream (for example, an upgraded TCP/WebSocket
 /// connection from a local machine behind NAT) as the execution worker for
 /// `session_id`.
+///
+/// Resolves when the attached stream closes, so callers can release any
+/// per-connection bookkeeping at that point.
 pub async fn attach_session_worker_stream<R, W>(
     session_id: impl Into<String>,
     reader: R,
