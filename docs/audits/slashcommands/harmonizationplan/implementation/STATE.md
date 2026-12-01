@@ -17,13 +17,17 @@ Only root stages, commits and pushes. All workers share this checkout. Preserve 
 | A1 artifact ports | `40ae36f0f1` | Artifact port test passed; no ACL enforcement, hosted storage or publication |
 | C1 connection services | `40ae36f0f1` | Four protocol service tests passed; no credential resolver, hosted adapter or companion consumer |
 | U1 provider ports | `e93bbd45c1` | Three provider fixture tests passed; no provider/account runtime or live API |
+| Daemon session metadata | `51d4dc47a2` | 3 real-socket and 5 service tests; same-UID peer check, Windows disabled, `durable: false` receipts |
+| P2 guard, S2 lookup/export, E2 activation runtime, WD/WR worker store, M0 ledger | `9bb0070f24` | 33 app-core, 5 extension, 17 workflow-store and 5 socket tests passed; 25 architecture tests. Not wired to clients. Three app-core tests from `ebc6d60a60` fail (2 Agent-drop policy, 1 SDK nested callback) and the SDK test group hangs |
 
 | Lane | Worker | Exclusive scope |
 | --- | --- | --- |
-| Session S2 | `session_poodle_1796059825488_44348de64e93f93e` | Session service/source files and focused tests. No kernel/protocol, policy or extension files |
-| Policy P2 | `session_hare_1796059837712_0e9376c45c5e0ff1` | Policy source and narrow existing policy call sites/tests. No session/kernel/extension files |
-| Extension E2 | `session_vole_1796059849279_1c13f4966242ffdf` | Extension/guidance/import runtime and focused tests. No policy internals/session/kernel files |
-| Root | current coordinator | K2 command contracts, operation recovery, metadata, shared integration, Cargo queue, commits/push and canonical state |
+| P2 completion | `session_dromedary_1796113774226_1c5a75f844795684` | Fix the 3 failing tests (root decisions: keep fail-closed drop and attenuating successors; SDK custom callbacks pass their own owner's `enabled` overlay), the SDK test hang, then wire the one-use grant store into admission |
+| WR adapter | `session_hog_1796113785661_43253140628bf03b` | App-core workflow adapter; ambient scheduler as first consumer; one Cargo.toml path dependency |
+| E2 native sources | `session_kitten_1796113794474_fbd3e1c1aa4edbb8` | Native skills through extension_runtime generations; vendor tool-name mapping; MCP prompts if time remains |
+| S2 compaction | `session_poodle_1796113802518_69feb8d9d2427f9e` | S2 task 6: typed compaction and request-budget service |
+| U2 auth | `session_hare_1796113811410_88243646c678a6b5` | U2 task 6: transactional login/logout/account control with isolated credential fixtures |
+| Root | `kitten` | Manifests, ledger, extraction decisions, `jcode-base/src/lib.rs`, `tool/mod.rs` hash, Cargo queue, commits |
 
 Workers may inspect/edit but must not run Cargo, stage, commit, push or spawn workers without root authorization. Root must await all workers before handback.
 
