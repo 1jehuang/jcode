@@ -66,6 +66,15 @@ pub(super) fn request_after_auth_change(id: u64, tx: mpsc::UnboundedSender<Serve
     request_with_refresh(id, tx, true);
 }
 
+/// Force a daemon-side account usage refresh and startup-snapshot update when
+/// usage changed without a direct client `AccountUsage` request (e.g. an SSH
+/// remote banked reset).
+pub(super) fn refresh_in_background() {
+    tokio::spawn(async move {
+        let _ = snapshot_with(STATE.get_or_init(Mutex::default), fetch, true).await;
+    });
+}
+
 fn request_with_refresh(id: u64, tx: mpsc::UnboundedSender<ServerEvent>, force: bool) {
     tokio::spawn(async move {
         let snapshot = snapshot_with(STATE.get_or_init(Mutex::default), fetch, force).await;

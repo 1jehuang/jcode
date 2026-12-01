@@ -1228,6 +1228,9 @@ pub(super) async fn handle_invalidate_openai_usage(
     // prompt cannot be rejected by the pre-reset quota cooldown.
     crate::usage::invalidate_openai_usage_reset_state(account_label.as_deref()).await;
     let _ = client_event_tx.send(ServerEvent::Done { id });
+    // Push a fresh AccountUsage snapshot (and update the startup snapshot) so
+    // the Account router UI reflects the redeemed banked reset immediately.
+    super::account_usage::request_after_auth_change(0, client_event_tx.clone());
 }
 
 pub(super) async fn handle_invalidate_anthropic_usage(
@@ -1238,6 +1241,7 @@ pub(super) async fn handle_invalidate_anthropic_usage(
     // Local cache and cooldown state only, so retries cannot spend a reset.
     crate::usage::invalidate_anthropic_usage_reset_state(account_label.as_deref());
     let _ = client_event_tx.send(ServerEvent::Done { id });
+    super::account_usage::request_after_auth_change(0, client_event_tx.clone());
 }
 
 fn account_switch_selection(
