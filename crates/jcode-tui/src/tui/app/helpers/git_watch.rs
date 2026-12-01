@@ -29,6 +29,8 @@ pub(super) fn is_healthy() -> bool {
     )
 )]
 pub(super) fn ensure_started(repo_root: &Path, on_change: fn()) {
+    // Same shape as binary_watch::ensure_started: keep the cfg block as the
+    // function tail on every target so no target sees a needless return.
     if !STARTED.swap(true, Ordering::AcqRel) {
         #[cfg(target_os = "linux")]
         {
