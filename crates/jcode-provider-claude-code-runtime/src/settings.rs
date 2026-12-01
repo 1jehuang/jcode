@@ -190,6 +190,16 @@ pub fn build_argv(spec: &SpawnSpec) -> Vec<String> {
         argv.push("--autocompact=300000".into());
     }
 
+    // Unset, a stream-json child leaves Claude 5 thinking blocks empty, so
+    // jcode (and ACP clients) would get no reasoning text.
+    if !spec
+        .launch_args
+        .iter()
+        .any(|arg| arg == "--thinking-display" || arg.starts_with("--thinking-display="))
+    {
+        argv.push("--thinking-display=summarized".into());
+    }
+
     if let Some(effort) = spec.effort.as_deref().and_then(map_effort) {
         argv.push("--effort".into());
         argv.push(effort.into());
@@ -538,6 +548,7 @@ mod tests {
                 "--model",
                 "claude-opus-5-5",
                 "--autocompact=300000",
+                "--thinking-display=summarized",
                 "--permission-mode",
                 "default",
                 "--session-id=abc",
@@ -565,6 +576,17 @@ mod tests {
             s.launch_args = parse_launch_args(args);
             let argv = build_argv(&s);
             assert!(!argv.contains(&"--autocompact=300000".to_string()));
+            assert!(argv.ends_with(&s.launch_args));
+        }
+    }
+
+    #[test]
+    fn explicit_thinking_display_launch_args_override_the_default() {
+        for args in ["--thinking-display omitted", "--thinking-display=omitted"] {
+            let mut s = spec(SessionStart::New("x".into()));
+            s.launch_args = parse_launch_args(args);
+            let argv = build_argv(&s);
+            assert!(!argv.contains(&"--thinking-display=summarized".to_string()));
             assert!(argv.ends_with(&s.launch_args));
         }
     }
