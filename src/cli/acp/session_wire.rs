@@ -38,6 +38,7 @@ impl DaemonSession {
             ui_state: Mutex::new(SessionUiState::default()),
             working_dir: None,
             active_skill: Mutex::new(None),
+            always_allowed: Default::default(),
         }
     }
 

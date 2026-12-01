@@ -35,6 +35,7 @@ mod event_mapper;
 use event_mapper::EventMapper;
 pub(crate) use event_mapper::tool_kind;
 mod output;
+mod permission;
 #[path = "acp/dispatch.rs"]
 mod rpc_dispatch;
 use rpc_dispatch::initialize_result;
@@ -160,6 +161,8 @@ struct DaemonSession {
     ui_state: Mutex<SessionUiState>,
     working_dir: Option<PathBuf>,
     active_skill: Mutex<Option<String>>,
+    /// Tools the user allowed for the rest of this session.
+    always_allowed: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 #[derive(Clone, Debug, Default)]
 struct SessionUiState {
@@ -169,6 +172,8 @@ struct SessionUiState {
     available_model_routes: Vec<crate::provider::ModelRoute>,
     selected_route: Option<crate::provider::RouteSelection>,
     reasoning_effort: Option<String>,
+    /// The daemon's planning mode: the ACP `plan` session mode.
+    planning_mode: bool,
 }
 #[derive(Clone)]
 struct AcpRuntime {
@@ -178,6 +183,7 @@ struct AcpRuntime {
     provider_choice: ProviderChoice,
     model: Option<String>,
     provider_profile: Option<String>,
+    client_requests: Arc<permission::ClientRequests>,
 }
 impl AcpRuntime {
     fn new(
@@ -193,6 +199,7 @@ impl AcpRuntime {
             provider_choice,
             model,
             provider_profile,
+            client_requests: Default::default(),
         }
     }
     async fn run(self) -> Result<()> {
@@ -218,6 +225,9 @@ impl AcpRuntime {
                     continue;
                 }
             };
+            if message.method.is_none() && self.complete_client_request(&line) {
+                continue;
+            }
             self.handle_message(message).await?;
         }
     }
@@ -249,6 +259,8 @@ mod control_dispatch_tests;
 mod control_edge_tests;
 #[cfg(test)]
 mod control_tests;
+#[cfg(test)]
+mod mode_permission_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -82,6 +82,7 @@ impl AcpRuntime {
             }
         }
         let active_skill = session.active_skill.lock().await.clone();
+        let planning = session.ui_state.lock().await.planning_mode;
         let prompt_id = session.next_id();
         if session.cancel_requested.load(Ordering::SeqCst) {
             self.write_result(rpc_id, prompt_response("cancelled", &TurnUsage::default()))
@@ -98,7 +99,7 @@ impl AcpRuntime {
                 jarvis_voice: false,
                 content: text,
                 images,
-                system_reminder: None,
+                system_reminder: planning.then(|| PLAN_MODE_REMINDER.to_string()),
                 active_skill,
                 no_reply: false,
             })
@@ -106,8 +107,18 @@ impl AcpRuntime {
         let mut mapper = EventMapper::new(session.session_id.clone(), self.profile);
         let mut outcome = TurnOutcome::default();
         let mut usage = TurnUsage::default();
+        // In plan mode the reply after the last tool call is the plan.
+        let mut plan = String::new();
         loop {
             let event = session.read_event().await?;
+            if planning {
+                match &event {
+                    ServerEvent::TextDelta { text } => plan.push_str(text),
+                    ServerEvent::TextReplace { text } => plan.clone_from(text),
+                    ServerEvent::ToolStart { .. } => plan.clear(),
+                    _ => {}
+                }
+            }
             if self.profile.is_extended() {
                 self.write_jcode_extension_event(&session.session_id, &event)
                     .await?;
@@ -131,6 +142,15 @@ impl AcpRuntime {
                 }
                 ServerEvent::KvCacheRequest { .. } | ServerEvent::RetryRollback { .. } => {
                     usage.begin_call()
+                }
+                ServerEvent::ToolApproval {
+                    request_id,
+                    tool_call_id,
+                    tool_name,
+                    input,
+                } => {
+                    self.answer_tool_approval(&session, request_id, tool_call_id, tool_name, input)
+                        .await?
                 }
                 ServerEvent::TokenUsage {
                     input,
@@ -172,14 +192,18 @@ impl AcpRuntime {
                 }
             }
         }
-        self.write_result(
-            rpc_id,
-            prompt_response(
-                outcome.stop_reason(session.cancel_requested.load(Ordering::SeqCst)),
-                &usage,
-            ),
-        )
-        .await?;
+        let stop = outcome.stop_reason(session.cancel_requested.load(Ordering::SeqCst));
+        if stop == "end_turn" && !plan.trim().is_empty() {
+            // T3 Code shows a markdown plan_update as the proposed plan.
+            let plan = json!({"type":"markdown","planId":format!("jcode-plan-{prompt_id}"),"content":plan.trim()});
+            self.write_notification(
+                "session/update",
+                json!({"sessionId":session.session_id,"update":{"sessionUpdate":"plan_update","plan":plan}}),
+            )
+            .await?;
+        }
+        self.write_result(rpc_id, prompt_response(stop, &usage))
+            .await?;
         Ok(())
     }
 }
