@@ -480,7 +480,9 @@ pub const VENICE_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
 };
 
 // Morse's `/v1/models` listing is public and marks each model `uncensored`
-// true or false, so models are picked from the live list after login.
+// true or false, so the full catalog is discovered after login;
+// `default_model` keeps a model Morse serves selected until then, so a cold
+// start never sends the OpenRouter default to Morse.
 pub const MORSE_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
     id: "morse",
     display_name: "Morse",
@@ -488,7 +490,7 @@ pub const MORSE_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
     api_key_env: "MORSE_API_KEY",
     env_file: "morse.env",
     setup_url: "https://console.trymorse.ai",
-    default_model: None,
+    default_model: Some("deepseek/deepseek-v4.1-flash"),
     requires_api_key: true,
 };
 

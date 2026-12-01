@@ -1982,6 +1982,138 @@ fn direct_openai_compatible_static_models_are_marked_as_fallback_before_live_cat
     );
 }
 
+/// Morse's public `/v1/models` schema: `type`, `label`, `uncensored` and
+/// per-tier `context_tokens`, with no top-level `context_length`.
+const MORSE_MODELS_BODY: &str = r#"{
+    "object": "list",
+    "data": [
+        {"id": "deepseek/deepseek-v4.1-flash", "object": "model", "created": 1792713600, "owned_by": "DeepSeek", "type": "chat", "label": "DeepSeek V4.1 Flash", "uncensored": false, "tiers": [{"tier": "private", "retention": "zdr", "context_tokens": 1048576, "max_output_tokens": 943718}]}
+    ],
+    "aliases": {}
+}"#;
+
+const MORSE_FUTURE_MODELS_BODY: &str = r#"{
+    "object": "list",
+    "data": [
+        {"id": "deepseek/deepseek-v4.1-flash", "object": "model", "created": 1792713600, "owned_by": "DeepSeek", "type": "chat", "label": "DeepSeek V4.1 Flash", "uncensored": false, "tiers": [{"tier": "private", "retention": "zdr", "context_tokens": 1048576, "max_output_tokens": 943718}]},
+        {"id": "z-ai/glm-9-future-uncensored", "object": "model", "created": 1999999999, "owned_by": "Z.ai", "type": "chat", "label": "GLM 9 Future Uncensored", "uncensored": true, "tiers": [{"tier": "private", "retention": "zdr", "context_tokens": 262144, "max_output_tokens": 131072}]}
+    ],
+    "aliases": {}
+}"#;
+
+fn make_morse_provider(api_base: String) -> OpenRouterProvider {
+    OpenRouterProvider {
+        api_base,
+        model: Arc::new(RwLock::new("deepseek/deepseek-v4.1-flash".to_string())),
+        auth: Arc::new(|| {
+            Ok(ProviderAuth::AuthorizationBearer {
+                token: "sk-morse-test".to_string(),
+                label: "MORSE_API_KEY".to_string(),
+            })
+        }),
+        supports_provider_features: false,
+        supports_model_catalog: true,
+        profile_id: Some("morse".to_string()),
+        static_models: vec!["deepseek/deepseek-v4.1-flash".to_string()],
+        send_openrouter_headers: false,
+        conversation_id: new_conversation_id(),
+        ..make_custom_compatible_provider()
+    }
+}
+
+#[test]
+fn env_applied_morse_profile_starts_on_a_morse_model_not_the_openrouter_default() {
+    let _lock = ENV_LOCK.lock();
+    let _clean = isolate_openrouter_autodetect_env();
+    let _base = EnvVarGuard::set(
+        "JCODE_OPENROUTER_API_BASE",
+        "https://inference.trymorse.ai/v1",
+    );
+    let _key_name = EnvVarGuard::set("JCODE_OPENROUTER_API_KEY_NAME", "MORSE_API_KEY");
+    let _env_file = EnvVarGuard::set("JCODE_OPENROUTER_ENV_FILE", "morse.env");
+    let _api_key = EnvVarGuard::set("MORSE_API_KEY", "test");
+    let _namespace = EnvVarGuard::set("JCODE_OPENROUTER_CACHE_NAMESPACE", "morse");
+    let _catalog = EnvVarGuard::set("JCODE_OPENROUTER_MODEL_CATALOG", "0");
+
+    let provider = OpenRouterProvider::new().expect("provider");
+
+    assert_eq!(provider.model(), "deepseek/deepseek-v4.1-flash");
+}
+
+#[test]
+fn morse_discovers_future_models_on_forced_refresh_and_keeps_last_good_catalog() {
+    let _lock = ENV_LOCK.lock();
+    let temp = TempDir::new().expect("create temp home");
+    let _home = EnvVarGuard::set("HOME", temp.path());
+    let _appdata = EnvVarGuard::set("APPDATA", temp.path().join("AppData").join("Roaming"));
+    let _namespace = EnvVarGuard::set(
+        "JCODE_OPENROUTER_CACHE_NAMESPACE",
+        "test-morse-live-catalog",
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+
+    // First fetch fills a fresh cache with today's catalog.
+    let (api_base, request_rx) = spawn_single_response_models_server(MORSE_MODELS_BODY);
+    let mut provider = make_morse_provider(api_base);
+    rt.block_on(provider.refresh_models())
+        .expect("refresh Morse catalog");
+    let request = request_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("capture Morse catalog request");
+    assert!(
+        request.starts_with("GET /v1/models "),
+        "unexpected catalog request: {request}"
+    );
+
+    // An explicit refresh must bypass that fresh cache and pick up a model no
+    // fallback array knows about.
+    let (api_base, _request_rx) = spawn_single_response_models_server(MORSE_FUTURE_MODELS_BODY);
+    provider.api_base = api_base;
+    let fetched = rt
+        .block_on(provider.refresh_models())
+        .expect("forced refresh of Morse catalog");
+    assert!(
+        fetched
+            .iter()
+            .any(|model| model.id == "z-ai/glm-9-future-uncensored"),
+        "forced refresh should return the new Morse model: {fetched:?}"
+    );
+    let display = provider.available_models_display();
+    assert!(
+        display
+            .iter()
+            .any(|model| model == "z-ai/glm-9-future-uncensored"),
+        "new Morse model should be listed for switching: {display:?}"
+    );
+    assert!(
+        provider
+            .model_routes()
+            .iter()
+            .any(|route| route.model == "z-ai/glm-9-future-uncensored"),
+        "new Morse model should have a picker route"
+    );
+    // A failed refresh keeps the last good catalog.
+    let dead = TcpListener::bind("127.0.0.1:0").expect("bind closed port");
+    let dead_addr = dead.local_addr().expect("closed port addr");
+    drop(dead);
+    provider.api_base = format!("http://{dead_addr}/v1");
+    assert!(rt.block_on(provider.refresh_models()).is_err());
+    assert!(
+        provider
+            .available_models_display()
+            .iter()
+            .any(|model| model == "z-ai/glm-9-future-uncensored"),
+        "a failed Morse refresh must keep the last good catalog"
+    );
+    provider
+        .set_model("z-ai/glm-9-future-uncensored")
+        .expect("live Morse model should stay selectable");
+    assert_eq!(provider.model(), "z-ai/glm-9-future-uncensored");
+}
+
 #[test]
 fn cerebras_live_catalog_models_are_selectable_on_explicit_switch() {
     let provider = OpenRouterProvider {
