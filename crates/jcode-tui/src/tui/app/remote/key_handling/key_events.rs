@@ -26,6 +26,9 @@ pub(super) async fn handle_remote_key_internal(
     text_input: Option<String>,
 ) -> Result<()> {
     app.wake_idle_hibernation();
+    if app.consume_terminal_reply_key(code, modifiers, text_input.as_deref()) {
+        return Ok(());
+    }
     let mut code = code;
     let mut modifiers = modifiers;
     ctrl_bracket_fallback_to_esc(&mut code, &mut modifiers);

@@ -337,3 +337,34 @@ fn borrows_when_nothing_to_strip() {
         std::borrow::Cow::Borrowed(_)
     ));
 }
+
+/// Client panes dispatch keys through the remote path. A color reply that
+/// reaches it as Alt+] / text / Alt+\ (or Ctrl+G) must not type its body and a
+/// stray `\` into the composer, which is what Alt+] as prompt-jump plus Alt+\
+/// as layout text used to do.
+#[test]
+fn streamed_alt_osc_keys_never_reach_the_remote_composer() {
+    use crate::tui::app::tests::create_test_app;
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for (end, modifiers) in [('\\', KeyModifiers::ALT), ('g', KeyModifiers::CONTROL)] {
+        let mut app = create_test_app();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.set_input_for_test("draft ");
+        let mut key = |code, modifiers| {
+            rt.block_on(app.handle_remote_key(code, modifiers, &mut remote))
+                .unwrap();
+        };
+        for _ in 0..2 {
+            key(KeyCode::Char(']'), KeyModifiers::ALT);
+            for ch in "11;rgb:0000/0000/0000".chars() {
+                key(KeyCode::Char(ch), KeyModifiers::NONE);
+            }
+            key(KeyCode::Char(end), modifiers);
+        }
+        assert_eq!(app.input(), "draft ");
+        assert!(!app.terminal_reply_filter.is_pending());
+        assert!(app.input_undo_stack.is_empty());
+    }
+}
