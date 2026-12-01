@@ -561,7 +561,15 @@ mod tests {
     #[cfg(unix)]
     fn concurrent_workspace_receives_publish_once() {
         let _guard = storage::lock_test_env();
+        // Hydration locks live under the real JCODE_HOME; a live daemon
+        // mutates that tree concurrently, which races open_parent with
+        // ENOENT. Pin a private home inside the test's own tempdir so the
+        // test owns the whole tree.
+        let saved_home = std::env::var_os("JCODE_HOME");
         let temp = tempfile::tempdir().unwrap();
+        let private_home = temp.path().join("private-home");
+        std::fs::create_dir(&private_home).unwrap();
+        crate::env::set_var("JCODE_HOME", private_home);
         let root = temp.path().canonicalize().unwrap();
         std::fs::create_dir(root.join(".git")).unwrap();
         let barrier = std::sync::Barrier::new(8);
@@ -602,6 +610,10 @@ mod tests {
             env::read_private(&root, Path::new("shared.env")).unwrap(),
             b"test-value"
         );
+        match saved_home {
+            Some(path) => crate::env::set_var("JCODE_HOME", path),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
     }
 
     #[test]

@@ -151,6 +151,11 @@ fn spawn_fake_acp_daemon(
 async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
     let _guard = crate::storage::lock_test_env();
     let _home = AcpTestHome::new();
+    // A developer shell (or a jcode client session) exports JCODE_SOCKET
+    // at the live daemon socket; binding it fails with AddrInUse. The test
+    // home pins the runtime dir, so drop the override and use it.
+    let saved_socket = std::env::var_os("JCODE_SOCKET");
+    crate::env::remove_var("JCODE_SOCKET");
     let mut parent = crate::session::Session::create(None, None);
     parent.save_prepared().expect("save parent session");
     let parent_id = parent.id.clone();
@@ -198,6 +203,9 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
         .expect("prompt should reach the forked connection")
         .expect("fake daemon should observe the prompt");
     assert_eq!(prompt["content"], "continue in the fork");
+    if let Some(socket) = saved_socket {
+        crate::env::set_var("JCODE_SOCKET", socket);
+    }
 }
 
 #[test]

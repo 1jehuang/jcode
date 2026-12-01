@@ -793,6 +793,9 @@ async fn init_provider_for_ollama_reapplies_local_compat_runtime_env_after_disab
     let dir = TempDir::new().expect("temp dir");
     let saved: Vec<(String, Option<String>)> = [
         "JCODE_HOME",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_PROVIDER_PROFILE_NAME",
         "JCODE_OPENROUTER_API_BASE",
         "JCODE_OPENROUTER_API_KEY_NAME",
         "JCODE_OPENROUTER_ENV_FILE",
@@ -809,6 +812,12 @@ async fn init_provider_for_ollama_reapplies_local_compat_runtime_env_after_disab
     .collect();
 
     crate::env::set_var("JCODE_HOME", dir.path());
+    // Named-profile env from a developer shell selects a profile the test
+    // never sets up, so scrub it for the duration of the test (restored
+    // above).
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
     crate::subscription_catalog::apply_runtime_env();
 
     let provider = init_provider_for_validation(&ProviderChoice::Ollama, Some("llama3.2"))
