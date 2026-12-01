@@ -694,3 +694,53 @@ fn subagent_tool_names_match_the_event_mapper_ignoring_case() {
         assert_eq!(ext.observe("parent", &exec)[0].2["parentToolCallId"], id);
     }
 }
+
+#[tokio::test]
+async fn account_usage_answers_while_the_idle_reader_runs() {
+    let _env = crate::storage::lock_test_env();
+    struct RestoreSocket(Option<std::ffi::OsString>);
+    impl Drop for RestoreSocket {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(socket) => crate::env::set_var("JCODE_SOCKET", socket),
+                None => crate::env::remove_var("JCODE_SOCKET"),
+            }
+        }
+    }
+    let _restore = RestoreSocket(std::env::var_os("JCODE_SOCKET"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("usage.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    crate::env::set_var("JCODE_SOCKET", &path);
+    // A one-shot daemon connection answers; the session's own socket is not read.
+    let daemon = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut line = String::new();
+        BufReader::new(read).read_line(&mut line).await.unwrap();
+        assert!(line.contains("account_usage"), "{line}");
+        let usage = ServerEvent::AccountUsage {
+            id: 1,
+            anthropic: Vec::new(),
+            openai: Vec::new(),
+            recoveries: Vec::new(),
+            cli_accounts: vec![jcode_provider_core::cli_usage::CliAccountUsage {
+                provider: "anthropic".into(),
+                label: "Claude Code".into(),
+                exhausted: false,
+                checked_at: "2099-01-01T00:00:00Z".into(),
+                windows: Vec::new(),
+            }],
+        };
+        let reply = format!("{}\n", serde_json::to_string(&usage).unwrap());
+        write.write_all(reply.as_bytes()).await.unwrap();
+    });
+    let mut fx = Fixture::new(&["usage"]).await;
+    fx.read_between_turns();
+    fx.rpc(json!({"jsonrpc":"2.0","id":5,"method":"_jcode/account_usage","params":{}}))
+        .await;
+    let reply = fx.out().await;
+    assert_eq!(reply["id"], 5);
+    assert_eq!(reply["result"]["accounts"][0]["label"], "Claude Code");
+    daemon.await.unwrap();
+}

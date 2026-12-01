@@ -6,6 +6,7 @@
 //! ├── src/cli/acp.rs
 //! ├── src/cli/acp/control.rs
 //! ├── src/cli/acp/daemon_events.rs
+//! ├── src/cli/acp/permission.rs
 //! └── src/cli/acp/subscriptions.rs
 //! Inbound consuming file tree:
 //! src/cli/acp/session_catalog.rs
@@ -96,8 +97,13 @@ impl AcpRuntime {
             ),
         };
         let new_session_id = split_session(&source).await?;
-        self.attach_existing_session(new_session_id, cwd, false, mcp_servers)
-            .await
+        let session = self
+            .attach_existing_session(new_session_id, cwd, false, mcp_servers)
+            .await?;
+        // Like session/new and load: the copy asks this client before gated calls.
+        let planning = permission::enable_tool_approval(&session).await;
+        session.ui_state.lock().await.planning_mode = planning;
+        Ok(session)
     }
 }
 

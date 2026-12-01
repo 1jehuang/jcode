@@ -286,3 +286,47 @@ async fn plan_mode_asks_for_a_plan_and_reports_it_as_a_plan_update() {
     let result = acp_output(&mut output, |v| v["id"] == 1).await;
     assert_eq!(result["result"]["stopReason"], "end_turn");
 }
+
+#[tokio::test]
+async fn set_mode_gets_its_reply_while_the_idle_reader_runs() {
+    let (runtime, session, mut daemon, mut write, mut output) = fixture();
+    runtime
+        .sessions
+        .lock()
+        .await
+        .insert("fixture".into(), session.clone());
+    runtime.spawn_idle_events(session.clone());
+    let text = |text: &str| ServerEvent::TextDelta { text: text.into() };
+    emit(&mut write, text("idle")).await;
+    let idle = acp_output(&mut output, |v| v["method"] == "session/update").await;
+    assert_eq!(idle["params"]["update"]["content"]["text"], "idle");
+
+    let task = {
+        let runtime = runtime.clone();
+        tokio::spawn(async move {
+            runtime
+                .handle_set_mode(JsonRpcMessage {
+                    id: Some(json!(7)),
+                    method: Some("session/set_mode".into()),
+                    params: json!({"sessionId": "fixture", "modeId": "plan"}),
+                })
+                .await
+        })
+    };
+    let Request::SetPlanningMode { id, enabled } = daemon_request(&mut daemon).await else {
+        panic!("expected set_planning_mode");
+    };
+    assert!(enabled);
+    // An unrelated event before the reply waits for the idle reader; the reply is ours.
+    emit(&mut write, text("meanwhile")).await;
+    emit(&mut write, ServerEvent::Done { id }).await;
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        acp_output(&mut output, |v| v["id"] == 7).await["result"],
+        json!({})
+    );
+    let mode = acp_output(&mut output, |v| v["method"] == "session/update").await;
+    assert_eq!(mode["params"]["update"]["currentModeId"], "plan");
+    let later = acp_output(&mut output, |v| v["method"] == "session/update").await;
+    assert_eq!(later["params"]["update"]["content"]["text"], "meanwhile");
+}

@@ -553,3 +553,38 @@ async fn disconnect_dismisses_and_rejects_open_and_later_requests() {
     let nothing = tokio::time::timeout(Duration::from_millis(200), next_json(&mut output)).await;
     assert!(nothing.is_err(), "nothing is written to a gone client");
 }
+
+#[tokio::test]
+async fn fork_gets_the_split_reply_while_the_source_idle_reader_runs() {
+    let (runtime, session, daemon, mut output) = fixture();
+    attach(&runtime, &session).await;
+    runtime.spawn_idle_events(Arc::clone(&session));
+    let (read, mut write) = daemon.into_split();
+    let mut read = BufReader::new(read);
+    emit(
+        &mut write,
+        ServerEvent::TextDelta {
+            text: "idle".into(),
+        },
+    )
+    .await;
+    assert_eq!(
+        next_json(&mut output).await["params"]["update"]["content"]["text"],
+        "idle"
+    );
+    let source = Arc::clone(&session);
+    let split = tokio::spawn(async move { split_session(&source).await });
+    let Request::Split { id, .. } = next_request(&mut read).await else {
+        panic!("expected a split request");
+    };
+    emit(
+        &mut write,
+        ServerEvent::SplitResponse {
+            id,
+            new_session_id: "session_child".into(),
+            new_session_name: "child".into(),
+        },
+    )
+    .await;
+    assert_eq!(split.await.unwrap().unwrap(), "session_child");
+}
