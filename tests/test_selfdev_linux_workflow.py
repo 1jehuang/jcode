@@ -32,12 +32,12 @@ class LinuxSelfdevTests(unittest.TestCase):
         self.git('init', '-qb', 'master')
         self.git('commit', '-qm', 'master', '--allow-empty')
         self.sha = self.git('rev-parse', 'HEAD')
-        self.tag = 'v0.9.7'
+        self.tag = 'v1.2.3'
+        self.git('tag', self.tag)
         self.env = {**os.environ, 'PATH': f'{self.root}:{os.environ["PATH"]}',
                     'GITHUB_OUTPUT': str(self.root / 'output'), 'GH_TOKEN': 'test',
                     'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_API_URL': 'https://invalid.example',
-                    'GITHUB_SHA': self.sha, 'ARCHIVE': ARCHIVE, 'RUNNER_TEMP': str(self.root), 'SHA': self.sha,
-                    'TAG': self.tag}
+                    'GITHUB_SHA': self.sha, 'ARCHIVE': ARCHIVE, 'RUNNER_TEMP': str(self.root), 'SHA': self.sha}
 
     def git(self, *args):
         return subprocess.check_output(['git', '-c', 'user.name=test', '-c', 'user.email=t@example.com',
@@ -61,15 +61,11 @@ class LinuxSelfdevTests(unittest.TestCase):
 
     def test_inspection(self):
         self.mock('curl', 'echo "$STATUS"')
-        self.git('tag', self.tag)
         assets = [{'name': name, 'size': 10, 'state': 'uploaded'} for name in [ARCHIVE, 'SHA256SUMS']]
         release = dict(tag_name=self.tag, target_commitish=self.sha, draft=False, prerelease=False, assets=assets)
-        for status, changes, build in [('404', {}, True), ('403', {}, None),
-                                      ('200', {}, False),
-                                      ('200', {'assets': assets[:1]}, None),
-                                      ('200', {'prerelease': True}, None),
-                                      ('200', {'draft': True}, True),
-                                      ('200', {'draft': True, 'target_commitish': 'master'}, None)]:
+        for status, changes, build in [('404', {}, True), ('403', {}, None), ('200', {}, False),
+                                      ('200', {'assets': assets[:1]}, None), ('200', {'prerelease': True}, None),
+                                      ('200', {'draft': True}, True), ('200', {'draft': True, 'target_commitish': 'master'}, None)]:
             with self.subTest(status=status, changes=changes):
                 (self.root / 'release.json').write_text(json.dumps({**release, **changes}))
                 output = self.root / 'output'
@@ -77,14 +73,12 @@ class LinuxSelfdevTests(unittest.TestCase):
                 result = self.step(INSPECT, STATUS=status)
                 self.assertEqual(result == 0, build is not None)
                 if build is not None:
-                    content = output.read_text()
-                    self.assertIn('build=' + str(build).lower() + '\n', content)
+                    self.assertEqual(output.read_text(), f'tag={self.tag}\nbuild={str(build).lower()}\n')
 
-    def test_draft_retry_and_publication(self):
+    def test_draft_retry_and_non_latest_publication(self):
         dist = self.root / 'dist'
         dist.mkdir()
-        scripts_link = self.root / 'scripts'
-        scripts_link.symlink_to(Path(__file__).resolve().parents[1] / 'scripts')
+        (self.root / 'scripts').symlink_to(Path(__file__).resolve().parents[1] / 'scripts')
         (dist / ARCHIVE).write_bytes(b'test')
         (dist / 'SHA256SUMS').write_bytes(subprocess.check_output(['sha256sum', ARCHIVE], cwd=dist))
         self.mock('gh', '''echo "$*" >> "$RUNNER_TEMP/calls"
@@ -94,8 +88,6 @@ case "$1 $2" in
       [[ $MODE != new ]] || exit 1
       cat "$RUNNER_TEMP/body"
     else cat "$RUNNER_TEMP/status"; fi ;;
-  'api --paginate')
-    exit 0 ;;
   'release create'|'release edit')
     op=$2
     while [[ $# -gt 0 ]]; do
@@ -105,13 +97,13 @@ case "$1 $2" in
     exit 1 ;;
 esac
 ''')
-        for mode in ['new', 'draft', 'published']:
+        for mode in ['new', 'draft', 'legacy-draft', 'published']:
             saved = 'Original description\n\n## Highlights\n\n- Original highlight\n'
-            (self.root / 'body').write_text(saved)
+            (self.root / 'body').write_text(saved if mode != 'legacy-draft' else 'Old description')
             calls = self.root / 'calls'
             calls.write_text('')
             (self.root / 'status').write_text(json.dumps(dict(isDraft=mode != 'published', isPrerelease=False, targetCommitish=self.sha)))
-            result = self.step(PUBLISH, MODE=mode, GH_REPO='owner/repo', RELEASE_NOTES='Fresh highlights')
+            result = self.step(PUBLISH, TAG=self.tag, MODE=mode, GH_REPO='owner/repo', RELEASE_NOTES='Fresh highlights')
             log = calls.read_text().splitlines()
             self.assertEqual(result == 0, mode != 'published')
             if mode == 'published':
