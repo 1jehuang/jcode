@@ -75,6 +75,7 @@
 //! ├── crates/jcode-app-core/src/tool/ambient/permission.rs
 //! ├── crates/jcode-app-core/src/tool/ambient/schedule.rs
 //! ├── crates/jcode-app-core/src/tool/ambient/session_registry.rs
+//! ├── crates/jcode-app-core/src/tool/feedback.rs
 //! ├── crates/jcode-app-core/src/tool/policy/effect_tests.rs
 //! ├── crates/jcode-app-core/src/tool/policy/execution_guard.rs
 //! ├── crates/jcode-app-core/src/tool/policy/guard_tests.rs
@@ -848,7 +849,7 @@ impl Registry {
                 anyhow::bail!("Tool 'desktop_selfdev' requires a Jcode Desktop source checkout.");
             }
         }
-        self.admit_session_action(resolved_name, &input, &ctx, is_custom)?;
+        self.admit_session_action(resolved_name, &input, &ctx, is_custom, false)?;
         let tool: Arc<dyn Tool> = if is_custom {
             Arc::new(sdk::CallbackTool(resolved_name.into()))
         } else {
@@ -927,7 +928,7 @@ impl Registry {
         // Only the workspace side effect moves to the execution environment.
         // Re-read current restrictions after every awaited transformer and gate.
         // No await is permitted between this admission and dispatch.
-        self.admit_session_action(resolved_name, &input, &ctx, is_custom)?;
+        self.admit_session_action(resolved_name, &input, &ctx, is_custom, true)?;
         let result = if !is_custom && remote_exec::routes(resolved_name) {
             remote_exec::execute(resolved_name, input.clone(), &ctx).await
         } else {

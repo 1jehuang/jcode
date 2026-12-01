@@ -375,6 +375,8 @@ async fn model_facing_definitions_advertise_canonical_names_only() {
 
 #[tokio::test]
 async fn test_batch_resolves_function_namespaced_tools() {
+    // SDK tests swap JCODE_HOME under this lock.
+    let _lock = crate::storage::lock_test_env();
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;
     let ctx = ToolContext {
@@ -438,6 +440,8 @@ async fn test_batch_rejects_function_namespaced_batch_recursion() {
 
 #[tokio::test]
 async fn test_batch_resolves_oauth_names() {
+    // SDK tests swap JCODE_HOME under this lock.
+    let _lock = crate::storage::lock_test_env();
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;
     let temp_dir = std::env::temp_dir();

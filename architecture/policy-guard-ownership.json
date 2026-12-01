@@ -90,7 +90,7 @@
       "build_identity": "jcode-app-core",
       "reusable": true,
       "purpose": "Classify every executable tool by admission category and admit actions against current session policy immediately before dispatch.",
-      "invariants": "Registry calls the guard on final transformed arguments with no await before dispatch; uncategorized and custom tools are denied in planning; model-supplied fields never grant authority.",
+      "invariants": "Registry calls the guard on final transformed arguments with no await before dispatch; uncategorized and custom tools are denied in planning; model-supplied fields never grant authority; only a stored human grant overrides session-list denials, consumed at the final pass, never past the immutable grant ceiling or planning.",
       "public_api": [
         "AdmissionCategory",
         "admission_category",
@@ -112,6 +112,12 @@
           "evidence": "Registry, ToolContext and MCP-aware tool_is_allowed/tool_is_disabled"
         },
         {
+          "target": "crates/jcode-app-core/src/tool/policy/grant_store.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "GrantStore active and consume at admission"
+        },
+        {
           "target": "crates/jcode-app-core/src/tool/policy/mod.rs",
           "kind": "static",
           "usage": "runtime",
@@ -124,6 +130,12 @@
           "evidence": "SessionToolPolicy fields and PolicyGrant::allows"
         },
         {
+          "target": "crates/jcode-base/src/storage.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "jcode_dir for the grant store path"
+        },
+        {
           "target": "external: anyhow",
           "kind": "macro",
           "usage": "runtime",
@@ -134,6 +146,12 @@
           "kind": "static",
           "usage": "runtime",
           "evidence": "Value action inspection"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "SystemTime for grant expiry"
         }
       ]
     },
@@ -570,10 +588,10 @@
       ],
       "outbound": [
         {
-          "target": "crates/jcode-app-core/src/tool/policy/tests.rs",
+          "target": "crates/jcode-app-core/src/tool/mod.rs",
           "kind": "static",
           "usage": "test",
-          "evidence": "super glob context and grant helpers"
+          "evidence": "Registry::new, opt-in registrations, MCP alias and action checks"
         },
         {
           "target": "crates/jcode-app-core/src/tool/policy/effect_tests.rs",
@@ -588,16 +606,16 @@
           "evidence": "admission_category and planning_action_allowed"
         },
         {
-          "target": "crates/jcode-app-core/src/tool/mod.rs",
+          "target": "crates/jcode-app-core/src/tool/policy/grant_store.rs",
           "kind": "static",
           "usage": "test",
-          "evidence": "Registry::new, opt-in registrations, MCP alias and action checks"
+          "evidence": "GrantStore issue and revoke in stored-grant admission test"
         },
         {
-          "target": "crates/jcode-base/src/provider/mod.rs",
+          "target": "crates/jcode-app-core/src/tool/policy/tests.rs",
           "kind": "static",
           "usage": "test",
-          "evidence": "Provider trait fixture"
+          "evidence": "super glob context and grant helpers"
         },
         {
           "target": "crates/jcode-base/src/message.rs",
@@ -606,10 +624,10 @@
           "evidence": "Message type in Provider fixture"
         },
         {
-          "target": "crates/jcode-message-types/src/lib.rs",
+          "target": "crates/jcode-base/src/provider/mod.rs",
           "kind": "static",
           "usage": "test",
-          "evidence": "ToolDefinition in Provider fixture"
+          "evidence": "Provider trait fixture"
         },
         {
           "target": "crates/jcode-base/src/storage.rs",
@@ -618,10 +636,10 @@
           "evidence": "lock_test_env"
         },
         {
-          "target": "external: async_trait",
-          "kind": "macro",
+          "target": "crates/jcode-message-types/src/lib.rs",
+          "kind": "static",
           "usage": "test",
-          "evidence": "Provider fixture"
+          "evidence": "ToolDefinition in Provider fixture"
         },
         {
           "target": "external: anyhow",
@@ -630,10 +648,10 @@
           "evidence": "Provider fixture error"
         },
         {
-          "target": "external: tempfile",
-          "kind": "static",
+          "target": "external: async_trait",
+          "kind": "macro",
           "usage": "test",
-          "evidence": "isolated home and roots"
+          "evidence": "Provider fixture"
         },
         {
           "target": "external: serde_json",
@@ -642,16 +660,22 @@
           "evidence": "tool arguments"
         },
         {
-          "target": "external: tokio",
-          "kind": "macro",
-          "usage": "test",
-          "evidence": "async test"
-        },
-        {
           "target": "external: std",
           "kind": "static",
           "usage": "test",
           "evidence": "Arc and Path"
+        },
+        {
+          "target": "external: tempfile",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "isolated home and roots"
+        },
+        {
+          "target": "external: tokio",
+          "kind": "macro",
+          "usage": "test",
+          "evidence": "async test"
         }
       ]
     },

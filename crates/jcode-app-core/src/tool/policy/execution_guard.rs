@@ -1,12 +1,15 @@
 //! Purpose: Classify every executable tool by admission category and admit actions against current session policy immediately before dispatch.
-//! Invariants: Registry calls the guard on final transformed arguments with no await before dispatch; uncategorized and custom tools are denied in planning; model-supplied fields never grant authority.
+//! Invariants: Registry calls the guard on final transformed arguments with no await before dispatch; uncategorized and custom tools are denied in planning; model-supplied fields never grant authority; only a stored human grant overrides session-list denials, consumed at the final pass, never past the immutable grant ceiling or planning.
 //! Outbound module/file tree:
 //! crates/jcode-app-core/src/tool/policy/execution_guard.rs
 //! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/tool/policy/grant_store.rs
 //! ├── crates/jcode-app-core/src/tool/policy/mod.rs
 //! ├── crates/jcode-app-core/src/tool/policy/session.rs
+//! ├── crates/jcode-base/src/storage.rs
 //! ├── external: anyhow [runtime]
-//! └── external: serde_json [runtime]
+//! ├── external: serde_json [runtime]
+//! └── external: std [runtime]
 //! Inbound consuming file tree:
 //! crates/jcode-app-core/src/tool/policy/execution_guard.rs
 //! ├── crates/jcode-app-core/src/tool/policy/guard_tests.rs
@@ -92,14 +95,71 @@ impl Registry {
     /// again on the final transformed arguments with no await before dispatch.
     /// It reads only current session state and the arguments: model-supplied
     /// fields such as `justification` or `confirmed` never grant authority.
+    ///
+    /// A denial by the session lists can be overridden by a human-approved
+    /// grant in the durable store. The entry pass only checks that a live grant
+    /// for this tool exists; the final pass (`final_dispatch`) consumes it
+    /// against the final arguments, so a one-use grant admits exactly one call.
+    /// The immutable grant ceiling and planning mode still apply.
     pub(in crate::tool) fn admit_session_action(
         &self,
         name: &str,
         input: &Value,
         ctx: &ToolContext,
         custom: bool,
+        final_dispatch: bool,
     ) -> Result<()> {
-        if let Some(policy) = super::session_tool_policy(&ctx.session_id) {
+        let policy = super::session_tool_policy(&ctx.session_id);
+        if let Some(policy) = &policy
+            && let Err(denied) = self.admit_session_lists(name, policy)
+        {
+            let ceiling = policy.grant.as_ref();
+            let approved = if final_dispatch {
+                grant_store()
+                    .and_then(|store| store.consume(&ctx.session_id, name, input, ceiling, now()))
+                    .is_ok_and(|grant| grant.is_some())
+            } else {
+                ceiling.is_none_or(|ceiling| ceiling.allows(name))
+                    && grant_store()
+                        .and_then(|store| store.active(now()))
+                        .is_ok_and(|grants| {
+                            grants.iter().any(|grant| {
+                                grant.tool == name
+                                    && grant
+                                        .session_id
+                                        .as_deref()
+                                        .is_none_or(|session| session == ctx.session_id)
+                            })
+                        })
+            };
+            anyhow::ensure!(approved, denied);
+        }
+        if let Some(grant) = policy.as_ref().and_then(|policy| policy.grant.as_ref()) {
+            anyhow::ensure!(
+                grant.allows(name),
+                "Tool '{}' exceeds its immutable grant ceiling",
+                name
+            );
+        }
+        let state = session_execution_mode(&ctx.session_id);
+        anyhow::ensure!(
+            state.mode != SessionExecutionMode::Planning
+                || planning_action_allowed(name, input, custom),
+            "planning_policy_denied: tool '{}' has unsupported or mutating effects at revision {}",
+            name,
+            state.revision
+        );
+        Ok(())
+    }
+
+    /// Session allowlist, disabled list and SDK overlays: the checks a
+    /// human-approved stored grant may override.
+    fn admit_session_lists(
+        &self,
+        name: &str,
+        policy: &super::session::SessionToolPolicy,
+    ) -> Result<()> {
+        {
             anyhow::ensure!(
                 policy
                     .allowed_tools
@@ -120,22 +180,27 @@ impl Registry {
                     name
                 );
             }
-            if let Some(grant) = &policy.grant {
-                anyhow::ensure!(
-                    grant.allows(name),
-                    "Tool '{}' exceeds its immutable grant ceiling",
-                    name
-                );
-            }
         }
-        let state = session_execution_mode(&ctx.session_id);
-        anyhow::ensure!(
-            state.mode != SessionExecutionMode::Planning
-                || planning_action_allowed(name, input, custom),
-            "planning_policy_denied: tool '{}' has unsupported or mutating effects at revision {}",
-            name,
-            state.revision
-        );
         Ok(())
     }
+}
+
+/// Durable human-approval store under the Jcode home.
+pub(super) fn grant_store_path() -> Result<std::path::PathBuf> {
+    Ok(crate::storage::jcode_dir()?
+        .join("policy")
+        .join("grants.json"))
+}
+
+/// A missing store holds no grants; bail before locking so a denial never creates it.
+fn grant_store() -> Result<super::grant_store::GrantStore> {
+    let path = grant_store_path()?;
+    anyhow::ensure!(path.exists(), "no grant store");
+    Ok(super::grant_store::GrantStore::open(path))
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }

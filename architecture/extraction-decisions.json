@@ -92,8 +92,8 @@
       "rereview_trigger": "Any new shared fixture, any source byte change or 2026-12-08, whichever comes first."
     },
     "crates/jcode-app-core/src/tool/mod.rs": {
-      "owner": "phase00-crate-jcode-app-core", "reviewer": "root coordinator kitten", "reviewed": "2026-12-01", "expires": "2026-12-08", "disposition": "bounded-exception", "max_lines": 1767,
-      "sha256": "c6972d8db5f3453c4d45c1f62b19cc9cdcdbdb951734d734d0fe86ef5b377e02",
+      "owner": "phase00-crate-jcode-app-core", "reviewer": "root coordinator kitten", "reviewed": "2026-12-01", "expires": "2026-12-08", "disposition": "bounded-exception", "max_lines": 1768,
+      "sha256": "e491501e1b2a072550c9bc05764fa3bfabbdd760a091b33ea07772d7b554f47a",
       "responsibilities": "Tool trait and Registry construction, the execute dispatch path with context-overflow and withheld-output guards, MCP alias/identity indexing and refresh, and selfdev/ambient registration. The P2 slice deleted about 60 lines of duplicated allow/deny checks and routed them through SessionToolPolicy; it added only the generated header.",
       "caller_effect_paths": "Agent turns, batch, deferred MCP, SDK callbacks and remote execution all enter Registry::execute, which calls admit_session_action before any tool runs.",
       "state_authority": "Registry owns the tool map and MCP policy index; session ceilings, grants and planning mode live in tool/policy.",

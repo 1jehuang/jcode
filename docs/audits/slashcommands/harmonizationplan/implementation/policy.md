@@ -4,7 +4,7 @@ Owner: policy enforcement lane. Whole phase03 remains open.
 
 Implemented source so far:
 
-- `tool/policy/session.rs` extracts Agent-owned tool ceilings from Registry. SDK enabled lists are an additional ceiling, denies compose by union, and custom callbacks receive no exemption. Owner destruction retains restrictive state and cannot clear a successor registration.
+- `tool/policy/session.rs` extracts Agent-owned tool ceilings from Registry. SDK enabled lists are an additional ceiling and denies compose by union. Custom callbacks declared by an SDK owner pass that same owner's `enabled` overlay (matching `Agent::validate_tool_allowed`); the base allowlist, disabled lists, the immutable grant and planning still apply. Owner destruction retains restrictive state and cannot clear a successor registration.
 - `tool/policy/mod.rs` owns revisioned normal/planning state. Registry checks initial arguments and current policy again after awaited input transforms and pre-tool gates immediately before local or remote dispatch. Planning allows reviewed local inspection adapters and batch children which re-enter Registry. Arbitrary shell, MCP calls, SDK callbacks and unknown effects fail closed.
 - `agent/planning.rs` uses Session's transactional metadata setter, restores runtime mode from saved state, and rejects providers whose native effects bypass Registry. Existing ordinary sessions with empty restrictions remain supported.
 - Existing local `/plan` saves and installs planning mode before queuing its prompt. The remote route sends typed `SetPlanningMode` and waits for daemon acknowledgement before prompt launch. Unknown outcomes do not launch work. Daemon selects the attached session, never a caller-supplied session ID.
@@ -59,7 +59,7 @@ Line numbers are for the working tree at this entry. "Final guard" means `Regist
 
 `tool/policy/grant_store.rs` (new) is a file-backed store at a caller-supplied path with lifetimes `OneUse`, `Session` and `Persistent`, optional TTL expiry, an exact canonical-argument SHA-256 binding, revocation by id or session, and an attenuation check against the session `PolicyGrant` at issue and again at consume. Every mutation is a process-mutex plus Unix `flock` read-modify-write published with `storage::write_json_secret` (temp file, fsync, rename, owner-only permissions; the parent directory is chmod 700). A missing file is empty. A corrupt or unknown-version file is an error and is never replaced from `.bak`, which could resurrect consumed one-use grants. A one-use grant is removed durably before it is returned. `actor` must be a host-authenticated principal; nothing builds a request from model output.
 
-Limits: not wired into Registry admission yet. There is no `ask` outcome, approval broker, plan-version binding or revocation notification to running jobs. Non-Unix hosts serialize only within one process.
+Limits: wired into Registry admission (see P2 completion below), but nothing in production issues grants yet. There is no `ask` outcome, approval broker, plan-version binding or revocation notification to running jobs. Non-Unix hosts serialize only within one process.
 
 ### Validation (2026-12-01)
 
@@ -69,3 +69,23 @@ Limits: not wired into Registry admission yet. There is no `ask` outcome, approv
 - The full `... --lib tool::tests` run did not finish: SDK tests holding `lock_test_env` hung for more than 60 s, and I killed it after about 10 minutes. The unlocked `test_batch_resolves_*` tests failed there but pass alone. Treat both as a pre-existing suite interference and hang, not as evidence for or against this change.
 - `rustfmt --edition 2024` on the policy files. `tool/mod.rs` edits were formatted by hand, because rustfmt on that file recurses into other lanes' modules.
 - `python3 -m scripts.architecture.check --only` on the tracked policy files reports no header errors. The remaining errors are pending staging (new files are untracked) and stale inventory-ledger rows (root's `--write-ledger`).
+
+## P2 completion (2026-12-01, policy lane)
+
+Decisions from root, applied as given.
+
+- **Fail-closed Agent drop.** A dropped Agent leaves its restrictive entry in place with no owner. A successor for the same session only attenuates through `PolicyGrant`. `agent_tests.rs` now asserts this: `agent_drop_retains_its_restrictive_session_tool_policy` (renamed from `agent_drop_removes_...`), `stale_agent_drop_preserves_successor_session_tool_policy` (stale drop leaves the successor's revision unchanged; the successor's ceiling is `{bash} ∩ {read}`, so both are denied) and `agent_clear_moves_tool_policy_registration_to_new_session` (the former ID keeps its restriction). Known limit: entries are never removed, so the in-memory policy map grows by one entry per restricted session until the daemon restarts.
+- **SDK custom callbacks.** `session_tool_policy` (`policy/session.rs`) adds the config's custom tool names to that config's own `enabled` overlay only. Nothing else widens.
+- **SDK test hang, root cause.** Three `rx.recv().await` calls in `tool/tests/sdk.rs` had no bound. When policy denied the callback, nothing was ever sent, and the SDK config kept the sender alive, so the channel never closed. The test then waited forever while holding the global `storage::lock_test_env` mutex, which blocked every other env-locked test. All waits now go through `next_event`, a 5 s timeout that fails the test instead. With the group no longer hanging, `test_batch_resolves_function_namespaced_tools` and `test_batch_resolves_oauth_names` (in `tool/tests.rs`) raced the SDK tests' `JCODE_HOME` swap; they now take `lock_test_env` too.
+- **Grant store wired into admission.** `Registry::admit_session_action` takes a `final_dispatch` flag (two call sites in `tool/mod.rs`: entry `false`, final `true`). If the session allowlist, disabled list or SDK overlays deny a tool, the guard looks in the durable store at `$JCODE_HOME/policy/grants.json`. The entry pass only requires a live grant for that session and tool, so a transform hook can still produce the approved arguments. The final pass calls `GrantStore::consume` with the final arguments and the immutable ceiling; a one-use grant is removed durably before it admits. No grant, a store read error or a corrupt store keeps the original denial. The immutable grant ceiling and planning mode are checked after this and cannot be overridden.
+
+Limits: no production code issues grants yet (no approval broker or ask flow). A matching `Session` or `Persistent` grant also admits, because `consume` returns it; it is not consumed. The entry pass ignores arguments, so a call with wrong arguments runs its hooks before the final pass denies it. A denied call reads the store only when `grants.json` exists; with no store file it is denied without locking, so denials never create `$JCODE_HOME/policy/` (root fix after tests left a lock file in the real home).
+
+Tests (all with `scripts/dev_cargo.sh test --locked -p jcode-app-core --lib -- ...`, bounded by `timeout`):
+
+- `tool::tests::sdk_tests agent_drop_retains stale_agent_drop_preserves agent_clear_moves tool::policy`: 29 passed, 0 failed, 0.86 s. The SDK group alone: 6 passed in under 1 s.
+- New `tool::policy::tests::guard_tests::one_use_stored_grant_admits_exactly_one_matching_call`: no grant denied; wrong final arguments denied; approved arguments admitted once, then denied; revoked grant denied. Passes.
+- `tool::tests`: 70 passed, 0 failed, 2 ignored, three runs in a row.
+- `mcp registry_execute tool::tests tool::policy agent::tests`: 268 passed, 1 failed. The failure is `agent::tests::explicit_model_and_effort_on_empty_session_survive_reload_resume`, which passes alone and does not touch policy. It looks like the same kind of env interference, outside this lane.
+
+Root must regenerate the inventory ledger (`python3 -m scripts.architecture.check --write-ledger`): rows for `execution_guard.rs`, `grant_store.rs` and `guard_tests.rs` are stale. `tool/mod.rs` changed by two arguments only (`false`/`true` on the two `admit_session_action` calls), so its size-exception hash needs refreshing.

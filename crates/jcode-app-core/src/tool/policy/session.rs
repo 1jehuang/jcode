@@ -232,14 +232,25 @@ pub(in crate::tool) fn session_tool_policy(session_id: &str) -> Option<SessionTo
     if let Some(config) = sdk::config(session_id) {
         let policy = policy.get_or_insert_with(SessionToolPolicy::default);
         if let Some(enabled) = config.enabled {
+            // The owner's own callbacks pass its overlay, matching
+            // Agent::validate_tool_allowed; base allowlist and grant still apply.
+            let custom = config.custom.iter().map(|tool| tool.name.clone());
             policy
                 .additional_allowlists
-                .push(enabled.into_iter().collect());
+                .push(enabled.into_iter().chain(custom).collect());
         }
         policy.disabled_tools.extend(config.disabled);
-        // Custom callbacks do not add authority to the base allowlist.
     }
     policy
+}
+
+#[cfg(test)]
+pub(crate) fn session_tool_policy_revision_for_test(session_id: &str) -> Option<u64> {
+    POLICIES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+        .map(|policy| policy.revision)
 }
 
 #[cfg(test)]

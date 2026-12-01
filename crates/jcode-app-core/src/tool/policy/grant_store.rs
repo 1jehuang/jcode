@@ -15,7 +15,9 @@
 //! └── external: std [runtime]
 //! Inbound consuming file tree:
 //! crates/jcode-app-core/src/tool/policy/grant_store.rs
+//! ├── crates/jcode-app-core/src/tool/policy/execution_guard.rs
 //! ├── crates/jcode-app-core/src/tool/policy/grant_store_tests.rs
+//! ├── crates/jcode-app-core/src/tool/policy/guard_tests.rs
 //! └── crates/jcode-app-core/src/tool/policy/mod.rs
 
 use super::PolicyGrant;

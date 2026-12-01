@@ -20,7 +20,7 @@
 //! └── crates/jcode-app-core/src/tool/policy/tests.rs
 
 mod execution_guard;
-// shortcut: no production consumer until the approval broker lands (P03-03 wiring).
+// Issue/revoke have no production caller until the approval broker lands.
 #[cfg_attr(not(test), allow(dead_code))]
 mod grant_store;
 mod management;
@@ -33,7 +33,8 @@ pub(crate) use session::{
 };
 #[cfg(test)]
 pub(crate) use session::{
-    clear_session_tool_policy, session_tool_policy_allows_tool_for_test, set_session_tool_policy,
+    clear_session_tool_policy, session_tool_policy_allows_tool_for_test,
+    session_tool_policy_revision_for_test, set_session_tool_policy,
 };
 
 use anyhow::Result;
