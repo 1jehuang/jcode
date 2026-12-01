@@ -5,6 +5,7 @@ use crate::tui::info_widget::InfoWidgetData;
 fn sample_data() -> InfoWidgetData {
     InfoWidgetData {
         session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         queue_mode: Some(true),
         ..Default::default()
     }

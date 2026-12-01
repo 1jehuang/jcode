@@ -769,11 +769,9 @@ impl AcpRuntime {
         .and_then(|result| result.map_err(|err| format!("{err:#}")));
         match forked {
             Ok((child_id, child_cwd)) => {
-                let cwd = child_cwd
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| {
-                        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-                    });
+                let cwd = child_cwd.map(PathBuf::from).unwrap_or_else(|| {
+                    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+                });
                 match self
                     .attach_existing_session(child_id.clone(), cwd, false)
                     .await
