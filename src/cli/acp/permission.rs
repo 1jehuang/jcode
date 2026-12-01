@@ -55,7 +55,8 @@ impl AcpRuntime {
         params: Value,
     ) -> Result<Option<Value>> {
         let requests = &self.client_requests;
-        let id = requests.next.fetch_add(1, Ordering::Relaxed);
+        // From 1: some JavaScript clients treat a falsy id 0 as absent.
+        let id = requests.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = tokio::sync::oneshot::channel();
         requests
             .pending

@@ -171,6 +171,7 @@ async fn permission_round_trip_honours_reject_and_allow_always() {
         emit(&mut write, write_approval(n)).await;
         let request =
             acp_output(&mut output, |v| v["method"] == "session/request_permission").await;
+        assert!(request["id"].as_u64().unwrap() > 0);
         let call = &request["params"]["toolCall"];
         assert_eq!(request["params"]["sessionId"], "fixture");
         assert_eq!(call["toolCallId"], format!("call-{n}"));
