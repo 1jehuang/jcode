@@ -99,7 +99,7 @@ pub const RUNTIME_ENV_VARS: &[&str] = &[
 
 #[path = "lib_client_env_vars.rs"]
 mod client_env_vars;
-pub use client_env_vars::CLIENT_TERMINAL_ENV_VARS;
+pub use client_env_vars::{AGENT_IDENTITY_ENV_VARS, CLIENT_TERMINAL_ENV_VARS};
 
 /// Snapshot the current process's terminal-identifying env vars (see
 /// [`CLIENT_TERMINAL_ENV_VARS`]). Only vars that are actually set are included,
@@ -727,6 +727,15 @@ mod windows_portable_tests;
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    /// The server drops these at startup; a client's own value must still
+    /// reach the children that run for it.
+    #[test]
+    fn every_dropped_identity_var_comes_back_from_the_client() {
+        for key in AGENT_IDENTITY_ENV_VARS {
+            assert!(CLIENT_TERMINAL_ENV_VARS.contains(key), "{key}");
+        }
+    }
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
