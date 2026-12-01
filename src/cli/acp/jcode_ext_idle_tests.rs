@@ -527,3 +527,37 @@ fn background_claude_code_agent_completes_from_its_background_task() {
     );
     assert!(notes.iter().any(|note| note.1 == "_jcode/background_task"));
 }
+
+#[test]
+fn a_worker_that_leaves_the_swarm_is_reported_finished() {
+    let ext = SessionExt::default();
+    let parent = json!({"session_id":"parent","status":"running"});
+    let worker = |status: &str| {
+        json!({"session_id":"child","friendly_name":"fox","status":status,
+            "detail":"notes.txt has 3 lines","report_back_to_session_id":"parent"})
+    };
+    let idle = ext.observe("parent", &swarm(json!([parent, worker("ready")])));
+    assert_eq!(idle[0].2["status"], "idle");
+    // Another swarm's snapshot says nothing about our workers.
+    assert!(
+        ext.observe(
+            "parent",
+            &swarm(json!([{"session_id":"stranger","status":"running"}]))
+        )
+        .is_empty()
+    );
+    // Stopped: it is no longer listed in our swarm.
+    let gone = ext.observe("parent", &swarm(json!([parent])));
+    assert_eq!(gone.len(), 1);
+    let params = &gone[0].2;
+    assert_eq!(
+        (&params["status"], &params["rawStatus"], &params["result"]),
+        (
+            &json!("completed"),
+            &json!("removed"),
+            &json!("notes.txt has 3 lines")
+        )
+    );
+    assert!(params.get("progress").is_none());
+    assert!(ext.observe("parent", &swarm(json!([parent]))).is_empty());
+}

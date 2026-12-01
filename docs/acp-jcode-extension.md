@@ -216,7 +216,10 @@ When it is sent:
   report-back session is this session. jcode sends an update when a member
   appears and whenever its status, detail, model or todo progress changes.
   The daemon's 5-second status refresh is not forwarded unless something
-  changed.
+  changed. A stopped worker leaves the swarm without a last status; jcode
+  then sends one final update with `rawStatus: "removed"`, status `completed`
+  if the worker was idle (otherwise `cancelled`), and its last detail as
+  `result`.
 - **`tool`:** `running` when the tool call starts executing (its input is
   complete), then `completed` or `failed` when it ends. A Claude Code `Agent`
   launched in the background ends its tool call with only a launch

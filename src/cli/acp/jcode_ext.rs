@@ -175,23 +175,55 @@ impl SessionExt {
                 }
                 vec![(SUBAGENTS, "_jcode/subagent", params)]
             }
-            ServerEvent::SwarmStatus { members } => members
-                .iter()
-                .filter(|m| {
-                    m.session_id != session_id
-                        && m.report_back_to_session_id.as_deref() == Some(session_id)
-                })
-                .filter_map(|member| {
-                    let params = swarm_subagent(session_id, member);
-                    let last = observer.members.get(&member.session_id);
-                    (last != Some(&params)).then(|| {
-                        observer
-                            .members
-                            .insert(member.session_id.clone(), params.clone());
-                        (SUBAGENTS, "_jcode/subagent", params)
+            ServerEvent::SwarmStatus { members } => {
+                let mut notes: Vec<Note> = members
+                    .iter()
+                    .filter(|m| {
+                        m.session_id != session_id
+                            && m.report_back_to_session_id.as_deref() == Some(session_id)
                     })
-                })
-                .collect(),
+                    .filter_map(|member| {
+                        let params = swarm_subagent(session_id, member);
+                        let last = observer.members.get(&member.session_id);
+                        (last != Some(&params)).then(|| {
+                            observer
+                                .members
+                                .insert(member.session_id.clone(), params.clone());
+                            (SUBAGENTS, "_jcode/subagent", params)
+                        })
+                    })
+                    .collect();
+                // A stopped worker leaves the swarm without a last status. Only a
+                // snapshot of this session's own swarm (it lists this session)
+                // shows who left: an idle worker finished, a busy one was cancelled.
+                if members.iter().any(|m| m.session_id == session_id) {
+                    let gone: Vec<String> = observer
+                        .members
+                        .keys()
+                        .filter(|id| !members.iter().any(|m| &m.session_id == *id))
+                        .cloned()
+                        .collect();
+                    for id in gone {
+                        let Some(mut params) = observer.members.remove(&id) else {
+                            continue;
+                        };
+                        let status = if params["status"] == "idle" {
+                            "completed"
+                        } else {
+                            "cancelled"
+                        };
+                        params["status"] = json!(status);
+                        params["rawStatus"] = json!("removed");
+                        if let Some(detail) =
+                            params.as_object_mut().and_then(|p| p.remove("progress"))
+                        {
+                            params["result"] = detail;
+                        }
+                        notes.push((SUBAGENTS, "_jcode/subagent", params));
+                    }
+                }
+                notes
+            }
             ServerEvent::Notification { message, .. } => {
                 let Some(task) = background_task(session_id, message) else {
                     return vec![];
