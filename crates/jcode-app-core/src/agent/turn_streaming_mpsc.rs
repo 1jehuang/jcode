@@ -957,6 +957,9 @@ impl Agent {
                         is_error,
                     } => {
                         executed_native_tool = true;
+                        if !is_error {
+                            self.mirror_native_todo_write(&tool_calls, &tool_use_id);
+                        }
                         let tool_name = tool_id_to_name
                             .get(&tool_use_id)
                             .cloned()
