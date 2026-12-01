@@ -41,6 +41,8 @@ impl DaemonSession {
             reader_handoff: tokio::sync::Notify::new(),
             idle_reader: Mutex::new(()),
             always_allowed: Default::default(),
+            prompt_queued: AtomicBool::new(false),
+            own_turn: Default::default(),
             ext: Default::default(),
         }
     }
@@ -67,6 +69,38 @@ impl DaemonSession {
 
     pub(super) fn next_id(&self) -> u64 {
         self.next_request_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(super) fn set_active_prompt(&self, id: u64) {
+        *self
+            .active_prompt_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(id);
+    }
+
+    /// Record the daemon turn a prompt sent. Returns the previous one if its
+    /// end was never seen (its prompt stopped early; it may still run).
+    pub(super) fn begin_own_turn(&self, id: u64) -> Option<u64> {
+        self.own_turn
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(id)
+            .filter(|previous| *previous != id)
+    }
+
+    pub(super) fn end_own_turn(&self) {
+        *self.own_turn.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Between prompts: the turn an early-stopped prompt left running ended.
+    pub(super) fn observe_own_turn_end(&self, event: &ServerEvent) {
+        let (ServerEvent::Done { id } | ServerEvent::Error { id, .. }) = event else {
+            return;
+        };
+        let mut own = self.own_turn.lock().unwrap_or_else(|e| e.into_inner());
+        if *own == Some(*id) {
+            *own = None;
+        }
     }
 
     pub(super) async fn send(&self, request: &Request) -> Result<()> {

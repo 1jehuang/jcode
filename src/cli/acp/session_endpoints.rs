@@ -292,8 +292,11 @@ impl AcpRuntime {
             if session.prompt_running.load(Ordering::SeqCst) {
                 session.cancel_requested.store(true, Ordering::SeqCst);
                 session.cancel_notify.notify_waiters();
-                let id = session.next_id();
-                let _ = session.send(&Request::Cancel { id }).await;
+                // A queued prompt has not reached the daemon; its own turn runs on.
+                if !session.prompt_queued.load(Ordering::SeqCst) {
+                    let id = session.next_id();
+                    let _ = session.send(&Request::Cancel { id }).await;
+                }
             }
         }
         // After cancel_requested is set: requests registered later see it.

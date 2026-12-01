@@ -172,6 +172,10 @@ struct DaemonSession {
     idle_reader: Mutex<()>,
     /// Tools the user allowed for the rest of this session.
     always_allowed: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The running prompt waits behind a turn the daemon started itself.
+    prompt_queued: AtomicBool,
+    /// The last daemon turn a prompt here started, until its end is seen.
+    own_turn: std::sync::Mutex<Option<u64>>,
     ext: jcode_ext::SessionExt,
 }
 #[derive(Clone, Debug, Default)]

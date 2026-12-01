@@ -376,3 +376,6 @@ async fn plan_mode_todos_and_proposed_plan_are_separate_plans() {
     assert_eq!(plan["planId"], format!("jcode-plan-{prompt_id}"));
     assert_eq!(plan["content"], "1. Cache the catalog.");
 }
+
+#[path = "prompt_queue_tests.rs"]
+mod prompt_queue;

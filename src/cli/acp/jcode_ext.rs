@@ -794,6 +794,13 @@ impl AcpRuntime {
         };
     }
 
+    /// The prompt resent its message as `new` after the daemon refused `old`.
+    pub(super) async fn retry_turn(&self, session: &DaemonSession, old: u64, new: u64) {
+        let mut state = session.ext.steer.lock().await;
+        state.turns.retain(|turn| *turn != old);
+        state.turns.push(new);
+    }
+
     /// Whether `id` is a daemon turn this prompt owns: its own or a steer's follow-up.
     pub(super) async fn owns_turn(&self, session: &DaemonSession, id: u64) -> bool {
         session.ext.steer.lock().await.turns.contains(&id)
