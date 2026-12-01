@@ -56,6 +56,7 @@
 //! ├── crates/jcode-app-core/src/tool/session_search_index.rs
 //! ├── crates/jcode-app-core/src/tool/side_panel.rs
 //! ├── crates/jcode-app-core/src/tool/skill.rs
+//! ├── crates/jcode-app-core/src/tool/skill_generation.rs
 //! ├── crates/jcode-app-core/src/tool/tests.rs
 //! ├── crates/jcode-app-core/src/tool/todo.rs
 //! ├── crates/jcode-app-core/src/tool/user_response.rs
@@ -77,6 +78,7 @@
 //! ├── crates/jcode-app-core/src/tool/ambient/schedule.rs
 //! ├── crates/jcode-app-core/src/tool/ambient/session_registry.rs
 //! ├── crates/jcode-app-core/src/tool/feedback.rs
+//! ├── crates/jcode-app-core/src/tool/policy/approval_tests.rs
 //! ├── crates/jcode-app-core/src/tool/policy/effect_tests.rs
 //! ├── crates/jcode-app-core/src/tool/policy/execution_guard.rs
 //! ├── crates/jcode-app-core/src/tool/policy/guard_tests.rs
@@ -120,7 +122,7 @@ mod discover;
 mod discover_secrets;
 mod edit;
 mod edit_stats;
-mod feedback;
+pub mod feedback;
 mod file_diff;
 pub(crate) mod file_lock;
 mod gmail;
@@ -151,6 +153,7 @@ mod session_search;
 pub(crate) mod session_search_index;
 mod side_panel;
 mod skill;
+pub(crate) mod skill_generation;
 mod todo;
 mod user_response;
 mod webfetch;

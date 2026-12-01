@@ -62,7 +62,7 @@ impl ReportOutcome {
                 draft(d)
             ),
             Self::NotSentTelemetryDisabled { draft: d } => format!(
-                "Feedback was not sent because telemetry is disabled. The user can use /telemetry to change that setting.{}",
+                "Feedback was not sent because telemetry is disabled. Use /telemetry to change that setting.{}",
                 draft(d)
             ),
             Self::NotSentEmptyAfterSanitizing => {

@@ -1,3 +1,30 @@
+//! Purpose: Build the Agent's system prompt and tool surface and project runtime skill, context and profile snapshots.
+//! Invariants: Debug context never locks tools or consumes pending memory; the skills snapshot's generation observes only the global registry and never gates loading.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/agent/prompting.rs
+//! ├── crates/jcode-app-core/src/agent.rs
+//! ├── crates/jcode-app-core/src/agent/prompting_recovery_tests.rs
+//! ├── crates/jcode-app-core/src/screen_context.rs
+//! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/tool/sdk.rs
+//! ├── crates/jcode-app-core/src/tool/skill_generation.rs
+//! ├── crates/jcode-base/src/agent_profile.rs
+//! ├── crates/jcode-base/src/instruction_sources.rs
+//! ├── crates/jcode-base/src/logging.rs
+//! ├── crates/jcode-base/src/memory.rs
+//! ├── crates/jcode-base/src/memory_agent.rs
+//! ├── crates/jcode-base/src/message.rs
+//! ├── crates/jcode-base/src/prompt.rs
+//! ├── crates/jcode-base/src/skill.rs
+//! ├── crates/jcode-protocol/src/lib.rs
+//! ├── external: anyhow [runtime]
+//! ├── external: serde_json [runtime]
+//! └── external: std [runtime]
+//! Inbound consuming file tree:
+//! crates/jcode-app-core/src/agent/prompting.rs
+//! ├── crates/jcode-app-core/src/agent.rs
+//! └── crates/jcode-app-core/src/agent/prompting_recovery_tests.rs
+
 use super::Agent;
 use crate::logging;
 use crate::message::{Message, ToolDefinition};
@@ -49,7 +76,14 @@ impl Agent {
             "name": skill.name, "description": skill.description, "category": skill.category,
             "source": skill.source, "install": skill.install, "installed": registry.contains(skill.name),
         })).collect();
-        serde_json::json!({"skills": skills, "endorsed": endorsed, "active_skill": self.active_skill})
+        // Shadow observation only: the global registry, never this session's overlay.
+        let host_tools = crate::tool::skill_generation::host_tools(&self.registry);
+        let generation = match self.registry.skills().try_read() {
+            Ok(global) => crate::tool::skill_generation::snapshot(&global, &host_tools),
+            Err(_) => crate::tool::skill_generation::snapshot(&self.skills, &host_tools),
+        };
+        serde_json::json!({"skills": skills, "endorsed": endorsed,
+            "active_skill": self.active_skill, "generation": generation})
     }
 
     pub(crate) fn runtime_agent_model_overrides(&self) -> serde_json::Value {

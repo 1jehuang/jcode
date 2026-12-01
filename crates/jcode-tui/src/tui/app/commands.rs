@@ -1,11 +1,27 @@
-//! Local slash-command adapters and presentation.
-//!
-//! Inbound tree: commands_dispatch -> handle_session_command save/unsave/rename.
-//! Outbound tree: Session persisted metadata policy -> save/journal -> UI/cache updates.
-//! Other command families below retain existing focused modules and handlers.
+//! Purpose: Local TUI slash-command adapters and presentation for poke, transfer, subagent, help, model status, diff, ssh, fork, catchup, git, session, merge/commit/release, self-dev, goals, test, display, agents, config, usage and telemetry command families.
+//! Invariants: A bool handler returns true only when it consumed the input; dispatch order is owned by commands_dispatch.rs.
+//! Outbound module/file tree:
+//! crates/jcode-tui/src/tui/app/commands.rs
+//! ├── crates/jcode-tui/src/tui/app.rs
+//! ├── crates/jcode-tui/src/tui/app/commands/interactive_editor_tests.rs
+//! ├── crates/jcode-tui/src/tui/app/commands_auto_poke_errors.rs
+//! ├── crates/jcode-tui/src/tui/app/commands_feedback.rs
+//! ├── crates/jcode-tui/src/tui/app/commands_improve.rs
+//! ├── crates/jcode-tui/src/tui/app/commands_manual_subagent.rs
+//! ├── crates/jcode-tui/src/tui/app/commands_metadata_tests.rs
+//! ├── crates/jcode-tui/src/tui/app/commands_plan.rs
+//! ├── crates/jcode-tui/src/tui/app/commands_release_prompts.rs
+//! ├── crates/jcode-tui/src/tui/app/commands_review.rs
+//! ├── crates/jcode-tui/src/tui/app/commands_tests.rs
+//! ├── crates/jcode-tui/src/tui/app/provider_recovery_status_tests.rs
+//! ├── crates/jcode-tui/src/tui/app/todos_view.rs
+//! └── external: std [runtime]
 #[path = "commands_release_prompts.rs"]
 mod release_prompts;
 pub(super) use release_prompts::*;
+#[path = "commands_feedback.rs"]
+mod feedback;
+pub(super) use feedback::handle_feedback_command;
 #[path = "commands_manual_subagent.rs"]
 mod manual_subagent;
 use manual_subagent::launch_manual_subagent;
@@ -3547,27 +3563,6 @@ pub(super) fn handle_usage_command(app: &mut App, trimmed: &str) -> bool {
     app.usage_provider_filter = (!filter.is_empty()).then(|| filter.to_string());
     app.open_usage_inline_loading();
     app.request_usage_report();
-    true
-}
-
-pub(super) fn handle_feedback_command(app: &mut App, trimmed: &str) -> bool {
-    let Some(rest) = trimmed.strip_prefix("/feedback") else {
-        return false;
-    };
-
-    let feedback = rest.trim();
-    if feedback.is_empty() {
-        app.push_display_message(DisplayMessage::error(
-            "Usage: /feedback <your feedback>".to_string(),
-        ));
-        return true;
-    }
-
-    crate::telemetry::record_feedback(feedback);
-    app.push_display_message(DisplayMessage::system(
-        "Thanks, recorded your feedback.".to_string(),
-    ));
-    app.set_status_notice("Feedback recorded");
     true
 }
 
