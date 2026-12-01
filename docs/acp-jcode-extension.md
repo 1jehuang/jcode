@@ -367,7 +367,12 @@ The same payload is used for the notification and for the request's result:
 - `sessionId` is only present on the notification.
 - `accounts` lists the OAuth accounts saved in jcode on the daemon host
   (`jcode login`): Anthropic and OpenAI. API-key profiles have no quota
-  windows and are not listed. The list can be empty.
+  windows and are not listed. After a Claude Code CLI turn, the CLI's own
+  login is listed too, labelled `Claude Code` (or `Claude Code (<instance>)`),
+  with the windows from its last `rate_limit_event`: `five_hour` (session),
+  `seven_day` (weekly) and a per-model window such as `seven_day_opus`
+  (other). It has `checkedAt` (when the CLI reported) and no `email` or
+  `error`. The list can be empty.
 - Each window has the shape of T3's `ServerProviderUsageWindow`: `id`, `kind`
   (`session`, `weekly`, `monthly` or `other`), `label`, `usedPercent` (0 to
   100), and optional `resetsAt` and `windowDurationMins`.
@@ -401,14 +406,10 @@ minutes. Polling more often returns cached data and costs nothing.
 - With an empty `accounts` list, mark the panel `unavailable` rather than
   showing 0%.
 
-Backend gap: on the Claude Code runtime, the Claude Code CLI's own login is
-not a saved jcode account. Its `rate_limit_event` utilization is kept inside
-jcode's Claude Code provider and is not exposed over the daemon protocol yet.
-So a Claude Code session shows quota windows only when the same Anthropic
-account is also saved in jcode. Exposing the CLI's windows needs a daemon
-change (provider → daemon → `AccountUsage`), which version 1 does not
-include. Rate-limit rejections from Claude Code do reach T3, through the
-prompt error below.
+On the Claude Code runtime, the CLI's windows appear only after its first
+turn in the daemon's lifetime, because the CLI reports them with each turn
+and jcode has no way to ask for them earlier. Rate-limit rejections from
+Claude Code also reach T3, through the prompt error below.
 
 `TokenUsage` (context fill) is already sent as the standard
 `session/update` `usage_update {used, size}`, and per-turn token totals go in

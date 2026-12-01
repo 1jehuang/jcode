@@ -285,17 +285,26 @@ fn task_kind(name: &str) -> &'static str {
 /// Account usage in the shape of `_jcode/account_usage`.
 pub(super) fn account_usage(event: &ServerEvent) -> Option<Value> {
     let ServerEvent::AccountUsage {
-        anthropic, openai, ..
+        anthropic,
+        openai,
+        cli_accounts,
+        ..
     } = event
     else {
         return None;
     };
-    let accounts: Vec<Value> = anthropic
+    let mut accounts: Vec<Value> = anthropic
         .iter()
         .map(|a| ("anthropic", a))
         .chain(openai.iter().map(|a| ("openai", a)))
         .map(|(provider, a)| usage_account(provider, a))
         .collect();
+    // Provider CLIs' own logins (Claude Code), already in the account shape.
+    accounts.extend(
+        cli_accounts
+            .iter()
+            .filter_map(|a| serde_json::to_value(a).ok()),
+    );
     let checked_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     Some(json!({"checkedAt": checked_at, "accounts": accounts}))
 }

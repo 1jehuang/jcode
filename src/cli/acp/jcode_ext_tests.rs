@@ -568,6 +568,20 @@ fn account_usage_maps_to_usage_windows() {
         anthropic: vec![snapshot],
         openai: Vec::new(),
         recoveries: Vec::new(),
+        cli_accounts: vec![jcode_provider_core::cli_usage::CliAccountUsage {
+            provider: "anthropic".into(),
+            label: "Claude Code".into(),
+            exhausted: false,
+            checked_at: "2099-01-01T00:00:00Z".into(),
+            windows: vec![jcode_provider_core::cli_usage::CliUsageWindow {
+                id: "five_hour".into(),
+                kind: "session".into(),
+                label: "5h".into(),
+                used_percent: 79.0,
+                resets_at: Some("2099-01-01T05:00:00Z".into()),
+                window_duration_mins: Some(300),
+            }],
+        }],
     })
     .unwrap();
     assert!(usage["checkedAt"].as_str().unwrap().ends_with('Z'));
@@ -580,7 +594,11 @@ fn account_usage_maps_to_usage_windows() {
                 {"id":"secondary","kind":"weekly","windowDurationMins":10080,"label":"7d",
                     "usedPercent":12.5},
                 {"id":"Opus / month","kind":"monthly","label":"Opus / month","usedPercent":61.0,
-                    "resetsAt":"2099-01-01T00:00:00Z"}]}])
+                    "resetsAt":"2099-01-01T00:00:00Z"}]},
+            {"provider":"anthropic","label":"Claude Code","exhausted":false,
+                "checkedAt":"2099-01-01T00:00:00Z","windows":[
+                {"id":"five_hour","kind":"session","label":"5h","usedPercent":79.0,
+                    "resetsAt":"2099-01-01T05:00:00Z","windowDurationMins":300}]}])
     );
     assert!(account_usage(&ServerEvent::Done { id: 1 }).is_none());
 }
