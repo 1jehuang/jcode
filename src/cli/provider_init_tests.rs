@@ -978,7 +978,12 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
     let _guard = lock_env();
     let _env_guard = crate::storage::lock_test_env();
     let dir = TempDir::new().expect("temp dir");
-    let saved: Vec<(String, Option<String>)> = [
+    // Developer shells export the whole JCODE_OPENROUTER_*/JCODE_OPENAI_COMPAT_*
+    // family (key-name redirects such as JCODE_OPENROUTER_API_KEY_NAME pointing
+    // at CEREBRAS_API_KEY change which credential is probed) plus real keys for
+    // openai-compatible profiles. Scrub the family and every profile key, like
+    // auth::test_sandbox::tracked_env_vars does.
+    let mut keys: std::collections::HashSet<String> = [
         "JCODE_HOME",
         "JCODE_NON_INTERACTIVE",
         "JCODE_DEFERRED_AUTH_BOOTSTRAP",
@@ -991,10 +996,41 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
         "JCODE_RUNTIME_PROVIDER",
         "JCODE_ACTIVE_PROVIDER",
         "JCODE_INITIAL_PROVIDER_EXPLICIT",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_PROVIDER_PROFILE_NAME",
+        "JCODE_OPENROUTER_API_BASE",
+        "JCODE_OPENROUTER_API_KEY_NAME",
+        "JCODE_OPENROUTER_ENV_FILE",
+        "JCODE_OPENROUTER_CACHE_NAMESPACE",
+        "JCODE_OPENROUTER_PROVIDER_FEATURES",
+        "JCODE_OPENROUTER_TRANSPORT_STATE",
+        "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+        "JCODE_OPENROUTER_PROVIDER",
+        "JCODE_OPENROUTER_NO_FALLBACK",
+        "JCODE_OPENROUTER_MODEL",
+        "JCODE_OPENROUTER_MODEL_CATALOG",
+        "JCODE_OPENROUTER_STATIC_MODELS",
+        "JCODE_OPENROUTER_AUTH_HEADER",
+        "JCODE_OPENROUTER_AUTH_HEADER_NAME",
+        "JCODE_OPENROUTER_DYNAMIC_BEARER_PROVIDER",
+        "JCODE_OPENAI_COMPAT_API_BASE",
+        "JCODE_OPENAI_COMPAT_API_KEY_NAME",
+        "JCODE_OPENAI_COMPAT_ENV_FILE",
+        "JCODE_OPENAI_COMPAT_SETUP_URL",
+        "JCODE_OPENAI_COMPAT_DEFAULT_MODEL",
+        "JCODE_OPENAI_COMPAT_LOCAL_ENABLED",
     ]
-    .iter()
-    .map(|k| (k.to_string(), std::env::var(k).ok()))
+    .into_iter()
+    .map(ToString::to_string)
     .collect();
+    for profile in crate::provider_catalog::openai_compatible_profiles() {
+        keys.insert(profile.api_key_env.to_string());
+    }
+    let saved: Vec<(String, Option<String>)> = keys
+        .into_iter()
+        .map(|k| (k.clone(), std::env::var(&k).ok()))
+        .collect();
 
     crate::env::set_var("JCODE_HOME", dir.path());
     crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
@@ -1009,6 +1045,16 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
         "JCODE_ACTIVE_PROVIDER",
         "JCODE_INITIAL_PROVIDER_EXPLICIT",
     ] {
+        crate::env::remove_var(key);
+    }
+    for key in saved
+        .iter()
+        .map(|(key, _)| key)
+        // The test sets these itself right above; everything else (profile
+        // key-name redirects, env files, and the real keys they name) must
+        // go so auto init cannot find real credentials.
+        .filter(|key| !matches!(key.as_str(), "JCODE_HOME" | "JCODE_NON_INTERACTIVE"))
+    {
         crate::env::remove_var(key);
     }
 

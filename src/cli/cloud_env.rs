@@ -567,7 +567,9 @@ mod tests {
         // test owns the whole tree.
         let saved_home = std::env::var_os("JCODE_HOME");
         let temp = tempfile::tempdir().unwrap();
-        let private_home = temp.path().join("private-home");
+        // Canonicalize so a symlinked TMPDIR (e.g. /var -> /private/var on
+        // macOS runners) cannot trip the O_NOFOLLOW parent walk.
+        let private_home = temp.path().canonicalize().unwrap().join("private-home");
         std::fs::create_dir(&private_home).unwrap();
         crate::env::set_var("JCODE_HOME", private_home);
         let root = temp.path().canonicalize().unwrap();
