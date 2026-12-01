@@ -31,7 +31,14 @@ impl AcpRuntime {
         images: Vec<(String, String)>,
         explicit_skill: Option<String>,
     ) -> Result<()> {
-        if let Some(command) = parse_acp_slash_command(&text) {
+        // Claude Code compacts its own transcript when `/compact` reaches it as a prompt.
+        let claude_code = matches!(
+            session.ui_state.lock().await.provider_name.as_deref(),
+            Some("Claude Code" | "claude-code")
+        );
+        if let Some(command) = parse_acp_slash_command(&text)
+            .filter(|command| !(claude_code && matches!(command, Ok(AcpSlashCommand::Compact))))
+        {
             let response = match command {
                 Ok(command) => self.run_session_command(&session, command).await,
                 Err(error) => Err(error),
@@ -132,43 +139,24 @@ impl AcpRuntime {
                 ServerEvent::KvCacheRequest { .. } | ServerEvent::RetryRollback { .. } => {
                     usage.begin_call()
                 }
-                ServerEvent::TokenUsage {
-                    input,
-                    output,
-                    cache_read_input,
-                    cache_creation_input,
-                    ..
-                } => {
-                    usage.observe_snapshot(input, output, cache_read_input, cache_creation_input);
-                    let (provider, limit) = {
-                        let state = session.ui_state.lock().await;
-                        (
-                            state.provider_name.clone().unwrap_or_default(),
-                            state.context_limit(),
-                        )
-                    };
-                    let used = crate::compaction::effective_context_tokens_from_usage(
-                        &provider,
+                other => {
+                    if let ServerEvent::TokenUsage {
                         input,
+                        output,
                         cache_read_input,
                         cache_creation_input,
-                    );
-                    self.write_notification("session/update",json!({"sessionId":session.session_id,"update":{"sessionUpdate":"usage_update","used":used,"size":limit}})).await?;
-                }
-                event @ (ServerEvent::ModelChanged { .. }
-                | ServerEvent::AvailableModelsUpdated { .. }) => {
-                    if session.ui_state.lock().await.apply_model_event(&event) {
-                        self.write_config_option_update(&session).await?;
+                        ..
+                    } = &other
+                    {
+                        usage.observe_snapshot(
+                            *input,
+                            *output,
+                            *cache_read_input,
+                            *cache_creation_input,
+                        );
                     }
-                }
-                other => {
-                    for update in mapper.map_event(other) {
-                        self.write_notification(
-                            "session/update",
-                            json!({"sessionId":session.session_id,"update":update}),
-                        )
+                    self.forward_daemon_event(&session, &mut mapper, other)
                         .await?;
-                    }
                 }
             }
         }

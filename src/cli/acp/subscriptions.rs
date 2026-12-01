@@ -45,7 +45,13 @@ impl AcpRuntime {
     ) -> Result<DaemonSession> {
         let session = DaemonSession::new(String::new(), reader, writer, 2);
         session
-            .send(&subscription(1, &cwd, None, mcp_servers))
+            .send(&subscription(
+                1,
+                &cwd,
+                None,
+                mcp_servers,
+                self.client.asks_user(),
+            ))
             .await?;
         wait_for_done(&session, 1).await?;
         apply_host_tool_env(&session).await;
@@ -100,7 +106,13 @@ impl AcpRuntime {
     ) -> Result<DaemonSession> {
         let session = DaemonSession::new(String::new(), reader, writer, 2);
         session
-            .send(&subscription(1, &cwd, Some(target.clone()), mcp_servers))
+            .send(&subscription(
+                1,
+                &cwd,
+                Some(target.clone()),
+                mcp_servers,
+                self.client.asks_user(),
+            ))
             .await?;
         let mut id = target;
         let mut state = SessionUiState::default();
@@ -186,13 +198,15 @@ fn subscription(
     cwd: &std::path::Path,
     target_session_id: Option<String>,
     mcp_servers: AcpMcpServers,
+    supports_ask_user: bool,
 ) -> Request {
     Request::Subscribe {
         agent_profile_name: None,
         system_prompt: None,
         supports_pdf_panels: false,
         supports_user_response: false,
-        supports_ask_user: false,
+        // ask_user questions become ACP form elicitations (see client_requests).
+        supports_ask_user,
         supports_server_failover: true,
         supports_turn_identity: false,
         crash_on_disconnect: false,

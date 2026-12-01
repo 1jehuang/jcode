@@ -527,7 +527,7 @@ fn skill_commands_advertise_installed_skills_without_shadowing_builtins() {
         .iter()
         .map(|command| command["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["interrogate"]);
+    assert_eq!(names, ["$interrogate"]);
     assert_eq!(commands[0]["description"], "Test interrogate");
 }
 

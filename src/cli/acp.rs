@@ -24,7 +24,11 @@ mod session_endpoints;
 mod session_wire;
 use config_endpoints::compatibility_option_value;
 mod builtins;
+mod client_requests;
+use client_requests::ClientRpc;
+mod daemon_events;
 mod prompt_execution;
+mod session_catalog;
 mod subscriptions;
 use builtins::*;
 mod model_state;
@@ -160,6 +164,10 @@ struct DaemonSession {
     ui_state: Mutex<SessionUiState>,
     working_dir: Option<PathBuf>,
     active_skill: Mutex<Option<String>>,
+    /// Wakes the between-turn reader when a request needs the daemon reply or a prompt ends.
+    reader_handoff: tokio::sync::Notify,
+    /// Held by the between-turn reader while it reads; see `daemon_events`.
+    idle_reader: Mutex<()>,
 }
 #[derive(Clone, Debug, Default)]
 struct SessionUiState {
@@ -178,6 +186,7 @@ struct AcpRuntime {
     provider_choice: ProviderChoice,
     model: Option<String>,
     provider_profile: Option<String>,
+    client: Arc<ClientRpc>,
 }
 impl AcpRuntime {
     fn new(
@@ -193,6 +202,7 @@ impl AcpRuntime {
             provider_choice,
             model,
             provider_profile,
+            client: Arc::default(),
         }
     }
     async fn run(self) -> Result<()> {
@@ -203,7 +213,7 @@ impl AcpRuntime {
             if reader.read_line(&mut line).await? == 0 {
                 return Ok(());
             }
-            if line.trim().is_empty() {
+            if line.trim().is_empty() || self.route_client_response(&line) {
                 continue;
             }
             let message = match JsonRpcMessage::parse(&line) {
@@ -243,6 +253,8 @@ pub(crate) async fn run_acp_command(
     .run()
     .await
 }
+#[cfg(test)]
+mod client_feature_tests;
 #[cfg(test)]
 mod control_dispatch_tests;
 #[cfg(test)]

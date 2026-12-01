@@ -13,6 +13,7 @@ pub(super) enum AcpSlashCommand {
     Model(Option<String>),
     Models,
     Effort(Option<String>),
+    Compact,
 }
 pub(super) fn parse_acp_slash_command(text: &str) -> Option<Result<AcpSlashCommand>> {
     let body = text.trim_end().strip_prefix('/')?;
@@ -28,6 +29,8 @@ pub(super) fn parse_acp_slash_command(text: &str) -> Option<Result<AcpSlashComma
         "models" if arg.is_none() => Some(Ok(AcpSlashCommand::Models)),
         "models" => Some(Err(anyhow::anyhow!("/models does not accept an argument"))),
         "effort" => Some(Ok(AcpSlashCommand::Effort(arg))),
+        "compact" if arg.is_none() => Some(Ok(AcpSlashCommand::Compact)),
+        "compact" => Some(Err(anyhow::anyhow!("/compact does not accept an argument"))),
         _ => None,
     }
 }
@@ -47,9 +50,10 @@ pub(super) fn resolve_acp_skill_invocation(
     skills.get(invocation.name)?;
     Some((invocation.name.into(), invocation.prompt.map(str::to_owned)))
 }
+/// Skills go out as `$name`: T3 lists those in its skill menu and sends `$name` back.
 pub(super) fn acp_skill_commands(skills: &crate::skill::SkillRegistry) -> Vec<Value> {
     skills.list().into_iter().filter(|s|!s.name.is_empty()&&!s.name.contains(char::is_whitespace)&&!["model","models","effort"].contains(&s.name.as_str()))
-        .map(|s|json!({"name":s.name,"description":s.description,"input":{"hint":"request for this skill (optional)"}})).collect()
+        .map(|s|json!({"name":format!("${}",s.name),"description":s.description,"input":{"hint":"request for this skill (optional)"}})).collect()
 }
 impl AcpRuntime {
     pub(super) async fn run_session_command(
@@ -132,6 +136,7 @@ impl AcpRuntime {
                     ))
                 }
             }
+            AcpSlashCommand::Compact => self.start_compaction(session).await,
             AcpSlashCommand::Effort(Some(effort)) => {
                 let id = session.next_id();
                 session
@@ -163,6 +168,7 @@ impl AcpRuntime {
             .map(|s| s.skills())
             .unwrap_or_default();
         let mut commands = acp_available_commands();
+        commands.push(json!({"name":"compact","description":"Summarize older context to free up the context window"}));
         commands.extend(acp_skill_commands(&skills));
         self.write_notification("session/update",json!({"sessionId":id,"update":{"sessionUpdate":"available_commands_update","availableCommands":commands}})).await
     }

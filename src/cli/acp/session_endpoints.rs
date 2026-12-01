@@ -36,10 +36,12 @@ impl AcpRuntime {
             Ok(session) => {
                 let session_id = session.session_id.clone();
                 let state = session.ui_state.lock().await.clone();
+                let session = Arc::new(session);
                 self.sessions
                     .lock()
                     .await
-                    .insert(session_id.clone(), Arc::new(session));
+                    .insert(session_id.clone(), Arc::clone(&session));
+                self.spawn_idle_events(session);
                 let mut result = json!({"sessionId":session_id});
                 insert_session_configuration(&mut result, &state);
                 self.write_result(id, result).await?;
@@ -95,10 +97,12 @@ impl AcpRuntime {
         {
             Ok(session) => {
                 let state = session.ui_state.lock().await.clone();
+                let session = Arc::new(session);
                 self.sessions
                     .lock()
                     .await
-                    .insert(session.session_id.clone(), Arc::new(session));
+                    .insert(session.session_id.clone(), Arc::clone(&session));
+                self.spawn_idle_events(session);
                 let mut result = json!({});
                 insert_session_configuration(&mut result, &state);
                 self.write_result(id, result).await?;
