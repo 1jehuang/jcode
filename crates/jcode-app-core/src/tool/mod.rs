@@ -1,3 +1,88 @@
+//! Purpose: Register built-in, MCP and SDK callback tools and dispatch every call through the policy admission guard.
+//! Invariants: Every dispatch path, including batch, deferred MCP and SDK callbacks, passes admit_session_action before a tool runs; MCP identity checks delegate to SessionToolPolicy.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/tool/agentgrep.rs
+//! ├── crates/jcode-app-core/src/tool/ambient.rs
+//! ├── crates/jcode-app-core/src/tool/applet.rs
+//! ├── crates/jcode-app-core/src/tool/apply_patch.rs
+//! ├── crates/jcode-app-core/src/tool/ask_user.rs
+//! ├── crates/jcode-app-core/src/tool/bash.rs
+//! ├── crates/jcode-app-core/src/tool/batch.rs
+//! ├── crates/jcode-app-core/src/tool/bg.rs
+//! ├── crates/jcode-app-core/src/tool/bridge_reload.rs
+//! ├── crates/jcode-app-core/src/tool/browser.rs
+//! ├── crates/jcode-app-core/src/tool/calendar.rs
+//! ├── crates/jcode-app-core/src/tool/codemode.rs
+//! ├── crates/jcode-app-core/src/tool/communicate.rs
+//! ├── crates/jcode-app-core/src/tool/computer/mod.rs
+//! ├── crates/jcode-app-core/src/tool/config_edit_notice.rs
+//! ├── crates/jcode-app-core/src/tool/conversation_search.rs
+//! ├── crates/jcode-app-core/src/tool/debug_socket.rs
+//! ├── crates/jcode-app-core/src/tool/desktop_selfdev.rs
+//! ├── crates/jcode-app-core/src/tool/discover.rs
+//! ├── crates/jcode-app-core/src/tool/discover_secrets.rs
+//! ├── crates/jcode-app-core/src/tool/edit.rs
+//! ├── crates/jcode-app-core/src/tool/edit_stats.rs
+//! ├── crates/jcode-app-core/src/tool/feedback.rs
+//! ├── crates/jcode-app-core/src/tool/file_diff.rs
+//! ├── crates/jcode-app-core/src/tool/file_lock.rs
+//! ├── crates/jcode-app-core/src/tool/gmail.rs
+//! ├── crates/jcode-app-core/src/tool/goal.rs
+//! ├── crates/jcode-app-core/src/tool/inflight.rs
+//! ├── crates/jcode-app-core/src/tool/jcode_docs.rs
+//! ├── crates/jcode-app-core/src/tool/load_tools.rs
+//! ├── crates/jcode-app-core/src/tool/lsp.rs
+//! ├── crates/jcode-app-core/src/tool/mcp.rs
+//! ├── crates/jcode-app-core/src/tool/memory.rs
+//! ├── crates/jcode-app-core/src/tool/name_policy.rs
+//! ├── crates/jcode-app-core/src/tool/name_suggestions.rs
+//! ├── crates/jcode-app-core/src/tool/open.rs
+//! ├── crates/jcode-app-core/src/tool/panel.rs
+//! ├── crates/jcode-app-core/src/tool/patch.rs
+//! ├── crates/jcode-app-core/src/tool/plugin_mcp_refresh.rs
+//! ├── crates/jcode-app-core/src/tool/policy/mod.rs
+//! ├── crates/jcode-app-core/src/tool/read.rs
+//! ├── crates/jcode-app-core/src/tool/registry_lifecycle.rs
+//! ├── crates/jcode-app-core/src/tool/registry_mcp_allow_list_tests.rs
+//! ├── crates/jcode-app-core/src/tool/registry_touched_paths.rs
+//! ├── crates/jcode-app-core/src/tool/remote_exec.rs
+//! ├── crates/jcode-app-core/src/tool/sdk.rs
+//! ├── crates/jcode-app-core/src/tool/selfdev/mod.rs
+//! ├── crates/jcode-app-core/src/tool/serde_coerce.rs
+//! ├── crates/jcode-app-core/src/tool/session_http.rs
+//! ├── crates/jcode-app-core/src/tool/session_search.rs
+//! ├── crates/jcode-app-core/src/tool/session_search_index.rs
+//! ├── crates/jcode-app-core/src/tool/side_panel.rs
+//! ├── crates/jcode-app-core/src/tool/skill.rs
+//! ├── crates/jcode-app-core/src/tool/tests.rs
+//! ├── crates/jcode-app-core/src/tool/todo.rs
+//! ├── crates/jcode-app-core/src/tool/user_response.rs
+//! ├── crates/jcode-app-core/src/tool/webfetch.rs
+//! ├── crates/jcode-app-core/src/tool/websearch.rs
+//! ├── crates/jcode-app-core/src/tool/withheld_identity.rs
+//! └── crates/jcode-app-core/src/tool/write.rs
+//! Inbound consuming file tree:
+//! crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_cycle.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_delivery.rs
+//! ├── crates/jcode-app-core/src/ambient/runner_durable_tests.rs
+//! ├── crates/jcode-app-core/src/lib.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_tests.rs
+//! ├── crates/jcode-app-core/src/tool/ambient.rs
+//! ├── crates/jcode-app-core/src/tool/ambient/channel.rs
+//! ├── crates/jcode-app-core/src/tool/ambient/permission.rs
+//! ├── crates/jcode-app-core/src/tool/ambient/schedule.rs
+//! ├── crates/jcode-app-core/src/tool/ambient/session_registry.rs
+//! ├── crates/jcode-app-core/src/tool/policy/effect_tests.rs
+//! ├── crates/jcode-app-core/src/tool/policy/execution_guard.rs
+//! ├── crates/jcode-app-core/src/tool/policy/guard_tests.rs
+//! ├── crates/jcode-app-core/src/tool/policy/management.rs
+//! ├── crates/jcode-app-core/src/tool/policy/management_tests.rs
+//! ├── crates/jcode-app-core/src/tool/policy/mod.rs
+//! ├── crates/jcode-app-core/src/tool/policy/session.rs
+//! └── crates/jcode-app-core/src/tool/policy/tests.rs
 pub(crate) const BACKGROUND_WAIT_GUIDANCE: &str = "Meanwhile, work on anything that does not depend on its result. Do not start a second copy or change inputs it is still using.";
 
 /// What a backgrounded task's reply tells the model about its completion.
@@ -89,30 +174,7 @@ pub(crate) use name_policy::tool_name_is_allowed;
 /// The unified schema may be exposed for a restricted MCP allowlist. That
 /// must not grant management privileges or bypass a disabled legacy surface.
 fn ensure_mcp_action_allowed(session_id: &str, surface: &str) -> Result<()> {
-    if let Some(policy) = session_tool_policy(session_id) {
-        let allowed = policy.allowed_tools.as_ref().is_none_or(|allowed| {
-            if surface == "mcp" {
-                allowed.contains("mcp")
-            } else {
-                tool_name_is_allowed(allowed, surface)
-            }
-        });
-        let allowed = allowed
-            && policy.additional_allowlists.iter().all(|list| {
-                if surface == "mcp" {
-                    list.contains("mcp")
-                } else {
-                    tool_name_is_allowed(list, surface)
-                }
-            });
-        anyhow::ensure!(allowed, "MCP action '{}' is not allowed", surface);
-        anyhow::ensure!(
-            !tool_name_is_disabled(&policy.disabled_tools, surface),
-            "MCP action '{}' is disabled",
-            surface
-        );
-    }
-    Ok(())
+    session_tool_policy(session_id).map_or(Ok(()), |policy| policy.admit_mcp_surface(surface))
 }
 
 pub(crate) fn tool_name_is_disabled(disabled: &HashSet<String>, name: &str) -> bool {
@@ -168,22 +230,9 @@ pub(crate) fn session_mcp_alias_is_allowed(
     legacy_name: &str,
     fixed_surface: &str,
 ) -> bool {
-    let Some(policy) = session_tool_policy(session_id) else {
-        return true;
-    };
-    let allowed = policy.allowed_tools.as_ref().is_none_or(|allowed| {
-        tool_name_is_allowed(allowed, alias)
-            || tool_name_is_allowed(allowed, legacy_name)
-            || allowed.contains(fixed_surface)
-    });
-    allowed
-        && policy.additional_allowlists.iter().all(|list| {
-            tool_name_is_allowed(list, alias)
-                || tool_name_is_allowed(list, legacy_name)
-                || list.contains(fixed_surface)
-        })
-        && !tool_name_is_disabled(&policy.disabled_tools, alias)
-        && !tool_name_is_disabled(&policy.disabled_tools, legacy_name)
+    session_tool_policy(session_id).is_none_or(|policy| {
+        policy.admits_mcp_identities([alias, legacy_name].into_iter(), fixed_surface)
+    })
 }
 
 /// Whether a tool call opted in to receiving an oversized (truncated) result.
@@ -800,16 +849,6 @@ impl Registry {
             }
         }
         self.admit_session_action(resolved_name, &input, &ctx, is_custom)?;
-        if let Some(policy) = session_tool_policy(&ctx.session_id) {
-            if let Some(allowed) = policy.allowed_tools.as_ref()
-                && !self.tool_is_allowed(allowed, resolved_name)
-            {
-                return Err(anyhow::anyhow!("Tool '{}' is not allowed", resolved_name));
-            }
-            if self.tool_is_disabled(&policy.disabled_tools, resolved_name) {
-                return Err(anyhow::anyhow!("Tool '{}' is disabled", resolved_name));
-            }
-        }
         let tool: Arc<dyn Tool> = if is_custom {
             Arc::new(sdk::CallbackTool(resolved_name.into()))
         } else {
@@ -1196,19 +1235,11 @@ impl Registry {
         alias: &str,
         surface: &str,
     ) -> bool {
-        let Some(policy) = session_tool_policy(session) else {
-            return true;
-        };
         let mut names = self.mcp_policy_names(server, raw);
         names.insert(alias.to_string());
-        policy.allowed_tools.as_ref().is_none_or(|allowed| {
-            allowed.contains(surface)
-                || names.iter().any(|name| tool_name_is_allowed(allowed, name))
-        }) && policy.additional_allowlists.iter().all(|list| {
-            list.contains(surface) || names.iter().any(|name| tool_name_is_allowed(list, name))
-        }) && !names
-            .iter()
-            .any(|name| tool_name_is_disabled(&policy.disabled_tools, name))
+        session_tool_policy(session).is_none_or(|policy| {
+            policy.admits_mcp_identities(names.iter().map(String::as_str), surface)
+        })
     }
 
     /// True when every fresh MCP tool already exists with an identical

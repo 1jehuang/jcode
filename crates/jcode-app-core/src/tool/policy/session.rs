@@ -1,6 +1,17 @@
-//! Session policy ownership and restrictive SDK composition.
-//! Inbound: Agent lifecycle registration, Registry admissions and SDK projection.
-//! Outbound: in-memory owner state and SDK disconnect cleanup only.
+//! Purpose: Own Agent-registered session tool ceilings, immutable grants and restrictive SDK overlay composition.
+//! Invariants: Denies compose by union, grants only attenuate, stale owners cannot clear successors, and deferred MCP identities face every ceiling including the grant.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/tool/policy/session.rs
+//! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/tool/name_policy.rs
+//! ├── crates/jcode-app-core/src/tool/sdk.rs
+//! └── external: std [runtime]
+//! Inbound consuming file tree:
+//! crates/jcode-app-core/src/tool/policy/session.rs
+//! ├── crates/jcode-app-core/src/tool/policy/execution_guard.rs
+//! ├── crates/jcode-app-core/src/tool/policy/grant_store.rs
+//! ├── crates/jcode-app-core/src/tool/policy/grant_store_tests.rs
+//! └── crates/jcode-app-core/src/tool/policy/mod.rs
 use super::super::*;
 
 /// Immutable in-memory tool ceiling. This is not a persisted approval or sandbox.
@@ -64,6 +75,56 @@ pub(in crate::tool) struct SessionToolPolicy {
     pub(in crate::tool) additional_allowlists: Vec<HashSet<String>>,
     pub(in crate::tool) revision: u64,
     pub(in crate::tool) grant: Option<PolicyGrant>,
+}
+
+impl SessionToolPolicy {
+    /// Deferred MCP dispatch through a fixed surface. An allow on the surface
+    /// or on any identity admits; a deny on any identity wins. Every ceiling,
+    /// including the immutable grant, applies to the underlying identity.
+    pub(in crate::tool) fn admits_mcp_identities<'a>(
+        &self,
+        names: impl Iterator<Item = &'a str> + Clone,
+        surface: &str,
+    ) -> bool {
+        let allows = |list: &HashSet<String>| {
+            list.contains(surface) || names.clone().any(|name| tool_name_is_allowed(list, name))
+        };
+        let denies =
+            |list: &HashSet<String>| names.clone().any(|name| tool_name_is_disabled(list, name));
+        self.allowed_tools.as_ref().is_none_or(allows)
+            && self.additional_allowlists.iter().all(allows)
+            && !denies(&self.disabled_tools)
+            && self.grant.as_ref().is_none_or(|grant| {
+                grant.allowed_tools.as_ref().is_none_or(allows) && !denies(&grant.denied_tools)
+            })
+    }
+
+    /// Unified `mcp` actions. The management surface requires an exact `mcp`
+    /// entry, so a per-server allow cannot grant connect/disconnect authority.
+    pub(in crate::tool) fn admit_mcp_surface(&self, surface: &str) -> anyhow::Result<()> {
+        let allows = |list: &HashSet<String>| {
+            if surface == "mcp" {
+                list.contains("mcp")
+            } else {
+                tool_name_is_allowed(list, surface)
+            }
+        };
+        let grant = self.grant.as_ref();
+        anyhow::ensure!(
+            self.allowed_tools.as_ref().is_none_or(allows)
+                && self.additional_allowlists.iter().all(allows)
+                && grant.is_none_or(|grant| grant.allowed_tools.as_ref().is_none_or(allows)),
+            "MCP action '{}' is not allowed",
+            surface
+        );
+        anyhow::ensure!(
+            !tool_name_is_disabled(&self.disabled_tools, surface)
+                && grant.is_none_or(|grant| !tool_name_is_disabled(&grant.denied_tools, surface)),
+            "MCP action '{}' is disabled",
+            surface
+        );
+        Ok(())
+    }
 }
 
 static POLICIES: LazyLock<StdRwLock<HashMap<String, SessionToolPolicy>>> =

@@ -6,6 +6,7 @@
 # Inbound consuming file tree:
 # scripts/architecture/physical_lines.py
 # ├── scripts/architecture/inventory.py
+# ├── scripts/architecture/ledger.py
 # └── scripts/test_architecture.py
 from __future__ import annotations
 from pathlib import Path

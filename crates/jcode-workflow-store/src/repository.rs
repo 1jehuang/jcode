@@ -1,5 +1,5 @@
 //! Purpose: Persist workflow transitions and outbox events together while fencing expired, replaced and cancelled claims.
-//! Invariants: SQLite transactions commit state and event together; private files reject final symlinks and unsupported schemas; callers must protect parent directories and provide a trusted clock.
+//! Invariants: SQLite transactions commit state and event together; version 1 files migrate to version 2 in one transaction and other schemas are refused; cancellation keeps the claim token only for observation; private files reject final symlinks; callers must protect parent directories and provide a trusted clock.
 //! Outbound module/file tree:
 //! crates/jcode-workflow-store/src/repository.rs
 //! ├── crates/jcode-workflow-store/src/lib.rs
@@ -14,6 +14,9 @@
 //! crates/jcode-workflow-store/src/repository.rs
 //! ├── crates/jcode-workflow-store/src/effects.rs
 //! ├── crates/jcode-workflow-store/src/lib.rs
+//! ├── crates/jcode-workflow-store/src/recovery_tests.rs
+//! ├── crates/jcode-workflow-store/src/runtime.rs
+//! ├── crates/jcode-workflow-store/src/runtime_tests.rs
 //! └── crates/jcode-workflow-store/src/tests.rs
 use super::*;
 use anyhow::{Context, bail};
@@ -35,6 +38,13 @@ CREATE TABLE effects(tenant TEXT NOT NULL,owner TEXT NOT NULL,workflow TEXT NOT 
  outcome TEXT, PRIMARY KEY(tenant,owner,id), UNIQUE(tenant,owner,idem));
 PRAGMA application_id=1247233094;
 PRAGMA user_version=1;";
+// v2 adds worker registration, claim holder and the result-committed effect outbox.
+const MIGRATE_V2: &str = "
+ALTER TABLE workflows ADD COLUMN worker TEXT;
+ALTER TABLE effects ADD COLUMN outbox INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE workers(tenant TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL,
+ registered INTEGER NOT NULL, PRIMARY KEY(tenant,owner,id));
+PRAGMA user_version=2;";
 
 pub struct WorkflowStore {
     pub(super) conn: Connection,
@@ -93,13 +103,17 @@ impl WorkflowStore {
                 [],
                 |r| r.get(0),
             )?;
-            if app == 0 && version == 0 && count == 0 {
+            let fresh = app == 0 && version == 0 && count == 0;
+            if fresh {
                 tx.execute_batch(SCHEMA)?;
             } else {
                 ensure!(
-                    app == APPLICATION_ID && version == 1,
+                    app == APPLICATION_ID && (version == 1 || version == 2),
                     "unrecognized or unsupported workflow database"
                 );
+            }
+            if fresh || version == 1 {
+                tx.execute_batch(MIGRATE_V2)?;
             }
             tx.commit()?;
         }
@@ -109,9 +123,10 @@ impl WorkflowStore {
         ensure!(mode.eq_ignore_ascii_case("wal"), "WAL unavailable");
         conn.execute_batch("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
         // Preparing all required columns fails closed on a damaged/incomplete schema.
-        conn.prepare("SELECT revision,record,token,expires FROM workflows LIMIT 0")?;
+        conn.prepare("SELECT revision,record,token,expires,worker FROM workflows LIMIT 0")?;
         conn.prepare("SELECT seq,tenant,owner,id,event,ack FROM events LIMIT 0")?;
-        conn.prepare("SELECT tenant,owner,workflow,id,idem,intent,status,outcome,generation,attempt FROM effects LIMIT 0")?;
+        conn.prepare("SELECT tenant,owner,workflow,id,idem,intent,status,outcome,generation,attempt,outbox FROM effects LIMIT 0")?;
+        conn.prepare("SELECT tenant,owner,id,registered FROM workers LIMIT 0")?;
         Ok(Self { conn })
     }
     pub fn get(&self, scope: &Scope, id: &str) -> Result<Snapshot> {
@@ -157,7 +172,7 @@ impl WorkflowStore {
         expected: u64,
         now: DateTime<Utc>,
     ) -> Result<Snapshot> {
-        self.change(scope, id, expected, now, |tx, s| {
+        self.change(scope, id, Some(expected), now, |tx, s| {
             ensure!(s.record.state == WorkflowState::Proposed, "not proposed");
             s.record.state = WorkflowState::Ready;
             clear(tx, scope, id)
@@ -173,9 +188,20 @@ impl WorkflowStore {
         now: DateTime<Utc>,
         seconds: i64,
     ) -> Result<(Snapshot, Claim)> {
+        self.claim_as(scope, id, expected, now, seconds, None)
+    }
+    pub(super) fn claim_as(
+        &mut self,
+        scope: &Scope,
+        id: &str,
+        expected: u64,
+        now: DateTime<Utc>,
+        seconds: i64,
+        worker: Option<&str>,
+    ) -> Result<(Snapshot, Claim)> {
         let expires = lease_until(now, seconds)?;
         let token = Uuid::new_v4().to_string();
-        let s = self.change(scope, id, expected, now, |tx, s| {
+        let s = self.change(scope, id, Some(expected), now, |tx, s| {
             let old: Option<i64> = tx.query_row(
                 "SELECT expires FROM workflows WHERE tenant=?1 AND owner=?2 AND id=?3",
                 params![scope.tenant, scope.owner, id],
@@ -198,8 +224,8 @@ impl WorkflowStore {
             s.record.attempt_id = AttemptId(Uuid::new_v4().to_string());
             s.record.state = WorkflowState::Claimed;
             tx.execute(
-                "UPDATE workflows SET token=?4,expires=?5 WHERE tenant=?1 AND owner=?2 AND id=?3",
-                params![scope.tenant, scope.owner, id, token, expires],
+                "UPDATE workflows SET token=?4,expires=?5,worker=?6 WHERE tenant=?1 AND owner=?2 AND id=?3",
+                params![scope.tenant, scope.owner, id, token, expires, worker],
             )?;
             Ok(())
         })?;
@@ -217,7 +243,7 @@ impl WorkflowStore {
         expected: u64,
         now: DateTime<Utc>,
     ) -> Result<Snapshot> {
-        self.change(scope, &claim.workflow, expected, now, |tx, s| {
+        self.change(scope, &claim.workflow, Some(expected), now, |tx, s| {
             fence(tx, scope, claim, s, now)?;
             ensure!(s.record.state == WorkflowState::Claimed, "not claimed");
             s.record.state = WorkflowState::Running;
@@ -233,19 +259,8 @@ impl WorkflowStore {
         seconds: i64,
     ) -> Result<Snapshot> {
         let expires = lease_until(now, seconds)?;
-        self.change(scope, &claim.workflow, expected, now, |tx, s| {
-            fence(tx, scope, claim, s, now)?;
-            let old: i64 = tx.query_row(
-                "SELECT expires FROM workflows WHERE tenant=?1 AND owner=?2 AND id=?3",
-                params![scope.tenant, scope.owner, claim.workflow],
-                |r| r.get(0),
-            )?;
-            ensure!(expires > old, "renewal must extend lease");
-            tx.execute(
-                "UPDATE workflows SET expires=?4 WHERE tenant=?1 AND owner=?2 AND id=?3",
-                params![scope.tenant, scope.owner, claim.workflow, expires],
-            )?;
-            Ok(())
+        self.change(scope, &claim.workflow, Some(expected), now, |tx, s| {
+            extend(tx, scope, claim, s, now, expires)
         })
     }
     pub fn complete(
@@ -256,17 +271,12 @@ impl WorkflowStore {
         completion: Completion,
         now: DateTime<Utc>,
     ) -> Result<Snapshot> {
-        self.change(scope, &claim.workflow, expected, now, |tx, s| {
-            fence(tx, scope, claim, s, now)?;
-            ensure!(s.record.state.can_accept_result(), "result not accepted");
-            s.record.state = match completion {
-                Completion::Completed => WorkflowState::Completed,
-                Completion::Failed => WorkflowState::Failed,
-            };
-            clear(tx, scope, &claim.workflow)
+        self.change(scope, &claim.workflow, Some(expected), now, |tx, s| {
+            settle(tx, scope, claim, s, now, completion)
         })
     }
-    /// Persist cancellation and revoke dispatch fences before runtime teardown.
+    /// Persist cancellation, which revokes dispatch fences before runtime teardown.
+    /// The claim token is kept so its worker can durably observe the request.
     /// Completion that committed first is preserved.
     pub fn cancel(
         &mut self,
@@ -276,12 +286,12 @@ impl WorkflowStore {
         cancellation: Cancellation,
         now: DateTime<Utc>,
     ) -> Result<Snapshot> {
-        self.change(scope, id, expected, now, |tx, s| {
+        self.change(scope, id, Some(expected), now, |_, s| {
             ensure!(
                 s.record.request_cancellation(cancellation),
                 "cancellation rejected"
             );
-            clear(tx, scope, id)
+            Ok(())
         })
     }
     /// Caller confirms all owned execution has stopped. This is not a stop request.
@@ -293,13 +303,16 @@ impl WorkflowStore {
         epoch: u64,
         now: DateTime<Utc>,
     ) -> Result<Snapshot> {
-        self.change(scope, id, expected, now, |tx, s| {
+        self.change(scope, id, Some(expected), now, |tx, s| {
             ensure!(
-                s.record.state == WorkflowState::CancelRequested
-                    && s.record
-                        .cancellation
-                        .as_ref()
-                        .is_some_and(|c| c.epoch == epoch),
+                matches!(
+                    s.record.state,
+                    WorkflowState::CancelRequested | WorkflowState::Cancelling
+                ) && s
+                    .record
+                    .cancellation
+                    .as_ref()
+                    .is_some_and(|c| c.epoch == epoch),
                 "cancellation acknowledgement mismatch"
             );
             s.record.state = WorkflowState::Cancelled;
@@ -329,7 +342,7 @@ impl WorkflowStore {
         &mut self,
         scope: &Scope,
         id: &str,
-        expected: u64,
+        expected: Option<u64>,
         now: DateTime<Utc>,
         operation: F,
     ) -> Result<Snapshot>
@@ -340,7 +353,10 @@ impl WorkflowStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut s = load(&tx, scope, id)?;
-        ensure!(s.revision == expected, "revision conflict");
+        ensure!(
+            expected.is_none_or(|e| e == s.revision),
+            "revision conflict"
+        );
         ensure!(!s.record.state.is_terminal(), "terminal workflow");
         operation(&tx, &mut s)?;
         s.revision = s.revision.checked_add(1).context("revision overflow")?;
@@ -398,9 +414,47 @@ pub(super) fn fence(
     );
     Ok(())
 }
+pub(super) fn extend(
+    tx: &Transaction<'_>,
+    scope: &Scope,
+    claim: &Claim,
+    s: &Snapshot,
+    now: DateTime<Utc>,
+    expires: i64,
+) -> Result<()> {
+    fence(tx, scope, claim, s, now)?;
+    let old: i64 = tx.query_row(
+        "SELECT expires FROM workflows WHERE tenant=?1 AND owner=?2 AND id=?3",
+        params![scope.tenant, scope.owner, claim.workflow],
+        |r| r.get(0),
+    )?;
+    ensure!(expires > old, "renewal must extend lease");
+    tx.execute(
+        "UPDATE workflows SET expires=?4 WHERE tenant=?1 AND owner=?2 AND id=?3",
+        params![scope.tenant, scope.owner, claim.workflow, expires],
+    )?;
+    Ok(())
+}
+/// Fenced result transition shared by `complete` and the runtime's `finish`.
+pub(super) fn settle(
+    tx: &Transaction<'_>,
+    scope: &Scope,
+    claim: &Claim,
+    s: &mut Snapshot,
+    now: DateTime<Utc>,
+    completion: Completion,
+) -> Result<()> {
+    fence(tx, scope, claim, s, now)?;
+    ensure!(s.record.state.can_accept_result(), "result not accepted");
+    s.record.state = match completion {
+        Completion::Completed => WorkflowState::Completed,
+        Completion::Failed => WorkflowState::Failed,
+    };
+    clear(tx, scope, &claim.workflow)
+}
 fn clear(tx: &Transaction<'_>, scope: &Scope, id: &str) -> Result<()> {
     tx.execute(
-        "UPDATE workflows SET token=NULL,expires=NULL WHERE tenant=?1 AND owner=?2 AND id=?3",
+        "UPDATE workflows SET token=NULL,expires=NULL,worker=NULL WHERE tenant=?1 AND owner=?2 AND id=?3",
         params![scope.tenant, scope.owner, id],
     )?;
     Ok(())

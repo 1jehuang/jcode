@@ -12,7 +12,7 @@
 use super::*;
 use crate::session::Session;
 
-fn isolated(f: impl FnOnce()) {
+pub(super) fn isolated(f: impl FnOnce()) {
     let _guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
     let old_home = std::env::var_os("JCODE_HOME");

@@ -1,4 +1,4 @@
-# Purpose: Run tracked inventory, ownership, header and extraction gates as one CLI.
+# Purpose: Run tracked inventory, cohort, ownership, header, extraction and ledger gates as one CLI.
 # Invariants: Unknown records fail; output ordering and source hashes are stable.
 # Outbound module/file tree:
 # scripts/architecture/check.py
@@ -6,11 +6,13 @@
 # ├── external: json [runtime]
 # ├── external: pathlib [runtime]
 # ├── external: sys [runtime]
+# ├── scripts/architecture/cohorts.py
 # ├── scripts/architecture/edges.py
 # ├── scripts/architecture/extraction_ledger.py
 # ├── scripts/architecture/graph.py
 # ├── scripts/architecture/headers.py
 # ├── scripts/architecture/inventory.py
+# ├── scripts/architecture/ledger.py
 # ├── scripts/architecture/manifest.py
 # ├── scripts/architecture/rust_edges.py
 # └── scripts/architecture/scope.py
@@ -23,11 +25,12 @@ import json
 from pathlib import Path
 import sys
 
-from . import edges, extraction_ledger, graph, headers, inventory, manifest, rust_edges, scope
+from . import cohorts, edges, extraction_ledger, graph, headers, inventory, ledger, manifest, rust_edges, scope
 
 
-def check(root: Path, ownership: dict, ledger: dict, paths=None, boundaries=None) -> dict:
+def check(root: Path, ownership: dict, decisions: dict, paths=None, boundaries=None, cohort_rules=None) -> dict:
     records = inventory.inventory(root, paths)
+    assigned = cohorts.assign(root, records, cohort_rules) if cohort_rules else {}
     known = {record['path'] for record in records}
     errors = manifest.validate(ownership, known)
     schema_errors = list(errors)
@@ -50,10 +53,20 @@ def check(root: Path, ownership: dict, ledger: dict, paths=None, boundaries=None
         if record['classification'] == 'unknown':
             errors.append(f'{path}: unknown classification')
         node = files.get(path)
+        entry = assigned.get(path)
+        if entry is not None:
+            record['inventory'] = {k: v for k, v in entry.items() if k != 'errors'}
+            errors.extend(entry['errors'])
+            if entry['cohort'] is None and (isinstance(node, dict) or record['classification'] != 'code'):
+                errors.append(f'{path}: unknown ownership, no inventory cohort rule')
+            if (isinstance(node, dict) and node.get('kind') in {'vendor', 'generated'}
+                    and entry['classification'] != node['kind']):
+                errors.append(f"{path}: ownership kind {node['kind']} needs matching reviewed cohort classification")
         if record['classification'] != 'code':
             continue
         if not isinstance(node, dict):
-            errors.append(f'{path}: unknown source ownership')
+            errors.append(f'{path}: unknown source ownership' if not (entry and entry['cohort']) else
+                          f"{path}: per-file ownership record pending in cohort {entry['cohort']} (M2 remediation debt)")
             # Unknown large files remain explicit assessment failures too.
             record['ownership_kind'] = 'first-party'
             if 'error' not in record:
@@ -93,7 +106,7 @@ def check(root: Path, ownership: dict, ledger: dict, paths=None, boundaries=None
     graph_result = graph.analyze(files, boundaries or {}) if not manifest.validate(ownership, known) else {
         'cycles': [], 'errors': ['ownership: graph blocked by invalid manifest']}
     errors.extend(graph_result['errors'])
-    errors.extend(extraction_ledger.validate(records, ledger))
+    errors.extend(extraction_ledger.validate(records, decisions))
     return {'version': 1, 'measurement': 'index paths with current worktree bytes',
             'line_algorithm': 'LF count plus final unterminated line',
             'summary': {'tracked': len(records),
@@ -113,6 +126,9 @@ def main(argv=None):
     parser.add_argument('--ownership', type=Path, default=Path('architecture/module-ownership.json'))
     parser.add_argument('--ledger', type=Path, default=Path('architecture/extraction-decisions.json'))
     parser.add_argument('--boundaries', type=Path, default=Path('architecture/dependency-boundaries.json'))
+    parser.add_argument('--cohorts', type=Path, default=Path('architecture/inventory-cohorts.json'))
+    parser.add_argument('--inventory-ledger', type=Path, default=Path('architecture/inventory-ledger.json'))
+    parser.add_argument('--write-ledger', action='store_true', help='regenerate the inventory ledger first')
     parser.add_argument('--output', type=Path, help='JSON report, otherwise stdout')
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--only', action='append', default=[], help='check these tracked paths, repeatable')
@@ -121,7 +137,13 @@ def main(argv=None):
     try:
         root = args.root.resolve()
         report = check(root, manifest.load(root / args.ownership), manifest.load(root / args.ledger),
-                       boundaries=manifest.load(root / args.boundaries))
+                       boundaries=manifest.load(root / args.boundaries),
+                       cohort_rules=cohorts.load(root / args.cohorts))
+        table = ledger.rows(report)
+        if args.write_ledger:
+            payload, table = ledger.dump(table, args.inventory_ledger.as_posix())
+            (root / args.inventory_ledger).write_text(payload, encoding='utf-8')
+        report = ledger.apply(report, table, ledger.load(root / args.inventory_ledger))
         if args.changed_from is not None:
             selected, resolved = scope.changed_paths(root, args.changed_from,
                                                      [r['path'] for r in report['files']])

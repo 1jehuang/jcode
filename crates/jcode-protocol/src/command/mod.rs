@@ -14,9 +14,12 @@
 //! crates/jcode-protocol/src/command/mod.rs
 //! ├── crates/jcode-app-core/src/agent/metadata_commands.rs
 //! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/session_services.rs
 //! ├── crates/jcode-app-core/src/server/session_metadata.rs
 //! ├── crates/jcode-app-core/src/session_commands/metadata.rs
 //! ├── crates/jcode-app-core/src/session_commands/mod.rs
+//! ├── crates/jcode-app-core/src/session_commands/service_tests.rs
+//! ├── crates/jcode-app-core/src/session_commands/services.rs
 //! └── crates/jcode-protocol/src/lib.rs
 
 mod catalog;

@@ -11,6 +11,7 @@
 //! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/agent_task.rs
 //! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/control_requests.rs
 //! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/session_services.rs
 //! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/stream_coalescing.rs
 //! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/system_prompt.rs
 //! ├── crates/jcode-app-core/src/server/client_lifecycle_tests_additional_tests.rs
@@ -37,7 +38,8 @@
 //! Inbound consuming file tree:
 //! crates/jcode-app-core/src/server/client_lifecycle_tests.rs
 //! ├── crates/jcode-app-core/src/server/client_lifecycle.rs
-//! └── crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs
+//! └── crates/jcode-app-core/src/server/client_lifecycle_tests/session_services.rs
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 use super::*;
 use crate::message::{ContentBlock, Message, StreamEvent, ToolDefinition};
@@ -1784,6 +1786,8 @@ mod system_prompt;
 
 #[path = "client_lifecycle_tests/session_metadata.rs"]
 mod session_metadata;
+#[path = "client_lifecycle_tests/session_services.rs"]
+mod session_services;
 
 #[path = "client_lifecycle_tests/stream_coalescing.rs"]
 mod stream_coalescing;

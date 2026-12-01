@@ -7,6 +7,10 @@
 //! └── external: std [runtime]
 //! Inbound consuming file tree:
 //! crates/jcode-base/src/extension_ports.rs
+//! ├── crates/jcode-base/src/extension_runtime/manifest.rs
+//! ├── crates/jcode-base/src/extension_runtime/publication.rs
+//! ├── crates/jcode-base/src/extension_runtime/tests.rs
+//! ├── crates/jcode-base/src/lib.rs
 //! ├── crates/jcode-base/src/skill/preparation.rs
 //! └── crates/jcode-base/src/skill/preparation_tests.rs
 

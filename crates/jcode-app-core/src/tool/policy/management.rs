@@ -1,6 +1,15 @@
-//! Narrow authority for host-owned MCP inspection and explicit user management.
-//! Inbound: Agent inventory and authenticated `/mcp` control only.
-//! Outbound: Registry's MCP adapter, never arbitrary registered tools.
+//! Purpose: Dispatch closed host MCP inspect, connect and disconnect actions through the registered MCP adapter.
+//! Invariants: Planning permits inspection only and is rechecked after the awaited adapter lock immediately before dispatch.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/tool/policy/management.rs
+//! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/tool/policy/mod.rs
+//! ├── external: anyhow [runtime]
+//! └── external: serde_json [runtime]
+//! Inbound consuming file tree:
+//! crates/jcode-app-core/src/tool/policy/management.rs
+//! ├── crates/jcode-app-core/src/tool/policy/management_tests.rs
+//! └── crates/jcode-app-core/src/tool/policy/mod.rs
 use super::super::*;
 
 pub(crate) enum McpManagementAction {

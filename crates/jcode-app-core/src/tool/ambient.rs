@@ -25,7 +25,8 @@
 //! ├── crates/jcode-app-core/src/ambient/runner_durable_tests.rs
 //! ├── crates/jcode-app-core/src/tool/ambient/channel.rs
 //! ├── crates/jcode-app-core/src/tool/ambient/permission.rs
-//! └── crates/jcode-app-core/src/tool/ambient/schedule.rs
+//! ├── crates/jcode-app-core/src/tool/ambient/schedule.rs
+//! └── crates/jcode-app-core/src/tool/mod.rs
 use super::{Tool, ToolContext, ToolOutput};
 use crate::ambient::{
     AmbientCycleResult, AmbientManager, AmbientState, CycleStatus, Priority, ScheduleRequest,

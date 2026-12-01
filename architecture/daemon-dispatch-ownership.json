@@ -95,6 +95,7 @@
         {"target":"crates/jcode-app-core/src/server/client_lifecycle_tests/agent_task.rs","kind":"conditional","usage":"test","evidence":"path client_lifecycle_tests/agent_task.rs"},
         {"target":"crates/jcode-app-core/src/server/client_lifecycle_tests/system_prompt.rs","kind":"conditional","usage":"test","evidence":"path client_lifecycle_tests/system_prompt.rs"},
         {"target":"crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs","kind":"conditional","usage":"test","evidence":"path client_lifecycle_tests/session_metadata.rs"},
+        {"target":"crates/jcode-app-core/src/server/client_lifecycle_tests/session_services.rs","kind":"conditional","usage":"test","evidence":"path client_lifecycle_tests/session_services.rs"},
         {"target":"crates/jcode-app-core/src/server/client_lifecycle_tests/stream_coalescing.rs","kind":"conditional","usage":"test","evidence":"path client_lifecycle_tests/stream_coalescing.rs"},
         {"target":"crates/jcode-app-core/src/server/client_lifecycle_tests_additional_tests.rs","kind":"conditional","usage":"test","evidence":"path client_lifecycle_tests_additional_tests.rs"},
         {"target":"crates/jcode-app-core/src/server/client_lifecycle.rs","kind":"static","usage":"test","evidence":"parent handle_client and connection state imports"},

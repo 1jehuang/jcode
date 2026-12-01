@@ -1,10 +1,25 @@
-//! Entry-to-effect policy checks through the production Registry.
+//! Purpose: Exercise planning, stale owners, native-provider rejection and grant ceilings through the production Registry.
+//! Invariants: Tests use temporary roots and unique session ids and restore normal mode.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/tool/policy/tests.rs
+//! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/tool/policy/effect_tests.rs
+//! ├── crates/jcode-app-core/src/tool/policy/guard_tests.rs
+//! ├── crates/jcode-app-core/src/tool/policy/management_tests.rs
+//! ├── crates/jcode-app-core/src/tool/policy/mod.rs
+//! ├── crates/jcode-app-core/src/tool/write.rs
+//! ├── external: serde_json [test]
+//! ├── external: std [test]
+//! ├── external: tempfile [test]
+//! └── external: tokio [test]
 use super::*;
 #[path = "effect_tests.rs"]
 mod effect_tests;
+#[path = "guard_tests.rs"]
+mod guard_tests;
 #[path = "management_tests.rs"]
 mod management_tests;
-use crate::tool::{ToolExecutionMode, write::WriteTool};
+use crate::tool::{Registry, ToolContext, ToolExecutionMode, write::WriteTool};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -22,6 +37,8 @@ fn context(session: &str, root: &std::path::Path) -> ToolContext {
 
 #[tokio::test]
 async fn planning_denies_write_before_parent_creation_and_preserves_normal() {
+    // Hook env vars set by sibling tests are process-global; serialize Registry runs.
+    let _lock = crate::storage::lock_test_env();
     let root = tempfile::tempdir().unwrap();
     let registry = Registry::empty();
     registry
@@ -86,6 +103,8 @@ fn native_provider_rejects_restrictions_but_preserves_unconfigured_mode() {
 
 #[tokio::test]
 async fn child_grant_can_only_attenuate_and_registry_enforces_the_ceiling() {
+    // Hook env vars set by sibling tests are process-global; serialize Registry runs.
+    let _lock = crate::storage::lock_test_env();
     let parent = PolicyGrant::new(
         Some(HashSet::from(["read".into(), "write".into()])),
         HashSet::new(),

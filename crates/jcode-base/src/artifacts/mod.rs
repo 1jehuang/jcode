@@ -19,7 +19,8 @@
 //! ├── crates/jcode-base/src/artifacts/recovery.rs
 //! ├── crates/jcode-base/src/artifacts/tests.rs
 //! ├── crates/jcode-base/src/artifacts/transfer.rs
-//! └── crates/jcode-base/src/artifacts/transfer_tests.rs
+//! ├── crates/jcode-base/src/artifacts/transfer_tests.rs
+//! └── crates/jcode-base/src/lib.rs
 mod blobs;
 pub mod migration;
 mod recovery;

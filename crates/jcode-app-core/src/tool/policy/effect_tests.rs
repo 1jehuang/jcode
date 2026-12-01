@@ -1,11 +1,26 @@
-//! Real Registry admission regressions after hooks, SDK ceilings and batch subcalls.
-//! Inbound: policy test module. Outbound: Registry, subprocess hook runner, SDK owner routing and temporary files.
+//! Purpose: Prove real hook transforms, awaited revocation, SDK ceilings and batch children re-enter final admission.
+//! Invariants: Tests hold the storage env lock, restore environment variables and use temporary roots.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/tool/policy/effect_tests.rs
+//! ├── crates/jcode-app-core/src/tool/batch.rs
+//! ├── crates/jcode-app-core/src/tool/memory.rs
+//! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/tool/policy/tests.rs
+//! ├── crates/jcode-app-core/src/tool/sdk.rs
+//! ├── crates/jcode-base/src/config.rs
+//! ├── crates/jcode-base/src/env.rs
+//! ├── crates/jcode-base/src/storage.rs
+//! ├── crates/jcode-protocol/src/wire.rs
+//! ├── external: serde_json [test]
+//! ├── external: std [test]
+//! ├── external: tempfile [test]
+//! └── external: tokio [test]
 use super::*;
 use crate::tool::{batch::BatchTool, sdk};
 
-struct HookEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+pub(super) struct HookEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
 impl HookEnv {
-    fn install(values: &[(&'static str, &std::path::Path)]) -> Self {
+    pub(super) fn install(values: &[(&'static str, &std::path::Path)]) -> Self {
         let old = values
             .iter()
             .map(|(key, value)| {
@@ -117,6 +132,8 @@ async fn revocation_while_real_pre_tool_hook_is_awaited_prevents_parent_creation
 
 #[tokio::test]
 async fn batch_children_reenter_policy_and_nested_batches_never_write() {
+    // Hook env vars set by sibling tests are process-global; serialize Registry runs.
+    let _lock = crate::storage::lock_test_env();
     let root = tempfile::tempdir().unwrap();
     let registry = Registry::empty();
     registry
@@ -152,6 +169,8 @@ async fn batch_children_reenter_policy_and_nested_batches_never_write() {
 
 #[tokio::test]
 async fn sdk_ceiling_and_disconnect_never_restore_builtin_write() {
+    // Hook env vars set by sibling tests are process-global; serialize Registry runs.
+    let _lock = crate::storage::lock_test_env();
     let root = tempfile::tempdir().unwrap();
     let registry = Registry::empty();
     registry

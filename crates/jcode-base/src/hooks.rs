@@ -23,7 +23,8 @@
 //! crates/jcode-base/src/hooks.rs
 //! ├── crates/jcode-app-core/src/server/client_lifecycle.rs
 //! ├── crates/jcode-base/src/hooks/native_process_tests.rs
-//! └── crates/jcode-base/src/hooks/plugin_hooks.rs
+//! ├── crates/jcode-base/src/hooks/plugin_hooks.rs
+//! └── crates/jcode-base/src/lib.rs
 
 mod plugin_hooks;
 mod process;

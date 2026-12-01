@@ -1,5 +1,13 @@
-//! Typed host management only admits inspection during planning.
-//! Inbound: policy tests. Outbound: Registry management adapter and counted fixture dispatch.
+//! Purpose: Prove planning admits only typed MCP inspection through the management adapter.
+//! Invariants: Counted fixture records dispatches; tests restore normal mode.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/tool/policy/management_tests.rs
+//! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/tool/policy/management.rs
+//! ├── crates/jcode-app-core/src/tool/policy/tests.rs
+//! ├── external: async_trait [test]
+//! ├── external: std [test]
+//! └── external: tokio [test]
 use super::*;
 use crate::tool::policy::McpManagementAction;
 
@@ -26,6 +34,8 @@ impl crate::tool::Tool for Counted {
 }
 #[tokio::test]
 async fn typed_management_inspects_but_denies_connection_effects_in_planning() {
+    // Hook env vars set by sibling tests are process-global; serialize Registry runs.
+    let _lock = crate::storage::lock_test_env();
     let root = tempfile::tempdir().unwrap();
     let registry = Registry::empty();
     let counted = Arc::new(Counted(std::sync::atomic::AtomicUsize::new(0)));

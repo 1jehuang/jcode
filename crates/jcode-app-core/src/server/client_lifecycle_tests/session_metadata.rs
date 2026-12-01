@@ -25,9 +25,9 @@ use crate::protocol::command::*;
 use crate::session_commands::{BOOKMARK_CLEAR, BOOKMARK_SET, TITLE_CLEAR, TITLE_SET};
 use serde_json::{Value, json};
 
-struct TestSessionEnv(Option<std::ffi::OsString>);
+pub(super) struct TestSessionEnv(Option<std::ffi::OsString>);
 impl TestSessionEnv {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let previous = std::env::var_os("JCODE_TEST_SESSION");
         crate::env::set_var("JCODE_TEST_SESSION", "1");
         Self(previous)
@@ -42,7 +42,7 @@ impl Drop for TestSessionEnv {
     }
 }
 
-struct SocketClient {
+pub(super) struct SocketClient {
     task: Option<tokio::task::JoinHandle<Result<()>>>,
     reader: BufReader<crate::transport::ReadHalf>,
     writer: crate::transport::WriteHalf,
@@ -56,7 +56,7 @@ impl Drop for SocketClient {
     }
 }
 impl SocketClient {
-    fn new(fixture: &SystemPromptSocketFixture) -> Self {
+    pub(super) fn new(fixture: &SystemPromptSocketFixture) -> Self {
         let (task, stream) = fixture.connect();
         let (reader, writer) = stream.into_split();
         Self {
@@ -96,7 +96,11 @@ impl SocketClient {
         .expect("metadata socket response timed out")
     }
 
-    async fn subscribe(&mut self, home: &IsolatedReloadRecoveryEnv, target: Option<&str>) {
+    pub(super) async fn subscribe(
+        &mut self,
+        home: &IsolatedReloadRecoveryEnv,
+        target: Option<&str>,
+    ) {
         let event = self
             .exchange(json!({"type":"subscribe", "working_dir":home._home.path(),
             "target_session_id":target, "continue_on_disconnect":true}))
@@ -128,7 +132,7 @@ impl SocketClient {
         }
     }
 
-    async fn runtime(&mut self, command: &str, args: Vec<String>) -> ServerEvent {
+    pub(super) async fn runtime(&mut self, command: &str, args: Vec<String>) -> ServerEvent {
         let request = Request::RuntimeCommand {
             id: 0,
             command: command.into(),
@@ -137,7 +141,7 @@ impl SocketClient {
         self.exchange(serde_json::to_value(request).unwrap()).await
     }
 
-    async fn inspect(&mut self) -> Value {
+    pub(super) async fn inspect(&mut self) -> Value {
         // Startup catalog work may briefly own the otherwise idle Agent.
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -182,7 +186,7 @@ impl SocketClient {
         }
     }
 
-    async fn close(mut self) {
+    pub(super) async fn close(mut self) {
         self.writer.shutdown().await.unwrap();
         let task = self.task.take().unwrap();
         tokio::time::timeout(Duration::from_secs(5), task)

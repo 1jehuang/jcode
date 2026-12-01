@@ -18,7 +18,7 @@
     },
     "crates/jcode-base/src/hooks.rs": {
       "owner": "phase04-extensions", "reviewer": "snail", "reviewed": "2026-11-30", "expires": "2026-12-07", "disposition": "bounded-exception", "max_lines": 614,
-      "sha256": "7e873ad53580f9d79735b8d9be921634fcc15b2996da3d04e91c5605f5e2103c",
+      "sha256": "cdb3cc40d828ab693e2de7ccad1d68d0843748cdf4fba326c49a357cae5341d1",
       "responsibilities": "Public native dispatch, plugin/native gate composition and bounded helper invocation. Shared event/verdict DTOs and task identity/environment codec now live in dedicated types.rs/context.rs.",
       "caller_effect_paths": "Native lifecycle dispatch composes configured hook payloads, calls hooks/process.rs and translates child result to existing gate/rewrite/feedback outcomes.",
       "state_authority": "Hook dispatch owns verdict composition; hooks/process.rs owns child IO/deadline/group lifetime; task-scoped terminal identity remains caller supplied.",
@@ -77,9 +77,9 @@
       "rereview_trigger": "Any new request arm, a typed wire metadata request, any source byte change or 2026-12-08, whichever comes first."
     },
     "crates/jcode-app-core/src/server/client_lifecycle_tests.rs": {
-      "owner": "application-server", "reviewer": "root coordinator kitten", "reviewed": "2026-12-01", "expires": "2026-12-08", "disposition": "bounded-exception", "max_lines": 1792,
-      "sha256": "bc1e0ecb9ab85b178ab654c655eb938481a86be0f5295e8ea1ca96e4555ef291",
-      "responsibilities": "Shared mock provider, isolated environment and reload/recovery fixtures, inline lifecycle tests and composition of eleven child test modules. This slice added the 40-line ownership header and the session_metadata child declaration.",
+      "owner": "application-server", "reviewer": "root coordinator kitten", "reviewed": "2026-12-01", "expires": "2026-12-08", "disposition": "bounded-exception", "max_lines": 1796,
+      "sha256": "04fe8d93b0558ca2cc8405d9f6d0630f8e033a22a0dc6522d2de5c21900ec220",
+      "responsibilities": "Shared mock provider, isolated environment and reload/recovery fixtures, inline lifecycle tests and composition of eleven child test modules. This slice added the 40-line ownership header and the session_metadata and session_services child declarations (re-reviewed 2026-12-01: 4 lines, declaration and header tree only).",
       "caller_effect_paths": "cargo test compiles this module under client_lifecycle.rs cfg(test); child modules reuse its fixtures to drive handle_client over real socket pairs.",
       "state_authority": "Test fixtures own isolated HOME, JCODE_TEST_SESSION and runtime roots through RAII guards; no fixture touches user session storage.",
       "interfaces": "Test-only fixtures and imports consumed by child acceptance modules.",
@@ -90,6 +90,21 @@
       "alternatives": "Moving shared fixtures in this slice would touch every child test module for no behavior change.",
       "reason": "Seven-day checkpoint for a pre-existing oversized test composition module.",
       "rereview_trigger": "Any new shared fixture, any source byte change or 2026-12-08, whichever comes first."
+    },
+    "crates/jcode-app-core/src/tool/mod.rs": {
+      "owner": "phase00-crate-jcode-app-core", "reviewer": "root coordinator kitten", "reviewed": "2026-12-01", "expires": "2026-12-08", "disposition": "bounded-exception", "max_lines": 1767,
+      "sha256": "c6972d8db5f3453c4d45c1f62b19cc9cdcdbdb951734d734d0fe86ef5b377e02",
+      "responsibilities": "Tool trait and Registry construction, the execute dispatch path with context-overflow and withheld-output guards, MCP alias/identity indexing and refresh, and selfdev/ambient registration. The P2 slice deleted about 60 lines of duplicated allow/deny checks and routed them through SessionToolPolicy; it added only the generated header.",
+      "caller_effect_paths": "Agent turns, batch, deferred MCP, SDK callbacks and remote execution all enter Registry::execute, which calls admit_session_action before any tool runs.",
+      "state_authority": "Registry owns the tool map and MCP policy index; session ceilings, grants and planning mode live in tool/policy.",
+      "interfaces": "Registry, Tool, ToolContext and ToolOutput public API used across app-core, TUI and SDK.",
+      "destinations": "Move MCP index/refresh/registration (about 1150-1680) to tool/registry_mcp.rs, the output-size and withheld-call guards to tool/output_guard.rs, and base_tools construction to tool/registry_builtin.rs, each at most 500 lines, leaving execute and the trait here.",
+      "checks": "tool::policy tests (18) and the registry_execute policy tests pass on these bytes.",
+      "migration": "Extract MCP registry first because it has its own allow-list tests, then the output guard, keeping public paths re-exported from tool/mod.rs.",
+      "rollback": "Revert the policy delegation commit; SessionToolPolicy methods are additive.",
+      "alternatives": "Splitting the registry inside the policy slice would mix a large move with an admission change on the security path.",
+      "reason": "Seven-day checkpoint for a pre-existing oversized registry, not a completed extraction.",
+      "rereview_trigger": "Any new dispatch path, any source byte change or 2026-12-08, whichever comes first."
     }
   }
 }

@@ -4,16 +4,19 @@
 # scripts/test_architecture.py
 # ├── external: copy [test]
 # ├── external: datetime [test]
+# ├── external: json [test]
 # ├── external: pathlib [test]
 # ├── external: subprocess [test]
 # ├── external: tempfile [test]
 # ├── external: unittest [test]
 # ├── scripts/architecture/check.py
+# ├── scripts/architecture/cohorts.py
 # ├── scripts/architecture/edges.py
 # ├── scripts/architecture/extraction_ledger.py
 # ├── scripts/architecture/graph.py
 # ├── scripts/architecture/headers.py
 # ├── scripts/architecture/inventory.py
+# ├── scripts/architecture/ledger.py
 # ├── scripts/architecture/manifest.py
 # ├── scripts/architecture/physical_lines.py
 # ├── scripts/architecture/render_headers.py
@@ -21,12 +24,13 @@
 # └── scripts/architecture/scope.py
 import copy
 from datetime import date
+import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
-from scripts.architecture import check, edges, extraction_ledger, graph, headers, inventory, manifest, physical_lines, render_headers, rust_edges, scope
+from scripts.architecture import check, cohorts, edges, extraction_ledger, graph, headers, inventory, ledger, manifest, physical_lines, render_headers, rust_edges, scope
 
 
 def node(**updates):
@@ -268,6 +272,102 @@ class ArchitectureTests(unittest.TestCase):
         self.assertEqual([e for e in report['errors'] if e.split(': ', 1)[0] in owned], [])
         self.assertTrue(all((r['physical_lines'] or 0) <= 500 for r in report['files']
                             if r['path'].startswith('scripts/architecture/') or r['path'] == 'scripts/test_architecture.py'))
+
+    def inventory_repo(self, rules=None):
+        doc = {'version': 1, 'reviewed': 'fixture review',
+               'cohorts': {'phase00-fixture': {'phase': '00', 'evidence': 'fixture cohort'},
+                           'phase00-vendor': {'phase': '00', 'evidence': 'fixture vendor'}},
+               'vendor_policies': {'up': {f: 'fixture ' + f for f in cohorts.POLICY_FIELDS}},
+               'rules': rules if rules is not None else [
+                   {'patterns': ['vendor/up/**'], 'cohort': 'phase00-vendor',
+                    'classification': 'vendor', 'vendor_policy': 'up'},
+                   {'patterns': ['architecture/**', 'docs/**', 'src/**'], 'cohort': 'phase00-fixture'}]}
+        for name, value in [('module-ownership', {'version': 1, 'files': {}}),
+                            ('extraction-decisions', {'version': 1, 'files': {}}),
+                            ('dependency-boundaries', {'version': 1}), ('inventory-cohorts', doc)]:
+            self.put(f'architecture/{name}.json', json.dumps(value))
+        self.put('docs/a.md', 'alpha\n')
+
+    def run_check(self, *args):
+        output = self.root / '.git' / 'report.json'
+        status = check.main(['--root', str(self.root), '--output', str(output), *args])
+        return status, json.loads(output.read_text())
+
+    def test_ledger_fresh_incremental_rename_delete(self):
+        self.inventory_repo()
+        status, report = self.run_check()
+        self.assertEqual(status, 1)
+        self.assertTrue(any(e.startswith('inventory ledger: missing') for e in report['global_errors']))
+        status, report = self.run_check('--write-ledger')
+        self.assertEqual((status, report['errors']), (0, []))
+        self.put('architecture/inventory-ledger.json', (self.root / 'architecture/inventory-ledger.json').read_bytes())
+        # Staging the ledger adds its own row, so the first tracked commit needs one regeneration.
+        self.assertIn('architecture/inventory-ledger.json: missing inventory ledger row',
+                      self.run_check()[1]['errors'][0])
+        self.run_check('--write-ledger')
+        first = (self.root / 'architecture/inventory-ledger.json').read_text()
+        self.assertEqual(self.run_check()[1]['errors'], [])
+        self.assertEqual((self.run_check('--write-ledger'), first), (self.run_check('--write-ledger'),
+                         (self.root / 'architecture/inventory-ledger.json').read_text()))
+        self.assertIn('["docs/a.md", "doc", "md", "repository", "phase00-fixture", "00", "phase00-fixture", 1, '
+                      '"not-required", "not-applicable"]', first)
+        self.put('docs/a.md', 'alpha\nbeta\n')
+        status, report = self.run_check('--only', 'docs/a.md')
+        self.assertEqual(status, 1)
+        self.assertEqual([e.split(',')[0] for e in report['errors']], ['docs/a.md: stale inventory ledger row'])
+        self.run_check('--write-ledger')
+        second = (self.root / 'architecture/inventory-ledger.json').read_text()
+        self.assertEqual(len(set(first.splitlines()) ^ set(second.splitlines())), 2)
+        self.git('mv', 'docs/a.md', 'docs/b.md')
+        report = self.run_check('--only', 'docs/b.md')[1]
+        self.assertIn('docs/b.md: missing inventory ledger row', [e.split(',')[0] for e in report['errors']])
+        self.assertTrue(any('removed path docs/a.md' in e for e in report['global_errors']))
+        self.run_check('--write-ledger')
+        self.git('rm', '-qf', 'docs/b.md')
+        report = self.run_check('--only', 'architecture/inventory-cohorts.json')[1]
+        self.assertTrue(any('removed path docs/b.md' in e for e in report['errors']))
+
+    def test_unknown_owner_and_classification_fail_while_debt_is_named(self):
+        self.inventory_repo()
+        self.put('loose.txt', 'x\n')
+        self.put('stray.py', 'x = 1\n')
+        self.put('docs/blob.weird', 'x')
+        self.put('src/tool.py', 'x = 1\n')
+        status, report = self.run_check('--write-ledger')
+        self.assertEqual(status, 1)
+        self.assertIn('loose.txt: unknown ownership, no inventory cohort rule', report['errors'])
+        self.assertIn('stray.py: unknown source ownership', report['errors'])
+        self.assertIn('docs/blob.weird: unknown classification', report['global_errors'])
+        self.assertIn('src/tool.py: per-file ownership record pending in cohort phase00-fixture (M2 remediation debt)',
+                      report['errors'])
+        counts = report['summary']['categories']
+        self.assertEqual((counts['unknown_ownership'], counts['record_debt'], counts['header_debt']), (2, 1, 2))
+        report = self.run_check('--only', 'src/tool.py')[1]
+        self.assertIn('src/tool.py: missing first-comment Purpose header', report['errors'])
+        self.assertTrue(any('M2 remediation debt' in e for e in report['errors']))
+
+    def test_vendor_only_from_explicit_reviewed_rule(self):
+        self.inventory_repo()
+        self.put('vendor/up/lib.rs', 'fn up() {}\n')
+        self.put('src/vendor/copy.rs', 'fn copy() {}\n')
+        report = self.run_check('--write-ledger')[1]
+        found = {f['path']: f['inventory'] for f in report['files']}
+        self.assertEqual((found['vendor/up/lib.rs']['classification'], found['vendor/up/lib.rs']['vendor_policy']),
+                         ('vendor', 'up'))
+        self.assertEqual(found['src/vendor/copy.rs']['classification'], 'code')
+        record = node(kind='vendor', provenance='p', policy='q', adapter_boundary='r')
+        owners = {'version': 1, 'files': {'src/vendor/copy.rs': record}}
+        doc = cohorts.load(self.root / 'architecture/inventory-cohorts.json')
+        result = check.check(self.root, owners, {'files': {}}, cohort_rules=doc)
+        self.assertIn('src/vendor/copy.rs: ownership kind vendor needs matching reviewed cohort classification',
+                      result['errors'])
+        for broken in [{'classification': 'vendor'}, {'classification': 'generated'},
+                       {'classification': 'code', 'vendor_policy': 'up'}]:
+            bad = dict(doc, rules=[dict({'patterns': ['x/**'], 'cohort': 'phase00-fixture'}, **broken)])
+            self.assertTrue(cohorts.validate(bad))
+        self.assertTrue(cohorts.validate(dict(doc, cohorts={'phase03-x': {'phase': '03', 'evidence': 'guess'}})))
+        self.assertTrue(cohorts.glob('a/*.md').fullmatch('a/b.md'))
+        self.assertFalse(cohorts.glob('*.md').fullmatch('a/b.md'))
 
 
 if __name__ == '__main__':

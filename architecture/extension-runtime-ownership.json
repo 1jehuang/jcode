@@ -1,0 +1,262 @@
+{
+  "version": 1,
+  "files": {
+    "crates/jcode-base/src/extension_runtime/mod.rs": {
+      "owner": "phase04-extensions",
+      "kind": "first-party",
+      "build_identity": "jcode-base",
+      "role": "extension activation runtime module root, diagnostics and trust gate",
+      "reusable": true,
+      "purpose": "Expose the staged-contribution activation runtime, shared diagnostics and the explicit trust-commit gate.",
+      "invariants": "Staging never consults trust; only activation does, and trust commits are explicit canonical directories, never inferred from content.",
+      "public_api": [
+        "Candidate",
+        "ContributionKind",
+        "ContributionSnapshot",
+        "StageContext",
+        "ExtensionRuntime",
+        "Generation",
+        "InvocationCaller",
+        "PreparedActivation",
+        "RefreshFailure",
+        "ToolCeiling",
+        "Diagnostic",
+        "Severity",
+        "TrustedRoots",
+        "TrustCommit"
+      ],
+      "tests": [
+        "crates/jcode-base/src/extension_runtime/tests.rs"
+      ],
+      "registrations": [
+        "crates/jcode-base/src/lib.rs pub mod extension_runtime"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-base/src/extension_runtime/manifest.rs",
+          "kind": "declaration",
+          "usage": "runtime",
+          "evidence": "mod manifest and public reexports",
+          "relation": "module-declaration"
+        },
+        {
+          "target": "crates/jcode-base/src/extension_runtime/publication.rs",
+          "kind": "declaration",
+          "usage": "runtime",
+          "evidence": "mod publication and public reexports",
+          "relation": "module-declaration"
+        },
+        {
+          "target": "crates/jcode-base/src/extension_runtime/restriction.rs",
+          "kind": "declaration",
+          "usage": "runtime",
+          "evidence": "mod restriction and ToolCeiling reexport",
+          "relation": "module-declaration"
+        },
+        {
+          "target": "crates/jcode-base/src/extension_runtime/tests.rs",
+          "kind": "conditional",
+          "usage": "test",
+          "evidence": "cfg(test) mod tests"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "canonical trust roots and path ancestry"
+        }
+      ]
+    },
+    "crates/jcode-base/src/extension_runtime/manifest.rs": {
+      "owner": "phase04-extensions",
+      "kind": "first-party",
+      "build_identity": "jcode-base",
+      "role": "strict staged skill and agent parsing into digest-bound snapshots",
+      "reusable": true,
+      "purpose": "Parse staged import bytes into immutable digest-bound skill and agent snapshots with field-level diagnostics.",
+      "invariants": "Parsing is strict and inert; unknown or unenforceable fields block activation and are never silently dropped.",
+      "public_api": [
+        "Candidate",
+        "ContributionKind",
+        "ContributionSnapshot",
+        "StageContext"
+      ],
+      "tests": [
+        "crates/jcode-base/src/extension_runtime/tests.rs"
+      ],
+      "registrations": [],
+      "outbound": [
+        {
+          "target": "crates/jcode-base/src/extension_runtime/restriction.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "ToolCeiling and declared tool list parsing"
+        },
+        {
+          "target": "crates/jcode-base/src/extension_runtime/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "Diagnostic and Severity"
+        },
+        {
+          "target": "crates/jcode-base/src/extension_ports.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "contribution identity and descriptor contracts"
+        },
+        {
+          "target": "crates/jcode-import-core/src/staging.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "ImportPlan and StagedFile staged bytes"
+        },
+        {
+          "target": "external: sha2",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "content digest of exact staged bytes"
+        },
+        {
+          "target": "external: serde_yaml",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "strict frontmatter parsing"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "path classification and collections"
+        }
+      ]
+    },
+    "crates/jcode-base/src/extension_runtime/publication.rs": {
+      "owner": "phase04-extensions",
+      "kind": "first-party",
+      "build_identity": "jcode-base",
+      "role": "generation-swap publication and attenuated invocation preparation",
+      "reusable": true,
+      "purpose": "Publish whole contribution generations by atomic swap and prepare inert invocations with attenuated tool exposure.",
+      "invariants": "Readers see one whole generation; a failed or conflicting refresh retains the last good generation with diagnostics; exposed tools are a subset of the caller-supplied set.",
+      "public_api": [
+        "ExtensionRuntime",
+        "Generation",
+        "InvocationCaller",
+        "PreparedActivation",
+        "RefreshFailure"
+      ],
+      "tests": [
+        "crates/jcode-base/src/extension_runtime/tests.rs"
+      ],
+      "registrations": [],
+      "outbound": [
+        {
+          "target": "crates/jcode-base/src/extension_runtime/manifest.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "staged candidate snapshots and enforced capability names"
+        },
+        {
+          "target": "crates/jcode-base/src/extension_runtime/restriction.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "ToolCeiling exposure"
+        },
+        {
+          "target": "crates/jcode-base/src/extension_runtime/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "Diagnostic, Severity and TrustedRoots port"
+        },
+        {
+          "target": "crates/jcode-base/src/extension_ports.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "ExtensionSnapshot and InvocationPreparation contracts"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "Arc RwLock generation swap"
+        }
+      ]
+    },
+    "crates/jcode-base/src/extension_runtime/restriction.rs": {
+      "owner": "phase04-extensions",
+      "kind": "first-party",
+      "build_identity": "jcode-base",
+      "role": "name-level tool ceiling attenuation port",
+      "reusable": true,
+      "purpose": "Represent declared tool restrictions as a ceiling that only narrows the tools exposed to an invocation.",
+      "invariants": "Composition intersects allowlists and unions denylists; patterned or argument-scoped rules are rejected rather than ignored.",
+      "public_api": [
+        "ToolCeiling"
+      ],
+      "tests": [
+        "crates/jcode-base/src/extension_runtime/tests.rs"
+      ],
+      "registrations": [],
+      "outbound": [
+        {
+          "target": "external: serde_yaml",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "declared tool list values"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "ordered tool sets"
+        }
+      ]
+    },
+    "crates/jcode-base/src/extension_runtime/tests.rs": {
+      "owner": "phase04-extensions",
+      "kind": "first-party",
+      "build_identity": "jcode-base",
+      "role": "extension activation runtime fixtures",
+      "reusable": false,
+      "purpose": "Exercise generation atomicity, failed-refresh retention, the trust gate, attenuation and unenforceable restriction blocking.",
+      "invariants": "Only disposable temp directories are written; nothing is executed and ~/.jcode is never touched.",
+      "public_api": [],
+      "tests": [
+        "crates/jcode-base/src/extension_runtime/tests.rs"
+      ],
+      "registrations": [],
+      "outbound": [
+        {
+          "target": "crates/jcode-base/src/extension_runtime/mod.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "runtime API under test"
+        },
+        {
+          "target": "crates/jcode-base/src/extension_ports.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "Scope contract"
+        },
+        {
+          "target": "crates/jcode-import-core/src/staging.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "stage_import fixture plans"
+        },
+        {
+          "target": "external: tempfile",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "isolated fixture directories"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "threads, atomics and fixture writes"
+        }
+      ]
+    }
+  }
+}

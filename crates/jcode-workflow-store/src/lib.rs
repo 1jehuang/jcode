@@ -3,7 +3,10 @@
 //! Outbound module/file tree:
 //! crates/jcode-workflow-store/src/lib.rs
 //! ├── crates/jcode-workflow-store/src/effects.rs
+//! ├── crates/jcode-workflow-store/src/recovery_tests.rs
 //! ├── crates/jcode-workflow-store/src/repository.rs
+//! ├── crates/jcode-workflow-store/src/runtime.rs
+//! ├── crates/jcode-workflow-store/src/runtime_tests.rs
 //! ├── crates/jcode-workflow-store/src/tests.rs
 //! ├── crates/jcode-workflow-types/src/lib.rs
 //! ├── external: anyhow [runtime]
@@ -13,17 +16,26 @@
 //! Inbound consuming file tree:
 //! crates/jcode-workflow-store/src/lib.rs
 //! ├── crates/jcode-workflow-store/src/effects.rs
+//! ├── crates/jcode-workflow-store/src/recovery_tests.rs
 //! ├── crates/jcode-workflow-store/src/repository.rs
+//! ├── crates/jcode-workflow-store/src/runtime.rs
+//! ├── crates/jcode-workflow-store/src/runtime_tests.rs
 //! └── crates/jcode-workflow-store/src/tests.rs
 
 mod effects;
+#[cfg(test)]
+mod recovery_tests;
 mod repository;
+mod runtime;
+#[cfg(test)]
+mod runtime_tests;
 #[cfg(test)]
 mod tests;
 
 pub use effects::{EffectEntry, EffectStatus};
 pub use jcode_workflow_types as types;
 pub use repository::WorkflowStore;
+pub use runtime::Worker;
 
 use anyhow::{Result, ensure};
 use chrono::{DateTime, Utc};

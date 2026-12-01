@@ -1,5 +1,5 @@
-//! Purpose: Persist immutable effect identity before single dispatch exposure and require reconciliation after uncertain outcomes.
-//! Invariants: Exposing an intent commits uncertainty first; replacement attempts cannot directly settle prior effects and resolved receipts cannot be rebound.
+//! Purpose: Persist immutable effect identity before single dispatch exposure, including result-committed outbox intents, and require reconciliation after uncertain outcomes.
+//! Invariants: Exposing an intent commits uncertainty first and succeeds at most once per idempotency key; replacement attempts cannot directly settle prior effects and resolved receipts cannot be rebound.
 //! Outbound module/file tree:
 //! crates/jcode-workflow-store/src/effects.rs
 //! ├── crates/jcode-workflow-store/src/lib.rs
@@ -11,6 +11,9 @@
 //! Inbound consuming file tree:
 //! crates/jcode-workflow-store/src/effects.rs
 //! ├── crates/jcode-workflow-store/src/lib.rs
+//! ├── crates/jcode-workflow-store/src/recovery_tests.rs
+//! ├── crates/jcode-workflow-store/src/runtime.rs
+//! ├── crates/jcode-workflow-store/src/runtime_tests.rs
 //! └── crates/jcode-workflow-store/src/tests.rs
 use super::repository::{fence, load};
 use super::*;
@@ -153,6 +156,48 @@ impl WorkflowStore {
         tx.commit()?;
         Ok(entry)
     }
+    /// Outbox intents committed with a result that no dispatcher has exposed yet.
+    pub fn pending_outbox_effects(&self, scope: &Scope, limit: usize) -> Result<Vec<EffectIntent>> {
+        ensure!((1..=MAX_PAGE).contains(&limit), "invalid page limit");
+        let mut stmt = self.conn.prepare(
+            "SELECT intent FROM effects WHERE tenant=?1 AND owner=?2 AND outbox=1 AND status='prepared' ORDER BY rowid LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![scope.tenant, scope.owner, limit as i64], |r| {
+            r.get::<_, String>(0)
+        })?;
+        rows.map(|r| decode(&r?)).collect()
+    }
+    /// Exposes an outbox intent at most once per idempotency key, committing
+    /// uncertainty first. `None` means it was already exposed or is not an
+    /// outbox effect; its outcome is then recorded through `reconcile_effect`.
+    pub fn dispatch_outbox_effect(
+        &mut self,
+        scope: &Scope,
+        id: &str,
+    ) -> Result<Option<EffectIntent>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let entry = read(&tx, scope, id)?;
+        let changed = tx.execute("UPDATE effects SET status='uncertain' WHERE tenant=?1 AND owner=?2 AND id=?3 AND outbox=1 AND status='prepared'",params![scope.tenant,scope.owner,id])?;
+        tx.commit()?;
+        Ok((changed == 1).then_some(entry.intent))
+    }
+}
+/// Inserts inside the caller's result transaction; unique id and idempotency
+/// key constraints reject rebinding and roll the whole result back.
+pub(super) fn record_outbox(
+    conn: &rusqlite::Connection,
+    scope: &Scope,
+    snapshot: &Snapshot,
+    intent: &EffectIntent,
+) -> Result<()> {
+    identifier(&intent.effect_id)?;
+    identifier(&intent.idempotency_key)?;
+    identifier(&intent.operation)?;
+    identifier(&intent.input_digest)?;
+    conn.execute("INSERT INTO effects(tenant,owner,workflow,id,idem,intent,status,generation,attempt,outbox) VALUES(?1,?2,?3,?4,?5,?6,'prepared',?7,?8,1)",params![scope.tenant,scope.owner,snapshot.record.workflow_id.0,intent.effect_id,intent.idempotency_key,encode(intent)?,i64::try_from(snapshot.record.generation)?,snapshot.record.attempt_id.0])?;
+    Ok(())
 }
 fn effect_fence(
     conn: &rusqlite::Connection,

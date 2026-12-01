@@ -1,7 +1,28 @@
-//! Session execution restrictions consumed by Registry immediately before dispatch.
-//! Dependencies: tool identity resolution and session policy, never client or provider SDKs.
-//! Inbound: authenticated session mode setters and Registry admission.
+//! Purpose: Own revisioned normal/planning session modes and expose the policy guard, grant ceilings and grant store to Registry.
+//! Invariants: Disconnect never returns a planning session to normal; native providers with restrictive policy are rejected before launch.
+//! Outbound module/file tree:
+//! crates/jcode-app-core/src/tool/policy/mod.rs
+//! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/tool/policy/execution_guard.rs
+//! ├── crates/jcode-app-core/src/tool/policy/grant_store.rs
+//! ├── crates/jcode-app-core/src/tool/policy/management.rs
+//! ├── crates/jcode-app-core/src/tool/policy/session.rs
+//! ├── crates/jcode-app-core/src/tool/policy/tests.rs
+//! ├── external: anyhow [runtime]
+//! ├── external: serde [runtime]
+//! └── external: std [runtime]
+//! Inbound consuming file tree:
+//! crates/jcode-app-core/src/tool/policy/mod.rs
+//! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/tool/policy/execution_guard.rs
+//! ├── crates/jcode-app-core/src/tool/policy/grant_store.rs
+//! ├── crates/jcode-app-core/src/tool/policy/management.rs
+//! └── crates/jcode-app-core/src/tool/policy/tests.rs
 
+mod execution_guard;
+// shortcut: no production consumer until the approval broker lands (P03-03 wiring).
+#[cfg_attr(not(test), allow(dead_code))]
+mod grant_store;
 mod management;
 pub(crate) use management::McpManagementAction;
 mod session;
@@ -15,10 +36,8 @@ pub(crate) use session::{
     clear_session_tool_policy, session_tool_policy_allows_tool_for_test, set_session_tool_policy,
 };
 
-use super::{Registry, ToolContext};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock};
 
@@ -78,82 +97,6 @@ pub fn ensure_provider_execution_supported(session: &str, native_effects: bool) 
         "unsupported_policy_enforcement: provider-owned tools cannot enforce this session policy"
     );
     Ok(())
-}
-
-/// Planning admits only host operations whose implementations inspect local
-/// data. Shells, callbacks, MCP declarations and dynamic code have unknown
-/// effects. Batch is safe only because every child re-enters Registry.
-fn planning_action_allowed(name: &str, input: &Value, custom: bool) -> bool {
-    if custom {
-        return false;
-    }
-    match name {
-        "read"
-        | "agentgrep"
-        | "jcode_docs"
-        | "conversation_search"
-        | "session_search"
-        | "batch" => true,
-        "memory" => matches!(
-            input.get("action").and_then(Value::as_str),
-            Some("recall" | "search" | "list" | "related")
-        ),
-        "skill_manage" => matches!(
-            input.get("action").and_then(Value::as_str),
-            Some("list" | "read")
-        ),
-        // Loading skills can expand dynamic capabilities and is not inspection.
-        _ => false,
-    }
-}
-
-impl Registry {
-    pub(super) fn admit_session_action(
-        &self,
-        name: &str,
-        input: &Value,
-        ctx: &ToolContext,
-        custom: bool,
-    ) -> Result<()> {
-        if let Some(policy) = super::session_tool_policy(&ctx.session_id) {
-            anyhow::ensure!(
-                policy
-                    .allowed_tools
-                    .as_ref()
-                    .is_none_or(|allowed| self.tool_is_allowed(allowed, name)),
-                "Tool '{}' is not allowed",
-                name
-            );
-            anyhow::ensure!(
-                !self.tool_is_disabled(&policy.disabled_tools, name),
-                "Tool '{}' is disabled",
-                name
-            );
-            for allowed in &policy.additional_allowlists {
-                anyhow::ensure!(
-                    self.tool_is_allowed(allowed, name),
-                    "Tool '{}' is not allowed by SDK restrictions",
-                    name
-                );
-            }
-            if let Some(grant) = &policy.grant {
-                anyhow::ensure!(
-                    grant.allows(name),
-                    "Tool '{}' exceeds its immutable grant ceiling",
-                    name
-                );
-            }
-        }
-        let state = session_execution_mode(&ctx.session_id);
-        anyhow::ensure!(
-            state.mode != SessionExecutionMode::Planning
-                || planning_action_allowed(name, input, custom),
-            "planning_policy_denied: tool '{}' has unsupported or mutating effects at revision {}",
-            name,
-            state.revision
-        );
-        Ok(())
-    }
 }
 
 #[cfg(test)]

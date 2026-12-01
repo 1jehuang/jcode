@@ -1,8 +1,13 @@
-//! Purpose: Expose four structured bookmark and title metadata descriptors without migrating legacy aliases or clients.
+//! Purpose: Expose typed session metadata, lookup and transcript export descriptors and handlers without migrating legacy aliases or clients.
 //! Invariants: Descriptors are internal, caller admission remains required, and this facade performs no independent authorization or persistence.
 //! Outbound module/file tree:
 //! crates/jcode-app-core/src/session_commands/mod.rs
+//! ├── crates/jcode-app-core/src/session_commands/destination.rs
+//! ├── crates/jcode-app-core/src/session_commands/export.rs
+//! ├── crates/jcode-app-core/src/session_commands/lookup.rs
 //! ├── crates/jcode-app-core/src/session_commands/metadata.rs
+//! ├── crates/jcode-app-core/src/session_commands/service_tests.rs
+//! ├── crates/jcode-app-core/src/session_commands/services.rs
 //! ├── crates/jcode-app-core/src/session_commands/tests.rs
 //! └── crates/jcode-protocol/src/command/mod.rs
 //! Inbound consuming file tree:
@@ -10,13 +15,26 @@
 //! ├── crates/jcode-app-core/src/agent/metadata_commands.rs
 //! ├── crates/jcode-app-core/src/lib.rs
 //! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs
+//! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/session_services.rs
 //! ├── crates/jcode-app-core/src/server/session_metadata.rs
 //! ├── crates/jcode-app-core/src/session_commands/metadata.rs
+//! ├── crates/jcode-app-core/src/session_commands/service_tests.rs
+//! ├── crates/jcode-app-core/src/session_commands/services.rs
 //! └── crates/jcode-app-core/src/session_commands/tests.rs
 
+mod destination;
+mod export;
+mod lookup;
 mod metadata;
+mod services;
 use crate::protocol::command::*;
+pub use export::{ExportFormat, ExportSelection, ExportSnapshot, render, transcript_revision};
+pub use lookup::{LookupCandidate, LookupOutcome, lookup_session, sanitize_title};
 pub use metadata::{MetadataAuthorityContext, execute_metadata, metadata_revision};
+pub use services::{
+    EXPORT_CAPABILITY, LOOKUP_CAPABILITY, PreparedExport, SESSION_LOOKUP, TRANSCRIPT_EXPORT,
+    commit_export, execute_lookup, prepare_export, service_descriptors,
+};
 
 pub const METADATA_CAPABILITY: &str = "session.metadata.write";
 pub const BOOKMARK_SET: &str = "jcode.session.bookmark.set";
@@ -72,5 +90,7 @@ pub fn metadata_catalog() -> Result<CommandCatalog, CatalogError> {
     CommandCatalog::new(metadata_descriptors())
 }
 
+#[cfg(test)]
+mod service_tests;
 #[cfg(test)]
 mod tests;
