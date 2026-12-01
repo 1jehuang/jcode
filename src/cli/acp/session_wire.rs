@@ -38,6 +38,8 @@ impl DaemonSession {
             ui_state: Mutex::new(SessionUiState::default()),
             working_dir: None,
             active_skill: Mutex::new(None),
+            reader_handoff: tokio::sync::Notify::new(),
+            idle_reader: Mutex::new(()),
         }
     }
 
@@ -73,6 +75,11 @@ impl DaemonSession {
                 && self.cancel_requested.load(Ordering::SeqCst)
             {
                 anyhow::bail!("ACP request cancelled before send");
+            }
+            // A reserved session reads its own replies: stop the between-turn reader first.
+            if self.prompt_running.load(Ordering::SeqCst) {
+                self.reader_handoff.notify_waiters();
+                drop(self.idle_reader.lock().await);
             }
             let mut writer = self.writer.lock().await;
             writer.write_all(json.as_bytes()).await?;

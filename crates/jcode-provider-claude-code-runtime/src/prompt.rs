@@ -108,6 +108,20 @@ pub fn turn_input(messages: &[Message]) -> TurnInput {
     if texts.is_empty() {
         texts.push("Describe the attached image.".into());
     }
+    // Claude Code compacts on `/compact` only when it is the whole text, so
+    // drop jcode's timestamp tag and the reminders that follow it.
+    let bare_compact = |text: &str| {
+        let text = text.trim();
+        text == "/compact" || (text.starts_with('[') && text.ends_with("] /compact"))
+    };
+    if images.is_empty()
+        && bare_compact(&texts[0])
+        && texts[1..]
+            .iter()
+            .all(|text| text.trim_start().starts_with("<system-reminder>"))
+    {
+        texts = vec!["/compact".into()];
+    }
     TurnInput {
         texts,
         images,
@@ -255,6 +269,22 @@ mod tests {
         assert_eq!(
             input.texts,
             vec!["second", "<system-reminder>\nnow\n</system-reminder>"]
+        );
+    }
+
+    #[test]
+    fn compact_turn_reaches_claude_code_as_its_bare_command() {
+        // As `Message::with_timestamps` tags user text.
+        let messages = vec![
+            user("first"),
+            assistant("reply"),
+            user("[2026-12-01T10:50:42.936Z] /compact"),
+            user("<system-reminder>\nnow\n</system-reminder>"),
+        ];
+        assert_eq!(turn_input(&messages).texts, vec!["/compact"]);
+        assert_eq!(
+            turn_input(&[user("please /compact later")]).texts,
+            vec!["please /compact later"]
         );
     }
 

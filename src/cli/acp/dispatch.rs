@@ -24,6 +24,7 @@ impl AcpRuntime {
         };
         match method {
             "initialize" => {
+                self.client.observe_initialize(&message.params);
                 if let Some(id) = message.id {
                     self.write_result(id, initialize_result(&message.params, self.profile))
                         .await?;
@@ -35,6 +36,8 @@ impl AcpRuntime {
             "session/prompt" => self.handle_session_prompt(message).await?,
             "session/cancel" => self.handle_session_cancel(message).await?,
             "session/close" => self.handle_session_close(message).await?,
+            "session/list" => self.handle_session_list(message).await?,
+            "session/fork" => self.handle_session_fork(message).await?,
             "session/set_config_option" => {
                 let runtime = self.clone();
                 tokio::spawn(async move {
@@ -99,7 +102,7 @@ pub(super) fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
         // Stdio is mandatory in ACP. HTTP runs on jcode's Streamable HTTP
         // client (and natively in Claude Code); legacy SSE is not accepted.
         "mcpCapabilities":{"http":true,"sse":false},
-        "sessionCapabilities":{"close":{},"resume":{}}
+        "sessionCapabilities":{"close":{},"resume":{},"list":{},"fork":{}}
     });
     if profile.is_extended() {
         capabilities.as_object_mut().unwrap().insert(

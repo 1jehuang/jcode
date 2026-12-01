@@ -1208,6 +1208,20 @@ impl Agent {
                                 pre_tokens,
                                 trigger,
                             ));
+                        } else {
+                            // A provider that compacts its own transcript (Claude Code) has
+                            // nothing for jcode to apply; tell clients it happened.
+                            let _ = event_tx.send(ServerEvent::Compaction {
+                                trigger,
+                                pre_tokens,
+                                post_tokens: None,
+                                tokens_saved: None,
+                                duration_ms: None,
+                                messages_dropped: None,
+                                messages_compacted: None,
+                                summary_chars: None,
+                                active_messages: None,
+                            });
                         }
                     }
                     StreamEvent::NativeToolCall {
