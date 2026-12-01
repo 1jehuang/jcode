@@ -169,15 +169,6 @@ impl AcpRuntime {
                 ServerEvent::KvCacheRequest { .. } | ServerEvent::RetryRollback { .. } => {
                     usage.begin_call()
                 }
-                ServerEvent::ToolApproval {
-                    request_id,
-                    tool_call_id,
-                    tool_name,
-                    input,
-                } => {
-                    self.answer_tool_approval(&session, request_id, tool_call_id, tool_name, input)
-                        .await?
-                }
                 other => {
                     if let ServerEvent::TokenUsage {
                         input,

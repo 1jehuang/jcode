@@ -194,7 +194,6 @@ struct AcpRuntime {
     model: Option<String>,
     provider_profile: Option<String>,
     client: Arc<ClientRpc>,
-    client_requests: Arc<permission::ClientRequests>,
     /// `_jcode/*` extensions the client opted into at `initialize`.
     jcode_ext: Arc<std::sync::OnceLock<Vec<String>>>,
 }
@@ -213,7 +212,6 @@ impl AcpRuntime {
             model,
             provider_profile,
             client: Arc::default(),
-            client_requests: Default::default(),
             jcode_ext: Arc::default(),
         }
     }
@@ -223,13 +221,11 @@ impl AcpRuntime {
         loop {
             line.clear();
             if reader.read_line(&mut line).await? == 0 {
+                // Open permission and ask_user requests end as rejected or dismissed.
+                self.client.disconnect();
                 return Ok(());
             }
-            // Permission responses carry numeric ids; ask_user's carry "jcode-N".
-            if line.trim().is_empty()
-                || self.complete_client_request(&line)
-                || self.route_client_response(&line)
-            {
+            if line.trim().is_empty() || self.route_client_response(&line) {
                 continue;
             }
             let message = match JsonRpcMessage::parse(&line) {

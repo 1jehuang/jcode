@@ -63,6 +63,21 @@ impl AcpRuntime {
                 self.answer_ask_user(Arc::clone(session), request_id, questions);
                 Ok(())
             }
+            ServerEvent::ToolApproval {
+                request_id,
+                tool_call_id,
+                tool_name,
+                input,
+            } => {
+                self.answer_tool_approval(
+                    Arc::clone(session),
+                    request_id,
+                    tool_call_id,
+                    tool_name,
+                    input,
+                );
+                Ok(())
+            }
             event => {
                 if matches!(event, ServerEvent::Compaction { .. }) {
                     let compaction = self.client.finish_compaction(id);

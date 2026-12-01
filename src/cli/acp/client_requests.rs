@@ -1,5 +1,6 @@
 //! Purpose: Send agent-to-client JSON-RPC requests and route the client's responses.
-//! Invariants: Each request id resolves once; ask_user always gets an answer or a dismissal.
+//! Invariants: Each request id resolves once; a cancelled, closed or disconnected request
+//! resolves unanswered, so ask_user is dismissed and a permission is rejected.
 //! Outbound module/file tree:
 //! src/cli/acp/client_requests.rs
 //! ├── src/cli/acp.rs
@@ -9,7 +10,8 @@
 //! Inbound consuming file tree:
 //! src/cli/acp/client_requests.rs
 //! ├── src/cli/acp.rs
-//! └── src/cli/acp/daemon_events.rs
+//! ├── src/cli/acp/daemon_events.rs
+//! └── src/cli/acp/permission.rs
 use super::*;
 use crate::protocol::{AskUserAnswer, AskUserQuestion};
 use tokio::sync::oneshot;
@@ -17,8 +19,12 @@ use tokio::sync::oneshot;
 /// What the client offered in `initialize`, and its pending answers to our requests.
 #[derive(Default)]
 pub(super) struct ClientRpc {
-    pending: std::sync::Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    /// Our request id -> (the session it is for, its waiter).
+    pending: std::sync::Mutex<HashMap<u64, (String, oneshot::Sender<Value>)>>,
     next_id: AtomicU64,
+    /// The client's input closed: nothing can answer any more.
+    disconnected: AtomicBool,
+    next_compaction: AtomicU64,
     elicitation_form: AtomicBool,
     compaction_updates: AtomicBool,
     /// Session id -> id of the manual compaction still running there.
@@ -43,8 +49,21 @@ impl ClientRpc {
     fn fresh_compaction_id(&self) -> String {
         format!(
             "jcode-compaction-{}",
-            self.next_id.fetch_add(1, Ordering::Relaxed)
+            self.next_compaction.fetch_add(1, Ordering::Relaxed)
         )
+    }
+    fn pending(&self) -> std::sync::MutexGuard<'_, HashMap<u64, (String, oneshot::Sender<Value>)>> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// `session/cancel` or `session/close`: the session's open requests end unanswered.
+    pub(super) fn cancel_session(&self, session_id: &str) {
+        self.pending()
+            .retain(|_, (session, _)| session != session_id);
+    }
+    /// The client's input closed: every open and later request ends unanswered.
+    pub(super) fn disconnect(&self) {
+        self.disconnected.store(true, Ordering::SeqCst);
+        self.pending().clear();
     }
     fn compactions(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
         self.compactions.lock().unwrap_or_else(|e| e.into_inner())
@@ -61,8 +80,18 @@ impl ClientRpc {
     }
 }
 
+/// Forgets a request whose caller stopped waiting.
+struct Pending<'a>(&'a ClientRpc, u64);
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.0.pending().remove(&self.1);
+    }
+}
+
 impl AcpRuntime {
-    /// Consumes a client response to one of our requests. Returns false for anything else.
+    /// Consumes any client response, handing it to the request awaiting it.
+    /// A late answer to a request that ended is dropped, never answered back.
+    /// Returns false for anything that is not a response.
     pub(super) fn route_client_response(&self, line: &str) -> bool {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             return false;
@@ -72,45 +101,60 @@ impl AcpRuntime {
         {
             return false;
         }
-        let id = match &value["id"] {
-            Value::String(id) => id.clone(),
-            other => other.to_string(),
-        };
-        let waiter = self
-            .client
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&id);
-        if let Some(waiter) = waiter {
+        let waiter = value["id"]
+            .as_u64()
+            .and_then(|id| self.client.pending().remove(&id));
+        if let Some((_, waiter)) = waiter {
             let _ = waiter.send(value);
         }
         true
     }
 
-    pub(super) async fn request_client(&self, method: &str, params: Value) -> Result<Value> {
-        let id = format!(
-            "jcode-{}",
-            self.client.next_id.fetch_add(1, Ordering::Relaxed)
-        );
+    /// Send `method` to the client for `session` and await its result. `None`
+    /// when it ends unanswered: the client returned an error, the session's
+    /// prompt was cancelled or closed, or the client disconnected.
+    pub(super) async fn request_client(
+        &self,
+        session: &DaemonSession,
+        method: &str,
+        params: Value,
+    ) -> Result<Option<Value>> {
+        // From 1: some JavaScript clients treat a falsy id 0 as absent.
+        let id = self.client.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = oneshot::channel();
-        let pending = || {
-            self.client
-                .pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+        self.client
+            .pending()
+            .insert(id, (session.session_id.clone(), tx));
+        let _pending = Pending(&self.client, id);
+        // Checked after registering, so a cancel or disconnect racing us still ends it.
+        if session.cancel_requested.load(Ordering::SeqCst)
+            || self.client.disconnected.load(Ordering::SeqCst)
+        {
+            return Ok(None);
+        }
+        self.write_value(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .await?;
+        let Ok(response) = rx.await else {
+            return Ok(None);
         };
-        pending().insert(id.clone(), tx);
-        let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
-        if let Err(error) = self.write_value(request).await {
-            pending().remove(&id);
-            return Err(error);
-        }
-        let response = rx.await.context("ACP client never answered")?;
         if let Some(error) = response.get("error") {
-            anyhow::bail!("{method} failed: {error}");
+            crate::logging::warn(&format!("ACP {method} failed: {error}"));
+            return Ok(None);
         }
-        Ok(response["result"].clone())
+        Ok(Some(response["result"].clone()))
+    }
+
+    /// Hand the daemon the answer to its request. After a cancel the daemon's
+    /// own interrupt ends the waiting call, so nothing is sent.
+    pub(super) async fn answer_daemon(&self, session: &DaemonSession, answer: Request) {
+        if session.cancel_requested.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Err(error) = session.send(&answer).await {
+            crate::logging::warn(&format!(
+                "ACP answer not delivered to the daemon: {error:#}"
+            ));
+        }
     }
 
     /// Ask the client to show an `ask_user` form, then hand the answers to the daemon.
@@ -124,22 +168,24 @@ impl AcpRuntime {
         let runtime = self.clone();
         tokio::spawn(async move {
             let params = ask_user_elicitation(&session.session_id, &questions);
-            let answers = match runtime.request_client("elicitation/create", params).await {
-                Ok(response) => ask_user_answers(&questions, &response),
+            let answers = match runtime
+                .request_client(&session, "elicitation/create", params)
+                .await
+            {
+                Ok(response) => {
+                    response.and_then(|response| ask_user_answers(&questions, &response))
+                }
                 Err(error) => {
                     crate::logging::warn(&format!("ACP ask_user elicitation failed: {error:#}"));
                     None
                 }
             };
-            let id = session.next_id();
-            let reply = Request::AskUserResponse {
-                id,
+            let answer = Request::AskUserResponse {
+                id: session.next_id(),
                 request_id,
                 answers,
             };
-            if let Err(error) = session.send(&reply).await {
-                crate::logging::warn(&format!("ACP ask_user answer not delivered: {error:#}"));
-            }
+            runtime.answer_daemon(&session, answer).await;
         });
     }
 }

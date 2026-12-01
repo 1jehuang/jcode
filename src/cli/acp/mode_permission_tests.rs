@@ -186,7 +186,7 @@ async fn permission_round_trip_honours_reject_and_allow_always() {
         assert_eq!(kinds, ["allow_once", "allow_always", "reject_once"]);
         let response = json!({"jsonrpc": "2.0", "id": request["id"],
             "result": {"outcome": {"outcome": "selected", "optionId": option}}});
-        assert!(runtime.complete_client_request(&response.to_string()));
+        assert!(runtime.route_client_response(&response.to_string()));
         let Request::ToolApprovalResponse {
             request_id,
             allow: answered,
@@ -210,8 +210,8 @@ async fn permission_round_trip_honours_reject_and_allow_always() {
     task.await.unwrap().unwrap();
     let result = acp_output(&mut output, |v| v["id"] == 1).await;
     assert_eq!(result["result"]["stopReason"], "end_turn");
-    // A response to nothing we asked is not swallowed.
-    assert!(!runtime.complete_client_request(r#"{"jsonrpc":"2.0","id":99,"result":{}}"#));
+    // A response to nothing we asked is consumed, not answered as a request.
+    assert!(runtime.route_client_response(r#"{"jsonrpc":"2.0","id":99,"result":{}}"#));
 }
 
 #[tokio::test]

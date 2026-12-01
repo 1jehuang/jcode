@@ -290,6 +290,8 @@ impl AcpRuntime {
                 let _ = session.send(&Request::Cancel { id }).await;
             }
         }
+        // After cancel_requested is set: requests registered later see it.
+        self.client.cancel_session(&session_id);
         if let Some(id) = message.id {
             self.write_result(id, json!({})).await?;
         }
@@ -314,6 +316,7 @@ impl AcpRuntime {
             let id = session.next_id();
             let _ = session.send(&Request::Cancel { id }).await;
         }
+        self.client.cancel_session(&session_id);
         self.write_result(id, json!({})).await?;
         Ok(())
     }

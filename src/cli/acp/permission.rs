@@ -1,127 +1,61 @@
 //! Purpose: Ask the ACP client to approve gated tool calls with `session/request_permission`.
 //! Invariants: Every daemon approval request gets one answer; cancellation and unknown outcomes reject.
+//! Requests go through `client_requests`, which also carries ask_user forms.
 use super::*;
 
 pub(super) const ALLOW_ONCE: &str = "allow_once";
 pub(super) const ALLOW_ALWAYS: &str = "allow_always";
 pub(super) const REJECT_ONCE: &str = "reject_once";
 
-/// JSON-RPC requests this agent sent to the client, awaiting responses.
-#[derive(Default)]
-pub(super) struct ClientRequests {
-    next: AtomicU64,
-    pending: std::sync::Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Value>>>,
-}
-
-/// Drops a pending request whose waiter stopped waiting.
-struct Pending<'a>(&'a ClientRequests, u64);
-impl Drop for Pending<'_> {
-    fn drop(&mut self) {
-        self.0
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.1);
-    }
-}
-
 impl AcpRuntime {
-    /// Hand a client response to the request awaiting it. False when `line`
-    /// is not a response to one of ours.
-    pub(super) fn complete_client_request(&self, line: &str) -> bool {
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return false;
-        };
-        let Some(id) = value.get("id").and_then(Value::as_u64) else {
-            return false;
-        };
-        let waiter = self
-            .client_requests
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&id);
-        waiter.is_some_and(|waiter| {
-            let _ = waiter.send(value);
-            true
-        })
-    }
-
-    /// Send a request to the client; `None` when the prompt was cancelled first.
-    async fn request_client_permission(
-        &self,
-        session: &DaemonSession,
-        method: &str,
-        params: Value,
-    ) -> Result<Option<Value>> {
-        let requests = &self.client_requests;
-        // From 1: some JavaScript clients treat a falsy id 0 as absent.
-        let id = requests.next.fetch_add(1, Ordering::Relaxed) + 1;
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        requests
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id, tx);
-        let _pending = Pending(requests, id);
-        let notified = session.cancel_notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if session.cancel_requested.load(Ordering::SeqCst) {
-            return Ok(None);
-        }
-        self.write_value(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
-            .await?;
-        tokio::select! {
-            response = rx => Ok(response.ok()),
-            _ = &mut notified => Ok(None),
-        }
-    }
-
     /// Answer the daemon's `tool_approval` by asking the client, unless the
-    /// user already allowed this tool for the session.
-    pub(super) async fn answer_tool_approval(
+    /// user already allowed this tool for the session. Runs beside the event
+    /// reader, so parallel tool calls can wait for answers together.
+    pub(super) fn answer_tool_approval(
         &self,
-        session: &DaemonSession,
+        session: Arc<DaemonSession>,
         request_id: String,
         tool_call_id: String,
         tool_name: String,
         input: Value,
-    ) -> Result<()> {
-        let always = session
-            .always_allowed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&tool_name);
-        let allow = always || {
-            let params = permission_request(&session.session_id, &tool_call_id, &tool_name, &input);
-            let response = self
-                .request_client_permission(session, "session/request_permission", params)
-                .await?;
-            match response.as_ref().and_then(selected_option) {
-                Some(ALLOW_ALWAYS) => {
-                    session
-                        .always_allowed
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(tool_name);
-                    true
+    ) {
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            let always = session
+                .always_allowed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&tool_name);
+            let allow = always || {
+                let params =
+                    permission_request(&session.session_id, &tool_call_id, &tool_name, &input);
+                let response = runtime
+                    .request_client(&session, "session/request_permission", params)
+                    .await
+                    .unwrap_or_else(|error| {
+                        crate::logging::warn(&format!("ACP permission request failed: {error:#}"));
+                        None
+                    });
+                match response.as_ref().and_then(selected_option) {
+                    Some(ALLOW_ALWAYS) => {
+                        session
+                            .always_allowed
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(tool_name);
+                        true
+                    }
+                    Some(ALLOW_ONCE) => true,
+                    _ => false,
                 }
-                Some(ALLOW_ONCE) => true,
-                _ => false,
-            }
-        };
-        // A cancelled prompt's own Cancel interrupts the waiting call.
-        if session.cancel_requested.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        session
-            .send(&Request::ToolApprovalResponse {
+            };
+            let answer = Request::ToolApprovalResponse {
                 id: session.next_id(),
                 request_id,
                 allow,
-            })
-            .await
+            };
+            runtime.answer_daemon(&session, answer).await;
+        });
     }
 }
 
@@ -153,8 +87,9 @@ pub(super) async fn enable_tool_approval(session: &DaemonSession) -> bool {
     }
 }
 
-fn selected_option(response: &Value) -> Option<&str> {
-    let outcome = response.get("result")?.get("outcome")?;
+/// The option the user picked from a `session/request_permission` result.
+fn selected_option(result: &Value) -> Option<&str> {
+    let outcome = result.get("outcome")?;
     (outcome.get("outcome")?.as_str()? == "selected")
         .then(|| outcome.get("optionId")?.as_str())
         .flatten()
