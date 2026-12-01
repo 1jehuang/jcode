@@ -41,7 +41,7 @@ use account_failover::{
     account_usage_probe, active_account_label_for_provider, maybe_annotate_limit_summary,
     same_provider_account_failover_enabled,
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 #[cfg(test)]
 use jcode_provider_core::FailoverDecision;
@@ -1429,7 +1429,7 @@ impl MultiProvider {
 
         let already_has_antigravity = self.antigravity_provider().is_some();
         if !already_has_antigravity
-            && crate::auth::antigravity::load_tokens().is_ok()
+            && crate::auth::antigravity::official_cli_available()
             && let Some(antigravity) =
                 external::instantiate_expected_external_provider(external::ANTIGRAVITY_RUNTIME)
         {
@@ -1692,6 +1692,19 @@ impl Default for MultiProvider {
 
 #[async_trait]
 impl Provider for MultiProvider {
+    fn set_working_dir(&self, dir: &std::path::Path) {
+        if self.active_provider() == ActiveProvider::Antigravity
+            && let Some(provider) = self.antigravity_provider()
+        {
+            provider.set_working_dir(dir);
+        }
+    }
+
+    fn owns_agent_loop(&self) -> bool {
+        self.active_provider() == ActiveProvider::Antigravity
+            && self.antigravity_provider().is_some_and(|provider| provider.owns_agent_loop())
+    }
+
     fn set_session_id(&self, session_id: &str) {
         *self
             .session_id
@@ -1737,6 +1750,11 @@ impl Provider for MultiProvider {
         system: &str,
         resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
+        if self.owns_agent_loop() {
+            let provider = self.antigravity_provider().context("Antigravity ACP runtime unavailable")?;
+            self.bind_provider_session(provider.as_ref());
+            return provider.complete(messages, &[], "", resume_session_id).await;
+        }
         self.complete_with_failover(
             messages,
             tools,
@@ -1755,6 +1773,11 @@ impl Provider for MultiProvider {
         system_dynamic: &str,
         resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
+        if self.owns_agent_loop() {
+            let provider = self.antigravity_provider().context("Antigravity ACP runtime unavailable")?;
+            self.bind_provider_session(provider.as_ref());
+            return provider.complete(messages, &[], "", resume_session_id).await;
+        }
         self.complete_with_failover(
             messages,
             tools,

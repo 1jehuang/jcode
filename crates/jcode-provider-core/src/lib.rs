@@ -85,6 +85,17 @@ pub trait Provider: Send + Sync {
     /// Backends without session-affinity support can retain the default no-op.
     fn set_session_id(&self, _session_id: &str) {}
 
+    /// Set the workspace for a provider-owned agent runtime (for example ACP).
+    /// Inference-only providers may ignore this hint.
+    fn set_working_dir(&self, _dir: &std::path::Path) {}
+
+    /// Whether the official provider runtime owns task planning and tool execution.
+    /// Such backends receive user conversation input, not Jcode's inference
+    /// prompt, tools, memory injections, or synthetic continuation requests.
+    fn owns_agent_loop(&self) -> bool {
+        false
+    }
+
     /// Prepare provider-specific request state before the foreground completion.
     ///
     /// The default is intentionally a no-op. Implementations must not send user

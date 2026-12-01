@@ -559,6 +559,10 @@ impl Agent {
     /// one-shot late-MCP-discovery check before the first real turn.
     pub(crate) async fn prewarm_provider(&self) {
         self.provider.set_session_id(&self.session.id);
+        self.bind_provider_workspace();
+        if self.provider.owns_agent_loop() {
+            return;
+        }
         if self.session.is_canary {
             self.registry.register_selfdev_tools().await;
         }

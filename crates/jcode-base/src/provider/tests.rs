@@ -18,6 +18,7 @@ fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
     let prev_subscription =
         std::env::var_os(crate::subscription_catalog::JCODE_SUBSCRIPTION_ACTIVE_ENV);
     let mut profile_env_keys = vec![
+        "JCODE_ANTIGRAVITY_CLI",
         "OPENROUTER_API_KEY",
         "DEEPSEEK_API_KEY",
         "KIMI_API_KEY",
@@ -62,6 +63,7 @@ fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
     for (key, _) in &saved_profile_env {
         crate::env::remove_var(key);
     }
+    crate::env::set_var("JCODE_ANTIGRAVITY_CLI", temp.path().join("missing-agy"));
     crate::subscription_catalog::clear_runtime_env();
     crate::auth::claude::set_active_account_override(None);
     crate::auth::codex::set_active_account_override(None);

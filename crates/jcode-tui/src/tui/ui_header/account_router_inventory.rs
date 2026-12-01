@@ -405,16 +405,12 @@ pub(super) fn load_inventory() -> Inventory {
 /// meters them by. Models that share a remaining fraction and reset time draw
 /// from one pool, so a row shows a handful of limits instead of every model.
 fn load_antigravity_quota() -> Option<AntigravityQuota> {
-    if !crate::auth::antigravity::has_cached_auth() {
+    if !crate::auth::antigravity::official_cli_available() {
         return None;
     }
-    let email = match crate::auth::antigravity::load_tokens() {
-        Ok(tokens) => tokens.email,
-        Err(error) => {
-            crate::logging::debug(&format!("Header Antigravity tokens unavailable: {error}"));
-            None
-        }
-    };
+    // ACP owns the account session and does not expose an account identity.
+    // Never extract legacy OAuth tokens while probing header inventory.
+    let email = None;
     let models = match crate::provider::antigravity::load_persisted_catalog() {
         Some(catalog) => catalog.models,
         None => Vec::new(),

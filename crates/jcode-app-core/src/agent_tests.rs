@@ -8,6 +8,9 @@ use async_trait::async_trait;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
+#[path = "agent_tests/native_agent_route.rs"]
+mod native_agent_route;
+
 #[path = "agent_tests/cache_session_affinity.rs"]
 mod cache_session_affinity;
 
