@@ -404,6 +404,168 @@
           "evidence": "async socket tests and timeouts"
         }
       ]
+    },
+    "crates/jcode-app-core/src/session_commands/compaction.rs": {
+      "owner": "phase02-sessions",
+      "kind": "first-party",
+      "role": "typed context compaction and request-budget service",
+      "build_identity": "jcode-app-core",
+      "reusable": true,
+      "purpose": "Typed compaction command with disjoint mode, threshold and focus grammar, model-relative threshold budgets and actual request-budget accounting over the existing CompactionManager.",
+      "invariants": "Admission reuses the trusted session-service context; a model switch or applied compaction changes the revision; providers without compaction and unwired focus or threshold overrides return Unsupported; a failed summary never advances the compacted view; retention uses the manager's tool-pair-safe cutoff.",
+      "public_api": [
+        "COMPACT_CAPABILITY",
+        "CONTEXT_COMPACT",
+        "compaction_descriptors",
+        "RequestedThreshold",
+        "parse_threshold",
+        "ThresholdBudget",
+        "request_budget",
+        "compaction_revision",
+        "CompactIntent",
+        "parse_compact_text",
+        "execute_compact"
+      ],
+      "tests": [
+        "crates/jcode-app-core/src/session_commands/compaction_tests.rs"
+      ],
+      "registrations": [
+        "session_commands/mod.rs mod compaction"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/session_commands/compaction_tests.rs",
+          "kind": "conditional",
+          "usage": "test",
+          "evidence": "cfg(test) path compaction_tests.rs mod tests"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "MetadataAuthorityContext trusted context"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/services.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "shared admit and error helpers; descriptors passed by caller"
+        },
+        {
+          "target": "crates/jcode-base/src/compaction.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "CompactionManager, thresholds and force_compact_with"
+        },
+        {
+          "target": "crates/jcode-base/src/message.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "Message history slice"
+        },
+        {
+          "target": "crates/jcode-base/src/provider/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "Provider capability and model"
+        },
+        {
+          "target": "crates/jcode-config-types/src/lib.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "CompactionMode parsing"
+        },
+        {
+          "target": "crates/jcode-protocol/src/command/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "descriptors and typed outcomes"
+        },
+        {
+          "target": "external: serde",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "serializable threshold budget"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "outcome data"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "Arc provider handle"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/session_commands/compaction_tests.rs": {
+      "owner": "phase02-sessions",
+      "kind": "first-party",
+      "role": "compaction service tests with fake providers",
+      "build_identity": "jcode-app-core",
+      "reusable": false,
+      "purpose": "Exercise compaction grammar, model-change recompute, capability outcomes, failed-summary preservation and tool-pair retention with in-process fake providers.",
+      "invariants": "Fake providers never reach the network; summary-running tests use the isolated JCODE_HOME and JCODE_TEST_SESSION helper.",
+      "public_api": [],
+      "tests": [
+        "crates/jcode-app-core/src/session_commands/compaction_tests.rs"
+      ],
+      "registrations": [
+        "session_commands/compaction.rs cfg(test) mod tests"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/session_commands/compaction.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "service under test"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/tests.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "isolated JCODE_HOME helper"
+        },
+        {
+          "target": "crates/jcode-base/src/message.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "tool call and result fixtures"
+        },
+        {
+          "target": "crates/jcode-base/src/provider/mod.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "fake Provider implementation"
+        },
+        {
+          "target": "external: anyhow",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "fake provider errors"
+        },
+        {
+          "target": "external: async_trait",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "Provider impl"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "request comparison"
+        },
+        {
+          "target": "external: tokio",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "runtime for background summary"
+        }
+      ]
     }
   }
 }

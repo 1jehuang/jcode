@@ -2,6 +2,7 @@
 //! Invariants: Descriptors are internal, caller admission remains required, and this facade performs no independent authorization or persistence.
 //! Outbound module/file tree:
 //! crates/jcode-app-core/src/session_commands/mod.rs
+//! ├── crates/jcode-app-core/src/session_commands/compaction.rs
 //! ├── crates/jcode-app-core/src/session_commands/destination.rs
 //! ├── crates/jcode-app-core/src/session_commands/export.rs
 //! ├── crates/jcode-app-core/src/session_commands/lookup.rs
@@ -17,17 +18,24 @@
 //! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/session_metadata.rs
 //! ├── crates/jcode-app-core/src/server/client_lifecycle_tests/session_services.rs
 //! ├── crates/jcode-app-core/src/server/session_metadata.rs
+//! ├── crates/jcode-app-core/src/session_commands/compaction.rs
 //! ├── crates/jcode-app-core/src/session_commands/metadata.rs
 //! ├── crates/jcode-app-core/src/session_commands/service_tests.rs
 //! ├── crates/jcode-app-core/src/session_commands/services.rs
 //! └── crates/jcode-app-core/src/session_commands/tests.rs
 
+mod compaction;
 mod destination;
 mod export;
 mod lookup;
 mod metadata;
 mod services;
 use crate::protocol::command::*;
+pub use compaction::{
+    COMPACT_CAPABILITY, CONTEXT_COMPACT, CompactIntent, RequestedThreshold, ThresholdBudget,
+    compaction_descriptors, compaction_revision, execute_compact, parse_compact_text,
+    parse_threshold, request_budget,
+};
 pub use export::{ExportFormat, ExportSelection, ExportSnapshot, render, transcript_revision};
 pub use lookup::{LookupCandidate, LookupOutcome, lookup_session, sanitize_title};
 pub use metadata::{MetadataAuthorityContext, execute_metadata, metadata_revision};

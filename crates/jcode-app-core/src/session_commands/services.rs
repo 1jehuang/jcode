@@ -13,6 +13,7 @@
 //! └── external: std [runtime]
 //! Inbound consuming file tree:
 //! crates/jcode-app-core/src/session_commands/services.rs
+//! ├── crates/jcode-app-core/src/session_commands/compaction.rs
 //! ├── crates/jcode-app-core/src/session_commands/mod.rs
 //! └── crates/jcode-app-core/src/session_commands/service_tests.rs
 
@@ -86,7 +87,7 @@ pub fn service_descriptors() -> Vec<CommandDescriptor> {
         .collect()
 }
 
-fn error(
+pub(super) fn error(
     code: ErrorCode,
     key: &str,
     retry: RetryGuidance,
@@ -106,8 +107,9 @@ fn error(
 
 /// Shared admission: closed descriptor set, trusted scope/caller, protocol
 /// validation against trusted capabilities and no idempotency promise.
-fn admit(
+pub(super) fn admit(
     invocation: &CommandInvocation,
+    descriptors: Vec<CommandDescriptor>,
     command: &str,
     trusted: &MetadataAuthorityContext<'_>,
     target: &CommandTarget,
@@ -122,7 +124,7 @@ fn admit(
             trusted.request_scope,
         )
     };
-    let descriptor = service_descriptors()
+    let descriptor = descriptors
         .into_iter()
         .find(|d| d.id.0 == command && d.id == invocation.command_id)
         .ok_or_else(|| CommandOutcome::Rejected {
@@ -179,7 +181,14 @@ pub fn execute_lookup(
     let target = CommandTarget::Host {
         authority: trusted.owning_authority.clone(),
     };
-    if let Err(outcome) = admit(invocation, SESSION_LOOKUP, trusted, &target, None) {
+    if let Err(outcome) = admit(
+        invocation,
+        service_descriptors(),
+        SESSION_LOOKUP,
+        trusted,
+        &target,
+        None,
+    ) {
         return outcome;
     }
     let Some(ArgumentValue::String(query)) = single(invocation, "query") else {
@@ -242,6 +251,7 @@ pub fn prepare_export(
     let revision = transcript_revision(session);
     admit(
         invocation,
+        service_descriptors(),
         TRANSCRIPT_EXPORT,
         trusted,
         &target,
