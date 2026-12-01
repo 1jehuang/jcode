@@ -457,7 +457,6 @@ fn prepare_active_batch_progress(
             &Line::from(header),
             row_width,
         ));
-        lines.extend(tools_ui::codemode_preview(&tool, row_width));
         if app.centered_mode() {
             super::left_pad_lines_to_block_width(&mut lines, width, block_width);
         }
