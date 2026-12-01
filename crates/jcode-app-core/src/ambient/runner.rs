@@ -7,6 +7,7 @@
 //! ├── crates/jcode-app-core/src/ambient/runner_delivery.rs
 //! ├── crates/jcode-app-core/src/ambient/runner_projection.rs
 //! ├── crates/jcode-app-core/src/ambient/runner_tests.rs
+//! ├── crates/jcode-app-core/src/ambient/workflow_mirror.rs
 //! ├── crates/jcode-app-core/src/ambient_scheduler.rs
 //! ├── crates/jcode-app-core/src/channel.rs
 //! ├── crates/jcode-app-core/src/notifications.rs
@@ -93,6 +94,8 @@ struct AmbientRunnerInner {
     notifier: NotificationDispatcher,
     /// Number of active user sessions (for pause logic)
     active_user_sessions: RwLock<usize>,
+    /// Daemon-owned workflow store, opened lazily beside the scheduled queue.
+    workflows: std::sync::Mutex<Option<ambient::workflow_mirror::WorkflowMirror>>,
     /// Soft interrupt queue for the currently-running ambient agent (if any).
     /// Telegram replies push messages here so they arrive mid-cycle.
     active_cycle_queue: RwLock<Option<SoftInterruptQueue>>,
@@ -111,6 +114,7 @@ impl AmbientRunnerHandle {
                 safety,
                 notifier: NotificationDispatcher::new(),
                 active_user_sessions: RwLock::new(0),
+                workflows: std::sync::Mutex::new(None),
                 active_cycle_queue: RwLock::new(None),
             }),
         }

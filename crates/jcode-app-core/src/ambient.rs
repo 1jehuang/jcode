@@ -11,6 +11,7 @@
 //! ├── crates/jcode-app-core/src/ambient/prompt.rs
 //! ├── crates/jcode-app-core/src/ambient/runner.rs
 //! ├── crates/jcode-app-core/src/ambient/scheduler.rs
+//! ├── crates/jcode-app-core/src/ambient/workflow_mirror.rs
 //! ├── crates/jcode-app-core/src/ambient_tests.rs
 //! ├── crates/jcode-base/src/storage.rs
 //! ├── external: anyhow [runtime]
@@ -50,6 +51,7 @@ mod persistence;
 mod prompt;
 pub mod runner;
 pub mod scheduler;
+pub mod workflow_mirror;
 
 pub use directives::{
     UserDirective, add_directive, has_pending_directives, load_directives, take_pending_directives,

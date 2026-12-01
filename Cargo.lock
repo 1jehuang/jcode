@@ -3717,6 +3717,7 @@ dependencies = [
  "jcode-tool-core",
  "jcode-tool-types",
  "jcode-update-core",
+ "jcode-workflow-store",
  "libc",
  "rand 0.9.3",
  "regex",

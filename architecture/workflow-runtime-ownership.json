@@ -206,6 +206,126 @@
           "evidence": "isolated database directories"
         }
       ]
+    },
+    "crates/jcode-app-core/src/ambient/workflow_mirror.rs": {
+      "owner": "phase05-workflows",
+      "kind": "first-party",
+      "role": "ambient scheduler consumer of the workflow store",
+      "build_identity": "jcode-app-core",
+      "reusable": false,
+      "purpose": "Own the daemon's workflow store beside the scheduled queue and record each admitted scheduled delivery as a claimed, heartbeated workflow whose success commits a notification outbox intent.",
+      "invariants": "The ScheduledQueue stays authoritative for delivery; the store path is canonicalized before a NOFOLLOW open; every result is fenced by the workflow claim; outbox intents are exposed at most once per idempotency key and send failures become NeedsReconciliation, never a resend.",
+      "public_api": [
+        "WorkflowMirror",
+        "MirrorClaim",
+        "WorkflowMirror::open_default",
+        "WorkflowMirror::open_in",
+        "WorkflowMirror::begin",
+        "WorkflowMirror::heartbeat",
+        "WorkflowMirror::finish",
+        "WorkflowMirror::cancel",
+        "WorkflowMirror::dispatch_outbox"
+      ],
+      "tests": [
+        "crates/jcode-app-core/src/ambient/workflow_mirror_tests.rs"
+      ],
+      "registrations": [],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/ambient/paths.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "ambient_dir beside queue.json"
+        },
+        {
+          "target": "crates/jcode-app-core/src/ambient/workflow_mirror_tests.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "workflow mirror tests"
+        },
+        {
+          "target": "crates/jcode-base/src/logging.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "recovered attempt warnings"
+        },
+        {
+          "target": "crates/jcode-workflow-store/src/lib.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "WorkflowStore, Scope, Claim, Completion, Worker"
+        },
+        {
+          "target": "crates/jcode-workflow-types/src/lib.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "records, cancellation and effect contracts"
+        },
+        {
+          "target": "external: anyhow",
+          "kind": "macro",
+          "usage": "runtime",
+          "evidence": "adapter errors"
+        },
+        {
+          "target": "external: chrono",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "trusted clock"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/ambient/workflow_mirror_tests.rs": {
+      "owner": "phase05-workflows",
+      "kind": "first-party",
+      "role": "ambient workflow adapter fixtures",
+      "build_identity": "jcode-app-core",
+      "reusable": false,
+      "purpose": "Exercise the ambient workflow adapter on real temp databases: restart recovery, stale-fence rejection, single dispatch, cancellation and symlinked directories.",
+      "invariants": "Tests own disposable directories and perform no real delivery, network effects or user-history writes.",
+      "public_api": [],
+      "tests": [
+        "crates/jcode-app-core/src/ambient/workflow_mirror_tests.rs"
+      ],
+      "registrations": [],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/ambient/workflow_mirror.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "adapter under test"
+        },
+        {
+          "target": "crates/jcode-workflow-store/src/lib.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "EffectStatus and direct cancel requests"
+        },
+        {
+          "target": "crates/jcode-workflow-types/src/lib.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "state and cancellation contracts"
+        },
+        {
+          "target": "external: chrono",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "fixed clock"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "symlink fixture"
+        },
+        {
+          "target": "external: tempfile",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "temp directories"
+        }
+      ]
     }
   }
 }

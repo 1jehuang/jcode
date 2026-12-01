@@ -5,6 +5,7 @@
 //! ├── crates/jcode-app-core/src/agent.rs
 //! ├── crates/jcode-app-core/src/ambient.rs
 //! ├── crates/jcode-app-core/src/ambient/runner.rs
+//! ├── crates/jcode-app-core/src/ambient/workflow_mirror.rs
 //! ├── crates/jcode-app-core/src/server.rs
 //! ├── crates/jcode-app-core/src/tool/mod.rs
 //! ├── crates/jcode-base/src/logging.rs
@@ -221,6 +222,8 @@ impl AmbientRunnerHandle {
             if !manager.queue_mut().begin_delivery(&claim)? {
                 continue;
             }
+            let id = claim.item.id.clone();
+            let mut held = self.with_workflows(|w| w.begin(&id, chrono::Utc::now()));
             let delivery = self.deliver_scheduled_direct_item(provider, &claim.item);
             tokio::pin!(delivery);
             let mut check = tokio::time::interval(std::time::Duration::from_millis(100));
@@ -229,16 +232,67 @@ impl AmbientRunnerHandle {
                     biased;
                     _ = check.tick() => {
                         if !manager.queue_mut().claim_current(&claim)? { break None; }
+                        // The queue stays authoritative; a workflow fence-out only stops the mirror.
+                        if let Some(h) = held.as_mut()
+                            && self.with_workflows(|w| w.heartbeat(h, chrono::Utc::now())) != Some(true)
+                        {
+                            held = None;
+                        }
                     }
                     result = &mut delivery => break Some(result),
                 }
             };
-            if let Some(result) = result {
-                manager
-                    .queue_mut()
-                    .finish_delivery(&claim, result.err().map(|e| format!("{e:#}")))?;
+            match (result, held) {
+                (Some(result), held) => {
+                    let delivered = result.is_ok();
+                    manager
+                        .queue_mut()
+                        .finish_delivery(&claim, result.err().map(|e| format!("{e:#}")))?;
+                    if let Some(h) = held {
+                        self.with_workflows(|w| w.finish(h, &id, delivered, chrono::Utc::now()));
+                    }
+                }
+                (None, Some(_)) => {
+                    self.with_workflows(|w| w.cancel(&id, chrono::Utc::now()));
+                }
+                (None, None) => {}
             }
         }
+        self.with_workflows(|w| {
+            w.dispatch_outbox(|intent| {
+                logging::info(&format!(
+                    "Ambient workflow: {} for scheduled task {}",
+                    intent.operation, intent.idempotency_key
+                ));
+                Ok(format!("logged:{}", intent.idempotency_key))
+            })
+        });
         Ok(())
+    }
+
+    /// Runs one call against the daemon's workflow store, opening it on first
+    /// use. Errors are logged and never block scheduled delivery.
+    fn with_workflows<T>(
+        &self,
+        call: impl FnOnce(&mut ambient::workflow_mirror::WorkflowMirror) -> anyhow::Result<T>,
+    ) -> Option<T> {
+        let mut slot = self
+            .inner
+            .workflows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.is_none() {
+            match ambient::workflow_mirror::WorkflowMirror::open_default() {
+                Ok(mirror) => *slot = Some(mirror),
+                Err(error) => {
+                    logging::warn(&format!("Ambient workflow store unavailable: {error:#}"));
+                    return None;
+                }
+            }
+        }
+        let mirror = slot.as_mut()?;
+        call(mirror)
+            .map_err(|error| logging::warn(&format!("Ambient workflow record: {error:#}")))
+            .ok()
     }
 }
