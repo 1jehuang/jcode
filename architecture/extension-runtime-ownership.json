@@ -73,7 +73,7 @@
       "build_identity": "jcode-base",
       "role": "strict staged skill and agent parsing into digest-bound snapshots",
       "reusable": true,
-      "purpose": "Parse staged import bytes into immutable digest-bound skill and agent snapshots with field-level diagnostics.",
+      "purpose": "Parse staged import bytes and adapt loaded native SkillRegistry skills into immutable digest-bound skill and agent snapshots with field-level diagnostics.",
       "invariants": "Parsing is strict and inert; unknown or unenforceable fields block activation and are never silently dropped.",
       "public_api": [
         "Candidate",
@@ -127,6 +127,18 @@
           "kind": "static",
           "usage": "runtime",
           "evidence": "path classification and collections"
+        },
+        {
+          "target": "crates/jcode-base/src/skill.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "SkillRegistry skills adapted into native contributions"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "canonical tuple digest of native skill fields"
         }
       ]
     },
@@ -189,7 +201,7 @@
       "role": "name-level tool ceiling attenuation port",
       "reusable": true,
       "purpose": "Represent declared tool restrictions as a ceiling that only narrows the tools exposed to an invocation.",
-      "invariants": "Composition intersects allowlists and unions denylists; patterned or argument-scoped rules are rejected rather than ignored.",
+      "invariants": "Composition intersects allowlists and unions denylists; vendor names map to Jcode names and unmapped names stay as written; patterned or argument-scoped rules are rejected rather than ignored.",
       "public_api": [
         "ToolCeiling"
       ],
@@ -198,6 +210,12 @@
       ],
       "registrations": [],
       "outbound": [
+        {
+          "target": "crates/jcode-provider-core/src/anthropic.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "vendor to Jcode tool name map"
+        },
         {
           "target": "external: serde_yaml",
           "kind": "static",
@@ -237,6 +255,12 @@
           "kind": "static",
           "usage": "test",
           "evidence": "Scope contract"
+        },
+        {
+          "target": "crates/jcode-base/src/skill.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "SkillRegistry project overlay fixtures"
         },
         {
           "target": "crates/jcode-import-core/src/staging.rs",

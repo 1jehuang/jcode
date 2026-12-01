@@ -1,11 +1,13 @@
-//! Purpose: Parse staged import bytes into immutable digest-bound skill and agent snapshots with field-level diagnostics.
+//! Purpose: Parse staged import bytes and adapt loaded native SkillRegistry skills into immutable digest-bound skill and agent snapshots with field-level diagnostics.
 //! Invariants: Parsing is strict and inert; unknown or unenforceable fields block activation and are never silently dropped.
 //! Outbound module/file tree:
 //! crates/jcode-base/src/extension_runtime/manifest.rs
 //! ├── crates/jcode-base/src/extension_ports.rs
 //! ├── crates/jcode-base/src/extension_runtime/mod.rs
 //! ├── crates/jcode-base/src/extension_runtime/restriction.rs
+//! ├── crates/jcode-base/src/skill.rs
 //! ├── crates/jcode-import-core/src/staging.rs
+//! ├── external: serde_json [runtime]
 //! ├── external: serde_yaml [runtime]
 //! ├── external: sha2 [runtime]
 //! └── external: std [runtime]
@@ -20,6 +22,7 @@ use crate::extension_ports::{
     CapabilityDeclaration, ContributionDescriptor, ContributionIdentity, SCHEMA_VERSION, Scope,
     SourceKind,
 };
+use crate::skill::SkillRegistry;
 use jcode_import_core::staging::{ImportPlan, StagedFile};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -111,19 +114,101 @@ impl Candidate {
                 continue;
             };
             if let Some(snapshot) = self.parse(&root, &path, file, context) {
-                let duplicate = self.contributions.iter().any(|other| {
-                    other.kind == snapshot.kind
-                        && other.descriptor.identity.namespace == context.namespace
-                        && other.name() == snapshot.name()
-                });
-                if duplicate {
-                    let message =
-                        format!("{:?} {:?} is staged twice", snapshot.kind, snapshot.name());
-                    self.block("collision", &path, Some("name"), message);
-                } else {
-                    self.contributions.push(snapshot);
-                }
+                self.push_unique(snapshot, &path);
             }
+        }
+    }
+
+    /// Adapt already loaded native `SkillRegistry` skills. Nothing is re-read
+    /// from disk; the digest binds the parsed fields the registry holds.
+    pub fn add_registry(&mut self, registry: &SkillRegistry, context: &StageContext) {
+        for skill in registry.list() {
+            let fallback = skill.path.display().to_string();
+            let located = (|| {
+                let file = skill.path.file_name()?.to_str()?;
+                let dir = skill.path.parent()?;
+                let root = dir.parent()?.canonicalize().ok()?;
+                Some((root, format!("{}/{file}", dir.file_name()?.to_str()?)))
+            })();
+            let Some((root, path)) = located else {
+                self.block(
+                    "root-unresolved",
+                    &fallback,
+                    None,
+                    "skill path has no canonical root",
+                );
+                continue;
+            };
+            let allowed = match &skill.allowed_tools {
+                Some(tools) => match parse_tool_list(&tools.clone().into()) {
+                    Ok(tools) => Some(tools),
+                    Err(message) => {
+                        self.block(
+                            "unenforceable-restriction",
+                            &path,
+                            Some("allowed-tools"),
+                            message,
+                        );
+                        continue;
+                    }
+                },
+                None => None,
+            };
+            let encoded = serde_json::to_vec(&(
+                "jcode.native-skill.v1",
+                &skill.name,
+                &skill.description,
+                &skill.content,
+                &skill.allowed_tools,
+                skill.disable_model_invocation,
+            ))
+            .unwrap_or_default();
+            let ceiling = ToolCeiling::new(allowed, BTreeSet::new());
+            let descriptor = ContributionDescriptor {
+                identity: ContributionIdentity {
+                    tenant: context.tenant.clone(),
+                    source_kind: SourceKind::Local,
+                    scope: context.scope,
+                    canonical_source: path.clone(),
+                    namespace: context.namespace.clone(),
+                    local_name: skill.name.clone(),
+                    content_digest: format!("{:x}", Sha256::digest(encoded)),
+                    schema_version: SCHEMA_VERSION,
+                },
+                display_name: skill.name.clone(),
+                capabilities: capabilities(
+                    ContributionKind::Skill,
+                    &ceiling,
+                    skill.disable_model_invocation,
+                ),
+            };
+            if let Err(message) = descriptor.validate() {
+                self.block("identity-invalid", &path, None, message);
+                continue;
+            }
+            let snapshot = ContributionSnapshot {
+                kind: ContributionKind::Skill,
+                descriptor,
+                canonical_root: root,
+                body: skill.content.clone(),
+                ceiling,
+                user_invocation_only: skill.disable_model_invocation,
+            };
+            self.push_unique(snapshot, &path);
+        }
+    }
+
+    fn push_unique(&mut self, snapshot: ContributionSnapshot, path: &str) {
+        let duplicate = self.contributions.iter().any(|other| {
+            other.kind == snapshot.kind
+                && other.descriptor.identity.namespace == snapshot.descriptor.identity.namespace
+                && other.name() == snapshot.name()
+        });
+        if duplicate {
+            let message = format!("{:?} {:?} is staged twice", snapshot.kind, snapshot.name());
+            self.block("collision", path, Some("name"), message);
+        } else {
+            self.contributions.push(snapshot);
         }
     }
 
@@ -249,26 +334,6 @@ impl Candidate {
             ContributionKind::Agent => source.file_stem()?.to_str().map(str::to_owned),
         })?;
         let ceiling = ToolCeiling::new(allowed, denied);
-        let mut capabilities = Vec::new();
-        for (needed, capability) in [
-            (
-                kind == ContributionKind::Skill && ceiling.is_restrictive(),
-                "skill.allowed-tools",
-            ),
-            (
-                kind == ContributionKind::Agent && ceiling.is_restrictive(),
-                "agent.tool-restrictions",
-            ),
-            (user_invocation_only, "skill.user-invocation-only"),
-        ] {
-            if needed {
-                capabilities.push(CapabilityDeclaration {
-                    name: capability.to_owned(),
-                    required: true,
-                    reason: "Declared restriction enforced at activation".to_owned(),
-                });
-            }
-        }
         let descriptor = ContributionDescriptor {
             identity: ContributionIdentity {
                 tenant: context.tenant.clone(),
@@ -281,7 +346,7 @@ impl Candidate {
                 schema_version: SCHEMA_VERSION,
             },
             display_name: name,
-            capabilities,
+            capabilities: capabilities(kind, &ceiling, user_invocation_only),
         };
         if let Err(message) = descriptor.validate() {
             self.block("identity-invalid", path, None, message);
@@ -303,6 +368,35 @@ impl Candidate {
             .filter(|d| d.severity == Severity::Blocking)
             .count()
     }
+}
+
+/// Capabilities this runtime must enforce for the declared restrictions.
+fn capabilities(
+    kind: ContributionKind,
+    ceiling: &ToolCeiling,
+    user_invocation_only: bool,
+) -> Vec<CapabilityDeclaration> {
+    let mut capabilities = Vec::new();
+    for (needed, capability) in [
+        (
+            kind == ContributionKind::Skill && ceiling.is_restrictive(),
+            "skill.allowed-tools",
+        ),
+        (
+            kind == ContributionKind::Agent && ceiling.is_restrictive(),
+            "agent.tool-restrictions",
+        ),
+        (user_invocation_only, "skill.user-invocation-only"),
+    ] {
+        if needed {
+            capabilities.push(CapabilityDeclaration {
+                name: capability.to_owned(),
+                required: true,
+                reason: "Declared restriction enforced at activation".to_owned(),
+            });
+        }
+    }
+    capabilities
 }
 
 /// Strict split: imported content gets no lenient YAML fallback.

@@ -4,6 +4,7 @@
 //! crates/jcode-base/src/extension_runtime/tests.rs
 //! ├── crates/jcode-base/src/extension_ports.rs
 //! ├── crates/jcode-base/src/extension_runtime/mod.rs
+//! ├── crates/jcode-base/src/skill.rs
 //! ├── crates/jcode-import-core/src/staging.rs
 //! ├── external: std [test]
 //! └── external: tempfile [test]
@@ -160,7 +161,12 @@ fn untrusted_directory_stages_but_does_not_activate() {
     assert_eq!(candidate.contributions().len(), 1);
     let runtime = ExtensionRuntime::default();
     let failure = runtime
-        .refresh(0, &candidate, &TrustCommit::default(), &tools(HOST))
+        .refresh(
+            0,
+            &candidate,
+            &TrustCommit::default(),
+            &tools(&["edit", "read"]),
+        )
         .unwrap_err();
     assert_eq!(codes(&failure.diagnostics), vec!["untrusted-root"]);
     assert_eq!(runtime.current().revision(), 0);
@@ -282,4 +288,129 @@ fn concurrent_reader_sees_whole_generations_only() {
         assert!(reader.join().unwrap() > 0);
     });
     assert_eq!(runtime.current().revision(), 400);
+}
+
+#[test]
+fn vendor_tool_names_map_and_unknown_names_still_warn() {
+    let (dir, candidate) = stage(&[(
+        "skills/look/SKILL.md",
+        "---\nname: look\ndescription: d\nallowed-tools: Read, Bash, Frobnicate\n---\nLook.\n",
+    )]);
+    let runtime = ExtensionRuntime::default();
+    let generation = runtime
+        .refresh(0, &candidate, &trusted(&dir), &tools(HOST))
+        .unwrap();
+    assert_eq!(codes(generation.diagnostics()), vec!["unknown-tool"]);
+    assert!(generation.diagnostics()[0].message.contains("Frobnicate"));
+    let prepared = generation
+        .prepare(
+            ContributionKind::Skill,
+            "look",
+            "",
+            InvocationCaller::User,
+            &tools(HOST),
+        )
+        .unwrap();
+    assert_eq!(prepared.exposed_tools, tools(&["bash", "read"]));
+}
+
+fn write_project_skill(workspace: &std::path::Path, name: &str, frontmatter: &str) {
+    let dir = workspace.join(".claude/skills").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = format!(
+        "---\nname: {name}\ndescription: d\n{frontmatter}---\nRun {name} in ${{CLAUDE_SKILL_DIR}}\n"
+    );
+    std::fs::write(dir.join("SKILL.md"), text).unwrap();
+}
+
+fn registry_candidate(workspace: &std::path::Path) -> Candidate {
+    let registry = crate::skill::SkillRegistry::load_project_overlay(Some(workspace)).unwrap();
+    let mut candidate = Candidate::default();
+    candidate.add_registry(&registry, &context());
+    candidate
+}
+
+#[test]
+fn native_registry_skills_publish_and_failed_refresh_keeps_last_good() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().canonicalize().unwrap();
+    write_project_skill(
+        &workspace,
+        "tidy",
+        "allowed-tools: [Read, Edit]\ndisable-model-invocation: true\n",
+    );
+    let mut trust = TrustCommit::default();
+    trust.commit(&workspace).unwrap();
+    let runtime = ExtensionRuntime::default();
+
+    // Untrusted: staged, not activated.
+    let candidate = registry_candidate(&workspace);
+    let untrusted = runtime.refresh(
+        0,
+        &candidate,
+        &TrustCommit::default(),
+        &tools(&["edit", "read"]),
+    );
+    assert_eq!(
+        codes(&untrusted.unwrap_err().diagnostics),
+        vec!["untrusted-root"]
+    );
+
+    let generation = runtime
+        .refresh(0, &candidate, &trust, &tools(&["edit", "read"]))
+        .unwrap();
+    assert!(generation.diagnostics().is_empty());
+    let contribution = &generation.contributions()[0];
+    assert_eq!(
+        contribution.descriptor().identity.canonical_source,
+        "tidy/SKILL.md"
+    );
+    assert_eq!(
+        contribution.descriptor().identity.source_kind,
+        crate::extension_ports::SourceKind::Local
+    );
+    assert!(
+        generation
+            .prepare(
+                ContributionKind::Skill,
+                "tidy",
+                "",
+                InvocationCaller::Model,
+                &tools(HOST)
+            )
+            .is_err()
+    );
+    let prepared = generation
+        .prepare(
+            ContributionKind::Skill,
+            "tidy",
+            "",
+            InvocationCaller::User,
+            &tools(&["bash", "edit", "read"]),
+        )
+        .unwrap();
+    assert_eq!(prepared.exposed_tools, tools(&["edit", "read"]));
+    let skill_dir = workspace.join(".claude/skills/tidy");
+    assert_eq!(
+        prepared.preparation.expanded_prompt,
+        format!("Run tidy in {}", skill_dir.display())
+    );
+
+    // An argument-scoped native rule blocks the refresh; revision 1 stays published.
+    write_project_skill(&workspace, "push", "allowed-tools: Bash(git:*)\n");
+    let failure = runtime
+        .refresh(
+            1,
+            &registry_candidate(&workspace),
+            &trust,
+            &tools(&["edit", "read"]),
+        )
+        .unwrap_err();
+    assert_eq!(failure.retained_revision, 1);
+    assert_eq!(
+        codes(&failure.diagnostics),
+        vec!["unenforceable-restriction"]
+    );
+    assert_eq!(runtime.current().revision(), 1);
+    assert_eq!(runtime.current().contributions().len(), 1);
 }

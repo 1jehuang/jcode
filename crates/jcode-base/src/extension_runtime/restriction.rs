@@ -1,7 +1,8 @@
 //! Purpose: Represent declared tool restrictions as a ceiling that only narrows the tools exposed to an invocation.
-//! Invariants: Composition intersects allowlists and unions denylists; patterned or argument-scoped rules are rejected rather than ignored.
+//! Invariants: Composition intersects allowlists and unions denylists; vendor names map to Jcode names and unmapped names stay as written; patterned or argument-scoped rules are rejected rather than ignored.
 //! Outbound module/file tree:
 //! crates/jcode-base/src/extension_runtime/restriction.rs
+//! ├── crates/jcode-provider-core/src/anthropic.rs
 //! ├── external: serde_yaml [runtime]
 //! └── external: std [runtime]
 //! Inbound consuming file tree:
@@ -94,7 +95,9 @@ pub(crate) fn parse_tool_list(value: &serde_yaml::Value) -> Result<BTreeSet<Stri
                 "tool rule {entry:?} is argument-scoped or patterned and cannot be enforced by tool-name attenuation"
             ));
         }
-        tools.insert(entry);
+        // Vendor names such as `Read` or `Bash` become Jcode names; anything the
+        // map does not know stays as written and refresh warns `unknown-tool`.
+        tools.insert(jcode_provider_core::anthropic::anthropic_map_tool_name_from_oauth(&entry));
     }
     Ok(tools)
 }
