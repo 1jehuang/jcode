@@ -28,11 +28,15 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
     registry
         .install_mcp_manager_for_test(Arc::clone(&mcp))
         .await;
-    let agent = Arc::new(Mutex::new(build_test_agent_with_id(
+    let mut session = crate::session::Session::create_with_id(old_session_id.into(), None, None);
+    session.model = Some("mock".into());
+    session.route_api_method = Some("claude-code:claude-fox".into());
+    session.reasoning_effort = Some("xhigh".into());
+    let agent = Arc::new(Mutex::new(Agent::new_with_session(
         provider.clone(),
         registry.clone(),
-        old_session_id,
-        Vec::new(),
+        session,
+        None,
     )));
 
     let old_queue = {
@@ -213,6 +217,16 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
     // The connection's MCP servers (claude-peers, amq) now push to the new
     // session; pushes to the old one were queued where nothing read them.
     assert_eq!(mcp.read().await.session_id(), client_session_id);
+    assert_eq!(
+        agent.lock().await.session_route_api_method().as_deref(),
+        Some("claude-code:claude-fox"),
+        "clear keeps the session's route"
+    );
+    assert_eq!(
+        crate::session_effort::session_effort(&client_session_id).as_deref(),
+        Some("xhigh"),
+        "clear keeps the session's reasoning effort"
+    );
     assert!(
         agent.lock().await.claim_server_turn().is_ok(),
         "fresh runtime gate must release after clear bookkeeping"
