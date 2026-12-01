@@ -363,16 +363,18 @@ pub struct TodoRow {
     pub blocked: bool,
 }
 
-/// One stored memory preview for the Overview's memory list.
+/// One stored memory scope counted by the Overview's counts row. The row
+/// itself carries only the scope and the count; no preview text loads
+/// anywhere on the Overview path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryRow {
-    /// Short preview of the stored content, already clipped by the producer.
+    /// Active memory count for the scope, formatted by the producer.
     pub preview: String,
-    /// Which store the memory lives in.
+    /// Which store the count refers to.
     pub scope: MemoryScope,
 }
 
-/// Store a `MemoryRow` preview comes from.
+/// Store a `MemoryRow` count refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryScope {
     Project,
@@ -2568,39 +2570,40 @@ pub(super) fn short_tier_label(service_tier: &str) -> Option<String> {
     })
 }
 
-/// Memory list for the Overview: newest stored previews first, capped so the
-/// panel stays a HUD. Each row shows the scope marker and preview text.
+/// Memory counts for the Overview: per-scope active counts, no previews.
+/// The producer (helpers.rs) fills one row per scope that is actually used,
+/// with the scope's active count as the row's `preview` string, so the
+/// renderer sums rows per scope instead of counting rows.
 fn render_memory_list(data: &InfoWidgetData, width: u16) -> Vec<Line<'static>> {
     if data.memory_items.is_empty() {
         return Vec::new();
     }
-    const MAX_ROWS: usize = 5;
-    let shown = data.memory_items.len().min(MAX_ROWS);
-    let mut lines: Vec<Line<'static>> = Vec::with_capacity(shown + 2);
-    for row in &data.memory_items[..shown] {
-        let scope_label = match row.scope {
-            MemoryScope::Project => "project",
-            MemoryScope::Global => "global",
-        };
-        let text = format!("{scope_label} · {}", row.preview);
-        lines.push(icon_row(
-            "🧠",
-            rgb(200, 150, 255),
-            &text,
-            rgb(180, 180, 190),
-            width,
-        ));
+    let mut project = 0usize;
+    let mut global = 0usize;
+    for row in &data.memory_items {
+        let count = row.preview.trim().parse::<usize>().unwrap_or(1);
+        match row.scope {
+            MemoryScope::Project => project += count,
+            MemoryScope::Global => global += count,
+        }
     }
-    if data.memory_items.len() > shown {
-        lines.push(Line::from(Span::styled(
-            clip(
-                &format!("+{} more", data.memory_items.len() - shown),
-                width.saturating_sub(2) as usize,
-            ),
-            Style::default().fg(rgb(140, 140, 150)),
-        )));
+    let mut parts: Vec<String> = Vec::new();
+    if project > 0 {
+        parts.push(format!("{project} project"));
     }
-    lines
+    if global > 0 {
+        parts.push(format!("{global} global"));
+    }
+    if parts.is_empty() {
+        return Vec::new();
+    }
+    vec![icon_row(
+        "🧠",
+        rgb(200, 150, 255),
+        &parts.join(" · "),
+        rgb(180, 180, 190),
+        width,
+    )]
 }
 
 /// Git summary rows: unpushed commits (+/− summed) and dirty tree (+/−),
@@ -2672,11 +2675,31 @@ fn render_git_summary_rows(data: &InfoWidgetData, width: u16, _now: i64) -> Vec<
         ));
     }
 
-    // Total commits on the branch.
+    // Total commits on the branch: plain count plus the summed +/− lines
+    // across the recent-commit window, so the row carries both the number of
+    // commits and the line totals like the rows above it.
     if let Some(total) = git.total_commits
         && total > 0
     {
-        let text = format!("{} commits", compact_line_count(total));
+        let added: usize = git
+            .recent_commits
+            .iter()
+            .map(|c| c.added.unwrap_or(0))
+            .sum();
+        let removed: usize = git
+            .recent_commits
+            .iter()
+            .map(|c| c.removed.unwrap_or(0))
+            .sum();
+        let text = if git.recent_commits.is_empty() {
+            format!("{total} commits")
+        } else {
+            format!(
+                "{total} commits · +{} −{}",
+                compact_line_count(added),
+                compact_line_count(removed)
+            )
+        };
         lines.push(icon_row(
             "Σ",
             rgb(140, 180, 255),

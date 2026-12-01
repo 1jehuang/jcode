@@ -2511,7 +2511,8 @@ fn overview_todos_summary_row_renders_counts_and_gates_on_content() {
     let vis = crate::tui::info_widget_overview::section_visibility(&data, Rect::new(0, 0, 40, 30));
     assert!(vis.todos, "30-row rect must fit the single todos row");
 
-    // Memory preview rows: scope label + preview text, capped at five.
+    // Memory counts: one row whenever any scope has memories, none when
+    // the list is empty. One row per active scope, so counts sum the rows.
     let zero = InfoWidgetData {
         queue_mode: Some(true),
         memory_items: Vec::new(),
@@ -2520,46 +2521,47 @@ fn overview_todos_summary_row_renders_counts_and_gates_on_content() {
     assert_eq!(
         crate::tui::info_widget_overview::compact_memory_list_height(&zero),
         0,
-        "no previews: no rows"
+        "no memories: no rows"
     );
 
     let memory = InfoWidgetData {
         queue_mode: Some(true),
         memory_items: vec![
             super::MemoryRow {
-                preview: "prefers tabs".into(),
+                preview: "1".into(),
                 scope: super::MemoryScope::Project,
             },
             super::MemoryRow {
-                preview: "ships on fridays".into(),
+                preview: "2".into(),
                 scope: super::MemoryScope::Global,
             },
         ],
         ..Default::default()
     };
+    assert_eq!(
+        crate::tui::info_widget_overview::compact_memory_list_height(&memory),
+        1,
+        "counts row: exactly one row"
+    );
     let framed = super::render_overview_framed(&memory, Rect::new(0, 0, 60, 30))
-        .expect("overview renders with memory previews");
+        .expect("overview renders with memory counts");
     let text = lines_text(&framed.all_lines());
-    assert!(text.contains("project · prefers tabs"), "{text}");
-    assert!(text.contains("global · ships on fridays"), "{text}");
+    assert!(text.contains("1 project · 2 global"), "{text}");
 
-    // Cap: five preview rows plus one "+N more" row.
-    let many = InfoWidgetData {
+    // Single-scope data: only the scope in use appears in the row.
+    let project_only = InfoWidgetData {
         queue_mode: Some(true),
-        memory_items: (0..7)
-            .map(|i| super::MemoryRow {
-                preview: format!("memory-{i}"),
-                scope: super::MemoryScope::Project,
-            })
-            .collect(),
+        memory_items: vec![super::MemoryRow {
+            preview: "3".into(),
+            scope: super::MemoryScope::Project,
+        }],
         ..Default::default()
     };
-    let framed = super::render_overview_framed(&many, Rect::new(0, 0, 60, 30))
-        .expect("overview renders with capped memory previews");
+    let framed = super::render_overview_framed(&project_only, Rect::new(0, 0, 60, 30))
+        .expect("overview renders with project-only memory counts");
     let text = lines_text(&framed.all_lines());
-    assert!(text.contains("memory-4"), "{text}");
-    assert!(text.contains("+2 more"), "{text}");
-    assert!(!text.contains("memory-5"), "{text}");
+    assert!(text.contains("3 project"), "{text}");
+    assert!(!text.contains("global"), "{text}");
 }
 
 #[test]
