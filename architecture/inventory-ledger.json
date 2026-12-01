@@ -3776,7 +3776,7 @@
     ["src/cli/acp/control_tests.rs", "test", "rust", "jcode", "phase00-crate-jcode", "00", "phase04-extensions", 191, "reviewed", "verified"],
     ["src/cli/acp/daemon_events.rs", "code", "rust", "jcode", "phase00-crate-jcode", "00", "phase00-crate-jcode", 200, "pending", "unverified-metadata"],
     ["src/cli/acp/dispatch.rs", "code", "rust", "jcode", "phase00-crate-jcode", "00", "phase00-crate-jcode", 136, "pending", "unverified-metadata"],
-    ["src/cli/acp/event_mapper.rs", "code", "rust", "jcode", "phase00-crate-jcode", "00", "phase00-crate-jcode", 275, "pending", "unverified-metadata"],
+    ["src/cli/acp/event_mapper.rs", "code", "rust", "jcode", "phase00-crate-jcode", "00", "phase00-crate-jcode", 276, "pending", "unverified-metadata"],
     ["src/cli/acp/event_mapper_tests.rs", "test", "rust", "jcode", "phase00-crate-jcode", "00", "phase00-crate-jcode", 262, "pending", "unverified-metadata"],
     ["src/cli/acp/jcode_ext.rs", "code", "rust", "jcode", "phase00-crate-jcode", "00", "phase00-crate-jcode", 667, "pending", "unverified-metadata"],
     ["src/cli/acp/jcode_ext_idle_tests.rs", "test", "rust", "jcode", "phase00-crate-jcode", "00", "phase00-crate-jcode", 173, "pending", "unverified-metadata"],

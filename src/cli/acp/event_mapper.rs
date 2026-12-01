@@ -264,10 +264,11 @@ fn plan_update(value: &Value) -> Option<Value> {
                 Some("completed" | "cancelled") => "completed",
                 _ => "pending",
             };
-            let priority = match todo.get("priority").and_then(Value::as_str) {
-                Some(priority @ ("high" | "low")) => priority,
-                _ => "medium",
-            };
+            let priority = todo
+                .get("priority")
+                .and_then(Value::as_str)
+                .filter(|priority| matches!(*priority, "high" | "low"))
+                .unwrap_or("medium");
             Some(json!({"content":content,"priority":priority,"status":status}))
         })
         .collect();
