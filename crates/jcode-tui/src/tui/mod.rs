@@ -2,8 +2,8 @@ pub mod account_picker;
 pub(crate) mod app;
 pub mod jarvis;
 pub mod justrust_status;
-pub mod sync_wait_ratio;
 pub(crate) mod screen_context;
+pub mod sync_wait_ratio;
 
 #[derive(Clone)]
 pub struct ContextSnapshot {
@@ -139,7 +139,7 @@ fn keyboard_enhancement_flags() -> crossterm::event::KeyboardEnhancementFlags {
 /// via `suspend_terminal_for_editor` may push its own entry after jcode popped
 /// ours. A later cleanup (signal handler, guard drop, picker exit) must not pop
 /// again, or it would remove the editor's entry instead of ours.
-static KITTY_KEYBOARD_PUSH_ACTIVE: AtomicBool = AtomicBool::new(false);
+pub(super) static KITTY_KEYBOARD_PUSH_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Whether an external editor currently owns the terminal.
 ///

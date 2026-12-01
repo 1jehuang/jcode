@@ -1047,9 +1047,16 @@ mod tests {
         .collect();
 
         let narrow = SessionPicker::fit_footer_help(&segments, 50);
-        assert!(narrow.width() <= 50, "got width {}: {narrow:?}", narrow.width());
+        assert!(
+            narrow.width() <= 50,
+            "got width {}: {narrow:?}",
+            narrow.width()
+        );
         assert!(narrow.contains("Enter open"), "got: {narrow:?}");
-        assert!(narrow.contains("Ctrl+Enter new terminal"), "got: {narrow:?}");
+        assert!(
+            narrow.contains("Ctrl+Enter new terminal"),
+            "got: {narrow:?}"
+        );
         assert!(narrow.contains("q close"), "got: {narrow:?}");
         assert!(!narrow.ends_with("Ctrl+ "), "got: {narrow:?}");
 
@@ -1062,7 +1069,11 @@ mod tests {
     fn fit_footer_help_truncates_single_overlong_segment_with_ellipsis() {
         let segments = vec!["Copied session ID to clipboard".to_string()];
         let fitted = SessionPicker::fit_footer_help(&segments, 16);
-        assert!(fitted.width() <= 16, "got width {}: {fitted:?}", fitted.width());
+        assert!(
+            fitted.width() <= 16,
+            "got width {}: {fitted:?}",
+            fitted.width()
+        );
         assert!(fitted.ends_with("… "), "got: {fitted:?}");
     }
 }
