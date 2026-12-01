@@ -16,6 +16,26 @@ use super::*;
 
 /// How often an idle reader checks that its session is still the attached one.
 const IDLE_RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
+/// A restarting daemon is usually back within seconds; give it about two minutes.
+const REATTACH_ATTEMPTS: usize = 60;
+const REATTACH_BACKOFF: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// EOF or a reset socket from the daemon, as opposed to a client-side write failure.
+fn daemon_connection_lost(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}");
+    text.contains("Jcode daemon disconnected")
+        || error.chain().any(|cause| {
+            cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                matches!(
+                    io.kind(),
+                    std::io::ErrorKind::BrokenPipe
+                        | std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::UnexpectedEof
+                )
+            })
+        })
+}
 
 impl AcpRuntime {
     /// Send one daemon event to the client as ACP session updates.
@@ -144,10 +164,73 @@ impl AcpRuntime {
     pub(super) fn spawn_idle_events(&self, session: Arc<DaemonSession>) {
         let runtime = self.clone();
         tokio::spawn(async move {
-            if let Err(error) = runtime.read_idle_events(session).await {
+            if let Err(error) = runtime.read_idle_events(Arc::clone(&session)).await {
                 crate::logging::warn(&format!("ACP idle event reader stopped: {error:#}"));
+                if daemon_connection_lost(&error) {
+                    runtime.reattach_after_daemon_loss(session).await;
+                }
             }
         });
+    }
+
+    /// The daemon restarted or crashed under this session. Attach it to the next
+    /// daemon, so the client's later requests do not fail on a dead socket
+    /// (T3 Code otherwise shows them as a sign-in error).
+    async fn reattach_after_daemon_loss(&self, old: Arc<DaemonSession>) {
+        let Some(cwd) = old.working_dir.clone() else {
+            return;
+        };
+        for _ in 0..REATTACH_ATTEMPTS {
+            if !self.is_attached(&old).await {
+                return; // closed or replaced by the client meanwhile
+            }
+            match self
+                .attach_existing_session(
+                    old.session_id.clone(),
+                    cwd.clone(),
+                    false,
+                    old.mcp_servers.clone(),
+                )
+                .await
+            {
+                Ok(session) => {
+                    let planning = permission::enable_tool_approval(&session).await;
+                    session.ui_state.lock().await.planning_mode = planning;
+                    *session
+                        .always_allowed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = old
+                        .always_allowed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    let session = Arc::new(session);
+                    {
+                        let mut sessions = self.sessions.lock().await;
+                        if !sessions
+                            .get(&old.session_id)
+                            .is_some_and(|current| Arc::ptr_eq(current, &old))
+                        {
+                            return;
+                        }
+                        sessions.insert(session.session_id.clone(), Arc::clone(&session));
+                    }
+                    crate::logging::info(&format!(
+                        "ACP session {} reattached after the daemon went away",
+                        session.session_id
+                    ));
+                    self.spawn_idle_events(session);
+                    return;
+                }
+                Err(error) => {
+                    crate::logging::warn(&format!(
+                        "ACP session {} reattach failed, retrying: {error:#}",
+                        old.session_id
+                    ));
+                    tokio::time::sleep(REATTACH_BACKOFF).await;
+                }
+            }
+        }
     }
 
     async fn is_attached(&self, session: &Arc<DaemonSession>) -> bool {

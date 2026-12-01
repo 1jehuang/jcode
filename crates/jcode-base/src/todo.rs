@@ -495,6 +495,47 @@ pub fn link_worker_lane(coordinator: &str, worker: &str, lane: &str) -> Result<V
     Ok(seeded)
 }
 
+fn is_lane_worker(session_id: &str) -> bool {
+    load_lane_links(session_id)
+        .iter()
+        .any(|link| link.worker == session_id)
+}
+
+/// Save a lane worker's list rewritten by `update`, then publish it like a
+/// todo-tool save so swarm progress and lane plans follow.
+fn update_worker_todos(
+    session_id: &str,
+    update: impl FnOnce(&[TodoItem]) -> Option<Vec<TodoItem>>,
+) -> Result<()> {
+    if !is_lane_worker(session_id) {
+        return Ok(());
+    }
+    if let Some(todos) = update(&load_todos(session_id)?) {
+        save_todos(session_id, &todos)?;
+        publish_todos(session_id, load_todos(session_id)?);
+    }
+    Ok(())
+}
+
+/// A lane worker's backend has its own full-list todo tool (Claude Code's
+/// TodoWrite) instead of jcode's: mirror each write into its lane. Other
+/// sessions keep that list private to the backend.
+pub fn mirror_native_todo_write(session_id: &str, input: &serde_json::Value) -> Result<()> {
+    update_worker_todos(session_id, |todos| {
+        stages::merge_native_todo_write(todos, input)
+    })
+}
+
+/// At a lane worker's turn end on a backend without jcode's `todo` tool,
+/// complete the seeded lane tasks it cannot see, so the lane closes when the
+/// worker's work does and neither side is poked about them.
+pub fn complete_unmirrored_worker_lane(session_id: &str) -> Result<()> {
+    update_worker_todos(session_id, |todos| {
+        let mut todos = todos.to_vec();
+        stages::complete_unmirrored(&mut todos).then_some(todos)
+    })
+}
+
 /// Mirror a just-saved todo list across its lane links. A worker's save
 /// rewrites its lane in the coordinator's list; a coordinator's save reseeds
 /// each linked worker whose lane changed. Writes go through [`write_todos`],

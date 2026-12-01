@@ -177,6 +177,8 @@ struct DaemonSession {
     /// The last daemon turn a prompt here started, until its end is seen.
     own_turn: std::sync::Mutex<Option<u64>>,
     ext: jcode_ext::SessionExt,
+    /// The `mcpServers` the client attached with, kept to reattach after a daemon restart.
+    mcp_servers: AcpMcpServers,
 }
 #[derive(Clone, Debug, Default)]
 struct SessionUiState {

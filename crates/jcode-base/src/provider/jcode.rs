@@ -307,6 +307,10 @@ impl Provider for JcodeProvider {
         self.inner.enforces_planning_mode()
     }
 
+    fn offers_todo_tool(&self) -> bool {
+        self.inner.offers_todo_tool()
+    }
+
     fn drain_startup_notices(&self) -> Vec<String> {
         self.inner.drain_startup_notices()
     }

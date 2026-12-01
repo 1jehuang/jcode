@@ -56,6 +56,27 @@ impl Agent {
         }
     }
 
+    /// A swarm worker on Claude Code tracks its lane with TodoWrite, its only
+    /// todo tool. Mirror each successful write into the jcode lane.
+    pub(super) fn mirror_native_todo_write(
+        &self,
+        tool_calls: &[crate::message::ToolCall],
+        tool_use_id: &str,
+    ) {
+        let Some(call) = tool_calls
+            .iter()
+            .find(|tc| tc.id == tool_use_id && tc.name.eq_ignore_ascii_case("todowrite"))
+        else {
+            return;
+        };
+        if let Err(error) = crate::todo::mirror_native_todo_write(&self.session.id, &call.input) {
+            logging::warn(&format!(
+                "Failed to mirror TodoWrite for {}: {error}",
+                self.session.id
+            ));
+        }
+    }
+
     pub(crate) fn add_message_with_display_role(
         &mut self,
         role: Role,

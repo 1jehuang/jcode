@@ -3028,6 +3028,13 @@ impl Provider for MultiProvider {
                 .is_some_and(|p| p.enforces_planning_mode())
     }
 
+    fn offers_todo_tool(&self) -> bool {
+        self.active_provider() != ActiveProvider::ClaudeCode
+            || self
+                .claude_code_provider()
+                .is_none_or(|p| p.offers_todo_tool())
+    }
+
     async fn reset_conversation_state(&self) -> Result<()> {
         self.reset_existing_conversation_state().await
     }
