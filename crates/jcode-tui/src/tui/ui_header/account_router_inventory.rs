@@ -252,7 +252,10 @@ pub(super) fn inventory_lines(
             0,
             Line::from(vec![
                 Span::styled("● ", Style::default().fg(rgb(100, 200, 100))),
-                Span::styled(format!("serverless {host}"), Style::default().fg(rgb(186, 139, 255))),
+                Span::styled(
+                    format!("serverless {host}"),
+                    Style::default().fg(rgb(186, 139, 255)),
+                ),
                 Span::styled(
                     format!(" · vault: {vault_text} + local"),
                     Style::default().fg(dim_color()),

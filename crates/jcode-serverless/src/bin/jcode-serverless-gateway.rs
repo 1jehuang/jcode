@@ -26,8 +26,7 @@ async fn main() -> Result<()> {
     let proxy_endpoint = std::env::var("JCODE_AUTH_PROXY_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:8787".to_string());
     let signing_key = SecretString::new(
-        std::env::var("JCODE_PROXY_SIGNING_KEY")
-            .context("JCODE_PROXY_SIGNING_KEY is required")?,
+        std::env::var("JCODE_PROXY_SIGNING_KEY").context("JCODE_PROXY_SIGNING_KEY is required")?,
     );
 
     let gw = ServerlessGateway::start(
