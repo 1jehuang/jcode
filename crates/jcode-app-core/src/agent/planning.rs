@@ -43,10 +43,7 @@ impl Agent {
     pub(super) fn tool_approval_binding(&self) -> jcode_provider_core::ToolApprovalBinding {
         jcode_provider_core::ToolApprovalBinding {
             planning: self.session.planning_mode,
-            approver: crate::tool::client_approval::approver(
-                &self.session.id,
-                self.stdin_request_tx.clone(),
-            ),
+            approver: crate::tool::client_approval::approver(&self.session.id),
         }
     }
 }

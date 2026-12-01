@@ -625,7 +625,6 @@ pub(super) async fn handle_client(
     // Set by SetToolApproval: the session this client approves tool calls for.
     let tool_approvals: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>> =
         Arc::new(Mutex::new(HashMap::new()));
-    let supports_tool_approval = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut tool_approval_session: Option<String> = None;
 
     // Subscribe to bus events so we can forward ModelsUpdated to this client
@@ -645,7 +644,6 @@ pub(super) async fn handle_client(
         let ask_user_responses = ask_user_responses.clone();
         let supports_ask_user = supports_ask_user.clone();
         let tool_approvals = tool_approvals.clone();
-        let supports_tool_approval = supports_tool_approval.clone();
         let tool_call_id = String::new();
         tokio::spawn(async move {
             while let Some(req) = stdin_req_rx.recv().await {
@@ -679,14 +677,12 @@ pub(super) async fn handle_client(
                             questions: req.questions,
                         });
                     }
+                    // Only reaches the connection that routed approvals here.
                     crate::tool::ClientInputRequest::ToolApproval(req) => {
-                        // Same ordering as ask_user. A dropped sender rejects.
-                        let mut pending = tool_approvals.lock().await;
-                        if !supports_tool_approval.load(std::sync::atomic::Ordering::Relaxed) {
-                            continue;
-                        }
-                        pending.insert(req.request_id.clone(), req.response_tx);
-                        drop(pending);
+                        tool_approvals
+                            .lock()
+                            .await
+                            .insert(req.request_id.clone(), req.response_tx);
                         let _ = client_event_tx.send(ServerEvent::ToolApproval {
                             request_id: req.request_id,
                             tool_call_id: req.tool_call_id,
@@ -2598,15 +2594,13 @@ server_resumes: false,
             }
 
             Request::SetToolApproval { id, enabled } => {
-                supports_tool_approval.store(enabled, std::sync::atomic::Ordering::Relaxed);
                 if let Some(session) = tool_approval_session.take() {
-                    crate::tool::client_approval::set_enabled(&session, false);
+                    crate::tool::client_approval::unroute(&session, &stdin_req_tx);
+                    tool_approvals.lock().await.clear();
                 }
                 if enabled {
-                    crate::tool::client_approval::set_enabled(&client_session_id, true);
+                    crate::tool::client_approval::route(&client_session_id, stdin_req_tx.clone());
                     tool_approval_session = Some(client_session_id.clone());
-                } else {
-                    tool_approvals.lock().await.clear();
                 }
                 let planning_mode = crate::tool::policy::session_execution_mode(&client_session_id).mode
                     == crate::tool::policy::SessionExecutionMode::Planning;
@@ -3719,11 +3713,10 @@ server_resumes: false,
     // which may wait on the Agent that the asking turn still holds.
     supports_ask_user.store(false, std::sync::atomic::Ordering::Relaxed);
     ask_user_responses.lock().await.clear();
-    supports_tool_approval.store(false, std::sync::atomic::Ordering::Relaxed);
-    tool_approvals.lock().await.clear();
     if let Some(session) = tool_approval_session.take() {
-        crate::tool::client_approval::set_enabled(&session, false);
+        crate::tool::client_approval::unroute(&session, &stdin_req_tx);
     }
+    tool_approvals.lock().await.clear();
 
     super::client_disconnect_cleanup::record_transport_closed(
         &client_session_id,

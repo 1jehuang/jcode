@@ -2,13 +2,14 @@ use super::*;
 use serde_json::json;
 use tokio::sync::mpsc::unbounded_channel;
 
-fn ctx(session: &str, client: Option<UnboundedSender<ClientInputRequest>>) -> ToolContext {
+fn ctx(session: &str) -> ToolContext {
     ToolContext {
         session_id: session.into(),
         message_id: session.into(),
         tool_call_id: "call-1".into(),
         working_dir: None,
-        stdin_request_tx: client,
+        // Another attached client's channel must not receive approvals.
+        stdin_request_tx: Some(unbounded_channel().0),
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::AgentTurn,
     }
@@ -37,18 +38,17 @@ fn gates_effects_but_not_reads_or_bookkeeping() {
 }
 
 #[tokio::test]
-async fn admit_waits_for_the_client_and_honours_reject() {
+async fn admit_waits_for_the_routed_client_and_honours_reject() {
     let session = "client-approval-roundtrip";
     let (client, mut requests) = unbounded_channel();
-    let ctx = ctx(session, Some(client));
+    let ctx = ctx(session);
     let call = |ctx: ToolContext| async move {
         admit("bash", &json!({"command": "touch x"}), &ctx, false).await
     };
-    // Off until the client enables it: nothing is asked.
+    // Unrouted: nothing is asked.
     call(ctx.clone()).await.unwrap();
-    assert!(requests.try_recv().is_err());
 
-    set_enabled(session, true);
+    route(session, client.clone());
     for allow in [false, true] {
         let gate = tokio::spawn(call(ctx.clone()));
         let Some(ClientInputRequest::ToolApproval(request)) = requests.recv().await else {
@@ -64,19 +64,29 @@ async fn admit_waits_for_the_client_and_honours_reject() {
     // Reads never ask.
     admit("read", &json!({}), &ctx, false).await.unwrap();
     assert!(requests.try_recv().is_err());
-    // A client that cannot answer rejects.
+
+    // A newer connection keeps its route when the old one leaves.
+    let (newer, _newer_requests) = unbounded_channel();
+    route(session, newer.clone());
+    unroute(session, &client);
+    assert!(approver(session).is_some());
+    unroute(session, &newer);
+    assert!(approver(session).is_none());
+
+    // A routed client that is gone rejects.
+    route(session, client);
     drop(requests);
     assert!(call(ctx).await.is_err());
-    set_enabled(session, false);
+    ROUTES.write().unwrap().remove(session);
 }
 
 #[tokio::test]
-async fn provider_approver_exists_only_while_enabled() {
+async fn provider_approver_exists_only_while_routed() {
     let session = "client-approval-approver";
     let (client, mut requests) = unbounded_channel();
-    assert!(approver(session, Some(client.clone())).is_none());
-    set_enabled(session, true);
-    let approve = approver(session, Some(client)).unwrap();
+    assert!(approver(session).is_none());
+    route(session, client.clone());
+    let approve = approver(session).unwrap();
     let answer = tokio::spawn(async move {
         let Some(ClientInputRequest::ToolApproval(request)) = requests.recv().await else {
             panic!("expected a tool approval request");
@@ -87,5 +97,5 @@ async fn provider_approver_exists_only_while_enabled() {
     });
     assert!(!approve("toolu_1".into(), "Bash".into(), json!({"command": "rm x"})).await);
     answer.await.unwrap();
-    set_enabled(session, false);
+    unroute(session, &client);
 }
