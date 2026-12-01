@@ -40,6 +40,15 @@ Wave 3 integrated on `origin/master` `5d330e295`: E2 partial publication `344b07
 
 All wave-2 workers finished and were stopped. Held back from wave 3: TUI `/feedback` and `/compact` routing (`jcode-tui/src/tui/app/commands.rs`, 3658 lines without header or exception) and the app-core skill-refresh caller (`agent.rs`, `skill.rs`, also ungoverned large files). Both are phase-10 client adoption and need a full-inspection extraction decision first. P03-04 real sandbox backends and M1 strict closure remain open.
 
+| Lane (wave 4, spawned 2026-12-01 from Claude Code root) | Exclusive scope |
+| --- | --- |
+| TUI `/feedback` adoption | New `jcode-tui/src/tui/app/commands_feedback.rs`, feedback handler out of `commands.rs` plus its header, `tool/feedback/report.rs` wording, `pub mod feedback` |
+| Shadow skill generation | New `tool/skill_generation.rs`; `agent/prompting.rs` snapshot reports `generation { revision, blocked }`; global registry only; not authoritative |
+| P03-04 sandbox | New `tool/policy/sandbox.rs`; write-only containment; macOS `sandbox-exec`, Linux Landlock unqualified until run on Linux; `Off` default, `Required` fails closed |
+| Architecture ratchet | `scripts/architecture` `--ratchet`, CI workflow, pre-push hook, README |
+
+Decisions (taken by a Fable 5.2 decision agent, 2026-12-01): `/compact` is not routed yet. The typed service drops the "Cannot compact" reason and history count, and threshold and focus are Unsupported, so it would be a regression. It moves to `Agent::request_manual_compaction` once the outcome carries the reason. Repository-wide header closure is relabelled M2, not M1: M1 (checks pass on fixtures) is done. The debt is replaced by a no-new-debt ratchet. An owner decision is pending on amending rule 00 to give upstream-origin files a cohort policy.
+
 Workers may inspect/edit but must not run Cargo, stage, commit, push or spawn workers without root authorization. Root must await all workers before handback.
 
 ## Binding constraints

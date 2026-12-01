@@ -93,6 +93,13 @@
           "kind": "static",
           "target": "crates/jcode-app-core/src/tool/policy/roots.rs",
           "usage": "runtime"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/sandbox.rs",
+          "kind": "declaration",
+          "relation": "module-declaration",
+          "usage": "runtime",
+          "evidence": "mod sandbox"
         }
       ]
     },
@@ -170,6 +177,12 @@
           "evidence": "roots_allow for file tool paths",
           "kind": "static",
           "target": "crates/jcode-app-core/src/tool/policy/roots.rs",
+          "usage": "runtime"
+        },
+        {
+          "evidence": "sandbox::required, uncontained_tool and write_contained under a required OS sandbox",
+          "kind": "static",
+          "target": "crates/jcode-app-core/src/tool/policy/sandbox.rs",
           "usage": "runtime"
         }
       ]

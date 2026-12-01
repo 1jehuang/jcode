@@ -8,6 +8,7 @@
 //! Inbound consuming file tree:
 //! crates/jcode-base/src/extension_ports.rs
 //! ├── crates/jcode-base/src/extension_runtime/manifest.rs
+//! ├── crates/jcode-base/src/extension_runtime/native_tests.rs
 //! ├── crates/jcode-base/src/extension_runtime/publication.rs
 //! ├── crates/jcode-base/src/extension_runtime/tests.rs
 //! ├── crates/jcode-base/src/lib.rs

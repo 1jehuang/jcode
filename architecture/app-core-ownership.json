@@ -118,6 +118,7 @@
         {"target": "crates/jcode-app-core/src/tool/session_search_index.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod session_search_index"},
         {"target": "crates/jcode-app-core/src/tool/side_panel.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod side_panel"},
         {"target": "crates/jcode-app-core/src/tool/skill.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod skill"},
+        {"target": "crates/jcode-app-core/src/tool/skill_generation.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod skill_generation"},
         {"target": "crates/jcode-app-core/src/tool/tests.rs", "kind": "declaration", "relation": "module-declaration", "usage": "test", "evidence": "mod tests"},
         {"target": "crates/jcode-app-core/src/tool/todo.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod todo"},
         {"target": "crates/jcode-app-core/src/tool/user_response.rs", "kind": "declaration", "relation": "module-declaration", "usage": "runtime", "evidence": "mod user_response"},
