@@ -1710,6 +1710,55 @@ mod tests {
         );
     }
 
+    /// Send a request whose final line is never terminated and keep the write
+    /// half open. Only a bounded reader can answer before
+    /// `REQUEST_READ_TIMEOUT`; a `read_line` followed by a length check would
+    /// wait for a newline or EOF while buffering the whole line.
+    async fn raw_http_call_unterminated(addr: SocketAddr, request: &[u8]) -> String {
+        let sock = TcpStream::connect(addr).await.unwrap();
+        let (mut read_half, mut write_half) = sock.into_split();
+        let request = request.to_vec();
+        let write = async move {
+            let _ = write_half.write_all(&request).await;
+            let _ = write_half.flush().await;
+            write_half
+        };
+        let read = async move {
+            let mut resp = String::new();
+            tokio::time::timeout(Duration::from_secs(5), read_half.read_to_string(&mut resp))
+                .await
+                .expect(
+                    "gateway must reject an oversized unterminated line before the read timeout",
+                )
+                .unwrap();
+            resp
+        };
+        let (_write_half, resp) = tokio::join!(write, read);
+        resp
+    }
+
+    #[tokio::test]
+    async fn gateway_rejects_unterminated_oversized_lines_before_timeout() {
+        let (gw, _dir) = start_line_limit_gateway().await;
+
+        let req = format!("GET /{}", "A".repeat(MAX_REQUEST_LINE_BYTES));
+        let resp = raw_http_call_unterminated(gw.addr(), req.as_bytes()).await;
+        assert!(
+            resp.contains("431 Request Header Fields Too Large"),
+            "{resp}"
+        );
+
+        let req = format!(
+            "GET /health HTTP/1.1\r\nHost: localhost\r\nX-Pad: {}",
+            "A".repeat(MAX_HEADER_LINE_BYTES)
+        );
+        let resp = raw_http_call_unterminated(gw.addr(), req.as_bytes()).await;
+        assert!(
+            resp.contains("431 Request Header Fields Too Large"),
+            "{resp}"
+        );
+    }
+
     #[tokio::test]
     async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_runs_turn() {
         use crate::auth_proxy::{AuthProxyServer, TenantSecretVault};
