@@ -604,6 +604,23 @@ pub(super) async fn dispatch_due_remote_retry(
     true
 }
 
+/// Send an answer the question picker staged. The picker's key handlers are
+/// synchronous, so the reply waits here for the connection.
+async fn forward_pending_question_reply(app: &mut App, remote: &mut RemoteConnection) {
+    let Some((request_id, answer)) = app.question_prompt.pending_reply.take() else {
+        return;
+    };
+    if let Err(error) = remote
+        .send_stdin_response(&request_id, &answer.encode())
+        .await
+    {
+        app.push_display_message(DisplayMessage::error(format!(
+            "Failed to send your answer: {error}"
+        )));
+        app.set_status_notice("Answer not sent");
+    }
+}
+
 /// Forward the reasoning-effort variant staged by a model-picker selection
 /// (e.g. "gpt-5.5 (high)") to the server right after the model-switch request.
 /// In remote mode the picker cannot apply effort to `app.provider` (a local
@@ -698,6 +715,7 @@ async fn apply_terminal_event<B: Backend>(
                 && matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
             {
                 handle_remote_key_event(app, key, remote).await?;
+                forward_pending_question_reply(app, remote).await;
                 if let Some(selection) = app.pending_route_selection.take() {
                     app.cancel_pending_provider_failover("Provider auto-switch canceled");
                     app.pending_model_switch = None;

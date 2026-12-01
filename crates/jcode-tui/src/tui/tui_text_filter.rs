@@ -43,6 +43,13 @@ impl PickerKind {
                     .unwrap_or("");
                 format!("{} {} {} {}", entry.name, status, window, detail)
             }
+            Self::Question => {
+                let detail = entry
+                    .active_option()
+                    .map(|option| option.detail.as_str())
+                    .unwrap_or("");
+                format!("{} {}", entry.name, detail)
+            }
             Self::Model => {
                 let route = entry.active_option();
                 let provider = route.map(|option| option.provider.as_str()).unwrap_or("");

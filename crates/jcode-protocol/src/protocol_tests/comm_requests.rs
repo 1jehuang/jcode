@@ -73,10 +73,15 @@ fn test_stdin_request_event_roundtrip() -> Result<()> {
         prompt: "Password: ".to_string(),
         is_password: true,
         tool_call_id: "call_abc".to_string(),
+        options: Vec::new(),
+        allow_custom: false,
     };
     let json = encode_event(&event);
     assert!(json.contains("\"type\":\"stdin_request\""));
     assert!(json.contains("\"is_password\":true"));
+    // Plain stdin keeps its original wire shape.
+    assert!(!json.contains("options"));
+    assert!(!json.contains("allow_custom"));
 
     let decoded = parse_event_json(json.trim())?;
     let ServerEvent::StdinRequest {
@@ -84,6 +89,7 @@ fn test_stdin_request_event_roundtrip() -> Result<()> {
         prompt,
         is_password,
         tool_call_id,
+        ..
     } = decoded
     else {
         return Err(anyhow!("expected StdinRequest"));
@@ -104,6 +110,43 @@ fn test_stdin_request_event_defaults() -> Result<()> {
         return Err(anyhow!("expected StdinRequest"));
     };
     assert!(!is_password, "is_password should default to false");
+    Ok(())
+}
+
+#[test]
+fn test_stdin_request_question_options_roundtrip() -> Result<()> {
+    use jcode_message_types::user_question::UserQuestionOption;
+    let options = vec![
+        UserQuestionOption {
+            label: "Yes".to_string(),
+            description: "Do it".to_string(),
+        },
+        UserQuestionOption {
+            label: "No".to_string(),
+            description: String::new(),
+        },
+    ];
+    let event = ServerEvent::StdinRequest {
+        request_id: "ask_user-1".to_string(),
+        prompt: "Proceed?".to_string(),
+        is_password: false,
+        tool_call_id: String::new(),
+        options: options.clone(),
+        allow_custom: true,
+    };
+    let decoded = parse_event_json(encode_event(&event).trim())?;
+    let ServerEvent::StdinRequest {
+        options: decoded_options,
+        allow_custom,
+        prompt,
+        ..
+    } = decoded
+    else {
+        return Err(anyhow!("expected StdinRequest"));
+    };
+    assert_eq!(decoded_options, options);
+    assert!(allow_custom);
+    assert_eq!(prompt, "Proceed?");
     Ok(())
 }
 

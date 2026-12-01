@@ -1104,5 +1104,11 @@ pub enum ServerEvent {
         is_password: bool,
         /// Tool call ID this is associated with
         tool_call_id: String,
+        /// Selectable answers for an agent question. Empty for plain stdin.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<jcode_message_types::user_question::UserQuestionOption>,
+        /// Whether the question also accepts a typed answer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_custom: bool,
     },
 }

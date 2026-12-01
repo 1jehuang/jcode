@@ -104,6 +104,7 @@ mod onboarding_repair;
 mod onboarding_sim;
 mod productivity;
 mod prompt_history;
+mod question_prompt;
 mod remote;
 mod remote_header_hint;
 mod remote_notifications;
@@ -1668,6 +1669,8 @@ pub struct App {
     // Pending model switch from picker (for remote mode async processing)
     pending_model_switch: Option<String>,
     pending_route_selection: Option<crate::provider::RouteSelection>,
+    /// Agent `ask_user` question on screen and its staged reply.
+    question_prompt: question_prompt::QuestionPromptState,
     pending_automatic_failover_route: Option<crate::provider::RouteSelection>,
     pending_automatic_failover_request_id: Option<u64>,
     pending_automatic_failover_started: Option<Instant>,

@@ -877,6 +877,7 @@ fn handle_server_event_inner(
             not_queued,
         } => app.finish_soft_interrupt_recovery(id, &cancelled, &not_queued),
         ServerEvent::Interrupted => {
+            app.close_stale_question();
             crate::logging::info(&format!(
                 "REMOTE_INTERRUPT_EVENT_RECEIVED kind=interrupted session={:?} current_message_id={:?} is_processing={} status={:?} streaming_text_bytes={} pending_soft_interrupts={} queued_messages={}",
                 app.remote_session_id,
@@ -978,6 +979,7 @@ fn handle_server_event_inner(
         | ServerEvent::TurnStarted { .. }
         | ServerEvent::TurnEvent { .. } => false,
         ServerEvent::Done { id } => {
+            app.close_stale_question();
             let mut auto_poked = false;
             let mut completed_current_message = false;
             crate::logging::info(&format!(
@@ -3485,6 +3487,16 @@ fn handle_server_event_inner(
         ServerEvent::ResumeAllResult {
             resumed, message, ..
         } => super::server_event_handlers::handle_resume_all_result(app, resumed, message),
+        ServerEvent::StdinRequest {
+            request_id,
+            prompt,
+            options,
+            allow_custom,
+            ..
+        } if !options.is_empty() => {
+            app.open_question_prompt(request_id, prompt, options, allow_custom);
+            true
+        }
         ServerEvent::StdinRequest { .. } => {
             app.set_status_notice("⌨ Interactive terminal detected (command will timeout)");
             false

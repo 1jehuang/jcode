@@ -250,3 +250,77 @@ fn model_suggestions_show_focused_filter_and_route_focus() {
                 && span.style.add_modifier.contains(Modifier::UNDERLINED))
     );
 }
+
+fn question_picker_entry(
+    name: &str,
+    detail: &str,
+    index: Option<usize>,
+) -> crate::tui::PickerEntry {
+    crate::tui::PickerEntry {
+        name: name.to_string(),
+        options: vec![crate::tui::PickerOption {
+            provider: String::new(),
+            api_method: String::new(),
+            available: true,
+            detail: detail.to_string(),
+            estimated_reference_cost_micros: None,
+        }],
+        action: crate::tui::PickerAction::QuestionAnswer {
+            request_id: "req".to_string(),
+            index,
+        },
+        selected_option: 0,
+        is_current: false,
+        is_default: false,
+        is_favorite: false,
+        recommended: false,
+        recommendation_rank: usize::MAX,
+        usage_score: 0,
+        old: false,
+        created_date: None,
+        effort: None,
+    }
+}
+
+#[test]
+fn question_picker_shows_full_labels_and_descriptions() {
+    let state = TestState {
+        inline_interactive_state: Some(crate::tui::InlineInteractiveState {
+            kind: crate::tui::PickerKind::Question,
+            filtered: vec![0, 1, 2],
+            selected: 0,
+            column: 0,
+            filter: String::new(),
+            preview: false,
+            entries: vec![
+                question_picker_entry("1. Tea", "Hot and calm", Some(0)),
+                question_picker_entry("2. Coffee", "", Some(1)),
+                question_picker_entry(
+                    "✎ Type my own answer",
+                    "Write a reply in the prompt box",
+                    None,
+                ),
+            ],
+        }),
+        ..Default::default()
+    };
+    let lines = render_inline_picker(&state, 100, 8);
+    let text = lines.join("\n");
+    for expected in [
+        "ANSWER",
+        "▸ 1. Tea",
+        "Hot and calm",
+        "2. Coffee",
+        "✎ Type my own answer",
+        "Write a reply in the prompt box",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?}:\n{text}");
+    }
+    // Labels are not truncated and the box is not padded to the full width.
+    assert!(!text.contains('…'), "unexpected truncation:\n{text}");
+    let top = lines.iter().find(|line| line.contains('╭')).unwrap();
+    assert!(
+        top.chars().count() < 80,
+        "box should size to content:\n{text}"
+    );
+}
