@@ -63,7 +63,7 @@ impl MetadataPeer {
 
 // Ephemeral daemon identity, never a filesystem path or a durable replay key.
 // Every listener served by this process belongs to the same local authority.
-static AUTHORITY: LazyLock<AuthorityId> =
+pub(in crate::server) static AUTHORITY: LazyLock<AuthorityId> =
     LazyLock::new(|| AuthorityId(format!("daemon:{}", uuid::Uuid::new_v4())));
 
 pub(super) struct AttachedMetadataContext<'a> {

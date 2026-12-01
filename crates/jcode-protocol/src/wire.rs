@@ -582,7 +582,14 @@ pub enum Request {
 
     /// Trigger manual context compaction
     #[serde(rename = "compact")]
-    Compact { id: u64 },
+    Compact {
+        id: u64,
+        /// `/compact <instructions>` text the summary should prioritise. Send
+        /// only to servers advertising [`crate::COMPACT_FOCUS_CAPABILITY`];
+        /// older servers ignore the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus: Option<String>,
+    },
 
     /// Trigger immediate memory extraction for the current session
     #[serde(rename = "trigger_memory_extraction")]

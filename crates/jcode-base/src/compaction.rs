@@ -1030,9 +1030,13 @@ impl CompactionManager {
         // Spawn background task that notifies via Bus when done
         self.pending_task = crate::runtime_activity::spawn(async move {
             let start = std::time::Instant::now();
-            let result =
-                generate_compaction_artifact(provider, messages_to_summarize, existing_summary)
-                    .await;
+            let result = generate_compaction_artifact(
+                provider,
+                messages_to_summarize,
+                existing_summary,
+                None,
+            )
+            .await;
             let duration_ms = start.elapsed().as_millis() as u64;
             crate::logging::info(&format!(
                 "Compaction ({}) finished in {:.2}s ({} messages summarized)",
@@ -1198,72 +1202,6 @@ impl CompactionManager {
             applied: false,
             timed_out: true,
         }
-    }
-
-    /// Force immediate compaction (for manual /compact command).
-    pub fn force_compact_with(
-        &mut self,
-        all_messages: &[Message],
-        provider: Arc<dyn Provider>,
-    ) -> Result<(), String> {
-        if self.pending_task.is_some() {
-            return Err("Compaction already in progress".to_string());
-        }
-
-        let active = self.active_messages(all_messages);
-
-        if active.len() <= RECENT_TURNS_TO_KEEP {
-            return Err(format!(
-                "Not enough messages to compact (need more than {}, have {})",
-                RECENT_TURNS_TO_KEEP,
-                active.len()
-            ));
-        }
-
-        if self.context_usage_with(all_messages) < MANUAL_COMPACT_MIN_THRESHOLD {
-            return Err(format!(
-                "Context usage too low ({:.1}%) - nothing to compact",
-                self.context_usage_with(all_messages) * 100.0
-            ));
-        }
-
-        let mut cutoff = active.len().saturating_sub(RECENT_TURNS_TO_KEEP);
-        if cutoff == 0 {
-            return Err("No messages available to compact after keeping recent turns".to_string());
-        }
-
-        cutoff = safe_compaction_cutoff(active, cutoff);
-        if cutoff == 0 {
-            return Err("Cannot compact - would split tool call/result pairs".to_string());
-        }
-
-        let messages_to_summarize: Vec<Message> = active[..cutoff].to_vec();
-        let msg_count = messages_to_summarize.len();
-        let existing_summary = self.active_summary.clone();
-
-        self.pending_cutoff = cutoff;
-        self.pending_trigger = Some("manual".to_string());
-
-        self.pending_task = crate::runtime_activity::spawn(async move {
-            let start = std::time::Instant::now();
-            let result =
-                generate_compaction_artifact(provider, messages_to_summarize, existing_summary)
-                    .await;
-            let duration_ms = start.elapsed().as_millis() as u64;
-            crate::logging::info(&format!(
-                "Compaction finished in {:.2}s ({} messages summarized)",
-                duration_ms as f64 / 1000.0,
-                msg_count,
-            ));
-            crate::bus::Bus::global().publish(crate::bus::BusEvent::CompactionFinished);
-            result.map(|mut result| {
-                result.duration_ms = duration_ms;
-                result.summarized_messages = msg_count;
-                result
-            })
-        });
-
-        Ok(())
     }
 
     /// Check if background compaction is done and apply it, updating rolling

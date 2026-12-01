@@ -204,6 +204,58 @@ fn split_feedback_role_round_trips() {
     assert_eq!(request.id(), 18);
 }
 
+#[test]
+fn compact_focus_is_optional_on_the_wire() {
+    // Old clients send no focus; new clients without instructions keep that shape.
+    let legacy = crate::decode_request(r#"{"type":"compact","id":5}"#).unwrap();
+    assert!(matches!(
+        &legacy,
+        crate::Request::Compact { id: 5, focus: None }
+    ));
+    assert_eq!(
+        serde_json::to_value(&legacy).unwrap(),
+        serde_json::json!({"type": "compact", "id": 5})
+    );
+    let focused = crate::Request::Compact {
+        id: 6,
+        focus: Some("keep the auth bug".into()),
+    };
+    let encoded = serde_json::to_string(&focused).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&encoded).unwrap(),
+        serde_json::json!({"type": "compact", "id": 6, "focus": "keep the auth bug"})
+    );
+    let decoded = crate::decode_request(&encoded).unwrap();
+    assert_eq!(decoded.id(), 6);
+    assert!(
+        matches!(decoded, crate::Request::Compact { focus: Some(f), .. } if f == "keep the auth bug")
+    );
+}
+
+#[test]
+fn command_error_detail_is_optional_on_the_wire() {
+    use crate::command::{CommandError, ErrorCode, RetryGuidance};
+    let legacy = serde_json::json!({
+        "code": "conflict", "message_key": "k", "retry": "never",
+        "target": null, "scope": null, "committed_effects": [], "recovery": null
+    });
+    let error: CommandError = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(error.detail, None);
+    assert_eq!(serde_json::to_value(&error).unwrap(), legacy);
+    let detailed = CommandError {
+        detail: Some(serde_json::json!({"reason": "too few messages"})),
+        ..error
+    };
+    let round = serde_json::to_value(&detailed).unwrap();
+    assert_eq!(round["detail"]["reason"], "too few messages");
+    assert_eq!(
+        serde_json::from_value::<CommandError>(round).unwrap(),
+        detailed
+    );
+    assert!(matches!(detailed.code, ErrorCode::Conflict));
+    assert!(matches!(detailed.retry, RetryGuidance::Never));
+}
+
 #[path = "protocol_tests/turn_identity.rs"]
 mod turn_identity;
 #[test]

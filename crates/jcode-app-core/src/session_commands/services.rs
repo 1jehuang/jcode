@@ -102,6 +102,7 @@ pub(super) fn error(
         scope: Some(scope.into()),
         committed_effects: vec![],
         recovery: None,
+        detail: None,
     }
 }
 

@@ -143,3 +143,28 @@ async fn ntl_context_limit_recovery_preserves_durable_transcript_and_resets_resu
         }));
     }
 }
+
+#[tokio::test]
+async fn daemon_manual_compaction_keeps_its_text_and_the_refusal_reason() {
+    let mut agent = Agent::new(Arc::new(ContextLimitProvider), Registry::empty());
+    for index in 0..4 {
+        agent.add_message(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: format!("turn {index}"),
+                cache_control: None,
+            }],
+        );
+    }
+    let trusted = crate::session_commands::test_compact_context();
+    let (message, success) = agent.request_manual_compaction(Some("auth".into()), &trusted);
+    assert!(!success);
+    assert!(
+        message.starts_with("**Context Status:**\n• Messages: "),
+        "{message}"
+    );
+    assert!(
+        message.contains("\n\n⚠ **Cannot compact:** Not enough messages to compact"),
+        "{message}"
+    );
+}

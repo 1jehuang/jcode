@@ -1,18 +1,20 @@
-//! Purpose: Typed compaction command with disjoint mode, threshold and focus grammar, model-relative threshold budgets and actual request-budget accounting over the existing CompactionManager.
-//! Invariants: Admission reuses the trusted session-service context; a model switch or applied compaction changes the revision; providers without compaction and unwired focus or threshold overrides return Unsupported; a failed summary never advances the compacted view; retention uses the manager's tool-pair-safe cutoff.
+//! Purpose: Typed compaction command with disjoint mode, threshold and focus grammar, focused manual summaries, model-relative threshold budgets, actual request-budget accounting over the existing CompactionManager and shared client text for its outcomes.
+//! Invariants: Admission reuses the trusted session-service context; a held compaction lock is a Busy outcome; a model switch or applied compaction changes the revision; providers without compaction and unwired threshold overrides return Unsupported; focus text is bounded and reaches the summary only as user text; a failed run keeps its reason and budget in the error detail and never advances the compacted view; retention uses the manager's tool-pair-safe cutoff.
 //! Outbound module/file tree:
 //! crates/jcode-app-core/src/session_commands/compaction.rs
 //! ├── crates/jcode-app-core/src/session_commands/compaction_tests.rs
 //! ├── crates/jcode-app-core/src/session_commands/mod.rs
 //! ├── crates/jcode-app-core/src/session_commands/services.rs
 //! ├── crates/jcode-base/src/compaction.rs
+//! ├── crates/jcode-base/src/id.rs
 //! ├── crates/jcode-base/src/message.rs
 //! ├── crates/jcode-base/src/provider/mod.rs
 //! ├── crates/jcode-config-types/src/lib.rs
 //! ├── crates/jcode-protocol/src/command/mod.rs
 //! ├── external: serde [runtime]
 //! ├── external: serde_json [runtime]
-//! └── external: std [runtime]
+//! ├── external: std [runtime]
+//! └── external: tokio [runtime]
 //! Inbound consuming file tree:
 //! crates/jcode-app-core/src/session_commands/compaction.rs
 //! ├── crates/jcode-app-core/src/session_commands/compaction_tests.rs
@@ -137,6 +139,7 @@ pub fn request_budget(manager: &CompactionManager, messages: &[Message]) -> serd
         "compacted_messages": manager.compacted_count(),
         "has_summary": stats.has_summary,
         "compacting": stats.is_compacting,
+        "total_turns": stats.total_turns,
     })
 }
 
@@ -157,8 +160,11 @@ pub enum CompactIntent {
     SetThreshold(RequestedThreshold),
 }
 
-/// Legacy slash text after `/compact`. Unknown words are rejected, never
-/// treated as focus text; focus needs the explicit `focus` keyword.
+/// Longest `/compact <instructions>` text accepted; longer text is rejected, never cut.
+pub const MAX_FOCUS_CHARS: usize = 2_000;
+
+/// Slash text after `/compact`. `mode` and `threshold` own their leading word;
+/// any other text is the summary focus, as in Claude Code's `/compact <instructions>`.
 pub fn parse_compact_text(rest: &str) -> Result<CompactIntent, &'static str> {
     let rest = rest.trim();
     let (head, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
@@ -172,10 +178,49 @@ pub fn parse_compact_text(rest: &str) -> Result<CompactIntent, &'static str> {
         "threshold" => parse_threshold(tail)
             .map(CompactIntent::SetThreshold)
             .ok_or("command.session.compact.invalid_threshold"),
-        "focus" if !tail.is_empty() => Ok(CompactIntent::Run {
-            focus: Some(tail.into()),
+        _ => Ok(CompactIntent::Run {
+            focus: Some(rest.into()),
         }),
-        _ => Err("command.session.compact.invalid_arguments"),
+    }
+}
+
+/// Typed invocation for a parsed intent, bound to the trusted caller and session.
+pub fn compact_invocation(
+    session_id: &str,
+    intent: &CompactIntent,
+    trusted: &MetadataAuthorityContext<'_>,
+) -> CommandInvocation {
+    let argument = match intent {
+        CompactIntent::Run { focus: None } => None,
+        CompactIntent::Run { focus: Some(f) } => Some(("focus", ArgumentValue::String(f.clone()))),
+        CompactIntent::ModeStatus => Some(("mode", ArgumentValue::Enum("status".into()))),
+        CompactIntent::SetMode(m) => Some(("mode", ArgumentValue::Enum(m.as_str().into()))),
+        CompactIntent::SetThreshold(t) => Some((
+            "threshold",
+            ArgumentValue::String(match t {
+                RequestedThreshold::Fraction(f) => format!("{}%", f * 100.0),
+                RequestedThreshold::Tokens(n) => n.to_string(),
+            }),
+        )),
+    };
+    CommandInvocation {
+        schema_version: COMMAND_SCHEMA_VERSION,
+        invocation_id: InvocationId(crate::id::new_id("compact")),
+        command_id: CommandId(CONTEXT_COMPACT.into()),
+        command_version: COMMAND_SCHEMA_VERSION,
+        arguments: argument
+            .into_iter()
+            .map(|(name, value)| (name.into(), vec![value]))
+            .collect(),
+        target: CommandTarget::Session {
+            authority: trusted.owning_authority.clone(),
+            session: SessionId(session_id.into()),
+        },
+        expected_revision: None,
+        caller_identity: trusted.caller_identity.into(),
+        capabilities: trusted.capabilities.to_vec(),
+        request_scope: trusted.request_scope.into(),
+        idempotency: None,
     }
 }
 
@@ -192,6 +237,11 @@ fn intent(invocation: &CommandInvocation) -> Result<CompactIntent, &'static str>
         (None, Some(ArgumentValue::String(t)), None) => parse_threshold(t)
             .map(CompactIntent::SetThreshold)
             .ok_or("command.session.compact.invalid_threshold"),
+        (None, None, Some(ArgumentValue::String(f)))
+            if f.trim().chars().count() > MAX_FOCUS_CHARS =>
+        {
+            Err("command.session.compact.focus_too_long")
+        }
         (None, None, Some(ArgumentValue::String(f))) if !f.trim().is_empty() => {
             Ok(CompactIntent::Run {
                 focus: Some(f.trim().into()),
@@ -201,12 +251,13 @@ fn intent(invocation: &CommandInvocation) -> Result<CompactIntent, &'static str>
     }
 }
 
-/// Runs under the caller's session lock and compaction write lock. A started
-/// summary is applied later by the manager; a failed summary leaves the
-/// current request state untouched (see `CompactionManager::check_and_apply_compaction_with`).
+/// Takes the compaction write lock itself so a held lock is a distinct Busy
+/// outcome. A started summary is applied later by the manager; a failed
+/// summary leaves the current request state untouched (see
+/// `CompactionManager::check_and_apply_compaction_with`).
 pub fn execute_compact(
     session_id: &str,
-    manager: &mut CompactionManager,
+    compaction: &tokio::sync::RwLock<CompactionManager>,
     provider: Arc<dyn Provider>,
     messages: &[Message],
     invocation: &CommandInvocation,
@@ -216,7 +267,17 @@ pub fn execute_compact(
         authority: trusted.owning_authority.clone(),
         session: SessionId(session_id.into()),
     };
-    let revision = compaction_revision(session_id, manager, &provider.model());
+    let err = |code, key: &str, retry| error(code, key, retry, &target, trusted.request_scope);
+    let Ok(mut manager) = compaction.try_write() else {
+        return CommandOutcome::Rejected {
+            error: err(
+                ErrorCode::Busy,
+                "command.session.compact.busy",
+                RetryGuidance::AfterRefresh,
+            ),
+        };
+    };
+    let revision = compaction_revision(session_id, &manager, &provider.model());
     if let Err(outcome) = admit(
         invocation,
         compaction_descriptors(),
@@ -227,7 +288,6 @@ pub fn execute_compact(
     ) {
         return outcome;
     }
-    let err = |code, key: &str, retry| error(code, key, retry, &target, trusted.request_scope);
     let unsupported = |key: &str| CommandOutcome::Unsupported {
         error: err(ErrorCode::UnsupportedCapability, key, RetryGuidance::Never),
     };
@@ -265,28 +325,92 @@ pub fn execute_compact(
         CompactIntent::Run { .. } if !provider.supports_compaction() => {
             unsupported("command.session.compact.provider_unsupported")
         }
-        // Summary generation takes no focus input yet; refuse rather than ignore it.
-        CompactIntent::Run { focus: Some(_) } => {
-            unsupported("command.session.compact.focus_unwired")
-        }
-        CompactIntent::Run { focus: None } => {
-            let budget = request_budget(manager, messages);
-            match manager.force_compact_with(messages, provider) {
+        CompactIntent::Run { focus } => {
+            // Captured before the run, as the status block always showed it.
+            let budget = request_budget(&manager, messages);
+            match manager.force_compact_focused_with(messages, provider, focus.clone()) {
                 Ok(()) => CommandOutcome::Completed {
-                    data: serde_json::json!({ "budget": budget }),
+                    data: serde_json::json!({ "budget": budget, "focus": focus }),
                     receipts: vec![receipt("compaction.started")],
                     display_key: "command.session.compact.started".into(),
                 },
-                // Raw reasons stay in logs; the budget explains "too low"/"too few".
-                Err(_) => CommandOutcome::Rejected {
-                    error: err(
-                        ErrorCode::Conflict,
-                        "command.session.compact.not_applicable",
-                        RetryGuidance::AfterRefresh,
-                    ),
+                Err(reason) => CommandOutcome::Rejected {
+                    error: CommandError {
+                        detail: Some(serde_json::json!({ "reason": reason, "budget": budget })),
+                        ..err(
+                            ErrorCode::Conflict,
+                            "command.session.compact.not_applicable",
+                            RetryGuidance::AfterRefresh,
+                        )
+                    },
                 },
             }
         }
+    }
+}
+
+/// Status bullets for a `budget` object, shared by every client renderer.
+pub fn compact_status_lines(budget: &serde_json::Value) -> String {
+    let n = |key: &str| budget[key].as_u64().unwrap_or(0);
+    let yes_no = |key: &str, yes: &str| {
+        if budget[key].as_bool() == Some(true) {
+            yes.to_owned()
+        } else {
+            "no".to_owned()
+        }
+    };
+    format!(
+        "• Messages: {} (active), {} (total history)\n\
+         • Token usage: ~{}k (estimate ~{}k) / {}k ({:.1}%)\n\
+         • Has summary: {}\n\
+         • Compacting: {}",
+        n("active_messages"),
+        n("total_turns"),
+        n("effective_tokens") / 1000,
+        n("estimated_tokens") / 1000,
+        n("context_limit") / 1000,
+        budget["usage"].as_f64().unwrap_or(0.0) * 100.0,
+        yes_no("has_summary", "yes"),
+        yes_no("compacting", "in progress..."),
+    )
+}
+
+/// User text for an outcome key that carries no status block.
+pub fn compact_notice(key: &str) -> String {
+    match key {
+        "command.session.compact.provider_unsupported" => {
+            "Manual compaction is not available for this provider.".into()
+        }
+        "command.session.compact.threshold_unwired" => {
+            "A per-session compaction threshold is not supported yet; nothing was changed.".into()
+        }
+        "command.session.compact.busy" => "⚠ Cannot access compaction manager (lock held)".into(),
+        "command.session.compact.invalid_mode" => {
+            "Usage: /compact mode <reactive|proactive|semantic>".into()
+        }
+        "command.session.compact.invalid_threshold" => {
+            "Usage: /compact threshold <NN%|N|Nk|Nm> (per-session thresholds are not supported yet)"
+                .into()
+        }
+        "command.session.compact.focus_too_long" => format!(
+            "Compaction instructions are too long (at most {MAX_FOCUS_CHARS} characters); nothing was compacted."
+        ),
+        _ => format!("Compaction was not started ({key})."),
+    }
+}
+
+/// Fixed trusted context for tests outside this module that drive a compaction route.
+#[cfg(test)]
+pub(crate) fn test_compact_context() -> MetadataAuthorityContext<'static> {
+    static AUTHORITY: std::sync::LazyLock<AuthorityId> =
+        std::sync::LazyLock::new(|| AuthorityId("test-authority".into()));
+    static CAPABILITIES: std::sync::LazyLock<[String; 1]> =
+        std::sync::LazyLock::new(|| [COMPACT_CAPABILITY.to_owned()]);
+    MetadataAuthorityContext {
+        owning_authority: &AUTHORITY,
+        caller_identity: "test-caller",
+        capabilities: &*CAPABILITIES,
+        request_scope: "test-caller",
     }
 }
 

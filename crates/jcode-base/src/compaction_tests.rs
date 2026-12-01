@@ -1214,11 +1214,11 @@ async fn refused_compaction_keeps_original_messages_issue_2089() {
             )
         })
         .collect();
-    let err =
-        generate_compaction_artifact(Arc::new(RefusingSummaryProvider), messages.clone(), None)
-            .await
-            .err()
-            .expect("refused summary must fail");
+    let provider = Arc::new(RefusingSummaryProvider);
+    let err = generate_compaction_artifact(provider, messages.clone(), None, None)
+        .await
+        .err()
+        .expect("refused summary must fail");
     assert!(format!("{err:#}").contains("guardrail"), "{err:#}");
 
     let mut manager = CompactionManager::new().with_budget(1_000);

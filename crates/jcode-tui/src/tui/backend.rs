@@ -190,6 +190,8 @@ pub struct RemoteConnection {
     /// The connected server accepts `Request::ClientFocus`. Learned from its
     /// Pong, so an older server is never sent a request it would reject.
     server_accepts_focus: bool,
+    /// Older servers ignore `Request::Compact.focus` and would compact unfocused.
+    pub(crate) server_accepts_compact_focus: bool,
     /// Last (focused, hidden) state reported to this server, if any.
     reported_focus: Option<(bool, bool)>,
     last_account_usage_poll: Option<Instant>,
@@ -429,6 +431,7 @@ impl RemoteConnection {
             protocol_bytes_scanned: 0,
             has_loaded_history: false,
             server_accepts_focus: false,
+            server_accepts_compact_focus: false,
             reported_focus: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,
@@ -873,6 +876,9 @@ impl RemoteConnection {
         {
             self.server_accepts_focus = true;
         }
+        self.server_accepts_compact_focus |= capabilities
+            .iter()
+            .any(|capability| capability == crate::protocol::COMPACT_FOCUS_CAPABILITY);
     }
 
     /// Tell the server whether this window has focus, and whether an
@@ -1345,10 +1351,10 @@ impl RemoteConnection {
         Ok(id)
     }
 
-    /// Trigger manual context compaction on the server
-    pub async fn compact(&mut self) -> Result<u64> {
+    /// Trigger manual context compaction on the server, optionally focused.
+    pub async fn compact(&mut self, focus: Option<String>) -> Result<u64> {
         let id = self.next_request_id;
-        let request = Request::Compact { id };
+        let request = Request::Compact { id, focus };
         self.next_request_id += 1;
         self.send_request(request).await?;
         Ok(id)
@@ -1448,6 +1454,7 @@ impl RemoteConnection {
             protocol_bytes_scanned: 0,
             has_loaded_history: false,
             server_accepts_focus: false,
+            server_accepts_compact_focus: false,
             reported_focus: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,

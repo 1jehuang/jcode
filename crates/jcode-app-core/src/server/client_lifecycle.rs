@@ -160,7 +160,7 @@ use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
 use super::SessionAgents;
 #[path = "session_metadata.rs"]
-mod session_metadata;
+pub(super) mod session_metadata;
 type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
 const RELOAD_STARTING_GUARD_MAX_AGE: Duration = Duration::from_secs(30);
 const REQUEST_HANDLER_STALL_THRESHOLDS_MS: [u64; 3] = [2_000, 10_000, 60_000];
@@ -2561,8 +2561,8 @@ server_resumes: false,
                 handle_transfer(id, &client_session_id, &agent, &client_event_tx).await;
             }
 
-            Request::Compact { id } => {
-                handle_compact(id, &agent, &client_event_tx);
+            Request::Compact { id, focus } => {
+                handle_compact(id, focus, &client_connection_id, &agent, &client_event_tx);
             }
 
             Request::TriggerMemoryExtraction { id } => {

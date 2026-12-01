@@ -37,7 +37,7 @@ impl AcpRuntime {
             Some("Claude Code" | "claude-code")
         );
         if let Some(command) = parse_acp_slash_command(&text)
-            .filter(|command| !(claude_code && matches!(command, Ok(AcpSlashCommand::Compact))))
+            .filter(|command| !(claude_code && matches!(command, Ok(AcpSlashCommand::Compact(_)))))
         {
             let response = match command {
                 Ok(command) => self.run_session_command(&session, command).await,

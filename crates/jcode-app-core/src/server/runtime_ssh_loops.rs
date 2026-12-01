@@ -229,7 +229,10 @@ pub(super) async fn execute(
         if !args.is_empty() {
             bail!("Usage: /fix");
         }
-        let data = agent.recover_runtime_context()?;
+        // The client connection is not threaded here; the recovery routine is the caller.
+        let data = agent.recover_runtime_context(
+            &super::client_actions::daemon_compact_context("server:runtime_recovery"),
+        )?;
         let message = format!(
             "Recovered remote runtime context in session `{session_id}` without clearing history. Repaired {} missing tool outputs and reset provider resume/cache state. {}",
             data["repaired_tool_outputs"],

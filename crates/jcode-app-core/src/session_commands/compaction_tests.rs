@@ -1,14 +1,16 @@
-//! Purpose: Exercise compaction grammar, model-change recompute, capability outcomes, failed-summary preservation and tool-pair retention with in-process fake providers.
+//! Purpose: Exercise compaction grammar, model-change recompute, capability outcomes, failed-summary preservation and tool-pair retention with in-process fake providers that record every summary request.
 //! Invariants: Fake providers never reach the network; summary-running tests use the isolated JCODE_HOME and JCODE_TEST_SESSION helper.
 //! Outbound module/file tree:
 //! crates/jcode-app-core/src/session_commands/compaction_tests.rs
 //! ├── crates/jcode-app-core/src/session_commands/compaction.rs
+//! ├── crates/jcode-app-core/src/session_commands/compaction_outcome_tests.rs
 //! ├── crates/jcode-app-core/src/session_commands/tests.rs
 //! ├── crates/jcode-base/src/message.rs
 //! ├── crates/jcode-base/src/provider/mod.rs
 //! ├── external: anyhow [test]
 //! ├── external: async_trait [test]
 //! ├── external: serde_json [test]
+//! ├── external: std [test]
 //! └── external: tokio [test]
 
 use super::super::tests::isolated;
@@ -23,6 +25,8 @@ struct Fake {
     compacts: bool,
     summary_ok: bool,
     model: &'static str,
+    /// Every summary request this provider saw: native input, then text prompt.
+    seen: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 #[async_trait::async_trait]
@@ -46,13 +50,29 @@ impl Provider for Fake {
         self.compacts
     }
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(Fake { ..*self })
+        Arc::new(Fake {
+            seen: self.seen.clone(),
+            ..*self
+        })
+    }
+    async fn native_compact(
+        &self,
+        messages: &[Message],
+        _: Option<&str>,
+        _: Option<&str>,
+    ) -> Result<jcode_provider_core::NativeCompactionResult> {
+        let last = serde_json::to_string(messages.last().expect("messages")).unwrap();
+        self.seen.lock().unwrap().push(format!("native:{last}"));
+        anyhow::bail!("no native compaction in tests")
     }
     async fn complete_simple_with_usage(
         &self,
-        _: &str,
-        _: &str,
+        prompt: &str,
+        system: &str,
     ) -> Result<(String, jcode_provider_core::SimpleCompletionUsage)> {
+        let mut seen = self.seen.lock().unwrap();
+        seen.push(format!("system:{system}"));
+        seen.push(format!("prompt:{prompt}"));
         anyhow::ensure!(self.summary_ok, "summary provider failed");
         Ok(("summary".into(), Default::default()))
     }
@@ -63,6 +83,7 @@ fn provider(compacts: bool, summary_ok: bool) -> Arc<dyn Provider> {
         compacts,
         summary_ok,
         model: "model-a",
+        seen: Default::default(),
     })
 }
 
@@ -134,21 +155,41 @@ fn invoke(args: &[(&str, ArgumentValue)], revision: Option<String>) -> CommandIn
     }
 }
 
+fn with_trusted<T>(f: impl FnOnce(&MetadataAuthorityContext<'_>) -> T) -> T {
+    let authority = AuthorityId("owner".into());
+    let caps = vec![COMPACT_CAPABILITY.to_string()];
+    f(&MetadataAuthorityContext {
+        owning_authority: &authority,
+        caller_identity: "authenticated",
+        capabilities: &caps,
+        request_scope: SCOPE,
+    })
+}
+
 fn run(
     manager: &mut CompactionManager,
     provider: Arc<dyn Provider>,
     messages: &[Message],
     invocation: &CommandInvocation,
 ) -> CommandOutcome {
-    let authority = AuthorityId("owner".into());
-    let caps = vec![COMPACT_CAPABILITY.to_string()];
-    let trusted = MetadataAuthorityContext {
-        owning_authority: &authority,
-        caller_identity: "authenticated",
-        capabilities: &caps,
-        request_scope: SCOPE,
-    };
-    execute_compact("s1", manager, provider, messages, invocation, &trusted)
+    let lock = tokio::sync::RwLock::new(std::mem::take(manager));
+    let outcome = with_trusted(|trusted| {
+        execute_compact("s1", &lock, provider, messages, invocation, trusted)
+    });
+    *manager = lock.into_inner();
+    outcome
+}
+
+/// The slash route: text, parsed and bound like the TUI and daemon do.
+fn run_text(
+    manager: &mut CompactionManager,
+    provider: Arc<dyn Provider>,
+    messages: &[Message],
+    text: &str,
+) -> CommandOutcome {
+    let intent = parse_compact_text(text).expect("valid /compact text");
+    let invocation = with_trusted(|trusted| compact_invocation("s1", &intent, trusted));
+    run(manager, provider, messages, &invocation)
 }
 
 fn key(outcome: &CommandOutcome) -> String {
@@ -203,15 +244,15 @@ fn threshold_grammar_is_disjoint_from_mode_and_focus() {
         parse_compact_text("threshold 75%"),
         Ok(CompactIntent::SetThreshold(Fraction(0.75)))
     );
-    assert_eq!(
-        parse_compact_text("focus mode threshold 80%"),
-        Ok(CompactIntent::Run {
-            focus: Some("mode threshold 80%".into())
-        })
-    );
-    // Bare words are never guessed into focus, mode or threshold.
-    assert!(parse_compact_text("the auth bug").is_err());
-    assert!(parse_compact_text("80%").is_err());
+    // Anything not led by `mode` or `threshold` is focus text, as written.
+    for focus in ["focus mode threshold 80%", "the auth bug", "80%"] {
+        assert_eq!(
+            parse_compact_text(focus),
+            Ok(CompactIntent::Run {
+                focus: Some(focus.into())
+            })
+        );
+    }
     assert!(parse_compact_text("mode 80%").is_err());
     assert!(parse_compact_text("threshold semantic").is_err());
     // Typed form: two of the three arguments at once is rejected.
@@ -251,6 +292,7 @@ fn thresholds_recompute_when_model_changes() {
         compacts: true,
         summary_ok: true,
         model: "model-b",
+        seen: Default::default(),
     });
     let outcome = run(&mut manager, stale, &[], &invoke(&[], Some(old)));
     assert!(
@@ -275,12 +317,19 @@ fn provider_without_compaction_returns_capability_outcome() {
         "command.session.compact.provider_unsupported"
     );
     assert!(!manager.is_compacting());
-    let focus = invoke(&[("focus", ArgumentValue::String("auth".into()))], None);
-    let outcome = run(&mut manager, provider(true, true), &messages, &focus);
-    assert_eq!(key(&outcome), "command.session.compact.focus_unwired");
-    let threshold = invoke(&[("threshold", ArgumentValue::String("80%".into()))], None);
-    let outcome = run(&mut manager, provider(true, true), &messages, &threshold);
+    let outcome = run_text(
+        &mut manager,
+        provider(true, true),
+        &messages,
+        "threshold 80%",
+    );
+    assert!(matches!(outcome, CommandOutcome::Unsupported { .. }));
     assert_eq!(key(&outcome), "command.session.compact.threshold_unwired");
+    assert_eq!(
+        compact_notice(&key(&outcome)),
+        "A per-session compaction threshold is not supported yet; nothing was changed."
+    );
+    assert!(!manager.is_compacting());
 }
 
 #[test]
@@ -342,3 +391,6 @@ fn retention_keeps_tool_pairs_and_summary_first() {
         assert!(calls.contains("call-1"));
     });
 }
+
+#[path = "compaction_outcome_tests.rs"]
+mod outcomes;

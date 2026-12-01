@@ -72,7 +72,7 @@ impl Request {
             | Request::PersistSession { id }
             | Request::Split { id, .. }
             | Request::Transfer { id }
-            | Request::Compact { id }
+            | Request::Compact { id, .. }
             | Request::TriggerMemoryExtraction { id }
             | Request::NotifyAuthChanged { id, .. }
             | Request::SwitchAnthropicAccount { id, .. }

@@ -95,6 +95,8 @@ fn default_model_direction() -> i8 {
 
 /// `Pong.capabilities` entry of servers that accept `Request::ClientFocus`.
 pub const CLIENT_FOCUS_CAPABILITY: &str = "client_focus";
+/// `Pong.capabilities` entry of servers that apply `Request::Compact.focus`.
+pub const COMPACT_FOCUS_CAPABILITY: &str = "compact_focus";
 
 pub type ReloadRecoverySnapshot = jcode_selfdev_types::ReloadRecoveryDirective;
 

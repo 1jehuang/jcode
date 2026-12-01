@@ -1157,17 +1157,37 @@ pub(super) async fn handle_resume_all_sessions(
     });
 }
 
+static COMPACT_CAPABILITIES: std::sync::LazyLock<[String; 1]> =
+    std::sync::LazyLock::new(|| [crate::session_commands::COMPACT_CAPABILITY.to_owned()]);
+
+/// The daemon authority owns every session it serves (as for metadata); the
+/// private transport lets an attached caller compact its own session.
+pub(super) fn daemon_compact_context(
+    caller: &str,
+) -> crate::session_commands::MetadataAuthorityContext<'_> {
+    crate::session_commands::MetadataAuthorityContext {
+        owning_authority: &super::client_lifecycle::session_metadata::AUTHORITY,
+        caller_identity: caller,
+        capabilities: &*COMPACT_CAPABILITIES,
+        request_scope: caller,
+    }
+}
+
 pub(super) fn handle_compact(
     id: u64,
+    focus: Option<String>,
+    connection_id: &str,
     agent: &Arc<Mutex<Agent>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
     let agent = Arc::clone(agent);
     let tx = client_event_tx.clone();
+    let caller = connection_id.to_owned();
     crate::runtime_activity::spawn(async move {
         let mut agent_guard = agent.lock().await;
         let session_id = agent_guard.session_id().to_string();
-        let (message, success) = agent_guard.request_manual_compaction();
+        let (message, success) =
+            agent_guard.request_manual_compaction(focus, &daemon_compact_context(&caller));
         drop(agent_guard);
 
         if success {

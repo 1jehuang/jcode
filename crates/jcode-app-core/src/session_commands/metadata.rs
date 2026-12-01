@@ -59,6 +59,7 @@ pub fn execute_metadata(
         scope: Some(trusted.request_scope.into()),
         committed_effects: vec![],
         recovery: None,
+        detail: None,
     };
     let Some(descriptor) = metadata_descriptors()
         .into_iter()

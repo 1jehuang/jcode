@@ -52,60 +52,57 @@ impl Agent {
         event
     }
 
-    pub fn request_manual_compaction(&mut self) -> (String, bool) {
-        if !self.provider.supports_compaction() {
-            return (
-                "Manual compaction is not available for this provider.".to_string(),
-                false,
-            );
-        }
-
-        let provider = self.provider.fork();
-        let messages = self.session.messages_for_provider();
-        let compaction = self.registry.compaction();
-
-        match compaction.try_write() {
-            Ok(mut manager) => {
-                let stats = manager.stats_with(&messages);
-                let status_msg = format!(
-                    "**Context Status:**\n\
-                    • Messages: {} (active), {} (total history)\n\
-                    • Token usage: ~{}k (estimate ~{}k) / {}k ({:.1}%)\n\
-                    • Has summary: {}\n\
-                    • Compacting: {}",
-                    stats.active_messages,
-                    stats.total_turns,
-                    stats.effective_tokens / 1000,
-                    stats.token_estimate / 1000,
-                    manager.token_budget() / 1000,
-                    stats.context_usage * 100.0,
-                    if stats.has_summary { "yes" } else { "no" },
-                    if stats.is_compacting {
-                        "in progress..."
-                    } else {
-                        "no"
-                    }
-                );
-
-                match manager.force_compact_with(&messages, provider) {
-                    Ok(()) => (
-                        format!(
-                            "{}\n\n📦 **Compacting context** (manual) — summarizing older messages in the background to stay within the context window.\n\
-                            The summary will be applied automatically when ready.",
-                            status_msg
-                        ),
-                        true,
-                    ),
-                    Err(reason) => (
-                        format!("{status_msg}\n\n⚠ **Cannot compact:** {reason}"),
-                        false,
-                    ),
-                }
-            }
-            Err(_) => (
-                "⚠ Cannot access compaction manager (lock held)".to_string(),
-                false,
+    /// Manual `/compact [focus]` through the typed compaction service, as the
+    /// daemon's text for `CompactResult`. `trusted` names the daemon authority
+    /// and the caller that asked.
+    pub fn request_manual_compaction(
+        &mut self,
+        focus: Option<String>,
+        trusted: &crate::session_commands::MetadataAuthorityContext<'_>,
+    ) -> (String, bool) {
+        use crate::protocol::command::CommandOutcome;
+        use crate::session_commands::{self as service, CompactIntent};
+        let session_id = self.session_id().to_string();
+        let intent = CompactIntent::Run { focus };
+        let invocation = service::compact_invocation(&session_id, &intent, trusted);
+        let outcome = service::execute_compact(
+            &session_id,
+            &self.registry.compaction(),
+            self.provider.fork(),
+            &self.session.messages_for_provider(),
+            &invocation,
+            trusted,
+        );
+        let status = |budget: &serde_json::Value| {
+            format!(
+                "**Context Status:**\n{}",
+                service::compact_status_lines(budget)
+            )
+        };
+        match outcome {
+            CommandOutcome::Completed { data, .. } => (
+                format!(
+                    "{}\n\n📦 **Compacting context** (manual) — summarizing older messages in the background to stay within the context window.\n\
+                    The summary will be applied automatically when ready.",
+                    status(&data["budget"])
+                ),
+                true,
             ),
+            CommandOutcome::Unsupported { error }
+            | CommandOutcome::Rejected { error }
+            | CommandOutcome::Conflict { error }
+            | CommandOutcome::Failed { error } => match &error.detail {
+                Some(detail) => (
+                    format!(
+                        "{}\n\n⚠ **Cannot compact:** {}",
+                        status(&detail["budget"]),
+                        detail["reason"].as_str().unwrap_or_default()
+                    ),
+                    false,
+                ),
+                None => (service::compact_notice(&error.message_key), false),
+            },
+            other => (format!("Compaction was not started: {other:?}"), false),
         }
     }
 

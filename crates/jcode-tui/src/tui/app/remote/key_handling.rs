@@ -1608,36 +1608,8 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             return Ok(());
         }
 
-        if trimmed == "/compact" {
-            app.push_display_message(DisplayMessage::system(
-                "Requesting compaction...".to_string(),
-            ));
-            remote.compact().await?;
-            return Ok(());
-        }
-
-        if trimmed == "/compact mode" || trimmed == "/compact mode status" {
-            let mode = app
-                .remote_compaction_mode
-                .clone()
-                .unwrap_or(crate::config::CompactionMode::Reactive);
-            app.push_display_message(DisplayMessage::system(format!(
-                        "Compaction mode: {}\nAvailable: reactive, proactive, semantic\nUse /compact mode <mode> to change it for this session.",
-                        mode.as_str()
-                    )));
-            return Ok(());
-        }
-
-        if let Some(mode_str) = trimmed.strip_prefix("/compact mode ") {
-            let mode_str = mode_str.trim();
-            let Some(mode) = crate::config::CompactionMode::parse(mode_str) else {
-                app.push_display_message(DisplayMessage::error(
-                    "Usage: /compact mode <reactive|proactive|semantic>".to_string(),
-                ));
-                return Ok(());
-            };
-            remote.set_compaction_mode(mode).await?;
-            return Ok(());
+        if let Some(rest) = super::super::commands::compact_args(trimmed) {
+            return super::super::commands::handle_remote_compact_command(app, remote, rest).await;
         }
 
         if app.pending_login.is_some() {

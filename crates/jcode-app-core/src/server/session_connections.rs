@@ -42,6 +42,7 @@ pub(super) async fn connection_presence_pong(
             "session_connections".into(),
             "rewind_checkpoints".into(),
             crate::protocol::CLIENT_FOCUS_CAPABILITY.into(),
+            crate::protocol::COMPACT_FOCUS_CAPABILITY.into(),
         ],
         user_connected_session_ids: Some(user_connected_session_ids),
     }

@@ -1315,7 +1315,8 @@ async fn messages_for_provider_applies_manual_compaction_in_native_auto_mode() {
     agent.session.provider_session_id = Some("stale-provider-session".to_string());
 
     let provider_messages = agent.provider_messages();
-    let (message, success) = agent.request_manual_compaction();
+    let trusted = crate::session_commands::test_compact_context();
+    let (message, success) = agent.request_manual_compaction(None, &trusted);
     assert!(success, "manual compaction should start: {message}");
 
     let deadline = Instant::now() + Duration::from_secs(2);

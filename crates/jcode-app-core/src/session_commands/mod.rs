@@ -31,8 +31,11 @@ mod lookup;
 mod metadata;
 mod services;
 use crate::protocol::command::*;
+#[cfg(test)]
+pub(crate) use compaction::test_compact_context;
 pub use compaction::{
-    COMPACT_CAPABILITY, CONTEXT_COMPACT, CompactIntent, RequestedThreshold, ThresholdBudget,
+    COMPACT_CAPABILITY, CONTEXT_COMPACT, CompactIntent, MAX_FOCUS_CHARS, RequestedThreshold,
+    ThresholdBudget, compact_invocation, compact_notice, compact_status_lines,
     compaction_descriptors, compaction_revision, execute_compact, parse_compact_text,
     parse_threshold, request_budget,
 };

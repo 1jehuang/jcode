@@ -164,9 +164,13 @@ impl AcpRuntime {
 
     /// Start jcode's summary compaction. It finishes in the background; the
     /// `Compaction` event that applies it reports `completed` under the same id.
-    pub(super) async fn start_compaction(&self, session: &DaemonSession) -> Result<String> {
+    pub(super) async fn start_compaction(
+        &self,
+        session: &DaemonSession,
+        focus: Option<String>,
+    ) -> Result<String> {
         let id = session.next_id();
-        session.send(&Request::Compact { id }).await?;
+        session.send(&Request::Compact { id, focus }).await?;
         let reply = control::wait(
             session,
             id,

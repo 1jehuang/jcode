@@ -411,8 +411,8 @@
       "role": "typed context compaction and request-budget service",
       "build_identity": "jcode-app-core",
       "reusable": true,
-      "purpose": "Typed compaction command with disjoint mode, threshold and focus grammar, model-relative threshold budgets and actual request-budget accounting over the existing CompactionManager.",
-      "invariants": "Admission reuses the trusted session-service context; a model switch or applied compaction changes the revision; providers without compaction and unwired focus or threshold overrides return Unsupported; a failed summary never advances the compacted view; retention uses the manager's tool-pair-safe cutoff.",
+      "purpose": "Typed compaction command with disjoint mode, threshold and focus grammar, focused manual summaries, model-relative threshold budgets, actual request-budget accounting over the existing CompactionManager and shared client text for its outcomes.",
+      "invariants": "Admission reuses the trusted session-service context; a held compaction lock is a Busy outcome; a model switch or applied compaction changes the revision; providers without compaction and unwired threshold overrides return Unsupported; focus text is bounded and reaches the summary only as user text; a failed run keeps its reason and budget in the error detail and never advances the compacted view; retention uses the manager's tool-pair-safe cutoff.",
       "public_api": [
         "COMPACT_CAPABILITY",
         "CONTEXT_COMPACT",
@@ -458,6 +458,12 @@
           "evidence": "CompactionManager, thresholds and force_compact_with"
         },
         {
+          "target": "crates/jcode-base/src/id.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "new_id for local authority and invocation ids"
+        },
+        {
           "target": "crates/jcode-base/src/message.rs",
           "kind": "static",
           "usage": "runtime",
@@ -498,6 +504,12 @@
           "kind": "static",
           "usage": "runtime",
           "evidence": "Arc provider handle"
+        },
+        {
+          "target": "external: tokio",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "tokio::sync::RwLock<CompactionManager> locked by the service"
         }
       ]
     },
@@ -507,7 +519,7 @@
       "role": "compaction service tests with fake providers",
       "build_identity": "jcode-app-core",
       "reusable": false,
-      "purpose": "Exercise compaction grammar, model-change recompute, capability outcomes, failed-summary preservation and tool-pair retention with in-process fake providers.",
+      "purpose": "Exercise compaction grammar, model-change recompute, capability outcomes, failed-summary preservation and tool-pair retention with in-process fake providers that record every summary request.",
       "invariants": "Fake providers never reach the network; summary-running tests use the isolated JCODE_HOME and JCODE_TEST_SESSION helper.",
       "public_api": [],
       "tests": [
@@ -522,6 +534,13 @@
           "kind": "static",
           "usage": "test",
           "evidence": "service under test"
+        },
+        {
+          "target": "crates/jcode-app-core/src/session_commands/compaction_outcome_tests.rs",
+          "kind": "declaration",
+          "relation": "module-declaration",
+          "usage": "test",
+          "evidence": "mod outcomes"
         },
         {
           "target": "crates/jcode-app-core/src/session_commands/tests.rs",
@@ -558,6 +577,12 @@
           "kind": "static",
           "usage": "test",
           "evidence": "request comparison"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "std::sync and collections in fakes"
         },
         {
           "target": "external: tokio",

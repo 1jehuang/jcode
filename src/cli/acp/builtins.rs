@@ -13,7 +13,8 @@ pub(super) enum AcpSlashCommand {
     Model(Option<String>),
     Models,
     Effort(Option<String>),
-    Compact,
+    /// `/compact [instructions]`: the focus the summary should prioritise.
+    Compact(Option<String>),
 }
 pub(super) fn parse_acp_slash_command(text: &str) -> Option<Result<AcpSlashCommand>> {
     let body = text.trim_end().strip_prefix('/')?;
@@ -29,8 +30,20 @@ pub(super) fn parse_acp_slash_command(text: &str) -> Option<Result<AcpSlashComma
         "models" if arg.is_none() => Some(Ok(AcpSlashCommand::Models)),
         "models" => Some(Err(anyhow::anyhow!("/models does not accept an argument"))),
         "effort" => Some(Ok(AcpSlashCommand::Effort(arg))),
-        "compact" if arg.is_none() => Some(Ok(AcpSlashCommand::Compact)),
-        "compact" => Some(Err(anyhow::anyhow!("/compact does not accept an argument"))),
+        // Same grammar as the TUI; mode and threshold have no ACP control.
+        "compact" => Some(
+            match crate::session_commands::parse_compact_text(arg.as_deref().unwrap_or("")) {
+                Ok(crate::session_commands::CompactIntent::Run { focus }) => {
+                    Ok(AcpSlashCommand::Compact(focus))
+                }
+                Ok(_) => Err(anyhow::anyhow!(
+                    "/compact mode and /compact threshold are not available over ACP"
+                )),
+                Err(key) => Err(anyhow::anyhow!(crate::session_commands::compact_notice(
+                    key
+                ))),
+            },
+        ),
         _ => None,
     }
 }
@@ -136,7 +149,7 @@ impl AcpRuntime {
                     ))
                 }
             }
-            AcpSlashCommand::Compact => self.start_compaction(session).await,
+            AcpSlashCommand::Compact(focus) => self.start_compaction(session, focus).await,
             AcpSlashCommand::Effort(Some(effort)) => {
                 let id = session.next_id();
                 session
@@ -168,7 +181,7 @@ impl AcpRuntime {
             .map(|s| s.skills())
             .unwrap_or_default();
         let mut commands = acp_available_commands();
-        commands.push(json!({"name":"compact","description":"Summarize older context to free up the context window"}));
+        commands.push(json!({"name":"compact","description":"Summarize older context to free up the context window","input":{"hint":"what the summary should keep (optional)"}}));
         commands.extend(acp_skill_commands(&skills));
         self.write_notification("session/update",json!({"sessionId":id,"update":{"sessionUpdate":"available_commands_update","availableCommands":commands}})).await
     }

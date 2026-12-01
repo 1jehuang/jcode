@@ -237,13 +237,20 @@ async fn compact_starts_compaction_and_reports_completion_under_one_id() {
     let prompt = Arc::clone(&session);
     let task = tokio::spawn(async move {
         owner
-            .run_prompt(json!(7), prompt, "/compact".into(), vec![], None)
+            .run_prompt(
+                json!(7),
+                prompt,
+                "/compact keep the auth notes".into(),
+                vec![],
+                None,
+            )
             .await
     });
     let (read, mut write) = daemon.into_split();
-    let Request::Compact { id } = next_request(&mut BufReader::new(read)).await else {
+    let Request::Compact { id, focus } = next_request(&mut BufReader::new(read)).await else {
         panic!("expected a compact request");
     };
+    assert_eq!(focus.as_deref(), Some("keep the auth notes"));
     emit(
         &mut write,
         ServerEvent::CompactResult {
@@ -320,12 +327,22 @@ async fn compact_reaches_claude_code_as_a_prompt() {
 }
 
 #[test]
-fn compact_is_a_session_command_without_arguments() {
+fn compact_takes_optional_instructions_with_the_tui_grammar() {
     assert_eq!(
         parse_acp_slash_command("/compact").unwrap().unwrap(),
-        AcpSlashCommand::Compact
+        AcpSlashCommand::Compact(None)
     );
-    assert!(parse_acp_slash_command("/compact now").unwrap().is_err());
+    assert_eq!(
+        parse_acp_slash_command("/compact keep the failing test")
+            .unwrap()
+            .unwrap(),
+        AcpSlashCommand::Compact(Some("keep the failing test".into()))
+    );
+    assert!(
+        parse_acp_slash_command("/compact mode semantic")
+            .unwrap()
+            .is_err()
+    );
 }
 
 #[tokio::test]

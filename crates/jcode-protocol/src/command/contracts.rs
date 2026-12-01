@@ -248,6 +248,10 @@ pub struct CommandError {
     pub scope: Option<String>,
     pub committed_effects: Vec<EffectReceipt>,
     pub recovery: Option<OperationHandle>,
+    /// Service-specific facts the user needs to act, such as why nothing was
+    /// applied. Never credentials or authorization diagnostics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<serde_json::Value>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
