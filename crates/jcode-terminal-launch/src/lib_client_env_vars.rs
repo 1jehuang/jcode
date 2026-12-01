@@ -58,8 +58,32 @@ pub const CLIENT_TERMINAL_ENV_VARS: &[&str] = &[
     // `amq send` read these to say who is speaking, so a shared server must
     // not hand every client the agent of the pane that started it.
     "YARAN_SESSION_ID",
+    "YARAN_STORE_ID",
+    "YARAN_PROVIDER",
     "YARAN_AMQ_HANDLE",
+    "YARAN_PANE",
     "DUX_SESSION_ID",
+    "DUX_STORE_ID",
+    "DUX_PROVIDER",
+    "DUX_AMQ_HANDLE",
+    "AM_ME",
+];
+
+/// The agent a pane runs, as orchestrators (yaran, its former name dux, and
+/// AMQ) tell it to the programs in the pane. The shared server drops these
+/// when it starts: it serves every pane, and a server a pane's client
+/// respawned otherwise gave every session's tools that one pane's agent.
+/// Each is also in [`CLIENT_TERMINAL_ENV_VARS`], so a client's own value
+/// still reaches the children that run for it.
+pub const AGENT_IDENTITY_ENV_VARS: &[&str] = &[
+    "YARAN_SESSION_ID",
+    "YARAN_STORE_ID",
+    "YARAN_PROVIDER",
+    "YARAN_AMQ_HANDLE",
+    "YARAN_PANE",
+    "DUX_SESSION_ID",
+    "DUX_STORE_ID",
+    "DUX_PROVIDER",
     "DUX_AMQ_HANDLE",
     "AM_ME",
 ];

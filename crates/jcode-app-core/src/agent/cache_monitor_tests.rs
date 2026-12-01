@@ -307,3 +307,72 @@ async fn same_account_zero_read_explains_what_was_ruled_out() {
         "{message}"
     );
 }
+
+/// Claude Code compacts its own transcript and reports it with no state for jcode to apply.
+#[derive(Clone)]
+struct SelfCompactingProvider;
+
+#[async_trait]
+impl Provider for SelfCompactingProvider {
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<crate::provider::EventStream> {
+        Ok(Box::pin(futures::stream::iter(vec![
+            Ok(StreamEvent::Compaction {
+                trigger: "manual".into(),
+                pre_tokens: Some(45_015),
+                openai_encrypted_content: None,
+            }),
+            Ok(StreamEvent::MessageEnd {
+                stop_reason: Some("end_turn".into()),
+            }),
+        ])))
+    }
+
+    fn name(&self) -> &str {
+        "claude-code"
+    }
+
+    fn model(&self) -> String {
+        "self-compacting-test".into()
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+}
+
+#[tokio::test]
+async fn provider_side_compaction_is_announced_to_clients() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let provider: Arc<dyn Provider> = Arc::new(SelfCompactingProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let mut agent = Agent::new(provider, registry);
+    agent.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "/compact".into(),
+            cache_control: None,
+        }],
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    agent.run_turn_streaming_mpsc(tx).await.unwrap();
+    let mut announced = false;
+    while let Ok(event) = rx.try_recv() {
+        if let ServerEvent::Compaction {
+            trigger,
+            pre_tokens,
+            ..
+        } = event
+        {
+            assert_eq!(trigger, "manual");
+            assert_eq!(pre_tokens, Some(45_015));
+            announced = true;
+        }
+    }
+    assert!(announced);
+}

@@ -5,6 +5,7 @@
 //! ├── crates/jcode-app-core/src/tool/mod.rs
 //! ├── crates/jcode-app-core/src/tool/policy/grant_store.rs
 //! ├── crates/jcode-app-core/src/tool/policy/mod.rs
+//! ├── crates/jcode-app-core/src/tool/policy/roots.rs
 //! ├── crates/jcode-app-core/src/tool/policy/session.rs
 //! ├── crates/jcode-base/src/storage.rs
 //! ├── external: anyhow [runtime]
@@ -12,6 +13,8 @@
 //! └── external: std [runtime]
 //! Inbound consuming file tree:
 //! crates/jcode-app-core/src/tool/policy/execution_guard.rs
+//! ├── crates/jcode-app-core/src/tool/policy/approval.rs
+//! ├── crates/jcode-app-core/src/tool/policy/approval_tests.rs
 //! ├── crates/jcode-app-core/src/tool/policy/guard_tests.rs
 //! └── crates/jcode-app-core/src/tool/policy/mod.rs
 
@@ -90,6 +93,13 @@ pub(super) fn planning_action_allowed(name: &str, input: &Value, custom: bool) -
     }
 }
 
+/// Calls an attached approving client must allow first: everything planning
+/// denies except session-local bookkeeping (todo, ask_user, panels).
+pub(crate) fn requires_client_approval(name: &str, input: &Value, custom: bool) -> bool {
+    !planning_action_allowed(name, input, custom)
+        && (custom || admission_category(name) != Some(AdmissionCategory::SessionState))
+}
+
 impl Registry {
     /// The single admission guard. Registry calls it at entry to fail fast and
     /// again on the final transformed arguments with no await before dispatch.
@@ -139,6 +149,27 @@ impl Registry {
                 grant.allows(name),
                 "Tool '{}' exceeds its immutable grant ceiling",
                 name
+            );
+        }
+        // Explicit file-tool paths obey session roots; no roots means no change.
+        // The admitted working directory stays writable.
+        if let Some(path) = input.get("file_path").and_then(Value::as_str)
+            && matches!(name, "read" | "write" | "edit")
+        {
+            let path = ctx.resolve_path(std::path::Path::new(path));
+            let write = name != "read";
+            let in_cwd = !path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+                && ctx
+                    .working_dir
+                    .as_ref()
+                    .is_some_and(|wd| path.starts_with(wd));
+            anyhow::ensure!(
+                in_cwd || super::roots::roots_allow(&ctx.session_id, &path, write) != Some(false),
+                "roots_denied: '{}' is outside this session's {} roots",
+                path.display(),
+                if write { "write" } else { "read" }
             );
         }
         let state = session_execution_mode(&ctx.session_id);

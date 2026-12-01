@@ -89,3 +89,35 @@ Tests (all with `scripts/dev_cargo.sh test --locked -p jcode-app-core --lib -- .
 - `mcp registry_execute tool::tests tool::policy agent::tests`: 268 passed, 1 failed. The failure is `agent::tests::explicit_model_and_effort_on_empty_session_survive_reload_resume`, which passes alone and does not touch policy. It looks like the same kind of env interference, outside this lane.
 
 Root must regenerate the inventory ledger (`python3 -m scripts.architecture.check --write-ledger`): rows for `execution_guard.rs`, `grant_store.rs` and `guard_tests.rs` are stale. `tool/mod.rs` changed by two arguments only (`false`/`true` on the two `admit_session_action` calls), so its size-exception hash needs refreshing.
+
+## P03-05 access roots
+
+What changed:
+- New `tool/policy/roots.rs`: per-session, revisioned roots registry. Entries hold canonical path, dev/ino identity, `Read`/`Write` access and `config_discovery` (default false). `stage_add` canonicalizes, records identity, rejects non-directories and network filesystems (macOS/BSD `statfs` `f_fstypename` nfs/smbfs/afpfs/webdav via existing `libc` dep; Linux `f_type` magic), and lists hook/MCP/skill/instruction files without loading them. `commit(staged, expected_revision, trust_config)` rechecks identity and revision; any mismatch is `Conflict` and leaves roots unchanged. `inherit(parent, child, subset)` copies only a subset, never widening access. `roots_allow` returns `None` for sessions without roots.
+- `execution_guard.rs`: explicit file-tool paths outside the working dir are denied when `roots_allow` returns `Some(false)`; sessions without roots are unchanged.
+- `policy/mod.rs`: `mod roots;` only. Ownership records added for both new files.
+
+Tests:
+- `scripts/dev_cargo.sh test --locked -p jcode-app-core --lib policy::roots`: 7 passed, 0 failed.
+- `scripts/dev_cargo.sh test --locked -p jcode-app-core --lib tool::policy`: 30 passed, 0 failed.
+
+Limits:
+- Network detection test uses the fstype classifier; no real network mount is exercised. Off Unix there is no dev/ino, so swap detection is unavailable there.
+- Registry is in-memory, not persisted across restarts. No TUI `/add-dir` (phase 10). Trust of listed config files is a separate decision not implemented here.
+- Root must regenerate the inventory ledger for `roots.rs`, `roots_tests.rs`, `execution_guard.rs`.
+
+## P03-03 plan approval (2026-12-01, policy-p03-03-approval lane)
+
+What changed:
+- New `tool/policy/approval.rs`: per-session lifecycle normal -> planning -> approval_pending -> executing on top of the existing `session_execution_mode` Planning state (not duplicated). `enter_planning` sets Planning before the next admission. `propose` bumps a monotonic plan version, stores the sha256 digest of the plan text and the policy revision. `approve(session, version, digest, scope, actor, expected_session_revision)` checks version, digest, session revision and policy revision; on match it issues the scoped grants through `GrantStore::issue` (first production caller; one-use or session lifetime per scope) with the host-supplied human actor, then moves to executing. Any mismatch returns a typed stale/conflict `ApprovalOutcome` and issues nothing. `finish` (finish or cancel) revokes the plan's grants.
+- New `tool/policy/approval_tests.rs`; `mod approval;` in `policy/mod.rs`; ownership records in `architecture/policy-guard-ownership.json`.
+
+Tests:
+- `scripts/dev_cargo.sh test --locked -p jcode-app-core --lib tool::policy::approval`: 4 passed, 0 failed (old plan card cannot approve new plan; policy change invalidates pending approval; approval issues exactly the scoped grants and the guard admits the call once; cancel revokes grants).
+- `scripts/dev_cargo.sh test --locked -p jcode-app-core --lib tool::policy`: 30 passed, 0 failed.
+- Tests use a temp JCODE_HOME under `storage::lock_test_env()` with `HookEnv::install`.
+
+Limits:
+- Approval state is in-memory; a restart drops pending/executing state (issued session grants persist in the store until revoked or expired).
+- No TUI/CLI/protocol wiring (phase 10); no production caller of `propose`/`approve` yet.
+- Root must regenerate the inventory ledger for `approval.rs` and `approval_tests.rs`.

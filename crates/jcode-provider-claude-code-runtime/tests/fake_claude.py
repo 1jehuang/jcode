@@ -292,7 +292,8 @@ def turn(msg):
               "message": {"id": "msg_mcp1", "role": "assistant", "content": [
                   {"type": "tool_use", "id": "toolu_m", "name": f"mcp__jcode__{name}", "input": {"text": "MCPOK"}}]}})
         rid = control_request({"subtype": "mcp_message", "server_name": "jcode",
-                               "message": {"method": "tools/call", "params": {"name": name, "arguments": {"text": "MCPOK"}},
+                               "message": {"method": "tools/call", "params": {"name": name, "arguments": {"text": "MCPOK"},
+                                                                         "_meta": {"claudecode/toolUseId": "toolu_m"}},
                                            "jsonrpc": "2.0", "id": 2}})
         resp = wait_response(rid)
         if resp is None:

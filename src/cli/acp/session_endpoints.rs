@@ -35,15 +35,19 @@ impl AcpRuntime {
         match self.create_new_session(cwd, mcp_servers).await {
             Ok(session) => {
                 let session_id = session.session_id.clone();
+                let planning = permission::enable_tool_approval(&session).await;
+                session.ui_state.lock().await.planning_mode = planning;
                 let state = session.ui_state.lock().await.clone();
+                let session = Arc::new(session);
                 self.sessions
                     .lock()
                     .await
-                    .insert(session_id.clone(), Arc::new(session));
+                    .insert(session_id.clone(), Arc::clone(&session));
                 let mut result = json!({"sessionId":session_id});
                 insert_session_configuration(&mut result, &state);
                 self.write_result(id, result).await?;
                 self.write_available_commands(&session_id).await?;
+                self.spawn_idle_events(session);
             }
             Err(error) => {
                 self.write_error_value(
@@ -73,6 +77,12 @@ impl AcpRuntime {
                 return Ok(());
             }
         };
+        // A swarm worker is never attached; see replay_swarm_worker.
+        if self.is_reported_worker(&session_id).await {
+            return self
+                .replay_swarm_worker(id, session_id, replay_history)
+                .await;
+        }
         let cwd = match cwd_from_params(&message.params) {
             Ok(value) => value,
             Err(error) => {
@@ -94,15 +104,19 @@ impl AcpRuntime {
             .await
         {
             Ok(session) => {
+                let planning = permission::enable_tool_approval(&session).await;
+                session.ui_state.lock().await.planning_mode = planning;
                 let state = session.ui_state.lock().await.clone();
+                let session = Arc::new(session);
                 self.sessions
                     .lock()
                     .await
-                    .insert(session.session_id.clone(), Arc::new(session));
+                    .insert(session.session_id.clone(), Arc::clone(&session));
                 let mut result = json!({});
                 insert_session_configuration(&mut result, &state);
                 self.write_result(id, result).await?;
                 self.write_available_commands(&session_id).await?;
+                self.spawn_idle_events(session);
             }
             Err(error) => {
                 self.write_error_value(
@@ -184,6 +198,84 @@ impl AcpRuntime {
         Ok(())
     }
 
+    /// `session/set_mode`: `plan` turns on the daemon's planning mode.
+    pub(super) async fn handle_set_mode(&self, message: JsonRpcMessage) -> Result<()> {
+        let Some(id) = message.id else {
+            return Ok(());
+        };
+        let session_id = match required_session_id(&message.params) {
+            Ok(value) => value,
+            Err(error) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, error)
+                    .await?;
+                return Ok(());
+            }
+        };
+        let planning = match message.params.get("modeId").and_then(Value::as_str) {
+            Some(MODE_DEFAULT) => false,
+            Some(MODE_PLAN) => true,
+            other => {
+                let text =
+                    format!("Unknown session mode {other:?}; use {MODE_DEFAULT} or {MODE_PLAN}");
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, text)
+                    .await?;
+                return Ok(());
+            }
+        };
+        let session = self.sessions.lock().await.get(&session_id).cloned();
+        let Some(session) = session else {
+            self.write_error_value(
+                id,
+                JSONRPC_INVALID_PARAMS,
+                format!("Unknown ACP session id: {session_id}"),
+            )
+            .await?;
+            return Ok(());
+        };
+        if session
+            .prompt_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            self.write_error_value(
+                id,
+                JSONRPC_SERVER_ERROR,
+                format!("Session {session_id} is processing a prompt; retry when it finishes"),
+            )
+            .await?;
+            return Ok(());
+        }
+        let _guard = control::PromptGuard(Arc::clone(&session));
+        let request_id = session.next_id();
+        let result = match session
+            .send(&Request::SetPlanningMode {
+                id: request_id,
+                enabled: planning,
+            })
+            .await
+        {
+            Ok(()) => wait_for_done(&session, request_id).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            self.write_error_value(
+                id,
+                JSONRPC_SERVER_ERROR,
+                format!("Failed to set session mode: {error:#}"),
+            )
+            .await?;
+            return Ok(());
+        }
+        session.ui_state.lock().await.planning_mode = planning;
+        self.write_result(id, json!({})).await?;
+        let mode = if planning { MODE_PLAN } else { MODE_DEFAULT };
+        self.write_notification(
+            "session/update",
+            json!({"sessionId":session_id,"update":{"sessionUpdate":"current_mode_update","currentModeId":mode}}),
+        )
+        .await
+    }
+
     pub(super) async fn handle_session_cancel(&self, message: JsonRpcMessage) -> Result<()> {
         let session_id = match required_session_id(&message.params) {
             Ok(value) => value,
@@ -200,10 +292,15 @@ impl AcpRuntime {
             if session.prompt_running.load(Ordering::SeqCst) {
                 session.cancel_requested.store(true, Ordering::SeqCst);
                 session.cancel_notify.notify_waiters();
-                let id = session.next_id();
-                let _ = session.send(&Request::Cancel { id }).await;
+                // A queued prompt has not reached the daemon; its own turn runs on.
+                if !session.prompt_queued.load(Ordering::SeqCst) {
+                    let id = session.next_id();
+                    let _ = session.send(&Request::Cancel { id }).await;
+                }
             }
         }
+        // After cancel_requested is set: requests registered later see it.
+        self.client.cancel_session(&session_id);
         if let Some(id) = message.id {
             self.write_result(id, json!({})).await?;
         }
@@ -228,6 +325,7 @@ impl AcpRuntime {
             let id = session.next_id();
             let _ = session.send(&Request::Cancel { id }).await;
         }
+        self.client.cancel_session(&session_id);
         self.write_result(id, json!({})).await?;
         Ok(())
     }

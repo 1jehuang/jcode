@@ -87,12 +87,23 @@ pub struct AskUserInputRequest {
         tokio::sync::oneshot::Sender<Option<Vec<jcode_message_types::ask_user::AskUserAnswer>>>,
 }
 
+/// A tool call waiting for the attached client's approval. A dropped sender
+/// means the client cannot answer, which rejects the call.
+pub struct ToolApprovalInputRequest {
+    pub request_id: String,
+    pub tool_call_id: String,
+    pub tool_name: String,
+    pub input: Value,
+    pub response_tx: tokio::sync::oneshot::Sender<bool>,
+}
+
 /// A request a tool sends to the attached interactive client.
 pub enum ClientInputRequest {
     Stdin(StdinInputRequest),
     AskUser(AskUserInputRequest),
     /// The `ask_user` call with this request id ended without an answer.
     AskUserClosed(String),
+    ToolApproval(ToolApprovalInputRequest),
 }
 
 #[derive(Clone)]

@@ -91,12 +91,14 @@ fn stale_agent_drop_cannot_remove_successor_restrictions_or_planning() {
 #[test]
 fn native_provider_rejects_restrictions_but_preserves_unconfigured_mode() {
     let session = "policy-native-owner";
-    assert!(ensure_provider_execution_supported(session, true).is_ok());
+    assert!(ensure_provider_execution_supported(session, true, false).is_ok());
     let owner = crate::tool::register_session_tool_policy(session, None, HashSet::new());
-    assert!(ensure_provider_execution_supported(session, true).is_ok());
+    assert!(ensure_provider_execution_supported(session, true, false).is_ok());
     set_session_execution_mode(session, SessionExecutionMode::Planning);
-    assert!(ensure_provider_execution_supported(session, true).is_err());
-    assert!(ensure_provider_execution_supported(session, false).is_ok());
+    assert!(ensure_provider_execution_supported(session, true, false).is_err());
+    assert!(ensure_provider_execution_supported(session, false, false).is_ok());
+    // A provider that gates its own tools in planning (Claude Code) may run.
+    assert!(ensure_provider_execution_supported(session, true, true).is_ok());
     drop(owner);
     set_session_execution_mode(session, SessionExecutionMode::Normal);
 }
@@ -136,7 +138,7 @@ async fn child_grant_can_only_attenuate_and_registry_enforces_the_ceiling() {
         session_tool_policy_allows_tool_for_test(session, "shell"),
         Some(false)
     );
-    assert!(ensure_provider_execution_supported(session, true).is_err());
+    assert!(ensure_provider_execution_supported(session, true, false).is_err());
     let successor = register_session_tool_policy(session, None, HashSet::new());
     drop(registration);
     let root = tempfile::tempdir().unwrap();

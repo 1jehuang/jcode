@@ -3,6 +3,8 @@
 //! Outbound module/file tree:
 //! crates/jcode-base/src/extension_runtime/mod.rs
 //! ├── crates/jcode-base/src/extension_runtime/manifest.rs
+//! ├── crates/jcode-base/src/extension_runtime/native.rs
+//! ├── crates/jcode-base/src/extension_runtime/native_tests.rs
 //! ├── crates/jcode-base/src/extension_runtime/publication.rs
 //! ├── crates/jcode-base/src/extension_runtime/restriction.rs
 //! ├── crates/jcode-base/src/extension_runtime/tests.rs
@@ -10,15 +12,19 @@
 //! Inbound consuming file tree:
 //! crates/jcode-base/src/extension_runtime/mod.rs
 //! ├── crates/jcode-base/src/extension_runtime/manifest.rs
+//! ├── crates/jcode-base/src/extension_runtime/native.rs
+//! ├── crates/jcode-base/src/extension_runtime/native_tests.rs
 //! ├── crates/jcode-base/src/extension_runtime/publication.rs
 //! ├── crates/jcode-base/src/extension_runtime/tests.rs
 //! └── crates/jcode-base/src/lib.rs
 
 mod manifest;
+mod native;
 mod publication;
 mod restriction;
 
 pub use manifest::{Candidate, ContributionKind, ContributionSnapshot, StageContext};
+pub use native::NativeRefresh;
 pub use publication::{
     ExtensionRuntime, Generation, InvocationCaller, PreparedActivation, RefreshFailure,
 };
@@ -29,7 +35,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
-    /// Blocks the whole refresh; the last good generation stays published.
+    /// Withholds the named source; on path "." it blocks the whole refresh.
     Blocking,
     Warning,
     Info,
@@ -91,5 +97,7 @@ impl TrustedRoots for TrustCommit {
     }
 }
 
+#[cfg(test)]
+mod native_tests;
 #[cfg(test)]
 mod tests;

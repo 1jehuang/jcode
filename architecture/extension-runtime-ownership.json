@@ -23,10 +23,12 @@
         "Diagnostic",
         "Severity",
         "TrustedRoots",
-        "TrustCommit"
+        "TrustCommit",
+        "NativeRefresh"
       ],
       "tests": [
-        "crates/jcode-base/src/extension_runtime/tests.rs"
+        "crates/jcode-base/src/extension_runtime/tests.rs",
+        "crates/jcode-base/src/extension_runtime/native_tests.rs"
       ],
       "registrations": [
         "crates/jcode-base/src/lib.rs pub mod extension_runtime"
@@ -52,6 +54,19 @@
           "usage": "runtime",
           "evidence": "mod restriction and ToolCeiling reexport",
           "relation": "module-declaration"
+        },
+        {
+          "target": "crates/jcode-base/src/extension_runtime/native.rs",
+          "kind": "declaration",
+          "usage": "runtime",
+          "evidence": "mod native and NativeRefresh reexport",
+          "relation": "module-declaration"
+        },
+        {
+          "target": "crates/jcode-base/src/extension_runtime/native_tests.rs",
+          "kind": "conditional",
+          "usage": "test",
+          "evidence": "cfg(test) mod native_tests"
         },
         {
           "target": "crates/jcode-base/src/extension_runtime/tests.rs",
@@ -149,7 +164,7 @@
       "role": "generation-swap publication and attenuated invocation preparation",
       "reusable": true,
       "purpose": "Publish whole contribution generations by atomic swap and prepare inert invocations with attenuated tool exposure.",
-      "invariants": "Readers see one whole generation; a failed or conflicting refresh retains the last good generation with diagnostics; exposed tools are a subset of the caller-supplied set.",
+      "invariants": "Readers see one whole generation; a blocked contribution is withheld alone with a diagnostic naming it, while a global blocker or an all-blocked refresh retains the last good generation; an unchanged digest set keeps the revision; exposed tools are a subset of the caller-supplied set.",
       "public_api": [
         "ExtensionRuntime",
         "Generation",
@@ -158,6 +173,7 @@
         "RefreshFailure"
       ],
       "tests": [
+        "crates/jcode-base/src/extension_runtime/native_tests.rs",
         "crates/jcode-base/src/extension_runtime/tests.rs"
       ],
       "registrations": [],
@@ -236,7 +252,7 @@
       "build_identity": "jcode-base",
       "role": "extension activation runtime fixtures",
       "reusable": false,
-      "purpose": "Exercise generation atomicity, failed-refresh retention, the trust gate, attenuation and unenforceable restriction blocking.",
+      "purpose": "Exercise generation atomicity, failed-refresh retention, native partial publication, the trust gate, attenuation and unenforceable restriction blocking.",
       "invariants": "Only disposable temp directories are written; nothing is executed and ~/.jcode is never touched.",
       "public_api": [],
       "tests": [
@@ -279,6 +295,106 @@
           "kind": "static",
           "usage": "test",
           "evidence": "threads, atomics and fixture writes"
+        }
+      ]
+    },
+    "crates/jcode-base/src/extension_runtime/native.rs": {
+      "owner": "phase04-extensions",
+      "kind": "first-party",
+      "build_identity": "jcode-base",
+      "role": "native skill refresh service over the shared SkillRegistry",
+      "reusable": true,
+      "purpose": "Refresh native SkillRegistry skills into published generations for a future app-core caller.",
+      "invariants": "A failed refresh keeps the last good generation; the revision moves only when the contribution digest set changes.",
+      "public_api": [
+        "NativeRefresh"
+      ],
+      "tests": [
+        "crates/jcode-base/src/extension_runtime/native_tests.rs"
+      ],
+      "registrations": [],
+      "outbound": [
+        {
+          "target": "crates/jcode-base/src/extension_runtime/manifest.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "Candidate::add_registry and StageContext"
+        },
+        {
+          "target": "crates/jcode-base/src/extension_runtime/publication.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "ExtensionRuntime refresh"
+        },
+        {
+          "target": "crates/jcode-base/src/extension_runtime/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "TrustedRoots port"
+        },
+        {
+          "target": "crates/jcode-base/src/skill.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "SkillRegistry::shared_snapshot"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "Arc"
+        }
+      ]
+    },
+    "crates/jcode-base/src/extension_runtime/native_tests.rs": {
+      "owner": "phase04-extensions",
+      "kind": "first-party",
+      "build_identity": "jcode-base",
+      "role": "partial publication and native refresh fixtures",
+      "reusable": false,
+      "purpose": "Exercise partial publication of blocked items and native refresh last-good and revision rules.",
+      "invariants": "Only disposable temp directories are written; nothing is executed and ~/.jcode is never touched.",
+      "public_api": [],
+      "tests": [
+        "crates/jcode-base/src/extension_runtime/native_tests.rs"
+      ],
+      "registrations": [],
+      "outbound": [
+        {
+          "target": "crates/jcode-base/src/extension_runtime/mod.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "runtime API under test"
+        },
+        {
+          "target": "crates/jcode-base/src/extension_ports.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "Scope contract"
+        },
+        {
+          "target": "crates/jcode-base/src/skill.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "SkillRegistry project overlay fixtures"
+        },
+        {
+          "target": "crates/jcode-import-core/src/staging.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "stage_import fixture plans"
+        },
+        {
+          "target": "external: tempfile",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "isolated fixture directories"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "fixture writes and Arc"
         }
       ]
     }

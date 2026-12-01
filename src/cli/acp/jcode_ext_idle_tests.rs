@@ -1,0 +1,205 @@
+//! Purpose: Exercise `_jcode/*` routes and notifications beside the between-turn reader, and steered follow-up turns.
+//! Invariants: Fixtures use private streams; the usage probe talks to a temporary socket only.
+//! Outbound module/file tree:
+//! src/cli/acp/jcode_ext_idle_tests.rs
+//! └── src/cli/acp/jcode_ext_tests.rs
+//! Inbound consuming file tree:
+//! src/cli/acp/jcode_ext_idle_tests.rs
+//! └── src/cli/acp/jcode_ext_tests.rs
+use super::*;
+
+impl Fixture {
+    /// The between-turn reader that session/new starts.
+    pub(super) fn read_between_turns(&self) {
+        self.runtime.spawn_idle_events(self.session.clone());
+    }
+}
+
+#[tokio::test]
+async fn steer_gets_its_reply_and_one_update_while_the_idle_reader_runs() {
+    let mut fx = Fixture::new(&["steer"]).await;
+    fx.read_between_turns();
+    fx.prompt_and_steer().await;
+    fx.event(json!({"type":"soft_interrupt_injected","content":"also X","point":"C","client_ids":["s1"]}))
+        .await;
+    assert_eq!(steer_update(&fx.out().await), ("injected", Some("C")));
+    fx.event(json!({"type":"done","id":1})).await;
+    assert_eq!(fx.out().await["result"]["stopReason"], "end_turn");
+    // The idle reader takes over; the delivered steer is never reported again.
+    fx.event(json!({"type":"soft_interrupt_injected","content":"also X","point":"C","client_ids":["s1"]}))
+        .await;
+    fx.event(json!({"type":"text_delta","text":"after"})).await;
+    assert_eq!(
+        fx.out().await["params"]["update"]["content"]["text"],
+        "after"
+    );
+}
+
+#[tokio::test]
+async fn steer_landing_after_its_prompt_failed_is_reported_between_turns() {
+    let mut fx = Fixture::new(&["steer"]).await;
+    fx.read_between_turns();
+    fx.prompt_and_steer().await;
+    // The prompt stops reading on a broken frame; its steer is still queued.
+    fx.events.write_all(b"not json\n").await.unwrap();
+    assert!(fx.out().await.get("error").is_some());
+    fx.event(json!({"type":"soft_interrupt_injected","content":"also X","point":"D","client_ids":["s1"]}))
+        .await;
+    assert_eq!(steer_update(&fx.out().await), ("injected", Some("D")));
+}
+
+#[tokio::test]
+async fn subagent_and_background_notes_flow_between_turns() {
+    let mut fx = Fixture::new(&["subagents", "background_tasks"]).await;
+    fx.read_between_turns();
+    let started = "**Background task started** `bg1` · `shell: sleep probe`";
+    fx.event(json!({"type":"notification","from_session":"jcode",
+        "notification_type":{"kind":"message","scope":"background"},"message":started}))
+        .await;
+    let task = fx.out().await;
+    assert_eq!(task["method"], "_jcode/background_task");
+    assert_eq!(task["params"]["taskId"], "bg1");
+
+    // Claude Code names it `Agent`; the mapper and the subagent note agree on the id.
+    fx.event(json!({"type":"tool_start","id":"toolu_7","name":"Agent"}))
+        .await;
+    let call = fx.out().await;
+    assert_eq!(call["params"]["update"]["sessionUpdate"], "tool_call");
+    assert_eq!(call["params"]["update"]["title"], "Running subagent");
+    fx.event(json!({"type":"tool_input","id":"toolu_7","delta":r#"{"description":"Explore auth","prompt":"find login"}"#}))
+        .await;
+    fx.out().await;
+    fx.event(json!({"type":"tool_exec","id":"toolu_7","name":"Agent"}))
+        .await;
+    let subagent = fx.out().await;
+    assert_eq!(subagent["method"], "_jcode/subagent");
+    assert_eq!(subagent["params"]["status"], "running");
+    assert_eq!(
+        subagent["params"]["parentToolCallId"],
+        call["params"]["update"]["toolCallId"]
+    );
+}
+
+#[test]
+fn subagent_tool_names_match_the_event_mapper_ignoring_case() {
+    let ext = SessionExt::default();
+    for name in ["task", "AGENT", "Subagent"] {
+        let id = format!("call-{name}");
+        let start = ServerEvent::ToolStart {
+            id: id.clone(),
+            name: name.into(),
+        };
+        let mut mapper = EventMapper::new("parent".into(), AcpProfile::Standard);
+        assert_eq!(mapper.map_event(start.clone())[0]["toolCallId"], id);
+        ext.observe("parent", &start);
+        let exec = ServerEvent::ToolExec {
+            id: id.clone(),
+            name: name.into(),
+        };
+        assert_eq!(ext.observe("parent", &exec)[0].2["parentToolCallId"], id);
+    }
+}
+
+#[tokio::test]
+async fn account_usage_answers_while_the_idle_reader_runs() {
+    let _env = crate::storage::lock_test_env();
+    struct RestoreSocket(Option<std::ffi::OsString>);
+    impl Drop for RestoreSocket {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(socket) => crate::env::set_var("JCODE_SOCKET", socket),
+                None => crate::env::remove_var("JCODE_SOCKET"),
+            }
+        }
+    }
+    let _restore = RestoreSocket(std::env::var_os("JCODE_SOCKET"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("usage.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    crate::env::set_var("JCODE_SOCKET", &path);
+    // A one-shot daemon connection answers; the session's own socket is not read.
+    let daemon = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut line = String::new();
+        BufReader::new(read).read_line(&mut line).await.unwrap();
+        assert!(line.contains("account_usage"), "{line}");
+        let usage = ServerEvent::AccountUsage {
+            id: 1,
+            anthropic: Vec::new(),
+            openai: Vec::new(),
+            recoveries: Vec::new(),
+            cli_accounts: vec![jcode_provider_core::cli_usage::CliAccountUsage {
+                provider: "anthropic".into(),
+                label: "Claude Code".into(),
+                exhausted: false,
+                checked_at: "2099-01-01T00:00:00Z".into(),
+                windows: Vec::new(),
+            }],
+        };
+        let reply = format!("{}\n", serde_json::to_string(&usage).unwrap());
+        write.write_all(reply.as_bytes()).await.unwrap();
+    });
+    let mut fx = Fixture::new(&["usage"]).await;
+    fx.read_between_turns();
+    fx.rpc(json!({"jsonrpc":"2.0","id":5,"method":"_jcode/account_usage","params":{}}))
+        .await;
+    let reply = fx.out().await;
+    assert_eq!(reply["id"], 5);
+    assert_eq!(reply["result"]["accounts"][0]["label"], "Claude Code");
+    daemon.await.unwrap();
+}
+
+#[tokio::test]
+async fn plan_mode_followup_turn_keeps_the_plan_reminder() {
+    let mut fx = Fixture::new(&["steer"]).await;
+    fx.session.ui_state.lock().await.planning_mode = true;
+    fx.prompt_and_steer().await;
+    fx.event(json!({"type":"done","id":1})).await;
+    let Request::CancelSoftInterrupts { id, .. } = fx.request().await else {
+        panic!("undelivered steer must be withdrawn first");
+    };
+    fx.event(
+        json!({"type":"soft_interrupts_cancelled","id":id,"cancelled":["s1"],"not_queued":[]}),
+    )
+    .await;
+    let Request::Message {
+        system_reminder, ..
+    } = fx.request().await
+    else {
+        panic!("expected the follow-up turn");
+    };
+    assert_eq!(system_reminder.as_deref(), Some(PLAN_MODE_REMINDER));
+}
+
+#[tokio::test]
+async fn steered_followup_reply_is_a_new_message() {
+    let mut fx = Fixture::new(&["steer"]).await;
+    fx.prompt_and_steer().await;
+    fx.event(json!({"type":"text_delta","text":"Step one completed."}))
+        .await;
+    let first = fx.out().await["params"]["update"]["messageId"].clone();
+    assert!(first.is_string());
+    fx.event(json!({"type":"done","id":1})).await;
+    let Request::CancelSoftInterrupts { id, .. } = fx.request().await else {
+        panic!("undelivered steer must be withdrawn first");
+    };
+    fx.event(
+        json!({"type":"soft_interrupts_cancelled","id":id,"cancelled":["s1"],"not_queued":[]}),
+    )
+    .await;
+    let Request::Message { id: followup, .. } = fx.request().await else {
+        panic!("expected the follow-up turn");
+    };
+    assert_eq!(steer_update(&fx.out().await), ("followup_turn", None));
+    fx.event(json!({"type":"text_delta","text":"All steps done."}))
+        .await;
+    let second = fx.out().await["params"]["update"]["messageId"].clone();
+    assert!(second.is_string());
+    assert_ne!(
+        first, second,
+        "T3 must not run the follow-up onto the first reply"
+    );
+    fx.event(json!({"type":"done","id":followup})).await;
+    assert_eq!(fx.out().await["result"]["stopReason"], "end_turn");
+}

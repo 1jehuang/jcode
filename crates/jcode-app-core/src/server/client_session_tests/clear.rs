@@ -21,6 +21,13 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
     crate::session_env::set_session_env(old_session_id, session_env.clone())?;
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider.clone()).await;
+    let mcp = Arc::new(RwLock::new(crate::mcp::McpManager::with_shared_pool(
+        Arc::new(crate::mcp::SharedMcpPool::new(Default::default())),
+        old_session_id.to_string(),
+    )));
+    registry
+        .install_mcp_manager_for_test(Arc::clone(&mcp))
+        .await;
     let mut session = crate::session::Session::create_with_id(old_session_id.into(), None, None);
     session.model = Some("mock".into());
     session.route_api_method = Some("claude-code:claude-fox".into());
@@ -207,6 +214,9 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
     .await;
 
     assert_ne!(client_session_id, old_session_id);
+    // The connection's MCP servers (claude-peers, amq) now push to the new
+    // session; pushes to the old one were queued where nothing read them.
+    assert_eq!(mcp.read().await.session_id(), client_session_id);
     assert_eq!(
         agent.lock().await.session_route_api_method().as_deref(),
         Some("claude-code:claude-fox"),

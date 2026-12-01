@@ -3,9 +3,11 @@
 //! Outbound module/file tree:
 //! crates/jcode-app-core/src/tool/policy/mod.rs
 //! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/tool/policy/approval.rs
 //! ├── crates/jcode-app-core/src/tool/policy/execution_guard.rs
 //! ├── crates/jcode-app-core/src/tool/policy/grant_store.rs
 //! ├── crates/jcode-app-core/src/tool/policy/management.rs
+//! ├── crates/jcode-app-core/src/tool/policy/roots.rs
 //! ├── crates/jcode-app-core/src/tool/policy/session.rs
 //! ├── crates/jcode-app-core/src/tool/policy/tests.rs
 //! ├── external: anyhow [runtime]
@@ -14,16 +16,23 @@
 //! Inbound consuming file tree:
 //! crates/jcode-app-core/src/tool/policy/mod.rs
 //! ├── crates/jcode-app-core/src/tool/mod.rs
+//! ├── crates/jcode-app-core/src/tool/policy/approval.rs
+//! ├── crates/jcode-app-core/src/tool/policy/approval_tests.rs
 //! ├── crates/jcode-app-core/src/tool/policy/execution_guard.rs
 //! ├── crates/jcode-app-core/src/tool/policy/grant_store.rs
 //! ├── crates/jcode-app-core/src/tool/policy/management.rs
 //! └── crates/jcode-app-core/src/tool/policy/tests.rs
 
+mod approval;
 mod execution_guard;
+pub(crate) use execution_guard::requires_client_approval;
 // Issue/revoke have no production caller until the approval broker lands.
 #[cfg_attr(not(test), allow(dead_code))]
 mod grant_store;
 mod management;
+// Stage/commit/inherit have no production caller until /add-dir (phase 10).
+#[cfg_attr(not(test), allow(dead_code))]
+mod roots;
 pub(crate) use management::McpManagementAction;
 mod session;
 pub(super) use session::session_tool_policy;
@@ -87,14 +96,21 @@ pub fn set_session_execution_mode(session: &str, mode: SessionExecutionMode) -> 
 
 /// Native providers can perform effects outside Registry. Until a provider has
 /// a qualified restrictive execution boundary, reject before launching it.
-pub fn ensure_provider_execution_supported(session: &str, native_effects: bool) -> Result<()> {
+/// `enforces_planning`: the provider gates its own tools in planning mode.
+pub fn ensure_provider_execution_supported(
+    session: &str,
+    native_effects: bool,
+    enforces_planning: bool,
+) -> Result<()> {
     anyhow::ensure!(
         !native_effects
-            || (session_execution_mode(session).mode == SessionExecutionMode::Normal
+            || ((enforces_planning
+                || session_execution_mode(session).mode == SessionExecutionMode::Normal)
                 && super::session_tool_policy(session).is_none_or(|p| p.allowed_tools.is_none()
                     && p.disabled_tools.is_empty()
                     && p.additional_allowlists.is_empty()
-                    && p.grant.as_ref().is_none_or(|grant| !grant.is_restrictive()))),
+                    && p.grant.as_ref().is_none_or(|grant| !grant.is_restrictive()))
+                && roots::roots_revision(session) == 0),
         "unsupported_policy_enforcement: provider-owned tools cannot enforce this session policy"
     );
     Ok(())

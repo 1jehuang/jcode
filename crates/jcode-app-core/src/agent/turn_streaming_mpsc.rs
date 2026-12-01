@@ -337,6 +337,7 @@ impl Agent {
             drop(ephemeral_signature_messages);
             let mut keepalive = stream_keepalive_ticker();
             provider.set_host_tool_executor_available(true);
+            provider.bind_tool_approval(self.tool_approval_binding());
             provider.bind_session(&self.session.id);
             provider.bind_session_context(&crate::session_env::session_launch_context(
                 &self.session.id,
@@ -1208,6 +1209,20 @@ impl Agent {
                                 pre_tokens,
                                 trigger,
                             ));
+                        } else {
+                            // A provider that compacts its own transcript (Claude Code) has
+                            // nothing for jcode to apply; tell clients it happened.
+                            let _ = event_tx.send(ServerEvent::Compaction {
+                                trigger,
+                                pre_tokens,
+                                post_tokens: None,
+                                tokens_saved: None,
+                                duration_ms: None,
+                                messages_dropped: None,
+                                messages_compacted: None,
+                                summary_chars: None,
+                                active_messages: None,
+                            });
                         }
                     }
                     StreamEvent::NativeToolCall {

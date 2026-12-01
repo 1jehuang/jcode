@@ -24,6 +24,13 @@
       ],
       "outbound": [
         {
+          "target": "crates/jcode-app-core/src/tool/policy/approval.rs",
+          "kind": "declaration",
+          "relation": "module-declaration",
+          "usage": "runtime",
+          "evidence": "mod approval"
+        },
+        {
           "target": "crates/jcode-app-core/src/tool/policy/execution_guard.rs",
           "kind": "declaration",
           "relation": "module-declaration",
@@ -80,6 +87,12 @@
           "kind": "static",
           "usage": "runtime",
           "evidence": "LazyLock RwLock HashMap mode table"
+        },
+        {
+          "evidence": "mod roots",
+          "kind": "static",
+          "target": "crates/jcode-app-core/src/tool/policy/roots.rs",
+          "usage": "runtime"
         }
       ]
     },
@@ -152,6 +165,12 @@
           "kind": "static",
           "usage": "runtime",
           "evidence": "SystemTime for grant expiry"
+        },
+        {
+          "evidence": "roots_allow for file tool paths",
+          "kind": "static",
+          "target": "crates/jcode-app-core/src/tool/policy/roots.rs",
+          "usage": "runtime"
         }
       ]
     },
@@ -725,6 +744,245 @@
           "usage": "test",
           "evidence": "HashSet, fs and scoped threads"
         }
+      ]
+    },
+    "crates/jcode-app-core/src/tool/policy/approval.rs": {
+      "owner": "phase03-policy",
+      "kind": "first-party",
+      "role": "plan approval broker",
+      "build_identity": "jcode-app-core",
+      "reusable": true,
+      "purpose": "Bind plan approval to an immutable plan version and content digest and issue the approved scoped grants through the grant store.",
+      "invariants": "A stale version, digest, session revision or policy revision issues nothing; actors come from the host, never model text; finishing or cancelling revokes the plan's grants.",
+      "public_api": [
+        "ApprovalPhase",
+        "PlanCard",
+        "ScopedCall",
+        "ApprovalScope",
+        "ApprovalOutcome",
+        "plan_digest",
+        "approval_phase",
+        "enter_planning",
+        "propose",
+        "approve",
+        "finish"
+      ],
+      "tests": [
+        "crates/jcode-app-core/src/tool/policy/approval_tests.rs"
+      ],
+      "registrations": [
+        "policy/mod.rs mod approval"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/mod.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "session_execution_mode and set_session_execution_mode"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/grant_store.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "GrantStore issue and revoke"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/execution_guard.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "grant_store_path"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/session.rs",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "session_tool_policy revision and ceiling"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/approval_tests.rs",
+          "kind": "conditional",
+          "usage": "test",
+          "evidence": "cfg(test) mod tests"
+        },
+        {
+          "target": "external: anyhow",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "approval errors"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "scoped call arguments"
+        },
+        {
+          "target": "external: sha2",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "plan digest"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "runtime",
+          "evidence": "session state map and clock"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/tool/policy/approval_tests.rs": {
+      "owner": "phase03-policy",
+      "kind": "first-party",
+      "role": "plan approval fixtures",
+      "build_identity": "jcode-app-core",
+      "reusable": false,
+      "purpose": "Prove stale plan cards and policy changes issue nothing, approval admits the approved call once, and cancel revokes plan grants.",
+      "invariants": "Tests run under the storage env lock with a temporary JCODE_HOME.",
+      "public_api": [],
+      "tests": [
+        "crates/jcode-app-core/src/tool/policy/approval_tests.rs"
+      ],
+      "registrations": [
+        "approval.rs path approval_tests.rs"
+      ],
+      "outbound": [
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/approval.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "super glob approval API"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/mod.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "session policy test helpers"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/grant_store.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "live grant inspection"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/policy/execution_guard.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "admit_session_action and grant_store_path"
+        },
+        {
+          "target": "crates/jcode-app-core/src/tool/mod.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "Registry and ToolContext"
+        },
+        {
+          "target": "crates/jcode-base/src/storage.rs",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "lock_test_env"
+        },
+        {
+          "target": "external: tempfile",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "temporary JCODE_HOME"
+        },
+        {
+          "target": "external: serde_json",
+          "kind": "macro",
+          "usage": "test",
+          "evidence": "argument fixtures"
+        },
+        {
+          "target": "external: std",
+          "kind": "static",
+          "usage": "test",
+          "evidence": "env and HashSet"
+        }
+      ]
+    },
+    "crates/jcode-app-core/src/tool/policy/roots.rs": {
+      "build_identity": "jcode-app-core",
+      "invariants": "Staging never loads or executes config; commit publishes only if identity and revision are unchanged; children only receive subsets; sessions without roots return None.",
+      "kind": "first-party",
+      "outbound": [
+        {
+          "evidence": "cfg(test) mod tests",
+          "kind": "conditional",
+          "target": "crates/jcode-app-core/src/tool/policy/roots_tests.rs",
+          "usage": "test"
+        },
+        {
+          "evidence": "statfs filesystem type probe",
+          "kind": "conditional",
+          "target": "external: libc",
+          "usage": "runtime"
+        },
+        {
+          "evidence": "canonicalize, metadata identity and process-local registry",
+          "kind": "static",
+          "target": "external: std",
+          "usage": "runtime"
+        }
+      ],
+      "owner": "phase03-policy",
+      "public_api": [
+        "RootAccess",
+        "RootEntry",
+        "StagedRoot",
+        "RootError",
+        "stage_add",
+        "commit",
+        "inherit",
+        "roots_allow",
+        "roots_revision",
+        "session_roots"
+      ],
+      "purpose": "Hold per-session, revisioned access roots and admit their changes through an inert two-step stage/commit transaction.",
+      "registrations": [
+        "policy/mod.rs mod roots"
+      ],
+      "reusable": true,
+      "role": "session access roots registry",
+      "tests": [
+        "crates/jcode-app-core/src/tool/policy/roots_tests.rs"
+      ]
+    },
+    "crates/jcode-app-core/src/tool/policy/roots_tests.rs": {
+      "build_identity": "jcode-app-core",
+      "invariants": "Tests use only tempfile directories and unique session ids.",
+      "kind": "first-party",
+      "outbound": [
+        {
+          "evidence": "super glob roots API",
+          "kind": "static",
+          "target": "crates/jcode-app-core/src/tool/policy/roots.rs",
+          "usage": "test"
+        },
+        {
+          "evidence": "isolated root directories",
+          "kind": "static",
+          "target": "external: tempfile",
+          "usage": "test"
+        },
+        {
+          "evidence": "fs and symlink fixtures",
+          "kind": "static",
+          "target": "external: std",
+          "usage": "test"
+        }
+      ],
+      "owner": "phase03-policy",
+      "public_api": [],
+      "purpose": "Prove symlink identity, stage/commit conflicts, network rejection, access separation, inert config and scoped inheritance of access roots.",
+      "registrations": [
+        "roots.rs path roots_tests.rs"
+      ],
+      "reusable": false,
+      "role": "access roots fixtures",
+      "tests": [
+        "crates/jcode-app-core/src/tool/policy/roots_tests.rs"
       ]
     }
   }

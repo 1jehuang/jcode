@@ -102,6 +102,8 @@ fn request_with_refresh(id: u64, tx: mpsc::UnboundedSender<ServerEvent>, force: 
             anthropic: snapshot.anthropic,
             openai: snapshot.openai,
             recoveries: crate::usage::confirmed_available_accounts(),
+            // In-memory, so read on every request rather than cached with the poll.
+            cli_accounts: jcode_provider_core::cli_usage::cli_account_usage(),
         });
     });
 }

@@ -85,6 +85,8 @@ impl Drop for PromptGuard {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
         self.0.cancel_requested.store(false, Ordering::SeqCst);
+        self.0.prompt_queued.store(false, Ordering::SeqCst);
         self.0.prompt_running.store(false, Ordering::SeqCst);
+        self.0.reader_handoff.notify_waiters();
     }
 }
