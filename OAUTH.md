@@ -399,12 +399,15 @@ If jcode finds matching API keys in trusted OpenCode/pi auth files, it can reuse
 
 ## Experimental CLI Providers
 
-J-Code also supports experimental CLI-backed providers, plus Antigravity with native OAuth login:
+J-Code also includes experimental provider integrations. For Antigravity, use
+the official-agent ACP delegation tool described below, not the legacy native
+OAuth model provider:
 - `--provider cursor`
 - `--provider copilot`
-- `--provider antigravity`
+- `--provider antigravity` (legacy direct API provider, not used by the ACP tool)
 
-Cursor uses jcode's native HTTPS transport. Copilot uses GitHub device-flow auth. Antigravity login/auth storage is handled natively by jcode.
+Cursor uses jcode's native HTTPS transport. Copilot uses GitHub device-flow auth.
+The Antigravity ACP tool leaves authentication to the official `agy` runtime.
 
 ### Cursor
 - Login: `jcode login --provider cursor`
@@ -434,25 +437,38 @@ Cursor uses jcode's native HTTPS transport. Copilot uses GitHub device-flow auth
   - `JCODE_COPILOT_CLI_PATH` (optional override for CLI path)
   - `JCODE_COPILOT_MODEL` (default: `claude-sonnet-4`)
 
-### Antigravity
-- Login: `jcode login --provider antigravity` (native Google OAuth flow; does **not** require Antigravity to be installed)
-  - Headless / SSH: `jcode login --provider antigravity --no-browser`
-  - Scriptable remote flow: `jcode login --provider antigravity --print-auth-url`, then later complete with `--callback-url`
-- Tokens: `~/.jcode/antigravity_oauth.json`
-- Credential discovery order:
-  1. native jcode tokens at `~/.jcode/antigravity_oauth.json`
-  2. trusted OpenCode/pi OAuth entries when present
-- Runtime:
-  - jcode authenticates directly and stores/refreshes Antigravity OAuth tokens itself
-  - the provider transport still shells out to the Antigravity CLI for completions if you choose `--provider antigravity`
-- Env vars:
-  - `JCODE_ANTIGRAVITY_CLIENT_ID` (optional override for OAuth client id)
-  - `JCODE_ANTIGRAVITY_CLIENT_SECRET` (optional override for OAuth client secret)
-  - `JCODE_ANTIGRAVITY_VERSION` (optional override for Antigravity request fingerprint/version)
-  - `JCODE_ANTIGRAVITY_CLI_PATH` (default: `antigravity`, runtime only)
-  - `JCODE_ANTIGRAVITY_MODEL` (default: `default`)
-  - `JCODE_ANTIGRAVITY_PROMPT_FLAG` (default: `-p`)
-  - `JCODE_ANTIGRAVITY_MODEL_FLAG` (default: `--model`)
+### Antigravity (official agent via ACP)
+
+Use the `antigravity` tool to delegate a complete task to the **unmodified
+Antigravity agent** through `agy acp`. This is not a model-provider transport:
+Antigravity runs its own agent loop, tools, permissions, settings, and login.
+Jcode does not extract or forward its OAuth tokens, inject Jcode tools, or use
+its harness as a raw-model proxy.
+
+Setup:
+1. Install the official Antigravity CLI using Google's installation instructions.
+2. Run `agy acp --help` to verify ACP support.
+3. Sign in using an interactive `agy` session or `agy acp --login` outside Jcode.
+4. Ask Jcode to delegate a task to Antigravity. On deferred-tool providers,
+   load `antigravity` with `load_tools` first.
+
+Tool input: `prompt` (a complete task), optional `timeout_secs` (1–3600,
+default 600). Each invocation creates a fresh ACP session in Jcode's current
+working directory. Only task output is returned, not Jcode tool calls. The
+agent can modify files according to its existing Antigravity settings.
+Permission requests are declined, never automatically approved. Configure
+permissions in the official runtime if needed. Cancellation and timeout stop
+the subprocess, but do not roll back changes it already made.
+
+The legacy `--provider antigravity` and native Google OAuth implementation
+remain separate from this tool. **Do not use that legacy provider for this
+integration.** Google prohibits using Antigravity credentials outside its
+runtime or repurposing the harness as an inference backend. Existing tokens
+are not migrated or deleted. Installing ACP does not lift an account suspension.
+
+Official documentation:
+- https://antigravity.google/docs/cli/acp/
+- https://antigravity.google/terms
 
 ## Google / Gmail OAuth
 

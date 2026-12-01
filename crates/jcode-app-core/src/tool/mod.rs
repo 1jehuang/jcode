@@ -2,6 +2,8 @@ pub(crate) const BACKGROUND_WAIT_GUIDANCE: &str = "While this task runs, try to 
 
 mod agentgrep;
 pub mod ambient;
+mod antigravity;
+mod antigravity_acp_transport;
 mod apply_patch;
 mod bash;
 mod batch;
@@ -493,6 +495,9 @@ impl Registry {
                 "apply_patch",
                 apply_patch::ApplyPatchTool::new,
             );
+            Self::insert_tool_timed(&mut m, &mut timings, "antigravity", || {
+                antigravity::AntigravityTool
+            });
             Self::insert_tool_timed(&mut m, &mut timings, "bash", bash::BashTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "browser", browser::BrowserTool::new);
             Self::insert_tool_timed(

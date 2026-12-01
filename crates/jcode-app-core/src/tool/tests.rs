@@ -82,6 +82,19 @@ async fn register_empty_mcp_tools(registry: &Registry, working_dir: &std::path::
 }
 
 #[tokio::test]
+async fn antigravity_acp_tool_is_registered() {
+    let skills = Arc::new(RwLock::new(SkillRegistry::default()));
+    let tools = Registry::base_tools(&skills);
+    let tool = tools.get("antigravity").expect("ACP delegation tool");
+    assert!(tool.description().contains("agy acp"));
+    assert!(load_tools::is_rarely_used(tool.name()));
+    assert_eq!(
+        tool.parameters_schema()["required"],
+        serde_json::json!(["prompt"])
+    );
+}
+
+#[tokio::test]
 async fn maintainer_feedback_tool_is_registered() {
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;

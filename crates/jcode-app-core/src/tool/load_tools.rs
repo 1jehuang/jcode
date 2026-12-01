@@ -23,6 +23,7 @@ pub(crate) const LOAD_TOOLS_NAME: &str = "load_tools";
 /// eager too: when it is hidden the model reads `SKILL.md` through `bash`,
 /// whose output cap silently drops the tail of a large skill.
 pub(crate) const RARELY_USED_TOOLS: &[&str] = &[
+    "antigravity",
     "browser",
     "calendar",
     "conversation_search",
