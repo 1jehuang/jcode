@@ -1744,7 +1744,8 @@ mod tests {
         let req = format!("GET /{}", "A".repeat(MAX_REQUEST_LINE_BYTES));
         let resp = raw_http_call_unterminated(gw.addr(), req.as_bytes()).await;
         assert!(
-            resp.contains("431 Request Header Fields Too Large"),
+            resp.contains("431 Request Header Fields Too Large")
+                && resp.contains("request line too long"),
             "{resp}"
         );
 
@@ -1754,7 +1755,8 @@ mod tests {
         );
         let resp = raw_http_call_unterminated(gw.addr(), req.as_bytes()).await;
         assert!(
-            resp.contains("431 Request Header Fields Too Large"),
+            resp.contains("431 Request Header Fields Too Large")
+                && resp.contains("header line too long"),
             "{resp}"
         );
     }
