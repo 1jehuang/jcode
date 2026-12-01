@@ -2,6 +2,10 @@ use super::*;
 use ratatui::{Terminal, backend::TestBackend};
 
 /// Keep pinning deterministic without modifying the developer's config.
+///
+/// Takes the render-state lock here, inside the env lock, so callers cannot
+/// invert the canonical env-before-render order and ABBA-deadlock against
+/// idle-animation tests holding the env lock.
 fn with_pinned_todos_config(f: impl FnOnce()) {
     // Always acquire environment before render state. App construction under
     // with_temp_jcode_home takes these locks in this same order.
@@ -212,10 +216,7 @@ fn sync_wait_ratio_renders_below_todos_and_never_wraps() {
         state.pinned_todos_payload = None;
         let (lines, _) = viewport::pinned_todo_band_lines(&state, 100, 24);
         assert_eq!(lines.len(), 1);
-        assert_eq!(
-            lines[0].spans[1].style.fg,
-            Some(Color::Yellow)
-        );
+        assert_eq!(lines[0].spans[1].style.fg, Some(Color::Yellow));
 
         state.sync_wait_ratio_row.as_mut().unwrap().severity =
             crate::tui::sync_wait_ratio::Severity::High;
