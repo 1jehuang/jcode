@@ -4,6 +4,7 @@ import {
   JcodeClient,
   HarnessError,
   NdjsonDecoder,
+  NdjsonDecodeError,
   unixSocketTransport,
 } from "../dist/index.js";
 import { startMockHarness } from "./mock-harness.ts";
@@ -43,6 +44,66 @@ test("ndjson decoder keeps byte and string chunks in order", () => {
   assert.deepEqual(decoder.push(Buffer.concat([Buffer.from('{"text":"'), Buffer.from([0xe4])])), []);
   assert.deepEqual(decoder.push('!"}\n'), [{ text: "\uFFFD!" }]);
   assert.deepEqual(decoder.push(Buffer.from('{"text":"好"}\n')), [{ text: "好" }]);
+});
+
+test("ndjson decoder keeps frames decoded before a malformed line", () => {
+  const decoder = new NdjsonDecoder();
+  assert.throws(
+    () => decoder.push('{"v":1,"ev":"pong"}\nnot json\n'),
+    (error: unknown) => {
+      assert.ok(error instanceof NdjsonDecodeError);
+      assert.deepEqual(error.frames, [{ v: 1, ev: "pong" }]);
+      assert.match(error.message, /invalid NDJSON frame/);
+      return true;
+    },
+  );
+});
+
+test("a JSON null frame is a protocol error instead of an uncaught exception", async () => {
+  const server = await startMockHarness();
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  const errors: HarnessError[] = [];
+  client.on("error", (error: HarnessError) => errors.push(error));
+  try {
+    const pending = client.listSessions();
+    const rejected = assert.rejects(
+      pending,
+      (error: unknown) => error instanceof HarnessError
+        && error.code === "protocol_error"
+        && /expected a JSON object frame, got null/.test(error.message),
+    );
+    server.broadcast(null);
+    await rejected;
+    await waitFor(() => errors.length === 1);
+    assert.equal(errors[0]!.code, "protocol_error");
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test("frames before a malformed line in one chunk survive the protocol error", async () => {
+  const server = await startMockHarness();
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  const events: string[] = [];
+  const errors: HarnessError[] = [];
+  client.on("event", (frame: { ev: string }) => events.push(frame.ev));
+  client.on("error", (error: HarnessError) => errors.push(error));
+  try {
+    const pending = client.listSessions();
+    const rejected = assert.rejects(
+      pending,
+      (error: unknown) => error instanceof HarnessError && error.code === "protocol_error",
+    );
+    server.broadcastRaw('{"v":1,"ev":"pong"}\nnot json\n');
+    await rejected;
+    assert.deepEqual(events, ["pong"]);
+    await waitFor(() => errors.length === 1);
+    assert.equal(errors[0]!.code, "protocol_error");
+  } finally {
+    await client.close();
+    await server.close();
+  }
 });
 
 test("handshake records server identity and capabilities", async () => {

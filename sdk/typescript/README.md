@@ -339,7 +339,9 @@ Per-kind listeners work too: `client.on("token_usage", handler)`.
 
 Protocol `error` frames arrive on the `harness_error` channel, not `error`.
 Node treats an unlistened `error` event as a fatal throw, so the plain channel
-is reserved for transport faults.
+is reserved for transport and framing faults. A malformed frame emits
+`protocol_error` there and closes the connection; pending requests reject
+rather than waiting for a reply that the desynchronized stream cannot deliver.
 
 ### All-session events
 
@@ -592,6 +594,7 @@ try {
 | `disconnected` | The socket closed or a write failed while work was in flight. | Reconnect. Retry only idempotent reads, or first verify whether a mutating request took effect. |
 | `timeout` | No correlated reply arrived within `requestTimeoutMs` (30 seconds by default). | Check daemon health and raise the timeout for legitimately slow requests. Treat outcome as unknown before repeating mutations. |
 | `unexpected_reply` | A reply was valid protocol data but not the event kind required by that SDK method. | Upgrade both sides and report the server/client versions with the error. |
+| `protocol_error` | The peer sent a frame that is not valid protocol data: malformed NDJSON, `null`, or another non-object JSON value. | Treat the connection as corrupt and reconnect. Compare versions and report the frame shape if it recurs. |
 | `unknown_request` | The bridge does not implement that request tag. | Upgrade jcode, or stop using that newer SDK method with this bridge. |
 | `unknown_session` | The session no longer exists, is not available to this instance, or the connection is not attached where attachment is required. | Refresh `listSessions()`, use the right private/shared instance, and attach when the method requires it. |
 | `invalid_request` | Arguments or current state violate the operation's contract (for example an invalid model, retry count, path, or compaction request). | Correct the caller input. The message contains the rejected constraint; do not blindly retry. |
