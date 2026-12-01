@@ -103,6 +103,9 @@ fn main() -> Result<()> {
 }
 
 fn run_main() -> Result<()> {
+    // SAFETY: first thing this process runs. No other thread reads the
+    // environment yet (on Windows the real main thread only waits for this one).
+    unsafe { jcode::cli::startup::drop_pane_identity_if_serving() };
     // Capture the launch target before runtime setup, provider awaits or an
     // updater can repoint the channel symlink this process started through.
     let _ = jcode::server::pin_running_binary();

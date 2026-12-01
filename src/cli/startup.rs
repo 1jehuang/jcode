@@ -15,6 +15,28 @@ fn sync_output_style_from_config() {
     crate::output_style::set_emoji_enabled(crate::config::config().display.emoji);
 }
 
+/// Whether `argv` starts the agent server.
+fn is_serve_invocation(argv: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
+    Args::try_parse_from(argv).is_ok_and(|args| matches!(args.command, Some(Command::Serve { .. })))
+}
+
+/// Drop the agent identity of the pane this server was started from. The
+/// server is shared by every pane's client and a client respawns it within
+/// a second of its exit, so without this every session's tools spoke as that
+/// one pane's agent (1.12.2026: the docs lane acted as booking after a clear).
+///
+/// # Safety
+///
+/// Call before any other thread exists: it changes the process environment.
+pub unsafe fn drop_pane_identity_if_serving() {
+    if is_serve_invocation(std::env::args_os()) {
+        for key in crate::terminal_launch::AGENT_IDENTITY_ENV_VARS {
+            // SAFETY: the caller guarantees no other thread can read the env.
+            unsafe { std::env::remove_var(key) };
+        }
+    }
+}
+
 pub async fn run() -> Result<()> {
     // Parse once, before startup side effects. Invalid arguments and --help
     // must not harden credential files or create configuration/telemetry state.
@@ -578,6 +600,43 @@ mod tests {
 
     fn parse_args(argv: &[&str]) -> Args {
         Args::parse_from(argv)
+    }
+
+    /// Only a server drops the pane's agent identity at startup: a client in
+    /// a pane keeps it, and so does a message that merely says "serve".
+    #[test]
+    fn only_the_server_drops_the_pane_identity() {
+        // Rendering --help for this Args overflows the default 2 MiB test stack.
+        std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(serve_invocations_are_told_apart)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn serve_invocations_are_told_apart() {
+        let serves = |argv: &[&str]| is_serve_invocation(argv.iter().map(Into::into));
+        assert!(serves(&["jcode", "serve"]));
+        assert!(serves(&["jcode", "--provider", "claude", "serve"]));
+        assert!(serves(&[
+            "jcode",
+            "--no-update",
+            "serve",
+            "--socket",
+            "/tmp/j.sock"
+        ]));
+        assert!(serves(&[
+            "jcode",
+            "serve",
+            "--temporary-server",
+            "--owner-pid",
+            "7"
+        ]));
+        assert!(!serves(&["jcode"]));
+        assert!(!serves(&["jcode", "--resume", "session_fox_1"]));
+        assert!(!serves(&["jcode", "run", "serve"]));
+        assert!(!serves(&["jcode", "--help"]));
     }
 
     #[test]
