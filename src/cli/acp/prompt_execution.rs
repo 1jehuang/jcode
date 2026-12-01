@@ -137,6 +137,8 @@ impl AcpRuntime {
                 break;
             }
             outcome.observe(&event, prompt_id);
+            // Turn ends and provider calls are handled below, not mapped.
+            mapper.observe_boundary(&event);
             match event {
                 ServerEvent::Ack { .. } | ServerEvent::Done { .. } => {}
                 ServerEvent::Interrupted

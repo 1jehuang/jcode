@@ -1,4 +1,4 @@
-//! Purpose: Exercise `_jcode/*` routes and notifications while the between-turn reader owns the daemon socket.
+//! Purpose: Exercise `_jcode/*` routes and notifications beside the between-turn reader, and steered follow-up turns.
 //! Invariants: Fixtures use private streams; the usage probe talks to a temporary socket only.
 //! Outbound module/file tree:
 //! src/cli/acp/jcode_ext_idle_tests.rs
@@ -170,4 +170,36 @@ async fn plan_mode_followup_turn_keeps_the_plan_reminder() {
         panic!("expected the follow-up turn");
     };
     assert_eq!(system_reminder.as_deref(), Some(PLAN_MODE_REMINDER));
+}
+
+#[tokio::test]
+async fn steered_followup_reply_is_a_new_message() {
+    let mut fx = Fixture::new(&["steer"]).await;
+    fx.prompt_and_steer().await;
+    fx.event(json!({"type":"text_delta","text":"Step one completed."}))
+        .await;
+    let first = fx.out().await["params"]["update"]["messageId"].clone();
+    assert!(first.is_string());
+    fx.event(json!({"type":"done","id":1})).await;
+    let Request::CancelSoftInterrupts { id, .. } = fx.request().await else {
+        panic!("undelivered steer must be withdrawn first");
+    };
+    fx.event(
+        json!({"type":"soft_interrupts_cancelled","id":id,"cancelled":["s1"],"not_queued":[]}),
+    )
+    .await;
+    let Request::Message { id: followup, .. } = fx.request().await else {
+        panic!("expected the follow-up turn");
+    };
+    assert_eq!(steer_update(&fx.out().await), ("followup_turn", None));
+    fx.event(json!({"type":"text_delta","text":"All steps done."}))
+        .await;
+    let second = fx.out().await["params"]["update"]["messageId"].clone();
+    assert!(second.is_string());
+    assert_ne!(
+        first, second,
+        "T3 must not run the follow-up onto the first reply"
+    );
+    fx.event(json!({"type":"done","id":followup})).await;
+    assert_eq!(fx.out().await["result"]["stopReason"], "end_turn");
 }

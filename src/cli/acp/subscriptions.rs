@@ -168,7 +168,9 @@ impl AcpRuntime {
             } else {
                 "agent_message_chunk"
             };
-            self.write_notification("session/update",json!({"sessionId":id,"update":{"sessionUpdate":kind,"content":{"type":"text","text":message.content}}})).await?;
+            // One messageId per message, so consecutive replies stay apart.
+            let message_id = crate::id::new_id("msg");
+            self.write_notification("session/update",json!({"sessionId":id,"update":{"sessionUpdate":kind,"messageId":message_id,"content":{"type":"text","text":message.content}}})).await?;
         }
         Ok(())
     }

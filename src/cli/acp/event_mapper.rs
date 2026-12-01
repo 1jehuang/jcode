@@ -14,6 +14,8 @@ pub(super) struct EventMapper {
     profile: AcpProfile,
     current_tool_id: Option<String>,
     tool_inputs: HashMap<String, String>,
+    /// ACP `messageId` of the model response being streamed; see `observe_boundary`.
+    message_id: Option<String>,
 }
 impl EventMapper {
     pub(super) fn new(session_id: String, profile: AcpProfile) -> Self {
@@ -22,20 +24,51 @@ impl EventMapper {
             profile,
             current_tool_id: None,
             tool_inputs: HashMap::new(),
+            message_id: None,
         }
     }
+    /// A model response ends at a tool call, a new provider call, a retry, an
+    /// injected steer or the end of a turn. The next text or thought then gets
+    /// a new ACP `messageId`, so clients start a new message instead of
+    /// running the reply on from the last one. Thought and text of one
+    /// response share the id; T3 keeps a segment per kind and id.
+    pub(super) fn observe_boundary(&mut self, event: &ServerEvent) {
+        if matches!(
+            event,
+            ServerEvent::ToolStart { .. }
+                | ServerEvent::KvCacheRequest { .. }
+                | ServerEvent::RetryRollback { .. }
+                | ServerEvent::MessageEnd { .. }
+                | ServerEvent::SoftInterruptInjected { .. }
+                | ServerEvent::Done { .. }
+                | ServerEvent::Error { .. }
+                | ServerEvent::TurnStopped { .. }
+                | ServerEvent::Interrupted
+        ) {
+            self.message_id = None;
+        }
+    }
+    fn with_message_id(&mut self, mut chunk: Value) -> Value {
+        let id = self
+            .message_id
+            .get_or_insert_with(|| crate::id::new_id("msg"));
+        chunk["messageId"] = json!(id);
+        chunk
+    }
     pub(super) fn map_event(&mut self, event: ServerEvent) -> Vec<Value> {
-        match super::super::commands::unwrap_turn_event(event) {
+        let event = super::super::commands::unwrap_turn_event(event);
+        self.observe_boundary(&event);
+        match event {
             ServerEvent::TextDelta { text } | ServerEvent::TextReplace { text } => {
-                vec![agent_message_chunk(text)]
+                vec![self.with_message_id(agent_message_chunk(text))]
             }
             ServerEvent::TextSuffixReplace { new_text, .. } => {
-                vec![agent_message_chunk(format!("\n{new_text}"))]
+                vec![self.with_message_id(agent_message_chunk(format!("\n{new_text}")))]
             }
             ServerEvent::ReasoningDelta { text } if !text.is_empty() => {
-                vec![
+                vec![self.with_message_id(
                     json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":text}}),
-                ]
+                )]
             }
             ServerEvent::Todos { payload, .. } => serde_json::from_str::<Value>(&payload)
                 .ok()

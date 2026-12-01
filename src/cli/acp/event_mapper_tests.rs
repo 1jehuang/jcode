@@ -45,10 +45,13 @@ fn acp_tool_kind_and_title_cover_claude_code_names() {
 #[test]
 fn event_mapper_streams_reasoning_as_thought_chunks() {
     let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+    let mut thought = mapper.map_event(ServerEvent::ReasoningDelta {
+        text: "weighing options".to_string(),
+    });
+    assert!(thought[0]["messageId"].as_str().is_some());
+    thought[0].as_object_mut().unwrap().remove("messageId");
     assert_eq!(
-        mapper.map_event(ServerEvent::ReasoningDelta {
-            text: "weighing options".to_string(),
-        }),
+        thought,
         vec![json!({
             "sessionUpdate": "agent_thought_chunk",
             "content": {"type": "text", "text": "weighing options"},
@@ -259,4 +262,42 @@ fn event_mapper_sends_diffs_and_locations_for_file_tools() {
     assert_eq!(bash[0]["kind"], "execute");
     assert_eq!(bash[0]["rawInput"]["command"], "ls -la");
     assert!(bash[0].get("locations").is_none());
+}
+
+#[test]
+fn each_model_response_gets_its_own_message_id() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+    let text = |text: &str| ServerEvent::TextDelta { text: text.into() };
+    let id = |updates: Vec<Value>| updates[0]["messageId"].as_str().unwrap().to_string();
+    let thought = id(mapper.map_event(ServerEvent::ReasoningDelta {
+        text: "Checking".into(),
+    }));
+    let first = id(mapper.map_event(text("Step one")));
+    assert_eq!(thought, first, "thought and text of one response share it");
+    assert_eq!(id(mapper.map_event(text(" continued"))), first);
+    mapper.map_event(ServerEvent::ToolStart {
+        id: "t1".into(),
+        name: "bash".into(),
+    });
+    let after_tool = id(mapper.map_event(text("All steps done.")));
+    assert_ne!(
+        after_tool, first,
+        "the reply after a tool call is a new message"
+    );
+
+    let boundaries: Vec<ServerEvent> = [
+        json!({"type":"done","id":1}),
+        json!({"type":"message_end","stop_reason":"end_turn"}),
+        json!({"type":"soft_interrupt_injected","content":"also X","point":"D","client_ids":["s1"]}),
+        json!({"type":"interrupted"}),
+        json!({"type":"error","id":1,"message":"boom"}),
+    ]
+    .into_iter()
+    .map(|event| serde_json::from_value(event).unwrap())
+    .collect();
+    for boundary in boundaries {
+        let before = id(mapper.map_event(text("a")));
+        mapper.observe_boundary(&boundary);
+        assert_ne!(id(mapper.map_event(text("b"))), before, "{boundary:?}");
+    }
 }

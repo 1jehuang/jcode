@@ -30,10 +30,20 @@ fn mapper_preserves_explicit_wrapped_text_and_tool_events() {
             name: "read".into(),
         },
     ] {
-        let plain =
-            EventMapper::new("session".into(), AcpProfile::Standard).map_event(event.clone());
-        let wrapped = EventMapper::new("session".into(), AcpProfile::Standard)
-            .map_event(envelope(envelope(event)));
+        // Each mapper mints its own messageId; compare everything else.
+        let without_message_id = |mut updates: Vec<Value>| {
+            for update in &mut updates {
+                update.as_object_mut().unwrap().remove("messageId");
+            }
+            updates
+        };
+        let plain = without_message_id(
+            EventMapper::new("session".into(), AcpProfile::Standard).map_event(event.clone()),
+        );
+        let wrapped = without_message_id(
+            EventMapper::new("session".into(), AcpProfile::Standard)
+                .map_event(envelope(envelope(event))),
+        );
         assert!(!plain.is_empty());
         assert_eq!(wrapped, plain);
     }
