@@ -94,6 +94,9 @@ struct Observer {
     tools: HashMap<String, (String, String)>,
     /// Last subagent record sent per swarm member, to send only changes.
     members: HashMap<String, Value>,
+    /// Claude Code agents launched in the background: agentId -> (call id, tool name).
+    /// They finish as a background task with the same id.
+    background_agents: HashMap<String, (String, String)>,
 }
 
 /// One notification: the extension that gates it, its method and params.
@@ -141,6 +144,15 @@ impl SessionExt {
                 let Some((name, _)) = observer.tools.remove(id) else {
                     return vec![];
                 };
+                // A background launch only acknowledges the start; the agent keeps running.
+                if error.is_none()
+                    && let Some(agent) = async_agent_id(output)
+                {
+                    observer
+                        .background_agents
+                        .insert(agent.to_owned(), (id.clone(), name));
+                    return vec![];
+                }
                 let status = if error.is_some() {
                     "failed"
                 } else {
@@ -171,12 +183,45 @@ impl SessionExt {
                     })
                 })
                 .collect(),
-            ServerEvent::Notification { message, .. } => background_task(session_id, message)
-                .map(|params| vec![(BACKGROUND_TASKS, "_jcode/background_task", params)])
-                .unwrap_or_default(),
+            ServerEvent::Notification { message, .. } => {
+                let Some(task) = background_task(session_id, message) else {
+                    return vec![];
+                };
+                let mut notes = Vec::new();
+                let status = task["status"].as_str().unwrap_or_default();
+                if matches!(status, "completed" | "failed")
+                    && let Some((call, name)) = task["taskId"]
+                        .as_str()
+                        .and_then(|agent| observer.background_agents.remove(agent))
+                {
+                    let mut params = json!({"sessionId":session_id,"subagentId":call,
+                        "source":"tool","toolName":name,"parentToolCallId":call,"status":status});
+                    if let Some(preview) = task["outputPreview"].as_str() {
+                        params["result"] = json!(subagent_report(preview));
+                    }
+                    if let Some(failure) = task["failureSummary"].as_str() {
+                        params["error"] = json!(failure);
+                    }
+                    notes.push((SUBAGENTS, "_jcode/subagent", params));
+                }
+                notes.push((BACKGROUND_TASKS, "_jcode/background_task", task));
+                notes
+            }
             _ => vec![],
         }
     }
+}
+
+/// The agentId in Claude Code's acknowledgement of an `Agent` launched in the
+/// background ("Async agent launched successfully. ... agentId: <id> ...").
+fn async_agent_id(output: &str) -> Option<&str> {
+    if !output.starts_with("Async agent launched successfully.") {
+        return None;
+    }
+    output
+        .lines()
+        .find_map(|line| line.strip_prefix("agentId: "))
+        .and_then(|rest| rest.split_whitespace().next())
 }
 
 /// The subagent's own report from a Claude Code `Agent`/`Task` result. Claude

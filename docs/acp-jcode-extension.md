@@ -218,7 +218,11 @@ When it is sent:
   The daemon's 5-second status refresh is not forwarded unless something
   changed.
 - **`tool`:** `running` when the tool call starts executing (its input is
-  complete), then `completed` or `failed` when it ends.
+  complete), then `completed` or `failed` when it ends. A Claude Code `Agent`
+  launched in the background ends its tool call with only a launch
+  acknowledgement; it stays `running` until its background task (section 3,
+  kind `subagent`, `taskId` = Claude Code's agentId) finishes, and then
+  `result` is that task's output preview.
 
 Status mapping for `swarm`:
 

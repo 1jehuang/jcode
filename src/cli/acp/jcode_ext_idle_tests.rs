@@ -1,4 +1,4 @@
-//! Purpose: Exercise `_jcode/*` routes and notifications beside the between-turn reader, steered follow-up turns and subagent reports.
+//! Purpose: Exercise `_jcode/*` routes and notifications beside the between-turn reader, steered follow-ups and subagent reports.
 //! Invariants: Fixtures use private streams; the usage probe talks to a temporary socket only.
 //! Outbound module/file tree:
 //! src/cli/acp/jcode_ext_idle_tests.rs
@@ -259,4 +259,69 @@ fn subagent_result_is_the_report_without_claude_code_framing() {
         assert_eq!(done[0].2["status"], "completed");
         assert_eq!(done[0].2["result"], expected);
     }
+}
+
+#[test]
+fn background_claude_code_agent_completes_from_its_background_task() {
+    use crate::bus::{BackgroundTaskCompleted, BackgroundTaskStatus};
+    let ext = SessionExt::default();
+    let call = |name: &str| ServerEvent::ToolStart {
+        id: "toolu_bg".into(),
+        name: name.into(),
+    };
+    ext.observe("parent", &call("Agent"));
+    let started = ext.observe(
+        "parent",
+        &ServerEvent::ToolExec {
+            id: "toolu_bg".into(),
+            name: "Agent".into(),
+        },
+    );
+    assert_eq!(started[0].2["status"], "running");
+    // Claude Code only acknowledges the launch: the subagent is still running.
+    let ack = "Async agent launched successfully. (This tool result is internal metadata.)\n\
+               agentId: a415aa30f4f86241b (internal ID - do not mention to user.)\n\
+               The agent is working in the background.";
+    let done = ext.observe(
+        "parent",
+        &ServerEvent::ToolDone {
+            id: "toolu_bg".into(),
+            name: "Agent".into(),
+            output: ack.into(),
+            error: None,
+        },
+    );
+    assert!(done.is_empty(), "{done:?}");
+    let finished =
+        crate::message::format_background_task_notification_markdown(&BackgroundTaskCompleted {
+            task_id: "a415aa30f4f86241b".into(),
+            tool_name: "subagent".into(),
+            display_name: Some("subagent: Reply with SUBAGENT_OK".into()),
+            session_id: "parent".into(),
+            status: BackgroundTaskStatus::Completed,
+            exit_code: None,
+            output_preview: "SUBAGENT_OK".into(),
+            output_file: "/tmp/agent.output".into(),
+            duration_secs: 1.0,
+            notify: true,
+            wake: true,
+        });
+    let notes = ext.observe("parent", &notification(finished));
+    let subagent = notes
+        .iter()
+        .find(|note| note.1 == "_jcode/subagent")
+        .expect("the subagent completes with its background task");
+    assert_eq!(
+        (
+            &subagent.2["subagentId"],
+            &subagent.2["status"],
+            &subagent.2["result"]
+        ),
+        (
+            &json!("toolu_bg"),
+            &json!("completed"),
+            &json!("SUBAGENT_OK")
+        )
+    );
+    assert!(notes.iter().any(|note| note.1 == "_jcode/background_task"));
 }
