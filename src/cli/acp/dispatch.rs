@@ -48,6 +48,14 @@ impl AcpRuntime {
                     }
                 });
             }
+            "session/set_mode" => {
+                let runtime = self.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = runtime.handle_set_mode(message).await {
+                        crate::logging::warn(&format!("ACP mode output failed: {error:#}"));
+                    }
+                });
+            }
             "session/set_model" | "session/set_reasoning_effort" => {
                 let runtime = self.clone();
                 let model = method == "session/set_model";

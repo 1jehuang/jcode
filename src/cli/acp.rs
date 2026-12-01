@@ -39,6 +39,7 @@ mod event_mapper;
 use event_mapper::EventMapper;
 pub(crate) use event_mapper::tool_kind;
 mod output;
+mod permission;
 #[path = "acp/dispatch.rs"]
 mod rpc_dispatch;
 use rpc_dispatch::initialize_result;
@@ -168,6 +169,8 @@ struct DaemonSession {
     reader_handoff: tokio::sync::Notify,
     /// Held by the between-turn reader while it reads; see `daemon_events`.
     idle_reader: Mutex<()>,
+    /// Tools the user allowed for the rest of this session.
+    always_allowed: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 #[derive(Clone, Debug, Default)]
 struct SessionUiState {
@@ -177,6 +180,8 @@ struct SessionUiState {
     available_model_routes: Vec<crate::provider::ModelRoute>,
     selected_route: Option<crate::provider::RouteSelection>,
     reasoning_effort: Option<String>,
+    /// The daemon's planning mode: the ACP `plan` session mode.
+    planning_mode: bool,
 }
 #[derive(Clone)]
 struct AcpRuntime {
@@ -187,6 +192,7 @@ struct AcpRuntime {
     model: Option<String>,
     provider_profile: Option<String>,
     client: Arc<ClientRpc>,
+    client_requests: Arc<permission::ClientRequests>,
 }
 impl AcpRuntime {
     fn new(
@@ -203,6 +209,7 @@ impl AcpRuntime {
             model,
             provider_profile,
             client: Arc::default(),
+            client_requests: Default::default(),
         }
     }
     async fn run(self) -> Result<()> {
@@ -213,7 +220,11 @@ impl AcpRuntime {
             if reader.read_line(&mut line).await? == 0 {
                 return Ok(());
             }
-            if line.trim().is_empty() || self.route_client_response(&line) {
+            // Permission responses carry numeric ids; ask_user's carry "jcode-N".
+            if line.trim().is_empty()
+                || self.complete_client_request(&line)
+                || self.route_client_response(&line)
+            {
                 continue;
             }
             let message = match JsonRpcMessage::parse(&line) {
@@ -263,6 +274,8 @@ mod control_edge_tests;
 mod control_tests;
 #[cfg(test)]
 mod event_mapper_tests;
+#[cfg(test)]
+mod mode_permission_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

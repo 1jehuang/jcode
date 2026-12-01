@@ -54,6 +54,8 @@ pub struct TurnRequest<'a> {
     pub turn_uuid: String,
     pub tools: &'a [ToolDefinition],
     pub permission_mode: &'a str,
+    /// Asks the attached client about native tools the CLI did not pre-approve.
+    pub approver: Option<jcode_provider_core::ToolApprover>,
     pub login_hint: String,
     pub out: &'a mpsc::Sender<Result<StreamEvent>>,
     pub results: &'a mut mpsc::Receiver<NativeToolResult>,
@@ -69,6 +71,7 @@ pub async fn drive_turn(req: TurnRequest<'_>) -> TurnOutcome {
         turn_uuid,
         tools,
         permission_mode,
+        approver,
         login_hint,
         out,
         results,
@@ -142,7 +145,8 @@ pub async fn drive_turn(req: TurnRequest<'_>) -> TurnOutcome {
                     continue;
                 }
                 if line.get("type").and_then(Value::as_str) == Some("control_request") {
-                    let events = handle_control(child, &line, tools, permission_mode, &mut pending_tools).await;
+                    let approval = approver.as_ref().map(|approver| (approver, out));
+                    let events = handle_control(child, &line, tools, permission_mode, approval, &mut pending_tools).await;
                     if !emit_all(out, events, &mut native_history).await {
                         break TurnEnd::Cancelled;
                     }
@@ -217,11 +221,17 @@ async fn emit_all(
 }
 
 /// Answer one CLI -> host control request. Returns events for the consumer.
+/// `approval` is the client approver and the turn's consumer, whose closing
+/// rejects a pending approval.
 async fn handle_control(
     child: &Arc<ChildHandle>,
     line: &Value,
     tools: &[ToolDefinition],
     permission_mode: &str,
+    approval: Option<(
+        &jcode_provider_core::ToolApprover,
+        &mpsc::Sender<Result<StreamEvent>>,
+    )>,
     pending_tools: &mut HashMap<String, Value>,
 ) -> Vec<StreamEvent> {
     let request_id = line
@@ -239,8 +249,22 @@ async fn handle_control(
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
-            let decision =
+            let mut decision =
                 control::decide_permission_with_tools(permission_mode, tool_name, &input, tools);
+            if let Some((approver, out)) = approval
+                && decision.reason == control::APPROVAL_UNAVAILABLE
+            {
+                let tool_call_id = request
+                    .get("tool_use_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&request_id)
+                    .to_string();
+                let allowed = tokio::select! {
+                    allowed = approver(tool_call_id, tool_name.to_string(), input.clone()) => allowed,
+                    _ = out.closed() => false,
+                };
+                decision = control::client_decision(allowed, &input);
+            }
             jcode_base::logging::info(&format!(
                 "Claude Code permission: {tool_name} -> {} ({})",
                 if decision.allow { "allow" } else { "deny" },
@@ -359,9 +383,15 @@ async fn interrupt(
                                 ))
                                 .await;
                         } else {
-                            let _ =
-                                handle_control(child, &line, &[], permission_mode, &mut ignored)
-                                    .await;
+                            let _ = handle_control(
+                                child,
+                                &line,
+                                &[],
+                                permission_mode,
+                                None,
+                                &mut ignored,
+                            )
+                            .await;
                         }
                     }
                     _ => {}

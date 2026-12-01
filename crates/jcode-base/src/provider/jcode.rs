@@ -299,6 +299,14 @@ impl Provider for JcodeProvider {
         self.inner.bind_session_context(context)
     }
 
+    fn bind_tool_approval(&self, binding: jcode_provider_core::ToolApprovalBinding) {
+        self.inner.bind_tool_approval(binding)
+    }
+
+    fn enforces_planning_mode(&self) -> bool {
+        self.inner.enforces_planning_mode()
+    }
+
     fn drain_startup_notices(&self) -> Vec<String> {
         self.inner.drain_startup_notices()
     }

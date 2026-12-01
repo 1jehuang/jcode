@@ -229,6 +229,8 @@ pub struct ClaudeCodeProvider {
     host_tool_executor: Arc<AtomicBool>,
     /// Client MCP servers and tool env of the jcode session served.
     session_context: Arc<StdMutex<jcode_provider_core::SessionLaunchContext>>,
+    /// Planning and client approval for native tools of the session served.
+    tool_approval: Arc<StdMutex<jcode_provider_core::ToolApprovalBinding>>,
 }
 
 impl Default for ClaudeCodeProvider {
@@ -245,7 +247,27 @@ fn write<T>(lock: &RwLock<T>, value: T) {
     *lock.write().unwrap_or_else(|p| p.into_inner()) = value;
 }
 
+/// The CLI permission mode a session binding requires, overriding the
+/// configured one: `plan` while planning, `default` (ask) when a client
+/// answers approval prompts.
+fn approval_permission_mode(
+    binding: &jcode_provider_core::ToolApprovalBinding,
+) -> Option<&'static str> {
+    if binding.planning {
+        Some("plan")
+    } else {
+        binding.approver.is_some().then_some("default")
+    }
+}
+
 impl ClaudeCodeProvider {
+    fn tool_approval_binding(&self) -> jcode_provider_core::ToolApprovalBinding {
+        self.tool_approval
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
     /// Provider configured from `[provider.claude_code]`.
     pub fn new() -> Self {
         Self {
@@ -281,6 +303,7 @@ impl ClaudeCodeProvider {
             jcode_session: Default::default(),
             host_tool_executor: Arc::new(AtomicBool::new(false)),
             session_context: Default::default(),
+            tool_approval: Default::default(),
         }
     }
 
@@ -469,8 +492,10 @@ impl ClaudeCodeProvider {
             .as_deref()
             .map(settings::parse_launch_args)
             .unwrap_or_default();
-        let permission_mode =
-            settings::effective_permission_mode(&settings.permission_mode, &launch_args);
+        let permission_mode = approval_permission_mode(&self.tool_approval_binding())
+            .unwrap_or_else(|| {
+                settings::effective_permission_mode(&settings.permission_mode, &launch_args)
+            });
         let session_context = self
             .session_context
             .lock()
@@ -605,6 +630,7 @@ impl ClaudeCodeProvider {
             jcode_session: Default::default(),
             host_tool_executor: Arc::new(AtomicBool::new(false)),
             session_context: Default::default(),
+            tool_approval: Default::default(),
         }
     }
 }
@@ -820,6 +846,14 @@ impl Provider for ClaudeCodeProvider {
             .unwrap_or_else(|p| p.into_inner()) = context.clone();
     }
 
+    fn bind_tool_approval(&self, binding: jcode_provider_core::ToolApprovalBinding) {
+        *self.tool_approval.lock().unwrap_or_else(|p| p.into_inner()) = binding;
+    }
+
+    fn enforces_planning_mode(&self) -> bool {
+        true
+    }
+
     async fn complete_simple(&self, prompt_text: &str, system: &str) -> Result<String> {
         self.complete_simple_with_usage(prompt_text, system)
             .await
@@ -943,6 +977,7 @@ impl ClaudeCodeProvider {
             jcode_session: self.jcode_session.clone(),
             host_tool_executor: self.host_tool_executor.clone(),
             session_context: self.session_context.clone(),
+            tool_approval: self.tool_approval.clone(),
         }
     }
 }

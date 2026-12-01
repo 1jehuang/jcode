@@ -25,7 +25,7 @@ pub mod selection;
 pub mod service_tier;
 pub use native_tool::{NativeToolResult, NativeToolResultPayload, NativeToolResultSender};
 mod session_launch;
-pub use session_launch::SessionLaunchContext;
+pub use session_launch::{SessionLaunchContext, ToolApprovalBinding, ToolApprover};
 mod simple_completion;
 pub use simple_completion::collect_simple_completion;
 pub mod transport;
@@ -629,6 +629,15 @@ pub trait Provider: Send + Sync {
     /// each turn. Only providers that run their own tool processes (Claude
     /// Code) use it; the default ignores it.
     fn bind_session_context(&self, _context: &SessionLaunchContext) {}
+
+    /// Approval and planning state for tools the provider runs itself, before
+    /// each turn. Providers whose tools all run through jcode ignore it.
+    fn bind_tool_approval(&self, _binding: ToolApprovalBinding) {}
+
+    /// Whether the provider enforces planning mode on the tools it runs itself.
+    fn enforces_planning_mode(&self) -> bool {
+        false
+    }
 
     /// Get a sender for native tool results (if the provider supports it).
     fn native_result_sender(&self) -> Option<NativeToolResultSender> {

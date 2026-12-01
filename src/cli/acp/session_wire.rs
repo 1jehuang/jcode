@@ -40,6 +40,7 @@ impl DaemonSession {
             active_skill: Mutex::new(None),
             reader_handoff: tokio::sync::Notify::new(),
             idle_reader: Mutex::new(()),
+            always_allowed: Default::default(),
         }
     }
 

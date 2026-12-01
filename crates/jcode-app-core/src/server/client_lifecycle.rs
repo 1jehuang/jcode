@@ -622,6 +622,10 @@ pub(super) async fn handle_client(
     // Set by Subscribe. Another client's turn can still route here, so a
     // client that cannot render questions answers "no interactive user".
     let supports_ask_user = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Set by SetToolApproval: the session this client approves tool calls for.
+    let tool_approvals: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let mut tool_approval_session: Option<String> = None;
 
     // Subscribe to bus events so we can forward ModelsUpdated to this client
     // (e.g. when Copilot finishes async init after the initial History was sent)
@@ -639,6 +643,7 @@ pub(super) async fn handle_client(
         let stdin_responses = stdin_responses.clone();
         let ask_user_responses = ask_user_responses.clone();
         let supports_ask_user = supports_ask_user.clone();
+        let tool_approvals = tool_approvals.clone();
         let tool_call_id = String::new();
         tokio::spawn(async move {
             while let Some(req) = stdin_req_rx.recv().await {
@@ -670,6 +675,19 @@ pub(super) async fn handle_client(
                             request_id: req.request_id,
                             tool_call_id: req.tool_call_id,
                             questions: req.questions,
+                        });
+                    }
+                    // Only reaches the connection that routed approvals here.
+                    crate::tool::ClientInputRequest::ToolApproval(req) => {
+                        tool_approvals
+                            .lock()
+                            .await
+                            .insert(req.request_id.clone(), req.response_tx);
+                        let _ = client_event_tx.send(ServerEvent::ToolApproval {
+                            request_id: req.request_id,
+                            tool_call_id: req.tool_call_id,
+                            tool_name: req.tool_name,
+                            input: req.input,
                         });
                     }
                     crate::tool::ClientInputRequest::AskUserClosed(request_id) => {
@@ -2575,6 +2593,27 @@ server_resumes: false,
                     .await;
             }
 
+            Request::SetToolApproval { id, enabled } => {
+                if let Some(session) = tool_approval_session.take() {
+                    crate::tool::client_approval::unroute(&session, &stdin_req_tx);
+                    tool_approvals.lock().await.clear();
+                }
+                if enabled {
+                    crate::tool::client_approval::route(&client_session_id, stdin_req_tx.clone());
+                    tool_approval_session = Some(client_session_id.clone());
+                }
+                let planning_mode = crate::tool::policy::session_execution_mode(&client_session_id).mode
+                    == crate::tool::policy::SessionExecutionMode::Planning;
+                let _ = client_event_tx.send(ServerEvent::ToolApprovalState { id, planning_mode });
+            }
+
+            Request::ToolApprovalResponse { id, request_id, allow } => {
+                if let Some(tx) = tool_approvals.lock().await.remove(&request_id) {
+                    let _ = tx.send(allow);
+                }
+                let _ = client_event_tx.send(ServerEvent::Done { id });
+            }
+
             Request::AskUserResponse {
                 id,
                 request_id,
@@ -3674,6 +3713,10 @@ server_resumes: false,
     // which may wait on the Agent that the asking turn still holds.
     supports_ask_user.store(false, std::sync::atomic::Ordering::Relaxed);
     ask_user_responses.lock().await.clear();
+    if let Some(session) = tool_approval_session.take() {
+        crate::tool::client_approval::unroute(&session, &stdin_req_tx);
+    }
+    tool_approvals.lock().await.clear();
 
     super::client_disconnect_cleanup::record_transport_closed(
         &client_session_id,
@@ -3752,6 +3795,7 @@ server_resumes: false,
         stdin_responses.lock().await.clear();
         // The forwarder may have registered one more question before it stopped.
         ask_user_responses.lock().await.clear();
+        tool_approvals.lock().await.clear();
         if let Some(handle) = processing_task.take() {
             crate::logging::info(&format!(
                 "Retaining disconnected turn for session {}",
