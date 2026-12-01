@@ -65,6 +65,7 @@ fn subscribe(target: &str) -> Request {
         continue_on_disconnect: false,
         terminal_env: vec![],
         client_name: None,
+        mcp_servers: Default::default(),
     }
 }
 

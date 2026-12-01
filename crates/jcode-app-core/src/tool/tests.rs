@@ -1920,3 +1920,6 @@ mod additional_base_tools_do_not_expose_invalid_reporting_tool;
 
 #[path = "touched_path_tests.rs"]
 mod touched_path_tests;
+
+#[path = "session_mcp_tests.rs"]
+mod session_mcp_tests;
