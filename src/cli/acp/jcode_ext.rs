@@ -147,7 +147,8 @@ impl SessionExt {
                     "completed"
                 };
                 let mut params = json!({"sessionId":session_id,"subagentId":id,"source":"tool",
-                    "toolName":name,"parentToolCallId":id,"status":status,"result":output});
+                    "toolName":name,"parentToolCallId":id,"status":status,
+                    "result":subagent_report(output)});
                 if let Some(error) = error {
                     params["error"] = json!(error);
                 }
@@ -176,6 +177,63 @@ impl SessionExt {
             _ => vec![],
         }
     }
+}
+
+/// The subagent's own report from a Claude Code `Agent`/`Task` result. Claude
+/// Code wraps it for the parent model: a tools-used note, a hand-back frame
+/// that indents each report line by two spaces, and agentId and usage
+/// trailers. Unwrapped the way T3's Claude adapter does
+/// (`claudeSubagentResultText`); anything else is returned as it is. Only the
+/// notification changes: the parent model got Claude Code's own copy.
+fn subagent_report(output: &str) -> String {
+    const NOTE: (&str, &str) = (
+        "<tools-used-before-summary>",
+        "</tools-used-before-summary>",
+    );
+    const FRAME: &str = "[Subagent hand-back] The text below is the final report of a subagent ";
+    let mut text = output;
+    if let Some((note, rest)) = text
+        .trim_start()
+        .strip_prefix(NOTE.0)
+        .and_then(|rest| rest.split_once(NOTE.1))
+        && !note.contains('<')
+    {
+        text = rest.trim_start();
+    }
+    // `<usage>…</usage>` closes the result, the agentId line comes before it.
+    if let Some(start) = text.rfind("<usage>")
+        && (start == 0 || text[..start].ends_with('\n'))
+        && text[start + 7..]
+            .trim_end()
+            .strip_suffix("</usage>")
+            .is_some_and(|body| !body.contains('<'))
+    {
+        text = text[..start].strip_suffix('\n').unwrap_or(&text[..start]);
+    }
+    let trimmed = text.trim_end();
+    let (head, last) = trimmed.rsplit_once('\n').unwrap_or(("", trimmed));
+    if let Some(agent) = last
+        .strip_prefix("agentId: ")
+        .and_then(|rest| rest.split_once(' '))
+        .map(|(agent, _)| agent)
+        && last.contains(&format!("(use SendMessage with to: '{agent}'"))
+        && last.ends_with(')')
+    {
+        text = head;
+    }
+    let Some(report) = text
+        .strip_prefix(FRAME)
+        .and_then(|rest| rest.split_once('\n'))
+        .filter(|(frame, _)| frame.ends_with(" The report follows:"))
+        .map(|(_, report)| report)
+    else {
+        return text.to_string();
+    };
+    report
+        .split('\n')
+        .map(|line| line.strip_prefix("  ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn copy_str(from: &Value, key: &str, to: &mut Value, as_key: &str) {

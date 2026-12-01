@@ -201,7 +201,7 @@ create the child thread on first sight, and update it after that.
 | `prompt`          | string | `tool` only, on the first update. The prompt given to the subagent. |
 | `agentType`       | string | `tool` only. The `subagent_type` input. |
 | `progress`        | string | `swarm`, while running or idle. Current detail line. |
-| `result`          | string | Terminal states. `tool`: the tool output. `swarm`: the member's final detail line. |
+| `result`          | string | Terminal states. `tool`: the subagent's own report. For Claude Code's `Agent`/`Task`, jcode removes the wrapping Claude Code adds for the parent model (tools-used note, `[Subagent hand-back]` frame and indent, `agentId` and `<usage>` trailers), as T3's Claude adapter does. `swarm`: the member's final detail line. |
 | `error`           | string | `tool`, when the call failed. |
 | `model`, `provider` | string | When known. |
 | `role`            | string | `swarm` only: `agent` or `coordinator`. |
