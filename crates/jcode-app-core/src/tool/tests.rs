@@ -624,6 +624,9 @@ async fn tool_descriptions_stay_under_token_cap() {
     // applet carries the whole view-node vocabulary inline, since the model has
     // no other way to learn which node types and props the host renders.
     // codemode documents its sandbox API.
+    // macos_computer_use keeps the live-machine safety guidance (act only on
+    // the requested task; prefer background AX/scripting) and the discover
+    // routing always-on; its schema_is_compact test bounds the total size.
     const EXEMPT: &[&str] = &[
         "integration_tools",
         "swarm",
@@ -632,6 +635,7 @@ async fn tool_descriptions_stay_under_token_cap() {
         "todo",
         "applet",
         "codemode",
+        "macos_computer_use",
     ];
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
@@ -698,6 +702,9 @@ async fn tool_parameter_descriptions_stay_under_token_cap() {
     // The todo pause fields carry the rules for when an agent may stop
     // working, which live on the fields because the tool description is one
     // sentence. Each is stated once (on add), not per route.
+    // macos_computer_use action lists the common actions and defers the rest
+    // to discover (progressive disclosure); element documents the handle
+    // format the AX actions share.
     const EXEMPT: &[(&str, &str)] = &[
         (
             "todo",
@@ -714,6 +721,8 @@ async fn tool_parameter_descriptions_stay_under_token_cap() {
         ("todo", "$.properties.phases"),
         ("applet", "$.properties.placement"),
         ("desktop_selfdev", "$.properties.action"),
+        ("macos_computer_use", "$.properties.action"),
+        ("macos_computer_use", "$.properties.element"),
     ];
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
