@@ -2251,7 +2251,10 @@ fn list_sessions_uses_live_connected_working_dir_for_unpersisted_empty_session()
         .find(|session| session.session_id == "session_mosquito_live_empty")
         .expect("connected unpersisted session must appear in list_sessions");
     assert!(live.user_connected);
-    assert_eq!(live.working_dir.as_deref(), Some("/workspace/jcode-desktop"));
+    assert_eq!(
+        live.working_dir.as_deref(),
+        Some("/workspace/jcode-desktop")
+    );
 }
 
 #[test]

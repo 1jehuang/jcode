@@ -2,8 +2,8 @@ pub mod account_picker;
 pub(crate) mod app;
 pub mod jarvis;
 pub mod justrust_status;
-pub mod sync_wait_ratio;
 pub(crate) mod screen_context;
+pub mod sync_wait_ratio;
 
 #[derive(Clone)]
 pub struct ContextSnapshot {
@@ -897,6 +897,11 @@ pub trait TuiState {
     /// the list also depends on mutable session state. Defaults to a no-op for
     /// impls that do not cache.
     fn advance_command_suggestions_epoch(&self) {}
+
+    /// Absolute paths of confirmed @file references. Used for chip rendering.
+    fn file_chips(&self) -> &[std::path::PathBuf] {
+        &[]
+    }
     fn command_suggestion_selected(&self) -> usize {
         0
     }
