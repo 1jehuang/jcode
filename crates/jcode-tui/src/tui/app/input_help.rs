@@ -190,7 +190,9 @@ impl App {
             "subscribe" | "hosted" => {
                 "/hosted\nUse Jcode hosted models without a subscription: choose a monthly spending limit, receive milestone warnings without throttling, and pay in progressively larger tranches. Sign in once with /login jcode.\n\n/hosted status\nShow usage and your current spending limit.\n\n/subscribe\nCompatibility alias for /hosted."
             }
-            "id" => "/id\nShow server name, client/session name, session ID, and version details, and copy them to your clipboard.",
+            "id" => {
+                "/id\nShow server name, client/session name, session ID, and version details, and copy them to your clipboard."
+            }
             "version" => "/version\nShow jcode version/build details.",
             "changelog" => "/changelog\nShow recent changes embedded in this build.",
             "quit" => "/quit\nExit jcode.",
@@ -202,6 +204,9 @@ impl App {
             }
             "compact-notifications" => {
                 "/compact-notifications\nShow whether swarm/file-activity notifications are compact.\n\n/compact-notifications on\nCollapse file-activity notifications to a single line (path · summary), dropping the intent and diff preview.\n\n/compact-notifications off\nRestore the full multi-line notification cards."
+            }
+            "settings" => {
+                "/settings\nShow current settings: decision chooser, decision timeout, with saved defaults and active env overrides.\n\n/settings decisions on|off\nEnable or disable the ask_user decision chooser. When off, ask_user never blocks and the agent asks in plain text.\n\n/settings decision-timeout <secs>\nHow long ask_user waits before auto-picking the first option. 0 waits forever."
             }
             "show-agentgrep-output" => {
                 "/show-agentgrep-output\nShow whether full agentgrep search output renders inline in the transcript.\n\n/show-agentgrep-output on\nRender the full agentgrep search results inline beneath each agentgrep call instead of just the one-line summary.\n\n/show-agentgrep-output off\nShow only the compact one-line agentgrep summary."

@@ -22,6 +22,7 @@ fn context() -> ToolContext {
         tool_call_id: "test".into(),
         working_dir: None,
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: super::super::ToolExecutionMode::Direct,
     }
@@ -300,10 +301,19 @@ async fn resuming_or_adding_work_in_goal_clears_stale_cannot_complete() {
     .await
     .unwrap();
     let goals = load_goals(SESSION).unwrap();
-    let resolution = goals.iter().find(|g| g.group.as_deref() == Some("resolution")).unwrap();
-    let acceptance = goals.iter().find(|g| g.group.as_deref() == Some("acceptance")).unwrap();
+    let resolution = goals
+        .iter()
+        .find(|g| g.group.as_deref() == Some("resolution"))
+        .unwrap();
+    let acceptance = goals
+        .iter()
+        .find(|g| g.group.as_deref() == Some("acceptance"))
+        .unwrap();
     assert!(resolution.cannot_complete.is_none());
-    assert_eq!(acceptance.cannot_complete.as_deref(), Some("Nothing to publish yet"));
+    assert_eq!(
+        acceptance.cannot_complete.as_deref(),
+        Some("Nothing to publish yet")
+    );
 
     // Adding a new open todo in `acceptance` clears `acceptance`'s stale `cannot_complete`.
     tool.execute(
@@ -317,7 +327,10 @@ async fn resuming_or_adding_work_in_goal_clears_stale_cannot_complete() {
     .await
     .unwrap();
     let goals = load_goals(SESSION).unwrap();
-    let acceptance = goals.iter().find(|g| g.group.as_deref() == Some("acceptance")).unwrap();
+    let acceptance = goals
+        .iter()
+        .find(|g| g.group.as_deref() == Some("acceptance"))
+        .unwrap();
     assert!(acceptance.cannot_complete.is_none());
 }
 
