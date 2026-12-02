@@ -243,10 +243,13 @@ pub fn fetch_latest_release_blocking() -> Result<GitHubRelease> {
 mod update_preview;
 #[path = "update_stable.rs"]
 mod update_stable;
+#[path = "update_termux.rs"]
+mod update_termux;
 pub use update_preview::{check_for_update_with_channel_blocking, fetch_latest_preview_blocking};
 use update_preview::{
     is_prerelease_tag, prepare_preview_update_blocking, prepare_stable_update_blocking,
 };
+use update_termux::{patch_termux_interpreter_if_needed, running_on_termux};
 
 fn github_api_request(
     client: &reqwest::blocking::Client,
@@ -689,16 +692,6 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
 /// long, so they use the prebuilt linux-aarch64 release instead.
 fn main_source_build_allowed() -> bool {
     !running_on_termux() && has_cargo()
-}
-
-fn running_on_termux() -> bool {
-    let termux_version = std::env::var("TERMUX_VERSION").ok();
-    let prefix = std::env::var("PREFIX").ok();
-    is_termux_env(
-        termux_version.as_deref(),
-        prefix.as_deref(),
-        Path::new(TERMUX_PREFIX).is_dir(),
-    )
 }
 
 /// Check if cargo is available on the system
@@ -1146,70 +1139,6 @@ pub fn download_and_install_blocking_with_progress(
 
     Ok(versioned_path)
 }
-
-const TERMUX_PREFIX: &str = "/data/data/com.termux/files/usr";
-
-/// Termux detection matching scripts/install.sh.
-fn is_termux_env(
-    termux_version: Option<&str>,
-    prefix: Option<&str>,
-    prefix_dir_exists: bool,
-) -> bool {
-    termux_version.is_some_and(|v| !v.is_empty())
-        || prefix == Some(TERMUX_PREFIX)
-        || prefix_dir_exists
-}
-
-/// Termux glibc loader path for the given arch, if supported.
-fn termux_glibc_interpreter(os: &str, arch: &str) -> Option<String> {
-    if os != "linux" {
-        return None;
-    }
-    let loader = match arch {
-        "aarch64" | "arm64" => "ld-linux-aarch64.so.1",
-        "x86_64" => "ld-linux-x86-64.so.2",
-        _ => return None,
-    };
-    Some(format!("{TERMUX_PREFIX}/glibc/lib/{loader}"))
-}
-
-fn patch_termux_interpreter_if_needed(binary: &Path) -> Result<()> {
-    if !running_on_termux() {
-        return Ok(());
-    }
-    let Some(interpreter) = termux_glibc_interpreter(std::env::consts::OS, std::env::consts::ARCH)
-    else {
-        return Ok(());
-    };
-    if !Path::new(&interpreter).exists() {
-        anyhow::bail!(
-            "Termux detected but glibc loader {interpreter} is missing; run 'pkg install glibc' and retry the update"
-        );
-    }
-    let status = std::process::Command::new("patchelf")
-        .arg("--set-interpreter")
-        .arg(&interpreter)
-        .arg(binary)
-        .status();
-    match status {
-        Ok(s) if s.success() => {
-            crate::logging::info(&format!(
-                "update: patched Termux glibc ELF interpreter: {interpreter}"
-            ));
-            Ok(())
-        }
-        Ok(s) => anyhow::bail!(
-            "Failed to patch jcode ELF interpreter for Termux glibc (patchelf exited with {s}); update not applied"
-        ),
-        Err(e) => anyhow::bail!(
-            "Termux detected but patchelf could not be run ({e}); run 'pkg install patchelf' and retry the update"
-        ),
-    }
-}
-
-#[cfg(test)]
-#[path = "update_termux_tests.rs"]
-mod termux_tests;
 
 pub fn check_and_maybe_update(auto_install: bool) -> UpdateCheckResult {
     use crate::bus::{Bus, BusEvent, UpdateStatus};
