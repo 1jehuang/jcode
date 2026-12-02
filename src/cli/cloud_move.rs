@@ -39,8 +39,9 @@ mod cloud_pins;
 use crate::auth::transfer::{self, CloudCredentialTransfer, TransferProvider};
 use crate::{session, storage};
 use cloud_pins::{
-    capture_credentials, prepare_return_session, rebind_account_pins, record_transferred_accounts,
-    return_pin_proofs, run_credentials, send_credentials, session_credentials, set_pin_proofs,
+    capture_credentials, oauth_selection, prepare_return_session, rebind_account_pins,
+    record_transferred_accounts, return_pin_proofs, run_credentials, send_credentials,
+    session_credentials, set_pin_proofs,
 };
 
 mod transport;
@@ -1267,12 +1268,12 @@ fn export_return_archive(
             toolchain_hints: Vec::new(),
             not_transferred: describe_local_only_state(session_id),
             mcp_servers: Vec::new(),
-            auth_account: session_credentials(&sess)?
-                .as_ref()
-                .map(|credentials| CloudAccount {
-                    provider: credentials.provider(),
-                    label: credentials.label().to_string(),
-                }),
+            auth_account: oauth_selection(&sess)?.and_then(|(provider, _)| {
+                auth_pin_proofs
+                    .iter()
+                    .find(|proof| proof.account.provider == provider)
+                    .map(|proof| proof.account.clone())
+            }),
             auth_pin_proofs: Vec::new(),
             auth_accounts,
         };

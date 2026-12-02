@@ -751,7 +751,16 @@ fn return_rejects_a_replacement_login_after_the_archive_snapshot() {
         "claude".into(),
         account_pins::claude_pin(&cloud.account_pins["claude"].label).unwrap(),
     );
-    assert!(return_pin_proofs(&mut replaced).is_err());
+    let (_, proofs) = return_pin_proofs(&mut replaced).unwrap();
+    assert!(
+        !proofs
+            .iter()
+            .any(|proof| proof.account.provider == TransferProvider::Claude)
+    );
+    assert_eq!(
+        replaced.account_pins["claude"].record_id.as_deref(),
+        Some(captured)
+    );
     let replacement = transfer::export_cloud_account_at(
         &storage::jcode_dir().unwrap(),
         TransferProvider::Claude,
