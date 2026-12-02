@@ -110,7 +110,7 @@ impl SharedMcpPool {
         Self::new_for_dir(config, std::env::current_dir().ok())
     }
 
-    fn new_for_dir(config: McpConfig, config_dir: Option<std::path::PathBuf>) -> Self {
+    pub(super) fn new_for_dir(config: McpConfig, config_dir: Option<std::path::PathBuf>) -> Self {
         Self {
             clients: Mutex::new(HashMap::new()),
             handles: RwLock::new(HashMap::new()),
@@ -196,6 +196,14 @@ impl SharedMcpPool {
         session: &str,
         cwd: Option<&std::path::Path>,
     ) -> Result<SessionConnection> {
+        let same_config = self.config.read().await.servers.get(name) == Some(config);
+        let same_directory = cwd.is_none() || cwd == self.config_dir.as_deref();
+        // A name alone cannot identify a project's executable, environment or cwd.
+        if !same_config || (config.is_stdio() && !same_directory) {
+            return McpClient::connect_for_session(name.to_owned(), config, cwd, Some(session))
+                .await
+                .map(|client| SessionConnection::Owned(Box::new(client)));
+        }
         self.ensure_connected_scoped(name.to_owned(), config.clone(), Some((session, cwd)))
             .await
             .map_err(anyhow::Error::msg)
@@ -208,13 +216,21 @@ impl SharedMcpPool {
             .contains(name)
     }
 
-    pub(super) async fn acquire_handle(&self, name: &str) -> Option<McpHandle> {
+    pub(super) async fn acquire_handle(
+        &self,
+        name: &str,
+        config: &McpServerConfig,
+        cwd: Option<&std::path::Path>,
+    ) -> Option<McpHandle> {
         let handle = self
             .handles
             .read()
             .await
             .get(name)
-            .filter(|handle| !handle.is_closed())
+            .filter(|handle| {
+                !handle.is_closed()
+                    && handle.matches_configuration(config, cwd.or(self.config_dir.as_deref()))
+            })
             .cloned()?;
         *self
             .ref_counts

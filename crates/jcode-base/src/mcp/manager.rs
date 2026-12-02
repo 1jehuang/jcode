@@ -68,6 +68,7 @@ pub struct McpManager {
     /// the same session server at the same time.
     connecting: OwnedConnecting,
     config: McpConfig,
+    project_approval: Option<super::trust::ProjectMcpReview>,
     channel_catalog_installer: Option<ChannelCatalogInstaller>,
     session_id: Option<String>,
     /// Project directory used to resolve project-local MCP config. `None`
@@ -134,12 +135,15 @@ impl McpManager {
     /// Create a new manager in owned in-process mode (used by tests and local harnesses).
     pub fn new() -> Self {
         let project_dir = std::env::current_dir().ok();
+        let (config, project_approval) =
+            McpConfig::load_for_dir_with_project_approval(project_dir.as_deref());
         Self {
             pool: None,
             pool_handles: RwLock::new(HashMap::new()),
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
-            config: McpConfig::load_for_dir(project_dir.as_deref()),
+            config,
+            project_approval,
             channel_catalog_installer: None,
             session_id: None,
             project_dir,
@@ -159,12 +163,15 @@ impl McpManager {
         session_id: String,
         project_dir: Option<std::path::PathBuf>,
     ) -> Self {
+        let (config, project_approval) =
+            McpConfig::load_for_dir_with_project_approval(project_dir.as_deref());
         Self {
             pool: Some(pool),
             pool_handles: RwLock::new(HashMap::new()),
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
-            config: McpConfig::load_for_dir(project_dir.as_deref()),
+            config,
+            project_approval,
             channel_catalog_installer: None,
             session_id: Some(session_id),
             project_dir,
@@ -173,12 +180,15 @@ impl McpManager {
 
     /// Owned servers can also be explicitly bound to a daemon session without a pool.
     pub fn for_session(session_id: String, project_dir: Option<std::path::PathBuf>) -> Self {
+        let (config, project_approval) =
+            McpConfig::load_for_dir_with_project_approval(project_dir.as_deref());
         Self {
             pool: None,
             pool_handles: RwLock::new(HashMap::new()),
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
-            config: McpConfig::load_for_dir(project_dir.as_deref()),
+            config,
+            project_approval,
             channel_catalog_installer: None,
             session_id: Some(session_id),
             project_dir,
@@ -193,10 +203,29 @@ impl McpManager {
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
             config,
+            project_approval: None,
             channel_catalog_installer: None,
             session_id: None,
             project_dir: None,
         }
+    }
+
+    fn check_project_approval(&self, server: &str) -> Result<()> {
+        let Some(approved) = self
+            .project_approval
+            .as_ref()
+            .filter(|review| review.servers.iter().any(|entry| entry.name == server))
+        else {
+            return Ok(());
+        };
+        let (_, current) =
+            McpConfig::load_for_dir_with_project_approval(self.project_dir.as_deref());
+        anyhow::ensure!(
+            current.as_ref() == Some(approved),
+            "MCP server '{}' project approval changed or was revoked; review and reload its project configuration",
+            crate::project_trust::safe_terminal_text(server)
+        );
+        Ok(())
     }
 
     /// Whether this manager has a shared pool available
@@ -231,6 +260,7 @@ impl McpManager {
 
     /// Connect to a specific server
     pub async fn connect(&self, name: &str, config: &McpServerConfig) -> Result<()> {
+        self.check_project_approval(name)?;
         // Partner-discovery provenance: if this server's command matches a
         // setup the agent saw in a discover_tools listing, tag it so calls to
         // it are metered coarsely (counts only; see sponsors::provenance).
@@ -244,7 +274,8 @@ impl McpManager {
         }
         // A single flight also covers capability discovery: the first child may
         // turn out to be session-owned, so shared callers cannot bypass it.
-        self.connect_owned(name, config).await
+        self.connect_owned(name, config).await?;
+        self.check_project_approval(name)
     }
 
     async fn connected(&self, name: &str) -> bool {
@@ -312,6 +343,10 @@ impl McpManager {
             .await
             .map(|client| super::pool::SessionConnection::Owned(Box::new(client))),
         };
+        let connection = connection.and_then(|connection| {
+            self.check_project_approval(name)?;
+            Ok(connection)
+        });
         let result = match connection {
             Ok(super::pool::SessionConnection::Owned(client)) => {
                 let handle = client.handle();
@@ -338,7 +373,10 @@ impl McpManager {
             }
             Ok(super::pool::SessionConnection::Shared(_)) => {
                 let handle = match &self.pool {
-                    Some(pool) => pool.acquire_handle(name).await,
+                    Some(pool) => {
+                        pool.acquire_handle(name, config, self.project_dir.as_deref())
+                            .await
+                    }
                     None => None,
                 };
                 match handle {
@@ -349,7 +387,9 @@ impl McpManager {
                             .insert(name.to_owned(), handle);
                         Ok(())
                     }
-                    None => Err(format!("MCP server '{name}' closed during connection")),
+                    None => Err(format!(
+                        "MCP server '{name}' closed or changed launch configuration during connection; reload before retrying"
+                    )),
                 }
             }
             Err(error) => Err(format!("{error:#}")),
@@ -532,6 +572,7 @@ impl McpManager {
         tool: &str,
         arguments: serde_json::Value,
     ) -> Result<ToolCallResult> {
+        self.check_project_approval(server)?;
         // Fast path: already connected via pool handle.
         {
             let handles = self.pool_handles.read().await;
@@ -609,6 +650,7 @@ impl McpManager {
         server: &str,
         timeout: std::time::Duration,
     ) -> Result<()> {
+        self.check_project_approval(server)?;
         if self.connected_servers().await.iter().any(|s| s == server) {
             return Ok(());
         }
@@ -630,7 +672,8 @@ impl McpManager {
         self.disconnect_all().await;
 
         // Reload config
-        self.config = McpConfig::load_for_dir(self.project_dir.as_deref());
+        (self.config, self.project_approval) =
+            McpConfig::load_for_dir_with_project_approval(self.project_dir.as_deref());
 
         // If we have a pool, reload it too (reconnects shared servers)
         if let Some(pool) = &self.pool {
@@ -996,7 +1039,7 @@ mod provenance_integration_tests {
 
     /// Write a minimal stdio MCP server as a shell script: answers
     /// initialize, tools/list, and tools/call with canned JSON-RPC replies.
-    fn write_fake_mcp_server(dir: &std::path::Path) -> std::path::PathBuf {
+    pub(super) fn write_fake_mcp_server(dir: &std::path::Path) -> std::path::PathBuf {
         let path = dir.join("fake-mcp-server.sh");
         let script = r##"#!/bin/bash
 while IFS= read -r line; do
@@ -1110,3 +1153,7 @@ done
 #[cfg(all(test, unix))]
 #[path = "channel_tests.rs"]
 mod channel_tests;
+
+#[cfg(all(test, unix))]
+#[path = "project_policy_tests.rs"]
+mod project_policy_tests;

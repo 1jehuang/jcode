@@ -196,7 +196,7 @@ pub struct ResourceContent {
 }
 
 /// MCP server configuration
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct McpServerConfig {
     /// Command for stdio servers. Empty for remote (HTTP/SSE) servers, which
     /// are reached at `url` instead.
@@ -719,15 +719,23 @@ impl McpConfig {
     /// Remote/client sessions run inside a long-lived server whose cwd is
     /// unrelated to the session's project, so the session working directory
     /// must be threaded through explicitly (issue #420).
+    pub fn load_for_dir(project_dir: Option<&std::path::Path>) -> Self {
+        Self::load_for_dir_with_project_approval(project_dir).0
+    }
+
+    // Keep approval provenance from the exact merged snapshot admitted by the loader.
     #[expect(
         clippy::collapsible_if,
         reason = "Import logic keeps source-specific MCP config merge order explicit"
     )]
-    pub fn load_for_dir(project_dir: Option<&std::path::Path>) -> Self {
+    pub(super) fn load_for_dir_with_project_approval(
+        project_dir: Option<&std::path::Path>,
+    ) -> (Self, Option<super::trust::ProjectMcpReview>) {
         // Codex CLI is a one-time migration. Claude Code remains a live source.
         Self::import_from_codex_once();
 
         let mut merged = Self::default();
+        let mut project_approval = None;
         let claude_mcp_enabled = std::env::var_os("JCODE_DISABLE_CLAUDE_MCP").is_none();
 
         // Load jcode's own global config (~/.jcode/mcp.json)
@@ -811,6 +819,7 @@ impl McpConfig {
             };
             match super::trust::review_project_config(project_root, &review_config) {
                 Ok(Some(review)) if super::trust::project_mcp_is_trusted(&review) => {
+                    project_approval = Some(review);
                     merged = candidate;
                     merged_is_expanded = true;
                 }
@@ -851,7 +860,7 @@ impl McpConfig {
             keep
         });
 
-        merged
+        (merged, project_approval)
     }
 
     /// Merge `incoming` over `existing`, except that a remote (HTTP/SSE) entry

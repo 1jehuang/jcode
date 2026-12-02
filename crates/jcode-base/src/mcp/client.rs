@@ -30,6 +30,8 @@ impl std::fmt::Display for ChannelConnectionFailure {
 #[derive(Clone)]
 pub struct McpHandle {
     pub(crate) name: String,
+    launch_config: Arc<McpServerConfig>,
+    launch_directory: Option<std::path::PathBuf>,
     request_id: Arc<AtomicU64>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<JsonRpcResponse>>>>,
     /// Set by the reader on stdout EOF: no reply can arrive, so requests fail fast.
@@ -79,6 +81,15 @@ pub fn request_timeout_for(config: &McpServerConfig) -> std::time::Duration {
 }
 
 impl McpHandle {
+    pub(super) fn matches_configuration(
+        &self,
+        config: &McpServerConfig,
+        directory: Option<&std::path::Path>,
+    ) -> bool {
+        self.launch_config.as_ref() == config
+            && (!config.is_stdio() || self.launch_directory.as_deref() == directory)
+    }
+
     pub fn is_channel_server(&self) -> bool {
         self.capabilities
             .read()
@@ -240,7 +251,11 @@ impl McpClient {
         if let Some(transport) = config.remote_transport() {
             return Self::connect_remote(name, config, transport).await;
         }
-        let working_dir = working_dir.filter(|dir| dir.is_dir());
+        let launch_directory = match working_dir.filter(|dir| dir.is_dir()) {
+            Some(directory) => directory.to_path_buf(),
+            None => std::env::current_dir().context("Resolve MCP launch directory")?,
+        };
+        let working_dir = Some(launch_directory.as_path());
         crate::logging::info(&format!(
             "MCP: Connecting to '{}' ({} {:?}) cwd={:?}",
             name, config.command, config.args, working_dir
@@ -429,6 +444,8 @@ impl McpClient {
 
         let handle = McpHandle {
             name: name.clone(),
+            launch_config: Arc::new(config.clone()),
+            launch_directory: Some(launch_directory),
             request_id: Arc::new(AtomicU64::new(1)),
             pending,
             closed,
@@ -477,6 +494,8 @@ impl McpClient {
     ) -> McpHandle {
         McpHandle {
             name: name.to_string(),
+            launch_config: Arc::new(config.clone()),
+            launch_directory: None,
             request_id: Arc::new(AtomicU64::new(1)),
             pending,
             closed,

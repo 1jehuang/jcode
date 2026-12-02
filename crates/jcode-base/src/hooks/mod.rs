@@ -109,10 +109,10 @@ where
 
 /// Capture the current client snapshot for later server-initiated work.
 pub fn current_client_terminal_env() -> Option<Vec<(String, String)>> {
-    match CLIENT_TERMINAL_ENV.try_with(Clone::clone) {
-        Ok(env) => Some(env),
-        Err(_) => None,
-    }
+    let Ok(env) = CLIENT_TERMINAL_ENV.try_with(Clone::clone) else {
+        return None;
+    };
+    Some(env)
 }
 
 /// Give `cmd` the terminal identity of the client whose request runs it, so a

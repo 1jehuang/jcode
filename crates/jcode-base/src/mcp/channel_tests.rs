@@ -84,7 +84,10 @@ async fn next(
 async fn first_channel_connection_is_transferred_without_a_discarded_probe() {
     let root = tempfile::tempdir().unwrap();
     let config = configuration(root.path(), true);
-    let pool = Arc::new(SharedMcpPool::new(config.clone()));
+    let pool = Arc::new(SharedMcpPool::new_for_dir(
+        config.clone(),
+        Some(root.path().to_owned()),
+    ));
     let manager = manager(config, Arc::clone(&pool), "owner-a", root.path());
     let mut events = Bus::global().subscribe();
     let (a, b) = tokio::join!(manager.connect_all(), manager.connect_all());
@@ -118,7 +121,10 @@ async fn first_channel_connection_is_transferred_without_a_discarded_probe() {
 async fn concurrent_sessions_in_one_directory_get_distinct_children_and_client_identity() {
     let root = tempfile::tempdir().unwrap();
     let config = configuration(root.path(), true);
-    let pool = Arc::new(SharedMcpPool::new(config.clone()));
+    let pool = Arc::new(SharedMcpPool::new_for_dir(
+        config.clone(),
+        Some(root.path().to_owned()),
+    ));
     let a = manager(config.clone(), Arc::clone(&pool), "owner-a", root.path());
     let b = manager(config, Arc::clone(&pool), "owner-b", root.path());
     let mut events = Bus::global().subscribe();
@@ -167,7 +173,10 @@ async fn concurrent_sessions_in_one_directory_get_distinct_children_and_client_i
 async fn nonchannel_connections_still_share_one_process_and_reference_per_session() {
     let root = tempfile::tempdir().unwrap();
     let config = configuration(root.path(), false);
-    let pool = Arc::new(SharedMcpPool::new(config.clone()));
+    let pool = Arc::new(SharedMcpPool::new_for_dir(
+        config.clone(),
+        Some(root.path().to_owned()),
+    ));
     let a = manager(config.clone(), Arc::clone(&pool), "owner-a", root.path());
     let b = manager(config, Arc::clone(&pool), "owner-b", root.path());
     let (a_result, b_result) = tokio::join!(a.connect_all(), b.connect_all());
@@ -204,7 +213,10 @@ async fn channel_startup_overflow_is_visible_and_does_not_poison_another_session
         done
       fi
 "#, 1);
-    let pool = Arc::new(SharedMcpPool::new(config.clone()));
+    let pool = Arc::new(SharedMcpPool::new_for_dir(
+        config.clone(),
+        Some(root.path().to_owned()),
+    ));
     let bad = manager(config.clone(), Arc::clone(&pool), "bad", root.path());
     let good = manager(config, Arc::clone(&pool), "good", root.path());
     let mut events = Bus::global().subscribe();
@@ -249,7 +261,10 @@ async fn overflow_read_after_the_catalog_reply_is_not_published_as_a_ready_inbox
       printf '%s\n' "$payload"
       sleep 30
 "#, 1);
-    let pool = Arc::new(SharedMcpPool::new(config.clone()));
+    let pool = Arc::new(SharedMcpPool::new_for_dir(
+        config.clone(),
+        Some(root.path().to_owned()),
+    ));
     let manager = manager(config, pool, "owner", root.path());
     let mut events = Bus::global().subscribe();
     assert_eq!(manager.connect_all().await.unwrap().1.len(), 1);
@@ -270,7 +285,10 @@ async fn oversized_stdio_frame_fails_without_waiting_for_a_newline_and_reaps_the
     );
     server.args[1] =
         "echo $$ > \"$FIXTURE_PID\"; head -c 8388609 /dev/zero | tr '\\000' x; sleep 30".into();
-    let pool = Arc::new(SharedMcpPool::new(config.clone()));
+    let pool = Arc::new(SharedMcpPool::new_for_dir(
+        config.clone(),
+        Some(root.path().to_owned()),
+    ));
     let manager = manager(config, pool, "owner", root.path());
     let started = std::time::Instant::now();
     assert_eq!(manager.connect_all().await.unwrap().1.len(), 1);
