@@ -128,6 +128,27 @@ fn tasks_dialog_unicode_controls_and_small_geometry_keep_single_rows() {
 }
 
 #[test]
+fn tasks_dialog_short_detail_keeps_latest_output_visible() {
+    let mut task = shell("one");
+    task.output = Some((0..10).map(|id| format!("progress-row-{id}")).collect());
+    let mut dialog = Dialog::tasks(snapshot(vec![task]));
+    dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+    for height in 2..=18 {
+        let text = screen(&dialog, 90, height);
+        assert!(text.contains("progress-row-9"), "{height}: {text}");
+        if height <= 8 {
+            assert!(!text.contains("progress-row-0"), "{height}: {text}");
+        }
+    }
+    dialog.tasks.as_mut().unwrap().shells[0].output = Some(vec!["final result".into()]);
+    dialog.rebuild();
+    assert!(screen(&dialog, 90, 4).contains("final result"));
+    dialog.tasks.as_mut().unwrap().shells[0].output = None;
+    dialog.rebuild();
+    assert!(screen(&dialog, 90, 4).contains("Output not available from this client"));
+}
+
+#[test]
 fn tasks_dialog_output_tail_is_bounded_and_keeps_latest_progress_and_indent() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("output");
