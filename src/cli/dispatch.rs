@@ -881,17 +881,16 @@ async fn run_default_command(args: Args) -> Result<()> {
         // can take a few hundred ms, so run it on a detached thread to keep it off
         // the first-frame critical path. It is gated by an `imported` flag, so it
         // does real work at most once and no-ops on every later launch.
-        if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-            if let Err(error) = std::thread::Builder::new()
+        if std::io::IsTerminal::is_terminal(&std::io::stdin())
+            && let Err(error) = std::thread::Builder::new()
                 .name("launch-hotkey-bake".to_string())
                 .spawn(|| {
                     if crate::config::Config::bake_launch_hotkeys_once() {
                         setup_hints::reinstall_launch_hotkeys_after_config_change();
                     }
                 })
-            {
-                crate::logging::warn(&format!("Cannot start launch-hotkey migration: {error}"));
-            }
+        {
+            crate::logging::warn(&format!("Cannot start launch-hotkey migration: {error}"));
         }
 
         // Prefer existing setup hints (alignment/welcome/terminal nudges); only
@@ -1006,12 +1005,12 @@ async fn run_default_command(args: Args) -> Result<()> {
         // Dead servers leave their registry entries behind, the Windows analog
         // of a stale socket file (issue #1887). Prune them before the spawn so
         // this cannot race the new server's own registration.
-        if let Ok(mut registry) = crate::registry::ServerRegistry::load().await {
-            if let Err(error) = registry.cleanup_stale().await {
-                crate::logging::warn(&format!(
-                    "Cannot clean stale server registry entries: {error}"
-                ));
-            }
+        if let Ok(mut registry) = crate::registry::ServerRegistry::load().await
+            && let Err(error) = registry.cleanup_stale().await
+        {
+            crate::logging::warn(&format!(
+                "Cannot clean stale server registry entries: {error}"
+            ));
         }
 
         maybe_prompt_server_bootstrap_login(&args.provider).await?;
@@ -1027,16 +1026,16 @@ async fn run_default_command(args: Args) -> Result<()> {
     if std::env::var("JCODE_RESUMING").is_err() && server_running {
         output::stderr_info("Connecting to server...");
     }
-    tui_launch::run_tui_client(
-        args.resume,
+    tui_launch::run_tui_client(tui_launch::TuiLaunchOptions {
+        resume_session: args.resume,
         startup_hints,
-        !server_running,
-        args.fresh_spawn,
-        args.remote_working_dir,
-        args.onboarding_sim,
-        args.update_sim,
+        server_spawning: !server_running,
+        fresh_spawn: args.fresh_spawn,
+        remote_working_dir: args.remote_working_dir,
+        onboarding_sim: args.onboarding_sim,
+        update_sim: args.update_sim,
         initial_model_spec,
-    )
+    })
     .await?;
 
     Ok(())
@@ -1075,7 +1074,7 @@ mod server_lifecycle;
 #[cfg(test)]
 use server_lifecycle::{
     ServerLifetime, serve_subcommand_args, server_is_running_at,
-    should_detect_cli_bootstrap_credentials, spawn_server_with_lifetime, wait_for_reloading_server,
+    should_detect_cli_bootstrap_credentials, wait_for_reloading_server,
 };
 pub(crate) use server_lifecycle::{
     maybe_prompt_server_bootstrap_login, server_is_running, spawn_server, wait_for_resuming_server,
