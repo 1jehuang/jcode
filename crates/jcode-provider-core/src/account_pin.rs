@@ -21,7 +21,7 @@ impl AccountPin {
 }
 
 /// A raw runtime preserves its legacy selector until a window makes an explicit choice.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccountScope {
     #[default]
     Legacy,

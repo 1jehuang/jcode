@@ -17,6 +17,7 @@ pub(crate) enum PendingLogin {
             String,
             Option<String>,
             Option<jcode_provider_core::ResolvedCredential>,
+            Option<jcode_provider_core::AccountPin>,
         ),
         cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     },

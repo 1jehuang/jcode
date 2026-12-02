@@ -165,6 +165,7 @@ async fn deferred_sign_in_route_checks_attempt_origin_source_and_exact_grant_at_
             previous_model: provider.model(),
             previous_provider: provider.name().into(),
             previous_serving_account_label: Some(previous.clone()),
+            previous_account_scope: None,
             previous_credential: provider.active_resolved_credential(),
         };
         let selection = RouteSelection {
@@ -347,3 +348,6 @@ async fn deferred_manual_choice_is_enrolled_before_an_unpolled_task_can_be_overt
         );
     }
 }
+
+#[path = "default_login_route_tests.rs"]
+mod default_login;

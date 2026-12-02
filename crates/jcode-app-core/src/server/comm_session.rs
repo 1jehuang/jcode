@@ -389,7 +389,9 @@ pub(super) async fn spawn_swarm_agent(
             super::provider_control::captured_routes::capture_model(&request, Some(&account_pins))?
         {
             let kind = crate::provider::account_routes::oauth_account_family(&route.api_method)
-                .expect("captured native account route");
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Captured account route is not a native OAuth family")
+                })?;
             account_pins.insert(kind.key().into(), pin);
         }
     }

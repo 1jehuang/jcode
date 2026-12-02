@@ -148,7 +148,8 @@ pub(super) async fn create_headless_session(
         // route (e.g. claude-api vs claude-oauth, or an openai-compatible
         // profile) so the spawned headless agent reconstructs the exact
         // provider/auth the coordinator was using instead of a config default.
-        let model_request = model_request.expect("model override built a switch request");
+        let model_request = model_request
+            .ok_or_else(|| anyhow::anyhow!("Model override is missing its switch request"))?;
         // A worker that silently runs a model other than the requested one burns
         // the wrong quota and produces results the caller attributes to the wrong
         // model, with only a log line to explain it (#512, #514, #519). So check

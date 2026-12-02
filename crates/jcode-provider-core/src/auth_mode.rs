@@ -287,6 +287,9 @@ pub struct AuthRouteVerification {
     pub previous_model: String,
     pub previous_provider: String,
     pub previous_serving_account_label: Option<String>,
+    /// Window choice is stable when its default credential source changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_account_scope: Option<crate::AccountScope>,
     pub previous_credential: Option<ResolvedCredential>,
 }
 

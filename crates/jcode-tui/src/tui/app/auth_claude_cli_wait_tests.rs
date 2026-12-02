@@ -470,10 +470,16 @@ fn daemon_login_requires_both_exact_request_ack_and_explicit_grant_proof() {
         let receipt = flow(&app);
         finish(&receipt, &selected);
         crate::auth::claude::set_active_account_override(Some(previous));
+        // The login invalidates the daemon's old serving cache, not its window choice.
+        app.remote_provider_oauth_account_label = None;
         app.handle_login_completed(event(&receipt));
         assert!(app.claude_cli_route_queued());
         let proof = app.claude_cli_route_verification().unwrap().unwrap();
         assert_eq!(proof.attempt, receipt.attempt);
+        assert_eq!(
+            proof.previous_account_scope,
+            Some(jcode_provider_core::AccountScope::Default)
+        );
         app.pending_route_selection.take().unwrap();
         app.note_claude_cli_route_sent(71);
         app.confirm_claude_cli_grant(70, true);

@@ -820,6 +820,7 @@ fn claude_sign_in_route_preserves_attempt_and_explicit_proof_over_the_wire() -> 
             previous_provider: "Anthropic".into(),
             previous_model: "claude-future-model".into(),
             previous_serving_account_label: Some("previous".into()),
+            previous_account_scope: Some(jcode_provider_core::AccountScope::Default),
             previous_credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
         }),
     };
@@ -833,6 +834,18 @@ fn claude_sign_in_route_preserves_attempt_and_explicit_proof_over_the_wire() -> 
         anyhow::bail!("missing verification");
     };
     assert_eq!(verification.attempt, "attempt-nonce");
+    assert_eq!(
+        verification.previous_account_scope,
+        Some(jcode_provider_core::AccountScope::Default)
+    );
+    let mut legacy: serde_json::Value = serde_json::from_str(&wire)?;
+    legacy["verification"]
+        .as_object_mut()
+        .unwrap()
+        .remove("previous_account_scope");
+    assert!(
+        matches!(decode_request(&legacy.to_string())?, Request::SetRoute { verification: Some(proof), .. } if proof.previous_account_scope.is_none())
+    );
     assert_eq!(
         verification.previous_serving_account_label.as_deref(),
         Some("previous")

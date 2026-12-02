@@ -46,6 +46,9 @@ impl App {
             previous_provider: expected_route.0.clone(),
             previous_model: expected_route.1.clone(),
             previous_serving_account_label: expected_route.2.clone(),
+            previous_account_scope: Some(jcode_provider_core::AccountScope::from_pin(
+                expected_route.4.clone(),
+            )),
             previous_credential: expected_route.3,
         }))
     }

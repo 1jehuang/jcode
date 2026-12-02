@@ -10,8 +10,15 @@ fn verify_origin(
                 &agent.provider_name(),
                 &verification.previous_provider
             )
-            && agent.provider_handle().serving_oauth_account_label()
-                == verification.previous_serving_account_label
+            && match &verification.previous_account_scope {
+                Some(scope) =>
+                    jcode_provider_core::AccountScope::from_pin(
+                        agent.provider_handle().oauth_account_pin(),
+                    ) == *scope,
+                None =>
+                    agent.provider_handle().serving_oauth_account_label()
+                        == verification.previous_serving_account_label,
+            }
             && match verification.previous_credential {
                 Some(expected) => agent.active_resolved_credential() == Some(expected),
                 None =>

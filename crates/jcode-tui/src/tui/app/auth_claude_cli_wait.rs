@@ -58,6 +58,7 @@ impl App {
         String,
         Option<String>,
         Option<jcode_provider_core::ResolvedCredential>,
+        Option<jcode_provider_core::AccountPin>,
     ) {
         if self.is_remote {
             return (
@@ -69,6 +70,7 @@ impl App {
                     .unwrap_or_else(|| self.provider.model()),
                 self.remote_provider_oauth_account_label.clone(),
                 self.remote_resolved_credential,
+                self.session.account_pins.get("claude").cloned(),
             );
         }
         (
@@ -76,6 +78,7 @@ impl App {
             self.provider.model(),
             self.provider.oauth_account_label(),
             self.provider.active_explicit_credential(),
+            self.provider.oauth_account_pin(),
         )
     }
 
@@ -172,7 +175,12 @@ impl App {
                                 .is_some_and(|completed| current.2 == completed.saved_account)
                             && current.3 == Some(jcode_provider_core::ResolvedCredential::Oauth)
                     } else {
-                        self.claude_cli_route_snapshot() == expected_route
+                        let current = self.claude_cli_route_snapshot();
+                        current.0 == expected_route.0
+                            && current.1 == expected_route.1
+                            && current.3 == expected_route.3
+                            && current.4 == expected_route.4
+                            && (self.is_remote || current.2 == expected_route.2)
                     },
                     "Model or account selection changed while sign-in was running; select the completed login manually"
                 );
