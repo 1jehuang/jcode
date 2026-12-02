@@ -318,6 +318,9 @@ impl App {
     /// The first server id names the provisional startup session. Subsequent
     /// ids are real switches, even when the old transcript is still on screen.
     pub(super) fn set_remote_prompt_history_session(&mut self, session_id: &str) {
+        if !self.observe_swarm_navigation_session(session_id) {
+            return;
+        }
         self.capture_visible_prompt_history();
         let adopting_startup = self.remote_session_id.is_none() && self.resume_session_id.is_none();
         let startup_prompts = match (adopting_startup, &self.persisted_prompt_history) {
@@ -349,6 +352,7 @@ impl App {
     }
 
     pub(super) fn cancel_prompt_history_switch(&mut self) {
+        self.cancel_pending_swarm_navigation();
         self.prompt_history_scope.switch_pending = false;
         self.prompt_history_scope.switch_request = None;
         for prompt in std::mem::take(&mut self.prompt_history_scope.pending_submissions) {
@@ -368,6 +372,7 @@ impl App {
     }
 
     pub(super) fn queue_prompt_history_resume(&mut self, session_id: String) {
+        self.prepare_swarm_navigation_resume(&session_id);
         self.suspend_prompt_history_for_switch();
         self.workspace_client.queue_resume_session(session_id);
     }
@@ -378,6 +383,7 @@ impl App {
         session_id: &str,
     ) -> anyhow::Result<()> {
         self.check_prompt_history_switch()?;
+        self.prepare_swarm_navigation_resume(session_id);
         match remote.resume_session(session_id).await {
             Ok(id) => {
                 self.suspend_prompt_history_for_request(id);
@@ -393,6 +399,7 @@ impl App {
     pub(super) fn wait_for_prompt_history_switch(&mut self) -> bool {
         if self.prompt_history_scope.switch_request.is_some()
             || self.ssh_sessions.is_switch_pending()
+            || self.swarm_navigation_pending()
         {
             self.set_status_notice("Wait for the current session switch to finish");
             true

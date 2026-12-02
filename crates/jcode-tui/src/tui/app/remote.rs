@@ -312,7 +312,11 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         return needs_redraw;
     }
 
-    if !app.is_processing && app.prompt_history_scope.switch_request.is_none() {
+    let hold_swarm_navigation = app.hold_swarm_navigation_until_ready(remote.has_loaded_history());
+    if !app.is_processing
+        && app.prompt_history_scope.switch_request.is_none()
+        && !hold_swarm_navigation
+    {
         if let Some(request) = app.take_pending_catchup_resume() {
             match app.resume_session(remote, &request.target_session_id).await {
                 Ok(()) => {
