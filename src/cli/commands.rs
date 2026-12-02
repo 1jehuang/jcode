@@ -1708,6 +1708,20 @@ pub async fn run_browser(action: &str, requested: Option<&str>) -> Result<()> {
             let target = browser::resolve_target_browser(requested)?;
             let name = target.kind.display_name();
             let status = browser::ensure_browser_ready_noninteractive_for(&target).await?;
+            if status.backend == "safari_applescript" {
+                println!("Browser automation");
+                println!("  backend: {}", status.backend);
+                println!("  browser: {} ({})", status.browser, status.detected_via);
+                println!("  ready: {}", status.ready);
+                println!("  extension: not required");
+                if status.ready {
+                    println!("\nBuilt-in browser tool is ready in dedicated Safari windows.");
+                } else {
+                    println!("\n{}", crate::browser_safari::SETUP_HELP);
+                    println!("Run `jcode browser setup safari` to check permissions.");
+                }
+                return Ok(());
+            }
             println!("Browser automation");
             println!("  backend: {}", status.backend);
             println!("  browser: {} ({})", status.browser, status.detected_via);
@@ -1753,7 +1767,7 @@ pub async fn run_browser(action: &str, requested: Option<&str>) -> Result<()> {
                 println!("  missing actions: {}", status.missing_actions.join(", "));
             }
 
-            if status.ready && !browser::status_answered_by(&status, target.kind) {
+            if status.responding && !browser::status_answered_by(&status, target.kind) {
                 let answering = status
                     .connected_browser
                     .as_deref()
