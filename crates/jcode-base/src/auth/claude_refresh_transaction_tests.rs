@@ -23,6 +23,7 @@ impl Drop for EnvGuard {
 
 fn login(label: &str, refresh: &str) -> AnthropicAccount {
     AnthropicAccount {
+        record_id: Some(uuid::Uuid::new_v4().to_string()),
         label: label.into(),
         access: "original-access".into(),
         refresh: refresh.into(),
@@ -47,6 +48,85 @@ fn seed() {
     auth.active_anthropic_account = Some("work".into());
     claude::save_auth_file(&auth).unwrap();
 }
+
+#[tokio::test]
+async fn claude_cli_validation_follows_only_its_original_refresh_chain() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for replacement in [false, true] {
+        seed();
+        let credentials = claude::load_credentials_for_account("work").unwrap();
+        let validated =
+            crate::auth::claude_cli_completion::with_validation_refreshes(credentials, async {
+                let refresh = if replacement {
+                    claude::upsert_account(login("work", "replacement-refresh"))?;
+                    "replacement-refresh"
+                } else {
+                    "original-refresh"
+                };
+                refresh_claude_tokens_with(refresh, "work", async { Ok(rotated()) }).await?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            validated.refresh_token,
+            if replacement {
+                "original-refresh"
+            } else {
+                "rotated-refresh"
+            }
+        );
+        assert_eq!(
+            claude::load_credentials_for_account("work")
+                .unwrap()
+                .refresh_token,
+            "rotated-refresh"
+        );
+    }
+}
+#[tokio::test]
+async fn claude_cli_validation_follows_owned_spawned_refreshes_only() {
+    use crate::auth::claude_cli_completion::{
+        inherit_validation_refreshes, with_validation_refreshes,
+    };
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for owned in [true, false] {
+        seed();
+        let credentials = claude::load_credentials_for_account("work").unwrap();
+        let validated = with_validation_refreshes(credentials, async {
+            let refresh = async {
+                refresh_claude_tokens_with("original-refresh", "work", async { Ok(rotated()) })
+                    .await
+                    .unwrap();
+            };
+            if owned {
+                tokio::spawn(inherit_validation_refreshes(refresh))
+                    .await
+                    .unwrap();
+            } else {
+                tokio::spawn(refresh).await.unwrap();
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            validated.refresh_token,
+            if owned {
+                "rotated-refresh"
+            } else {
+                "original-refresh"
+            }
+        );
+        assert_eq!(
+            claude::load_credentials_for_account("work")
+                .unwrap()
+                .refresh_token,
+            "rotated-refresh"
+        );
+    }
+}
+
 fn auth_bytes() -> Vec<u8> {
     std::fs::read(crate::storage::jcode_dir().unwrap().join("auth.json")).unwrap()
 }
@@ -463,4 +543,24 @@ fn verified_refresh_retains_quota_and_longest_polling_deadline_without_overwriti
     let entry = stored.as_object().unwrap().values().next().unwrap();
     assert_eq!(entry["retry_not_before_ms"].as_i64(), Some(deadline));
     assert!((entry["last_good"]["five_hour"].as_f64().unwrap() - 0.2).abs() < 0.000001);
+}
+
+#[tokio::test]
+async fn claude_refresh_cas_follows_the_transactional_account_rename_api() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    seed();
+    let original = crate::auth::account_pins::claude_pin("work").unwrap();
+    refresh_claude_tokens_with("original-refresh", "work", async {
+        let renamed =
+            crate::auth::account_pins::rename_saved_account("claude", "work", "Renamed Work")
+                .unwrap();
+        assert_eq!(renamed.record_id, original.record_id);
+        Ok(rotated())
+    })
+    .await
+    .unwrap();
+    let (credentials, label) = crate::auth::account_pins::load_claude(&original).unwrap();
+    assert_eq!(label, "Renamed Work");
+    assert_eq!(credentials.access_token, "rotated-access");
+    assert_eq!(credentials.refresh_token, "rotated-refresh");
 }

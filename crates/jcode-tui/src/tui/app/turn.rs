@@ -23,6 +23,10 @@ impl App {
         let mut status_spinner_renderer = super::run_shell::StatusSpinnerRenderer::default();
 
         'turn_loop: loop {
+            crate::provider::account_routes::ensure_account_identity(
+                self.provider.as_ref(),
+                &self.session,
+            )?;
             self.streaming.response_output.reset();
             // Mark the turn as in-flight work: from here until the turn ends,
             // missing progress beats mean a real hang, not an idle client.

@@ -263,14 +263,22 @@ pub(super) fn truncate_with_ellipsis(input: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
-    let chars: Vec<char> = input.chars().collect();
-    if chars.len() <= width {
+    if Line::from(input).width() <= width {
         return input.to_string();
     }
     if width <= 3 {
         return ".".repeat(width);
     }
-    let mut out: String = chars.into_iter().take(width - 3).collect();
+    let mut out = String::new();
+    let mut used = 0;
+    for grapheme in Span::raw(input).styled_graphemes(Style::default()) {
+        let cells = Line::from(grapheme.symbol).width();
+        if used + cells > width - 3 {
+            break;
+        }
+        out.push_str(grapheme.symbol);
+        used += cells;
+    }
     out.push_str("...");
     out
 }
@@ -292,4 +300,64 @@ pub(super) fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect 
             Constraint::Percentage((100 - percent_x) / 2),
         ])
         .split(popup[1])[1]
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn renamed_account_truncation_uses_display_cells_and_preserves_emoji() {
+        assert_eq!(truncate_with_ellipsis("👩‍💻👩‍💻👩‍💻", 5), "👩‍💻...");
+        for width in 0..20 {
+            let truncated = truncate_with_ellipsis("账户👩‍💻账户👩‍💻 long account", width);
+            assert!(Line::from(truncated).width() <= width);
+        }
+    }
+
+    #[test]
+    fn long_renamed_accounts_stay_on_consecutive_rows_at_narrow_widths() {
+        for width in [40, 60, 90] {
+            let names = [
+                format!("FIRST_{}", "界".repeat(30)),
+                "SECOND_ACCOUNT".into(),
+                "THIRD_ACCOUNT".into(),
+            ];
+            let items = names
+                .iter()
+                .map(|name| {
+                    AccountPickerItem::action(
+                        "openai",
+                        "OpenAI",
+                        format!("Switch account `{name}`"),
+                        "metadata ".repeat(30),
+                        AccountPickerCommand::Switch {
+                            provider: AccountProviderKind::OpenAi,
+                            label: name.clone(),
+                        },
+                    )
+                })
+                .collect();
+            let mut picker = AccountPicker::new("Accounts", items);
+            let mut terminal = Terminal::new(TestBackend::new(width, 35)).unwrap();
+            terminal.draw(|frame| picker.render(frame)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let rows: Vec<_> = (0..35)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect();
+            let find = |name| {
+                rows.iter()
+                    .position(|row| row.contains(name))
+                    .unwrap_or_else(|| panic!("missing {name} at {width}: {rows:?}"))
+            };
+            let first = find("FIRST_");
+            assert_eq!(find("SECOND_"), first + 1, "width {width}");
+            assert_eq!(find("THIRD_"), first + 2, "width {width}");
+        }
+    }
 }

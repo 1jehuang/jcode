@@ -178,6 +178,48 @@ pub fn account_identity(
         })
 }
 
+/// Resolve identity before a positional label, refusing missing or ambiguous evidence.
+pub fn resolve_pin<T>(
+    pin: &jcode_provider_core::AccountPin,
+    accounts: &[T],
+    label: impl Fn(&T) -> &str,
+    identity: impl Fn(&T) -> Option<String>,
+    record_id: impl Fn(&T) -> Option<&str>,
+) -> Option<String> {
+    if let Some(expected) = pin.record_id.as_deref() {
+        let mut records = accounts
+            .iter()
+            .filter(|account| record_id(account) == Some(expected));
+        if let Some(account) = records.next() {
+            if records.next().is_some() {
+                return None;
+            }
+            // A local record may gain/change an email, but cannot silently move workspaces.
+            if let Some(workspace) = pin.identity.as_deref().filter(|id| id.starts_with("id:"))
+                && identity(account).as_deref() != Some(workspace)
+            {
+                return None;
+            }
+            return Some(label(account).to_owned());
+        }
+        if pin
+            .identity
+            .as_deref()
+            .is_none_or(|id| id.starts_with("rt:"))
+        {
+            return None;
+        }
+    }
+    let mut matches = accounts
+        .iter()
+        .filter(|account| match pin.identity.as_deref() {
+            Some(expected) => identity(account).as_deref() == Some(expected),
+            None => label(account) == pin.label,
+        });
+    let account = matches.next()?;
+    matches.next().is_none().then(|| label(account).to_owned())
+}
+
 /// Runtime (process-local) active-account overrides, keyed by provider
 /// prefix ("claude", "openai", ...). Lets `/account switch <label>` take
 /// effect immediately without rewriting the provider auth file.
@@ -205,6 +247,36 @@ pub fn runtime_active_override(prefix: &str) -> Option<String> {
         .read()
         .ok()
         .and_then(|overrides| overrides.get(prefix).cloned())
+}
+
+pub fn rename_runtime_active_override(prefix: &str, old_label: &str, new_label: &str) {
+    let mut overrides = RUNTIME_ACTIVE_OVERRIDES
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(selected) = overrides.get_mut(prefix)
+        && selected == old_label
+    {
+        *selected = new_label.to_owned();
+    }
+}
+
+pub fn validate_renamed_account_label(prefix: &str, label: &str) -> Result<()> {
+    anyhow::ensure!(!label.is_empty(), "New account name cannot be empty");
+    anyhow::ensure!(
+        label.len() <= 256 && !label.chars().any(char::is_control) && !label.contains([':', '@']),
+        "Account names must be at most 256 bytes and cannot contain controls, ':' or '@'"
+    );
+    anyhow::ensure!(
+        !matches!(label, "default" | "main")
+            && !label
+                .strip_prefix(prefix)
+                .and_then(|suffix| suffix.strip_prefix('-'))
+                .is_some_and(
+                    |suffix| !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+                ),
+        "That name is reserved for legacy account migration; choose a custom name"
+    );
+    Ok(())
 }
 
 /// Memorable, provider-independent account names. Keeping this list fixed makes
@@ -377,6 +449,35 @@ where
     }
 
     label
+}
+
+pub fn rename_account<T>(
+    accounts: &mut [T],
+    stored_active_label: &mut Option<String>,
+    old_label: &str,
+    new_label: &str,
+    label_of: impl Fn(&T) -> &str,
+    set_label: impl Fn(&mut T, String),
+) -> Result<()> {
+    let index = accounts
+        .iter()
+        .position(|account| label_of(account) == old_label)
+        .ok_or_else(|| anyhow::anyhow!("No account with label '{}' found", old_label))?;
+    if old_label == new_label {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        !accounts
+            .iter()
+            .any(|account| label_of(account) == new_label),
+        "An account named '{}' already exists",
+        new_label
+    );
+    set_label(&mut accounts[index], new_label.to_owned());
+    if stored_active_label.as_deref() == Some(old_label) {
+        *stored_active_label = Some(new_label.to_owned());
+    }
+    Ok(())
 }
 
 pub struct RelabelOutcome {

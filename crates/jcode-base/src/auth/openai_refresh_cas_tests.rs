@@ -36,6 +36,7 @@ impl Drop for TestHome {
 
 fn login(label: &str, identity: &str, refresh: &str) -> OpenAiAccount {
     OpenAiAccount {
+        record_id: None,
         label: label.into(),
         access_token: format!("access-{identity}"),
         refresh_token: refresh.into(),
@@ -253,4 +254,29 @@ async fn background_profile_hydration_during_refresh_keeps_rotated_tokens() {
     let saved = codex::list_accounts().unwrap();
     assert_eq!(saved[0].refresh_token, "rotated-refresh");
     assert_eq!(saved[0].email.as_deref(), Some("hydrated@example.invalid"));
+}
+
+#[tokio::test]
+async fn openai_refresh_cas_follows_the_transactional_account_rename_api() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let label =
+        codex::upsert_account(login("work", "original-workspace", "original-refresh")).unwrap();
+    let original = crate::auth::account_pins::openai_pin(&label).unwrap();
+    refresh_openai_tokens_with("original-refresh", Some(&label), async {
+        let renamed =
+            crate::auth::account_pins::rename_saved_account("openai", &label, "Renamed Work")
+                .unwrap();
+        assert_eq!(renamed.record_id, original.record_id);
+        Ok(rotated())
+    })
+    .await
+    .unwrap();
+    let (credentials, label) = crate::auth::account_pins::load_openai(&original).unwrap();
+    assert_eq!(label, "Renamed Work");
+    assert_eq!(credentials.access_token, "rotated-access");
+    assert_eq!(credentials.refresh_token, "rotated-refresh");
+    assert_eq!(
+        credentials.account_id.as_deref(),
+        Some("original-workspace")
+    );
 }
