@@ -259,3 +259,95 @@ fn explicit_cancel_waits_for_initial_publication_before_finishing_status() -> Re
             Ok::<_, anyhow::Error>(())
         })
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancellation_preserves_finished_result_while_output_is_being_read() -> Result<()> {
+    use crate::background::TaskResult;
+    use crate::bus::{Bus, BusEvent};
+    use std::{ffi::CString, io::Write, os::unix::ffi::OsStrExt, time::Duration};
+
+    for result in [
+        TaskResult::completed(Some(0)),
+        TaskResult::failed(Some(7), "original tool failure"),
+        TaskResult::superseded(Some(9), "original supersession"),
+    ] {
+        let tmp = tempdir()?;
+        let manager = BackgroundTaskManager::with_output_dir(tmp.path().into());
+        let mut events = Bus::global().subscribe();
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let info = manager
+            .spawn_with_notify(
+                "finished-cancel",
+                None,
+                "finished-cancel",
+                true,
+                true,
+                |output| async move {
+                    let path = CString::new(output.as_os_str().as_bytes())?;
+                    // SAFETY: the owned temporary path is NUL-terminated and mode is private.
+                    if unsafe { libc::mkfifo(path.as_ptr(), 0o600) } != 0 {
+                        return Err(std::io::Error::last_os_error().into());
+                    }
+                    let _ = ready_tx.send(());
+                    Ok(result)
+                },
+            )
+            .await;
+        ready_rx.await?;
+        let saved = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(status) = manager.status(&info.task_id).await
+                    && status.status != BackgroundTaskStatus::Running
+                {
+                    break status;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        let output = info.output_file.clone();
+        // Pair with the real completion read, then keep it waiting for EOF.
+        let mut writer = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || {
+                std::fs::OpenOptions::new().write(true).open(output)
+            }),
+        )
+        .await???;
+        let before = tokio::fs::read(&info.status_file).await?;
+        let cancelled =
+            tokio::time::timeout(Duration::from_secs(5), manager.cancel(&info.task_id)).await;
+        let after = tokio::fs::read(&info.status_file).await?;
+        writer.write_all(b"original task output")?;
+        drop(writer);
+        let cancelled = cancelled??;
+        let delivered = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(BusEvent::BackgroundTaskCompleted(event)) = events.recv().await
+                    && event.task_id == info.task_id
+                {
+                    break event;
+                }
+            }
+        })
+        .await?;
+        assert!(!cancelled, "a finished result must not be cancelled");
+        assert_eq!(
+            after, before,
+            "cancellation overwrote the saved final result"
+        );
+        assert_eq!(delivered.status, saved.status);
+        assert_eq!(delivered.exit_code, saved.exit_code);
+        assert_eq!(delivered.output_preview, "original task output");
+        assert!(delivered.notify && delivered.wake);
+        assert_eq!(Some(delivered.duration_secs), saved.duration_secs);
+        assert!(!manager.is_live_task(&info.task_id));
+        while let Ok(event) = events.try_recv() {
+            if let BusEvent::BackgroundTaskCompleted(event) = event {
+                assert_ne!(event.task_id, info.task_id, "completion delivered twice");
+            }
+        }
+    }
+    Ok(())
+}
