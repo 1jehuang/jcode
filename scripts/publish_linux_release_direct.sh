@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build and publish a portable Linux x86_64 semver release directly using the
-# hosted justrust service, bypassing GitHub Actions runners.
+# Build and stage portable Linux semver release artifacts using hosted justrust.
+# Only the full release workflow may publish or announce the completed release.
 set -euo pipefail
 
 sha=${1:?usage: publish_linux_release_direct.sh <40-char-sha> [release_notes]}
@@ -289,7 +289,7 @@ if [ "$existing" = false ] || ! grep -Fxq '## Highlights' "$notes"; then
   SHA="$sha" RELEASE_NOTES="$release_notes" python3 scripts/selfdev_release_highlights.py "$tags" > "$notes"
 fi
 
-current_step="publish_github_release"
+current_step="stage_github_release"
 write_status
 if [ "$existing" = false ]; then
   gh release create "$tag" --repo "$repo" --target "$sha" --draft --prerelease=false --latest=false \
@@ -299,7 +299,7 @@ gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease,targetCommitis
   jq -e --arg sha "$sha" '.isDraft and (.isPrerelease | not) and .targetCommitish == $sha' >/dev/null
 gh release upload "$tag" "${upload_assets[@]}" "$work/SHA256SUMS" --repo "$repo" --clobber
 if [ "$linux_arm64_status" = "built" ]; then
-  linux_arm64_status="published"
+  linux_arm64_status="staged"
 fi
 
 # Build and upload macOS arm64 asset on hosted justrust when enabled (default: on).
@@ -309,7 +309,7 @@ if [ "${JCODE_SKIP_MACOS_RELEASE:-0}" != "1" ] && [ -x scripts/publish_macos_rel
   if run_with_mirror_retry bash scripts/publish_macos_release_direct.sh "$sha" "$tag" \
     && gh release view "$tag" --repo "$repo" --json assets \
       | jq -e '([.assets[] | select(.size > 0) | .name] | index("jcode-macos-aarch64.tar.gz") != null)' >/dev/null; then
-    macos_status="published"
+    macos_status="staged"
     title="jcode $tag · Linux + macOS"
   else
     echo "Warning: hosted macOS arm64 release build failed for $tag; continuing with Linux release"
@@ -320,40 +320,13 @@ else
 fi
 write_status
 
-gh release edit "$tag" --repo "$repo" --title "$title" --notes-file "$notes" --draft=false --prerelease=false --latest
-
-# Announce on Discord directly when a local webhook is available, else fall back to workflow dispatch.
-current_step="dispatch_discord"
-write_status
-discord_webhook="${DISCORD_RELEASE_WEBHOOK:-}"
-if [ -z "$discord_webhook" ] && [ -f "${JCODE_HOME:-$HOME/.jcode}/discord-release-webhook" ]; then
-  discord_webhook=$(tr -d '\r\n' < "${JCODE_HOME:-$HOME/.jcode}/discord-release-webhook")
-fi
-if [ -n "$discord_webhook" ] && [ -f scripts/post_discord_release.py ]; then
-  gh_token="${GH_TOKEN:-$(gh auth token 2>/dev/null || true)}"
-  if ! GITHUB_REPOSITORY="$repo" GH_TOKEN="$gh_token" DISCORD_RELEASE_WEBHOOK="$discord_webhook" python3 scripts/post_discord_release.py --tag "$tag"; then
-    echo "Failed to post Discord announcement directly for $tag"
-    discord_status="failed"
-    publish_state="failed"
-    publish_detail="direct post_discord_release.py failed for $tag"
-    write_status
-    exit 1
-  fi
-  discord_status="posted"
-else
-  if ! gh workflow run discord-release.yml --repo "$repo" --ref master -f "tag=$tag"; then
-    echo "Failed to dispatch discord-release.yml for $tag"
-    discord_status="failed"
-    publish_state="failed"
-    publish_detail="gh workflow run discord-release.yml failed for $tag"
-    write_status
-    exit 1
-  fi
-  discord_status="dispatched"
-fi
-
-publish_state="published"
-publish_detail="published $tag ($short_sha) and announced on Discord ($discord_status)"
+# Deliberately do not publish, mark latest, or announce here. Uploading Linux
+# artifacts is not proof of exact-commit CI or of the required platform set.
+# release.yml owns those gates and the only final publication/announcement.
+current_step="awaiting_ci_finalizer"
+discord_status="deferred"
+publish_state="staged"
+publish_detail="staged $tag ($short_sha); full release CI must finalize and announce"
 write_status
 
-echo "=== $(date -Iseconds) linux-release published $tag ($short_sha) ==="
+echo "=== $(date -Iseconds) linux-release staged $tag ($short_sha), awaiting full release CI ==="

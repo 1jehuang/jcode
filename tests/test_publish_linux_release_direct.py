@@ -72,7 +72,9 @@ fi
 
 if [ "$1" = "release" ] && [ "$2" = "view" ]; then
   if [ -f "$RELEASE_CREATED" ]; then
-    printf '{"isDraft":true,"isPrerelease":false,"targetCommitish":"%s","assets":[],"body":""}\\n' "$REMOTE_SHA"
+    draft=true
+    if [ "${FINALIZE_BEFORE_UPLOAD:-0}" = 1 ]; then draft=false; fi
+    printf '{"isDraft":%s,"isPrerelease":false,"targetCommitish":"%s","assets":[],"body":""}\\n' "$draft" "$REMOTE_SHA"
     exit 0
   fi
   exit 1
@@ -135,7 +137,7 @@ exit 0
         env['REMOTE_SHA'] = sha
         return repo, sha, jcode_home, calls, env
 
-    def test_happy_path_publishes_and_writes_status(self):
+    def test_happy_path_stages_and_defers_publication_to_ci(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo, sha, jcode_home, calls, env = self._setup_repo(root)
@@ -149,12 +151,17 @@ exit 0
             status = json.loads((jcode_home / 'logs/linux-release-status.json').read_text())
             self.assertEqual(status['sha'], sha)
             self.assertEqual(status['tag'], 'v1.1.3')
-            self.assertEqual(status['state'], 'published')
-            self.assertEqual(status['discord_status'], 'dispatched')
+            self.assertEqual(status['state'], 'staged')
+            self.assertEqual(status['discord_status'], 'deferred')
             gh_calls = calls.read_text()
-            self.assertIn('workflow run discord-release.yml --repo 1jehuang/jcode --ref master -f tag=v1.1.3', gh_calls)
+            self.assertIn('release create v1.1.3', gh_calls)
+            self.assertIn('--draft --prerelease=false --latest=false', gh_calls)
+            self.assertIn('release upload v1.1.3', gh_calls)
+            self.assertNotIn('release edit', gh_calls)
+            self.assertNotIn('--draft=false', gh_calls)
+            self.assertNotIn('workflow run', gh_calls)
 
-    def test_discord_dispatch_failure_marks_status_failed(self):
+    def test_discord_is_not_dispatched_even_when_configured(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo, sha, jcode_home, _calls, env = self._setup_repo(root)
@@ -164,11 +171,12 @@ exit 0
                 env={**env, 'FAIL_DISCORD': '1'},
                 check=False,
             )
-            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(proc.returncode, 0, (jcode_home / 'logs/linux-release.log').read_text())
             status = json.loads((jcode_home / 'logs/linux-release-status.json').read_text())
-            self.assertEqual(status['state'], 'failed')
-            self.assertEqual(status['step'], 'dispatch_discord')
-            self.assertEqual(status['discord_status'], 'failed')
+            self.assertEqual(status['state'], 'staged')
+            self.assertEqual(status['step'], 'awaiting_ci_finalizer')
+            self.assertEqual(status['discord_status'], 'deferred')
+            self.assertNotIn('workflow run', _calls.read_text())
 
     def test_api_failure_marks_status_failed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -186,7 +194,21 @@ exit 0
             self.assertEqual(status['step'], 'check_remote_master')
             self.assertIn('simulated gh api failure', status['detail'])
 
-    def test_direct_discord_webhook_skips_workflow_dispatch(self):
+    def test_finalization_before_upload_does_not_mutate_public_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, sha, jcode_home, calls, env = self._setup_repo(Path(tmp))
+            proc = subprocess.run(
+                ['bash', 'scripts/publish_linux_release_direct.sh', sha],
+                cwd=repo, env={**env, 'FINALIZE_BEFORE_UPLOAD': '1'}, check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            status = json.loads((jcode_home / 'logs/linux-release-status.json').read_text())
+            self.assertEqual(status['state'], 'failed')
+            self.assertNotIn('release upload', calls.read_text())
+            self.assertNotIn('release edit', calls.read_text())
+            self.assertNotIn('workflow run', calls.read_text())
+
+    def test_direct_discord_webhook_never_announces_unfinalized_draft(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo, sha, jcode_home, calls, env = self._setup_repo(root)
@@ -208,9 +230,10 @@ exit 0
             )
             self.assertEqual(proc.returncode, 0, (jcode_home / 'logs/linux-release.log').read_text())
             status = json.loads((jcode_home / 'logs/linux-release-status.json').read_text())
-            self.assertEqual(status['state'], 'published')
-            self.assertEqual(status['discord_status'], 'posted')
-            self.assertEqual(marker.read_text(), '--tag v1.1.3|https://discord.test/webhook')
+            self.assertEqual(status['state'], 'staged')
+            self.assertEqual(status['discord_status'], 'deferred')
+            self.assertFalse(marker.exists())
+            self.assertNotIn('release edit', calls.read_text())
             self.assertNotIn('workflow run discord-release.yml', calls.read_text())
 
 
