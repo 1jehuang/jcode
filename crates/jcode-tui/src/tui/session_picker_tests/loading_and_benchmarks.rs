@@ -78,6 +78,16 @@ fn standalone_resume_renders_before_list_load_finishes() {
 }
 
 #[test]
+fn standalone_resume_picker_starts_in_search_mode() {
+    let mut picker = super::standalone_resume_picker(None);
+    assert!(picker.search_active);
+    picker
+        .handle_overlay_key(KeyCode::Char('r'), KeyModifiers::empty())
+        .expect("search input");
+    assert_eq!(picker.search_query, "r");
+}
+
+#[test]
 fn shortcut_search_accepts_typing_before_sessions_arrive() {
     let mut picker = SessionPicker::loading();
     picker.activate_search();
