@@ -61,6 +61,7 @@ pub enum AppRuntimeMode {
 
 mod auth;
 mod auth_account_picker_saved_accounts;
+mod auth_antigravity_cli;
 mod auth_remote;
 mod cache_diagnostics;
 mod catchup;

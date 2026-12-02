@@ -1989,33 +1989,7 @@ impl App {
     }
 
     fn start_antigravity_login(&mut self) {
-        // Antigravity models run through the official `agy` CLI, which keeps its
-        // own sign-in. Drive its login so chat requests actually authenticate.
-        if let Some(cli) = crate::auth::antigravity::official_cli_path() {
-            match Self::spawn_antigravity_cli_login(&cli) {
-                Ok((auth_url, input)) => {
-                    let browser_opened = Self::open_auth_browser(&auth_url);
-                    let details = "Sign in with Google, then paste the authorization code, or the full URL of the page you land on, here.\n";
-                    self.show_oauth_login_progress(
-                        auth_progress::ANTIGRAVITY_LOGIN_TITLE,
-                        "Antigravity",
-                        None,
-                        &auth_url,
-                        browser_opened,
-                        false,
-                        "Paste authorization code or callback URL here",
-                        details,
-                    );
-                    self.set_status_notice("Login: antigravity waiting...");
-                    self.begin_pending_login(PendingLogin::AntigravityCli { input });
-                }
-                Err(e) => {
-                    self.push_display_message(DisplayMessage::error(format!(
-                        "Antigravity login could not start `agy acp --login`: {e}. Run it in a terminal instead."
-                    )));
-                    self.set_status_notice("Login: failed");
-                }
-            }
+        if self.try_start_antigravity_cli_login() {
             return;
         }
         let (verifier, challenge) = crate::auth::oauth::generate_pkce_public();
@@ -2156,89 +2130,6 @@ impl App {
         });
     }
 
-    /// Start `agy acp --login`, return its OAuth URL and a channel that feeds
-    /// the pasted code to its stdin. Completion is published on the bus.
-    fn spawn_antigravity_cli_login(
-        cli: &std::path::Path,
-    ) -> anyhow::Result<(String, std::sync::mpsc::Sender<String>)> {
-        use std::io::{BufRead, Read, Write};
-        let mut child = std::process::Command::new(cli)
-            .args(["acp", "--login"])
-            .env("BROWSER", "true")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()?;
-        let mut stdin = child.stdin.take().ok_or_else(|| anyhow::anyhow!("no stdin"))?;
-        let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("no stdout"))?;
-        let mut stderr = child.stderr.take();
-        let (url_tx, url_rx) = std::sync::mpsc::channel::<String>();
-        let (out_tx, out_rx) = std::sync::mpsc::channel::<String>();
-        std::thread::spawn(move || {
-            let mut sent = false;
-            for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
-                let t = line.trim();
-                if !sent && t.starts_with("https://") {
-                    let _ = url_tx.send(t.to_string());
-                    sent = true;
-                } else if sent && !t.is_empty() && !t.starts_with("Then paste") {
-                    let _ = out_tx.send(t.to_string());
-                }
-            }
-        });
-        let url = match url_rx.recv_timeout(std::time::Duration::from_secs(15)) {
-            Ok(url) => url,
-            Err(_) => {
-                let _ = child.kill();
-                anyhow::bail!("agy did not print a login URL");
-            }
-        };
-        let (code_tx, code_rx) = std::sync::mpsc::channel::<String>();
-        std::thread::spawn(move || {
-            let result = match code_rx.recv_timeout(std::time::Duration::from_secs(900)) {
-                Ok(code) => writeln!(stdin, "{}", code.trim()).and_then(|_| stdin.flush()),
-                Err(_) => {
-                    let _ = child.kill();
-                    Err(std::io::Error::other("login cancelled or timed out"))
-                }
-            };
-            drop(stdin);
-            let status = child.wait();
-            let mut err = String::new();
-            if let Some(mut e) = stderr.take() {
-                let _ = e.read_to_string(&mut err);
-            }
-            let out: Vec<String> = out_rx.try_iter().collect();
-            let detail = out
-                .iter()
-                .map(String::as_str)
-                .chain(err.lines().map(str::trim))
-                .filter(|l| !l.is_empty())
-                .last()
-                .unwrap_or("")
-                .to_string();
-            let ok = result.is_ok() && status.as_ref().is_ok_and(|s| s.success());
-            let message = if ok {
-                "Successfully logged in to Antigravity via the official agy CLI.".to_string()
-            } else {
-                format!(
-                    "Antigravity login failed: {}",
-                    if detail.is_empty() {
-                        result.err().map_or("agy exited with an error".into(), |e| e.to_string())
-                    } else {
-                        detail
-                    }
-                )
-            };
-            Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
-                provider: "antigravity".to_string(),
-                success: ok,
-                message,
-            }));
-        });
-        Ok((url, code_tx))
-    }
-
     async fn antigravity_token_exchange(
         verifier: String,
         input: String,
@@ -2271,11 +2162,6 @@ impl App {
         };
         if let Some(project_id) = tokens.project_id.as_deref() {
             msg.push_str(&format!(" (project: {})", project_id));
-        }
-        if crate::auth::antigravity::official_cli_available() {
-            msg.push_str(
-                "\nNote: Antigravity models run through the official `agy` CLI, which keeps its own sign-in. If requests fail with \"not signed in\", run `agy acp --login` in a terminal.",
-            );
         }
         Ok(msg)
     }
@@ -2353,14 +2239,9 @@ impl App {
         }
 
         match &pending {
-            PendingLogin::OpenAiAccount { .. } if !looks_like_oauth_callback_input(trimmed) => {
-                self.push_display_message(DisplayMessage::system(
-                    "Still waiting for the browser callback. Paste the full callback URL or query string if you want to finish manually, or keep waiting for the automatic redirect.".to_string(),
-                ));
-                self.pending_login = Some(pending);
-                return;
-            }
-            PendingLogin::Antigravity { .. } if !looks_like_oauth_callback_input(trimmed) => {
+            PendingLogin::OpenAiAccount { .. } | PendingLogin::Antigravity { .. }
+                if !looks_like_oauth_callback_input(trimmed) =>
+            {
                 self.push_display_message(DisplayMessage::system(
                     "Still waiting for the browser callback. Paste the full callback URL or query string if you want to finish manually, or keep waiting for the automatic redirect.".to_string(),
                 ));
@@ -2506,20 +2387,7 @@ impl App {
                 });
                 self.update_login_progress_exchange(auth_progress::GEMINI_LOGIN_TITLE, None);
             }
-            PendingLogin::AntigravityCli { input: code_tx } => {
-                self.pending_login = Some(PendingLogin::Exchanging {
-                    provider: "antigravity".to_string(),
-                });
-                self.set_status_notice("Login: exchanging...");
-                if code_tx.send(input.trim().to_string()).is_err() {
-                    Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
-                        provider: "antigravity".to_string(),
-                        success: false,
-                        message: "Antigravity login failed: agy login process exited".to_string(),
-                    }));
-                }
-                self.update_login_progress_exchange(auth_progress::ANTIGRAVITY_LOGIN_TITLE, None);
-            }
+            PendingLogin::AntigravityCli { input: tx } => self.submit_agy_code(&tx, &input),
             PendingLogin::Antigravity {
                 verifier,
                 expected_state,
