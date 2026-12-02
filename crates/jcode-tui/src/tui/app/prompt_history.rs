@@ -137,29 +137,41 @@ fn lock_history(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Append an explicit submission under the same lock as historical backfills.
+#[cfg(test)]
 pub(crate) fn append_to_path(path: &Path, text: &str) {
+    drop(append_submission_locked(path, text));
+}
+
+fn append_submission_locked(path: &Path, text: &str) -> Option<std::fs::File> {
     let text = text.trim();
     if text.is_empty() {
-        return;
+        return None;
     }
-    let _lock = match lock_history(path) {
+    let lock = match lock_history(path) {
         Ok(lock) => lock,
         Err(error) => {
             crate::logging::warn(&format!(
                 "prompt history: cannot lock {}: {error}",
                 path.display()
             ));
-            return;
+            return None;
         }
     };
     if let Err(error) = append_locked(path, std::iter::once(text)) {
         crate::logging::warn(&format!("prompt history: append failed: {error}"));
+        return None;
     }
+    Some(lock)
 }
 
 /// Preserve disk recency when a client's cached historical snapshot is stale.
+#[cfg(test)]
 pub(super) fn append_snapshot_to_path(path: &Path, entries: &[String]) -> Option<Vec<String>> {
-    let _lock = match lock_history(path) {
+    append_snapshot_locked(path, entries).map(|(_lock, entries)| entries)
+}
+
+fn append_snapshot_locked(path: &Path, entries: &[String]) -> Option<(std::fs::File, Vec<String>)> {
+    let lock = match lock_history(path) {
         Ok(lock) => lock,
         Err(error) => {
             crate::logging::warn(&format!(
@@ -187,7 +199,7 @@ pub(super) fn append_snapshot_to_path(path: &Path, entries: &[String]) -> Option
         crate::logging::warn(&format!("prompt history: backfill failed: {error}"));
         return None;
     }
-    Some(merged)
+    Some((lock, merged))
 }
 
 fn append_locked<'a>(
@@ -331,9 +343,11 @@ impl App {
     /// Bind recall before changing the remote session id. The displayed
     /// transcript remains owned by the previous session until replaced.
     pub(super) fn activate_prompt_history(&mut self, session_id: &str) {
+        let path = self.prompt_history_path(session_id);
+        self.prompt_history_scope.writer.bind(path.clone());
         let revision = self.prompt_history_scope.writer.revision();
         if self.prompt_history_scope.session_id.as_deref() == Some(session_id) {
-            self.refresh_prompt_history(session_id, revision);
+            self.refresh_prompt_history(session_id);
             return;
         }
         // Take the requested journal before evicting cold sessions.
@@ -377,30 +391,36 @@ impl App {
                     .map(|history| (history, self.prompt_history_scope.loaded_revision))
             })
             .unwrap_or_else(|| {
-                let history = self
-                    .prompt_history_path(session_id)
-                    .map(|path| self.prompt_history_scope.writer.load(&path))
-                    .unwrap_or_default();
-                (history, revision)
+                if let Some(path) = &path {
+                    self.prompt_history_scope.writer.load(path)
+                } else {
+                    (Vec::new(), revision)
+                }
             });
+        let (history, loaded_revision) = if loaded_revision < revision {
+            if let Some(path) = &path {
+                let (latest, covered) = self.prompt_history_scope.writer.load(path);
+                (backfill_history(&latest, history), covered)
+            } else {
+                (history, loaded_revision)
+            }
+        } else {
+            (history, loaded_revision)
+        };
         self.persisted_prompt_history = Some(history);
         self.prompt_history_scope.session_id = Some(session_id.to_string());
         self.prompt_history_scope.loaded_revision = loaded_revision;
-        self.refresh_prompt_history(session_id, revision);
+        self.refresh_prompt_history(session_id);
     }
 
-    fn refresh_prompt_history(&mut self, session_id: &str, revision: u64) {
-        if self.prompt_history_scope.loaded_revision == revision {
-            return;
-        }
+    fn refresh_prompt_history(&mut self, session_id: &str) {
         if let Some(path) = self.prompt_history_path(session_id)
+            && let Some((latest, covered)) = self.prompt_history_scope.writer.take_saved(&path)
             && let Some(retained) = self.persisted_prompt_history.take()
         {
-            let latest = self.prompt_history_scope.writer.load(&path);
             self.persisted_prompt_history = Some(backfill_history(&latest, retained));
+            self.prompt_history_scope.loaded_revision = covered;
         }
-        // Capture the revision before I/O, so a completion during loading is observed next time.
-        self.prompt_history_scope.loaded_revision = revision;
     }
 
     fn ensure_persisted_prompt_history_loaded(&mut self) {
@@ -916,3 +936,7 @@ impl App {
 #[cfg(test)]
 #[path = "prompt_history_saved_tests.rs"]
 mod saved_tests;
+
+#[cfg(test)]
+#[path = "prompt_history_order_tests.rs"]
+mod order_tests;
