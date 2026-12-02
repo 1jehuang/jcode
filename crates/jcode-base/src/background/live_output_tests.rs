@@ -31,6 +31,7 @@ async fn first_live_source_is_stable_and_late_attachment_cannot_replace_the_resu
     assert!(preview.skipped_running_files >= 2);
     manager.cleanup(0).await.unwrap();
     assert_eq!(std::fs::read_to_string(&first).unwrap(), "first-live");
+    assert_eq!(std::fs::read_to_string(&second).unwrap(), "second");
     release.send(()).unwrap();
     manager
         .wait(&task.task_id, std::time::Duration::from_secs(5), false)

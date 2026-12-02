@@ -11,11 +11,11 @@ impl BackgroundTaskManager {
         );
         let current = self.tasks.read().await.get(task_id).map(|task| {
             (
-                Arc::clone(&task.output_source),
+                Arc::clone(&task.output_sources),
                 task.started_at_rfc3339.clone(),
             )
         });
-        let Some((output_source, started)) = current else {
+        let Some((output_sources, started)) = current else {
             return Ok(());
         };
         let guard = Arc::new(self.progress_updates.clone().lock_owned().await);
@@ -26,22 +26,24 @@ impl BackgroundTaskManager {
             // Retain serialization even if the awaiting callback is cancelled.
             let _guard = guard;
             let status: TaskStatusFile = crate::storage::read_json(&status_path)?;
-            if status.status != BackgroundTaskStatus::Running
-                || status.started_at != started
-                || output_source
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_some()
-            {
+            if status.status != BackgroundTaskStatus::Running || status.started_at != started {
                 return Ok(());
             }
-            if source != target {
+            let mut sources = output_sources
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if sources.contains(&source) {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                std::fs::symlink_metadata(&source)?.file_type().is_file(),
+                "Live output must be a regular file"
+            );
+            if sources.is_empty() && source != target {
                 let file = link_replacement(&source)?;
                 persist(file, &target)?;
             }
-            *output_source
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(source);
+            sources.push(source);
             Ok(())
         })
         .await?
