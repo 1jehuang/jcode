@@ -87,13 +87,28 @@ pub fn focused_jcode_session() -> Result<Option<String>> {
     Ok(resolve_session_for_window(&window))
 }
 
+/// Focused Jcode CLI (TUI) window metadata resolved from Niri.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FocusedCliWindow {
+    pub session_id: String,
+    pub window_id: Option<u64>,
+    pub focus_timestamp: Option<(u64, u32)>,
+}
+
 /// Session of the Jcode CLI (TUI) client in the focused window, if the focused
 /// window is a terminal running one. Jcode Desktop windows never match: their
 /// own chats handle voice in-app.
 ///
 /// Polled several times a second by the companion, so the full `/proc` walk
-/// is cached per focused PID until the client registry changes or 10s pass.
+/// is cached per focused window until the title, focus timestamp, or client
+/// focus registry changes, or 10s pass.
 pub fn focused_cli_session() -> Result<Option<String>> {
+    Ok(focused_cli_window()?.map(|window| window.session_id))
+}
+
+/// Focused Jcode CLI window and its Niri focus token, used by `jcode companion`
+/// to detect fast focus round-trips between polls.
+pub fn focused_cli_window() -> Result<Option<FocusedCliWindow>> {
     let Some(window) = focused_window_niri()? else {
         return Ok(None);
     };
@@ -110,28 +125,60 @@ pub fn focused_cli_session() -> Result<Option<String>> {
             None
         }
     };
-    // Several windows can share one terminal PID, so key by window id too.
-    let key = (window.id, window.pid, registry_stamp);
-    type FocusCacheEntry = (
-        (Option<u64>, u32, Option<std::time::SystemTime>),
-        std::time::Instant,
-        Option<String>,
+    let last_focused_stamp = jcode_base::client_focus::last_focused_session_modified();
+    let focus_timestamp = window.focus_timestamp.map(|ts| (ts.secs, ts.nanos));
+    let title_key = cache_title_key(window.title.as_deref());
+    // Several windows/tabs can share one terminal PID (e.g. kitty single-instance),
+    // and rewriting an existing client_sessions/<pid> file does not change the
+    // directory mtime. Include window id, focus timestamp, stable title, and
+    // last_focused_client_session mtime so tab/session/focus changes invalidate
+    // the cache immediately.
+    let key = (
+        window.id,
+        window.pid,
+        focus_timestamp,
+        title_key,
+        registry_stamp,
+        last_focused_stamp,
     );
+    type FocusCacheKey = (
+        Option<u64>,
+        u32,
+        Option<(u64, u32)>,
+        Option<String>,
+        Option<std::time::SystemTime>,
+        Option<std::time::SystemTime>,
+    );
+    type FocusCacheEntry = (FocusCacheKey, std::time::Instant, Option<String>);
     static CACHE: std::sync::Mutex<Option<FocusCacheEntry>> = std::sync::Mutex::new(None);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((cached_key, at, session)) = cache.as_ref()
+    let session = if let Some((cached_key, at, session)) = cache.as_ref()
         && *cached_key == key
         && at.elapsed() < std::time::Duration::from_secs(10)
     {
-        return Ok(session.clone());
-    }
-    let session = if window_is_desktop(&window) {
-        None
+        session.clone()
     } else {
-        resolve_session_for_window(&window)
+        let session = if window_is_desktop(&window) {
+            None
+        } else {
+            resolve_session_for_window(&window)
+        };
+        *cache = Some((key, std::time::Instant::now(), session.clone()));
+        session
     };
-    *cache = Some((key, std::time::Instant::now(), session.clone()));
-    Ok(session)
+    Ok(session.map(|session_id| FocusedCliWindow {
+        session_id,
+        window_id: window.id,
+        focus_timestamp,
+    }))
+}
+
+/// Strip live metric suffixes (` · last ~18s`) from a terminal title so periodic
+/// age ticks do not churn the focus cache while tab/session switches still do.
+fn cache_title_key(title: Option<&str>) -> Option<String> {
+    let title = title?.trim();
+    let base = title.split(" · ").next().unwrap_or(title).trim();
+    (!base.is_empty()).then(|| base.to_string())
 }
 
 fn window_is_desktop(window: &NiriFocusedWindow) -> bool {
@@ -274,6 +321,12 @@ fn is_jcode_client_process(pid: u32) -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+struct NiriTimestamp {
+    secs: u64,
+    nanos: u32,
+}
+
 #[derive(Debug, Deserialize)]
 struct NiriFocusedWindow {
     #[serde(default)]
@@ -282,6 +335,8 @@ struct NiriFocusedWindow {
     title: Option<String>,
     #[serde(rename = "app_id")]
     _app_id: Option<String>,
+    #[serde(default)]
+    focus_timestamp: Option<NiriTimestamp>,
 }
 
 /// Ask niri over its IPC socket directly. Spawning `niri msg` costs a fork,
@@ -539,7 +594,11 @@ struct ClientCandidate {
 }
 
 fn inspect_client_process(pid: u32) -> Option<ClientCandidate> {
-    if let Some(session_id) = read_resumed_session_id(pid) {
+    // Prefer the live client session marker over `/proc/<pid>/cmdline --resume`,
+    // which goes stale as soon as a client switches sessions with `/resume` or `/new`.
+    if let Some(session_id) = jcode_base::client_focus::registered_client_session(pid)
+        .or_else(|| read_resumed_session_id(pid))
+    {
         let short_name = jcode_base::id::extract_session_name(&session_id)
             .unwrap_or(session_id.as_str())
             .to_string();
