@@ -6,13 +6,16 @@ impl Agent {
     /// ACP owns conversation state and tool execution. Only forward the latest
     /// visible user input, never harness reminders or a synthesized inference prompt.
     pub(in crate::agent) fn native_agent_messages(&self) -> Vec<Message> {
-        self.session
+        let latest = self
+            .session
             .visible_conversation_messages()
             .into_iter()
             .last()
-            .filter(|message| message.role == Role::User)
-            .map(|message| vec![message.to_message()])
-            .unwrap_or_default()
+            .filter(|message| message.role == Role::User);
+        match latest {
+            Some(message) => vec![message.to_message()],
+            None => Vec::new(),
+        }
     }
 
     pub(in crate::agent) fn bind_provider_workspace(&self) {

@@ -45,12 +45,17 @@ async fn publish_startup_snapshot(snapshot: &Snapshot) {
         return;
     };
     let snapshot = snapshot.clone();
-    let _ = tokio::task::spawn_blocking(move || {
+    if let Err(error) = tokio::task::spawn_blocking(move || {
         if let Err(error) = publisher.publish(&snapshot.anthropic, &snapshot.openai) {
             crate::logging::warn(&format!("Could not publish startup account usage: {error}"));
         }
     })
-    .await;
+    .await
+    {
+        crate::logging::warn(&format!(
+            "Startup account usage publisher task failed: {error}"
+        ));
+    }
 }
 
 /// Queue an asynchronous response. The shared mutex covers the entire worker,

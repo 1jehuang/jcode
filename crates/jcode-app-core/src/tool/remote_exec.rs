@@ -257,12 +257,7 @@ static CLIENTS: std::sync::LazyLock<tokio::sync::Mutex<HashMap<String, Arc<Clien
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(HashMap::new()));
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-fn fail_all(
-    pending: &Pending,
-    pending_env: &PendingEnv,
-    pending_hook: &PendingHook,
-    reason: &str,
-) {
+fn fail_all(pending: &Pending, pending_env: &PendingEnv, pending_hook: &PendingHook, reason: &str) {
     let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
     for (_, tx) in pending.drain() {
         if tx.send(Err(anyhow::anyhow!("{reason}"))).is_err() {
@@ -271,11 +266,15 @@ fn fail_all(
     }
     let mut pending_env = pending_env.lock().unwrap_or_else(|e| e.into_inner());
     for (_, tx) in pending_env.drain() {
-        let _ = tx.send(Err(anyhow::anyhow!("{reason}")));
+        if tx.send(Err(anyhow::anyhow!("{reason}"))).is_err() {
+            crate::logging::debug("Remote event receiver disconnected before delivery");
+        }
     }
     let mut pending_hook = pending_hook.lock().unwrap_or_else(|e| e.into_inner());
     for (_, tx) in pending_hook.drain() {
-        let _ = tx.send(Err(anyhow::anyhow!("{reason}")));
+        if tx.send(Err(anyhow::anyhow!("{reason}"))).is_err() {
+            crate::logging::debug("Remote event receiver disconnected before delivery");
+        }
     }
 }
 
@@ -358,7 +357,11 @@ where
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&id)
                     {
-                        let _ = tx.send(Ok(info));
+                        if tx.send(Ok(info)).is_err() {
+                            crate::logging::debug(
+                                "Remote event receiver disconnected before delivery",
+                            );
+                        }
                     }
                 }
                 Ok(Frame::HookResult { id, outcome }) => {
@@ -367,7 +370,11 @@ where
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&id)
                     {
-                        let _ = tx.send(Ok(outcome));
+                        if tx.send(Ok(outcome)).is_err() {
+                            crate::logging::debug(
+                                "Remote event receiver disconnected before delivery",
+                            );
+                        }
                     }
                 }
                 Ok(Frame::OutputChunk { id, stream, data }) => {
@@ -559,10 +566,7 @@ async fn call(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput>
 }
 
 /// Probe the remote execution environment's OS, arch, hostname, cwd, and git branch.
-pub async fn probe_env(
-    session_id: &str,
-    working_dir: Option<PathBuf>,
-) -> Result<WorkerEnvInfo> {
+pub async fn probe_env(session_id: &str, working_dir: Option<PathBuf>) -> Result<WorkerEnvInfo> {
     let (client, configured_dir) = client_for(session_id).await?;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
@@ -646,7 +650,11 @@ where
     run_worker_inner(reader, writer, true).await
 }
 
-async fn run_worker_inner<R, W>(reader: R, mut writer: W, set_global_worker_mode: bool) -> Result<()>
+async fn run_worker_inner<R, W>(
+    reader: R,
+    mut writer: W,
+    set_global_worker_mode: bool,
+) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -744,7 +752,9 @@ where
                 let results = results.clone();
                 tokio::spawn(async move {
                     let info = collect_worker_env(working_dir).await;
-                    let _ = results.send(Frame::EnvInfo { id, info });
+                    if results.send(Frame::EnvInfo { id, info }).is_err() {
+                        crate::logging::debug("Remote event receiver disconnected before delivery");
+                    }
                 });
             }
             Ok(Frame::RunHook {
@@ -758,14 +768,18 @@ where
                 let task = tokio::spawn(async move {
                     let outcome =
                         execute_worker_hook(&command, &stdin_json, working_dir, timeout_ms).await;
-                    let _ = results.send(Frame::HookResult { id, outcome });
+                    if results.send(Frame::HookResult { id, outcome }).is_err() {
+                        crate::logging::debug("Remote event receiver disconnected before delivery");
+                    }
                 });
                 running.insert(id, task.abort_handle());
             }
-            Ok(Frame::Result { .. }
-            | Frame::EnvInfo { .. }
-            | Frame::HookResult { .. }
-            | Frame::OutputChunk { .. })
+            Ok(
+                Frame::Result { .. }
+                | Frame::EnvInfo { .. }
+                | Frame::HookResult { .. }
+                | Frame::OutputChunk { .. },
+            )
             | Err(_) => {}
         }
     }
@@ -780,26 +794,50 @@ where
 }
 
 async fn collect_worker_env(working_dir: Option<PathBuf>) -> WorkerEnvInfo {
-    let dir = working_dir.or_else(|| std::env::current_dir().ok());
-    let hostname = std::env::var("HOSTNAME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            std::fs::read_to_string("/etc/hostname")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        });
-    let git_branch = if let Some(ref d) = dir {
-        tokio::process::Command::new("git")
+    let dir = working_dir.or_else(|| match std::env::current_dir() {
+        Ok(dir) => Some(dir),
+        Err(error) => {
+            crate::logging::warn(&format!("Could not determine worker directory: {error}"));
+            None
+        }
+    });
+    let hostname = match std::env::var("HOSTNAME") {
+        Ok(name) if !name.trim().is_empty() => Some(name),
+        Err(error) if !matches!(error, std::env::VarError::NotPresent) => {
+            crate::logging::warn(&format!("Invalid worker HOSTNAME: {error}"));
+            None
+        }
+        _ => match std::fs::read_to_string("/etc/hostname") {
+            Ok(name) => Some(name.trim().to_string()).filter(|name| !name.is_empty()),
+            Err(error) => {
+                crate::logging::debug(&format!("Worker hostname file unavailable: {error}"));
+                None
+            }
+        },
+    };
+    let git_branch = if let Some(ref dir) = dir {
+        match tokio::process::Command::new("git")
             .args(["rev-parse", "--abbrev-ref", "HEAD"])
-            .current_dir(d)
+            .current_dir(dir)
             .output()
             .await
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty())
+        {
+            Ok(output) if output.status.success() => {
+                Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+                    .filter(|branch| !branch.is_empty())
+            }
+            Ok(output) => {
+                crate::logging::debug(&format!(
+                    "Worker directory has no git branch: {}",
+                    output.status
+                ));
+                None
+            }
+            Err(error) => {
+                crate::logging::debug(&format!("Worker git probe failed: {error}"));
+                None
+            }
+        }
     } else {
         None
     };
@@ -837,8 +875,19 @@ async fn execute_worker_hook(
         };
     };
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(stdin_json.as_bytes()).await;
-        let _ = stdin.shutdown().await;
+        let input_result = async {
+            stdin.write_all(stdin_json.as_bytes()).await?;
+            stdin.shutdown().await
+        }
+        .await;
+        if let Err(error) = input_result {
+            return RemoteHookOutcome {
+                exit_code: -1,
+                stdout: String::new(),
+                stderr: format!("failed to write hook input: {error}"),
+                timed_out: false,
+            };
+        }
     }
     let timeout = std::time::Duration::from_millis(timeout_ms.max(100));
     match tokio::time::timeout(timeout, child.wait_with_output()).await {
@@ -873,9 +922,7 @@ pub async fn connect_worker_to_gateway(
     grant: &str,
     working_dir: Option<&std::path::Path>,
 ) -> Result<()> {
-    let addr = gateway_addr
-        .strip_prefix("http://")
-        .unwrap_or(gateway_addr);
+    let addr = gateway_addr.strip_prefix("http://").unwrap_or(gateway_addr);
     let mut stream = tokio::net::TcpStream::connect(addr)
         .await
         .with_context(|| format!("could not connect to serverless gateway at {addr}"))?;
@@ -947,6 +994,25 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn hook_input_failure_is_reported_instead_of_running_with_partial_input() {
+        let input = "x".repeat(1024 * 1024);
+        let outcome = execute_worker_hook("exec 0<&-; sleep 0.01", &input, None, 5_000).await;
+        assert_eq!(outcome.exit_code, -1);
+        assert!(outcome.stderr.contains("failed to write hook input"));
+        assert!(!outcome.timed_out);
+    }
+
+    #[tokio::test]
+    async fn hook_receives_complete_input_and_eof() {
+        let input = r#"{"event":"pre_tool","tool":"read"}"#;
+        let outcome = execute_worker_hook("cat", input, None, 5_000).await;
+        assert_eq!(outcome.exit_code, 0);
+        assert_eq!(outcome.stdout, input);
+        assert!(outcome.stderr.is_empty());
+        assert!(!outcome.timed_out);
+    }
 
     async fn call(
         to_worker: &mut (impl AsyncWrite + Unpin),

@@ -85,10 +85,10 @@ impl ServerlessGatewayProvider {
     pub fn from_env() -> Result<Self> {
         let gateway_url = std::env::var(SERVERLESS_URL_ENV)
             .unwrap_or_else(|_| DEFAULT_SERVERLESS_URL.to_string());
-        let grant = std::env::var(SERVERLESS_GRANT_ENV)
-            .context("JCODE_SERVERLESS_GRANT is not set")?;
-        let provider_name = std::env::var(SERVERLESS_PROVIDER_ENV)
-            .unwrap_or_else(|_| "anthropic".to_string());
+        let grant =
+            std::env::var(SERVERLESS_GRANT_ENV).context("JCODE_SERVERLESS_GRANT is not set")?;
+        let provider_name =
+            std::env::var(SERVERLESS_PROVIDER_ENV).unwrap_or_else(|_| "anthropic".to_string());
         let session_id = format!(
             "sess_{}",
             std::time::SystemTime::now()
@@ -129,7 +129,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     .collect::<Vec<_>>()
                     .join("\n")
             })
-            .unwrap_or_default();
+            .ok_or_else(|| anyhow::anyhow!("serverless turn requires a user message"))?;
         let sid = resume_session_id
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&self.session_id);
@@ -253,7 +253,10 @@ pub async fn exchange_grant(
         .with_context(|| format!("could not reach serverless gateway at {url}"))?;
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = resp
+            .text()
+            .await
+            .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
         anyhow::bail!("auth exchange failed ({status}): {}", body.trim());
     }
     resp.json::<GrantExchange>()
@@ -286,7 +289,10 @@ pub async fn send_turn(
         .with_context(|| format!("failed to send turn to {url}"))?;
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = resp
+            .text()
+            .await
+            .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
         anyhow::bail!("turn failed ({status}): {}", body.trim());
     }
     let val: serde_json::Value = resp
@@ -330,15 +336,15 @@ pub async fn run_interactive_session(
         let addr = gateway_url.to_string();
         let sid = session_id.clone();
         let grant = exch.grant.clone();
-        let cwd = std::env::current_dir().ok();
+        let cwd =
+            std::env::current_dir().context("could not determine reverse-worker workspace")?;
         Some(tokio::spawn(async move {
-            let _ = crate::tool::remote_exec::connect_worker_to_gateway(
-                &addr,
-                &sid,
-                &grant,
-                cwd.as_deref(),
-            )
-            .await;
+            if let Err(error) =
+                crate::tool::remote_exec::connect_worker_to_gateway(&addr, &sid, &grant, Some(&cwd))
+                    .await
+            {
+                crate::logging::warn(&format!("Reverse execution worker disconnected: {error}"));
+            }
         }))
     } else {
         None
@@ -366,7 +372,15 @@ pub async fn run_interactive_session(
         if prompt == "/quit" || prompt == "/exit" {
             break;
         }
-        match send_turn(gateway_url, &session_id, &exch.grant, &exch.provider, prompt).await {
+        match send_turn(
+            gateway_url,
+            &session_id,
+            &exch.grant,
+            &exch.provider,
+            prompt,
+        )
+        .await
+        {
             Ok(reply) => println!("\n{reply}"),
             Err(err) => eprintln!("\nerror: {err}"),
         }
@@ -440,6 +454,9 @@ mod tests {
         let reply = send_turn(&url, "s-public", &exch.grant, "anthropic", "hello world")
             .await
             .unwrap();
-        assert_eq!(reply, "tenant=free-user-42 session=s-public echo=hello world");
+        assert_eq!(
+            reply,
+            "tenant=free-user-42 session=s-public echo=hello world"
+        );
     }
 }

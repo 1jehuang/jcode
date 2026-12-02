@@ -21,6 +21,20 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// Missing optional configuration is normal, invalid Unicode is a configuration error.
+fn optional_env(key: &str) -> Option<String> {
+    match std::env::var(key) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            crate::logging::warn(&format!(
+                "Invalid serverless configuration {key}: value is not Unicode"
+            ));
+            None
+        }
+    }
+}
+
 /// Factory that constructs the `Provider` for a given tenant and provider name.
 pub type ProviderFactory =
     Arc<dyn Fn(&TenantContext, &str) -> Result<Arc<dyn Provider>> + Send + Sync>;
@@ -37,8 +51,7 @@ pub fn scoped_session_id(tenant_id: &TenantId, session_id: &str) -> String {
 /// the user's own BYOK credentials imported into `jcode-auth-proxy`.
 pub fn jcode_account_verifier() -> jcode_serverless::gateway::AccountVerifier {
     let client = reqwest::Client::new();
-    let api_base = std::env::var(crate::subscription_catalog::JCODE_API_BASE_ENV)
-        .ok()
+    let api_base = optional_env(crate::subscription_catalog::JCODE_API_BASE_ENV)
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| crate::subscription_catalog::DEFAULT_JCODE_API_BASE.to_string());
     Arc::new(move |account_token| {
@@ -99,7 +112,10 @@ impl ByokTenantProvider {
             .map_err(|e| anyhow::anyhow!("auth proxy unreachable: {e}"))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp
+                .text()
+                .await
+                .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
             anyhow::bail!(
                 "no BYOK credential in AuthProxy for provider `{}` ({status}): {}",
                 self.provider_name,
@@ -163,7 +179,10 @@ impl Provider for ByokTenantProvider {
                 .await?;
             if !resp.status().is_success() {
                 let status = resp.status();
-                let txt = resp.text().await.unwrap_or_default();
+                let txt = resp
+                    .text()
+                    .await
+                    .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
                 anyhow::bail!("OpenAI BYOK error ({status}): {}", txt.trim());
             }
             let val: serde_json::Value = resp.json().await?;
@@ -194,7 +213,9 @@ impl Provider for ByokTenantProvider {
                     ContentBlock::Text { text, .. } if !text.is_empty() => {
                         blocks.push(serde_json::json!({"type": "text", "text": text}));
                     }
-                    ContentBlock::ToolUse { id, name, input, .. } => {
+                    ContentBlock::ToolUse {
+                        id, name, input, ..
+                    } => {
                         blocks.push(serde_json::json!({
                             "type": "tool_use",
                             "id": id,
@@ -271,7 +292,10 @@ impl Provider for ByokTenantProvider {
         let resp = req.send().await?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let txt = resp.text().await.unwrap_or_default();
+            let txt = resp
+                .text()
+                .await
+                .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
             anyhow::bail!("Anthropic BYOK error ({status}): {}", txt.trim());
         }
         let val: serde_json::Value = resp.json().await?;
@@ -370,21 +394,19 @@ pub async fn start_agent_gateway(
         })
     });
 
-    let admin_token = std::env::var("JCODE_ADMIN_TOKEN")
-        .ok()
+    let admin_token = optional_env("JCODE_ADMIN_TOKEN")
         .filter(|s| !s.trim().is_empty())
         .map(jcode_serverless::SecretString::new);
 
     let reload_handler: Option<jcode_serverless::gateway::ReloadHandler> =
-        std::env::var("JCODE_RELOAD_CMD")
-            .ok()
+        optional_env("JCODE_RELOAD_CMD")
             .filter(|s| !s.trim().is_empty())
             .map(|cmd| -> jcode_serverless::gateway::ReloadHandler {
                 Arc::new(move |req| {
                     let cmd = cmd.clone();
                     Box::pin(async move {
                         let tag = req.release_tag.unwrap_or_else(|| "latest".to_string());
-                        let url = req.download_url.unwrap_or_default();
+                        let url = req.download_url.as_deref().unwrap_or("");
                         tokio::process::Command::new("sh")
                             .arg("-c")
                             .arg(&cmd)
@@ -547,7 +569,10 @@ mod tests {
         let mut resp = String::new();
         sock.read_to_string(&mut resp).await.unwrap();
 
-        assert!(resp.contains("200 OK"), "unexpected gateway response: {resp}");
+        assert!(
+            resp.contains("200 OK"),
+            "unexpected gateway response: {resp}"
+        );
         assert!(
             resp.contains("done after"),
             "expected agent reply in response: {resp}"
@@ -654,8 +679,9 @@ mod tests {
         let wa = tokio::spawn({
             let gw_addr = gw_addr.clone();
             async move {
-                let _ = remote_exec::connect_worker_to_gateway(&gw_addr, "s-shared", &ga, Some(&pa))
-                    .await;
+                let _ =
+                    remote_exec::connect_worker_to_gateway(&gw_addr, "s-shared", &ga, Some(&pa))
+                        .await;
             }
         });
         let wb = tokio::spawn(async move {
@@ -703,9 +729,15 @@ mod tests {
             ),
         );
 
-        assert!(resp_a.contains("200 OK") && resp_a.contains("ok-tenant-alpha"), "{resp_a}");
+        assert!(
+            resp_a.contains("200 OK") && resp_a.contains("ok-tenant-alpha"),
+            "{resp_a}"
+        );
         assert!(!resp_a.contains("tenant-beta"), "{resp_a}");
-        assert!(resp_b.contains("200 OK") && resp_b.contains("ok-tenant-beta"), "{resp_b}");
+        assert!(
+            resp_b.contains("200 OK") && resp_b.contains("ok-tenant-beta"),
+            "{resp_b}"
+        );
         assert!(!resp_b.contains("tenant-alpha"), "{resp_b}");
 
         assert_eq!(

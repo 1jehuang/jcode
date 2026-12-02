@@ -446,8 +446,10 @@ impl Host {
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
-            let _ = (root, timeout_secs);
-            bail!("Desktop reload requires Linux or macOS instance verification")
+            bail!(
+                "Desktop reload for {} with timeout {timeout_secs}s requires Linux or macOS instance verification",
+                root.display()
+            );
         }
     }
 }
