@@ -1085,6 +1085,7 @@ pub(super) async fn handle_client(
                 start_processing_message(
                     ProcessingMessage {
                         prepared_agent: None,
+                        success_status: "ready",
                         jarvis_voice,
                         id,
                         content,
@@ -1203,6 +1204,7 @@ pub(super) async fn handle_client(
                     start_processing_message(
                         ProcessingMessage {
                             prepared_agent: None,
+                            success_status: "ready",
                             jarvis_voice,
                             id,
                             content,
@@ -2408,6 +2410,7 @@ pub(super) async fn handle_client(
                             start_processing_message(
                                 ProcessingMessage {
                                     prepared_agent: None,
+                                    success_status: "ready",
                                     jarvis_voice: false,
                                     id, content, images: Vec::new(), system_reminder: None,
                                     active_skill: None, server_failover: true,
@@ -3339,7 +3342,7 @@ pub(super) async fn handle_client(
             if let Err(error) = handle.await {
                 crate::logging::warn(&format!("Disconnected turn task failed: {error}"));
             }
-            while let Ok((done_id, result, report, owner, _finalization)) =
+            while let Ok((done_id, result, report, owner, _finalization, success_status)) =
                 processing_done_rx.try_recv()
             {
                 if Some(done_id) == processing_message_id && owner == owner_id {
@@ -3347,6 +3350,7 @@ pub(super) async fn handle_client(
                         processing_session_id.as_deref(),
                         result,
                         report,
+                        success_status,
                         &SwarmStatusRefs {
                             members: &swarm_members,
                             swarms_by_id: &swarms_by_id,

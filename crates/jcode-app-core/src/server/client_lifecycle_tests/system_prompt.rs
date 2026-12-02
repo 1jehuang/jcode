@@ -47,6 +47,7 @@ impl Provider for SystemPromptCaptureProvider {
 pub(super) struct SystemPromptSocketFixture {
     pub(super) captured: Arc<std::sync::Mutex<Vec<String>>>,
     pub(super) sessions: SessionAgents,
+    pub(super) swarm_members: Arc<RwLock<HashMap<String, SwarmMember>>>,
     connect: Box<
         dyn Fn() -> (
             tokio::task::JoinHandle<Result<()>>,
@@ -102,6 +103,7 @@ impl SystemPromptSocketFixture {
         let mcp_pool = Arc::new(crate::mcp::SharedMcpPool::from_default_config());
 
         let fixture_sessions = sessions.clone();
+        let fixture_swarm_members = swarm_members.clone();
         let connect = move || {
             let (server_stream, client_stream) =
                 crate::transport::Stream::pair().expect("socket pair");
@@ -140,6 +142,7 @@ impl SystemPromptSocketFixture {
         Self {
             captured,
             sessions: fixture_sessions,
+            swarm_members: fixture_swarm_members,
             connect: Box::new(connect),
         }
     }

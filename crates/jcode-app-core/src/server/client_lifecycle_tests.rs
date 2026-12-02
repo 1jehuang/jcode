@@ -453,6 +453,7 @@ fn reload_starting_rejects_new_turn_without_spawning_processing_task() {
         start_processing_message(
             ProcessingMessage {
                 prepared_agent: None,
+                success_status: "ready",
                 jarvis_voice: false,
                 id: 42,
                 content: "do not start during reload".to_string(),
@@ -557,6 +558,7 @@ async fn client_initiated_turn_fans_out_stream_and_terminal_events_to_live_attac
     start_processing_message(
         ProcessingMessage {
             prepared_agent: None,
+            success_status: "ready",
             jarvis_voice: false,
             id: 479,
             content: "stream to every attachment".to_string(),
@@ -625,7 +627,7 @@ async fn client_initiated_turn_fans_out_stream_and_terminal_events_to_live_attac
         }
     }
 
-    let (done_id, result, _, _, _) =
+    let (done_id, result, _, _, _, _) =
         tokio::time::timeout(Duration::from_secs(2), processing_done_rx.recv())
             .await
             .expect("processing should complete promptly")
@@ -784,6 +786,7 @@ async fn terminal_done_then_immediate_message_reconciles_finished_turn() {
     start_processing_message(
         ProcessingMessage {
             prepared_agent: None,
+            success_status: "ready",
             jarvis_voice: false,
             id: 1,
             content: "must not enter transcript".into(),
@@ -813,6 +816,7 @@ async fn terminal_done_then_immediate_message_reconciles_finished_turn() {
         request_tx
             .send(ProcessingMessage {
                 prepared_agent: None,
+                success_status: "ready",
                 jarvis_voice: false,
                 id,
                 content: content.into(),
@@ -867,7 +871,9 @@ async fn terminal_done_then_immediate_message_reconciles_finished_turn() {
             // Delayed duplicates, including errors, must not clear the new
             // turn's handle or session and must not emit duplicate terminals.
             let stale_owner = tokio::spawn(async {}).id();
-            done_tx.send((2, Ok(()), None, stale_owner, None)).unwrap();
+            done_tx
+                .send((2, Ok(()), None, stale_owner, None, "ready"))
+                .unwrap();
             done_tx
                 .send((
                     2,
@@ -875,6 +881,7 @@ async fn terminal_done_then_immediate_message_reconciles_finished_turn() {
                     None,
                     stale_owner,
                     None,
+                    "ready",
                 ))
                 .unwrap();
             reconcile_processing_completions(
@@ -980,6 +987,7 @@ fn accepted_reload_recovery_continuation_marks_intent_delivered() -> anyhow::Res
         start_processing_message(
             ProcessingMessage {
                 prepared_agent: None,
+                success_status: "ready",
                 jarvis_voice: false,
                 id: 77,
                 content: "continue after reload".to_string(),
@@ -1018,7 +1026,7 @@ fn accepted_reload_recovery_continuation_marks_intent_delivered() -> anyhow::Res
             "server acceptance of the exact hidden continuation should consume the durable intent"
         );
 
-        let (done_id, result, _report, _, _) =
+        let (done_id, result, _report, _, _, _) =
             tokio::time::timeout(std::time::Duration::from_secs(5), processing_done_rx.recv())
                 .await
                 .expect("processing task should finish")
@@ -1043,6 +1051,7 @@ fn accepted_reload_recovery_continuation_marks_intent_delivered() -> anyhow::Res
         start_processing_message(
             ProcessingMessage {
                 prepared_agent: None,
+                success_status: "ready",
                 jarvis_voice: false,
                 id: 78,
                 content: String::new(),
@@ -1109,6 +1118,7 @@ fn accepted_reload_recovery_continuation_marks_intent_delivered() -> anyhow::Res
             start_processing_message(
                 ProcessingMessage {
                     prepared_agent: None,
+                    success_status: "ready",
                     jarvis_voice: false,
                     id,
                     content: continuation.to_string(),
@@ -1139,7 +1149,7 @@ fn accepted_reload_recovery_continuation_marks_intent_delivered() -> anyhow::Res
             .await;
             assert!(client_is_processing);
             assert_eq!(processing_message_id, Some(id));
-            let (done_id, result, _, _, _) =
+            let (done_id, result, _, _, _, _) =
                 tokio::time::timeout(std::time::Duration::from_secs(5), processing_done_rx.recv())
                     .await?
                     .expect("accepted turn completion");
@@ -1205,6 +1215,7 @@ fn reload_starting_rejects_new_turns_for_multiple_sessions() {
             start_processing_message(
                 ProcessingMessage {
                     prepared_agent: None,
+                    success_status: "ready",
                     jarvis_voice: false,
                     id: message_id,
                     content: format!("do not start {session_id} during reload"),

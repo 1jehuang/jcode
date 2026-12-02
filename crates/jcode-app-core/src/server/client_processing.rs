@@ -3,6 +3,7 @@ use super::*;
 pub(super) struct ProcessingMessage {
     /// Keeps nonblocking AgentTask admission atomic through the lease claim.
     pub(super) prepared_agent: Option<tokio::sync::OwnedMutexGuard<Agent>>,
+    pub(super) success_status: &'static str,
     pub(super) jarvis_voice: bool,
     pub(super) id: u64,
     pub(super) content: String,
@@ -20,6 +21,7 @@ pub(super) type ProcessingCompletion = (
     Option<String>,
     tokio::task::Id,
     Option<crate::agent::TurnPublicationPin>,
+    &'static str,
 );
 
 pub(super) struct ProcessingState<'a> {
@@ -49,7 +51,7 @@ pub(super) async fn reconcile_processing_completions(
     connections: &Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
     swarm: &SwarmStatusRefs<'_>,
 ) {
-    while let Some((done_id, result, completion_report, owner, _finalization)) =
+    while let Some((done_id, result, completion_report, owner, _finalization, success_status)) =
         completion.take().or_else(|| match receiver.try_recv() {
             Ok(completion) => Some(completion),
             Err(mpsc::error::TryRecvError::Empty) => None,
@@ -88,8 +90,14 @@ pub(super) async fn reconcile_processing_completions(
             }
         }
         let done_session = state.session_id.take();
-        record_processing_completion(done_session.as_deref(), result, completion_report, swarm)
-            .await;
+        record_processing_completion(
+            done_session.as_deref(),
+            result,
+            completion_report,
+            success_status,
+            swarm,
+        )
+        .await;
     }
 }
 
@@ -97,6 +105,7 @@ pub(super) async fn record_processing_completion(
     done_session: Option<&str>,
     result: Result<()>,
     completion_report: Option<String>,
+    success_status: &'static str,
     swarm: &SwarmStatusRefs<'_>,
 ) {
     match result {
@@ -104,7 +113,7 @@ pub(super) async fn record_processing_completion(
             if let Some(session_id) = done_session {
                 update_member_status_with_report(
                     session_id,
-                    "ready",
+                    success_status,
                     None,
                     completion_report,
                     swarm.members,
@@ -248,6 +257,7 @@ pub(super) async fn start_agent_task(
     start_processing_message(
         ProcessingMessage {
             prepared_agent,
+            success_status: "completed",
             jarvis_voice: false,
             id,
             content: task,
@@ -281,6 +291,7 @@ pub(super) async fn start_processing_message(
 ) {
     let ProcessingMessage {
         prepared_agent,
+        success_status,
         jarvis_voice,
         id,
         content,
@@ -585,6 +596,7 @@ pub(super) async fn start_processing_message(
             completion_report,
             tokio::task::id(),
             Some(turn_lease.publication_pin()),
+            success_status,
         ));
         let _ = tx.send(terminal_event);
         // Drain before releasing ownership: independently spawned fanout tasks

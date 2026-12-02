@@ -116,7 +116,7 @@ async fn terminal_reconciliation_waits_for_terminal_enqueue_for_done_and_error()
                 Ok(())
             };
             done_tx
-                .send((7, result, None, tokio::task::id(), None))
+                .send((7, result, None, tokio::task::id(), None, "ready"))
                 .unwrap();
             // Deterministically simulate preemption between the two sends.
             release_rx.await.unwrap();

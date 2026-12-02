@@ -104,6 +104,79 @@ async fn agent_task_leaves_the_request_loop_reading() {
         .expect("cancelled AgentTask must release its tracked turn");
     release.notify_one();
     until(&mut reader, |e| matches!(e, ServerEvent::Done { id: 5 })).await;
+
+    let target = {
+        let members = fixture.swarm_members.read().await;
+        assert_eq!(
+            members.len(),
+            1,
+            "the wire fixture has one actual task member"
+        );
+        members.keys().next().unwrap().clone()
+    };
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if fixture
+                .swarm_members
+                .read()
+                .await
+                .get(&target)
+                .is_some_and(|member| member.status != "running")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("tracked AgentTask completion is reconciled");
+    fixture
+        .swarm_members
+        .write()
+        .await
+        .get_mut(&target)
+        .unwrap()
+        .swarm_id = Some("task-waiter".into());
+    let swarms = Arc::new(RwLock::new(HashMap::new()));
+    let (events, _) = broadcast::channel(8);
+    let runtime = AwaitMembersRuntime::default();
+    let (reply, mut response) = mpsc::unbounded_channel();
+    super::super::super::comm_await::handle_comm_await_members(
+        6,
+        target.clone(),
+        vec!["completed".into()],
+        vec![target],
+        None,
+        Some(0),
+        false,
+        false,
+        false,
+        super::super::super::comm_await::CommAwaitMembersContext {
+            client_event_tx: &reply,
+            swarm_members: &fixture.swarm_members,
+            swarms_by_id: &swarms,
+            swarm_event_tx: &events,
+            await_members_runtime: &runtime,
+        },
+    )
+    .await;
+    let event = tokio::time::timeout(Duration::from_secs(3), response.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let ServerEvent::CommAwaitMembersResponse {
+        completed, members, ..
+    } = event
+    else {
+        panic!("expected actual member-wait response, got {event:?}");
+    };
+    assert!(
+        completed,
+        "a successful AgentTask must satisfy an exact completed-status waiter"
+    );
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].status, "completed");
+    assert!(members[0].done);
     drop(send);
     drop(reader);
     server_task.abort();
