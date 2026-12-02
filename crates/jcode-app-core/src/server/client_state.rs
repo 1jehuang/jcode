@@ -706,8 +706,7 @@ fn session_interrupted_by_reload(session: &Session) -> bool {
     let last_is_user = session
         .messages
         .last()
-        .map(|message| message.role == Role::User)
-        .unwrap_or(false);
+        .is_some_and(|message| message.role == Role::User && !message.has_context_display_role());
     let marker_active = crate::server::reload_marker_active(RELOAD_RESTORE_MARKER_MAX_AGE);
     let pending_turn = last_is_user
         || session

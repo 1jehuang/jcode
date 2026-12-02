@@ -17,6 +17,8 @@ concurrency:
 
 env:
   JCODE_CI: "1"
+  # Actions does not allow the secrets context in step conditions.
+  JCODE_CI_HAS_JUSTRUST: ${{ secrets.JUSTRUST_API_KEY != '' }}
   # CI builds without the local parallel-frontend rustc wrapper from
   # .cargo/config.toml (a POSIX shell script; see scripts/rustc-parallel-frontend).
   CARGO_BUILD_RUSTC_WRAPPER: ""
@@ -42,6 +44,10 @@ jobs:
           key: quality-ubuntu
           cache-all-crates: "true"
 
+      - name: Install hosted justrust client
+        if: ${{ env.JCODE_CI_HAS_JUSTRUST == 'true' }}
+        run: bash scripts/install_justrust_hosted_ci.sh
+
       - name: Check module declarations resolve
         # A `mod x;` with no file makes rustfmt fail with "Error writing files:
         # failed to resolve mod", which reads like a formatting problem and hides
@@ -57,11 +63,15 @@ jobs:
 
       - name: Check all targets and all features
         if: ${{ !cancelled() }}
-        run: cargo check --locked --all-targets --all-features
+        env:
+          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
+        run: bash scripts/justrust_ci_run.sh check --locked --all-targets --all-features
 
       - name: Run clippy with warnings denied
         if: ${{ !cancelled() }}
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+        env:
+          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
+        run: bash scripts/justrust_ci_run.sh clippy --locked --all-targets --all-features -- -D warnings
 
       - name: Enforce Cargo.lock is up to date
         if: ${{ !cancelled() }}
@@ -113,7 +123,9 @@ jobs:
       - name: Enforce Rust and TypeScript SDK surface parity
         if: ${{ !cancelled() }}
         shell: bash
-        run: cargo test --locked -p jcode-sdk parity -- --nocapture
+        env:
+          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
+        run: bash scripts/justrust_ci_run.sh test --locked -p jcode-sdk parity -- --nocapture
 
       - name: Enforce wildcard re-export ratchet
         if: ${{ !cancelled() }}
@@ -142,6 +154,8 @@ jobs:
           python3 tests/test_ci_workflow_guards.py
           python3 tests/test_install_justrust_ci.py
           python3 tests/test_install_justrust_hosted_ci.py
+          python3 tests/test_justrust_ci_run.py
+          python3 tests/test_publish_linux_release_direct.py
           python3 tests/test_public_release_builds.py
           python3 tests/test_release_ci.py
           python3 scripts/test_safety_budgets.py
@@ -165,6 +179,8 @@ jobs:
 
   build:
     name: Build & Test (${{ matrix.os }})
+    # Keep platform tests on their native runner, including secretless runs.
+    # Hosted compilation does not make later local Cargo tests cross-runnable.
     runs-on: ${{ matrix.os }}
     # 35 minutes covers a normal push (~12 min with a warm Swatinem cache) but
     # not a *rerun*, where the cache is cold: three consecutive reruns of a
@@ -184,6 +200,8 @@ jobs:
     # pinning it here makes every step use this job's installed stable toolchain.
     env:
       RUSTUP_TOOLCHAIN: stable
+      # The hosted client installer is Linux-only. macOS tests execute natively.
+      JUSTRUST_CI_DISABLE: ${{ matrix.os == 'macos-latest' && '1' || '0' }}
     strategy:
       fail-fast: false
       matrix:
@@ -211,22 +229,29 @@ jobs:
           components: rust-src
 
       - uses: Swatinem/rust-cache@v2
+        if: ${{ runner.os == 'macOS' || env.JCODE_CI_HAS_JUSTRUST != 'true' }}
         with:
           # Suffix bumped to evict caches that held 1.83.0 / <unknown rustc>
           # artifacts produced before RUSTUP_TOOLCHAIN=stable pinned the job.
           key: ${{ matrix.os }}-stablepin
 
+      - name: Install hosted justrust client
+        if: ${{ runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST == 'true' }}
+        run: bash scripts/install_justrust_hosted_ci.sh
+
       - name: Install mold linker (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq mold
 
       - name: Build
         shell: bash
+        env:
+          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
         run: |
           mkdir -p .cargo
-          if [ "$RUNNER_OS" = "Linux" ]; then
+          if [ "$RUNNER_OS" = "Linux" ] && [ -z "${JCODE_API_KEY:-}" ]; then
             cat > .cargo/config.toml << 'EOF'
           [target.x86_64-unknown-linux-gnu]
           linker = "clang"
@@ -243,27 +268,37 @@ jobs:
           RUSTC="$(rustup which rustc)"
           export RUSTC
           CARGO_BIN="$(rustup which cargo)"
-          "$CARGO_BIN" build --locked --release --target ${{ matrix.target }}
+          if [ -n "${JCODE_API_KEY:-}" ] && command -v justrust >/dev/null 2>&1; then
+            bash scripts/justrust_ci_run.sh build --locked --release --target ${{ matrix.target }}
+          else
+            "$CARGO_BIN" build --locked --release --target ${{ matrix.target }}
+          fi
 
       - name: Compile library and binary tests
         shell: bash
+        env:
+          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
         run: |
           python3 .github/scripts/run_with_timeout.py 900 \
-            "$(rustup which cargo)" test --locked --target ${{ matrix.target }} --lib --bins --no-run
+            bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} --lib --bins --no-run
 
       - name: Run deterministic retention-readiness cohort
         shell: bash
+        env:
+          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
         run: |
           # A cold jcode-app-core test harness compiles heavy optional provider
           # dependencies and can exceed three minutes on hosted runners. The
           # cohort itself runs in under a second once the lib test is built.
           python3 .github/scripts/run_with_timeout.py 600 \
-            "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
+            bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} \
             -p jcode-app-core --lib retention_readiness -- --nocapture
 
       - name: Run secret-input pty cohort (all platforms with a pty)
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
         # `jcode-base --lib` is never executed on Linux CI: the only jcode-base
         # test invocation anywhere in this workflow is a Windows-only
         # `power_inhibit::tests::windows_` filter. So the masking fix for #660 had
@@ -277,7 +312,7 @@ jobs:
         # runner (run 30591536707) while the cohort itself runs in a second.
         run: |
           python3 .github/scripts/run_with_timeout.py 600 \
-            "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
+            bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} \
             -p jcode-base --lib secret_input -- --nocapture
 
       - name: Run browser session liveness and reuse regressions

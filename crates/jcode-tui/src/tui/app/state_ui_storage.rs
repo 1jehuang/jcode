@@ -515,7 +515,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codemode_preview_survives_transcript_compaction_and_restore() {
+    fn codemode_source_survives_compaction_without_reappearing_inline() {
         let _guard = crate::tui::ui::render_state_test_lock();
         let code = "const value = 1\n  return value";
         let mut message = tool_message(
@@ -536,8 +536,10 @@ mod tests {
             .map(|line| line.to_string())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("const value = 1"), "{text}");
-        assert!(text.contains("  return value"), "{text}");
+        assert!(text.contains("codemode"), "{text}");
+        assert!(text.contains("Inspect project"), "{text}");
+        assert!(!text.contains("const value = 1"), "{text}");
+        assert!(!text.contains("return value"), "{text}");
     }
 
     fn tool_message(name: &str, input: serde_json::Value) -> DisplayMessage {
