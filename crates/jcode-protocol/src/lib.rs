@@ -896,7 +896,7 @@ impl Request {
             Request::SetSessionEnv { id, .. } => *id,
             Request::SetSessionSaved { id, .. } => *id,
             Request::PersistSession { id } => *id,
-            Request::Split { id } => *id,
+            Request::Split { id, .. } => *id,
             Request::Transfer { id } => *id,
             Request::Compact { id } => *id,
             Request::TriggerMemoryExtraction { id } => *id,

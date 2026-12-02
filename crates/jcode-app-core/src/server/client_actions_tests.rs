@@ -157,7 +157,7 @@ fn clone_split_session_uses_persisted_session_state() {
         }],
     );
     let (child_id, _child_name) =
-        clone_split_session(&parent.id, Some(&unsaved_parent)).expect("clone split");
+        clone_split_session(&parent.id, Some(&unsaved_parent), None).expect("clone split");
     let child = crate::session::Session::load(&child_id).expect("load child");
 
     assert_eq!(child.parent_id.as_deref(), Some(parent.id.as_str()));
@@ -391,7 +391,7 @@ async fn split_empty_live_session_without_persisted_parent() {
     );
     let (tx, mut rx) = mpsc::unbounded_channel();
 
-    handle_split(17, &parent.id, &agent, &tx).await;
+    handle_split(17, &parent.id, &agent, &tx, None).await;
     let child = split_response(&mut rx, 17);
     assert_ne!(child.id, parent.id);
     assert_eq!(child.parent_id.as_deref(), Some(parent.id.as_str()));
@@ -438,7 +438,7 @@ async fn split_busy_session_uses_persisted_state_without_waiting_for_agent() {
 
     timeout(
         Duration::from_millis(100),
-        handle_split(18, &parent.id, &agent, &tx),
+        handle_split(18, &parent.id, &agent, &tx, None),
     )
     .await
     .expect("split must not wait on the held streaming Agent lock");
@@ -480,7 +480,7 @@ async fn split_busy_unsaved_session_returns_error_without_waiting() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     timeout(
         Duration::from_millis(100),
-        handle_split(19, &parent_id, &agent, &tx),
+        handle_split(19, &parent_id, &agent, &tx, None),
     )
     .await
     .expect("missing snapshot must not block a busy session");
@@ -497,7 +497,7 @@ fn split_missing_parent_never_uses_another_live_session() {
     let _guard = crate::storage::lock_test_env();
     let _home = SplitTestHome::new();
     let other = crate::session::Session::create(None, None);
-    assert!(clone_split_session("session_missing_parent", Some(&other)).is_err());
+    assert!(clone_split_session("session_missing_parent", Some(&other), None).is_err());
 }
 
 #[test]
@@ -542,7 +542,7 @@ fn split_corrupt_persisted_parent_is_not_hidden_by_live_fallback() {
     parent.save().expect("create snapshot");
     let path = crate::session::session_path(&parent.id).unwrap();
     std::fs::write(&path, b"invalid session JSON").unwrap();
-    assert!(clone_split_session(&parent.id, Some(&parent)).is_err());
+    assert!(clone_split_session(&parent.id, Some(&parent), None).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"invalid session JSON");
 }
 
@@ -554,7 +554,7 @@ fn split_and_transfer_inherit_independent_ephemeral_environment() {
     parent.save().unwrap();
     let original = HashMap::from([("LIFECYCLE_SECRET".into(), "private-test-value".into())]);
     crate::session_env::set_session_env(&parent.id, original.clone()).unwrap();
-    let (split_id, _) = clone_split_session(&parent.id, Some(&parent)).unwrap();
+    let (split_id, _) = clone_split_session(&parent.id, Some(&parent), None).unwrap();
     let (transfer_id, _) = create_transfer_child_session(&parent.id, &parent, None).unwrap();
     crate::session_env::set_session_env(&parent.id, HashMap::new()).unwrap();
     for child_id in [&split_id, &transfer_id] {
@@ -1153,3 +1153,6 @@ async fn daemon_saved_flag_survives_later_session_writes() {
 
 #[path = "client_actions_resume_tests.rs"]
 mod client_actions_resume_tests;
+
+#[path = "feedback_role_tests.rs"]
+mod feedback_role_tests;

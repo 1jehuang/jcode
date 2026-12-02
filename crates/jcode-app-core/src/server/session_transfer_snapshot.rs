@@ -5,8 +5,9 @@ use super::*;
 pub(super) fn clone_split_session(
     parent_session_id: &str,
     live_parent: Option<&Session>,
+    feedback_role: Option<&str>,
 ) -> anyhow::Result<(String, String)> {
-    clone_split_session_with_working_dir(parent_session_id, live_parent, None, false)
+    clone_split_session_with_working_dir(parent_session_id, live_parent, None, false, feedback_role)
 }
 
 /// Fork a saved conversation for another client surface. The working directory comes from the
@@ -18,7 +19,7 @@ pub fn fork_session(
 ) -> anyhow::Result<(String, String)> {
     // A client surface takes over the conversation, so the copy also carries the
     // model routing, review toggles and plan the user configured for it.
-    clone_split_session_with_working_dir(parent_session_id, None, working_dir, true)
+    clone_split_session_with_working_dir(parent_session_id, None, working_dir, true, None)
 }
 
 fn clone_split_session_with_working_dir(
@@ -26,6 +27,7 @@ fn clone_split_session_with_working_dir(
     live_parent: Option<&Session>,
     working_dir: Option<&str>,
     copy_runtime_state: bool,
+    feedback_role: Option<&str>,
 ) -> anyhow::Result<(String, String)> {
     let working_dir = working_dir.map(str::trim).filter(|dir| !dir.is_empty());
     if let Some(dir) = working_dir
@@ -47,6 +49,35 @@ fn clone_split_session_with_working_dir(
         }
     })?;
 
+    let feedback_model = if let Some(role) = feedback_role {
+        let (target, one_shot) = match role {
+            "review" => ("review", true),
+            "autoreview" => ("review", false),
+            "judge" => ("judge", true),
+            "autojudge" => ("judge", false),
+            _ => anyhow::bail!("Unknown feedback role: {role}"),
+        };
+        let config = crate::config::Config::load_strict()?;
+        let global = if target == "review" {
+            config.autoreview.model
+        } else {
+            config.autojudge.model
+        };
+        match parent.effective_agent_model(target, global) {
+            Some(model) if model != "inherit" => Some(model),
+            None if one_shot
+                && crate::auth::codex::load_credentials().is_ok_and(|credentials| {
+                    !credentials.refresh_token.trim().is_empty() || credentials.id_token.is_some()
+                }) =>
+            {
+                Some(jcode_provider_core::DEFAULT_OPENAI_MODEL.to_owned())
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+
     let mut child = Session::create(Some(parent_session_id.to_string()), None);
     child.replace_messages(parent.messages.clone());
     child.compaction = parent.compaction.clone();
@@ -60,6 +91,17 @@ fn clone_split_session_with_working_dir(
     // them, and another account rejects the whole request with a 400.
     child.provider_key = parent.provider_key.clone();
     child.route_api_method = parent.route_api_method.clone();
+    if let Some(model) = feedback_model {
+        if let Some(provider) = crate::provider::models::provider_for_model(&model)
+            && child.provider_key.as_deref() != Some(provider)
+            && jcode_provider_core::provider_key_from_hint(child.provider_key.as_deref())
+                != Some(provider)
+        {
+            child.provider_key = Some(provider.to_owned());
+            child.route_api_method = None;
+        }
+        child.model = Some(model);
+    }
     if copy_runtime_state {
         child.reasoning_effort = parent.reasoning_effort.clone();
         child.context_cap = parent.context_cap;
