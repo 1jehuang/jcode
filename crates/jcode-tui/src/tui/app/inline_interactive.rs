@@ -3687,6 +3687,31 @@ impl App {
                     }
                     PickerAction::Model => {
                         if !route.available {
+                            // Close the picker so the explanation is visible;
+                            // leaving it open made the selection look like a no-op.
+                            self.inline_interactive_state = None;
+                            let login_descriptor =
+                                if crate::tui::app::model_context::route_detail_needs_login(
+                                    &route.detail,
+                                ) {
+                                    crate::provider_catalog::resolve_login_provider_loose(
+                                        &route.provider,
+                                    )
+                                } else {
+                                    None
+                                };
+                            if let Some(descriptor) = login_descriptor {
+                                self.push_display_message(DisplayMessage::system(format!(
+                                    "{} is not logged in, so {} can't be used yet. Starting {} login…",
+                                    route.provider, entry.name, descriptor.display_name
+                                )));
+                                self.set_status_notice(format!(
+                                    "{} not logged in · starting login",
+                                    route.provider
+                                ));
+                                self.start_login_provider(descriptor);
+                                return Ok(());
+                            }
                             self.push_display_message(DisplayMessage::error(
                                 crate::tui::app::model_context::unavailable_model_route_message(
                                     &entry.name,
