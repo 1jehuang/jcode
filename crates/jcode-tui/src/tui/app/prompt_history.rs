@@ -11,6 +11,7 @@
 use super::App;
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 
 #[cfg(test)]
 #[path = "prompt_history_cache_tests.rs"]
@@ -53,6 +54,95 @@ pub(super) struct PromptHistoryScope {
     switch_had_history: bool,
     history_identity_after: Option<u64>,
     pending_submissions: Vec<String>,
+    writer: PromptHistoryWriter,
+    #[cfg(test)]
+    pub(super) persistence_test_path: Option<PathBuf>,
+}
+
+enum PromptHistoryWrite {
+    Submission(PathBuf, String),
+    Backfill(PathBuf, Vec<String>),
+}
+
+/// One owned writer preserves order and drains accepted writes at App teardown.
+#[derive(Default)]
+struct PromptHistoryWriter {
+    sender: Option<std::sync::mpsc::Sender<Arc<PromptHistoryWrite>>>,
+    pending: Vec<Weak<PromptHistoryWrite>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PromptHistoryWriter {
+    fn load(&mut self, path: &Path) -> Vec<String> {
+        self.pending.retain(|job| job.strong_count() > 0);
+        // Capture accepted writes before reading disk, including the in-flight job.
+        let pending: Vec<_> = self.pending.iter().filter_map(Weak::upgrade).collect();
+        let mut history = load_from_path(path);
+        for job in pending {
+            match job.as_ref() {
+                PromptHistoryWrite::Submission(target, text) if target == path => {
+                    history.retain(|entry| entry != text);
+                    history.push(text.clone());
+                    cap_history(&mut history);
+                }
+                PromptHistoryWrite::Backfill(target, entries) if target == path => {
+                    history = backfill_history(&history, entries.clone());
+                }
+                _ => {}
+            }
+        }
+        history
+    }
+
+    fn enqueue(&mut self, job: PromptHistoryWrite) {
+        if self.sender.is_none() {
+            let (sender, receiver) = std::sync::mpsc::channel::<Arc<PromptHistoryWrite>>();
+            let worker = std::thread::Builder::new()
+                .name("jcode-prompt-history".into())
+                .spawn(move || {
+                    for job in receiver {
+                        match job.as_ref() {
+                            PromptHistoryWrite::Submission(path, text) => {
+                                append_to_path(path, text)
+                            }
+                            PromptHistoryWrite::Backfill(path, entries) => {
+                                drop(append_snapshot_to_path(path, entries));
+                            }
+                        }
+                    }
+                });
+            match worker {
+                Ok(worker) => {
+                    self.sender = Some(sender);
+                    self.worker = Some(worker);
+                }
+                Err(error) => {
+                    crate::logging::warn(&format!("prompt history: cannot start writer: {error}"));
+                    return;
+                }
+            }
+        }
+        self.pending.retain(|job| job.strong_count() > 0);
+        let job = Arc::new(job);
+        self.pending.push(Arc::downgrade(&job));
+        // shortcut: queued writes wait in memory; use a durable spool if indefinite locks must be supported.
+        if let Some(sender) = &self.sender
+            && sender.send(job).is_err()
+        {
+            crate::logging::warn("prompt history: writer stopped before accepting a write");
+        }
+    }
+}
+
+impl Drop for PromptHistoryWriter {
+    fn drop(&mut self) {
+        drop(self.sender.take());
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            crate::logging::warn("prompt history: writer failed while draining accepted writes");
+        }
+    }
 }
 
 pub(crate) fn history_file_path(session_id: &str) -> Option<PathBuf> {
@@ -298,6 +388,13 @@ fn single_line_preview(text: &str) -> String {
 }
 
 impl App {
+    fn prompt_history_write_path(&self) -> Option<PathBuf> {
+        #[cfg(test)]
+        return self.prompt_history_scope.persistence_test_path.clone();
+        #[cfg(not(test))]
+        history_file_path(&self.prompt_history_session_id())
+    }
+
     fn prompt_history_session_id(&self) -> String {
         if self.is_remote {
             self.remote_session_id
@@ -350,13 +447,12 @@ impl App {
         let history = cached
             .or_else(|| self.persisted_prompt_history.take())
             .unwrap_or_else(|| {
-                if cfg!(test) {
-                    Vec::new()
-                } else {
-                    history_file_path(session_id)
-                        .map(|path| load_from_path(&path))
-                        .unwrap_or_default()
-                }
+                #[cfg(test)]
+                let path = self.prompt_history_scope.persistence_test_path.clone();
+                #[cfg(not(test))]
+                let path = history_file_path(session_id);
+                path.map(|path| self.prompt_history_scope.writer.load(&path))
+                    .unwrap_or_default()
             });
         self.persisted_prompt_history = Some(history);
         self.prompt_history_scope.session_id = Some(session_id.to_string());
@@ -646,15 +742,14 @@ impl App {
         let Some(history) = self.persisted_prompt_history.as_deref() else {
             return;
         };
-        let mut merged = backfill_history(history, transcript);
+        let merged = backfill_history(history, transcript);
         if merged == history {
             return;
         }
-        if !cfg!(test)
-            && let Some(path) = history_file_path(&self.prompt_history_session_id())
-            && let Some(saved) = append_snapshot_to_path(&path, &merged)
-        {
-            merged = saved;
+        if let Some(path) = self.prompt_history_write_path() {
+            self.prompt_history_scope
+                .writer
+                .enqueue(PromptHistoryWrite::Backfill(path, merged.clone()));
         }
         self.persisted_prompt_history = Some(merged);
     }
@@ -717,11 +812,10 @@ impl App {
         cap_history(history);
         // Disk writes are skipped in unit tests (shared JCODE_HOME) and when
         // the prompt is already the newest entry (no state change to persist).
-        if !already_most_recent
-            && !cfg!(test)
-            && let Some(path) = history_file_path(&self.prompt_history_session_id())
-        {
-            append_to_path(&path, trimmed);
+        if !already_most_recent && let Some(path) = self.prompt_history_write_path() {
+            self.prompt_history_scope
+                .writer
+                .enqueue(PromptHistoryWrite::Submission(path, trimmed.to_string()));
         }
     }
 
