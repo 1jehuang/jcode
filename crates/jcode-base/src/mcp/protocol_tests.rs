@@ -1006,3 +1006,41 @@ fn mcp_source_logs_explain_provenance_without_config_values() {
     assert!(!imported.contains("TOKEN"));
     assert!(!imported.contains("inline-secret"));
 }
+
+#[test]
+fn tool_annotations_are_optional_advisory_metadata_and_roundtrip_unknown_hints() {
+    let legacy = serde_json::json!({"name":"legacy","inputSchema":{"type":"object"}});
+    let tool: McpToolDef = serde_json::from_value(legacy.clone()).unwrap();
+    assert!(tool.annotations.is_none());
+    assert!(
+        serde_json::to_value(tool)
+            .unwrap()
+            .get("annotations")
+            .is_none()
+    );
+    for annotations in [
+        serde_json::Value::Null,
+        serde_json::json!({"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true,"futureHint":"future"}),
+        serde_json::json!(["untrusted", "opaque"]),
+    ] {
+        let mut wire = legacy.clone();
+        wire["annotations"] = annotations.clone();
+        let tool: McpToolDef = serde_json::from_value(wire).unwrap();
+        assert_eq!(tool.input_schema, legacy["inputSchema"]);
+        assert_eq!(tool.name, "legacy");
+        assert_eq!(
+            tool.annotations,
+            if annotations.is_null() {
+                None
+            } else {
+                Some(annotations.clone())
+            }
+        );
+        if !annotations.is_null() {
+            assert_eq!(
+                serde_json::to_value(tool).unwrap()["annotations"],
+                annotations
+            );
+        }
+    }
+}
