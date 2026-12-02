@@ -12,10 +12,15 @@ use super::App;
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+#[path = "prompt_history_cache_tests.rs"]
+mod cache_tests;
+
 /// Hard cap on persisted history entries (after dedupe, newest kept).
 pub(crate) const MAX_PERSISTED_PROMPTS: usize = 1000;
 /// Bound journal reads and retained recall while keeping full submitted prompts.
 const MAX_PERSISTED_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CACHED_SESSIONS: usize = 8;
 /// Cap on search matches kept in the overlay state.
 const MAX_SEARCH_MATCHES: usize = 50;
 
@@ -314,9 +319,29 @@ impl App {
         if self.prompt_history_scope.session_id.as_deref() == Some(session_id) {
             return;
         }
+        // Take the requested journal before evicting cold sessions.
+        let cached = self.prompt_history_scope.sessions.remove(session_id);
         if let Some(previous) = self.prompt_history_scope.session_id.take() {
             if let Some(history) = self.persisted_prompt_history.take() {
-                self.prompt_history_scope.sessions.insert(previous, history);
+                let bytes = |history: &Vec<String>| {
+                    history.capacity() * std::mem::size_of::<String>()
+                        + history.iter().map(String::capacity).sum::<usize>()
+                };
+                let retained = bytes(&history);
+                if self.prompt_history_scope.sessions.len() >= MAX_CACHED_SESSIONS
+                    || self
+                        .prompt_history_scope
+                        .sessions
+                        .values()
+                        .map(bytes)
+                        .sum::<usize>()
+                        > MAX_PERSISTED_BYTES.saturating_sub(retained)
+                {
+                    self.prompt_history_scope.sessions.clear();
+                }
+                if retained <= MAX_PERSISTED_BYTES {
+                    self.prompt_history_scope.sessions.insert(previous, history);
+                }
             }
             // A search preview or saved history draft must never cross sessions.
             self.cancel_prompt_history_search();
@@ -325,10 +350,7 @@ impl App {
             // The first binding owns the initial transcript and any test fixture.
             self.prompt_history_scope.display_session_id = Some(session_id.to_string());
         }
-        let history = self
-            .prompt_history_scope
-            .sessions
-            .remove(session_id)
+        let history = cached
             .or_else(|| self.persisted_prompt_history.take())
             .unwrap_or_else(|| {
                 if cfg!(test) {
