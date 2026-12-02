@@ -221,6 +221,9 @@ pub(super) fn normalize_agent_model_summary(
 }
 
 pub(super) fn agent_model_default_summary(target: AgentModelTarget, app: &App) -> String {
+    if crate::tui::is_ssh_remote() {
+        return "server default".to_string();
+    }
     let summary = match target {
         AgentModelTarget::Swarm => load_agent_model_override(target)
             .or_else(|| app.session.subagent_model.clone())

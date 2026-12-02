@@ -1078,6 +1078,9 @@ impl App {
     /// user closed and reopened it. Reopen in place instead, preserving the
     /// typed filter.
     pub(super) fn refresh_open_model_picker_after_catalog_update(&mut self) {
+        if !self.auth_catalog_refresh_pending && self.refresh_open_agent_model_picker() {
+            return;
+        }
         let picker_open = self
             .inline_interactive_state
             .as_ref()
@@ -1095,6 +1098,9 @@ impl App {
         let was_pending = self.auth_catalog_refresh_pending;
         self.auth_catalog_refresh_pending = false;
         self.invalidate_model_picker_cache();
+        if was_pending && self.refresh_open_agent_model_picker() {
+            return;
+        }
         let picker_open = self
             .inline_interactive_state
             .as_ref()
@@ -1268,10 +1274,16 @@ impl App {
 
         match received {
             Ok(result) => {
+                let agent_view = self
+                    .inline_interactive_state
+                    .as_ref()
+                    .and_then(agent_models_picker_view);
                 let picker_open = self
                     .inline_interactive_state
                     .as_ref()
-                    .is_some_and(|picker| picker.kind == PickerKind::Model);
+                    .is_some_and(|picker| {
+                        picker.kind == PickerKind::Model && !picker.is_agent_target_picker()
+                    });
                 let routes = if picker_open {
                     self.apply_built_model_picker(pending.signature, result.outcome, true, true)
                 } else {
@@ -1311,6 +1323,9 @@ impl App {
                     if let Some(cache) = self.model_picker_cache.as_mut() {
                         cache.signature = fresh_signature;
                     }
+                }
+                if picker_open && let Some(AgentModelsPickerView::Models(target)) = agent_view {
+                    self.configure_agent_model_picker(target);
                 }
                 if picker_open && self.inline_interactive_state.is_some() {
                     self.set_status_notice("Model list updated");
@@ -3511,6 +3526,8 @@ impl App {
                             | PickerAction::Usage { .. }
                             | PickerAction::RemoteLogin { .. }
                             | PickerAction::RemoteImportDecision { .. }
+                            | PickerAction::AgentTarget(_)
+                            | PickerAction::AgentModelChoice { .. }
                     )
                 {
                     self.inline_interactive_state = None;

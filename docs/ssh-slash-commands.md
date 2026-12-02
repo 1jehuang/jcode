@@ -69,7 +69,8 @@ A blocked command must not silently execute against the laptop.
 | `/model`, `/models` | Wire + UI | Server catalog picker and explicit model selection. `/model refresh` requests a fresh server catalog. |
 | `/refresh-model-list` | Wire | Refresh provider catalogs on the server. |
 | `/provider-test-coverage`, `/model-status` | Runtime | Read persisted verification evidence from the VM, not the laptop. |
-| `/agents`, `/subagent-model`, `/subagent` | Runtime | Session/global role policy and daemon-side swarm spawn. No local headed terminal is opened. |
+| `/agents` | Wire + UI | Session/global model picker uses the server catalog. Ctrl+G changes scope; writes target the host and await `AgentModelsChanged`. Global values not returned by the host are labelled `server default`. Attached drafts must be sent or stashed first. |
+| `/subagent-model`, `/subagent` | Runtime | Session policy and daemon-side swarm spawn. No local headed terminal is opened. |
 | `/swarm-prompt` | Runtime | View effective host prompt or persist `set global|project <text>`. `edit` displays the host content and command-based editing instructions, never a laptop editor. |
 | `/observe`, `/splitview`, `/split-view` | UI | Client side panels use the rendered remote conversation and tool events. |
 | `/btw` | Wire | Create a daemon-side child session, switch in this terminal, then send the side question after its history loads. |
