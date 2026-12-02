@@ -213,11 +213,11 @@ impl Provider for AntigravityProvider {
             .canonicalize()
             .context("Resolve Antigravity working directory")?;
         ensure!(
-            self.context_lost
+            !self
+                .context_lost
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
-                .contains(&binding)
-                == false,
+                .contains(&binding),
             "Antigravity ACP conversation context was lost after cancellation or transport failure and this agent does not advertise loadSession. Start a new Jcode session or use an agent supporting session/load"
         );
         let (tx, rx) = mpsc::channel(64);

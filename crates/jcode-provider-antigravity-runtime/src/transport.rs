@@ -371,28 +371,26 @@ impl<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin> Rpc<R, W
                     if matches!(
                         update["sessionUpdate"].as_str(),
                         Some("tool_call" | "tool_call_update")
-                    ) {
-                        if let Some(tx) = tx {
-                            let title = update["title"]
-                                .as_str()
-                                .or_else(|| update["toolCallId"].as_str())
-                                .unwrap_or("native tool");
-                            let status = update["status"].as_str().unwrap_or("updated");
-                            tx.send(Ok(StreamEvent::StatusDetail {
-                                detail: format!("Antigravity: {title} ({status})"),
-                            }))
-                            .await
-                            .context("ACP stream closed")?;
-                        }
+                    ) && let Some(tx) = tx
+                    {
+                        let title = update["title"]
+                            .as_str()
+                            .or_else(|| update["toolCallId"].as_str())
+                            .unwrap_or("native tool");
+                        let status = update["status"].as_str().unwrap_or("updated");
+                        tx.send(Ok(StreamEvent::StatusDetail {
+                            detail: format!("Antigravity: {title} ({status})"),
+                        }))
+                        .await
+                        .context("ACP stream closed")?;
                     }
                     if update["sessionUpdate"] == "agent_message_chunk"
                         && update["content"]["type"] == "text"
+                        && let (Some(tx), Some(text)) = (tx, update["content"]["text"].as_str())
                     {
-                        if let (Some(tx), Some(text)) = (tx, update["content"]["text"].as_str()) {
-                            tx.send(Ok(StreamEvent::TextDelta(text.into())))
-                                .await
-                                .context("ACP stream closed")?;
-                        }
+                        tx.send(Ok(StreamEvent::TextDelta(text.into())))
+                            .await
+                            .context("ACP stream closed")?;
                     }
                 }
                 continue;
