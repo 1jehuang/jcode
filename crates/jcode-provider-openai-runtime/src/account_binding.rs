@@ -24,6 +24,7 @@ impl OpenAIProvider {
             *credentials = selected.into();
             self.browser_only.store(false, AtomicOrdering::Release);
         }
+        credentials.binding = Arc::clone(&self.oauth_account);
         drop(credentials);
         self.clear_persistent_ws_try("OpenAI account changed");
         self.reload_cached_reasoning_efforts();

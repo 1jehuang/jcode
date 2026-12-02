@@ -627,3 +627,99 @@ async fn old_oauth_refresh_preserves_a_newer_api_key_catalog() {
     );
     assert_eq!(session.catalog_scope(), api_scope);
 }
+
+#[tokio::test]
+async fn stale_refresh_rechecks_current_binding_after_a_cache_reload() {
+    for scenario in ["removed", "replaced", "switched_removed", "switched", "api"] {
+        for refresh_fails in [false, true] {
+            let _env = TestEnv::new();
+            let label = save("work", "old", "work-id");
+            let session = provider();
+            session.set_oauth_account(Some(&label)).unwrap();
+            session
+                .set_credential_mode(OpenAICredentialMode::OAuth)
+                .unwrap();
+            let pin = session.oauth_account_pin();
+            let cache = Arc::clone(&session.credentials);
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            let refresh = tokio::spawn(async move {
+                refresh_and_commit_openai_tokens(
+                    OpenAICredentialMode::OAuth,
+                    &cache,
+                    "old-refresh",
+                    pin,
+                    async move {
+                        started_tx.send(()).unwrap();
+                        release_rx.await.unwrap();
+                        if refresh_fails {
+                            anyhow::bail!("old refresh rejected");
+                        }
+                        Ok(response("old-rotated"))
+                    },
+                )
+                .await
+            });
+            started_rx.await.unwrap();
+            save(&label, "new", "work-id");
+            session.reload_credentials_now();
+            assert_eq!(session.credentials.read().await.access_token, "new");
+            let _key = (scenario == "api")
+                .then(|| EnvGuard::set("OPENAI_API_KEY", "fixture-new-platform-selection"));
+            match scenario {
+                "removed" => {
+                    codex::remove_account(&label).unwrap();
+                }
+                "replaced" => {
+                    codex::remove_account(&label).unwrap();
+                    save(&label, "replacement", "replacement-id");
+                }
+                "switched" | "switched_removed" => {
+                    let second = save("second", "second", "second-id");
+                    session.set_oauth_account(Some(&second)).unwrap();
+                    if scenario == "switched_removed" {
+                        codex::remove_account(&second).unwrap();
+                    }
+                }
+                "api" => {
+                    session
+                        .set_credential_mode(OpenAICredentialMode::ApiKey)
+                        .unwrap();
+                    codex::remove_account(&label).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            release_tx.send(()).unwrap();
+            let result = refresh.await.unwrap();
+            match scenario {
+                "switched" => assert_eq!(result.unwrap(), "second"),
+                "api" => assert_eq!(result.unwrap(), "fixture-new-platform-selection"),
+                _ => assert!(
+                    result.is_err(),
+                    "stale refresh reused a removed or replaced account: {scenario}/{refresh_fails}"
+                ),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn stale_refresh_before_entry_rechecks_a_removed_binding() {
+    let _env = TestEnv::new();
+    let label = save("work", "old", "work-id");
+    let session = provider();
+    session.set_oauth_account(Some(&label)).unwrap();
+    let pin = session.oauth_account_pin();
+    save(&label, "new", "work-id");
+    session.reload_credentials_now();
+    codex::remove_account(&label).unwrap();
+    let result = refresh_and_commit_openai_tokens(
+        OpenAICredentialMode::OAuth,
+        &session.credentials,
+        "old-refresh",
+        pin,
+        async { panic!("a stale refresh must not start another rotation") },
+    )
+    .await;
+    assert!(result.is_err(), "stale entry reused a removed account");
+}
