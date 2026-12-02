@@ -41,20 +41,7 @@ impl Agent {
         requested: &std::collections::BTreeMap<String, jcode_provider_core::AccountPin>,
     ) -> Result<()> {
         use jcode_provider_core::AccountProviderKind as Kind;
-        let mut selected = std::collections::BTreeMap::new();
-        for (family, pin) in requested {
-            let kind = Kind::from_key(family)
-                .ok_or_else(|| anyhow::anyhow!("Unknown startup account provider: {family}"))?;
-            let pin = match kind {
-                Kind::Claude => crate::auth::account_pins::normalize_claude_pin(pin)?,
-                Kind::OpenAi => crate::auth::account_pins::normalize_openai_pin(pin)?,
-            };
-            anyhow::ensure!(
-                !selected.contains_key(kind.key()),
-                "Duplicate startup account provider"
-            );
-            selected.insert(kind.key().to_owned(), pin);
-        }
+        let selected = crate::auth::account_selectors::normalize(requested)?;
         if selected.is_empty() {
             return Ok(());
         }

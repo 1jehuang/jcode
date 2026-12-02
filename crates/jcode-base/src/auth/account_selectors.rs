@@ -71,6 +71,25 @@ pub fn resolve(values: &[String]) -> Result<BTreeMap<String, AccountPin>> {
     Ok(pins)
 }
 
+/// Revalidate captured identities together before a window selection is changed.
+pub fn normalize(requested: &BTreeMap<String, AccountPin>) -> Result<BTreeMap<String, AccountPin>> {
+    let mut selected = BTreeMap::new();
+    for (family, pin) in requested {
+        let kind = Kind::from_key(family)
+            .with_context(|| format!("Unknown startup account provider: {family}"))?;
+        let pin = match kind {
+            Kind::Claude => account_pins::normalize_claude_pin(pin)?,
+            Kind::OpenAi => account_pins::normalize_openai_pin(pin)?,
+        };
+        anyhow::ensure!(
+            !selected.contains_key(kind.key()),
+            "Duplicate startup account provider"
+        );
+        selected.insert(kind.key().to_owned(), pin);
+    }
+    Ok(selected)
+}
+
 #[cfg(test)]
 #[path = "account_selector_tests.rs"]
 mod tests;
