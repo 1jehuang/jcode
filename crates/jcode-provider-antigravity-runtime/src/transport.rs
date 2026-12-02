@@ -408,7 +408,10 @@ impl<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin> Rpc<R, W
                     .filter(|c| !c.is_control())
                     .take(200)
                     .collect();
-                if detail.to_ascii_lowercase().contains("authentication required") {
+                if detail
+                    .to_ascii_lowercase()
+                    .contains("authentication required")
+                {
                     anyhow::bail!(
                         "Antigravity is not signed in (ACP {method}: {detail}). Run `agy acp --login` (or /login antigravity) and resend"
                     );
