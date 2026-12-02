@@ -192,6 +192,12 @@ pub(super) async fn process_reserved_message_with_server_failover(
     // Declared under the agent lock right before this request's hook runs, so
     // a concurrent client on the same session cannot overwrite it.
     crate::hooks::set_pending_prompt_origin_named(guard.session_id(), origin.as_deref());
+    if display_role.is_none()
+        && !crate::todo::is_auto_poke_message(content)
+        && let Err(error) = super::runtime_ssh_loops::rearm_on_user_turn(guard.session_id())
+    {
+        crate::logging::warn(&format!("Could not rearm SSH loop on user turn: {error}"));
+    }
     let result = super::client_lifecycle::process_reserved_message_with_role(
         &mut guard,
         lease,
