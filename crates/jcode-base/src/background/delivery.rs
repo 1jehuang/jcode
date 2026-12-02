@@ -65,13 +65,13 @@ impl BackgroundTaskManager {
                 progress: event_progress,
             },
         );
-        Self::write_status_file(&status_path, &status, Some(Arc::clone(&_status_guard))).await;
-
         if let Some(task) = self.tasks.read().await.get(task_id)
             && let Err(error) = task.delivery_flags.send((notify, wake))
         {
             crate::logging::debug(&format!("Background delivery subscriber closed: {error}"));
         }
+
+        Self::write_status_file(&status_path, &status, Some(Arc::clone(&_status_guard))).await;
 
         Ok(Some(status))
     }
@@ -169,13 +169,24 @@ impl BackgroundTaskManager {
 
     // Capture wake ownership before terminal persistence, never after a waiter can release it.
     pub(super) fn publish_completion(&self, status: &TaskStatusFile, wake: bool, output: String) {
+        Bus::global().publish(BusEvent::BackgroundTaskCompleted(
+            self.completion_event(status, wake, output),
+        ));
+    }
+
+    pub(super) fn completion_event(
+        &self,
+        status: &TaskStatusFile,
+        wake: bool,
+        output: String,
+    ) -> BackgroundTaskCompleted {
         let output_file = self.output_path_for(&status.task_id);
         let output_preview = if output.len() > 500 {
             format!("{}...", crate::util::truncate_str(&output, 500))
         } else {
             output
         };
-        Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
+        BackgroundTaskCompleted {
             task_id: status.task_id.clone(),
             tool_name: status.tool_name.clone(),
             display_name: status.display_name.clone(),
@@ -187,6 +198,6 @@ impl BackgroundTaskManager {
             duration_secs: status.duration_secs.unwrap_or(0.0),
             notify: status.notify,
             wake,
-        }));
+        }
     }
 }
