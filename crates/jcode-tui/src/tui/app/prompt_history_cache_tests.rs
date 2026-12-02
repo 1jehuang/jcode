@@ -10,7 +10,7 @@ fn prompt_history_inactive_cache_bounds_large_and_empty_sessions() {
     let cached = &app.prompt_history_scope.sessions;
     let bytes: usize = cached
         .values()
-        .map(|history| {
+        .map(|(history, _)| {
             history.capacity() * std::mem::size_of::<String>()
                 + history.iter().map(String::capacity).sum::<usize>()
         })

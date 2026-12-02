@@ -11,7 +11,6 @@
 use super::App;
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
 
 #[cfg(test)]
 #[path = "prompt_history_cache_tests.rs"]
@@ -50,7 +49,8 @@ pub(super) struct PromptHistoryScope {
     session_id: Option<String>,
     display_session_id: Option<String>,
     display_is_backfill: bool,
-    sessions: std::collections::HashMap<String, Vec<String>>,
+    sessions: std::collections::HashMap<String, (Vec<String>, u64)>,
+    loaded_revision: u64,
     switch_pending: bool,
     pub(super) switch_request: Option<u64>,
     switch_target: Option<String>,
@@ -62,91 +62,9 @@ pub(super) struct PromptHistoryScope {
     pub(super) persistence_test_path: Option<PathBuf>,
 }
 
-enum PromptHistoryWrite {
-    Submission(PathBuf, String),
-    Backfill(PathBuf, Vec<String>),
-}
-
-/// One owned writer preserves order and drains accepted writes at App teardown.
-#[derive(Default)]
-struct PromptHistoryWriter {
-    sender: Option<std::sync::mpsc::Sender<Arc<PromptHistoryWrite>>>,
-    pending: Vec<Weak<PromptHistoryWrite>>,
-    worker: Option<std::thread::JoinHandle<()>>,
-}
-
-impl PromptHistoryWriter {
-    fn load(&mut self, path: &Path) -> Vec<String> {
-        self.pending.retain(|job| job.strong_count() > 0);
-        // Capture accepted writes before reading disk, including the in-flight job.
-        let pending: Vec<_> = self.pending.iter().filter_map(Weak::upgrade).collect();
-        let mut history = load_from_path(path);
-        for job in pending {
-            match job.as_ref() {
-                PromptHistoryWrite::Submission(target, text) if target == path => {
-                    history.retain(|entry| entry != text);
-                    history.push(text.clone());
-                    cap_history(&mut history);
-                }
-                PromptHistoryWrite::Backfill(target, entries) if target == path => {
-                    history = backfill_history(&history, entries.clone());
-                }
-                _ => {}
-            }
-        }
-        history
-    }
-
-    fn enqueue(&mut self, job: PromptHistoryWrite) {
-        if self.sender.is_none() {
-            let (sender, receiver) = std::sync::mpsc::channel::<Arc<PromptHistoryWrite>>();
-            let worker = std::thread::Builder::new()
-                .name("jcode-prompt-history".into())
-                .spawn(move || {
-                    for job in receiver {
-                        match job.as_ref() {
-                            PromptHistoryWrite::Submission(path, text) => {
-                                append_to_path(path, text)
-                            }
-                            PromptHistoryWrite::Backfill(path, entries) => {
-                                drop(append_snapshot_to_path(path, entries));
-                            }
-                        }
-                    }
-                });
-            match worker {
-                Ok(worker) => {
-                    self.sender = Some(sender);
-                    self.worker = Some(worker);
-                }
-                Err(error) => {
-                    crate::logging::warn(&format!("prompt history: cannot start writer: {error}"));
-                    return;
-                }
-            }
-        }
-        self.pending.retain(|job| job.strong_count() > 0);
-        let job = Arc::new(job);
-        self.pending.push(Arc::downgrade(&job));
-        // shortcut: queued writes wait in memory; use a durable spool if indefinite locks must be supported.
-        if let Some(sender) = &self.sender
-            && sender.send(job).is_err()
-        {
-            crate::logging::warn("prompt history: writer stopped before accepting a write");
-        }
-    }
-}
-
-impl Drop for PromptHistoryWriter {
-    fn drop(&mut self) {
-        drop(self.sender.take());
-        if let Some(worker) = self.worker.take()
-            && worker.join().is_err()
-        {
-            crate::logging::warn("prompt history: writer failed while draining accepted writes");
-        }
-    }
-}
+#[path = "prompt_history_writer.rs"]
+mod writer;
+use writer::{PromptHistoryWrite, PromptHistoryWriter};
 
 pub(crate) fn history_file_path(session_id: &str) -> Option<PathBuf> {
     if crate::tui::is_ssh_remote() {
@@ -391,11 +309,11 @@ fn single_line_preview(text: &str) -> String {
 }
 
 impl App {
-    fn prompt_history_write_path(&self) -> Option<PathBuf> {
+    fn prompt_history_path(&self, _session_id: &str) -> Option<PathBuf> {
         #[cfg(test)]
         return self.prompt_history_scope.persistence_test_path.clone();
         #[cfg(not(test))]
-        history_file_path(&self.prompt_history_session_id())
+        history_file_path(_session_id)
     }
 
     fn prompt_history_session_id(&self) -> String {
@@ -413,7 +331,9 @@ impl App {
     /// Bind recall before changing the remote session id. The displayed
     /// transcript remains owned by the previous session until replaced.
     pub(super) fn activate_prompt_history(&mut self, session_id: &str) {
+        let revision = self.prompt_history_scope.writer.revision();
         if self.prompt_history_scope.session_id.as_deref() == Some(session_id) {
+            self.refresh_prompt_history(session_id, revision);
             return;
         }
         // Take the requested journal before evicting cold sessions.
@@ -430,14 +350,17 @@ impl App {
                         .prompt_history_scope
                         .sessions
                         .values()
-                        .map(bytes)
+                        .map(|(history, _)| bytes(history))
                         .sum::<usize>()
                         > MAX_PERSISTED_BYTES.saturating_sub(retained)
                 {
                     self.prompt_history_scope.sessions.clear();
                 }
                 if retained <= MAX_PERSISTED_BYTES {
-                    self.prompt_history_scope.sessions.insert(previous, history);
+                    self.prompt_history_scope.sessions.insert(
+                        previous,
+                        (history, self.prompt_history_scope.loaded_revision),
+                    );
                 }
             }
             // A search preview or saved history draft must never cross sessions.
@@ -447,18 +370,37 @@ impl App {
             // The first binding owns the initial transcript and any test fixture.
             self.prompt_history_scope.display_session_id = Some(session_id.to_string());
         }
-        let history = cached
-            .or_else(|| self.persisted_prompt_history.take())
+        let (history, loaded_revision) = cached
+            .or_else(|| {
+                self.persisted_prompt_history
+                    .take()
+                    .map(|history| (history, self.prompt_history_scope.loaded_revision))
+            })
             .unwrap_or_else(|| {
-                #[cfg(test)]
-                let path = self.prompt_history_scope.persistence_test_path.clone();
-                #[cfg(not(test))]
-                let path = history_file_path(session_id);
-                path.map(|path| self.prompt_history_scope.writer.load(&path))
-                    .unwrap_or_default()
+                let history = self
+                    .prompt_history_path(session_id)
+                    .map(|path| self.prompt_history_scope.writer.load(&path))
+                    .unwrap_or_default();
+                (history, revision)
             });
         self.persisted_prompt_history = Some(history);
         self.prompt_history_scope.session_id = Some(session_id.to_string());
+        self.prompt_history_scope.loaded_revision = loaded_revision;
+        self.refresh_prompt_history(session_id, revision);
+    }
+
+    fn refresh_prompt_history(&mut self, session_id: &str, revision: u64) {
+        if self.prompt_history_scope.loaded_revision == revision {
+            return;
+        }
+        if let Some(path) = self.prompt_history_path(session_id)
+            && let Some(retained) = self.persisted_prompt_history.take()
+        {
+            let latest = self.prompt_history_scope.writer.load(&path);
+            self.persisted_prompt_history = Some(backfill_history(&latest, retained));
+        }
+        // Capture the revision before I/O, so a completion during loading is observed next time.
+        self.prompt_history_scope.loaded_revision = revision;
     }
 
     fn ensure_persisted_prompt_history_loaded(&mut self) {
@@ -749,7 +691,7 @@ impl App {
         if merged == history {
             return;
         }
-        if let Some(path) = self.prompt_history_write_path() {
+        if let Some(path) = self.prompt_history_path(&self.prompt_history_session_id()) {
             self.prompt_history_scope
                 .writer
                 .enqueue(PromptHistoryWrite::Backfill(path, merged.clone()));
@@ -815,7 +757,9 @@ impl App {
         cap_history(history);
         // Disk writes are skipped in unit tests (shared JCODE_HOME) and when
         // the prompt is already the newest entry (no state change to persist).
-        if !already_most_recent && let Some(path) = self.prompt_history_write_path() {
+        if !already_most_recent
+            && let Some(path) = self.prompt_history_path(&self.prompt_history_session_id())
+        {
             self.prompt_history_scope
                 .writer
                 .enqueue(PromptHistoryWrite::Submission(path, trimmed.to_string()));
@@ -968,3 +912,7 @@ impl App {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "prompt_history_saved_tests.rs"]
+mod saved_tests;
