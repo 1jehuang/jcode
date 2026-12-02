@@ -1,3 +1,7 @@
+#[path = "ui_prepare_logical_lines.rs"]
+mod logical_lines;
+use logical_lines::{map_display_lines_to_logical_lines, semantic_swarm_line_text};
+
 #[path = "ui_prepare/assistant_aux.rs"]
 mod assistant_aux;
 use assistant_aux::*;
@@ -70,56 +74,6 @@ fn content_prefers_display_as_logical_lines(content: &str) -> bool {
         let trimmed = line.trim();
         trimmed.starts_with('|') && trimmed.matches('|').count() >= 2
     })
-}
-
-fn semantic_swarm_line_text(plain: &str) -> (String, usize) {
-    let trimmed = plain.trim_start_matches(' ');
-    if let Some(rest) = trimmed.strip_prefix("│ ") {
-        let prefix_width = unicode_width::UnicodeWidthStr::width(plain)
-            .saturating_sub(unicode_width::UnicodeWidthStr::width(rest));
-        (rest.to_string(), prefix_width)
-    } else {
-        (plain.to_string(), 0)
-    }
-}
-
-fn map_display_lines_to_logical_lines(
-    display_lines: &[Line<'static>],
-    logical_plain_lines: &[String],
-    raw_base: usize,
-) -> Option<Vec<WrappedLineMap>> {
-    let mut maps = Vec::with_capacity(display_lines.len());
-    let mut logical_idx = 0usize;
-    let mut logical_col = 0usize;
-
-    for line in display_lines {
-        while logical_idx < logical_plain_lines.len() {
-            let logical_width =
-                unicode_width::UnicodeWidthStr::width(logical_plain_lines[logical_idx].as_str());
-            if logical_col < logical_width || logical_width == 0 {
-                break;
-            }
-            logical_idx += 1;
-            logical_col = 0;
-        }
-
-        let logical_text = logical_plain_lines.get(logical_idx)?;
-        let logical_width = unicode_width::UnicodeWidthStr::width(logical_text.as_str());
-        let display_width = line.width();
-        let remaining = logical_width.saturating_sub(logical_col);
-        if display_width > remaining {
-            return None;
-        }
-
-        maps.push(WrappedLineMap {
-            raw_line: raw_base + logical_idx,
-            start_col: logical_col,
-            end_col: logical_col + display_width,
-        });
-        logical_col += display_width;
-    }
-
-    Some(maps)
 }
 
 fn user_prompt_number_style(color: Color) -> Style {
@@ -457,7 +411,6 @@ fn prepare_active_batch_progress(
             &Line::from(header),
             row_width,
         ));
-        lines.extend(tools_ui::codemode_preview(&tool, row_width));
         if app.centered_mode() {
             super::left_pad_lines_to_block_width(&mut lines, width, block_width);
         }
@@ -590,6 +543,7 @@ pub(super) fn prepare_messages(
         swarm_members_signature: swarm_members_signature(&app.swarm_members_for_transcript()),
         latex_rendering: crate::config::config().display.latex_rendering,
         show_link_urls: crate::config::config().display.show_link_urls,
+        last_response_age_label: super::input_ui::last_response_age_for_footer(app),
     };
 
     super::note_full_prep_request();
@@ -1084,6 +1038,7 @@ fn prepare_body_cached(app: &dyn TuiState, width: u16) -> Arc<PreparedMessages> 
         swarm_members_signature: swarm_members_signature(&app.swarm_members_for_transcript()),
         latex_rendering: crate::config::config().display.latex_rendering,
         show_link_urls: crate::config::config().display.show_link_urls,
+        last_response_age_label: super::input_ui::last_response_age_for_footer(app),
     };
     let msg_count = app.display_messages().len();
     let cache_lookup_start = Instant::now();
