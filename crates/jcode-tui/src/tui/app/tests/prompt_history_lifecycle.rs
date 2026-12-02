@@ -272,7 +272,9 @@ fn test_prompt_history_expanded_source_display_cannot_cross_pending_session_swit
 
 #[test]
 fn test_prompt_history_replay_only_slash_expansion_backfills_and_survives_reopen() {
-    use crate::tui::app::prompt_history::{append_snapshot_to_path, append_to_path, load_from_path};
+    use crate::tui::app::prompt_history::{
+        append_snapshot_to_path, append_to_path, load_from_path,
+    };
 
     let mut app = create_test_app();
     // Real keyboard input displays the raw slash command. Only server replay
@@ -592,7 +594,9 @@ fn test_prompt_history_clear_during_switch_waits_without_discarding_history() {
 
 #[test]
 fn test_prompt_history_backfill_preserves_another_clients_newer_submission() {
-    use crate::tui::app::prompt_history::{append_snapshot_to_path, append_to_path, load_from_path};
+    use crate::tui::app::prompt_history::{
+        append_snapshot_to_path, append_to_path, load_from_path,
+    };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("shared.jsonl");
     append_to_path(&path, "FIRST");
@@ -647,7 +651,9 @@ fn test_prompt_history_concurrent_backfills_and_submissions_preserve_order_throu
 
 #[test]
 fn test_prompt_history_backfill_lock_failure_preserves_existing_journal() {
-    use crate::tui::app::prompt_history::{append_snapshot_to_path, append_to_path, load_from_path};
+    use crate::tui::app::prompt_history::{
+        append_snapshot_to_path, append_to_path, load_from_path,
+    };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("locked.jsonl");
     append_to_path(&path, "NEW");
@@ -655,4 +661,29 @@ fn test_prompt_history_backfill_lock_failure_preserves_existing_journal() {
     std::fs::create_dir(path.with_extension("lock")).unwrap();
     assert!(append_snapshot_to_path(&path, &["OLD".into()]).is_none());
     assert_eq!(load_from_path(&path), vec!["NEW"]);
+}
+
+#[test]
+fn prompt_history_capped_visible_capture_keeps_repeated_prompt_newest() {
+    use crate::tui::app::prompt_history::{append_snapshot_to_path, load_from_path};
+    let mut app = create_test_app();
+    for index in 0..1005 {
+        app.push_display_message(DisplayMessage::user(format!("journal prompt {index}")));
+    }
+    app.record_prompt_history("journal prompt 17");
+    let expected = app.persisted_prompt_history.clone().unwrap();
+    assert_eq!(expected.len(), 1000);
+    assert_eq!(expected.last().unwrap(), "journal prompt 17");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("capped-history.jsonl");
+    append_snapshot_to_path(&path, &expected).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    for _ in 0..3 {
+        assert_eq!(app.merged_prompt_history(), expected);
+        append_snapshot_to_path(&path, &app.merged_prompt_history()).unwrap();
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(load_from_path(&path), expected);
+    app.handle_key(KeyCode::Up, KeyModifiers::CONTROL).unwrap();
+    assert_eq!(app.input, "journal prompt 17");
 }
