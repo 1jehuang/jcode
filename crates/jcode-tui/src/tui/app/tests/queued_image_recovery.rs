@@ -490,13 +490,18 @@ fn assert_queued_reminder_image_payload(tick: bool, orphan: bool) {
                 "describe this"
             }
         );
+        let crate::protocol::Request::Message { images, .. } =
+            serde_json::from_value(sent).unwrap()
+        else {
+            panic!("expected a message request");
+        };
         assert_eq!(
-            sent["images"],
-            serde_json::json!(if orphan {
+            images,
+            if orphan {
                 vec![]
             } else {
                 vec![queued_recovery_image()]
-            })
+            }
         );
     });
     assert!(app.queued_messages.is_empty());
