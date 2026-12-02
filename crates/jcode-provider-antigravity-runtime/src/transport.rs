@@ -400,9 +400,28 @@ impl<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin> Rpc<R, W
                 "Unexpected ACP response id"
             );
             if let Some(error) = message.get("error") {
+                let code = error["code"].as_i64();
+                let detail: String = error["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(200)
+                    .collect();
+                if detail.to_ascii_lowercase().contains("authentication required") {
+                    anyhow::bail!(
+                        "Antigravity is not signed in (ACP {method}: {detail}). Run `agy acp --login` (or /login antigravity) and resend"
+                    );
+                }
+                if detail.is_empty() {
+                    anyhow::bail!(
+                        "ACP {method} failed (code {}). Check agy authentication and configuration",
+                        code.map_or("unknown".into(), |c| c.to_string())
+                    );
+                }
                 anyhow::bail!(
-                    "ACP {method} failed (code {:?}). Check agy authentication and configuration",
-                    error["code"].as_i64()
+                    "ACP {method} failed: {detail} (code {}). Check agy authentication and configuration",
+                    code.map_or("unknown".into(), |c| c.to_string())
                 );
             }
             return message
