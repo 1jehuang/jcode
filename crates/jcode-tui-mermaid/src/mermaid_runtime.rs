@@ -43,7 +43,7 @@ fn env_is_set(value: Option<&str>) -> bool {
 /// HERDR_WEBUI exported by herdr-webui's builtin backend into every pane.
 /// Read via `var_os` so a non-UTF-8 value cannot fail the lookup.
 fn herdr_webui_env() -> Option<String> {
-    std::env::var_os("HERDR_WEBUI").map(|v| v.to_string_lossy().into_owned())
+    jcode_env::var_os("HERDR_WEBUI").map(|v| v.to_string_lossy().into_owned())
 }
 
 /// Detect whether jcode is running inside a known multiplexer, using the same
