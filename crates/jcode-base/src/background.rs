@@ -1144,9 +1144,23 @@ impl BackgroundTaskManager {
     ) -> Result<bool> {
         // Never hold the map or status lock while awaiting the task: completion
         // needs both locks before it can exit.
-        let task = self.tasks.write().await.remove(task_id);
+        let task = {
+            // A saved result still belongs to its completion publisher.
+            let _publication_guard = self.progress_updates.lock().await;
+            if self
+                .read_status_file(&self.status_path_for(task_id))
+                .await
+                .is_some_and(|status| status.status != BackgroundTaskStatus::Running)
+            {
+                return Ok(false);
+            }
+            let task = self.tasks.write().await.remove(task_id);
+            if let Some(task) = &task {
+                task.handle.abort();
+            }
+            task
+        };
         if let Some(mut task) = task {
-            task.handle.abort();
             let _ = (&mut task.handle).await;
             let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
 
