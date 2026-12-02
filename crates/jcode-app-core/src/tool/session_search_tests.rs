@@ -384,6 +384,63 @@ fn metadata_is_searchable_and_returned_with_locator() {
 }
 
 #[test]
+fn session_search_prefers_todo_plan_title_over_prompt_title() {
+    with_temp_home(|home| {
+        let mut session = save_test_session(
+            "todo-title-session",
+            vec![(
+                Role::User,
+                vec![text("tel lme baotu os architecutre unique-needle-xyz")],
+            )],
+        );
+        session.save().expect("save session");
+        assert!(
+            session
+                .title
+                .as_deref()
+                .is_some_and(|t| t.contains("tel lme baotu")),
+            "expected prompt fallback title"
+        );
+
+        let plan = crate::todo::TodoPlan {
+            title: Some("Bootstrap rust-kernel Repository".to_string()),
+            user_intention: Some("Scaffold a Rust framekernel".to_string()),
+            ..Default::default()
+        };
+        crate::todo::save_plan(&session.id, &plan).expect("save todo plan");
+
+        let options = SearchOptions::for_test("current-session");
+        let results = run_search(home, "unique-needle-xyz", &options);
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].title.as_deref(),
+            Some("Bootstrap rust-kernel Repository")
+        );
+
+        // Metadata hits should render the todo plan title as Title:.
+        let meta_results = run_search(home, "todo-title-session", &options);
+        assert!(
+            meta_results
+                .iter()
+                .any(|r| r.kind == SearchResultKind::Metadata
+                    && r.title.as_deref() == Some("Bootstrap rust-kernel Repository")
+                    && r.snippet
+                        .contains("Title: Bootstrap rust-kernel Repository")),
+            "expected todo plan title in metadata snippet"
+        );
+
+        // Explicit custom_title still takes precedence over todo plan title.
+        session.custom_title = Some("Explicit Custom Name".to_string());
+        session.save().expect("save custom title");
+        let custom_results = run_search(home, "unique-needle-xyz", &options);
+        assert_eq!(
+            custom_results[0].title.as_deref(),
+            Some("Explicit Custom Name")
+        );
+    });
+}
+
+#[test]
 fn system_reminders_are_hidden_by_default_and_opt_in_searchable() {
     with_temp_home(|home| {
         let mut session = Session::create_with_id("system-session".to_string(), None, None);
