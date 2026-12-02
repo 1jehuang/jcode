@@ -63,6 +63,7 @@ mod preview_refresh;
 mod progressive_preview;
 mod render;
 mod saved_placement;
+mod selection;
 mod session_view;
 use session_view::highlight_buffer_matches;
 mod transcript_search;
@@ -369,6 +370,8 @@ pub struct SessionPicker {
     /// Set once the user cycles the filter, so async reloads never replace
     /// their choice with the automatic current-project default.
     filter_mode_user_chosen: bool,
+    /// A deliberate choice, including navigation that stays on the same row.
+    user_selection_intent: bool,
     /// Live process presence keyed by session ID (active-pid registry snapshot).
     /// Drives the working/ready badges in the list and the Active filter
     /// membership. Refreshed on load/reseed and periodically while the Active
@@ -449,6 +452,7 @@ impl SessionPicker {
             current_repo: None,
             same_project_cache: RefCell::new(HashMap::new()),
             filter_mode_user_chosen: false,
+            user_selection_intent: false,
             live_presence: std::collections::HashMap::new(),
             recent_window_closures: HashMap::new(),
             live_presence_refreshed_at: None,
@@ -514,6 +518,7 @@ impl SessionPicker {
             current_repo: None,
             same_project_cache: RefCell::new(HashMap::new()),
             filter_mode_user_chosen: false,
+            user_selection_intent: false,
             live_presence: std::collections::HashMap::new(),
             recent_window_closures: HashMap::new(),
             live_presence_refreshed_at: None,
@@ -611,6 +616,7 @@ impl SessionPicker {
             current_repo: None,
             same_project_cache: RefCell::new(HashMap::new()),
             filter_mode_user_chosen: false,
+            user_selection_intent: false,
             live_presence: std::collections::HashMap::new(),
             recent_window_closures: HashMap::new(),
             live_presence_refreshed_at: None,
@@ -963,17 +969,6 @@ impl SessionPicker {
 
     fn selection_count(&self) -> usize {
         self.selected_session_ids.len()
-    }
-
-    fn toggle_selected_session(&mut self) {
-        self.search_selection.stop();
-        let Some(session_id) = self.selected_session().map(|session| session.id.clone()) else {
-            return;
-        };
-
-        if !self.selected_session_ids.insert(session_id.clone()) {
-            self.selected_session_ids.remove(&session_id);
-        }
     }
 
     pub fn clear_selected_sessions(&mut self) {
@@ -2402,20 +2397,6 @@ impl SessionPicker {
 
     pub(crate) fn set_cloud_warning(&mut self, warning: String) {
         self.cloud_warning = Some(warning);
-    }
-
-    fn apply_session_list_update(&mut self, update: SessionListUpdate) -> Result<bool> {
-        let (sessions, finished) = match update {
-            SessionListUpdate::Cached(sessions) => (sessions, false),
-            SessionListUpdate::CloudUnavailable(warning) => {
-                self.set_cloud_warning(warning);
-                return Ok(false);
-            }
-            SessionListUpdate::Fresh(sessions) => (sessions?, true),
-        };
-        self.reseed_grouped(sessions.0, sessions.1);
-        self.apply_resume_project_scope_default();
-        Ok(finished)
     }
 
     fn run_with_session_updates(
