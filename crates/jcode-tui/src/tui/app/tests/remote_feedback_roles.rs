@@ -140,7 +140,11 @@ fn remote_feedback_roles_leave_ordinary_and_prompt_splits_on_legacy_wire() {
             .enable_all()
             .build()
             .unwrap();
-        for queued_prompt in [false, true] {
+        for (label, startup) in [
+            (None, None),
+            (Some("Prompt"), None),
+            (Some("Workspace"), Some("Unrelated startup")),
+        ] {
             let mut app = feedback_app();
             runtime.block_on(async {
                 let mut remote = crate::tui::backend::RemoteConnection::dummy();
@@ -148,8 +152,9 @@ fn remote_feedback_roles_leave_ordinary_and_prompt_splits_on_legacy_wire() {
                 remote.mark_history_loaded();
                 let (reader, _writer) = remote.take_dummy_peer().unwrap().into_split();
                 let mut reader = BufReader::new(reader);
-                if queued_prompt {
-                    app.pending_split_label = Some("Prompt".into());
+                if let Some(label) = label {
+                    app.pending_split_label = Some(label.into());
+                    app.pending_split_startup_message = startup.map(str::to_string);
                     app.pending_split_request = true;
                     super::super::remote::process_remote_followups(&mut app, &mut remote).await;
                 } else {
@@ -160,6 +165,42 @@ fn remote_feedback_roles_leave_ordinary_and_prompt_splits_on_legacy_wire() {
                 assert!(!raw.contains("feedback_role"), "{raw}");
             });
         }
+    });
+}
+
+#[test]
+fn remote_feedback_roles_workspace_replaces_queued_feedback_without_a_role() {
+    with_temp_jcode_home(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = feedback_app();
+        app.is_processing = true;
+        app.current_message_id = Some(400);
+        runtime.block_on(async {
+            let mut remote = crate::tui::backend::RemoteConnection::dummy();
+            remote.set_session_id(app.session.id.clone());
+            remote.mark_history_loaded();
+            let (reader, _writer) = remote.take_dummy_peer().unwrap().into_split();
+            let mut reader = BufReader::new(reader);
+            for command in ["/review", "/workspace add"] {
+                app.input = command.into();
+                app.cursor_pos = app.input.len();
+                app.handle_remote_key(KeyCode::Enter, KeyModifiers::NONE, &mut remote)
+                    .await
+                    .unwrap();
+            }
+            app.is_processing = false;
+            app.current_message_id = None;
+            super::super::remote::process_remote_followups(&mut app, &mut remote).await;
+            let (_, role, raw) = split_request(&mut reader).await;
+            assert!(role.is_none(), "workspace inherited feedback role: {raw}");
+            assert!(app.pending_split_startup_message.is_none());
+            assert!(app.pending_split_parent_session_id.is_none());
+            assert!(app.pending_split_model_override.is_none());
+            assert!(app.pending_split_provider_key_override.is_none());
+        });
     });
 }
 

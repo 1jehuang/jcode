@@ -220,7 +220,13 @@ pub(in super::super) async fn process_remote_followups(
             .pending_split_startup_message
             .as_ref()
             .and(app.pending_split_label.as_deref())
-            .map(str::to_ascii_lowercase);
+            .map(str::to_ascii_lowercase)
+            .filter(|role| {
+                matches!(
+                    role.as_str(),
+                    "review" | "autoreview" | "judge" | "autojudge"
+                )
+            });
         begin_remote_split_launch(app, &flow_label);
         if let Err(error) = remote.split(feedback_role.as_deref()).await {
             finish_remote_split_launch(app);
