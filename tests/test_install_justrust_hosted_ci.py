@@ -44,7 +44,8 @@ if os.environ.get("CORRUPT") and destination.name.endswith(".tar.gz"):
     with destination.open("ab") as archive:
         archive.write(b"corrupt")
 ''')
-        self.env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}",
+        self.env = {"HOME": str(self.root), "TMPDIR": str(self.root),
+                    "PATH": f"{self.bin}:{os.defpath}",
                     "RUNNER_TEMP": str(self.root), "GITHUB_PATH": str(self.root / "path"),
                     "VERSION_LOG": str(self.root / "executed")}
 
@@ -55,11 +56,13 @@ if os.environ.get("CORRUPT") and destination.name.endswith(".tar.gz"):
 
     def run_installer(self, **extra):
         return subprocess.run(["bash", str(ROOT / "scripts/install_justrust_hosted_ci.sh")],
-                              env={**self.env, **extra}, text=True, capture_output=True)
+                              env={**self.env, **extra}, cwd=self.root, text=True, capture_output=True)
 
     def test_verified_binary_for_each_supported_architecture(self):
         for machine, arch in [("x86_64", "x86_64"), ("arm64", "aarch64")]:
             with self.subTest(machine=machine):
+                for log in ("calls", "path", "executed"):
+                    (self.root / log).unlink(missing_ok=True)
                 result = self.run_installer(MACHINE=machine)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"justrust-{arch}-unknown-linux-musl.tar.gz", (self.root / "calls").read_text())
