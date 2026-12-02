@@ -89,14 +89,23 @@ impl ColorReports {
         self.split_escape = false;
     }
 
-    /// When the in-flight report (if any) must be expired.
+    /// When the in-flight report (if any) must be expired. The unrecognized
+    /// prefix keeps its inactivity clock: a slow pty can stretch the whole
+    /// introducer past the stray-input timeout. A recognized report must not
+    /// gain time from later typing, or ordinary keys after a stalled reply
+    /// would be held until they overflow MAX_REPORT_LEN and get dropped.
     fn deadline(&self) -> Option<Instant> {
+        let anchor = if self.recognized() {
+            self.started
+        } else {
+            self.last_held
+        };
         let timeout = if self.recognized() {
             REPORT_TIMEOUT
         } else {
             PREFIX_TIMEOUT
         };
-        self.last_held.map(|last| last + timeout)
+        anchor.map(|at| at + timeout)
     }
 
     fn expire(&mut self, now: Instant) {
@@ -1669,6 +1678,31 @@ mod tests {
         report(&mut filter, "11;rgb:00/00/00", true, now);
         assert_eq!(filter.mode.take(), Some(ThemeMode::Dark));
         assert!(filter.ready.is_empty());
+    }
+
+    #[test]
+    fn typing_during_a_stalled_recognized_report_reaches_the_composer() {
+        let mut filter = ColorReports::default();
+        let now = Instant::now();
+        // The terminal stalls after a recognizable OSC 11 prefix.
+        filter.push(key(']', KeyModifiers::ALT), now);
+        for ch in "11;rgb:ff/".chars() {
+            filter.push(key(ch, KeyModifiers::NONE), now);
+        }
+        assert!(filter.recognized());
+        // Typing must not hand the stalled report more time: at
+        // REPORT_TIMEOUT from the first held byte the report is dropped
+        // and the later key reaches the composer instead of being held
+        // until MAX_REPORT_LEN overflow discards it.
+        let late = now + REPORT_TIMEOUT + Duration::from_millis(500);
+        filter.push(key('x', KeyModifiers::NONE), late);
+        assert_eq!(
+            filter.ready.len(),
+            1,
+            "typing after a stalled report reaches the composer"
+        );
+        assert!(filter.held.is_empty());
+        assert!(filter.body.is_empty());
     }
 
     #[test]

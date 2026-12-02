@@ -20,6 +20,7 @@
     "crates/jcode-provider-anthropic-runtime/src/anthropic_tests.rs": 2039,
     "crates/jcode-provider-openrouter-runtime/src/openrouter_tests.rs": 3510,
     "crates/jcode-telemetry-core/src/tests.rs": 1736,
+    "crates/jcode-tui-markdown/src/markdown_tests/cases/rendering.rs": 1236,
     "crates/jcode-tui/src/tui/app/commands_cloud_tests.rs": 1288,
     "crates/jcode-tui/src/tui/app/remote_tests.rs": 1307,
     "crates/jcode-tui/src/tui/app/tests.rs": 1890,
