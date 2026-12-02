@@ -411,7 +411,7 @@ pub async fn start_agent_gateway(
                             .arg("-c")
                             .arg(&cmd)
                             .env("JCODE_RELEASE_TAG", &tag)
-                            .env("JCODE_RELEASE_URL", &url)
+                            .env("JCODE_RELEASE_URL", url)
                             .spawn()?;
                         Ok(format!("spawned reload command for release `{tag}`"))
                     })

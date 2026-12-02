@@ -627,10 +627,10 @@ pub(super) async fn handle_client(
             bus_event = bus_rx.recv(), if client_subscribed => {
                 match bus_event {
                     Ok(BusEvent::ModelUsageUpdated(route)) => {
-                        if model_usage_updates_enabled {
-                            if client_event_tx.send(ServerEvent::ModelUsageUpdated { route }).is_err() {
-                                crate::logging::debug("Client disconnected before model usage update");
-                            }
+                        if model_usage_updates_enabled
+                            && client_event_tx.send(ServerEvent::ModelUsageUpdated { route }).is_err()
+                        {
+                            crate::logging::debug("Client disconnected before model usage update");
                         }
                     }
                     Ok(BusEvent::ModelsUpdated) => {

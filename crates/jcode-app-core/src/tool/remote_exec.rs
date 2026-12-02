@@ -356,12 +356,9 @@ where
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&id)
+                        && tx.send(Ok(info)).is_err()
                     {
-                        if tx.send(Ok(info)).is_err() {
-                            crate::logging::debug(
-                                "Remote event receiver disconnected before delivery",
-                            );
-                        }
+                        crate::logging::debug("Remote event receiver disconnected before delivery");
                     }
                 }
                 Ok(Frame::HookResult { id, outcome }) => {
@@ -369,12 +366,9 @@ where
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&id)
+                        && tx.send(Ok(outcome)).is_err()
                     {
-                        if tx.send(Ok(outcome)).is_err() {
-                            crate::logging::debug(
-                                "Remote event receiver disconnected before delivery",
-                            );
-                        }
+                        crate::logging::debug("Remote event receiver disconnected before delivery");
                     }
                 }
                 Ok(Frame::OutputChunk { id, stream, data }) => {
