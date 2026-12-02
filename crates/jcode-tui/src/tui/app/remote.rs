@@ -396,13 +396,13 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
     {
         let mut queued_messages = std::mem::take(&mut app.queued_messages);
         super::commands::drop_stale_incomplete_todo_pokes(app, &mut queued_messages);
+        let mut images = std::mem::take(&mut app.queued_images);
+        if queued_messages.is_empty() {
+            images.clear();
+        }
         let hidden_reminders = std::mem::take(&mut app.hidden_queued_system_messages);
         let (messages, reminder, display_system_messages) =
             super::helpers::partition_queued_messages(queued_messages, hidden_reminders);
-        let mut images = std::mem::take(&mut app.queued_images);
-        if messages.is_empty() {
-            images.clear();
-        }
         let combined = messages.join("\n\n");
         let auto_retry = reminder.is_some() && messages.is_empty();
         if !messages.is_empty() && !super::commands::queued_messages_are_only_pokes(&messages) {

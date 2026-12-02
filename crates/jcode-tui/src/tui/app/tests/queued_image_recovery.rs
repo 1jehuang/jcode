@@ -450,3 +450,77 @@ fn startup_prompt_provenance_keeps_literals_whitespace_and_image_order() {
         }
     });
 }
+
+fn assert_queued_reminder_image_payload(tick: bool, orphan: bool) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.runtime_mode = super::AppRuntimeMode::RemoteClient;
+    app.auto_poke_incomplete_todos = false;
+    app.input = "newer draft".into();
+    let newer = ("image/jpeg".into(), "newer image".into());
+    app.pending_images.push(newer.clone());
+    app.queued_images.push(queued_recovery_image());
+    if orphan {
+        app.queued_messages
+            .push("You have 1 incomplete todo. Continue working, or update the todo tool.".into());
+        app.hidden_queued_system_messages
+            .push("internal reminder".into());
+    } else {
+        app.queued_messages.push("[SYSTEM: describe this]".into());
+    }
+    rt.block_on(async {
+        let mut connection = crate::tui::backend::RemoteConnection::dummy();
+        connection.mark_history_loaded();
+        let peer = connection.take_dummy_peer().unwrap();
+        let (reader, _writer) = peer.into_split();
+        let mut reader = tokio::io::BufReader::new(reader);
+        if tick {
+            remote::handle_tick(&mut app, &mut connection).await;
+        } else {
+            remote::process_remote_followups(&mut app, &mut connection).await;
+        }
+        let sent = attachment_routing_read_request(&mut reader).await;
+        assert_eq!(sent["content"], "");
+        assert_eq!(
+            sent["system_reminder"],
+            if orphan {
+                "internal reminder"
+            } else {
+                "describe this"
+            }
+        );
+        assert_eq!(
+            sent["images"],
+            serde_json::json!(if orphan {
+                vec![]
+            } else {
+                vec![queued_recovery_image()]
+            })
+        );
+    });
+    assert!(app.queued_messages.is_empty());
+    assert!(app.queued_images.is_empty());
+    assert_eq!(app.input, "newer draft");
+    assert_eq!(app.pending_images, vec![newer]);
+}
+
+#[test]
+fn image_followup_recovery_system_entry_keeps_followup_wire_images() {
+    assert_queued_reminder_image_payload(false, false);
+}
+
+#[test]
+fn image_followup_recovery_system_entry_keeps_tick_wire_images() {
+    assert_queued_reminder_image_payload(true, false);
+}
+
+#[test]
+fn image_followup_recovery_discarded_queue_followup_sends_reminder_without_orphan_images() {
+    assert_queued_reminder_image_payload(false, true);
+}
+
+#[test]
+fn image_followup_recovery_discarded_queue_tick_sends_reminder_without_orphan_images() {
+    assert_queued_reminder_image_payload(true, true);
+}

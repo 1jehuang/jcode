@@ -349,13 +349,13 @@ pub(in super::super) async fn process_remote_followups(
     } else if !app.queued_messages.is_empty() && !app.reload_recovery_blocks_queue() {
         let mut queued_messages = std::mem::take(&mut app.queued_messages);
         super::super::commands::drop_stale_incomplete_todo_pokes(app, &mut queued_messages);
+        let mut images = std::mem::take(&mut app.queued_images);
+        if queued_messages.is_empty() {
+            images.clear();
+        }
         let hidden_reminders = std::mem::take(&mut app.hidden_queued_system_messages);
         let (messages, reminder, display_system_messages) =
             super::super::helpers::partition_queued_messages(queued_messages, hidden_reminders);
-        let mut images = std::mem::take(&mut app.queued_images);
-        if messages.is_empty() {
-            images.clear();
-        }
         if messages.is_empty() && reminder.is_none() {
             return;
         }
