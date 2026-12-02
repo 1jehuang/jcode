@@ -875,7 +875,7 @@ pub(super) async fn bridge_ping_info_at_endpoint(
     {
         Some(output) if output.status.success() => {
             let stdout = String::from_utf8_lossy(&output.stdout);
-            let Ok(mut info) = serde_json::from_str::<serde_json::Value>(stdout.trim()) else {
+            let Ok(info) = serde_json::from_str::<serde_json::Value>(stdout.trim()) else {
                 crate::logging::warn(&format!(
                     "browser ping invalid JSON: requested={kind:?} endpoint={:?} stdout_bytes={}",
                     endpoint_probe_identity(endpoint),
@@ -903,6 +903,8 @@ pub(super) async fn bridge_ping_info_at_endpoint(
                 ));
                 return Ok(None);
             }
+            #[cfg(target_os = "macos")]
+            let mut info = info;
             #[cfg(target_os = "macos")]
             accept_attested_browser_ping(&mut info, kind, endpoint, after.as_ref());
             Ok(Some(info))

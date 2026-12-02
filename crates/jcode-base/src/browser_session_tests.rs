@@ -1,3 +1,28 @@
+// Own descriptors in a separate process so parallel forks cannot retain them.
+fn session_test_runs_in_child(test_name: &str) -> bool {
+    if std::env::var("JCODE_BROWSER_SESSION_TEST").as_deref() == Ok(test_name) {
+        return false;
+    }
+    let _guard = crate::storage::lock_test_env();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("browser::browser_session::tests::{test_name}"),
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("JCODE_BROWSER_SESSION_TEST", test_name)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "isolated {test_name} failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 use super::*;
 use std::os::unix::net::UnixListener;
 
@@ -36,6 +61,9 @@ fn session_child_drops_only_verified_gate_descriptor() {
 
 #[test]
 fn session_child_cannot_retain_parent_gate_lock() {
+    if session_test_runs_in_child("session_child_cannot_retain_parent_gate_lock") {
+        return;
+    }
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
     let gate = tempfile::NamedTempFile::new().unwrap();
     let owner = std::fs::OpenOptions::new()
@@ -177,6 +205,9 @@ fn unsupported_explicit_session_targets_do_not_fall_back() {
 
 #[test]
 fn browser_session_liveness_checks_pid_and_listener() {
+    if session_test_runs_in_child("browser_session_liveness_checks_pid_and_listener") {
+        return;
+    }
     let _guard = crate::storage::lock_test_env();
     let name = format!("jcode-liveness-test-{}", std::process::id());
     let socket = session_socket_path(&name);
