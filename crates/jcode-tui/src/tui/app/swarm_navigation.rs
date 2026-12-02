@@ -4,6 +4,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 #[derive(Default)]
 pub(super) struct SwarmNavigation {
+    connected: bool,
     // Keep the confirmed route until a return succeeds, including across reconnects.
     return_to: Option<(String, String)>,
     pending: Option<PendingNavigation>,
@@ -72,6 +73,7 @@ impl App {
             return false;
         }
         if !self.is_remote
+            || !self.swarm_navigation.connected
             || self.remote_session_id.is_none()
             || self.remote_session_facts_provisional
         {
@@ -148,8 +150,9 @@ impl App {
     }
 
     pub(super) fn observe_swarm_navigation_session(&mut self, session_id: &str) -> bool {
+        let was_connected = std::mem::replace(&mut self.swarm_navigation.connected, true);
         if let Some(pending) = self.swarm_navigation.pending.take() {
-            if session_id == pending.source {
+            if session_id == pending.source && was_connected {
                 self.swarm_navigation.pending = Some(pending);
                 // A source catalog snapshot must not acknowledge the target switch.
                 return false;
@@ -180,11 +183,24 @@ impl App {
         true
     }
 
+    pub(super) fn reset_swarm_navigation_connection(&mut self) {
+        self.swarm_navigation.connected = false;
+        if let Some(pending) = self.swarm_navigation.pending.as_ref() {
+            self.workspace_client
+                .discard_pending_resume_session(&pending.target);
+            // Retain intent and journal ownership until the new connection identifies itself.
+            self.prompt_history_scope.switch_request = None;
+        }
+    }
+
     pub(super) fn hold_swarm_navigation_until_ready(&mut self, has_history: bool) -> bool {
         if self.swarm_navigation.pending.is_none()
             || self.prompt_history_scope.switch_request.is_some()
         {
             return false;
+        }
+        if !self.swarm_navigation.connected {
+            return true;
         }
         if self
             .swarm_navigation
