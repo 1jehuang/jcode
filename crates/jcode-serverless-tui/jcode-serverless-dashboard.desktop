@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Jcode Serverless Dashboard
+GenericName=Jcode serverless runtime monitor
+Comment=Terminal dashboard for Jcode Serverless Runtime: reverse exec-workers, live turns, latency, auth proxy
+Exec=/usr/bin/kitty --class jcode-serverless-tui --title "Jcode Serverless Dashboard" /home/jeremy/.local/bin/jcode-serverless-tui --gateway https://runtime.jcode.sh
+TryExec=/home/jeremy/.local/bin/jcode-serverless-tui
+Icon=jcode
+Terminal=false
+StartupWMClass=jcode-serverless-tui
+Categories=Development;Monitor;
+Keywords=jcode;serverless;runtime;gateway;workers;dashboard;terminal;tui;
+StartupNotify=false
