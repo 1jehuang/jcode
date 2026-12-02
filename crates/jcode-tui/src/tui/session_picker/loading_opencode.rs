@@ -171,8 +171,11 @@ pub(super) fn load_opencode_session_info(
 }
 
 pub(super) fn load_external_opencode_sessions(scan_limit: usize) -> Vec<SessionInfo> {
-    let mut legacy = load_legacy_opencode_sessions(scan_limit);
+    if scan_limit == 0 {
+        return Vec::new();
+    }
     let mut sessions = Vec::new();
+    let mut legacy_db = None;
     if let Some(db) = crate::opencode_db::existing_db_path() {
         match crate::opencode_db::list_sessions(&db, scan_limit) {
             Ok(rows) => {
@@ -180,21 +183,7 @@ pub(super) fn load_external_opencode_sessions(scan_limit: usize) -> Vec<SessionI
                     .into_iter()
                     .map(|row| opencode_db_session_info(&db, row, Vec::new()))
                     .collect();
-                // Archived/child database IDs must not return through stale JSON copies.
-                let ids: Vec<_> = legacy
-                    .iter()
-                    .filter_map(|s| s.id.strip_prefix("opencode:").map(str::to_owned))
-                    .collect();
-                for chunk in ids.chunks(500) {
-                    match crate::opencode_db::session_ids_present(&db, chunk) {
-                        Ok(present) => legacy.retain(|s| {
-                            !present.contains(s.id.strip_prefix("opencode:").unwrap_or(&s.id))
-                        }),
-                        Err(error) => crate::logging::warn(&format!(
-                            "Cannot reconcile OpenCode JSON IDs: {error}"
-                        )),
-                    }
-                }
+                legacy_db = Some(db);
             }
             Err(error) => crate::logging::warn(&format!(
                 "Cannot read OpenCode database {}: {error}",
@@ -202,6 +191,7 @@ pub(super) fn load_external_opencode_sessions(scan_limit: usize) -> Vec<SessionI
             )),
         }
     }
+    let legacy = load_legacy_opencode_sessions(scan_limit, legacy_db.as_deref());
     let seen: HashSet<_> = sessions.iter().map(|s| s.id.clone()).collect();
     sessions.extend(legacy.into_iter().filter(|s| !seen.contains(&s.id)));
     sessions.sort_by(|a, b| {
@@ -315,7 +305,7 @@ fn opencode_db_session_info(
     }
 }
 
-fn load_legacy_opencode_sessions(scan_limit: usize) -> Vec<SessionInfo> {
+fn load_legacy_opencode_sessions(scan_limit: usize, db: Option<&Path>) -> Vec<SessionInfo> {
     let Ok(root) = crate::storage::user_home_path(".local/share/opencode/storage/session") else {
         return Vec::new();
     };
@@ -323,7 +313,62 @@ fn load_legacy_opencode_sessions(scan_limit: usize) -> Vec<SessionInfo> {
         return Vec::new();
     }
 
-    let paths = collect_recent_files_recursive(&root, "json", scan_limit);
+    let Some(db) = db else {
+        return load_opencode_stubs(collect_recent_files_recursive(&root, "json", scan_limit));
+    };
+    let mut sessions = Vec::new();
+    let mut consume = |paths| {
+        let mut batch = load_opencode_stubs(paths);
+        let ids: Vec<_> = batch
+            .iter()
+            .filter_map(|s| s.id.strip_prefix("opencode:").map(str::to_owned))
+            .collect();
+        // Archived/child DB rows own their IDs too; filter before the candidate cap.
+        match crate::opencode_db::session_ids_present(db, &ids) {
+            Ok(present) => {
+                batch.retain(|s| !present.contains(s.id.strip_prefix("opencode:").unwrap_or(&s.id)))
+            }
+            Err(error) => {
+                crate::logging::warn(&format!("Cannot reconcile OpenCode JSON IDs: {error}"))
+            }
+        }
+        sessions.extend(batch);
+        sessions.sort_by(|a, b| {
+            b.last_message_time
+                .cmp(&a.last_message_time)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        sessions.truncate(scan_limit);
+    };
+    let mut directories = vec![root];
+    let mut paths = Vec::new();
+    while let Some(dir) = directories.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                directories.push(path);
+            } else if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            {
+                paths.push(path);
+                if paths.len() == 500 {
+                    consume(std::mem::take(&mut paths));
+                }
+            }
+        }
+    }
+    if !paths.is_empty() {
+        consume(paths);
+    }
+    sessions
+}
+
+fn load_opencode_stubs(paths: Vec<PathBuf>) -> Vec<SessionInfo> {
     parallel_map(paths, |path| match load_opencode_session_stub(&path) {
         Ok(session) => session,
         Err(error) => {

@@ -65,6 +65,84 @@ fn opencode_sqlite_sessions_listed_in_picker() {
 }
 
 #[test]
+fn opencode_legacy_limit_applies_after_database_ownership_filter() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+    let db = temp
+        .path()
+        .join("external/.local/share/opencode/opencode.db");
+    let f = crate::opencode_db::fixture::Fixture::create(&db);
+    f.session(
+        "archived",
+        None,
+        "Archived",
+        "/tmp",
+        "p",
+        "m",
+        9_000,
+        Some(10_000),
+    )
+    .session(
+        "child",
+        Some("parent"),
+        "Child",
+        "/tmp",
+        "p",
+        "m",
+        8_000,
+        None,
+    );
+    // Older legacy-only rows must survive even when every newer candidate is DB-owned.
+    write_legacy_opencode_session(temp.path(), "legacy-old", "Older", 2_000);
+    write_legacy_opencode_session(temp.path(), "legacy-new", "Newer", 3_000);
+    write_legacy_opencode_session(temp.path(), "archived", "Stale archived", 9_000);
+    write_legacy_opencode_session(temp.path(), "child", "Stale child", 8_000);
+    let root = temp
+        .path()
+        .join("external/.local/share/opencode/storage/session/global");
+    for (id, seconds) in [
+        ("legacy-old", 1),
+        ("legacy-new", 2),
+        ("archived", 4),
+        ("child", 3),
+    ] {
+        File::options()
+            .write(true)
+            .open(root.join(format!("{id}.json")))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+    let sessions = load_external_opencode_sessions(2);
+    assert_eq!(
+        sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        ["opencode:legacy-new", "opencode:legacy-old"]
+    );
+    assert!(load_external_opencode_sessions(0).is_empty());
+}
+
+#[test]
+fn opencode_legacy_fills_limit_across_database_owned_batches() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+    let db = temp
+        .path()
+        .join("external/.local/share/opencode/opencode.db");
+    let f = crate::opencode_db::fixture::Fixture::create(&db);
+    for index in 0..505 {
+        let id = format!("archived-{index}");
+        f.session(&id, None, "Archived", "/tmp", "p", "m", 9_000, Some(10_000));
+        write_legacy_opencode_session(temp.path(), &id, "Stale archived", 9_000);
+    }
+    write_legacy_opencode_session(temp.path(), "legacy-only", "Keep", 2_000);
+    let sessions = load_external_opencode_sessions(1);
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, "opencode:legacy-only");
+}
+
+#[test]
 fn opencode_sqlite_and_legacy_json_are_merged_and_deduped() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
