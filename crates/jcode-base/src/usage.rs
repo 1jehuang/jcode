@@ -480,15 +480,8 @@ fn enqueue_provider_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provider
         total += 1;
     }
 
-    if auth::antigravity::has_cached_auth() {
-        tasks.spawn(async {
-            fetch_antigravity_usage_report().await.map(|mut report| {
-                attach_activity(&mut report, "antigravity");
-                report
-            })
-        });
-        total += 1;
-    }
+    // Official Antigravity ACP does not expose a quota API. Never probe the
+    // legacy private endpoint or import OAuth credentials in the background.
 
     if auth::gemini::has_api_key() {
         tasks.spawn(async {
@@ -537,7 +530,7 @@ fn activity_source_has_dedicated_report(source_key: &str) -> bool {
     match source_key {
         "openrouter" => openrouter_api_key().is_some(),
         "copilot" => auth::copilot::has_copilot_credentials(),
-        "antigravity" => auth::antigravity::has_cached_auth(),
+        "antigravity" => auth::antigravity::official_cli_available(),
         "gemini" => auth::gemini::has_api_key(),
         "cursor" => auth::cursor::has_cursor_native_auth(),
         "jcode" => crate::subscription_catalog::configured_api_key().is_some(),

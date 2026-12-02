@@ -1,0 +1,16 @@
+[package]
+name = "jcode-serverless"
+version = "0.1.0"
+edition = "2024"
+description = "Unified local-first & multi-tenant serverless primitives for jcode (TenantContext, TenantStore, CredentialTransport, AuthProxy)"
+
+[dependencies]
+anyhow = "1"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
