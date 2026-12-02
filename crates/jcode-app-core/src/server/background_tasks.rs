@@ -1,6 +1,6 @@
 #[path = "background_tasks/peer_messages.rs"]
 mod peer_messages;
-pub(super) use peer_messages::{dispatch_peer_message, run_pending_peer_messages};
+pub(super) use peer_messages::{dispatch_peer_message, run_pending_runtime_messages};
 
 use super::live_turn::{LiveTurnSwarmContext, run_live_turn_if_idle};
 use super::state::SwarmEvent;
@@ -141,24 +141,8 @@ pub(super) async fn dispatch_background_task_completion(
             swarm_members,
         )
         .await
-        && !run_live_turn_if_idle(
-            &task.session_id,
-            &notification,
-            Some(
-                "A background task for this session just finished. Review the completion message and continue if useful."
-                    .to_string(),
-            ),
-            sessions,
-            LiveTurnSwarmContext::new(
-                swarm_members,
-                swarms_by_id,
-                event_history,
-                event_counter,
-                swarm_event_tx,
-            ),
-        )
-        .await
-        && !queue_soft_interrupt_for_session(
+    {
+        if queue_soft_interrupt_for_session(
             &task.session_id,
             notification.clone(),
             false,
@@ -167,11 +151,25 @@ pub(super) async fn dispatch_background_task_completion(
             sessions,
         )
         .await
-    {
-        crate::logging::warn(&format!(
-            "Failed to deliver background task completion to session {}",
-            task.session_id
-        ));
+        {
+            peer_messages::try_pending_runtime_messages(
+                &task.session_id,
+                sessions,
+                LiveTurnSwarmContext::new(
+                    swarm_members,
+                    swarms_by_id,
+                    event_history,
+                    event_counter,
+                    swarm_event_tx,
+                ),
+            )
+            .await;
+        } else {
+            crate::logging::warn(&format!(
+                "Failed to queue background task message for session {}",
+                task.session_id
+            ));
+        }
     }
 }
 
@@ -223,31 +221,17 @@ pub(super) async fn dispatch_background_task_stalled(
     if task.wake
         && !emit_external_wake(
             &task.session_id,
-            if task.elapsed_review { "background_task_elapsed_review" } else { "background_task_stalled" },
+            if task.elapsed_review {
+                "background_task_elapsed_review"
+            } else {
+                "background_task_stalled"
+            },
             &notification,
             swarm_members,
         )
         .await
-        && !run_live_turn_if_idle(
-            &task.session_id,
-            &notification,
-            Some(if task.elapsed_review {
-                "Review elapsed runtime and diagnose any avoidable delay. Leave healthy work running without restarting it.".to_string()
-            } else {
-                "A background task for this session has produced no output or progress for its stall window. Inspect it and decide whether to keep waiting, fix it, or cancel it."
-                    .to_string()
-            }),
-            sessions,
-            LiveTurnSwarmContext::new(
-                swarm_members,
-                swarms_by_id,
-                event_history,
-                event_counter,
-                swarm_event_tx,
-            ),
-        )
-        .await
-        && !queue_soft_interrupt_for_session(
+    {
+        if queue_soft_interrupt_for_session(
             &task.session_id,
             notification.clone(),
             false,
@@ -256,11 +240,25 @@ pub(super) async fn dispatch_background_task_stalled(
             sessions,
         )
         .await
-    {
-        crate::logging::warn(&format!(
-            "Failed to deliver background task stall to session {}",
-            task.session_id
-        ));
+        {
+            peer_messages::try_pending_runtime_messages(
+                &task.session_id,
+                sessions,
+                LiveTurnSwarmContext::new(
+                    swarm_members,
+                    swarms_by_id,
+                    event_history,
+                    event_counter,
+                    swarm_event_tx,
+                ),
+            )
+            .await;
+        } else {
+            crate::logging::warn(&format!(
+                "Failed to queue background task message for session {}",
+                task.session_id
+            ));
+        }
     }
 }
 
@@ -321,35 +319,31 @@ pub(super) async fn dispatch_swarm_await_completion(
         return;
     }
 
-    if !run_live_turn_if_idle(
+    if queue_soft_interrupt_for_session(
         &event.session_id,
-        &event.notification,
-        Some(
-            "A swarm await you started just resolved. Review the result and continue if useful."
-                .to_string(),
-        ),
+        event.notification.clone(),
+        false,
+        SoftInterruptSource::BackgroundTask,
+        soft_interrupt_queues,
         sessions,
-        LiveTurnSwarmContext::new(
-            swarm_members,
-            swarms_by_id,
-            event_history,
-            event_counter,
-            swarm_event_tx,
-        ),
     )
     .await
-        && !queue_soft_interrupt_for_session(
-            &event.session_id,
-            event.notification.clone(),
-            false,
-            SoftInterruptSource::BackgroundTask,
-            soft_interrupt_queues,
-            sessions,
-        )
-        .await
     {
+        peer_messages::try_pending_runtime_messages(
+            &event.session_id,
+            sessions,
+            LiveTurnSwarmContext::new(
+                swarm_members,
+                swarms_by_id,
+                event_history,
+                event_counter,
+                swarm_event_tx,
+            ),
+        )
+        .await;
+    } else {
         crate::logging::warn(&format!(
-            "Failed to deliver swarm await completion to session {}",
+            "Failed to queue swarm await completion for session {}",
             event.session_id
         ));
     }

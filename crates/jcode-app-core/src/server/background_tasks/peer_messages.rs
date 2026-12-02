@@ -1,10 +1,13 @@
 use super::*;
 use std::pin::Pin;
 
-async fn peer_wake_allowed(
+async fn runtime_wake_allowed(
     session_id: &str,
     members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
 ) -> bool {
+    if crate::config::config().server.wake_mode == crate::config::WakeMode::External {
+        return false;
+    }
     members.read().await.get(session_id).is_some_and(|member| {
         !matches!(
             member.status.as_str(),
@@ -38,16 +41,7 @@ pub(in crate::server) async fn dispatch_peer_message(
     )
     .await
     {
-        if peer_wake_allowed(&event.session_id, &swarm.members).await
-            && let Some(agent) = super::super::worker_revive::live_or_revived_agent(
-                &event.session_id,
-                sessions,
-                &swarm.members,
-            )
-            .await
-        {
-            run_pending_peer_messages(&event.session_id, agent, swarm).await;
-        }
+        try_pending_runtime_messages(&event.session_id, sessions, swarm).await;
     } else {
         crate::logging::warn(&format!(
             "Could not queue MCP peer message for {}",
@@ -56,31 +50,51 @@ pub(in crate::server) async fn dispatch_peer_message(
     }
 }
 
-struct PendingPeer {
+pub(super) async fn try_pending_runtime_messages(
+    session_id: &str,
+    sessions: &SessionAgents,
+    swarm: LiveTurnSwarmContext,
+) {
+    if runtime_wake_allowed(session_id, &swarm.members).await
+        && let Some(agent) =
+            super::super::worker_revive::live_or_revived_agent(session_id, sessions, &swarm.members)
+                .await
+    {
+        run_pending_runtime_messages(session_id, agent, swarm).await;
+    }
+}
+
+struct PendingRuntimeMessage {
     queue: jcode_agent_runtime::SoftInterruptQueue,
     message: Option<jcode_agent_runtime::SoftInterruptMessage>,
+    index: usize,
 }
-impl Drop for PendingPeer {
+impl Drop for PendingRuntimeMessage {
     fn drop(&mut self) {
         if let Some(message) = self.message.take() {
-            match self.queue.lock() {
-                Ok(mut queue) => queue.insert(0, message),
+            let mut queue = match self.queue.lock() {
+                Ok(queue) => queue,
                 Err(error) => {
-                    crate::logging::warn(&format!("Could not restore queued peer message: {error}"))
+                    crate::logging::warn(
+                        "Restoring pending runtime message after queue lock poison",
+                    );
+                    error.into_inner()
                 }
-            }
+            };
+            let index = self.index.min(queue.len());
+            queue.insert(index, message);
         }
     }
 }
 
 /// The boxed boundary breaks the cycle with the tracked turn's completion hook.
-pub(in crate::server) fn run_pending_peer_messages<'a>(
+pub(in crate::server) fn run_pending_runtime_messages<'a>(
     session_id: &'a str,
     agent: Arc<tokio::sync::Mutex<crate::agent::Agent>>,
     swarm: LiveTurnSwarmContext,
 ) -> Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
     Box::pin(async move {
-        if !peer_wake_allowed(session_id, &swarm.members).await {
+        if !runtime_wake_allowed(session_id, &swarm.members).await {
             return;
         }
         let Some(agent) =
@@ -89,31 +103,38 @@ pub(in crate::server) fn run_pending_peer_messages<'a>(
             return;
         };
         let queue = agent.soft_interrupt_queue();
-        let pending = {
+        let (index, pending) = {
             let Ok(mut queue) = queue.lock() else { return };
-            let Some(index) = queue
-                .iter()
-                .position(|message| message.source == SoftInterruptSource::PeerMessage)
-            else {
+            let Some(index) = queue.iter().position(|message| {
+                matches!(
+                    message.source,
+                    SoftInterruptSource::PeerMessage | SoftInterruptSource::BackgroundTask
+                )
+            }) else {
                 return;
             };
-            queue.remove(index)
+            (index, queue.remove(index))
         };
         let content = pending.content.clone();
-        let mut pending = PendingPeer {
+        let images = pending.images.clone();
+        let mut pending = PendingRuntimeMessage {
             queue,
             message: Some(pending),
+            index,
         };
         let terminal_env = agent.registry().client_terminal_env();
         let started = crate::hooks::with_client_terminal_env(
             terminal_env,
-            super::super::live_turn::spawn_tracked_live_turn(
+            super::super::live_turn::spawn_tracked_live_turn_with_images(
                 session_id,
                 agent,
-                content,
-                None,
-                Some(crate::session::StoredDisplayRole::System),
-                None,
+                super::super::live_turn::LiveTurnInput {
+                    message: content,
+                    images,
+                    system_reminder: None,
+                    display_role: Some(crate::session::StoredDisplayRole::System),
+                    status_detail: None,
+                },
                 swarm,
             ),
         )

@@ -68,6 +68,8 @@ struct Reservation {
     _guard: OwnedMutexGuard<()>,
     observer: TurnObserver,
     identity: TurnIdentity,
+    // Drop after the gate guard so receivers only resume after release.
+    released: tokio::sync::watch::Sender<()>,
 }
 
 impl Drop for Reservation {
@@ -109,6 +111,13 @@ impl std::fmt::Debug for TurnPublicationPin {
 impl TurnLease {
     pub(crate) fn identity(&self) -> &TurnIdentity {
         &self.reservation.identity
+    }
+
+    pub(crate) fn released(
+        &self,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static + use<> {
+        let mut released = self.reservation.released.subscribe();
+        async move { while released.changed().await.is_ok() {} }
     }
 
     pub(crate) fn publication_pin(&self) -> TurnPublicationPin {
@@ -154,6 +163,7 @@ impl TurnOwnership {
                 _guard: guard,
                 observer: self.observer.clone(),
                 identity,
+                released: tokio::sync::watch::Sender::new(()),
             }),
         })
     }
@@ -216,6 +226,30 @@ mod tests {
         assert_eq!(observer.snapshot(), (1, None));
         drop(mutation);
         assert_eq!(runtime.claim().unwrap().identity().turn_id, 2);
+    }
+
+    #[tokio::test]
+    async fn release_watch_waits_for_every_publication_pin_without_owning_the_gate() {
+        let runtime = TurnOwnership::default();
+        let lease = runtime.claim().unwrap();
+        let first = lease.publication_pin();
+        let last = lease.publication_pin();
+        let released = lease.released();
+        drop(lease.released()); // Cancelling a watcher cannot release or retain ownership.
+        tokio::pin!(released);
+        drop(lease);
+        drop(first);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(1), &mut released)
+                .await
+                .is_err()
+        );
+        assert!(runtime.claim().is_err());
+        drop(last);
+        tokio::time::timeout(std::time::Duration::from_secs(1), released)
+            .await
+            .unwrap();
+        assert!(runtime.claim().is_ok());
     }
 
     #[tokio::test]

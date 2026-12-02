@@ -585,7 +585,7 @@ pub(super) async fn handle_client(
                     if let Some(owner) = peer_owner {
                         let completed_agent = sessions.read().await.get(&owner).cloned();
                         if let Some(agent) = completed_agent {
-                            super::background_tasks::run_pending_peer_messages(&owner, agent,
+                            super::background_tasks::run_pending_runtime_messages(&owner, agent,
                                 super::live_turn::LiveTurnSwarmContext::new(&swarm_members, &swarms_by_id, &event_history, &event_counter, &swarm_event_tx),
                             ).await;
                         }
@@ -3252,7 +3252,7 @@ pub(super) async fn handle_client(
         }
         registry.set_client_terminal_env(active_terminal_env.clone());
         if !client_is_processing {
-            super::background_tasks::run_pending_peer_messages(&client_session_id, Arc::clone(&agent),
+            super::background_tasks::run_pending_runtime_messages(&client_session_id, Arc::clone(&agent),
                 super::live_turn::LiveTurnSwarmContext::new(&swarm_members, &swarms_by_id, &event_history, &event_counter, &swarm_event_tx),
             ).await;
         }
@@ -3501,6 +3501,10 @@ pub(super) use client_processing::{
 #[cfg(test)]
 #[path = "client_lifecycle_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "stranded_completion_tests.rs"]
+mod stranded_completion_tests;
 
 #[path = "connection_metadata.rs"]
 mod connection_metadata;

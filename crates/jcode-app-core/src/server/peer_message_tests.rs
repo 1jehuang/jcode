@@ -296,7 +296,8 @@ async fn peer_message_queued_as_a_turn_ends_resumes_with_reply_routing() {
         }
         drop(busy_guard);
         // Simulate the turn's completion after its last interrupt drain.
-        super::super::background_tasks::run_pending_peer_messages(&id, agent.clone(), swarm).await;
+        super::super::background_tasks::run_pending_runtime_messages(&id, agent.clone(), swarm)
+            .await;
         let receiver = receiver.as_mut().unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
@@ -341,8 +342,8 @@ async fn peer_message_queued_as_a_turn_ends_resumes_with_reply_routing() {
 }
 
 #[tokio::test]
-async fn cancelling_peer_wake_after_queue_removal_restores_its_payload() {
-    let (id, sessions, members, _receiver) = fixture(true, "ready", true).await;
+async fn cancelling_peer_dispatch_after_acceptance_keeps_the_owned_turn() {
+    let (id, sessions, members, mut receiver) = fixture(true, "ready", true).await;
     let agent = sessions.read().await.get(&id).unwrap().clone();
     let queue = agent.lock().await.soft_interrupt_queue();
     queue
@@ -365,23 +366,42 @@ async fn cancelling_peer_wake_after_queue_removal_restores_its_payload() {
     );
     // Readers let reservation proceed but block the subsequent running-status write.
     let barrier = members.read().await;
+    let id_for_task = id.clone();
+    let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
-        super::super::background_tasks::run_pending_peer_messages(&id, agent, swarm).await;
+        super::super::background_tasks::run_pending_runtime_messages(&id_for_task, agent, swarm)
+            .await;
+        accepted_tx.send(()).unwrap();
+        std::future::pending::<()>().await;
     });
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while !queue.lock().unwrap().is_empty() {
-            tokio::task::yield_now().await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), accepted_rx)
+        .await
+        .expect("queue admission must finish before the blocked running-status write")
+        .unwrap();
+    assert!(queue.lock().unwrap().is_empty());
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    drop(barrier);
+    let receiver = receiver.as_mut().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match receiver.recv().await.unwrap() {
+                ServerEvent::TurnEvent { event, .. }
+                    if matches!(*event, ServerEvent::Done { .. }) =>
+                {
+                    break;
+                }
+                _ => {}
+            }
         }
     })
     .await
-    .expect("peer was removed and status publication is blocked");
-    task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
-    let pending = queue.lock().unwrap();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].content, "keep this peer payload");
-    drop(pending);
-    drop(barrier);
+    .unwrap();
+    let agent = sessions.read().await[&id].clone();
+    let agent = agent.lock().await;
+    assert_eq!(agent.messages().iter().flat_map(|message| message.content.iter())
+        .filter(|block| matches!(block, crate::message::ContentBlock::Text { text, .. } if text.contains("keep this peer payload"))).count(), 1);
+    assert!(queue.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -409,7 +429,8 @@ async fn automatic_peer_wakes_leave_quiet_workers_queued() {
             &Arc::new(AtomicU64::new(0)),
             &swarm_tx,
         );
-        super::super::background_tasks::run_pending_peer_messages(&id, agent.clone(), swarm).await;
+        super::super::background_tasks::run_pending_runtime_messages(&id, agent.clone(), swarm)
+            .await;
         assert_eq!(queue.lock().unwrap().len(), 1, "{status}");
         assert_eq!(members.read().await[&id].status, status);
         assert_eq!(agent.lock().await.message_count(), initial_messages);

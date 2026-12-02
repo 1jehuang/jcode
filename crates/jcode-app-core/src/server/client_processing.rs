@@ -340,6 +340,13 @@ pub(super) async fn start_processing_message(
     };
     let agent = Arc::clone(agent);
     let report_agent = Arc::clone(&agent);
+    let completion_swarm = crate::server::live_turn::LiveTurnSwarmContext::new(
+        swarm.members,
+        swarm.swarms_by_id,
+        swarm.event_history,
+        swarm.event_counter,
+        swarm.event_tx,
+    );
     let events = super::super::state::TurnEventChannel::new(
         client_session_id.to_string(),
         Arc::clone(swarm.members),
@@ -501,7 +508,14 @@ pub(super) async fn start_processing_message(
         // Drain before releasing ownership: independently spawned fanout tasks
         // must not deliver an old terminal after a newer turn starts.
         events.finish().await;
+        let released = turn_lease.released();
         drop(turn_lease);
+        crate::server::live_turn::spawn_pending_runtime_messages_after_release(
+            released,
+            push_session_id,
+            report_agent,
+            completion_swarm,
+        );
     });
 }
 

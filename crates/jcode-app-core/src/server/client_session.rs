@@ -64,56 +64,9 @@ pub(super) fn session_was_interrupted_by_reload(agent: &Agent) -> bool {
     })
 }
 
-pub(super) fn restored_session_was_interrupted(
-    session_id: &str,
-    previous_status: &crate::session::SessionStatus,
-    agent: &Agent,
-) -> bool {
-    let last_is_user = agent.messages().last().is_some_and(|message| {
-        message.role == crate::message::Role::User && !message.has_context_display_role()
-    });
-    let last_is_reload_interrupted = session_was_interrupted_by_reload(agent);
-    let pending_turn = last_is_user
-        || agent
-            .messages()
-            .last()
-            .is_some_and(last_message_has_pending_tool);
-    let closed_pending_turn_during_reload =
-        matches!(previous_status, crate::session::SessionStatus::Closed)
-            && pending_turn
-            && crate::server::reload_marker_active(RELOAD_RESTORE_MARKER_MAX_AGE);
-
-    if pending_turn && matches!(previous_status, crate::session::SessionStatus::Active) {
-        crate::logging::info(&format!(
-            "Session {} was Active with a pending user message or tool call - treating as interrupted",
-            session_id
-        ));
-    }
-
-    if last_is_reload_interrupted {
-        crate::logging::info(&format!(
-            "Session {} contains reload interruption markers - will auto-resume",
-            session_id
-        ));
-    }
-
-    if closed_pending_turn_during_reload {
-        crate::logging::info(&format!(
-            "Session {} was Closed with a pending user message or tool call during a recent reload - treating as interrupted",
-            session_id
-        ));
-    }
-
-    matches!(
-        previous_status,
-        crate::session::SessionStatus::Crashed { .. }
-    ) || (matches!(previous_status, crate::session::SessionStatus::Active) && pending_turn)
-        || last_is_reload_interrupted
-        || closed_pending_turn_during_reload
-}
-
 #[path = "session_reload_signals.rs"]
 mod session_reload_signals;
+pub(super) use session_reload_signals::restored_session_was_interrupted;
 use session_reload_signals::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -1966,9 +1919,27 @@ pub(super) async fn handle_resume_session(
             // Persist even if history delivery failed, but do not make inbound
             // controls wait for a recovery turn that already owns the agent.
             let persist_agent = Arc::clone(agent);
+            let persist_session = session_id.clone();
+            let persist_provider = Arc::clone(provider);
+            let persist_swarm = super::live_turn::LiveTurnSwarmContext::new(
+                swarm_members,
+                swarms_by_id,
+                event_history,
+                event_counter,
+                swarm_event_tx,
+            );
             crate::runtime_activity::spawn(async move {
                 let mut guard = persist_agent.lock().await;
                 super::run_blocking_io(|| guard.persist_restored_session());
+                drop(guard);
+                super::background_tasks::run_pending_runtime_messages(
+                    &persist_session,
+                    Arc::clone(&persist_agent),
+                    persist_swarm,
+                )
+                .await;
+                // A queued catalog reader must not take the released Agent before its wake.
+                spawn_model_prefetch_update(persist_provider, persist_agent);
             });
             history_result?;
             let history_sent_ms = resume_start.elapsed().as_millis();
@@ -2007,7 +1978,6 @@ pub(super) async fn handle_resume_session(
                     mcp_working_dir,
                 )
                 .await;
-            spawn_model_prefetch_update(Arc::clone(provider), Arc::clone(agent));
             crate::logging::event_info(
                 "SESSION_LIFECYCLE",
                 vec![

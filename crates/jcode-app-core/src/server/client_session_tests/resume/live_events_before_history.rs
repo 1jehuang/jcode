@@ -1,14 +1,50 @@
 #[tokio::test]
 async fn handle_resume_session_registers_live_events_before_history_replay() -> Result<()> {
-    restored_resume_with_history_backpressure(false).await
+    restored_resume_with_history_backpressure(false, false).await
 }
 
 #[tokio::test]
 async fn restored_resume_finishes_when_recovery_turn_owns_agent() -> Result<()> {
-    restored_resume_with_history_backpressure(true).await
+    restored_resume_with_history_backpressure(true, false).await
 }
 
-async fn restored_resume_with_history_backpressure(recovery_turn: bool) -> Result<()> {
+#[tokio::test]
+async fn restored_resume_drains_completion_after_its_persistence_lock_releases() -> Result<()> {
+    restored_resume_with_history_backpressure(true, true).await
+}
+
+struct ResumeCompletionProvider;
+
+#[async_trait]
+impl Provider for ResumeCompletionProvider {
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<EventStream> {
+        Ok(Box::pin(tokio_stream::iter([
+            Ok(crate::message::StreamEvent::TextDelta(
+                "completion handled".into(),
+            )),
+            Ok(crate::message::StreamEvent::MessageEnd {
+                stop_reason: Some("end_turn".into()),
+            }),
+        ])))
+    }
+    fn name(&self) -> &str {
+        "resume-completion-test"
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self)
+    }
+}
+
+async fn restored_resume_with_history_backpressure(
+    recovery_turn: bool,
+    queued_completion: bool,
+) -> Result<()> {
     let _guard = crate::storage::lock_test_env();
     let (_runtime, prev_runtime) = setup_runtime_dir()?;
 
@@ -22,7 +58,11 @@ async fn restored_resume_with_history_backpressure(recovery_turn: bool) -> Resul
     );
     persisted.save()?;
 
-    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let provider: Arc<dyn Provider> = if queued_completion {
+        Arc::new(ResumeCompletionProvider)
+    } else {
+        Arc::new(MockProvider)
+    };
     let registry = Registry::new(provider.clone()).await;
     let agent = Arc::new(Mutex::new(build_test_agent_with_id(
         provider.clone(),
@@ -192,16 +232,39 @@ async fn restored_resume_with_history_backpressure(recovery_turn: bool) -> Resul
         !resume_task.is_finished(),
         "resume should still be blocked on history replay while writer is locked"
     );
+    let restored_agent = sessions
+        .read()
+        .await
+        .get(target_session_id)
+        .cloned()
+        .unwrap();
+    assert!(
+        !Arc::ptr_eq(&agent, &restored_agent),
+        "resume must use the destination runtime"
+    );
 
     // Simulate a recovered/background turn taking the published agent while
     // History is held by outbound backpressure. The inbound subscribe handler
     // must still finish so the same connection can read Escape/messages.
     let recovery_guard = if recovery_turn {
         Some(
-            tokio::time::timeout(std::time::Duration::from_secs(5), agent.lock())
+            tokio::time::timeout(std::time::Duration::from_secs(5), restored_agent.lock())
                 .await
                 .map_err(|_| anyhow!("history preparation must release the agent"))?,
         )
+    } else {
+        None
+    };
+    let queued = if queued_completion {
+        let queue = recovery_guard.as_ref().unwrap().soft_interrupt_queue();
+        assert!(crate::server::state::enqueue_soft_interrupt(
+            &queue,
+            "completion during restored history replay".into(),
+            Vec::new(),
+            false,
+            jcode_agent_runtime::SoftInterruptSource::BackgroundTask,
+        ));
+        Some(queue)
     } else {
         None
     };
@@ -230,6 +293,30 @@ async fn restored_resume_with_history_backpressure(recovery_turn: bool) -> Resul
             .any(|event| matches!(event, ServerEvent::Error { .. })),
         "restore resume should not emit error events: {events:?}"
     );
+    if let Some(queue) = queued {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                match client_event_rx.recv().await.unwrap() {
+                    ServerEvent::Done { id: 0 } => break,
+                    ServerEvent::TurnEvent { event, .. }
+                        if matches!(*event, ServerEvent::Done { id: 0 }) =>
+                    {
+                        break;
+                    }
+                    ServerEvent::Error { message, .. } => {
+                        panic!("completion wake failed: {message}")
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("restored persistence must drain its late completion without another request");
+        let agent = restored_agent.lock().await;
+        assert_eq!(agent.messages().iter().flat_map(|message| message.content.iter())
+            .filter(|block| matches!(block, ContentBlock::Text { text, .. } if text.contains("completion during restored history replay"))).count(), 1);
+        assert!(queue.lock().unwrap().is_empty());
+    }
 
     restore_runtime_dir(prev_runtime);
     Ok(())
