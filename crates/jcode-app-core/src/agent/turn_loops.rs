@@ -10,123 +10,11 @@ mod provider_prewarm;
 #[path = "turn_loop_policy.rs"]
 mod turn_loop_policy;
 
+#[path = "turn_network_recovery_blocking.rs"]
+mod turn_network_recovery_blocking;
+
 impl Agent {
-    async fn wait_for_network_recovery_blocking(
-        &mut self,
-        tracker: &mut crate::network_retry::NetworkRecoveryTracker,
-        reason: &str,
-        error_detail: &str,
-        offline_only: bool,
-        print_output: bool,
-        had_printed_text: bool,
-    ) -> NetworkRecoveryAction {
-        use crate::network_retry::{NetworkRecoveryOutcome, NetworkWaitNotice};
-
-        let cancel_signal = self.graceful_shutdown.clone();
-        let cancel_fut = async move {
-            cancel_signal.notified().await;
-        };
-        tokio::pin!(cancel_fut);
-
-        let session_id = self.session.id.clone();
-        let model = self.provider.model();
-        let mut printed_notice = false;
-
-        let outcome = tracker
-            .wait_for_recovery(
-                offline_only,
-                cancel_fut,
-                |notice| match notice {
-                    NetworkWaitNotice::Offline { listener_summary } => {
-                        logging::warn(&format!(
-                            "Network disconnect during turn for {}: {} ({}). Waiting for connectivity ({}).",
-                            session_id, reason, error_detail, listener_summary
-                        ));
-                        Bus::global().publish(BusEvent::SubagentStatus(SubagentStatus {
-                            session_id: session_id.clone(),
-                            status: format!("waiting for network ({})", listener_summary),
-                            model: Some(model.clone()),
-                        }));
-                        if print_output && !printed_notice {
-                            printed_notice = true;
-                            if had_printed_text {
-                                eprintln!(
-                                    "\n[network disconnected; waiting for connectivity to resume...]"
-                                );
-                            } else {
-                                eprintln!(
-                                    "[network disconnected; waiting for connectivity to resume...]"
-                                );
-                            }
-                        }
-                    }
-                    NetworkWaitNotice::OnlineRetry {
-                        attempt,
-                        max,
-                        delay_secs,
-                    } => {
-                        logging::warn(&format!(
-                            "Transient network error during turn for {}: {} ({}). Retrying in {}s ({}/{}).",
-                            session_id, reason, error_detail, delay_secs, attempt, max
-                        ));
-                        Bus::global().publish(BusEvent::SubagentStatus(SubagentStatus {
-                            session_id: session_id.clone(),
-                            status: format!("retrying connection ({}/{})", attempt, max),
-                            model: Some(model.clone()),
-                        }));
-                        if print_output && !printed_notice {
-                            printed_notice = true;
-                            if had_printed_text {
-                                eprintln!(
-                                    "\n[connection interrupted; retrying in {}s ({}/{})...]",
-                                    delay_secs, attempt, max
-                                );
-                            } else {
-                                eprintln!(
-                                    "[connection interrupted; retrying in {}s ({}/{})...]",
-                                    delay_secs, attempt, max
-                                );
-                            }
-                        }
-                    }
-                },
-                std::time::Duration::from_secs(20),
-                || {},
-            )
-            .await;
-
-        match outcome {
-            NetworkRecoveryOutcome::RestoredAfterOffline => {
-                logging::info(&format!(
-                    "Network connectivity restored for {}; automatically resuming turn",
-                    self.session.id
-                ));
-                if print_output {
-                    eprintln!("[network restored; resuming...]");
-                }
-                NetworkRecoveryAction::Retry
-            }
-            NetworkRecoveryOutcome::RetryingWhileOnline { attempt, max } => {
-                logging::info(&format!(
-                    "Retrying turn for {} after transient network error ({}/{})",
-                    self.session.id, attempt, max
-                ));
-                NetworkRecoveryAction::Retry
-            }
-            NetworkRecoveryOutcome::Cancelled => {
-                logging::info(&format!(
-                    "Turn cancelled while waiting for network recovery in {}",
-                    self.session.id
-                ));
-                NetworkRecoveryAction::Cancelled
-            }
-            NetworkRecoveryOutcome::OnlineRetryBudgetExhausted { .. } => {
-                NetworkRecoveryAction::GiveUp
-            }
-        }
-    }
-
-    /// Run turns until no more tool calls
+    /// Run turns until no more tool calls.
     pub(super) async fn run_turn(&mut self, print_output: bool) -> Result<String> {
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
@@ -177,41 +65,61 @@ impl Agent {
                     repaired
                 ));
             }
-            // Start provider transport setup before deriving and potentially
-            // compacting the request history. This is the first point where the
-            // stable request settings are available.
-            let mut tools = self.tool_definitions().await;
-            let mut split_prompt = self.build_system_prompt_split(None);
-            self.provider
-                .prewarm(&tools, &split_prompt.static_part)
-                .await;
-            let (messages, compaction_event) = self.messages_for_provider();
-            if let Some(event) = compaction_event {
-                // Reset cache tracker and tool lock on compaction since the message history changes
-                self.cache_tracker.reset();
-                self.kv_cache_monitor.reset();
-                self.locked_tools = None;
-                if print_output {
-                    let tokens_str = event
-                        .pre_tokens
-                        .map(|t| format!(" ({} tokens)", t))
-                        .unwrap_or_default();
-                    crate::terminal_println!(
-                        "📦 Context compacted ({}){}",
-                        event.trigger,
-                        tokens_str
-                    );
+            self.bind_provider_workspace();
+            let (tools, split_prompt, messages) = if self.provider.owns_agent_loop() {
+                (
+                    Vec::new(),
+                    crate::prompt::SplitSystemPrompt {
+                        static_part: String::new(),
+                        dynamic_part: String::new(),
+                    },
+                    self.native_agent_messages(),
+                )
+            } else {
+                // Start provider transport setup before deriving and potentially
+                // compacting the request history. This is the first point where the
+                // stable request settings are available.
+                let mut tools = self.tool_definitions().await;
+                let mut split_prompt = self.build_system_prompt_split(None);
+                self.provider
+                    .prewarm(&tools, &split_prompt.static_part)
+                    .await;
+                let (messages, compaction_event) = self.messages_for_provider();
+                if let Some(event) = compaction_event {
+                    // Reset cache tracker and tool lock on compaction since the message history changes
+                    self.cache_tracker.reset();
+                    self.kv_cache_monitor.reset();
+                    self.locked_tools = None;
+                    if print_output {
+                        let tokens_str = event
+                            .pre_tokens
+                            .map(|t| format!(" ({} tokens)", t))
+                            .unwrap_or_default();
+                        crate::terminal_println!(
+                            "📦 Context compacted ({}){}",
+                            event.trigger,
+                            tokens_str
+                        );
+                    }
+                    // Compaction clears the tool lock, so rebuild the foreground
+                    // request metadata rather than relying on the pre-compaction snapshot.
+                    tools = self.tool_definitions().await;
+                    split_prompt = self.build_system_prompt_split(None);
                 }
-                // Compaction clears the tool lock, so rebuild the foreground
-                // request metadata rather than relying on the pre-compaction snapshot.
-                tools = self.tool_definitions().await;
-                split_prompt = self.build_system_prompt_split(None);
-            }
 
+                (tools, split_prompt, messages)
+            };
+
+            if self.provider.owns_agent_loop() && messages.is_empty() {
+                break;
+            }
             let messages: std::sync::Arc<[Message]> = messages.into();
             // Non-blocking memory: uses pending result from last turn, spawns check for next turn
-            let memory_pending =
-                self.build_memory_prompt_nonblocking_shared(std::sync::Arc::clone(&messages), None);
+            let memory_pending = if self.provider.owns_agent_loop() {
+                None
+            } else {
+                self.build_memory_prompt_nonblocking_shared(std::sync::Arc::clone(&messages), None)
+            };
             // Use split prompt for better caching - static content cached, dynamic not
             self.log_prompt_prefix_accounting(&split_prompt, &tools);
 
@@ -261,8 +169,7 @@ impl Agent {
             // shows the upgrade prompt instead of silently degrading.
             // Agents without memory (auth smoke tests, headless probes) leave
             // the notice for a user-facing session.
-            if let Some(notice) = self
-                .memory_enabled
+            if let Some(notice) = (self.memory_enabled && !self.provider.owns_agent_loop())
                 .then(crate::subscription_notice::take)
                 .flatten()
             {
@@ -284,10 +191,9 @@ impl Agent {
                 model: Some(self.provider.model()),
             }));
 
-            let stamped = crate::config::config()
-                .features
-                .message_timestamps
-                .then(|| Message::with_timestamps(&messages_with_memory));
+            let stamped = (crate::config::config().features.message_timestamps
+                && !self.provider.owns_agent_loop())
+            .then(|| Message::with_timestamps(&messages_with_memory));
             let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
             let prompt_has_recent_tool_result = Self::messages_end_with_tool_result(send_messages);
             self.last_status_detail = None;
@@ -305,6 +211,7 @@ impl Agent {
             self.sync_bound_account_route();
             let mut stream = match completion {
                 Ok(stream) => stream,
+                Err(e) if self.provider.owns_agent_loop() => return Err(e),
                 Err(e) => {
                     let err_chain = crate::util::format_error_chain(&e);
                     if self.try_auto_compact_after_context_limit(&err_chain) {
@@ -408,6 +315,7 @@ impl Agent {
             while let Some(event) = stream.next().await {
                 let event = match event {
                     Ok(event) => event,
+                    Err(e) if self.provider.owns_agent_loop() => return Err(e),
                     Err(e) => {
                         let err_str = crate::util::format_error_chain(&e);
                         usage_recorder.finish();
@@ -1183,6 +1091,7 @@ impl Agent {
                     output_tokens: self.last_usage.output_tokens,
                     cache_read_input_tokens: self.last_usage.cache_read_input_tokens,
                     cache_creation_input_tokens: self.last_usage.cache_creation_input_tokens,
+                    request_elapsed_ms: Some(api_elapsed.as_millis() as u64),
                 });
                 let message_id =
                     self.add_message_ext(Role::Assistant, content_blocks, None, token_usage);
@@ -1196,6 +1105,11 @@ impl Agent {
 
             if let Some((encrypted_content, compacted_count)) = openai_native_compaction.take() {
                 let _ = self.apply_openai_native_compaction(encrypted_content, compacted_count)?;
+            }
+
+            if self.provider.owns_agent_loop() {
+                final_text = text_content;
+                break;
             }
 
             // If stop_reason indicates truncation (e.g. max_tokens), discard tool calls

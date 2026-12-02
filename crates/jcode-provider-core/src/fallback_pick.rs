@@ -25,21 +25,61 @@ fn api_method_is_oauth(api_method: &ModelRouteApiMethod) -> bool {
     )
 }
 
-/// Rank a model by generation/quality using the curated best-first catalogs.
-/// Lower is better. Unknown models sort after every curated model so the
-/// newest known flagship always wins a tie between otherwise equal routes.
+/// Rank a model by generation/quality. Lower is better. Curated ordering is
+/// retained for known models, but discovered future GPT frontier generations
+/// must not lose to every bundled model simply because they shipped later.
 pub fn model_generation_rank(model: &str) -> usize {
-    let normalized =
-        crate::model_id::strip_date_suffix(&crate::model_id::canonical(model)).to_ascii_lowercase();
+    let canonical = crate::model_id::canonical(crate::model_id::slash_base(model));
+    let normalized = crate::model_id::strip_date_suffix(&canonical);
+    // Reserve a bounded range before curated ranks for future GPT generations.
+    // Parse numeric components, not lexicographic strings (6.10 > 6.2).
+    const CURATED_BASE: usize = 1_000_000;
     let position = |catalog: &[&str]| {
         catalog.iter().position(|candidate| {
             crate::model_id::strip_date_suffix(&crate::model_id::canonical(candidate))
-                .eq_ignore_ascii_case(&normalized)
+                .eq_ignore_ascii_case(normalized)
         })
     };
-    position(crate::ALL_CLAUDE_MODELS)
-        .or_else(|| position(crate::ALL_OPENAI_MODELS))
-        .unwrap_or(usize::MAX)
+    if let Some(position) =
+        position(crate::ALL_CLAUDE_MODELS).or_else(|| position(crate::ALL_OPENAI_MODELS))
+    {
+        return CURATED_BASE + position;
+    }
+    if let Some(version) = frontier_gpt_version(normalized) {
+        let newest_bundled = crate::ALL_OPENAI_MODELS
+            .iter()
+            .filter_map(|model| frontier_gpt_version(model))
+            .max();
+        if newest_bundled.is_some_and(|bundled| version > bundled) {
+            return CURATED_BASE - 1 - (version.0 * 1000 + version.1);
+        }
+    }
+    usize::MAX
+}
+
+/// Only versioned GPT frontier routes are promoted. A newer mini/nano or
+/// specialized modality is not a quality upgrade over a flagship. Unrecognized
+/// providers and non-versioned aliases retain their stable catalog order.
+fn frontier_gpt_version(model: &str) -> Option<(usize, usize)> {
+    let rest = model.strip_prefix("gpt-")?;
+    let (version, suffix) = rest.split_once('-').unwrap_or((rest, ""));
+    if suffix.split('-').any(|part| {
+        matches!(
+            part,
+            "mini" | "nano" | "spark" | "audio" | "image" | "realtime" | "search"
+        )
+    }) || version.contains('[')
+        || suffix.contains('[')
+    {
+        return None;
+    }
+    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    let version = match (major.parse::<usize>(), minor.parse::<usize>()) {
+        (Ok(major), Ok(minor)) => (major, minor),
+        // Aliases and overflowing versions are not comparable frontier releases.
+        _ => return None,
+    };
+    (version.0 < 1000 && version.1 < 1000).then_some(version)
 }
 
 fn models_match(a: &str, b: &str) -> bool {
@@ -394,6 +434,19 @@ mod tests {
 mod generation_tests {
     use super::*;
 
+    #[test]
+    fn frontier_versions_reject_aliases_invalid_numbers_and_overflow() {
+        for model in [
+            "gpt-latest",
+            "gpt-6.x",
+            "gpt-184467440737095516160.1",
+            "gpt-6.1000",
+        ] {
+            assert_eq!(frontier_gpt_version(model), None, "{model}");
+        }
+        assert_eq!(frontier_gpt_version("gpt-6.2"), Some((6, 2)));
+    }
+
     fn route(model: &str, provider: &str, api_method: &str) -> ModelRoute {
         ModelRoute {
             model: model.to_string(),
@@ -532,6 +585,75 @@ mod unified_rank_tests {
             usage: None,
             cheapness: None,
         }
+    }
+
+    #[test]
+    fn discovered_future_frontier_wins_in_both_fallback_paths() {
+        // These models need not exist in the bundled arrays. Routes represent
+        // the live discovery output consumed by the TUI and server.
+        for future in ["gpt-6.2-astra", "gpt-42.7-aurora", "openai/gpt-42.7-aurora"] {
+            let routes = vec![
+                route("gpt-6.1-sol", "openai-oauth@fox"),
+                route(future, "openai-oauth@fox"),
+            ];
+            let ranked = rank_fallback_routes(
+                &routes,
+                "gemini-4-neon-low",
+                "Antigravity",
+                "https",
+                FallbackPickOptions::default(),
+                &["openai:fox".into()],
+            );
+            assert_eq!(ranked, vec![1, 0], "{future}");
+            assert_eq!(
+                pick_next_fallback_route(&routes, "gemini-4-neon-low", "Antigravity", "https",),
+                Some(1),
+                "{future}"
+            );
+        }
+    }
+
+    #[test]
+    fn discovered_generation_is_numeric_and_respects_availability_and_pool_order() {
+        let mut routes = vec![
+            route("gpt-6.2-astra", "openai-oauth@fox"),
+            route("gpt-6.10-aurora", "openai-oauth@fox"),
+            route("gpt-99.1-aurora", "openai-oauth@otter"),
+            route("gpt-98.1-aurora", "openai-oauth@fox"),
+        ];
+        routes[3].available = false;
+        let ranked = rank_fallback_routes(
+            &routes,
+            "gemini-4-neon-low",
+            "Antigravity",
+            "https",
+            FallbackPickOptions::default(),
+            &["openai:fox".into(), "openai:otter".into()],
+        );
+        assert_eq!(ranked, vec![1, 0, 2]);
+    }
+
+    #[test]
+    fn unknown_models_are_not_unconditionally_promoted() {
+        let flagship = model_generation_rank("gpt-6.1-sol");
+        for model in [
+            "gpt-99-mini",
+            "gpt-99-nano",
+            "gpt-99-codex-spark",
+            "gpt-99-audio",
+            "gpt-99-image",
+            "gpt-99[web]",
+            "gpt-latest",
+            "gpt-4.1-unknown",
+            "arbitrary-future-model",
+            "gpt-999999999999999999999",
+        ] {
+            assert!(model_generation_rank(model) > flagship, "{model}");
+        }
+        assert_eq!(
+            model_generation_rank(" OpenAI/GPT-6.2-Astra-20261201[1m] "),
+            model_generation_rank("gpt-6.2-astra")
+        );
     }
 
     #[test]
