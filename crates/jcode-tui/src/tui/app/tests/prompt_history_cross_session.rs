@@ -98,12 +98,13 @@ fn test_ctrl_r_opens_history_search_and_enter_inserts_selection() {
         .unwrap();
     assert!(app.prompt_history_search.is_some());
     // Readline-style: no results until the user types a query.
-    assert!(app
-        .prompt_history_search
-        .as_ref()
-        .unwrap()
-        .matches
-        .is_empty());
+    assert!(
+        app.prompt_history_search
+            .as_ref()
+            .unwrap()
+            .matches
+            .is_empty()
+    );
 
     // Type a query that matches only the older prompt.
     for c in "login".chars() {
@@ -276,3 +277,20 @@ fn test_history_search_overlay_renders_matches_in_frame() {
 }
 
 include!("prompt_history_lifecycle.rs");
+
+#[test]
+fn prompt_history_fresh_suffix_stays_newest_after_hidden_journal_entries() {
+    for transcript in [
+        vec!["known anchor", "current prompt"],
+        vec!["current prompt", "known anchor", "current prompt"],
+    ] {
+        let mut app = create_test_app();
+        app.persisted_prompt_history = Some(vec!["known anchor".into(), "hidden newer".into()]);
+        app.display_messages = transcript.into_iter().map(DisplayMessage::user).collect();
+        app.bump_display_messages_version();
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.input, "current prompt");
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.input, "hidden newer");
+    }
+}
