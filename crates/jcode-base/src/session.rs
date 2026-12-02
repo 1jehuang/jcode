@@ -27,6 +27,7 @@ mod model;
 mod parallel_messages;
 mod persistence;
 pub mod prewarm;
+mod reload_handoff;
 mod render;
 mod storage_paths;
 pub use crash::{
@@ -54,6 +55,9 @@ pub use render::{
 };
 pub use storage_paths::session_journal_path_from_snapshot;
 pub(crate) mod resume_cache;
+pub use reload_handoff::{
+    has_reload_handoff, prune_expired_reload_handoffs, remove_reload_handoff, save_reload_handoff,
+};
 #[cfg(test)]
 pub(crate) use storage_paths::session_path_in_dir;
 use storage_paths::{estimate_json_bytes, persist_vector_mode_label};
@@ -1702,68 +1706,8 @@ mod redaction;
 #[cfg(test)]
 use redaction::redact_json_value;
 
-#[derive(Debug, Deserialize)]
-struct RemoteStartupSessionSnapshot {
-    id: String,
-    #[serde(default)]
-    parent_id: Option<String>,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    custom_title: Option<String>,
-    #[serde(default)]
-    system_prompt: Option<String>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-    #[serde(default, deserialize_with = "parallel_messages::deserialize")]
-    messages: Vec<StoredMessage>,
-    #[serde(default)]
-    compaction: Option<std::sync::Arc<StoredCompactionState>>,
-    #[serde(default)]
-    provider_session_id: Option<String>,
-    #[serde(default)]
-    provider_key: Option<String>,
-    #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
-    route_api_method: Option<String>,
-    #[serde(default)]
-    reasoning_effort: Option<String>,
-    #[serde(default)]
-    context_cap: Option<usize>,
-    #[serde(default)]
-    subagent_model: Option<String>,
-    #[serde(default)]
-    agent_model_overrides: AgentModelOverrides,
-    #[serde(default)]
-    improve_mode: Option<SessionImproveMode>,
-    #[serde(default)]
-    autoreview_enabled: Option<bool>,
-    #[serde(default)]
-    autojudge_enabled: Option<bool>,
-    #[serde(default)]
-    is_canary: bool,
-    #[serde(default)]
-    testing_build: Option<String>,
-    #[serde(default)]
-    working_dir: Option<String>,
-    #[serde(default)]
-    original_working_dir: Option<String>,
-    #[serde(default)]
-    short_name: Option<String>,
-    #[serde(default)]
-    status: SessionStatus,
-    #[serde(default)]
-    last_pid: Option<u32>,
-    #[serde(default)]
-    last_active_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    is_debug: bool,
-    #[serde(default)]
-    saved: bool,
-    #[serde(default)]
-    save_label: Option<String>,
-}
+mod remote_startup_snapshot;
+use remote_startup_snapshot::RemoteStartupSessionSnapshot;
 
 #[cfg(test)]
 #[path = "session_tests/mod.rs"]
