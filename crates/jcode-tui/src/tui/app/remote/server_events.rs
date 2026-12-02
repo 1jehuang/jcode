@@ -203,6 +203,7 @@ fn handle_server_event_inner(
     if let ServerEvent::Error { id, message, .. } = &event
         && remote.finish_runtime_command(*id)
     {
+        app.finish_account_switch(*id);
         app.push_display_message(DisplayMessage::error(message.clone()));
         return true;
     }
@@ -2522,7 +2523,8 @@ fn handle_server_event_inner(
             // user is typing during startup.
             false
         }
-        event @ ServerEvent::ModelChanged { .. } => {
+        event @ ServerEvent::ModelChanged { id, .. } => {
+            remote.finish_runtime_command(id);
             super::model_changed::handle_model_changed(app, event)
         }
         ServerEvent::AuthRouteVerified { id, verified } => {

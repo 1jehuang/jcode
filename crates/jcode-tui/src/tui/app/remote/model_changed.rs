@@ -16,24 +16,52 @@ pub(super) fn handle_model_changed(app: &mut App, event: ServerEvent) -> bool {
     else {
         return false;
     };
+    let account_switch_reply = app.account_controls.pending_switch == Some(id);
+    let error = error.or_else(|| {
+        if !account_switch_reply { return None; }
+        let expected = match &app.pending_account_switch_target {
+            Some(crate::tui::AccountPickerAction::Switch { provider_id, .. }) =>
+                jcode_provider_core::parse_provider_hint(provider_id),
+            _ => None,
+        };
+        let confirmed = expected.is_some() && expected == provider_name.as_deref().and_then(jcode_provider_core::parse_provider_hint)
+            && resolved_credential == Some(jcode_provider_core::ResolvedCredential::Oauth)
+            && provider_oauth_account_label.as_deref().is_some_and(|label| !label.is_empty());
+        (!confirmed).then(|| "The server did not confirm the requested OAuth account switch. Retry /account or /model.".to_string())
+    });
     // A resume/catalog acknowledgement can arrive before the staged
     // route request has even been sent. It cannot authorize a resend.
-    if app.pending_automatic_failover_request_id.is_none()
+    if !account_switch_reply
+        && app.pending_automatic_failover_request_id.is_none()
         && (app.pending_automatic_failover_route.is_some()
             || (app.pending_route_selection.is_some() && app.pending_fallback_resend.is_some()))
     {
         return false;
     }
-    if app
-        .pending_automatic_failover_request_id
-        .is_some_and(|expected| expected != id)
+    if !account_switch_reply
+        && app
+            .pending_automatic_failover_request_id
+            .is_some_and(|expected| expected != id)
     {
         return false;
     }
-    app.pending_automatic_failover_request_id = None;
-    app.pending_automatic_failover_started = None;
+    if !account_switch_reply || error.is_none() {
+        app.pending_automatic_failover_request_id = None;
+        app.pending_automatic_failover_started = None;
+    }
     app.remote_model_switch_in_flight = false;
-    let automatic_route = app.pending_automatic_failover_route.take();
+    let automatic_route = if account_switch_reply {
+        if error.is_none() {
+            app.pending_automatic_failover_route = None;
+            app.pending_route_selection = None;
+            if let Some(payload) = app.pending_fallback_resend.take() {
+                app.restore_failover_payload(payload);
+            }
+        }
+        None
+    } else {
+        app.pending_automatic_failover_route.take()
+    };
     let error = error.or_else(|| {
                 let selection = automatic_route.as_ref()?;
                 use jcode_provider_core::{ResolvedCredential, RuntimeKey};
@@ -64,13 +92,19 @@ pub(super) fn handle_model_changed(app: &mut App, event: ServerEvent) -> bool {
                 })
             });
     if let Some(err) = app.remember_claude_cli_route_error(id, error) {
-        let account_switch_failed = app.pending_account_switch_target.take().is_some();
+        let account_switch_failed = if account_switch_reply {
+            app.finish_account_switch(id)
+        } else if app.account_controls.pending_switch.is_none() {
+            app.pending_account_switch_target.take().is_some()
+        } else {
+            false
+        };
         if let Some(prepared) = app.pending_prompt_after_model_switch.take() {
             super::input_dispatch::restore_prepared_remote_input(app, prepared);
         }
         // A fallback-offer resend cannot go out on the failed switch;
         // drop it and put the prompt back in the input box instead.
-        if let Some(payload) = app.pending_fallback_resend.take() {
+        if !account_switch_reply && let Some(payload) = app.pending_fallback_resend.take() {
             app.restore_failover_payload(payload);
         }
         app.push_display_message(DisplayMessage::error(
@@ -128,12 +162,14 @@ pub(super) fn handle_model_changed(app: &mut App, event: ServerEvent) -> bool {
         let account_switch_acknowledged = matches!(
             app.pending_account_switch_target.as_ref(),
             Some(crate::tui::AccountPickerAction::Switch { provider_id, label })
-                if app.remote_provider_oauth_account_label.as_ref() == Some(label)
+                if (account_switch_reply || (app.account_controls.pending_switch.is_none()
+                    && app.remote_provider_oauth_account_label.as_ref() == Some(label)))
                     && acknowledged_provider.is_some()
                     && jcode_provider_core::parse_provider_hint(provider_id)
                         == acknowledged_provider
         );
         if account_switch_acknowledged {
+            app.finish_account_switch(id);
             app.pending_account_switch_target = None;
         }
         // Several cycles may be queued while the daemon is busy. An

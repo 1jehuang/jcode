@@ -138,6 +138,7 @@ pub(in crate::tui::app) fn handle_server_event(
                 return handle_server_event_inner(app, event, remote);
             }
             if remote.finish_runtime_command(*id) {
+                app.finish_account_switch(*id);
                 app.push_display_message(DisplayMessage::error(message.clone()));
                 return true;
             }

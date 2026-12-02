@@ -608,14 +608,15 @@ pub(crate) async fn execute_account_command_remote(
             remote.poll_account_usage().await?;
         }
         AccountCommand::Switch { provider_id, label } => {
-            match provider_id.as_str() {
+            let id = match provider_id.as_str() {
                 "claude" => remote.switch_anthropic_account(&label).await?,
                 "openai" => remote.switch_openai_account(&label).await?,
                 _ => {
                     app.remote_account_management_notice();
                     return Ok(());
                 }
-            }
+            };
+            app.account_controls.pending_switch = Some(id);
             // Sending is not acknowledgement. The daemon publishes the actual
             // account/provider state or an error asynchronously.
             app.pending_account_switch_target = Some(crate::tui::AccountPickerAction::Switch {
@@ -651,16 +652,21 @@ pub(crate) async fn execute_account_command_remote(
                 remote.poll_account_usage().await?;
                 return Ok(());
             };
-            match (has_claude, has_openai) {
-                (true, false) => remote.switch_anthropic_account(&label).await?,
-                (false, true) => remote.switch_openai_account(&label).await?,
+            let (provider_id, id) = match (has_claude, has_openai) {
+                (true, false) => ("claude", remote.switch_anthropic_account(&label).await?),
+                (false, true) => ("openai", remote.switch_openai_account(&label).await?),
                 _ => {
                     app.push_display_message(DisplayMessage::error(
                         "Remote account label is missing or ambiguous. Use /account claude switch <label> or /account openai switch <label>.",
                     ));
                     return Ok(());
                 }
-            }
+            };
+            app.account_controls.pending_switch = Some(id);
+            app.pending_account_switch_target = Some(crate::tui::AccountPickerAction::Switch {
+                provider_id: provider_id.into(),
+                label: label.clone(),
+            });
             app.set_status_notice(format!("Account switch requested: {label}"));
         }
         AccountCommand::Login { provider_id }

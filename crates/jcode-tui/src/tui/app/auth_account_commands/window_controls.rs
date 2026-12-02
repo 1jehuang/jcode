@@ -3,10 +3,19 @@ use super::*;
 #[derive(Default)]
 pub(in crate::tui::app) struct WindowAccountControls {
     pub(in crate::tui::app) generation: Arc<std::sync::Mutex<u64>>,
+    pub(in crate::tui::app) pending_switch: Option<u64>,
     pending_unpin: Option<(u64, u64, Option<String>, String)>,
 }
 
 impl App {
+    pub(in crate::tui::app) fn finish_account_switch(&mut self, id: u64) -> bool {
+        if self.account_controls.pending_switch != Some(id) {
+            return false;
+        }
+        self.account_controls.pending_switch = None;
+        self.pending_account_switch_target = None;
+        true
+    }
     pub(in crate::tui::app) fn apply_window_account_selection(
         &self,
         selection: &str,

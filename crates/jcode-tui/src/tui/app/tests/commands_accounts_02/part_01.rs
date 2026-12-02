@@ -1053,8 +1053,8 @@ fn test_account_switch_shorthand_switches_openai_account_by_label() {
 
         // Two accounts, because a single account is auto-activated on insert:
         // switching to the account that is already active would pass even if the
-        // `/account switch` command did nothing. The first insert stays active
-        // and the switch below has to move it to the second.
+        // `/account switch` command did nothing. The first stays the shared
+        // default while this window explicitly selects the second.
         let first =
             crate::auth::codex::upsert_account(open_account("acct_first", "first@example.com"))
                 .unwrap();
@@ -1082,8 +1082,15 @@ fn test_account_switch_shorthand_switches_openai_account_by_label() {
             );
             assert_eq!(
                 crate::auth::codex::active_account_label().as_deref(),
-                Some(second.as_str()),
-                "the shorthand must move the active account to the requested label"
+                Some(first.as_str()),
+                "the window shorthand must preserve the legacy selector"
+            );
+            assert_eq!(
+                crate::auth::codex::default_account_label()
+                    .unwrap()
+                    .as_deref(),
+                Some(first.as_str()),
+                "the window shorthand must preserve the stored shared default"
             );
         });
     });
