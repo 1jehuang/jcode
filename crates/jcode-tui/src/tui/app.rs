@@ -138,6 +138,7 @@ mod subscribe_nudge;
 mod support;
 mod swarm_hint;
 mod swarm_navigation;
+mod tasks_dialog;
 mod terminal_liveness;
 mod terminal_setup_command;
 mod terminal_title;
@@ -1527,6 +1528,8 @@ pub struct App {
     // Currently selected agent index in the inline swarm panel (display order).
     swarm_panel_selected: usize,
     swarm_navigation: swarm_navigation::SwarmNavigation,
+    dialog: Option<crate::tui::dialog::Dialog>,
+    tasks_ui: tasks_dialog::TasksUiState,
     // Whether the inline swarm panel has keyboard focus (navigable list + detail).
     swarm_panel_focused: bool,
     // Whether the focused swarm panel owns the main transcript viewport.

@@ -111,6 +111,9 @@ pub(in crate::tui::app) fn handle_server_event(
         }
         event => (event, None),
     };
+    if identity.is_none() && app.handle_task_stop_event(&event) {
+        return true;
+    }
     if identity.is_none()
         && app.remote_turn_fence.scoped()
         && matches!(

@@ -67,16 +67,6 @@ fn tui_mouse_scroll_trace_enabled() -> bool {
     std::env::var_os("JCODE_TUI_SCROLL_TRACE").is_some()
 }
 
-fn is_mouse_scroll_kind(kind: MouseEventKind) -> bool {
-    matches!(
-        kind,
-        MouseEventKind::ScrollUp
-            | MouseEventKind::ScrollDown
-            | MouseEventKind::ScrollLeft
-            | MouseEventKind::ScrollRight
-    )
-}
-
 impl App {
     const MOUSE_SCROLL_INTENT_LINES: i16 = 3;
     /// Upper bound on lines enqueued per wheel notch after velocity
@@ -1297,7 +1287,11 @@ impl App {
 
     /// Returns true if this was a scroll-only event (safe to defer redraw during streaming)
     pub(super) fn handle_mouse_event(&mut self, mouse: MouseEvent) -> bool {
-        let trace_scroll = tui_mouse_scroll_trace_enabled() && is_mouse_scroll_kind(mouse.kind);
+        if self.handle_dialog_mouse(mouse) {
+            return false;
+        }
+        let trace_scroll = tui_mouse_scroll_trace_enabled()
+            && super::remote::scroll_delta::mouse_scroll_delta(&mouse).is_some();
         let trace_before = trace_scroll.then(|| MouseScrollTraceState::capture(self));
         macro_rules! finish_mouse_event {
             ($scroll_only:expr, $decision:expr) => {{

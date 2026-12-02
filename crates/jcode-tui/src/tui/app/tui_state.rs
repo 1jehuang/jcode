@@ -659,6 +659,13 @@ impl crate::tui::TuiState for App {
         self.sync_wait_ratio.row()
     }
 
+    fn dialog(&self) -> Option<&crate::tui::dialog::Dialog> {
+        self.dialog.as_ref()
+    }
+    fn task_pill_selected(&self) -> bool {
+        self.tasks_pill_selected()
+    }
+
     fn background_task_rows(&self) -> &[crate::tui::BackgroundTaskRow] {
         self.background_task_rows_ref()
     }

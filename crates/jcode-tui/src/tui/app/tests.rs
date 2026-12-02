@@ -1886,5 +1886,7 @@ include!("tests/cache_prompt_accounting.rs");
 #[path = "tests_additional_tests.rs"]
 mod additional_materialized_provider_messages_share_payload_and_detach_on_edit;
 
+#[path = "tasks_dialog_ui_tests.rs"]
+mod tasks_dialog_ui;
 #[path = "tests_turn_finalization.rs"]
 mod turn_finalization;

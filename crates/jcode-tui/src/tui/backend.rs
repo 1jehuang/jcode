@@ -616,6 +616,24 @@ impl RemoteConnection {
             .await
     }
 
+    pub async fn stop_swarm_member(&mut self, target_session: String) -> Result<u64> {
+        let session_id = self
+            .session_id()
+            .ok_or_else(|| anyhow::anyhow!("no session yet"))?
+            .to_string();
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        self.send_request(Request::CommStop {
+            id,
+            session_id,
+            target_session,
+            force: None,
+        })
+        .await?;
+        self.pending_runtime_commands.insert(id);
+        Ok(id)
+    }
+
     /// Execute a daemon-owned command without submitting a conversation turn.
     pub async fn runtime_command(&mut self, command: &str, args: Vec<String>) -> Result<u64> {
         let id = self.next_request_id;

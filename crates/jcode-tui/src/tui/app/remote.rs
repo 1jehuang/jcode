@@ -1,7 +1,7 @@
 #![cfg_attr(test, allow(clippy::items_after_test_module))]
 
 #[path = "remote_scroll_delta.rs"]
-mod scroll_delta;
+pub(super) mod scroll_delta;
 use scroll_delta::{key_scroll_delta, mouse_scroll_delta};
 
 use super::{
@@ -107,6 +107,7 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
             "Could not clear expired cloud resource tools: {error}"
         ));
     }
+    let tasks_redraw = app.refresh_tasks_dialog();
     app.expire_presumed_focus();
     crate::tui::window_visibility::poll(app.client_focused(), app.is_processing);
     app.refresh_terminal_title_metrics();
@@ -119,7 +120,8 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
             .as_ref()
             .is_some_and(|state| state.kind == crate::tui::PickerKind::Model),
     });
-    let mut needs_redraw = crate::tui::periodic_redraw_required(app)
+    let mut needs_redraw = tasks_redraw
+        | crate::tui::periodic_redraw_required(app)
         | crate::tui::terminal_events::theme_redraw_pending();
     needs_redraw |= app.poll_jarvis_speech_error();
     needs_redraw |= app.poll_jarvis_listening(remote).await;
@@ -1271,6 +1273,7 @@ pub(super) fn handle_disconnect(
     reason: Option<RemoteDisconnectReason>,
 ) {
     app.reset_swarm_navigation_connection();
+    app.reset_tasks_connection();
     // The daemon may have applied the switch, but the acknowledgement was
     // lost. Never wait on an old connection's request ID or blindly resend.
     if app.pending_automatic_failover_request_id.is_some() {
@@ -1858,6 +1861,10 @@ async fn parse_and_inject_key(
 }
 
 fn handle_disconnected_local_command(app: &mut App, trimmed: &str) -> bool {
+    if trimmed.split_whitespace().next() == Some("/tasks") && !app.pending_images.is_empty() {
+        app.set_status_notice("Send or stash attached images before opening tasks");
+        return true;
+    }
     let handled = super::commands_dispatch::dispatch_local_command(app, trimmed);
 
     if handled {
@@ -1932,6 +1939,10 @@ fn handle_disconnected_key_internal(
     ctrl_bracket_fallback_to_esc(&mut code, &mut modifiers);
 
     if app.handle_ssh_login_key(code, modifiers, text_input.as_deref()) {
+        return Ok(());
+    }
+
+    if app.handle_dialog_key_offline(code, modifiers) {
         return Ok(());
     }
 

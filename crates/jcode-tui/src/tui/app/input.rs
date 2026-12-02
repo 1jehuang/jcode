@@ -298,6 +298,9 @@ use paste_guard::load_dropped_image;
 pub(crate) use paste_guard::tiny_png_bytes_for_test;
 
 pub(super) fn handle_paste(app: &mut App, text: String) {
+    if app.dialog.is_some() {
+        app.close_dialog();
+    }
     if app.append_ssh_login_input(&text) {
         return;
     }
@@ -3710,6 +3713,10 @@ impl App {
         let command = expand_paste_placeholders(self, &self.input)
             .trim()
             .to_string();
+        if command.split_whitespace().next() == Some("/tasks") && !self.pending_images.is_empty() {
+            self.set_status_notice("Send or stash attached images before opening tasks");
+            return;
+        }
         if !super::commands_cloud::check_cloud_handoff_input(self, &command) {
             return;
         }

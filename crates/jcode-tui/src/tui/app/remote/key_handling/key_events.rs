@@ -34,6 +34,7 @@ pub(super) async fn handle_remote_key_internal(
     if app.handle_ssh_login_key(code, modifiers, text_input.as_deref()) {
         return Ok(());
     }
+
     // A local login picker preview must not capture native SSH /login.
     if code == KeyCode::Enter && crate::tui::is_ssh_remote() {
         let input = app.input.clone();
@@ -66,6 +67,10 @@ pub(super) async fn handle_remote_key_internal(
         return Ok(());
     }
 
+    if app.handle_dialog_key_remote(code, modifiers, remote).await {
+        return Ok(());
+    }
+
     if app.prompt_history_search.is_some() {
         app.handle_prompt_history_search_key(code, modifiers);
         return Ok(());
@@ -88,6 +93,10 @@ pub(super) async fn handle_remote_key_internal(
             app.handle_account_picker_command_remote(remote, command)
                 .await?;
         }
+        return Ok(());
+    }
+
+    if app.handle_task_pill_key(code, modifiers) {
         return Ok(());
     }
 

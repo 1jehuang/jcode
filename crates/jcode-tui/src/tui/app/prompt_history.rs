@@ -321,6 +321,7 @@ impl App {
         if !self.observe_swarm_navigation_session(session_id) {
             return;
         }
+        self.tasks_session_changed(session_id);
         self.capture_visible_prompt_history();
         let adopting_startup = self.remote_session_id.is_none() && self.resume_session_id.is_none();
         let startup_prompts = match (adopting_startup, &self.persisted_prompt_history) {
@@ -676,7 +677,7 @@ impl App {
 
     /// Close the search overlay and restore the input-line draft that was
     /// active when it opened.
-    fn cancel_prompt_history_search(&mut self) {
+    pub(super) fn cancel_prompt_history_search(&mut self) {
         if let Some(state) = self.prompt_history_search.take() {
             self.input = state.original_input;
             self.cursor_pos = state.original_cursor;
