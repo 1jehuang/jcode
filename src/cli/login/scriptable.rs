@@ -204,25 +204,8 @@ pub(super) async fn start_scriptable_login(
             )
         }
         LoginProviderTarget::Antigravity => {
-            let (verifier, challenge) = auth::oauth::generate_pkce_public();
-            let state = auth::oauth::generate_state_public();
-            let redirect_uri = auth::antigravity::redirect_uri(auth::antigravity::DEFAULT_PORT);
-            let auth_url = auth::antigravity::build_auth_url(&redirect_uri, &challenge, &state)?;
-            (
-                PendingScriptableLogin::Antigravity {
-                    verifier,
-                    state,
-                    redirect_uri,
-                },
-                auth_url,
-                "callback_url",
-                None,
-                PendingScriptableLogin::Antigravity {
-                    verifier: String::new(),
-                    state: String::new(),
-                    redirect_uri: String::new(),
-                }
-                .default_expires_at_ms(),
+            anyhow::bail!(
+                "Antigravity ACP does not support --print-auth-url or scriptable OAuth completion. Run `jcode login --provider antigravity` or `agy acp --login` interactively."
             )
         }
         LoginProviderTarget::Google => {
@@ -311,7 +294,7 @@ pub(super) async fn start_scriptable_login(
         }
         _ => {
             anyhow::bail!(
-                "`--print-auth-url` is currently supported for: claude, openai, gemini, antigravity, google, copilot, muse-subscription."
+                "`--print-auth-url` is currently supported for: claude, openai, gemini, google, copilot, muse-subscription."
             )
         }
     };
@@ -378,12 +361,9 @@ pub(super) async fn complete_scriptable_login(
                 .await
         }
         LoginProviderTarget::Antigravity => {
-            complete_scriptable_antigravity_login(
-                provider.id,
-                options,
-                require_scriptable_input(input)?,
+            anyhow::bail!(
+                "Antigravity ACP does not support scriptable OAuth completion. Run `jcode login --provider antigravity` or `agy acp --login` interactively."
             )
-            .await
         }
         LoginProviderTarget::Google => {
             complete_scriptable_google_login(provider.id, options, require_scriptable_input(input)?)
@@ -414,7 +394,7 @@ pub(super) async fn complete_scriptable_login(
             complete_scriptable_muse_subscription_login(provider.id, options).await
         }
         _ => anyhow::bail!(
-            "Scriptable completion is currently supported for: claude, openai, gemini, antigravity, google, copilot, muse-subscription."
+            "Scriptable completion is currently supported for: claude, openai, gemini, google, copilot, muse-subscription."
         ),
     }
 }
@@ -600,62 +580,6 @@ pub(super) async fn complete_scriptable_gemini_login(
         eprintln!("Tokens saved to {}", auth::gemini::tokens_path()?.display());
         if let Some(email) = tokens.email.as_deref() {
             eprintln!("Google account: {}", email);
-        }
-    }
-    Ok(LoginFlowOutcome::Completed)
-}
-
-pub(super) async fn complete_scriptable_antigravity_login(
-    provider_id: &str,
-    options: &LoginOptions,
-    input: ProvidedAuthInput,
-) -> Result<LoginFlowOutcome> {
-    let pending_path = pending_login_path("antigravity", options.flow_id.as_deref())?;
-    let PendingScriptableLogin::Antigravity {
-        verifier,
-        state,
-        redirect_uri,
-    } = load_pending_login(&pending_path, "antigravity")?
-    else {
-        anyhow::bail!("Pending Antigravity login state is invalid.");
-    };
-
-    let callback_input = match input {
-        ProvidedAuthInput::CallbackUrl(value) => value,
-        ProvidedAuthInput::AuthCode(_) => {
-            anyhow::bail!("Antigravity completion requires --callback-url.")
-        }
-    };
-    let tokens = auth::antigravity::exchange_callback_input(
-        &verifier,
-        &callback_input,
-        Some(&state),
-        &redirect_uri,
-    )
-    .await?;
-    clear_pending_login(&pending_path);
-    crate::telemetry::record_auth_success(provider_id, "oauth");
-    emit_scriptable_auth_success(
-        options.json,
-        ScriptableAuthSuccess {
-            status: "authenticated",
-            provider: provider_id.to_string(),
-            account_label: None,
-            credentials_path: Some(auth::antigravity::tokens_path()?.display().to_string()),
-            email: tokens.email.clone(),
-        },
-    )?;
-    if !options.json {
-        eprintln!("Successfully logged in to Antigravity!");
-        eprintln!(
-            "Tokens saved to {}",
-            auth::antigravity::tokens_path()?.display()
-        );
-        if let Some(email) = tokens.email.as_deref() {
-            eprintln!("Google account: {}", email);
-        }
-        if let Some(project_id) = tokens.project_id.as_deref() {
-            eprintln!("Resolved Antigravity project: {}", project_id);
         }
     }
     Ok(LoginFlowOutcome::Completed)

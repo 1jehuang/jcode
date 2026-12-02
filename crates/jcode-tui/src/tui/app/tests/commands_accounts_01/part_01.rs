@@ -10,6 +10,14 @@ fn slash_resume_opens_session_picker_overlay_locally() {
     app.submit_input();
 
     assert!(app.session_picker_overlay.is_some());
+    assert!(
+        app.session_picker_overlay
+            .as_ref()
+            .expect("session picker overlay")
+            .borrow()
+            .search_active,
+        "/resume should open the session picker directly in search mode"
+    );
     assert_eq!(app.session_picker_mode, SessionPickerMode::Resume);
     assert!(app.pending_session_picker_load.is_some());
     assert!(app.input.is_empty());
@@ -1549,42 +1557,5 @@ fn test_compact_mode_command_updates_local_session_mode() {
     assert_eq!(last.content, "✓ Compaction mode → semantic");
 }
 
-#[test]
-fn test_compact_mode_status_shows_local_mode() {
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    rt.block_on(async {
-        let compaction = app.registry.compaction();
-        let mut manager = compaction.write().await;
-        manager.set_mode(crate::config::CompactionMode::Proactive);
-    });
-
-    app.input = "/compact mode".to_string();
-    app.submit_input();
-
-    let last = app.display_messages().last().expect("missing response");
-    assert!(last.content.contains("Compaction mode: proactive"));
-}
-
-#[test]
-fn test_fast_on_while_processing_mentions_next_request_locally() {
-    let mut app = create_fast_test_app();
-    app.is_processing = true;
-    app.input = "/fast on".to_string();
-
-    app.submit_input();
-
-    let last = app
-        .display_messages()
-        .last()
-        .expect("missing fast mode response");
-    assert_eq!(last.role, "system");
-    assert_eq!(
-        last.content,
-        "✓ Fast mode configured on (Fast)\nRequested for the next provider request, including later in this turn. The current in-flight request is unchanged. Provider acceptance is not yet confirmed."
-    );
-    assert_eq!(
-        app.status_notice(),
-        Some("Fast: on (next request)".to_string())
-    );
-}
+#[path = "part_01_runtime_mode_status.rs"]
+mod runtime_mode_status;
