@@ -147,7 +147,7 @@ fn public_runtime_footer_keeps_throughput_once_without_wrapping() {
     let data = InfoWidgetData {
         provider_name: Some("openai".into()),
         service_tier: Some("priority".into()),
-        connection_type: Some("websocket".into()),
+        upstream_provider: Some("fireworks".into()),
         tokens_per_second: Some(61.7),
         ..Default::default()
     };
@@ -160,7 +160,7 @@ fn public_runtime_footer_keeps_throughput_once_without_wrapping() {
             assert_eq!(footer.matches("62 tok/s").count(), 1);
         }
         if width == 44 {
-            assert!(above.contains("fast tier") && above.contains("websocket"));
+            assert!(above.contains("fast tier") && above.contains("via fireworks"));
         }
     }
 }
