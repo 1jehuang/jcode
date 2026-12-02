@@ -30,6 +30,10 @@ pub(crate) enum PendingLogin {
         expected_state: String,
         redirect_uri: String,
     },
+    /// Official `agy acp --login` is running and waiting for the pasted code.
+    AntigravityCli {
+        input: std::sync::mpsc::Sender<String>,
+    },
     /// Waiting for user to paste any API key (provider auto-detected from prefix).
     AutoApiKey,
     /// Waiting for user to disambiguate or name the provider for an already-pasted API key.
@@ -97,7 +101,9 @@ impl PendingLogin {
             Self::ClaudeAccount { .. } => Some(("claude".to_string(), "oauth".to_string())),
             Self::OpenAiAccount { .. } => Some(("openai".to_string(), "oauth".to_string())),
             Self::Gemini { .. } => Some(("gemini".to_string(), "oauth".to_string())),
-            Self::Antigravity { .. } => Some(("antigravity".to_string(), "oauth".to_string())),
+            Self::Antigravity { .. } | Self::AntigravityCli { .. } => {
+                Some(("antigravity".to_string(), "oauth".to_string()))
+            }
             Self::AutoApiKey | Self::ApiKeyChooseProvider { .. } => {
                 Some(("api-key".to_string(), "api_key".to_string()))
             }
