@@ -1,3 +1,4 @@
+// Purpose: Detect Termux (Android) and patch glibc ELF interpreters for release updates.
 //! Termux (Android) support for release updates: detection matching
 //! scripts/install.sh and glibc ELF interpreter patching.
 
