@@ -594,6 +594,7 @@ fn expand_paste_at(app: &mut App, start: usize, text: &str) {
         expand_paste_spans(app, &spans, start + paste_placeholder(text).len());
     } else {
         app.remove_input_range(start, start + paste_placeholder(text).len());
+        let start = app.cursor_pos;
         app.input.insert_str(start, text);
         app.input_images_inserted(start, text.len(), None);
         app.cursor_pos = start + text.len();

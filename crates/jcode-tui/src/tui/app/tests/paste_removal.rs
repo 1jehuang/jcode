@@ -239,3 +239,45 @@ fn paste_owner_image_gap_local_provider_payload_keeps_original_owners_and_litera
         assert!(message.content.iter().any(|block| matches!(block, ContentBlock::Image { media_type, data } if media_type == "image/png" && data == "aGk=")));
     }
 }
+
+#[test]
+fn repeated_paste_after_joined_label_preserves_replacement_position() {
+    let a = "A1 long 界 payload\nA2 long payload\nA3 long payload\nA4 long payload\nA5 long payload\nA6 long payload";
+    let b = "B1 different payload\nB2 different payload\nB3 different payload\nB4 different payload\nB5 different payload";
+    let mut app = create_test_app();
+    super::input::handle_text_paste(&mut app, a.into());
+    for character in " | [pasted 6 ".chars() {
+        app.handle_key(KeyCode::Char(character), KeyModifiers::NONE)
+            .unwrap();
+    }
+    super::input::handle_text_paste(&mut app, b.into());
+    for character in "lines]".chars() {
+        app.handle_key(KeyCode::Char(character), KeyModifiers::NONE)
+            .unwrap();
+    }
+    let expected = format!("{a} | [pasted 6 {b}lines]");
+    assert_eq!(
+        super::input::expand_paste_placeholders(&app, &app.input),
+        expected
+    );
+    super::input::handle_text_paste(&mut app, b.into());
+    assert_eq!(
+        super::input::expand_paste_placeholders(&app, &app.input),
+        expected,
+        "repeated paste moved its saved text"
+    );
+    app.submit_input();
+    let text: String = app
+        .session
+        .messages
+        .last()
+        .unwrap()
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, expected);
+}
