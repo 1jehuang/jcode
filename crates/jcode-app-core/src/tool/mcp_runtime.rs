@@ -68,7 +68,7 @@ impl McpManagementTool {
                 .map(|((_, tool), fallback)| json!({
                     "name":tool.name,
                     "callable":registry.as_ref().and_then(|r| r.mcp_alias(name, &tool.name)).unwrap_or_else(|| fallback.clone()),
-                    "description":tool.description,"input_schema":tool.input_schema
+                    "description":tool.description,"input_schema":tool.input_schema,"annotations":tool.annotations
                 })).collect();
             let source = config
                 .sources
@@ -159,7 +159,7 @@ impl McpManagementTool {
         Ok(json!({"servers":servers,"project_approval":approval}))
     }
 
-    pub(crate) async fn runtime_command(&self, args: &[String]) -> Result<(Value, String)> {
+    pub async fn runtime_command(&self, args: &[String]) -> Result<(Value, String)> {
         let message = match args {
             [] => String::new(),
             [action] if action == "inspect" => String::new(),

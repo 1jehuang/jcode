@@ -109,7 +109,7 @@ fn peer_script(project: &std::path::Path) -> std::path::PathBuf {
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
     *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}\n' "$id" ;;
-    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","description":"Identity echo","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","description":"Identity echo","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true,"futureHint":"future"}}]}}\n' "$id" ;;
     *'"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"}]}}\n' "$id" "$YARAN_SESSION_ID" ;;
   esac
 done
@@ -193,6 +193,11 @@ fn project_controls_require_the_displayed_snapshot_and_refresh_real_tool_ownersh
             assert_eq!(approved["project_approval"]["trusted"], true);
             let repo = server(&approved, "repo");
             assert_eq!(repo["status"], "connected");
+            assert_eq!(
+                repo["tools"][0]["annotations"],
+                json!({"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true,"futureHint":"future"}),
+                "the real MCP catalog must retain advisory metadata for inspection"
+            );
             let callable = repo["tools"][0]["callable"].as_str().unwrap().to_owned();
             let reply = registry
                 .execute(&callable, json!({}), context(&project))

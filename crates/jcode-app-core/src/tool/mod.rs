@@ -1364,6 +1364,7 @@ impl Registry {
                 (
                     server.to_string(),
                     crate::mcp::McpToolDef {
+                        annotations: None,
                         name: raw.to_string(),
                         description: None,
                         input_schema: Value::Null,
