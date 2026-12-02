@@ -177,26 +177,29 @@ async fn peer_bus_and_completion_wakes_run_tools_as_the_receiving_client() {
     let queues = Arc::new(RwLock::new(HashMap::from([(id.clone(), queue.clone())])));
     let history = Arc::new(RwLock::new(VecDeque::new()));
     let (tx, _) = broadcast::channel(16);
-    let swarm = LiveTurnSwarmContext::new(
-        &members,
-        &Arc::new(RwLock::new(HashMap::new())),
-        &history,
-        &Arc::new(AtomicU64::new(0)),
-        &tx,
-    );
-    crate::hooks::with_client_terminal_env(
+    let monitor = tokio::spawn(crate::hooks::with_client_terminal_env(
         vec![("YARAN_SESSION_ID".into(), "wrong-bus-a".into())],
-        super::super::background_tasks::dispatch_peer_message(
-            &crate::bus::PeerMessageReceived {
-                session_id: id.clone(),
-                notification: "<channel source=\"peers\">first</channel>".into(),
-            },
-            &sessions,
-            &queues,
-            swarm,
+        crate::server::Server::monitor_bus(
+            crate::bus::Bus::global().subscribe_runtime(),
+            crate::server::FileTouchService::new(),
+            members.clone(),
+            Arc::new(RwLock::new(HashMap::new())),
+            Arc::new(RwLock::new(HashMap::new())),
+            Arc::new(RwLock::new(HashMap::new())),
+            Arc::new(RwLock::new(HashMap::new())),
+            sessions.clone(),
+            queues,
+            history.clone(),
+            Arc::new(AtomicU64::new(0)),
+            tx,
         ),
-    )
-    .await;
+    ));
+    crate::bus::Bus::global().publish(crate::bus::BusEvent::PeerMessageReceived(
+        crate::bus::PeerMessageReceived {
+            session_id: id.clone(),
+            notification: "<channel source=\"peers\">first</channel>".into(),
+        },
+    ));
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
         provider.final_started.notified(),
@@ -248,6 +251,8 @@ async fn peer_bus_and_completion_wakes_run_tools_as_the_receiving_client() {
         "receiving-b\nreceiving-c\n"
     );
     assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 4);
+    monitor.abort();
+    assert!(monitor.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test]
@@ -447,6 +452,10 @@ done
         .to_string(),
     )
     .unwrap();
+    let review = crate::mcp::project_mcp_review(project.path())
+        .unwrap()
+        .expect("review exact channel fixture snapshot");
+    crate::mcp::trust_project_mcp(&review).unwrap();
     let sessions = Arc::new(super::super::session_manager::SessionManager::new());
     let queues = Arc::new(RwLock::new(HashMap::new()));
     let members = Arc::new(RwLock::new(HashMap::new()));

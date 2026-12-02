@@ -675,7 +675,8 @@ impl Bus {
         // ignored UI-only payloads in the runtime continuation queue.
         if matches!(
             &event,
-            BusEvent::FileTouch(_)
+            BusEvent::PeerMessageReceived(_)
+                | BusEvent::FileTouch(_)
                 | BusEvent::LaneEdited(_)
                 | BusEvent::BackgroundTaskCompleted(_)
                 | BusEvent::BackgroundTaskProgress(_)
@@ -809,6 +810,30 @@ mod tests {
             notify: true,
             wake: true,
         })
+    }
+
+    #[tokio::test]
+    async fn peer_messages_use_reliable_owner_scoped_runtime_delivery() {
+        let bus = Bus::new_isolated_for_tests();
+        let mut receiver = bus.subscribe_runtime();
+        bus.publish(BusEvent::PeerMessageReceived(super::PeerMessageReceived {
+            session_id: "peer-owner".into(),
+            notification: "incoming peer payload".into(),
+        }));
+        assert!(
+            bus.runtime_delivery_checkpoint().is_none(),
+            "peer publication must retain runtime delivery ownership"
+        );
+        let delivery = timeout(Duration::from_secs(1), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivery.event.runtime_session_id(), Some("peer-owner"));
+        assert!(
+            matches!(&delivery.event, BusEvent::PeerMessageReceived(peer) if peer.notification == "incoming peer payload")
+        );
+        drop(delivery);
+        assert!(bus.runtime_delivery_checkpoint().is_some());
     }
 
     #[tokio::test]
