@@ -415,6 +415,10 @@ fn opencode_sqlite_search_loads_only_matching_histories() {
                 .message(&id, &msg, "user", 100)
                 .text(&id, &msg, &format!("prt_{i:02}"), &text);
         }
+        // A selected session still loads its healthy text beside a broken part.
+        f.text("ses_07", "msg_07", "prt_bad", "unused");
+        f.0.execute("UPDATE part SET data = 'not-json' WHERE id = 'prt_bad'", [])
+            .unwrap();
         // Only a tool part matches: must not load without include_tools.
         f.part(
             "ses_03",
