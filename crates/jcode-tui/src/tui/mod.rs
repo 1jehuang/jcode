@@ -1,3 +1,7 @@
+#[path = "mod_picker_memory.rs"]
+mod picker_memory;
+use picker_memory::estimate_picker_entry_bytes;
+
 pub mod account_picker;
 pub(crate) mod app;
 pub mod jarvis;
@@ -268,7 +272,9 @@ fn disable_keyboard_enhancement_if_owned_to(
     if !kitty_keyboard_push_active().swap(false, std::sync::atomic::Ordering::AcqRel) {
         return false;
     }
-    let _ = disable_keyboard_enhancement_to(writer, inside_tmux);
+    if let Err(error) = disable_keyboard_enhancement_to(writer, inside_tmux) {
+        crate::logging::debug(&format!("Could not disable keyboard enhancement: {error}"));
+    }
     true
 }
 
@@ -1822,82 +1828,6 @@ impl InlineInteractiveState {
             "total_estimate_bytes": entries_bytes + filtered_bytes + filter_bytes,
         })
     }
-}
-
-fn estimate_picker_action_bytes(action: &PickerAction) -> usize {
-    match action {
-        PickerAction::Model
-        | PickerAction::AutoApiKey
-        | PickerAction::ExpandLoginProviders
-        | PickerAction::RemoteLogin { .. }
-        | PickerAction::RemoteImportDecision { .. }
-        | PickerAction::AgentTarget(_)
-        | PickerAction::AgentModelChoice { .. }
-        | PickerAction::SubagentModelChoice { .. }
-        | PickerAction::LogoutAll => 0,
-        PickerAction::Account(AccountPickerAction::Switch { provider_id, label }) => {
-            provider_id.capacity() + label.capacity()
-        }
-        PickerAction::Account(AccountPickerAction::Add { provider_id }) => provider_id.capacity(),
-        PickerAction::Account(AccountPickerAction::Replace { provider_id, label }) => {
-            provider_id.capacity() + label.capacity()
-        }
-        PickerAction::Account(AccountPickerAction::OpenCenter { provider_filter }) => {
-            provider_filter
-                .as_ref()
-                .map(|value| value.capacity())
-                .unwrap_or(0)
-        }
-        PickerAction::Login(descriptor) | PickerAction::Logout(descriptor) => {
-            descriptor.id.len()
-                + descriptor.display_name.len()
-                + descriptor
-                    .aliases
-                    .iter()
-                    .map(|value| value.len())
-                    .sum::<usize>()
-                + descriptor.menu_detail.len()
-        }
-        PickerAction::Usage {
-            id,
-            title,
-            subtitle,
-            detail_lines,
-            ..
-        } => {
-            id.capacity()
-                + title.capacity()
-                + subtitle.capacity()
-                + detail_lines
-                    .iter()
-                    .map(|value| value.capacity())
-                    .sum::<usize>()
-        }
-    }
-}
-
-fn estimate_picker_option_bytes(option: &PickerOption) -> usize {
-    option.provider.capacity() + option.api_method.capacity() + option.detail.capacity()
-}
-
-fn estimate_picker_entry_bytes(entry: &PickerEntry) -> usize {
-    entry.name.capacity()
-        + entry
-            .options
-            .iter()
-            .map(estimate_picker_option_bytes)
-            .sum::<usize>()
-        + estimate_picker_action_bytes(&entry.action)
-        + entry
-            .created_date
-            .as_ref()
-            .map(|value| value.capacity())
-            .unwrap_or(0)
-        + entry
-            .effort
-            .as_ref()
-            .map(|value| value.capacity())
-            .unwrap_or(0)
 }
 
 impl InlineInteractiveState {

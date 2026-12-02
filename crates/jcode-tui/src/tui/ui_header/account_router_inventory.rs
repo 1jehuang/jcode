@@ -242,7 +242,12 @@ pub(super) fn inventory_lines(
             .unwrap_or(&host)
             .to_string();
         let stored = std::env::var(crate::serverless_client::SERVERLESS_STORED_PROVIDERS_ENV)
-            .unwrap_or_default();
+            .unwrap_or_else(|error| {
+                if matches!(error, std::env::VarError::NotUnicode(_)) {
+                    crate::logging::debug("Stored serverless provider list is not Unicode");
+                }
+                String::new()
+            });
         let vault_text = if stored.trim().is_empty() {
             "none".to_string()
         } else {
@@ -252,7 +257,10 @@ pub(super) fn inventory_lines(
             0,
             Line::from(vec![
                 Span::styled("● ", Style::default().fg(rgb(100, 200, 100))),
-                Span::styled(format!("serverless {host}"), Style::default().fg(rgb(186, 139, 255))),
+                Span::styled(
+                    format!("serverless {host}"),
+                    Style::default().fg(rgb(186, 139, 255)),
+                ),
                 Span::styled(
                     format!(" · vault: {vault_text} + local"),
                     Style::default().fg(dim_color()),

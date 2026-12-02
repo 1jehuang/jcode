@@ -1,3 +1,7 @@
+#[path = "ui_input_suggestion_geometry.rs"]
+mod suggestion_geometry;
+use suggestion_geometry::{command_suggestion_window_start, command_suggestions_overlay_rect};
+
 #[path = "ui_input/command_suggestions.rs"]
 mod command_suggestions;
 use command_suggestions::*;
@@ -67,64 +71,6 @@ fn shell_mode_hint(mode: ComposerMode) -> Option<&'static str> {
 
 fn normalize_repaint_sensitive_notice_text(text: &str) -> String {
     text.replace("⚠️", "⚠")
-}
-
-fn command_suggestion_window_start(selected: usize, suggestion_count: usize) -> usize {
-    if suggestion_count <= app::COMMAND_SUGGESTION_VISIBLE_LIMIT {
-        0
-    } else {
-        selected
-            .saturating_add(1)
-            .saturating_sub(app::COMMAND_SUGGESTION_VISIBLE_LIMIT)
-            .min(suggestion_count.saturating_sub(app::COMMAND_SUGGESTION_VISIBLE_LIMIT))
-    }
-}
-
-/// Where the command-suggestion popover should render, given the input chunk.
-///
-/// Suggestions are an overlay: they never participate in the vertical layout,
-/// so opening the palette never moves the transcript, the status line, or the
-/// pinned footer. Preferred position is directly below the input (over blank
-/// rows / the pinned footer); when the input sits at the bottom of the screen
-/// the popover flips above the input, covering the last transcript rows
-/// instead of reflowing them.
-fn command_suggestions_overlay_rect(
-    input_area: Rect,
-    line_count: u16,
-    frame_area: Rect,
-) -> Option<Rect> {
-    if line_count == 0 || input_area.width == 0 {
-        return None;
-    }
-    let below_start = input_area.y.saturating_add(input_area.height);
-    let space_below = frame_area.bottom().saturating_sub(below_start);
-    if space_below >= line_count {
-        return Some(Rect::new(
-            input_area.x,
-            below_start,
-            input_area.width,
-            line_count,
-        ));
-    }
-    let space_above = input_area.y.saturating_sub(frame_area.y);
-    let above_rows = line_count.min(space_above);
-    if above_rows >= line_count.min(space_below.max(1)) && above_rows > 0 {
-        return Some(Rect::new(
-            input_area.x,
-            input_area.y - above_rows,
-            input_area.width,
-            above_rows,
-        ));
-    }
-    if space_below > 0 {
-        return Some(Rect::new(
-            input_area.x,
-            below_start,
-            input_area.width,
-            space_below,
-        ));
-    }
-    None
 }
 
 /// Whether the command palette is active for the current composer state.
@@ -763,8 +709,7 @@ pub(super) fn live_processing_status_line(
             if let Some(tps) = status.output_tps_milli {
                 label.push_str(&format!(" · {:.1} tps", tps as f64 / 1000.0));
             }
-            let has_warning =
-                !status.stream_message_ended && stale_secs.is_some_and(|s| s > 2.0);
+            let has_warning = !status.stream_message_ended && stale_secs.is_some_and(|s| s > 2.0);
             streaming_status_spans(spinner, label, status.stream_message_ended, has_warning, "")
         }
         "sending" | "thinking" | "connecting" => {

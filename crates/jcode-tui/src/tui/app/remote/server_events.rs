@@ -1,3 +1,10 @@
+#[path = "server_events_reload_guard.rs"]
+mod reload_guard;
+use reload_guard::{
+    auto_reload_loop_guard_tripped_at, clear_auto_reload_loop_guard,
+    format_next_auto_reload_loop_guard,
+};
+
 use super::*;
 #[path = "server_events_event_dispatch.rs"]
 mod event_dispatch;
@@ -29,23 +36,6 @@ fn parse_auto_reload_loop_guard(raw: &str) -> Option<(u64, u32)> {
     Some((ts.parse().ok()?, count.parse().ok()?))
 }
 
-fn format_next_auto_reload_loop_guard(prev: Option<&str>, now_secs: u64) -> String {
-    let next_count = prev
-        .and_then(parse_auto_reload_loop_guard)
-        .filter(|(ts, _)| now_secs.saturating_sub(*ts) <= AUTO_RELOAD_LOOP_WINDOW_SECS)
-        .map(|(_, count)| count.saturating_add(1))
-        .unwrap_or(1);
-    format!("{now_secs}:{next_count}")
-}
-
-fn auto_reload_loop_guard_tripped_at(raw: Option<&str>, now_secs: u64) -> bool {
-    raw.and_then(parse_auto_reload_loop_guard)
-        .is_some_and(|(ts, count)| {
-            now_secs.saturating_sub(ts) <= AUTO_RELOAD_LOOP_WINDOW_SECS
-                && count >= AUTO_RELOAD_LOOP_MAX_ATTEMPTS
-        })
-}
-
 pub(super) fn record_auto_reload_attempt() {
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -63,12 +53,6 @@ fn auto_reload_loop_guard_tripped() -> bool {
         .unwrap_or(0);
     let raw = std::env::var(AUTO_RELOAD_LOOP_GUARD_ENV).ok();
     auto_reload_loop_guard_tripped_at(raw.as_deref(), now_secs)
-}
-
-fn clear_auto_reload_loop_guard() {
-    if std::env::var_os(AUTO_RELOAD_LOOP_GUARD_ENV).is_some() {
-        crate::env::remove_var(AUTO_RELOAD_LOOP_GUARD_ENV);
-    }
 }
 
 /// Parse a jcode version string into an orderable `(major, minor, patch)`, but
