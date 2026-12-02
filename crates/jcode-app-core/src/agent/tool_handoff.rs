@@ -56,6 +56,7 @@ async fn execute_with_background_budget(
 ) -> Result<crate::tool::ToolOutput> {
     let auto_background = auto_background_allowed(&name, &input);
     let session_id = ctx.session_id.clone();
+    let adopted_name = Registry::resolve_tool_name_for_session(&session_id, &name).to_owned();
     let tool_name = name.clone();
     let display_name = handoff_display_name(&input);
     let (notify, wake) = handoff_delivery(&session_id, &name, &input);
@@ -69,7 +70,7 @@ async fn execute_with_background_budget(
         result = &mut work => result.map_err(|e| anyhow::anyhow!("Tool task panicked: {}", e))?,
         _ = tokio::time::sleep(budget), if auto_background && !budget.is_zero() => {
             let info = adopt_tool_with_progress(
-                &name, display_name, &session_id, (notify, wake), work, task_owner,
+                &adopted_name, display_name, &session_id, (notify, wake), work, task_owner,
             ).await;
             Ok(crate::tool::ToolOutput::new(format!(
                 "Tool '{}' was moved to background {} (task_id: {}).\n\n{}\n{}",
@@ -164,3 +165,7 @@ pub(super) fn incomplete_turn_stop(stop_reason: Option<&str>) -> Option<ServerEv
         None
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "handoff_exit_status_tests.rs"]
+mod exit_status_tests;

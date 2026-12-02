@@ -760,22 +760,11 @@ fn build_detached_shell_wrapper(command: &str) -> StdCommand {
     cmd
 }
 
-fn format_command_output(mut output: String, exit_code: Option<i32>) -> String {
-    if output.len() > MAX_OUTPUT_LEN {
-        output = truncate_str(&output, MAX_OUTPUT_LEN).to_string();
-        output.push_str("\n... (output truncated)");
-    }
-
-    if let Some(code) = exit_code.filter(|code| *code != 0) {
-        output.push_str(&format!("\n\nExit code: {}", code));
-    }
-
-    if output.trim().is_empty() {
-        "Command completed successfully (no output)".to_string()
-    } else {
-        output
-    }
-}
+#[path = "bash_output.rs"]
+mod command_output;
+use command_output::command_tool_output;
+#[cfg(test)]
+use command_output::format_command_output;
 
 #[cfg(test)]
 #[path = "bash_utf8_truncation_tests.rs"]
@@ -1003,8 +992,7 @@ impl BashTool {
                     }
                     output.push_str(&stderr);
                 }
-                let output = format_command_output(output, status.code());
-                Ok(ToolOutput::new(output).with_title(title_for_work))
+                Ok(command_tool_output(output, status.code()).with_title(title_for_work))
             });
 
         // The outer executor keeps this future alive and owns its completion.
@@ -1125,14 +1113,12 @@ impl BashTool {
                     .unwrap_or_default();
                 let _ = tokio::fs::remove_file(&info.output_file).await;
                 let _ = tokio::fs::remove_file(&info.status_file).await;
-                return Ok(
-                    ToolOutput::new(format_command_output(output, status.code())).with_title(
-                        params
-                            .intent
-                            .clone()
-                            .unwrap_or_else(|| params.command.clone()),
-                    ),
-                );
+                return Ok(command_tool_output(output, status.code()).with_title(
+                    params
+                        .intent
+                        .clone()
+                        .unwrap_or_else(|| params.command.clone()),
+                ));
             }
 
             if started.elapsed() >= timeout_duration && !super::handoff::has_outer_owner() {

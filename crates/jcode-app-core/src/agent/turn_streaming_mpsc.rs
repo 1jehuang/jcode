@@ -1725,6 +1725,8 @@ impl Agent {
 
                 // Spawn independently so automatic and Alt+B handoffs keep it running.
                 let registry_clone = self.registry.clone();
+                let adopted_name =
+                    Registry::resolve_tool_name_for_session(&self.session.id, &tc.name).to_owned();
                 let tool_name_for_spawn = tc.name.clone();
                 let tool_input_for_spawn = tc.input.clone();
                 let (task_owner, call) = crate::tool::handoff::scope_with_task(async move {
@@ -1910,7 +1912,7 @@ impl Agent {
                         tool_handoff::handoff_delivery(&self.session.id, &tc.name, &tc.input);
                     let (_, wake) = delivery;
                     let bg_info = tool_handoff::adopt_tool_with_progress(
-                        &tc.name,
+                        &adopted_name,
                         tool_handoff::handoff_display_name(&tc.input),
                         &self.session.id,
                         delivery,

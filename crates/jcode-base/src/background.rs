@@ -729,12 +729,38 @@ impl BackgroundTaskManager {
             let duration_secs = started_at.elapsed().as_secs_f64();
 
             let (status, exit_code, error, output_text) = match tool_result {
-                Ok(Ok(output)) => (
-                    BackgroundTaskStatus::Completed,
-                    Some(0),
-                    None,
-                    output.output,
-                ),
+                Ok(Ok(output)) => {
+                    let failed_exit = if tool_name_owned == "bash" {
+                        output
+                            .metadata
+                            .as_ref()
+                            .and_then(|metadata| metadata.get("exit_code"))
+                            .filter(|value| value.as_i64() != Some(0))
+                    } else {
+                        None
+                    };
+                    match failed_exit {
+                        Some(value) => {
+                            let code = value.as_i64().and_then(|code| i32::try_from(code).ok());
+                            let error = code.map_or_else(
+                                || "Command terminated without a valid exit code".to_string(),
+                                |code| format!("Command exited with code {code}"),
+                            );
+                            (
+                                BackgroundTaskStatus::Failed,
+                                code,
+                                Some(error),
+                                output.output,
+                            )
+                        }
+                        None => (
+                            BackgroundTaskStatus::Completed,
+                            Some(0),
+                            None,
+                            output.output,
+                        ),
+                    }
+                }
                 Ok(Err(e)) => (
                     BackgroundTaskStatus::Failed,
                     None,
@@ -1400,3 +1426,7 @@ mod cleanup;
 
 #[path = "background/reload.rs"]
 mod reload;
+
+#[cfg(test)]
+#[path = "background/handoff_exit_tests.rs"]
+mod handoff_exit_tests;
