@@ -57,7 +57,7 @@ pub(super) fn read_xattrs(path: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
 }
 
 #[cfg(target_os = "linux")]
-fn xattrs_unsupported(error: &std::io::Error) -> bool {
+pub(super) fn xattrs_unsupported(error: &std::io::Error) -> bool {
     error.raw_os_error() == Some(libc::ENOTSUP)
 }
 

@@ -124,7 +124,7 @@ async fn failed_checkpointed_delete_preserves_contents_and_rewind() {
     let permissions = fs::metadata(work.path()).unwrap().permissions();
     fs::set_permissions(work.path(), fs::Permissions::from_mode(0o555)).unwrap();
 
-    let result = tracked_remove("failed-delete", &path).await;
+    let result = tracked_remove("failed-delete", &path, lock(&path).await).await;
 
     fs::set_permissions(work.path(), permissions).unwrap();
     assert!(result.is_err(), "deletion must report the permission error");
@@ -299,18 +299,18 @@ fn checkpointed_new_files_match_ordinary_creation_mode_group_and_default_acl() {
 #[cfg(target_os = "linux")]
 #[test]
 fn unsupported_xattr_errors_are_distinguished_from_other_failures() {
-    assert!(xattrs_unsupported(&std::io::Error::from_raw_os_error(
-        libc::ENOTSUP
-    )));
-    assert!(xattrs_unsupported(&std::io::Error::from_raw_os_error(
-        libc::EOPNOTSUPP
-    )));
-    assert!(!xattrs_unsupported(&std::io::Error::from_raw_os_error(
-        libc::EACCES
-    )));
-    assert!(!xattrs_unsupported(&std::io::Error::from_raw_os_error(
-        libc::EIO
-    )));
+    assert!(super::metadata::xattrs_unsupported(
+        &std::io::Error::from_raw_os_error(libc::ENOTSUP)
+    ));
+    assert!(super::metadata::xattrs_unsupported(
+        &std::io::Error::from_raw_os_error(libc::EOPNOTSUPP)
+    ));
+    assert!(!super::metadata::xattrs_unsupported(
+        &std::io::Error::from_raw_os_error(libc::EACCES)
+    ));
+    assert!(!super::metadata::xattrs_unsupported(
+        &std::io::Error::from_raw_os_error(libc::EIO)
+    ));
 }
 
 #[cfg(target_os = "linux")]
@@ -1172,3 +1172,6 @@ async fn live_disk_preview_does_not_capture_external_bytes_or_weaken_conflict_ch
 
 #[path = "file_history_platform_tests.rs"]
 mod platform;
+
+#[path = "file_history_listing_tests.rs"]
+mod listing;

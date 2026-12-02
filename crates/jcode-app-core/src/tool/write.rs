@@ -76,8 +76,13 @@ impl Tool for WriteTool {
         };
 
         // Write the file
-        crate::file_history::tracked_write(&ctx.session_id, &path, params.content.as_bytes())
-            .await?;
+        crate::file_history::tracked_write(
+            &ctx.session_id,
+            &path,
+            params.content.as_bytes(),
+            _lock.clone(),
+        )
+        .await?;
         super::edit_stats::record(
             &ctx,
             old_content.as_deref().unwrap_or(""),

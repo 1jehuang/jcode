@@ -462,9 +462,14 @@ async fn queued_human_steering_captures_separate_boundaries_and_keeps_prior_edit
     agent
         .append_user_context_message("initial work", vec![])
         .unwrap();
-    crate::file_history::tracked_write(agent.session_id(), &path, b"wanted first edit")
-        .await
-        .unwrap();
+    crate::file_history::tracked_write(
+        agent.session_id(),
+        &path,
+        b"wanted first edit",
+        crate::file_history::lock(&path).await,
+    )
+    .await
+    .unwrap();
     let image = ("image/png".to_string(), "aHVtYW4=".to_string());
     agent.queue_soft_interrupt_with_id(
         "steer".into(),
@@ -499,9 +504,14 @@ async fn queued_human_steering_captures_separate_boundaries_and_keeps_prior_edit
     assert_eq!(targets[1].prompt, "steer");
     assert_eq!(targets[2].prompt, "steer");
     assert_ne!(targets[1].id, targets[2].id);
-    crate::file_history::tracked_write(agent.session_id(), &path, b"unwanted later edit")
-        .await
-        .unwrap();
+    crate::file_history::tracked_write(
+        agent.session_id(),
+        &path,
+        b"unwanted later edit",
+        crate::file_history::lock(&path).await,
+    )
+    .await
+    .unwrap();
     let result = agent
         .rewind_checkpoint(
             &targets[1].id,
@@ -558,3 +568,6 @@ async fn rewind_excludes_active_turn_and_its_retained_publication_pin() {
     drop(pin);
     assert_eq!(agent.rewind_to_message(1).unwrap(), 1);
 }
+
+#[path = "rewind_review.rs"]
+mod review;

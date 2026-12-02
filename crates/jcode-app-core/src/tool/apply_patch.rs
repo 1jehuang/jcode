@@ -151,6 +151,7 @@ impl Tool for ApplyPatchTool {
                         &ctx.session_id,
                         &resolved,
                         contents.as_bytes(),
+                        _locks.clone(),
                     )
                     .await?;
                     super::edit_stats::record(
@@ -196,9 +197,13 @@ impl Tool for ApplyPatchTool {
                     }
                     let old = tokio::fs::read_to_string(&resolved).await.ok();
                     let old_contents = old.as_deref().unwrap_or("");
-                    if crate::file_history::tracked_remove(&ctx.session_id, &resolved)
-                        .await
-                        .is_ok()
+                    if crate::file_history::tracked_remove(
+                        &ctx.session_id,
+                        &resolved,
+                        _locks.clone(),
+                    )
+                    .await
+                    .is_ok()
                     {
                         super::edit_stats::record(&ctx, old_contents, "", old.is_none()).await;
                         let diff = generate_diff_summary(old_contents, "");
@@ -242,11 +247,16 @@ impl Tool for ApplyPatchTool {
                                     &ctx.session_id,
                                     &dest_resolved,
                                     new_contents.as_bytes(),
+                                    _locks.clone(),
                                 )
                                 .await?;
-                                if crate::file_history::tracked_remove(&ctx.session_id, &resolved)
-                                    .await
-                                    .is_ok()
+                                if crate::file_history::tracked_remove(
+                                    &ctx.session_id,
+                                    &resolved,
+                                    _locks.clone(),
+                                )
+                                .await
+                                .is_ok()
                                 {
                                     super::edit_stats::record(
                                         &ctx,
@@ -314,6 +324,7 @@ impl Tool for ApplyPatchTool {
                                     &ctx.session_id,
                                     &resolved,
                                     new_contents.as_bytes(),
+                                    _locks.clone(),
                                 )
                                 .await?;
                                 super::edit_stats::record(

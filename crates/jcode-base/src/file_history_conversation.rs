@@ -119,8 +119,15 @@ fn transcript_checkpoint(session: &Session, history: &History, index: usize) -> 
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static OBSERVED_PATHS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Observe current state without capturing external contents into history.
 fn observed_state(path: &Path) -> Result<FileState> {
+    #[cfg(test)]
+    OBSERVED_PATHS.with(|count| count.set(count.get() + 1));
     ensure!(
         safe_path(path)? == path,
         "Tracked path identity changed: {}",
@@ -169,19 +176,26 @@ fn observed_state(path: &Path) -> Result<FileState> {
     })
 }
 
-pub(super) fn checkpoint_info(history: &History, checkpoint: &Checkpoint) -> RewindCheckpoint {
+pub(super) fn checkpoint_info(
+    history: &History,
+    checkpoint: &Checkpoint,
+    observed: &mut BTreeMap<PathBuf, Result<FileState>>,
+) -> RewindCheckpoint {
     let mut info = checkpoint.info.clone();
     info.can_restore_files = checkpoint.blocked.is_empty();
     info.changed_file_count = 0;
     for (path, desired) in &checkpoint.before {
-        match observed_state(path) {
-            Ok(actual) if desired.matches(&actual) => (),
+        let actual = observed
+            .entry(path.clone())
+            .or_insert_with(|| observed_state(path));
+        match actual {
+            Ok(actual) if desired.matches(actual) => (),
             Ok(actual) => {
                 info.changed_file_count += 1;
                 if !history
                     .expected
                     .get(path)
-                    .is_some_and(|expected| expected.matches(&actual))
+                    .is_some_and(|expected| expected.matches(actual))
                 {
                     info.can_restore_files = false;
                 }
@@ -204,6 +218,7 @@ pub(super) fn checkpoints(session: &Session) -> Result<Vec<RewindCheckpoint>> {
         .rewind_assistant_target_stored_indices()
         .into_iter()
         .collect();
+    let mut observed = BTreeMap::new();
     Ok(session
         .messages
         .iter()
@@ -221,7 +236,7 @@ pub(super) fn checkpoints(session: &Session) -> Result<Vec<RewindCheckpoint>> {
                     checkpoint.input_message_id.as_ref() == Some(&message.id)
                         && reachable(session, checkpoint)
                 })
-                .map(|checkpoint| checkpoint_info(&history, checkpoint))
+                .map(|checkpoint| checkpoint_info(&history, checkpoint, &mut observed))
                 .unwrap_or_else(|| transcript_checkpoint(session, &history, index).info);
             // File snapshot eviction must not change the conversation target ID.
             info.id = format!("{MESSAGE_TARGET_PREFIX}{}", message.id);

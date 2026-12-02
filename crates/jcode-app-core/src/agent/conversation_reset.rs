@@ -88,8 +88,16 @@ impl Agent {
             let compaction = self.registry.compaction();
             {
                 let mut manager = compaction.write().await;
+                let cap = manager.context_cap_override();
+                let provider = manager.active_provider().map(str::to_owned);
+                let mode = manager.mode();
                 manager.reset();
-                manager.set_budget(self.provider.input_token_limit());
+                manager.set_budget_for_provider(
+                    self.provider.input_token_limit(),
+                    provider.as_deref().unwrap_or(""),
+                );
+                manager.set_context_cap_override(cap);
+                manager.set_mode(mode);
                 manager.seed_restored_stored_messages_with(&self.session.messages);
             }
             self.provider.reset_conversation_state().await?;

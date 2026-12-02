@@ -88,8 +88,15 @@ struct ConversationBoundary {
 
 type PathLocks = Mutex<BTreeMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>;
 
+/// Shared lock ownership can outlive a cancelled tool while its blocking job finishes.
+pub type FileLocks = Arc<Vec<tokio::sync::OwnedMutexGuard<()>>>;
+
 /// Shared with the editing tools, including batch subcalls and local clients.
-pub async fn lock(path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+pub async fn lock(path: &Path) -> FileLocks {
+    Arc::new(vec![lock_one(path).await])
+}
+
+async fn lock_one(path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
     static LOCKS: OnceLock<PathLocks> = OnceLock::new();
     let mutex = {
         let mut locks = LOCKS
@@ -103,9 +110,7 @@ pub async fn lock(path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
     mutex.lock_owned().await
 }
 
-pub async fn lock_all(
-    paths: impl IntoIterator<Item = PathBuf>,
-) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+pub async fn lock_all(paths: impl IntoIterator<Item = PathBuf>) -> FileLocks {
     let mut paths: Vec<_> = paths
         .into_iter()
         .map(|path| fs::canonicalize(&path).unwrap_or(path))
@@ -114,9 +119,9 @@ pub async fn lock_all(
     paths.dedup();
     let mut guards = Vec::with_capacity(paths.len());
     for path in paths {
-        guards.push(lock(&path).await);
+        guards.push(lock_one(&path).await);
     }
-    guards
+    Arc::new(guards)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -515,10 +520,11 @@ pub fn checkpoints(session_id: &str) -> Result<Vec<RewindCheckpoint>> {
         .unwrap_or_else(|error| error.into_inner());
     let dir = directory(session_id)?;
     let history = load(&dir)?;
+    let mut observed = BTreeMap::new();
     Ok(history
         .checkpoints
         .iter()
-        .map(|checkpoint| conversation::checkpoint_info(&history, checkpoint))
+        .map(|checkpoint| conversation::checkpoint_info(&history, checkpoint, &mut observed))
         .collect())
 }
 
@@ -972,14 +978,29 @@ fn collect_blobs(dir: &Path, history: &History) -> Result<()> {
     Ok(())
 }
 
-pub async fn tracked_write(session_id: &str, path: &Path, content: &[u8]) -> Result<()> {
+pub async fn tracked_write(
+    session_id: &str,
+    path: &Path,
+    content: &[u8],
+    locks: FileLocks,
+) -> Result<()> {
+    let activity = crate::runtime_activity::global().try_enter_session(session_id)?;
     let (session_id, path, content) = (session_id.to_owned(), path.to_owned(), content.to_owned());
-    tokio::task::spawn_blocking(move || mutate(&session_id, &path, Some(&content))).await?
+    tokio::task::spawn_blocking(move || {
+        let (_locks, _activity) = (locks, activity);
+        mutate(&session_id, &path, Some(&content))
+    })
+    .await?
 }
 
-pub async fn tracked_remove(session_id: &str, path: &Path) -> Result<()> {
+pub async fn tracked_remove(session_id: &str, path: &Path, locks: FileLocks) -> Result<()> {
+    let activity = crate::runtime_activity::global().try_enter_session(session_id)?;
     let (session_id, path) = (session_id.to_owned(), path.to_owned());
-    tokio::task::spawn_blocking(move || mutate(&session_id, &path, None)).await?
+    tokio::task::spawn_blocking(move || {
+        let (_locks, _activity) = (locks, activity);
+        mutate(&session_id, &path, None)
+    })
+    .await?
 }
 
 #[cfg(test)]
