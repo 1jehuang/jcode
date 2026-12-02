@@ -86,8 +86,8 @@ mod tests {
         assert_eq!(git.branch, "selected-preview");
         assert_eq!(git.untracked, 1);
         assert_eq!(
-            git.repo_root.as_deref(),
-            Some(repo.path().canonicalize().unwrap().as_path())
+            git.repo_root.map(|root| root.canonicalize().unwrap()),
+            Some(repo.path().canonicalize().unwrap())
         );
     }
 
