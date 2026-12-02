@@ -149,7 +149,13 @@ async fn cross_process_rename_keeps_stale_override_from_adopting_other_credentia
         .unwrap();
     codex::set_active_account_override(Some(selected));
     session.reload_credentials();
-    if let Ok(token) = openai_access_token(None, &session.credentials).await {
+    if let Ok(token) = openai_access_token(
+        session.credential_mode_snapshot(),
+        None,
+        &session.credentials,
+    )
+    .await
+    {
         assert_eq!(
             token, "selected-access",
             "rename must not choose another workspace"

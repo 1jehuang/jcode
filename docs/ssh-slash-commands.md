@@ -140,6 +140,7 @@ Rename a saved Claude or OpenAI account with
 `/account openai rename old label => New Account` (use `claude` for Claude).
 For names containing the delimiter, use JSON strings:
 `/account openai rename ["Old => Name", "New => Name"]`.
+Names cannot contain `:` or `@`, control characters, or exceed 256 bytes.
 Rename preserves the login, saved default and session binding. In SSH and other
 remote sessions it runs on the runtime host; laptop credential files are untouched.
 A window holding an old process-local label may need an explicit account
