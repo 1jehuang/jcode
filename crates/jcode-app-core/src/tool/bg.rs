@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 #[path = "bg_delivery.rs"]
 mod delivery;
-use delivery::{DeliveryHold, finish_wait_result};
+use delivery::{DeliveryHold, USER_INPUT_WAIT_NOTE, finish_wait_result, user_input_wait_output};
 
 #[cfg(test)]
 #[path = "bg_delivery_tests.rs"]
@@ -797,7 +797,8 @@ impl Tool for BgTool {
                     } else {
                         "any"
                     };
-                    let (reason, tasks) = wait_many_polling(
+                    let user_input = crate::wait_registry::user_input_arrived(&ctx.session_id);
+                    let polled = wait_many_polling(
                         manager,
                         &ctx.session_id,
                         &task_ids,
@@ -806,10 +807,25 @@ impl Tool for BgTool {
                             .return_on_progress
                             .unwrap_or_else(default_wait_return_on_progress),
                         mode,
-                    )
-                    .await?;
+                    );
+                    let (reason, tasks) = tokio::select! {
+                        result = polled => result?,
+                        _ = user_input, if capped_wait > 0 => {
+                            let mut tasks = Vec::new();
+                            for task_id in &task_ids {
+                                if let Some(task) = manager.status(task_id).await {
+                                    tasks.push(task);
+                                }
+                            }
+                            ("user_message".to_string(), tasks)
+                        }
+                    };
                     let mut output =
                         format!("Multi-task wait returned: {}\nMode: {}\n\n", reason, mode);
+                    if reason == "user_message" {
+                        output.push_str(USER_INPUT_WAIT_NOTE);
+                        output.push_str("\n\n");
+                    }
                     for task in &tasks {
                         output.push_str(&format!(
                             "- {} · {} · {}\n",
@@ -850,15 +866,20 @@ impl Tool for BgTool {
                     (blocking && manager.hold_delivery(&task_id, &ctx.session_id).await)
                         .then(|| task_id.clone()),
                 );
-                let wait_result = manager
-                    .wait(
+                let user_input = crate::wait_registry::user_input_arrived(&ctx.session_id);
+                let wait_result = tokio::select! {
+                    result = manager.wait(
                         &task_id,
                         wait_duration,
                         params
                             .return_on_progress
                             .unwrap_or_else(default_wait_return_on_progress),
-                    )
-                    .await;
+                    ) => result,
+                    _ = user_input, if blocking => {
+                        drop(wait_guard);
+                        return Ok(user_input_wait_output(manager, &task_id).await);
+                    }
+                };
                 drop(wait_guard);
                 let wait_result = finish_wait_result(wait_result, hold.completion());
                 match wait_result {
