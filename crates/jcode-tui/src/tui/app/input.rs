@@ -541,7 +541,11 @@ pub(super) fn paste_placeholder_spans(
     spans
 }
 
-fn expand_paste_spans(app: &mut App, spans: &[(usize, usize, usize)], mut cursor: usize) {
+pub(super) fn expand_paste_spans(
+    app: &mut App,
+    spans: &[(usize, usize, usize)],
+    mut cursor: usize,
+) {
     let contents = std::mem::take(&mut app.pasted_contents);
     for &(start, end, index) in spans {
         let content = &contents[index];
@@ -555,6 +559,30 @@ fn expand_paste_spans(app: &mut App, spans: &[(usize, usize, usize)], mut cursor
         }
     }
     app.cursor_pos = cursor;
+}
+
+/// Expand owned payloads before a literal insertion could steal their labels.
+pub(super) fn expand_paste_for_literal_insert(app: &mut App, text: &str) {
+    let spans = paste_placeholder_spans(&app.pasted_contents, &app.input);
+    if spans.is_empty() {
+        return;
+    }
+    let mut proposed = app.input.clone();
+    proposed.insert_str(app.cursor_pos, text);
+    let expected: Vec<_> = spans
+        .iter()
+        .map(|&(start, end, index)| {
+            let shift = if start >= app.cursor_pos {
+                text.len()
+            } else {
+                0
+            };
+            (start + shift, end + shift, index)
+        })
+        .collect();
+    if paste_placeholder_spans(&app.pasted_contents, &proposed) != expected {
+        expand_paste_spans(app, &spans, app.cursor_pos);
+    }
 }
 
 fn expand_paste_at(app: &mut App, start: usize, text: &str) {
@@ -804,6 +832,9 @@ fn insert_input_text_with_undo(
     }
 
     expand_paste_for_edit(app);
+    if pasted_content.is_none() {
+        expand_paste_for_literal_insert(app, text);
+    }
     // A newer collapsed paste maps to the last matching label. If that would
     // claim existing text after the caret, keep the new paste expanded instead.
     let full_paste = pasted_content
@@ -3306,11 +3337,6 @@ impl App {
         handle_paste(self, text);
     }
 
-    /// Expand paste placeholders in input with actual content
-    pub(super) fn expand_paste_placeholders(&mut self, input: &str) -> String {
-        expand_paste_placeholders(self, input)
-    }
-
     pub(super) fn queue_message(&mut self) {
         queue_message(self);
     }
@@ -3711,12 +3737,11 @@ impl App {
         }
 
         self.ensure_input_image_markers();
-        let transport_text = self.input_without_owned_image_markers();
+        let mut input = self.expanded_input_without_owned_image_markers();
         let raw_input = std::mem::take(&mut self.input);
         // Persist to cross-session prompt history (no-op for slash/shell
         // commands, secret-intercept inputs, and oversized pastes).
         self.record_prompt_history(&raw_input);
-        let mut input = self.expand_paste_placeholders(&transport_text);
         if let Some(notice) = input_exceeds_submit_limit(&input) {
             self.input = raw_input;
             self.cursor_pos = self.input.len();

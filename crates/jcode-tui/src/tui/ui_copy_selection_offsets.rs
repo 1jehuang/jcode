@@ -38,6 +38,7 @@ pub(crate) fn input_pane_line_count() -> Option<usize> {
 pub(crate) fn input_byte_offset_for_copy_point(
     input: &str,
     point: crate::tui::CopySelectionPoint,
+    selection_end: bool,
 ) -> Option<usize> {
     if point.pane != crate::tui::CopySelectionPane::Input {
         return None;
@@ -47,7 +48,14 @@ pub(crate) fn input_byte_offset_for_copy_point(
     let mut offset = 0usize;
     for (index, line) in input.split('\n').enumerate() {
         if index == raw_line {
-            return Some(offset + display_width::display_col_to_byte_offset(line, column));
+            return Some(
+                offset
+                    + if selection_end {
+                        display_width::display_col_to_byte_offset_inclusive(line, column)
+                    } else {
+                        display_width::display_col_to_byte_offset(line, column)
+                    },
+            );
         }
         offset += line.len() + 1;
     }

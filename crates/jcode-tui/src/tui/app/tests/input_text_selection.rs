@@ -558,3 +558,42 @@ fn test_input_double_click_selects_word_with_info_widget_drawn() {
     assert_eq!(app.input, "hello  world");
     assert_eq!(clipboard.text().as_deref(), Some("big"));
 }
+
+#[test]
+fn input_drag_wide_cell_copy_and_edit_ranges_match_both_directions() {
+    let _render_lock = scroll_render_test_lock();
+    let clipboard = CapturedClipboard::new();
+    for reverse in [false, true] {
+        for replace in [false, true] {
+            let (mut app, _terminal) = rendered_composer_app("a界b");
+            let a = composer_cell_for(&app, 80, 24, if reverse { 2 } else { 0 });
+            let b = composer_cell_for(&app, 80, 24, if reverse { 0 } else { 2 });
+            for (kind, cell) in [
+                (MouseEventKind::Down(MouseButton::Left), a),
+                (MouseEventKind::Drag(MouseButton::Left), b),
+                (MouseEventKind::Up(MouseButton::Left), b),
+            ] {
+                app.handle_mouse_event(MouseEvent {
+                    kind,
+                    column: cell.0,
+                    row: cell.1,
+                    modifiers: KeyModifiers::empty(),
+                });
+            }
+            assert_eq!(clipboard.text().as_deref(), Some("a界"));
+            assert_eq!(app.input_selection_text().as_deref(), Some("a界"));
+            app.handle_key(
+                if replace {
+                    KeyCode::Char('x')
+                } else {
+                    KeyCode::Backspace
+                },
+                KeyModifiers::NONE,
+            )
+            .unwrap();
+            assert_eq!(app.input, if replace { "xb" } else { "b" });
+            app.undo_input_change();
+            assert_eq!(app.input, "a界b");
+        }
+    }
+}

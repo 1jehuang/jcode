@@ -252,8 +252,10 @@ impl App {
         if anchor.pane != input_pane || cursor.pane != input_pane {
             return;
         }
-        let to_byte = |point| crate::tui::ui::input_byte_offset_for_copy_point(&self.input, point);
-        if let (Some(anchor), Some(head)) = (to_byte(anchor), to_byte(cursor)) {
+        let forward = (anchor.abs_line, anchor.column) <= (cursor.abs_line, cursor.column);
+        let to_byte =
+            |point, end| crate::tui::ui::input_byte_offset_for_copy_point(&self.input, point, end);
+        if let (Some(anchor), Some(head)) = (to_byte(anchor, !forward), to_byte(cursor, forward)) {
             self.set_input_selection(anchor, head);
             self.reset_tab_completion();
         }
@@ -289,7 +291,9 @@ impl App {
             return false;
         }
         let pos = crate::tui::ui::copy_point_from_screen(mouse.column, mouse.row)
-            .and_then(|point| crate::tui::ui::input_byte_offset_for_copy_point(&self.input, point))
+            .and_then(|point| {
+                crate::tui::ui::input_byte_offset_for_copy_point(&self.input, point, false)
+            })
             .unwrap_or(self.cursor_pos);
         if !self.select_input_for_click(pos, clicks) {
             return false;
