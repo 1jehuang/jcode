@@ -339,14 +339,19 @@ pub(super) fn set_default_account(app: &mut App, provider: &str, label: &str) {
 pub(super) fn unpin_account(app: &mut App, provider: &str) {
     let gate = Arc::clone(&app.account_controls.generation);
     let mut generation = gate.lock().unwrap_or_else(|e| e.into_inner());
+    let mut removed_pin = false;
     let result = family(provider).and_then(|kind| {
-        crate::provider::account_routes::unpin_account(
+        let had_pin = app.provider.account_pin(kind).is_some()
+            || app.session.account_pins.contains_key(kind.key());
+        let result = crate::provider::account_routes::unpin_account(
             app.provider.as_ref(),
             &mut app.session,
             kind,
-        )
+        );
+        removed_pin = had_pin && result.is_ok();
+        result
     });
-    if matches!(result, Ok(true)) {
+    if removed_pin || matches!(result, Ok(true)) {
         *generation = generation.wrapping_add(1);
     }
     drop(generation);
