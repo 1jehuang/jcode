@@ -359,12 +359,12 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             app.should_quit = true;
             return Ok(());
         }
-        if trimmed.split_whitespace().next() == Some("/tasks") && !prepared.images.is_empty() {
+        if crate::tui::dialog::is_command(trimmed) && !prepared.images.is_empty() {
             super::input_dispatch::restore_prepared_remote_input(app, prepared);
-            app.set_status_notice("Send or stash attached images before opening tasks");
+            app.set_status_notice("Send or stash attached images before opening this dialog");
             return Ok(());
         }
-        if app.handle_tasks_command(trimmed) {
+        if app.handle_tasks_command(trimmed) || app.handle_plugin_command(trimmed) {
             return Ok(());
         }
         if app_mod::commands_dispatch::handle_ssh_presentation_command(app, trimmed) {

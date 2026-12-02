@@ -16,7 +16,7 @@ impl Dialog {
         } else {
             view.items.len() + 3
         };
-        (body + 5).min(usize::from(u16::MAX)) as u16
+        (body + view.body.len() + view.notes.len() + 5).min(usize::from(u16::MAX)) as u16
     }
 
     pub fn render(&self, frame: &mut Frame, area: Rect) {
@@ -54,12 +54,34 @@ impl Dialog {
                 Style::default().fg(warning_color()),
             )));
         }
+        if self.plugin.is_some() {
+            let room = height.saturating_sub(lines.len() + footer + 1);
+            lines.extend(
+                view.info
+                    .iter()
+                    .take(room)
+                    .map(|(key, value)| Line::from(format!("{key}: {value}"))),
+            );
+            let room = height.saturating_sub(lines.len() + footer + 1);
+            lines.extend(
+                view.body
+                    .iter()
+                    .chain(&view.notes)
+                    .take(room)
+                    .map(|s| Line::from(s.clone())),
+            );
+            if view.searchable && lines.len() + footer + 1 < height {
+                lines.push(Line::from(format!("Filter: {}", view.filter)));
+            }
+        }
         let budget = height.saturating_sub(lines.len() + footer);
-        if !view.items.is_empty() {
+        let visible = view.visible();
+        if !visible.is_empty() {
             let mut rows = Vec::new();
             let mut group = None;
             let mut selected_row = 0;
-            for (index, item) in view.items.iter().enumerate() {
+            for (index, &item_index) in visible.iter().enumerate() {
+                let item = &view.items[item_index];
                 if budget >= 3 && item.group.as_ref() != group {
                     group = item.group.as_ref();
                     if let Some(group) = group {
@@ -147,6 +169,9 @@ impl Dialog {
                 Route::Tasks => "↑/↓ select · Enter details · x stop · Esc close",
                 Route::TaskShell(_) => "x stop · Esc back",
                 Route::TaskAgent(_) => "Enter open agent · x stop · Esc back",
+                Route::Plugin(_) => "←/→ tabs · type to filter · Enter open · Esc close",
+                Route::PluginAddMarketplace => "Type source · Enter add · Esc back",
+                _ => "↑/↓ select · Enter choose · Esc back",
             };
             lines.push(Line::from(Span::styled(
                 hint,
@@ -156,7 +181,12 @@ impl Dialog {
         let lines: Vec<_> = lines
             .into_iter()
             .take(height)
-            .map(|line| fit(&line, width))
+            .map(|mut line| {
+                for span in &mut line.spans {
+                    span.content = tasks::output_line(&span.content).into();
+                }
+                fit(&line, width)
+            })
             .collect();
         frame.render_widget(Clear, area);
         frame.render_widget(Paragraph::new(lines), area);

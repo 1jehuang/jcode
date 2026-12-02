@@ -4,6 +4,8 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use jcode_tui_style::theme::{accent_color, dim_color, error_color, success_color, warning_color};
 use ratatui::prelude::*;
 
+#[path = "dialog_plugin.rs"]
+mod plugin;
 #[path = "dialog_render.rs"]
 mod render;
 #[path = "dialog_tasks.rs"]
@@ -11,16 +13,26 @@ mod tasks;
 pub use tasks::{ShellTask, TAIL_LINES, TaskTarget, TasksSnapshot, read_output_tail, task_pill};
 pub(crate) use tasks::{open_task_file, single_line};
 
+pub(crate) fn is_command(input: &str) -> bool {
+    matches!(input.split_whitespace().next(), Some("/tasks" | "/plugin"))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Route {
     Tasks,
     TaskShell(String),
     TaskAgent(String),
+    Plugin(String),
+    PluginDetail(String, String, String),
+    PluginConfirm(Vec<String>),
+    PluginAddMarketplace,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum ItemAction {
     Open(Route),
+    Back,
+    Plugin(Vec<String>),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -70,6 +82,11 @@ struct View {
     empty: String,
     selected: usize,
     boxed: Option<(String, Vec<String>, String)>,
+    body: Vec<String>,
+    notes: Vec<String>,
+    searchable: bool,
+    filter: String,
+    on_escape: Option<ItemAction>,
 }
 
 impl View {
@@ -83,7 +100,29 @@ impl View {
             empty: String::new(),
             selected: 0,
             boxed: None,
+            body: Vec::new(),
+            notes: Vec::new(),
+            searchable: false,
+            filter: String::new(),
+            on_escape: None,
         }
+    }
+
+    fn visible(&self) -> Vec<usize> {
+        let query = self.filter.to_lowercase();
+        self.items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| {
+                (query.is_empty()
+                    || item.label.to_lowercase().contains(&query)
+                    || item
+                        .meta
+                        .iter()
+                        .any(|text| text.to_lowercase().contains(&query)))
+                .then_some(i)
+            })
+            .collect()
     }
 }
 
@@ -98,6 +137,7 @@ pub enum DialogKey {
 pub struct Dialog {
     stack: Vec<View>,
     tasks: Option<TasksSnapshot>,
+    plugin: Option<plugin::PluginState>,
     status: Option<String>,
 }
 
@@ -107,11 +147,20 @@ impl Dialog {
     }
 
     pub fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> DialogKey {
+        self.refresh_plugin();
         if matches!(code, KeyCode::Char('c' | 'd')) && modifiers == KeyModifiers::CONTROL {
             return DialogKey::Close;
         }
-        if !modifiers.is_empty() && !(code == KeyCode::BackTab && modifiers == KeyModifiers::SHIFT)
+        let typing = self.plugin.is_some()
+            && modifiers == KeyModifiers::SHIFT
+            && matches!(code, KeyCode::Char(_));
+        if !modifiers.is_empty()
+            && !typing
+            && !(code == KeyCode::BackTab && modifiers == KeyModifiers::SHIFT)
         {
+            return DialogKey::Handled;
+        }
+        if self.plugin.is_some() && self.handle_plugin_key(code) {
             return DialogKey::Handled;
         }
         if modifiers.is_empty()
@@ -122,14 +171,31 @@ impl Dialog {
         let Some(view) = self.stack.last_mut() else {
             return DialogKey::Close;
         };
-        let count = view.items.len();
+        let visible = view.visible();
+        let count = visible.len();
         match code {
+            KeyCode::Esc if !view.filter.is_empty() => {
+                view.filter.clear();
+                view.selected = 0;
+            }
             KeyCode::Esc => {
+                if let Some(action) = view.on_escape.clone() {
+                    self.run(Some(action));
+                    return DialogKey::Handled;
+                }
                 self.status = None;
                 self.stack.pop();
                 if self.stack.is_empty() {
                     return DialogKey::Close;
                 }
+            }
+            KeyCode::Char(c) if view.searchable => {
+                view.filter.push(c);
+                view.selected = 0;
+            }
+            KeyCode::Backspace if view.searchable => {
+                view.filter.pop();
+                view.selected = 0;
             }
             KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k') if count > 0 => {
                 view.selected = (view.selected + count - 1) % count;
@@ -142,14 +208,11 @@ impl Dialog {
             KeyCode::PageUp => view.selected = view.selected.saturating_sub(10),
             KeyCode::PageDown => view.selected = (view.selected + 10).min(count.saturating_sub(1)),
             KeyCode::Enter => {
-                if let Some(ItemAction::Open(route)) = view
-                    .items
+                let action = visible
                     .get(view.selected)
-                    .and_then(|item| item.action.clone())
-                {
-                    self.status = None;
-                    self.stack.push(self.build(&route));
-                }
+                    .and_then(|i| view.items.get(*i).and_then(|item| item.action.clone()));
+                self.status = None;
+                self.run(action);
             }
             _ => {}
         }
@@ -162,18 +225,20 @@ impl Dialog {
             if fresh.title.is_empty() {
                 break;
             }
+            fresh.filter = view.filter.clone();
             let followed = view
-                .items
+                .visible()
                 .get(view.selected)
+                .and_then(|i| view.items.get(*i))
                 .and_then(|item| item.action.as_ref());
             fresh.selected = followed
                 .and_then(|action| {
                     fresh
-                        .items
+                        .visible()
                         .iter()
-                        .position(|item| item.action.as_ref() == Some(action))
+                        .position(|i| fresh.items[*i].action.as_ref() == Some(action))
                 })
-                .unwrap_or_else(|| view.selected.min(fresh.items.len().saturating_sub(1)));
+                .unwrap_or_else(|| view.selected.min(fresh.visible().len().saturating_sub(1)));
             self.stack.push(fresh);
         }
     }
@@ -183,6 +248,7 @@ impl Dialog {
             Route::Tasks => self.tasks_list_view(),
             Route::TaskShell(id) => self.task_shell_view(id),
             Route::TaskAgent(id) => self.task_agent_view(id),
+            route => self.plugin_view(route),
         }
     }
 }

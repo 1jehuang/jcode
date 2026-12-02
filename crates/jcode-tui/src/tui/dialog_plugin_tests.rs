@@ -1,0 +1,142 @@
+use super::*;
+use crate::tui::plugin_command::PluginCommand;
+
+fn populated() -> Dialog {
+    let mut dialog = Dialog {
+        stack: Vec::new(),
+        tasks: None,
+        status: None,
+        plugin: Some(PluginState {
+            directory: PathBuf::from("unused"),
+            pending: None,
+            snapshot: Snapshot {
+                installed: vec![
+                    serde_json::json!({"name":"lint", "marketplace":"tools", "scope":"user", "enabled":true}),
+                    serde_json::json!({"name":"lint", "marketplace":"tools", "scope":"project", "enabled":false}),
+                ],
+                marketplaces: vec![serde_json::json!({"name":"tools"})],
+                ..Default::default()
+            },
+        }),
+    };
+    dialog
+        .stack
+        .push(dialog.build(&Route::Plugin("installed".into())));
+    dialog
+}
+
+#[test]
+fn plugin_dialog_filter_and_scope_identity_survive_async_refresh() {
+    let mut dialog = populated();
+    for c in "lint".chars() {
+        dialog.handle_key(KeyCode::Char(c), KeyModifiers::NONE);
+    }
+    assert_eq!(dialog.stack[0].visible().len(), 2);
+    dialog.handle_key(KeyCode::Down, KeyModifiers::NONE);
+    let (tx, rx) = mpsc::channel();
+    let state = dialog.plugin.as_mut().unwrap();
+    let mut update = state.snapshot.clone();
+    update.installed.reverse();
+    state.pending = Some(rx);
+    tx.send(update).unwrap();
+    assert!(dialog.refresh_plugin());
+    assert_eq!(dialog.stack[0].filter, "lint");
+    dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        dialog.stack.last().unwrap().route,
+        Route::PluginDetail("installed".into(), "lint@tools".into(), "project".into())
+    );
+    assert_eq!(dialog.stack.last().unwrap().items[0].label, "enable");
+    dialog.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+    dialog.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(dialog.stack.len(), 1);
+    assert!(dialog.stack[0].filter.is_empty());
+}
+
+#[test]
+fn plugin_dialog_uninstall_defaults_to_cancel_and_busy_actions_are_disabled() {
+    let mut dialog = populated();
+    dialog.run(Some(ItemAction::Open(Route::PluginDetail(
+        "installed".into(),
+        "lint@tools".into(),
+        "user".into(),
+    ))));
+    dialog.handle_key(KeyCode::End, KeyModifiers::NONE);
+    dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(matches!(
+        dialog.stack.last().unwrap().route,
+        Route::PluginConfirm(_)
+    ));
+    assert_eq!(dialog.stack.last().unwrap().selected, 0);
+    dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(dialog.plugin.as_ref().unwrap().pending.is_none());
+    dialog.plugin.as_mut().unwrap().snapshot.busy = true;
+    dialog.rebuild();
+    assert!(
+        dialog
+            .stack
+            .last()
+            .unwrap()
+            .items
+            .iter()
+            .all(|i| i.action.is_none())
+    );
+}
+
+#[test]
+fn plugin_dialog_worker_failure_is_terminal_and_visible() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut dialog = Dialog::plugins(
+        dir.path().join("missing"),
+        PluginCommand::Browse("errors".into()),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !dialog.refresh_plugin() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(!dialog.plugin.as_ref().unwrap().snapshot.busy);
+    assert!(!dialog.plugin.as_ref().unwrap().snapshot.errors.is_empty());
+    assert!(dialog.stack[0].body.len() > 0);
+    let (tx, rx) = mpsc::channel();
+    drop(tx);
+    let state = dialog.plugin.as_mut().unwrap();
+    state.pending = Some(rx);
+    state.snapshot.busy = true;
+    assert!(dialog.refresh_plugin());
+    assert!(
+        dialog
+            .plugin
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .errors
+            .iter()
+            .any(|e| e.contains("without a result"))
+    );
+}
+
+#[test]
+fn plugin_dialog_all_routes_fit_tiny_unicode_terminals() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut dialog = populated();
+    dialog.plugin.as_mut().unwrap().snapshot.errors = vec!["界\u{1b}[2Jfailure\nnext".repeat(20)];
+    for route in [
+        Route::Plugin("errors".into()),
+        Route::Plugin("installed".into()),
+        Route::Plugin("discover".into()),
+        Route::PluginAddMarketplace,
+        Route::PluginConfirm(vec!["uninstall".into(), "界".repeat(100)]),
+    ] {
+        dialog.stack = vec![dialog.build(&route)];
+        for (width, height) in [(1, 1), (2, 2), (4, 3), (12, 5), (40, 12), (90, 20)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| dialog.render(frame, frame.area()))
+                .unwrap();
+            for cell in terminal.backend().buffer().content.iter() {
+                assert!(!cell.symbol().chars().any(|c| c.is_control()));
+            }
+        }
+    }
+}

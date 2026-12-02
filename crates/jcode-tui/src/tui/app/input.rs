@@ -3713,8 +3713,8 @@ impl App {
         let command = expand_paste_placeholders(self, &self.input)
             .trim()
             .to_string();
-        if command.split_whitespace().next() == Some("/tasks") && !self.pending_images.is_empty() {
-            self.set_status_notice("Send or stash attached images before opening tasks");
+        if crate::tui::dialog::is_command(&command) && !self.pending_images.is_empty() {
+            self.set_status_notice("Send or stash attached images before opening this dialog");
             return;
         }
         if !super::commands_cloud::check_cloud_handoff_input(self, &command) {
