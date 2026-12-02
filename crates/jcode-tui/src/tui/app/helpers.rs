@@ -755,17 +755,9 @@ pub(super) fn inferred_reasoning_efforts(
     jcode_provider_core::inferred_reasoning_efforts(provider_name, model_name)
 }
 
-pub(super) fn effort_bar(index: usize, total: usize) -> String {
-    let mut bar = String::new();
-    for i in 0..total {
-        if i == index {
-            bar.push('●');
-        } else {
-            bar.push('○');
-        }
-    }
-    bar
-}
+#[path = "helpers/effort_cycling.rs"]
+mod effort_cycling;
+pub(super) use effort_cycling::effort_bar;
 
 /// Status line for the speed-tier hotkey, e.g. "Speed: Fast ○●○".
 /// `at_end` carries the attempted direction when the tier could not move.
