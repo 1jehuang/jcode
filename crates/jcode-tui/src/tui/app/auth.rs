@@ -534,7 +534,7 @@ impl App {
         }
     }
 
-    fn begin_pending_login(&mut self, pending: PendingLogin) {
+    pub(super) fn begin_pending_login(&mut self, pending: PendingLogin) {
         if let Some((provider, method)) = pending.telemetry_context() {
             crate::telemetry::record_auth_started(&provider, &method);
         }

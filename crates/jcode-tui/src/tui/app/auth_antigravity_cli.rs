@@ -1,7 +1,8 @@
 //! Drive the official `agy acp --login` flow from the TUI. Antigravity chat runs
 //! through `agy`, which owns its own sign-in, so jcode feeds it the pasted code.
 
-use super::{App, DisplayMessage, PendingLogin, auth_progress};
+use super::auth::auth_progress;
+use super::{App, DisplayMessage, PendingLogin};
 use crate::bus::{Bus, BusEvent, LoginCompleted};
 use std::io::{BufRead, Read, Write};
 use std::sync::mpsc;
