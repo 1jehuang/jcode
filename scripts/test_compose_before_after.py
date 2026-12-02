@@ -61,13 +61,21 @@ class ComposeBeforeAfterTests(unittest.TestCase):
             "rows": [
                 [["jcode", [120, 210, 230], None, 1], [" v1.0.4", [180, 188, 200], None, 0]],
                 [["status", [120, 232, 168], [35, 40, 50], 0]],
-                [["dim", [220, 220, 215], None, 4]],
+                [["💡", [240, 200, 80], None, 0], [" ", None, None, 0], ["╭─╮", [138, 180, 248], None, 0]],
                 [["under", [138, 180, 248], None, 8]],
             ],
         }
         img = MODULE.render_cells_frame(cells)
         self.assertGreater(img.width, 150)
         self.assertGreater(img.height, 70)
+
+    def test_shorter_panel_pads_with_card_bg_not_black(self) -> None:
+        before = Image.new("RGB", (200, 100), (0, 0, 0))
+        after = Image.new("RGB", (200, 160), (0, 0, 0))
+        composed = MODULE.compose_before_after(before, after, highlight_diff=False)
+        # Bottom area of the shorter left card should use CARD_BG rather than pure black.
+        sample = composed.getpixel((60, composed.height - 45))
+        self.assertEqual(sample, MODULE.CARD_BG)
 
     def test_sanitize_cells_frame_redacts_emails_paths_and_tokens(self) -> None:
         cells = {

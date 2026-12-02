@@ -2453,8 +2453,8 @@ async function recordDailyModelUsage(env, body) {
       usage_date, source, provider, model, build_channel, is_ci, responses,
       input_tokens, output_tokens, cache_read_input_tokens,
       cache_creation_input_tokens, total_tokens, receipt_key, usage_contract_version,
-      requested_model, resolved_model
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      requested_model, resolved_model, telemetry_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(receipt_key) DO NOTHING
   `).bind(
     usageDate,
@@ -2473,6 +2473,7 @@ async function recordDailyModelUsage(env, body) {
     body.usage_contract_version,
     body.requested_model ?? null,
     body.resolved_model ?? null,
+    body.id || null,
   ).run();
 }
 
