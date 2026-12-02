@@ -266,6 +266,7 @@ impl BackgroundTaskManager {
         &self,
         mut status: TaskStatusFile,
         status_path: &std::path::Path,
+        status_guard: Arc<tokio::sync::OwnedMutexGuard<()>>,
     ) -> TaskStatusFile {
         if !Self::status_is_reconcilable_orphan(&status) {
             return status;
@@ -289,7 +290,7 @@ impl BackgroundTaskManager {
             &mut status,
             terminal_event_record(BackgroundTaskStatus::Failed, None, Some(&error)),
         );
-        Self::write_status_file(status_path, &status, None).await;
+        Self::write_status_file(status_path, &status, Some(status_guard)).await;
 
         let output_path = self.output_path_for(&status.task_id);
         let output = fs::read_to_string(&output_path).await.unwrap_or_default();
@@ -338,7 +339,8 @@ impl BackgroundTaskManager {
             if self.tasks.read().await.contains_key(&status.task_id) {
                 continue;
             }
-            self.finalize_orphaned_status_if_needed(status, &path).await;
+            self.finalize_orphaned_status_if_needed(status, &path, Arc::clone(&_status_guard))
+                .await;
             reconciled += 1;
         }
         reconciled
@@ -924,7 +926,9 @@ impl BackgroundTaskManager {
             let status = self
                 .finalize_detached_status_if_needed(status, &path, Some(Arc::clone(&_status_guard)))
                 .await;
-            let status = self.finalize_orphaned_status_if_needed(status, &path).await;
+            let status = self
+                .finalize_orphaned_status_if_needed(status, &path, Arc::clone(&_status_guard))
+                .await;
             if status.status != BackgroundTaskStatus::Running {
                 self.settled.lock().await.insert(path);
             }
@@ -953,7 +957,11 @@ impl BackgroundTaskManager {
                         )
                         .await;
                     let reconciled = self
-                        .finalize_orphaned_status_if_needed(reconciled, &path)
+                        .finalize_orphaned_status_if_needed(
+                            reconciled,
+                            &path,
+                            Arc::clone(&_status_guard),
+                        )
                         .await;
                     results.push(reconciled);
                 }
@@ -986,8 +994,12 @@ impl BackgroundTaskManager {
             )
             .await;
         Some(
-            self.finalize_orphaned_status_if_needed(status, &status_path)
-                .await,
+            self.finalize_orphaned_status_if_needed(
+                status,
+                &status_path,
+                Arc::clone(&_status_guard),
+            )
+            .await,
         )
     }
 
