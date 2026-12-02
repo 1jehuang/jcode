@@ -4,12 +4,18 @@
 //! layout, URL and a nonenumerable marker on our own page guard every action.
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::OnceLock, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
 pub const BACKEND: &str = "safari_applescript";
 pub const SETUP_HELP: &str = "Explicitly enable Safari Develop > Allow JavaScript from Apple Events (or Settings > Developer > Automation). Use setup to request normal macOS Automation consent, or authorize Jcode in System Settings > Privacy & Security > Automation. Jcode never changes Safari settings. Open a normal webpage before checking status. No Xcode or extension is required.";
 const MARKER: &str = "__jcode_owned_safari_session";
 const READY_SENTINEL: &str = "jcode-safari-ready";
+const NAVIGATION_MARKER: &str = "__jcode_owned_safari_navigation";
+const PENDING_NAVIGATION_LIMIT: Duration = Duration::from_secs(30);
 fn readiness_probe_response(value: &str) -> bool {
     value == READY_SENTINEL
 }
@@ -19,6 +25,7 @@ struct Session {
     owner: String,
     url: String,
     token: String,
+    pending_navigation: Option<(String, Instant)>,
 }
 fn sessions() -> &'static tokio::sync::Mutex<HashMap<i64, Session>> {
     static SESSIONS: OnceLock<tokio::sync::Mutex<HashMap<i64, Session>>> = OnceLock::new();
@@ -53,7 +60,7 @@ pub fn capabilities() -> Value {
         "selection":"validates dedicated session without bringing Safari to foreground",
         "snapshot":"DOM text and selector annotations, not an accessibility tree",
         "drift_recovery":"create newSession with the desired URL; never adopt a changed document, including same-URL reloads",
-        "identity_limit":"Safari exposes no durable native tab ID; concurrent user tab replacement during explicitly requested navigation cannot be perfectly distinguished"
+        "identity_limit":"Safari exposes no durable native tab ID; concurrent user tab replacement during explicitly requested navigation, including its bounded pending phase, cannot be perfectly distinguished"
     })
 }
 
@@ -67,7 +74,18 @@ fn quote(text: &str) -> String {
     )
 }
 
+#[cfg(test)]
+type ScriptStub = Box<dyn FnMut(Option<&str>, &str) -> Result<String>>;
+#[cfg(test)]
+tokio::task_local! {
+    static SCRIPT_STUB: std::cell::RefCell<ScriptStub>;
+}
+
 async fn run(language: Option<&str>, source: &str, timeout_ms: u64) -> Result<String> {
+    #[cfg(test)]
+    if let Ok(result) = SCRIPT_STUB.try_with(|stub| stub.borrow_mut()(language, source)) {
+        return result;
+    }
     if !cfg!(target_os = "macos") {
         bail!("Safari AppleScript is available only on macOS");
     }
@@ -198,10 +216,17 @@ fn validate(action: &str, params: &Value) -> Result<()> {
     Ok(())
 }
 
+fn window_target_script(id: i64) -> String {
+    format!(
+        "set targetWindow to window id {id}\nif (count of tabs of targetWindow) is not 1 then error \"Safari session layout changed; refusing stale handle. Create new_tab at the desired URL\"\nset targetTab to current tab of targetWindow"
+    )
+}
+
 fn target_script(id: i64, session: &Session) -> String {
     let check = format!("String(window[{MARKER:?}]==={})", json!(session.token));
     format!(
-        "set targetWindow to window id {id}\nif (count of tabs of targetWindow) is not 1 then error \"Safari session layout changed; refusing stale handle. Create new_tab at the desired URL\"\nset targetTab to current tab of targetWindow\nif URL of targetTab is not {} then error \"Safari session URL changed; refusing stale handle. Create new_tab at the desired URL\"\nif (do JavaScript {} in targetTab) is not \"true\" then error \"Safari session document changed; refusing stale handle, including same-URL reloads. Create new_tab at the desired URL\"",
+        "{}\nif URL of targetTab is not {} then error \"Safari session URL changed; refusing stale handle. Create new_tab at the desired URL\"\nif (do JavaScript {} in targetTab) is not \"true\" then error \"Safari session document changed; refusing stale handle, including same-URL reloads. Create new_tab at the desired URL\"",
+        window_target_script(id),
         quote(&session.url),
         quote(&check)
     )
@@ -232,6 +257,85 @@ fn create_script(bootstrap: &str, token: &str) -> String {
 }
 const LOAD_WAIT: &str = "set lastURL to URL of targetTab\nset stableReads to 0\nrepeat 300 times\ndelay 0.1\nset thisURL to URL of targetTab\nset readyState to do JavaScript \"document.readyState\" in targetTab\nif thisURL is lastURL and readyState is \"complete\" then\nset stableReads to stableReads + 1\nelse\nset stableReads to 0\nend if\nset lastURL to thisURL\nif stableReads is greater than or equal to 5 then exit repeat\nend repeat\nif stableReads is less than 5 then error \"Safari navigation did not settle before the bounded deadline\"";
 
+fn navigation_script(target: &str, url: &str, token: &str, wait: bool) -> String {
+    let settling = if wait {
+        format!("delay 0.1\n{LOAD_WAIT}\n")
+    } else {
+        String::new()
+    };
+    let marker = if wait {
+        format!(
+            "do JavaScript {} in targetTab\n",
+            quote(&marker_script(token))
+        )
+    } else {
+        String::new()
+    };
+    safari(&format!(
+        "{target}\nset URL of targetTab to {}\n{settling}if (count of tabs of targetWindow) is not 1 then error \"Dedicated Safari window layout changed during navigation\"\n{marker}return URL of targetTab",
+        quote(url)
+    ))
+}
+
+// The receipt distinguishes a retried binding from the previous same-URL document.
+fn pending_navigation_js(session: &Session, nonce: &str) -> String {
+    format!(
+        "JSON.stringify((()=>{{const url=String(document.URL||location.href);const own=window[{MARKER:?}]==={token};if(url!==String(location.href))return {{bound:false,url}};if(!(own&&window[{NAVIGATION_MARKER:?}]==={nonce})&&own&&url==={previous})return {{bound:false,url}};{marker};Object.defineProperty(window,{NAVIGATION_MARKER:?},{{value:{nonce},enumerable:false,configurable:true}});return {{bound:true,url}};}})())",
+        token = json!(session.token),
+        nonce = json!(nonce),
+        previous = json!(session.url),
+        marker = marker_script(&session.token)
+    )
+}
+
+async fn bind_pending_navigation(
+    id: i64,
+    session: &mut Session,
+    timeout: u64,
+    wait: bool,
+) -> Result<()> {
+    let Some((nonce, started)) = session.pending_navigation.clone() else {
+        return Ok(());
+    };
+    let deadline =
+        (Instant::now() + Duration::from_millis(timeout)).min(started + PENDING_NAVIGATION_LIMIT);
+    let source = safari(&format!(
+        "{}\nset response to do JavaScript {} in targetTab\nif (count of tabs of targetWindow) is not 1 then error \"Safari session layout changed during navigation\"\nreturn response & linefeed & (URL of targetTab)",
+        window_target_script(id),
+        quote(&pending_navigation_js(session, &nonce))
+    ));
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        anyhow::ensure!(
+            !remaining.is_zero(),
+            "Safari navigation is still pending; retry wait or create new_tab"
+        );
+        let value = run(None, &source, remaining.as_millis() as u64).await?;
+        let (response, actual_url) = value
+            .rsplit_once('\n')
+            .context("Safari omitted pending navigation URL receipt")?;
+        let receipt: Value = serde_json::from_str(response)?;
+        if receipt["bound"]
+            .as_bool()
+            .context("Safari omitted navigation ownership receipt")?
+        {
+            anyhow::ensure!(
+                receipt["url"].as_str() == Some(actual_url),
+                "Safari document changed during navigation attestation"
+            );
+            valid_url(actual_url)?;
+            session.url = actual_url.to_owned();
+            session.pending_navigation = None;
+            return Ok(());
+        }
+        anyhow::ensure!(
+            wait,
+            "Safari navigation is still pending; use wait or retry before page actions"
+        );
+        tokio::time::sleep(remaining.min(Duration::from_millis(50))).await;
+    }
+}
+
 async fn create(owner: &str, params: &Value, timeout: u64) -> Result<Value> {
     let url = params
         .get("url")
@@ -254,24 +358,32 @@ async fn create(owner: &str, params: &Value, timeout: u64) -> Result<Value> {
         owner: owner.into(),
         url: bootstrap,
         token: token.clone(),
+        pending_navigation: None,
     };
     let target = target_script(id, &bootstrap_session);
-    let initialize = safari(&format!(
-        "{target}\nset URL of targetTab to {}\ndelay 0.1\n{LOAD_WAIT}\nif (count of tabs of targetWindow) is not 1 then error \"Dedicated Safari window layout changed during navigation\"\ndo JavaScript {} in targetTab\nreturn URL of targetTab",
-        quote(url),
-        quote(&marker_script(&token))
-    ));
+    let wait = params["wait"].as_bool().unwrap_or(true);
+    let pending = (!wait).then(|| (uuid::Uuid::new_v4().to_string(), Instant::now()));
+    let initialize = navigation_script(&target, url, &token, wait);
     match run(None, &initialize, timeout).await {
         Ok(actual_url) => {
             sessions().lock().await.insert(
                 id,
                 Session {
                     owner: owner.into(),
-                    url: actual_url.clone(),
+                    url: if wait {
+                        actual_url.clone()
+                    } else {
+                        bootstrap_session.url
+                    },
                     token,
+                    pending_navigation: pending,
                 },
             );
-            Ok(json!({"tabId":id,"windowId":id,"url":actual_url}))
+            let mut result = json!({"tabId":id,"windowId":id,"url":if wait { actual_url } else { url.to_owned() }});
+            if !wait {
+                result["pending"] = json!(true);
+            }
+            Ok(result)
         }
         Err(error) => {
             // Attest token ownership, not merely URL equality. If permission
@@ -297,6 +409,13 @@ fn owned_session(owned: &HashMap<i64, Session>, owner: &str, id: i64) -> Result<
             "Safari tab handle belongs to another Jcode session; create a dedicated tab for this session"
         );
     }
+    anyhow::ensure!(
+        !session
+            .pending_navigation
+            .as_ref()
+            .is_some_and(|(_, started)| started.elapsed() >= PENDING_NAVIGATION_LIMIT),
+        "Safari pending navigation expired; create new_tab to recover ownership"
+    );
     Ok(session.clone())
 }
 
@@ -357,13 +476,19 @@ pub async fn request_for(owner: &str, action: &str, params: Value) -> Result<Val
     let id = params["tabId"]
         .as_i64()
         .context("Safari requires tab_id from new_tab; existing user tabs cannot be adopted")?;
-    let session = owned_session(&owned, owner, id)?;
+    let mut session = owned_session(&owned, owner, id)?;
     if params
         .get("windowId")
         .and_then(Value::as_i64)
         .is_some_and(|w| w != id)
     {
         bail!("Safari window_id does not match session tab_id");
+    }
+    if session.pending_navigation.is_some() {
+        let wait = action == "waitFor"
+            || (action == "navigate" && params["wait"].as_bool().unwrap_or(true));
+        bind_pending_navigation(id, &mut session, timeout, wait).await?;
+        owned.insert(id, session.clone());
     }
     let target = target_script(id, &session);
     if action == "closeTab" {
@@ -388,11 +513,15 @@ pub async fn request_for(owner: &str, action: &str, params: Value) -> Result<Val
     if action == "navigate" {
         let url = params["url"].as_str().context("url required")?;
         valid_url(url)?;
-        let source = safari(&format!(
-            "{target}\nset URL of targetTab to {}\ndelay 0.1\n{LOAD_WAIT}\nif (count of tabs of targetWindow) is not 1 then error \"Safari session layout changed during navigation; refusing ownership renewal\"\ndo JavaScript {} in targetTab\nreturn URL of targetTab",
-            quote(url),
-            quote(&marker_script(&session.token))
-        ));
+        let wait = params["wait"].as_bool().unwrap_or(true);
+        let source = navigation_script(&target, url, &session.token, wait);
+        if !wait {
+            session.pending_navigation = Some((uuid::Uuid::new_v4().to_string(), Instant::now()));
+            // Retain the authorized transition if this request is cancelled after dispatch.
+            owned.insert(id, session.clone());
+            run(None, &source, timeout).await?;
+            return Ok(json!({"navigated":true,"tabId":id,"windowId":id,"url":url,"pending":true}));
+        }
         let actual_url = run(None, &source, timeout).await?;
         owned.insert(
             id,
@@ -400,6 +529,7 @@ pub async fn request_for(owner: &str, action: &str, params: Value) -> Result<Val
                 owner: session.owner,
                 url: actual_url.clone(),
                 token: session.token,
+                pending_navigation: None,
             },
         );
         return Ok(json!({"navigated":true,"tabId":id,"windowId":id,"url":actual_url}));
@@ -444,6 +574,7 @@ pub async fn request_for(owner: &str, action: &str, params: Value) -> Result<Val
             owner: session.owner,
             url: actual_url.into(),
             token: session.token,
+            pending_navigation: None,
         },
     );
     Ok(result)
@@ -460,7 +591,7 @@ fn action_script(action: &str, params: &Value) -> Result<String> {
 }
 const ACTIONS: &str = r#"
 case 'getContent': {let content=p.format==='html'?document.documentElement.outerHTML:p.format==='title'?document.title:(document.body?.innerText||'');if(p.format==='annotated')content+='\n\n'+items().map(t=>'['+t.selector+'] '+t.tag+' '+t.text).join('\n');result={content,url:location.href,title:document.title};break;}
-case 'getInteractables': result={interactables:items()};break;
+case 'getInteractables': result={elements:items()};break;
 case 'evaluate': result={result:(new Function(p.script))()};break;
 case 'click': {let t=p.selector?e:null;if(p.text&&!p.selector)t=Array.from(document.querySelectorAll('a,button,[role=button]')).find(x=>x.innerText===p.text);if(!t&&p.x!=null&&p.y!=null)t=document.elementFromPoint(p.x,p.y);if(!t)throw Error('Click target not found');t.click();result={clicked:true};break;}
 case 'type': {const t=required();t.focus();const setter=Object.getOwnPropertyDescriptor(t instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value')?.set;if(!setter)throw Error('Type requires an input or textarea');setter.call(t,(p.clear?'':t.value)+p.text);t.dispatchEvent(new Event('input',{bubbles:true}));t.dispatchEvent(new Event('change',{bubbles:true}));if(p.submit)t.form?.requestSubmit();result={typed:true};break;}
@@ -472,6 +603,194 @@ case 'scroll': if(p.selector)required().scrollIntoView();else if(p.scrollTo)wind
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn non_waiting_open_and_navigation_bind_the_new_document_before_page_work() {
+        use std::{cell::RefCell, rc::Rc};
+        let calls = Rc::new(RefCell::new(Vec::<String>::new()));
+        let captured = calls.clone();
+        let mut current_url = "https://slow.example/".to_owned();
+        let stub: ScriptStub = Box::new(move |language, source| {
+            captured.borrow_mut().push(source.to_owned());
+            if language == Some("JavaScript") {
+                return Ok("0".into());
+            }
+            if source.contains("make new document") {
+                let begin = source.find("about:blank#jcode-safari-").unwrap();
+                let bootstrap = source[begin..].split('"').next().unwrap();
+                return Ok(format!("9081\n{bootstrap}"));
+            }
+            if source.contains("set URL of targetTab") {
+                anyhow::ensure!(
+                    !source.contains(LOAD_WAIT),
+                    "non-waiting caller appended the full load loop"
+                );
+                if source.contains("https://second.example/") {
+                    current_url = "https://second.example/".into();
+                }
+                return Ok(current_url.clone());
+            }
+            if source.contains("bound:") {
+                anyhow::ensure!(source.contains("count of tabs of targetWindow"));
+                return Ok(format!(
+                    "{{\"bound\":true,\"url\":{}}}\n{current_url}",
+                    json!(current_url)
+                ));
+            }
+            Ok(format!("{{\"found\":true}}\n{current_url}"))
+        });
+        let result = SCRIPT_STUB
+            .scope(RefCell::new(stub), async {
+                let opened = request_for(
+                    "wait-false-owner",
+                    "newSession",
+                    json!({"url":"https://slow.example/","wait":false}),
+                )
+                .await?;
+                assert_eq!(opened["tabId"], 9081);
+                assert_eq!(opened["pending"], true);
+                assert!(
+                    !calls
+                        .borrow()
+                        .iter()
+                        .any(|source| source.contains(LOAD_WAIT))
+                );
+                let waited = request_for(
+                    "wait-false-owner",
+                    "waitFor",
+                    json!({"tabId":9081,"selector":"#ready","timeoutMs":1000}),
+                )
+                .await?;
+                assert_eq!(waited["found"], true);
+                let moved = request_for(
+                    "wait-false-owner",
+                    "navigate",
+                    json!({"tabId":9081,"url":"https://second.example/","wait":false}),
+                )
+                .await?;
+                assert_eq!(moved["pending"], true);
+                let before = calls.borrow().len();
+                let foreign = request_for("other-owner", "getContent", json!({"tabId":9081}))
+                    .await
+                    .unwrap_err();
+                assert!(foreign.to_string().contains("another Jcode session"));
+                assert_eq!(calls.borrow().len(), before);
+                let waited = request_for(
+                    "wait-false-owner",
+                    "waitFor",
+                    json!({"tabId":9081,"selector":"#ready","timeoutMs":1000}),
+                )
+                .await?;
+                assert_eq!(waited["found"], true);
+                Ok::<_, anyhow::Error>(())
+            })
+            .await;
+        sessions().lock().await.remove(&9081);
+        result.unwrap();
+    }
+
+    #[test]
+    fn only_waiting_navigation_runs_the_bounded_load_loop() {
+        let session = Session {
+            owner: "wait-owner".into(),
+            url: "https://old.example/".into(),
+            token: "token".into(),
+            pending_navigation: None,
+        };
+        let target = target_script(9091, &session);
+        let waiting = navigation_script(&target, "https://next.example/", "token", true);
+        assert!(waiting.contains(LOAD_WAIT));
+        let nowait = navigation_script(&target, "https://next.example/", "token", false);
+        assert!(!nowait.contains(LOAD_WAIT));
+        let after_dispatch = nowait.split_once("set URL of targetTab").unwrap().1;
+        assert!(
+            !after_dispatch.contains("do JavaScript"),
+            "must not mark the previous document"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn pending_document_receipt_rejects_the_old_document_and_recovers_cancelled_binding() {
+        let session = Session {
+            owner: "nonce-owner".into(),
+            url: "https://same.example/".into(),
+            token: "owned-token".into(),
+            pending_navigation: None,
+        };
+        let js = pending_navigation_js(&session, "fresh-navigation-nonce");
+        let source = format!(
+            "var window={{}};var location={{href:'https://same.example/'}};var document={{URL:location.href}};window[{marker}]='owned-token';const js={js};let old=JSON.parse(eval(js));if(old.bound)throw Error('old document was adopted');window={{}};let fresh=JSON.parse(eval(js));if(!fresh.bound||window[{marker}]!=='owned-token')throw Error('new document missing ownership');let retry=JSON.parse(eval(js));if(!retry.bound)throw Error('cancelled binding could not recover');window={{}};window[{marker}]='foreign-token';let refused=false;try{{eval(js)}}catch(e){{refused=String(e).includes('collision')}}if(!refused)throw Error('foreign document marker overwritten');'ok'",
+            marker = json!(MARKER),
+            js = json!(js)
+        );
+        assert_eq!(run(Some("JavaScript"), &source, 1500).await.unwrap(), "ok");
+    }
+
+    #[tokio::test]
+    async fn expired_pending_navigation_is_rejected_before_browser_access() {
+        let id = 9092;
+        sessions().lock().await.insert(
+            id,
+            Session {
+                owner: "expired-owner".into(),
+                url: "https://old.example/".into(),
+                token: "owned-token".into(),
+                pending_navigation: Some((
+                    "nonce".into(),
+                    Instant::now() - Duration::from_secs(31),
+                )),
+            },
+        );
+        let stub: ScriptStub = Box::new(|_, _| anyhow::bail!("unexpected browser access"));
+        let error = SCRIPT_STUB
+            .scope(
+                std::cell::RefCell::new(stub),
+                request_for("expired-owner", "getContent", json!({"tabId":id})),
+            )
+            .await
+            .unwrap_err();
+        sessions().lock().await.remove(&id);
+        assert!(error.to_string().contains("expired"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn pending_navigation_requires_matching_document_and_native_urls_before_page_work() {
+        use std::{cell::RefCell, rc::Rc};
+        let id = 9093;
+        sessions().lock().await.insert(
+            id,
+            Session {
+                owner: "url-owner".into(),
+                url: "https://old.example/".into(),
+                token: "owned-token".into(),
+                pending_navigation: Some(("nonce".into(), Instant::now())),
+            },
+        );
+        let actions = Rc::new(RefCell::new(0));
+        let captured = actions.clone();
+        let stub: ScriptStub = Box::new(move |language, source| {
+            if language == Some("JavaScript") {
+                return Ok("0".into());
+            }
+            *captured.borrow_mut() += 1;
+            anyhow::ensure!(
+                source.contains("bound:"),
+                "unattested page action dispatched"
+            );
+            Ok("{\"bound\":true,\"url\":\"https://document.example/\"}\nhttps://different-native.example/".into())
+        });
+        let error = SCRIPT_STUB
+            .scope(
+                RefCell::new(stub),
+                request_for("url-owner", "getContent", json!({"tabId":id})),
+            )
+            .await
+            .unwrap_err();
+        sessions().lock().await.remove(&id);
+        assert!(error.to_string().contains("document changed"), "{error}");
+        assert_eq!(*actions.borrow(), 1);
+    }
+
     #[test]
     fn readiness_uses_exact_string_not_numeric_rendering() {
         assert!(readiness_probe_response("jcode-safari-ready"));
@@ -488,6 +807,7 @@ mod tests {
                 owner: "owner-regression".into(),
                 url: "https://example.com/".into(),
                 token: "test-only".into(),
+                pending_navigation: None,
             },
         );
         for action in [
@@ -541,6 +861,7 @@ mod tests {
                     owner: "one".into(),
                     url: "https://one.example/".into(),
                     token: "one".into(),
+                    pending_navigation: None,
                 },
             ),
             (
@@ -549,6 +870,7 @@ mod tests {
                     owner: "two".into(),
                     url: "https://two.example/".into(),
                     token: "two".into(),
+                    pending_navigation: None,
                 },
             ),
         ]);
@@ -600,6 +922,7 @@ mod tests {
                 owner: "test-owner".into(),
                 url: "https://example.com/".into(),
                 token: "owned-token".into(),
+                pending_navigation: None,
             },
         );
         assert!(source.contains("window id 123"));
@@ -674,9 +997,16 @@ mod tests {
         assert!(!output.contains("password-sentinel"));
         assert!(!output.contains("otp-sentinel"));
         let output: Value = serde_json::from_str(&output).unwrap();
-        assert_eq!(output["interactables"][0]["text"], "[redacted]");
-        assert_eq!(output["interactables"][1]["text"], "[redacted]");
-        assert_eq!(output["interactables"][2]["text"], "public-name");
+        let expected: Value =
+            serde_json::from_str(include_str!("../testdata/browser_safari_controls.json")).unwrap();
+        assert_eq!(output, expected["filled"]);
+        let empty = format!(
+            "var document={{activeElement:null,querySelectorAll:function(){{return [];}}}};{}",
+            action_script("getInteractables", &json!({})).unwrap()
+        );
+        let output: Value =
+            serde_json::from_str(&run(Some("JavaScript"), &empty, 1500).await.unwrap()).unwrap();
+        assert_eq!(output, expected["empty"]);
     }
 
     #[cfg(target_os = "macos")]
@@ -689,6 +1019,7 @@ mod tests {
                 owner: "test-owner".into(),
                 url: "https://example.com/\"quoted".into(),
                 token: "token".into(),
+                pending_navigation: None,
             },
         );
         let samples = [

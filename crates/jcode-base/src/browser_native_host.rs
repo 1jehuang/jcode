@@ -407,10 +407,11 @@ pub(super) fn native_host_entry_matches_process_evidence(
             .process
             .as_deref()
             .is_some_and(|process| std::path::Path::new(process) == parent_executable)
-        && entry
-            .browser
-            .as_deref()
-            .is_none_or(|browser| BrowserKind::parse(browser) == Some(kind))
+        && entry.browser.as_deref().is_none_or(|browser| {
+            BrowserKind::parse(browser) == Some(kind)
+                || (kind == BrowserKind::Chromium
+                    && BrowserKind::parse(browser) == Some(BrowserKind::Chrome))
+        })
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -823,10 +824,10 @@ pub(super) async fn bridge_ping_info(kind: BrowserKind) -> Result<Option<serde_j
     bridge_ping_info_at_endpoint(kind, endpoint.as_ref()).await
 }
 
-/// Legacy signed Firefox identity inference is runtime-enabled only on macOS,
-/// where endpoint ownership and native process ancestry have been attested.
+/// Normalize ambiguous extension reports only against the unchanged native owner.
+/// Chromium shares Chrome's UA token; legacy Firefox omits its browser field.
 #[cfg(any(target_os = "macos", test))]
-pub(super) fn accept_attested_legacy_firefox_ping(
+pub(super) fn accept_attested_browser_ping(
     info: &mut serde_json::Value,
     kind: BrowserKind,
     before: Option<&NativeHostEndpoint>,
@@ -835,15 +836,19 @@ pub(super) fn accept_attested_legacy_firefox_ping(
     let Some(endpoint) = before else {
         return false;
     };
-    if kind != BrowserKind::Firefox
-        || info.get("browser").is_some()
+    let ambiguous = match kind {
+        BrowserKind::Firefox => info.get("browser").is_none(),
+        BrowserKind::Chromium => info["browser"].as_str() == Some("chrome"),
+        _ => false,
+    };
+    if !ambiguous
         || info["pong"].as_bool() != Some(true)
         || after != Some(endpoint)
-        || !macos_process_is_exact_browser(&endpoint.parent_executable, BrowserKind::Firefox)
+        || !macos_process_is_exact_browser(&endpoint.parent_executable, kind)
     {
         return false;
     }
-    info["browser"] = serde_json::json!("firefox");
+    info["browser"] = serde_json::json!(kind.id());
     info["identity_evidence"] = serde_json::json!("native_host_process");
     info["attested_port"] = serde_json::json!(endpoint.entry.port);
     info["attested_host_pid"] = serde_json::json!(endpoint.entry.pid);
@@ -899,7 +904,7 @@ pub(super) async fn bridge_ping_info_at_endpoint(
                 return Ok(None);
             }
             #[cfg(target_os = "macos")]
-            accept_attested_legacy_firefox_ping(&mut info, kind, endpoint, after.as_ref());
+            accept_attested_browser_ping(&mut info, kind, endpoint, after.as_ref());
             Ok(Some(info))
         }
         Some(output) => {

@@ -760,3 +760,22 @@ fn nested_scroll_uses_container_delta_without_escaping_scope() {
 #[cfg(unix)]
 #[path = "browser_live_1743_tests.rs"]
 mod browser_live_1743_tests;
+
+#[test]
+fn safari_control_contract_uses_the_shared_readable_formatter() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../jcode-base/testdata/browser_safari_controls.json"
+    ))
+    .unwrap();
+    let rendered = format_interactables_result(&fixture["filled"]);
+    assert!(
+        rendered.contains("<input> public-name | selector: #name"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("[redacted]"));
+    assert!(!rendered.starts_with('{'));
+    assert_eq!(
+        format_interactables_result(&fixture["empty"]),
+        "No interactable elements found."
+    );
+}
