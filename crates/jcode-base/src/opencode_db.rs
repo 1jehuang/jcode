@@ -426,12 +426,14 @@ fn load_messages_with(
                      THEN json_extract(p.data, '$.text') ELSE p.data END \
          FROM (SELECT id, time_created, data FROM message \
                WHERE session_id = ?1 \
-                 AND json_extract(data, '$.role') IN ('user', 'assistant') \
+                 AND CASE WHEN json_valid(data) THEN json_extract(data, '$.role') END \
+                     IN ('user', 'assistant') \
                ORDER BY time_created DESC, id DESC LIMIT ?2) m \
          LEFT JOIN part p ON p.message_id = m.id \
-              AND (json_extract(p.data, '$.type') = 'text' \
-                   OR (?3 AND json_extract(p.data, '$.type') IN ('reasoning', 'tool'))) \
-              AND COALESCE(json_extract(p.data, '$.synthetic'), 0) = 0 \
+              AND CASE WHEN json_valid(p.data) THEN \
+                   (json_extract(p.data, '$.type') = 'text' \
+                    OR (?3 AND json_extract(p.data, '$.type') IN ('reasoning', 'tool'))) \
+                   AND COALESCE(json_extract(p.data, '$.synthetic'), 0) = 0 END \
          ORDER BY m.time_created, m.id, p.id",
     )?;
     let mut rows = stmt.query(params![session_id, limit, include_tools])?;

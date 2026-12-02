@@ -379,6 +379,44 @@ fn opencode_db_prefilter_skips_malformed_parts_without_hiding_other_sessions() {
             matched,
             std::collections::HashSet::from(["healthy".to_string(), "mixed".to_string()])
         );
+        for id in matched {
+            let messages = load_search_messages(&path, &id, include_tools)
+                .expect("a malformed neighboring part must not hide valid messages");
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0].text, "needle");
+        }
     }
     assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn opencode_db_preview_skips_malformed_messages_before_applying_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixture_path(&dir);
+    let db = fixture::standard(&path);
+    db.message("ses_main", "msg_bad", "user", 300).text(
+        "ses_main",
+        "msg_bad",
+        "prt_bad",
+        "invalid message",
+    );
+    db.0.execute(
+        "UPDATE message SET data = 'not-json' WHERE id = 'msg_bad'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let before = std::fs::read(&path).unwrap();
+    let messages = load_messages(&path, "ses_main", Some(1))
+        .expect("malformed message metadata must not discard the valid preview");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].id, "msg_b");
+    assert_eq!(messages[0].text, "hi from assistant");
+    for include_tools in [false, true] {
+        let messages = load_search_messages(&path, "ses_main", include_tools).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].text, "hello opencode");
+        assert!(messages[1].text.contains("hi from assistant"));
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }
