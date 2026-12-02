@@ -1050,3 +1050,108 @@ fn reasoning_streaming_state_space_never_panics_or_desyncs() {
         }
     }
 }
+
+#[test]
+fn thinking_display_help_describes_current_mode_accurately() {
+    let mut app = create_test_app();
+    assert!(crate::tui::app::commands::handle_display_settings_command(
+        &mut app,
+        "/thinking-display"
+    ));
+    let last = app
+        .display_messages
+        .last()
+        .expect("help message should be pushed");
+    assert!(
+        last.content.contains("anchored in place while reading"),
+        "expected updated current mode description, got: {}",
+        last.content
+    );
+    assert!(
+        !last.content.contains("collapse it once a tool runs"),
+        "stale current mode description should be removed, got: {}",
+        last.content
+    );
+}
+
+#[test]
+fn apply_reasoning_display_mode_immediately_hides_and_restores_transcript_thinking() {
+    with_reasoning_current_home(|| {
+        let mut app = create_test_app();
+        let sentinel = jcode_tui_markdown::REASONING_SENTINEL;
+
+        // Seed persisted session history with a reasoning trace + answer.
+        app.session.add_message(
+            crate::message::Role::User,
+            vec![crate::message::ContentBlock::Text {
+                text: "hello".to_string(),
+                cache_control: None,
+            }],
+        );
+        app.session.add_message(
+            crate::message::Role::Assistant,
+            vec![
+                crate::message::ContentBlock::ReasoningTrace {
+                    text: "deep thought".to_string(),
+                },
+                crate::message::ContentBlock::Text {
+                    text: "final answer".to_string(),
+                    cache_control: None,
+                },
+            ],
+        );
+
+        // Seed displayed transcript with both standalone reasoning and embedded reasoning.
+        app.push_display_message(DisplayMessage::reasoning(
+            jcode_tui_markdown::reasoning_line_markup("anchored thought"),
+        ));
+        let mut embedded = jcode_tui_markdown::reasoning_line_markup("embedded thought");
+        embedded.push_str("\nfinal answer");
+        app.push_display_message(DisplayMessage::assistant(embedded));
+
+        let version_before = app.display_messages_version;
+        assert!(crate::tui::app::commands::handle_display_settings_command(
+            &mut app,
+            "/thinking-display off"
+        ));
+        assert_ne!(app.display_messages_version, version_before);
+        assert!(
+            app.display_messages
+                .iter()
+                .all(|m| m.effective_role() != "reasoning" && !m.content.contains(sentinel)),
+            "switching to off must immediately hide all displayed thinking: {:?}",
+            app.display_messages
+        );
+        assert!(
+            app.display_messages
+                .iter()
+                .any(|m| m.effective_role() == "assistant" && m.content.contains("final answer")),
+            "normal answer text must be preserved"
+        );
+
+        // Switching to Full re-renders persisted session thinking immediately
+        // and keeps the confirmation system notice at the end.
+        assert!(crate::tui::app::commands::handle_display_settings_command(
+            &mut app,
+            "/thinking-display full"
+        ));
+        assert!(
+            app.display_messages
+                .iter()
+                .any(|m| m.content.contains("deep thought") && m.content.contains(sentinel)),
+            "switching to full must immediately restore persisted thinking: {:?}",
+            app.display_messages
+        );
+        let expected_notice = format!(
+            "Saved thinking display: {}",
+            crate::config::ReasoningDisplayMode::Full.label()
+        );
+        assert!(
+            app.display_messages
+                .last()
+                .is_some_and(|m| m.content.contains(&expected_notice)),
+            "confirmation notice should stay visible after immediate transcript refresh: {:?}",
+            app.display_messages.last()
+        );
+    });
+}
