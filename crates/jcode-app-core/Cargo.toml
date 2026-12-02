@@ -59,8 +59,6 @@ base64 = "0.22"
 sha2 = "0.10"
 rand = "0.9.3"
 url = "2"
-# Local fallback for the open tool when no `jcode companion` is running.
-jcode-desktop-open = { path = "../jcode-desktop-open" }
 jcode-agent-runtime = { path = "../jcode-agent-runtime" }
 jcode-ambient-types = { path = "../jcode-ambient-types" }
 jcode-notify-email = { path = "../jcode-notify-email" }
@@ -104,6 +102,7 @@ jcode-tool-types = { path = "../jcode-tool-types" }
 flate2 = "1"
 tar = "0.4"
 tempfile = "3"
+jcode-serverless = { path = "../jcode-serverless" }
 agentgrep = { git = "https://github.com/1jehuang/agentgrep.git", rev = "ff7ba82913f4c3a1d69062767d7661de7de80e4b" }
 
 [features]
