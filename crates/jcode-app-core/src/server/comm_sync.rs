@@ -247,6 +247,8 @@ pub(super) async fn handle_comm_summary(
         }
     };
 
+    // An unloaded member may have been revived while its snapshot was loading.
+    let agent = sessions.read().await.get(&target_session).cloned();
     let tool_calls = if let Some(agent) = agent {
         // A turn may have started during I/O; never wait for it or replace live state.
         let Ok(agent) = agent.try_lock() else {

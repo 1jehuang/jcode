@@ -454,6 +454,18 @@ async fn idle_live_summary_survives_missing_or_corrupt_persistence() {
     let sessions = sessions(Some(hosted(live).await));
     let members = members();
     let path = crate::session::session_path("summary-fixture").expect("fixture path");
+    for saved in [
+        &path,
+        &crate::session::session_journal_path("summary-fixture").unwrap(),
+    ] {
+        if saved.exists() {
+            std::fs::remove_file(saved).expect("remove constructor-persisted fixture history");
+        }
+    }
+    assert!(
+        Session::load("summary-fixture").is_err(),
+        "missing case must have no readable durable history"
+    );
     for corrupt in [false, true] {
         if corrupt {
             std::fs::create_dir_all(path.parent().unwrap()).expect("session directory");
@@ -510,13 +522,14 @@ fn summary_rechecks_busy_host_after_io_and_releases_the_session_registry() {
         .max_blocking_threads(1)
         .build()
         .unwrap();
-    runtime.block_on(async {
+    for initially_loaded in [false, true] {
+        runtime.block_on(async {
         let mut saved = session();
         read_completed(&mut saved, "saved.txt");
         saved.save().unwrap();
         let agent = hosted(saved).await;
         let extra = hosted(Session::create_with_id("other-host".into(), None, None)).await;
-        let sessions = sessions(Some(agent.clone()));
+        let sessions = sessions(initially_loaded.then(|| agent.clone()));
         let members = members();
         let (unblock, blocked) = std::sync::mpsc::channel::<()>();
         let (entered, ready) = tokio::sync::oneshot::channel();
@@ -542,7 +555,10 @@ fn summary_rechecks_busy_host_after_io_and_releases_the_session_registry() {
         };
         acknowledged.await.unwrap();
         let registration = tokio::time::timeout(Duration::from_secs(1), sessions.register_new("other-host".into(), extra)).await;
-        let busy = agent.lock().await;
+        if !initially_loaded {
+            sessions.register_new("summary-fixture".into(), agent.clone()).await.unwrap();
+        }
+            let busy = agent.lock().await;
         unblock.send(()).unwrap();
         blocker.await.unwrap();
         let response = task.await.unwrap();
@@ -551,4 +567,5 @@ fn summary_rechecks_busy_host_after_io_and_releases_the_session_registry() {
         assert!(registration.unwrap().is_ok());
         assert!(matches!(response, ServerEvent::Error { message, retry_after_secs: Some(1), .. } if message.contains("busy")));
     });
+    }
 }
