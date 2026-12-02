@@ -2,6 +2,44 @@ use super::*;
 use crate::transport::Listener;
 
 #[test]
+fn optional_configuration_env_distinguishes_absence_and_values() {
+    let _lock = crate::storage::lock_test_env();
+    const KEY: &str = "JCODE_TEST_OPTIONAL_RELEASE_CONFIGURATION";
+    let previous = std::env::var_os(KEY);
+    crate::env::remove_var(KEY);
+    let absent = optional_env(KEY);
+    crate::env::set_var(KEY, "configured");
+    let configured = optional_env(KEY);
+    crate::env::set_var(KEY, "");
+    let empty = optional_env(KEY);
+    if let Some(previous) = previous {
+        crate::env::set_var(KEY, previous);
+    } else {
+        crate::env::remove_var(KEY);
+    }
+    assert_eq!(absent, None);
+    assert_eq!(configured.as_deref(), Some("configured"));
+    assert_eq!(empty.as_deref(), Some(""));
+}
+
+#[cfg(unix)]
+#[test]
+fn optional_configuration_env_rejects_invalid_unicode() {
+    use std::os::unix::ffi::OsStringExt;
+    let _lock = crate::storage::lock_test_env();
+    const KEY: &str = "JCODE_TEST_OPTIONAL_RELEASE_UNICODE";
+    let previous = std::env::var_os(KEY);
+    crate::env::set_var(KEY, std::ffi::OsString::from_vec(vec![0xff]));
+    let invalid = optional_env(KEY);
+    if let Some(previous) = previous {
+        crate::env::set_var(KEY, previous);
+    } else {
+        crate::env::remove_var(KEY);
+    }
+    assert_eq!(invalid, None);
+}
+
+#[test]
 fn only_file_controlled_debug_clients_need_parent_lifetime_binding() {
     let _lock = crate::storage::lock_test_env();
     let previous = std::env::var_os("JCODE_DEBUG_CMD_PATH");
@@ -37,6 +75,38 @@ fn auth_doctor_provider_focus_uses_global_provider_when_positional_is_absent() {
         auth_doctor_provider_arg(None, &ProviderChoice::Auto),
         None,
         "auto should keep the default doctor behavior of checking configured providers"
+    );
+}
+
+#[test]
+fn client_initial_model_spec_formats_provider_and_model_for_running_server() {
+    assert_eq!(
+        client_initial_model_spec(
+            &ProviderChoice::Openrouter,
+            Some("thinkingmachines/inkling-2-mini"),
+            None,
+        ),
+        Some("openrouter:thinkingmachines/inkling-2-mini".to_string())
+    );
+    assert_eq!(
+        client_initial_model_spec(&ProviderChoice::Auto, Some("gpt-5.4"), None),
+        Some("gpt-5.4".to_string())
+    );
+    assert_eq!(
+        client_initial_model_spec(
+            &ProviderChoice::Openrouter,
+            Some("openrouter:thinkingmachines/inkling-2-mini"),
+            None,
+        ),
+        Some("openrouter:thinkingmachines/inkling-2-mini".to_string())
+    );
+    assert_eq!(
+        client_initial_model_spec(&ProviderChoice::Auto, Some("my-model"), Some("my-profile")),
+        Some("my-profile:my-model".to_string())
+    );
+    assert_eq!(
+        client_initial_model_spec(&ProviderChoice::Openrouter, None, None),
+        None
     );
 }
 
