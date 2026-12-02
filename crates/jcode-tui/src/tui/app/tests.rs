@@ -85,6 +85,8 @@ include!("tests/slash_command_boundaries.rs");
 include!("tests/prompt_history_cross_session.rs");
 include!("tests/ssh_remote.rs");
 include!("tests/skill_startup.rs");
+#[path = "tests/swarm_navigation_review.rs"]
+mod swarm_navigation_review;
 
 #[test]
 fn kv_cache_signature_ignores_non_transmitted_message_metadata() {
@@ -1886,5 +1888,7 @@ include!("tests/cache_prompt_accounting.rs");
 #[path = "tests_additional_tests.rs"]
 mod additional_materialized_provider_messages_share_payload_and_detach_on_edit;
 
+#[path = "tasks_dialog_ui_tests.rs"]
+mod tasks_dialog_ui;
 #[path = "tests_turn_finalization.rs"]
 mod turn_finalization;

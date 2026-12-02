@@ -498,9 +498,10 @@ pub(crate) fn diagram_pane_visibility_key_label() -> String {
 pub(crate) fn swarm_page_hint() -> String {
     use jcode_tui_core::keybind::alt_chord_lower;
     format!(
-        "Swarm page: {} chat · {} select · {} open · esc",
+        "Swarm page: {} chat · {} select · {} enter · {} window · esc",
         alt_chord_lower("n"),
         alt_chord_lower("↑/↓"),
+        alt_chord_lower("enter"),
         alt_chord_lower("o"),
     )
 }

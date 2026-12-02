@@ -40,6 +40,7 @@ mod cloud_latency;
 mod cloud_status;
 pub(crate) mod color_support;
 mod core;
+pub mod dialog;
 pub(crate) mod fuzzy;
 pub mod herdr;
 mod info_widget_cloud;
@@ -780,6 +781,13 @@ pub trait TuiState {
         None
     }
     /// Running and recently completed background tasks for the session.
+    fn dialog(&self) -> Option<&dialog::Dialog> {
+        None
+    }
+    fn task_pill_selected(&self) -> bool {
+        false
+    }
+
     fn background_task_rows(&self) -> &[BackgroundTaskRow] {
         &[]
     }

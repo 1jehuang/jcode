@@ -597,7 +597,7 @@ impl App {
             && self.queued_commands.is_empty()
     }
 
-    fn has_unsent_handoff_work(&self, accepted_command: Option<&str>) -> bool {
+    pub(super) fn has_unsent_handoff_work(&self, accepted_command: Option<&str>) -> bool {
         !self.unsent_handoff_work(accepted_command).is_empty()
     }
 

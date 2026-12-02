@@ -801,6 +801,8 @@ fn live_status_snapshot(app: &dyn TuiState, elapsed: f32) -> crate::protocol::Sw
 fn status_with_background_tasks(
     foreground: Line<'static>,
     tasks: &[crate::tui::BackgroundTaskRow],
+    agents: &[crate::protocol::SwarmMemberStatus],
+    selected: bool,
     width: usize,
     processing: bool,
 ) -> Line<'static> {
@@ -811,18 +813,28 @@ fn status_with_background_tasks(
         .iter()
         .filter(|task| task.status == BackgroundTaskRowStatus::Running)
         .collect();
-    if running.is_empty() {
+    let Some(caption) = crate::tui::dialog::task_pill(tasks, agents) else {
         return fit(&foreground, width);
-    }
+    };
     let labels = running
         .iter()
-        .map(|task| task.label.split_whitespace().collect::<Vec<_>>().join(" "))
+        .map(|task| crate::tui::dialog::single_line(&task.label))
         .collect::<Vec<_>>()
         .join(" · ");
-    let background = Line::from(Span::styled(
-        format!("bg {}: {}", running.len(), labels),
-        Style::default().fg(ai_color()),
-    ));
+    let marker = if selected { "›" } else { "↓" };
+    let label = if labels.is_empty() {
+        format!("{marker} {caption}")
+    } else {
+        format!("{marker} {caption}: {labels}")
+    };
+    let style = if selected {
+        Style::default()
+            .fg(accent_color())
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(ai_color())
+    };
+    let background = Line::from(Span::styled(label, style));
     // Idle tips must not displace actual work. While processing, reserve space
     // for both activities rather than letting a long foreground intent hide bg.
     if !processing || foreground.width() == 0 || width < 24 {

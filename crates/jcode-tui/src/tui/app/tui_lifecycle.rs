@@ -523,6 +523,9 @@ impl App {
             swarm_enabled: features.swarm,
             debug_force_inline_gallery: false,
             swarm_panel_selected: 0,
+            swarm_navigation: Default::default(),
+            dialog: None,
+            tasks_ui: Default::default(),
             swarm_panel_focused: false,
             swarm_panel_full_page: false,
             diff_mode: display.diff_mode,
@@ -726,6 +729,7 @@ impl App {
             workspace_client: crate::tui::workspace_client::WorkspaceClientState::default(),
             prompt_history_search: None,
             persisted_prompt_history: None,
+            prompt_history_scope: Default::default(),
         };
 
         for notice in app.provider.drain_startup_notices() {
@@ -1056,6 +1060,9 @@ impl App {
             swarm_enabled: features.swarm,
             debug_force_inline_gallery: false,
             swarm_panel_selected: 0,
+            swarm_navigation: Default::default(),
+            dialog: None,
+            tasks_ui: Default::default(),
             swarm_panel_focused: false,
             swarm_panel_full_page: false,
             diff_mode: display.diff_mode,
@@ -1259,6 +1266,7 @@ impl App {
             workspace_client: crate::tui::workspace_client::WorkspaceClientState::default(),
             prompt_history_search: None,
             persisted_prompt_history: None,
+            prompt_history_scope: Default::default(),
         };
 
         for notice in app.provider.drain_startup_notices() {
