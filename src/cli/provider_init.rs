@@ -748,7 +748,7 @@ async fn detect_auto_provider_flags() -> AutoProviderAvailability {
         has_claude: auth_status.anthropic.has_oauth || auth_status.anthropic.has_api_key,
         has_openai: auth_status.openai_has_oauth || auth_status.openai_has_api_key,
         has_copilot: auth_status.copilot_has_api_token,
-        has_antigravity: auth::antigravity::load_tokens().is_ok(),
+        has_antigravity: auth::antigravity::official_cli_available(),
         has_gemini: auth_status.gemini == auth::AuthState::Available,
         has_cursor: auth_status.cursor == auth::AuthState::Available,
         has_openrouter: auth_status.openrouter == auth::AuthState::Available,
@@ -1178,20 +1178,10 @@ fn maybe_enable_gemini_auth_for_auto(has_other_provider: bool) -> Result<bool> {
 }
 
 fn ensure_antigravity_auth_allowed_for_explicit_choice() -> Result<()> {
-    if auth::antigravity::load_tokens().is_ok() {
-        return Ok(());
-    }
-
-    if maybe_prompt_for_generic_oauth_source(
-        "Antigravity",
-        auth::external::preferred_unconsented_antigravity_oauth_source(),
-        "jcode login --provider antigravity",
-        false,
-        || auth::antigravity::load_tokens().is_ok(),
-    )? {
-        return Ok(());
-    }
-
+    anyhow::ensure!(
+        auth::antigravity::official_cli_available(),
+        "Official Antigravity CLI not found. Install `agy` or set JCODE_ANTIGRAVITY_CLI, then run `jcode login --provider antigravity`."
+    );
     Ok(())
 }
 
@@ -1484,6 +1474,14 @@ pub async fn init_provider_for_serve(
     choice: &ProviderChoice,
     model: Option<&str>,
 ) -> Result<Arc<dyn provider::Provider>> {
+    if std::env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+    {
+        return Ok(Arc::new(
+            crate::serverless_client::ServerlessGatewayProvider::from_env()?,
+        ));
+    }
     init_provider_with_options(choice, model, true, false, true).await
 }
 
