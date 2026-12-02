@@ -42,6 +42,7 @@ pub(in crate::tui) fn calculate_placements_with_cloud_reflow(
     });
     let preserves = resident.visible.iter().all(|old| {
         old.kind == WidgetKind::CloudDirectories
+            || (fits && is_overview_mergeable(old.kind))
             || fresh.visible.iter().any(|new| new.kind == old.kind)
     });
     if fits && preserves { fresh } else { resident }
