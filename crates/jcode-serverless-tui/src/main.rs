@@ -3,9 +3,10 @@
 //! Mirrors `jr-ops-tui` and `jcode-telemetry-dashboard` in layout, keybindings,
 //! rounded panels, tabbed titles, and `jcode-tui-style` palette.
 
+mod runtime;
 mod widgets;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -122,14 +123,30 @@ pub struct AwsHostStatus {
 }
 
 pub fn fetch_aws_host() -> AwsHostStatus {
-    let region = std::process::Command::new("aws")
+    let configured_region = std::process::Command::new("aws")
         .args(["configure", "get", "region"])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "us-east-1".to_string());
+        .output();
+    let region = match configured_region {
+        Ok(output) if output.status.success() => match String::from_utf8(output.stdout) {
+            Ok(region) if !region.trim().is_empty() => region.trim().to_string(),
+            Ok(_) => "us-east-1".to_string(),
+            Err(error) => {
+                eprintln!("invalid AWS region output, using us-east-1: {error}");
+                "us-east-1".to_string()
+            }
+        },
+        Ok(output) => {
+            eprintln!(
+                "AWS region lookup failed ({}), using us-east-1",
+                output.status
+            );
+            "us-east-1".to_string()
+        }
+        Err(error) => {
+            eprintln!("AWS region lookup unavailable, using us-east-1: {error}");
+            "us-east-1".to_string()
+        }
+    };
 
     let out = match std::process::Command::new("aws")
         .args(["ec2", "describe-instances", "--output", "json"])
@@ -337,33 +354,37 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
                 detail: "/home/jeremy/jcode".to_string(),
             },
         ],
-        vault: vec![
-            VaultTenantSummary {
-                tenant_id: "jeremy".to_string(),
-                providers: vec!["anthropic".to_string(), "openai".to_string()],
-            },
-        ],
+        vault: vec![VaultTenantSummary {
+            tenant_id: "jeremy".to_string(),
+            providers: vec!["anthropic".to_string(), "openai".to_string()],
+        }],
     }
 }
 
-pub fn load_admin_token() -> Option<String> {
-    if let Ok(tok) = std::env::var("JCODE_ADMIN_TOKEN")
-        && !tok.trim().is_empty()
-    {
-        return Some(tok.trim().to_string());
+pub fn load_admin_token() -> Result<Option<String>> {
+    match std::env::var("JCODE_ADMIN_TOKEN") {
+        Ok(tok) if !tok.trim().is_empty() => return Ok(Some(tok.trim().to_string())),
+        Ok(_) | Err(std::env::VarError::NotPresent) => {}
+        Err(error) => return Err(error).context("read JCODE_ADMIN_TOKEN"),
     }
-    let home = std::env::var("HOME").ok()?;
+    let Some(home) = std::env::var_os("HOME") else {
+        return Ok(None);
+    };
     let env_path = std::path::PathBuf::from(home).join(".config/jcode/serverless-admin.env");
-    let raw = std::fs::read_to_string(env_path).ok()?;
+    let raw = match std::fs::read_to_string(&env_path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("read {}", env_path.display())),
+    };
     for line in raw.lines() {
         if let Some(rest) = line.trim().strip_prefix("JCODE_ADMIN_TOKEN=") {
             let val = rest.trim().trim_matches('"').trim_matches('\'');
             if !val.is_empty() {
-                return Some(val.to_string());
+                return Ok(Some(val.to_string()));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<GatewayStatusSnapshot> {
@@ -952,10 +973,10 @@ pub fn draw(frame: &mut Frame, view: &View, state: &DashboardState) {
     render_footer(frame, root[2], view);
 }
 
-pub fn dump(view: &View, state: &DashboardState, width: u16, height: u16) -> String {
+pub fn dump(view: &View, state: &DashboardState, width: u16, height: u16) -> Result<String> {
     let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| draw(f, view, state)).unwrap();
+    let mut terminal = Terminal::new(backend)?;
+    terminal.draw(|f| draw(f, view, state))?;
     let buf = terminal.backend().buffer();
     let mut out = String::new();
     for y in 0..height {
@@ -964,123 +985,11 @@ pub fn dump(view: &View, state: &DashboardState, width: u16, height: u16) -> Str
         }
         out.push('\n');
     }
-    out
+    Ok(out)
 }
 
 fn main() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("{HELP}");
-        return Ok(());
-    }
-    let value = |flag: &str| {
-        args.iter()
-            .position(|a| a == flag)
-            .and_then(|i| args.get(i + 1).cloned())
-    };
-    let demo = args.iter().any(|a| a == "--demo");
-    let dump_mode = args.iter().any(|a| a == "--dump");
-    let gateway_url = value("--gateway").unwrap_or_else(|| "http://127.0.0.1:8788".to_string());
-    let admin_token = value("--admin-token").or_else(load_admin_token);
-
-    let state = DashboardState {
-        gateway_url: gateway_url.clone(),
-        demo,
-        snapshot: if demo {
-            Some(demo_snapshot())
-        } else {
-            fetch_status(&gateway_url, admin_token.as_deref()).ok()
-        },
-        aws_host: None,
-        last_error: None,
-        last_fetch_unix_s: now_unix_s(),
-        poll_count: 1,
-    };
-
-    let mut view = View::default();
-
-    if dump_mode {
-        let mut dump_state = state;
-        dump_state.aws_host = Some(fetch_aws_host());
-        let (w, h) = value("--dump")
-            .and_then(|s| {
-                let (w, h) = s.split_once('x')?;
-                Some((w.parse().ok()?, h.parse().ok()?))
-            })
-            .unwrap_or((120, 34));
-        print!("{}", dump(&view, &dump_state, w, h));
-        return Ok(());
-    }
-
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        eprintln!("jcode-serverless-tui: interactive mode needs a terminal. Use --dump for plain text.");
-        std::process::exit(2);
-    }
-
-    let shared = Arc::new(Mutex::new(state));
-    let (refresh_tx, refresh_rx) = std::sync::mpsc::channel::<()>();
-
-    // Background 1s real-time gateway poller + 15s AWS EC2 host poller.
-    {
-        let shared = Arc::clone(&shared);
-        let url = gateway_url.clone();
-        let admin_token = admin_token.clone();
-        std::thread::spawn(move || {
-            let mut last_aws = Instant::now() - Duration::from_secs(60);
-            loop {
-                if !demo {
-                    match fetch_status(&url, admin_token.as_deref()) {
-                        Ok(snap) => {
-                            let mut s = shared.lock().unwrap();
-                            s.snapshot = Some(snap);
-                            s.last_error = None;
-                            s.last_fetch_unix_s = now_unix_s();
-                            s.poll_count = s.poll_count.wrapping_add(1);
-                        }
-                        Err(err) => {
-                            let mut s = shared.lock().unwrap();
-                            s.last_error = Some(err.to_string());
-                            s.last_fetch_unix_s = now_unix_s();
-                            s.poll_count = s.poll_count.wrapping_add(1);
-                        }
-                    }
-                }
-                if last_aws.elapsed() >= Duration::from_secs(15) {
-                    let host = fetch_aws_host();
-                    shared.lock().unwrap().aws_host = Some(host);
-                    last_aws = Instant::now();
-                }
-                let _ = refresh_rx.recv_timeout(Duration::from_secs(1));
-            }
-        });
-    }
-
-    enable_raw_mode()?;
-    let mut stdout = std::io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
-    let backend = ratatui::backend::CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
-
-    loop {
-        let snap = shared.lock().unwrap().clone();
-        terminal.draw(|f| draw(f, &view, &snap))?;
-        let mut do_refresh = false;
-        if event::poll(Duration::from_millis(150))?
-            && let Event::Key(k) = event::read()?
-            && k.kind == KeyEventKind::Press
-            && !view.on_key(k.code, k.modifiers, &mut do_refresh)
-        {
-            break;
-        }
-        if do_refresh {
-            let _ = refresh_tx.send(());
-        }
-    }
-
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
-    Ok(())
+    runtime::run()
 }
 
 #[cfg(test)]
@@ -1109,7 +1018,7 @@ mod tests {
         };
         let view = View::default();
 
-        let wide = dump(&view, &state, 120, 34);
+        let wide = dump(&view, &state, 120, 34).unwrap();
         assert!(wide.contains("Jcode Serverless Runtime"));
         assert!(wide.contains("Workers"));
         assert!(wide.contains("Turns"));
@@ -1118,7 +1027,7 @@ mod tests {
         assert_eq!(wide.lines().count(), 34);
 
         // Narrow terminal: must still render exact line count with zero wrapping panics.
-        let narrow = dump(&view, &state, 60, 24);
+        let narrow = dump(&view, &state, 60, 24).unwrap();
         assert_eq!(narrow.lines().count(), 24);
     }
 }

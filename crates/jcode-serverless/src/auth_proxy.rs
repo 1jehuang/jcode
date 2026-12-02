@@ -159,7 +159,9 @@ impl AuthProxyServer {
                 let signer = signer.clone();
                 let vault = vault.clone();
                 tokio::spawn(async move {
-                    let _ = handle_connection(stream, upstream_addr, signer, vault).await;
+                    if let Err(error) = handle_connection(stream, upstream_addr, signer, vault).await {
+                        eprintln!("auth proxy connection failed: {error:#}");
+                    }
                 });
             }
         });

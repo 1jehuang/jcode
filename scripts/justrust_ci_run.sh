@@ -25,6 +25,9 @@ if [[ "${JUSTRUST_CI_DISABLE:-0}" != "1" ]] && [[ -n "${JCODE_API_KEY:-}" ]] && 
   # Large workspace rustc units exceed 5 GiB each. Serialize CI compilers
   # rather than letting hosted core-count defaults exhaust the memory slot.
   export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
+  # Concurrent CI jobs share the same checkout path on hosted machines.
+  # A daemon-private source tree prevents another job's sync replacing it.
+  export JUSTRUST_HOSTED_MIRROR_ISOLATION=1
   exec justrust "$subcmd" --remote "${extra[@]}" "$@"
 fi
 

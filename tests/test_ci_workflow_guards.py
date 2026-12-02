@@ -85,9 +85,19 @@ class WorkflowGuardTests(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         self.assertNotRegex(workflow, r'(?m)^\s+if: .*secrets\.')
         self.assertIn("JCODE_CI_HAS_JUSTRUST: ${{ secrets.JUSTRUST_API_KEY != '' }}", workflow)
-        self.assertEqual(workflow.count("if: ${{ env.JCODE_CI_HAS_JUSTRUST == 'true' }}"), 2)
-        self.assertIn("if: ${{ env.JCODE_CI_HAS_JUSTRUST != 'true' }}", workflow)
+        self.assertEqual(workflow.count("if: ${{ env.JCODE_CI_HAS_JUSTRUST == 'true' }}"), 1)
+        self.assertIn("if: ${{ runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST == 'true' }}", workflow)
+        self.assertIn("if: ${{ runner.os == 'macOS' || env.JCODE_CI_HAS_JUSTRUST != 'true' }}", workflow)
         self.assertIn("if: runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST != 'true'", workflow)
+
+    def test_macos_tests_run_on_native_runner_even_without_hosted_credentials(self):
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        build = workflow.split('\n  build:\n', 1)[1].split('\n  windows-build-test:', 1)[0]
+        self.assertIn('runs-on: ${{ matrix.os }}', build)
+        self.assertIn("JUSTRUST_CI_DISABLE: ${{ matrix.os == 'macos-latest' && '1' || '0' }}", build)
+        for cohort in ('Compile library and binary tests', 'Run stdin-forwarding cohort',
+                       'Run provider matrix tests', 'Run e2e tests'):
+            self.assertIn(f'- name: {cohort}', build)
 
     def test_exact_source_ci_can_be_manually_retried_after_bot_push(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
