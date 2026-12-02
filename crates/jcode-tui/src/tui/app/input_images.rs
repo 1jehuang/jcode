@@ -42,6 +42,7 @@ pub(super) fn take_prepared_input(app: &mut App) -> super::input::PreparedInput 
 }
 
 pub(super) fn attach_image(app: &mut App, media_type: String, base64_data: String) {
+    app.cancel_prompt_history_search();
     let size_kb = base64_data.len() / 1024;
     app.ensure_input_image_markers();
     app.remember_input_undo_state();

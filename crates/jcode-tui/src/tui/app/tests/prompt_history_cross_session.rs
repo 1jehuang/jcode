@@ -408,3 +408,67 @@ fn history_search_reload_preserves_original_attachment_draft() {
         }
     });
 }
+
+#[test]
+fn history_search_incoming_image_keeps_original_draft_and_payloads() {
+    for query in ["", "saved", "zzzz-no-match"] {
+        let mut app = create_test_app();
+        app.persisted_prompt_history = Some(vec!["saved prompt with literal [image 1]".into()]);
+        app.input = "draft 🦀 [image 1] ".into();
+        app.cursor_pos = app.input.len();
+        super::input_images::attach_image(&mut app, "image/png".into(), "aGVsbG8=".into());
+        super::input::handle_text_paste(&mut app, "one\ntwo\nthree\nfour\nfive\nsix".into());
+        app.cursor_pos = "draft 🦀".len();
+        let original = app.input_draft_snapshot();
+        let mut expected = create_test_app();
+        expected.restore_input_draft(original.clone());
+        super::input_images::attach_image(&mut expected, "image/png".into(), "bmV3LWltYWdl".into());
+        app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL)
+            .unwrap();
+        for ch in query.chars() {
+            app.handle_key(KeyCode::Char(ch), KeyModifiers::NONE)
+                .unwrap();
+        }
+        let preview = app.input_draft_snapshot();
+        assert!(
+            !app.handle_clipboard_paste_completed(crate::bus::ClipboardPasteCompleted {
+                session_id: "another-session".into(),
+                kind: crate::bus::ClipboardPasteKind::Smart,
+                content: crate::bus::ClipboardPasteContent::Image {
+                    media_type: "image/png".into(),
+                    base64_data: "stale-image".into(),
+                },
+            })
+        );
+        assert!(app.prompt_history_search.is_some());
+        assert_eq!(
+            app.input_draft_snapshot(),
+            preview,
+            "stale delivery mutated search"
+        );
+        assert!(
+            app.handle_clipboard_paste_completed(crate::bus::ClipboardPasteCompleted {
+                session_id: app.session.id.clone(),
+                kind: crate::bus::ClipboardPasteKind::Smart,
+                content: crate::bus::ClipboardPasteContent::Image {
+                    media_type: "image/png".into(),
+                    base64_data: "bmV3LWltYWdl".into(),
+                },
+            })
+        );
+        if app.prompt_history_search.is_some() {
+            app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        }
+        assert_eq!(
+            app.input_draft_snapshot(),
+            expected.input_draft_snapshot(),
+            "incoming image was lost or attached to the history preview for query {query:?}"
+        );
+        app.undo_input_change();
+        assert_eq!(
+            app.input_draft_snapshot(),
+            original,
+            "undo must retain the original draft"
+        );
+    }
+}
