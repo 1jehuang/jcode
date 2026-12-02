@@ -452,7 +452,7 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
         current_short, latest_sha
     ));
 
-    if has_cargo() {
+    if main_source_build_allowed() {
         let repo_dir = source_build_repo_dir()?;
         let repo_exists = repo_dir.join(".git").exists();
         let has_previous_build = build::release_binary_path(&repo_dir).exists();
@@ -659,7 +659,7 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
     ));
 
     // Try to build from source
-    if has_cargo() {
+    if main_source_build_allowed() {
         crate::logging::info("Main channel: cargo found, attempting build from source");
         match install_main_source_update_blocking(&latest_sha) {
             Ok(_) => {
@@ -671,7 +671,9 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
             }
         }
     } else {
-        crate::logging::info("Main channel: cargo not found, falling back to latest release");
+        crate::logging::info(
+            "Main channel: source build unavailable (no cargo or Termux), falling back to latest release",
+        );
     }
 
     // Fallback: newest installable stable release, if any.
@@ -680,6 +682,23 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
     }
 
     Ok(None)
+}
+
+/// Main-channel source builds need cargo and a machine that can reasonably
+/// compile jcode. Termux phones have cargo but a full build takes far too
+/// long, so they use the prebuilt linux-aarch64 release instead.
+fn main_source_build_allowed() -> bool {
+    !running_on_termux() && has_cargo()
+}
+
+fn running_on_termux() -> bool {
+    let termux_version = std::env::var("TERMUX_VERSION").ok();
+    let prefix = std::env::var("PREFIX").ok();
+    is_termux_env(
+        termux_version.as_deref(),
+        prefix.as_deref(),
+        Path::new(TERMUX_PREFIX).is_dir(),
+    )
 }
 
 /// Check if cargo is available on the system
@@ -1155,13 +1174,7 @@ fn termux_glibc_interpreter(os: &str, arch: &str) -> Option<String> {
 }
 
 fn patch_termux_interpreter_if_needed(binary: &Path) -> Result<()> {
-    let termux_version = std::env::var("TERMUX_VERSION").ok();
-    let prefix = std::env::var("PREFIX").ok();
-    if !is_termux_env(
-        termux_version.as_deref(),
-        prefix.as_deref(),
-        Path::new(TERMUX_PREFIX).is_dir(),
-    ) {
+    if !running_on_termux() {
         return Ok(());
     }
     let Some(interpreter) = termux_glibc_interpreter(std::env::consts::OS, std::env::consts::ARCH)
