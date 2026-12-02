@@ -218,32 +218,92 @@ pub(super) async fn handle_comm_summary(
     }
 
     let limit = limit.unwrap_or(10);
-    let agent_sessions = sessions.read().await;
-    if let Some(agent) = agent_sessions.get(&target_session) {
-        let tool_calls = if let Ok(agent) = agent.try_lock() {
-            agent.get_tool_call_summaries(limit)
-        } else {
-            let _ = client_event_tx.send(ServerEvent::Error {
-                id,
-                message: format!(
-                    "Session '{}' is busy; try summary again shortly",
-                    target_session
-                ),
-                retry_after_secs: Some(1),
-            });
+    // Release the registry before disk I/O; busy hosted Agents must stay busy.
+    let agent = sessions.read().await.get(&target_session).cloned();
+    if agent
+        .as_ref()
+        .is_some_and(|agent| agent.try_lock().is_err())
+    {
+        send_summary_busy(id, &target_session, client_event_tx);
+        return;
+    }
+
+    let saved_id = target_session.clone();
+    let durable =
+        tokio::task::spawn_blocking(move || crate::session::Session::load(&saved_id)).await;
+    let durable = match durable {
+        Ok(Ok(session)) if session.id == target_session => Some(session),
+        Ok(Ok(_)) => {
+            crate::logging::warn("Summary snapshot identity does not match the requested session");
+            None
+        }
+        Ok(Err(error)) => {
+            crate::logging::debug(&format!("Cannot load summary snapshot: {error}"));
+            None
+        }
+        Err(error) => {
+            crate::logging::warn(&format!("Summary loader failed: {error}"));
+            None
+        }
+    };
+
+    let tool_calls = if let Some(agent) = agent {
+        // A turn may have started during I/O; never wait for it or replace live state.
+        let Ok(agent) = agent.try_lock() else {
+            send_summary_busy(id, &target_session, client_event_tx);
             return;
         };
-        let _ = client_event_tx.send(ServerEvent::CommSummaryResponse {
-            id,
-            session_id: target_session,
-            tool_calls,
-        });
+        let live = agent.session_for_split();
+        match durable.as_ref() {
+            Some(saved)
+                if saved.updated_at > live.updated_at
+                    // Journal replay can retain newer messages under the resident timestamp.
+                    || (saved.updated_at == live.updated_at
+                        && saved.messages.len() > live.messages.len()
+                        && live.messages.iter().zip(&saved.messages).all(|(live, saved)| {
+                            live.id == saved.id
+                        })) =>
+            {
+                crate::session::summarize_tool_calls(saved, limit)
+            }
+            _ => agent.get_tool_call_summaries(limit),
+        }
+    } else if let Some(saved) = durable.as_ref() {
+        crate::session::summarize_tool_calls(saved, limit)
     } else {
-        let _ = client_event_tx.send(ServerEvent::CommSummaryResponse {
+        // Unavailable persistence must neither look empty nor leak snapshot contents.
+        if let Err(error) = client_event_tx.send(ServerEvent::Error {
             id,
-            session_id: target_session,
-            tool_calls: Vec::new(),
-        });
+            message: format!("Session '{}' summary is unavailable", target_session),
+            retry_after_secs: None,
+        }) {
+            crate::logging::debug(&format!("Summary receiver closed: {error}"));
+        }
+        return;
+    };
+    if let Err(error) = client_event_tx.send(ServerEvent::CommSummaryResponse {
+        id,
+        session_id: target_session,
+        tool_calls,
+    }) {
+        crate::logging::debug(&format!("Summary receiver closed: {error}"));
+    }
+}
+
+fn send_summary_busy(
+    id: u64,
+    target_session: &str,
+    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
+) {
+    if let Err(error) = client_event_tx.send(ServerEvent::Error {
+        id,
+        message: format!(
+            "Session '{}' is busy; try summary again shortly",
+            target_session
+        ),
+        retry_after_secs: Some(1),
+    }) {
+        crate::logging::debug(&format!("Summary receiver closed: {error}"));
     }
 }
 
@@ -506,3 +566,7 @@ pub(super) async fn handle_comm_resync_plan(
         });
     }
 }
+
+#[cfg(test)]
+#[path = "comm_sync_summary_tests.rs"]
+mod summary_tests;
