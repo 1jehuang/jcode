@@ -1,7 +1,6 @@
 use super::*;
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::Ordering;
 
 impl BackgroundTaskManager {
     /// Attach the first detached shell's output while its adopting task is running.
@@ -12,11 +11,11 @@ impl BackgroundTaskManager {
         );
         let current = self.tasks.read().await.get(task_id).map(|task| {
             (
-                Arc::clone(&task.output_linked),
+                Arc::clone(&task.output_source),
                 task.started_at_rfc3339.clone(),
             )
         });
-        let Some((linked, started)) = current else {
+        let Some((output_source, started)) = current else {
             return Ok(());
         };
         let guard = Arc::new(self.progress_updates.clone().lock_owned().await);
@@ -29,7 +28,10 @@ impl BackgroundTaskManager {
             let status: TaskStatusFile = crate::storage::read_json(&status_path)?;
             if status.status != BackgroundTaskStatus::Running
                 || status.started_at != started
-                || linked.load(Ordering::SeqCst)
+                || output_source
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some()
             {
                 return Ok(());
             }
@@ -37,7 +39,9 @@ impl BackgroundTaskManager {
                 let file = link_replacement(&source)?;
                 persist(file, &target)?;
             }
-            linked.store(true, Ordering::SeqCst);
+            *output_source
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(source);
             Ok(())
         })
         .await?

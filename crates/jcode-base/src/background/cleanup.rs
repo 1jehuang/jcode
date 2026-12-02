@@ -92,6 +92,18 @@ impl BackgroundTaskManager {
                     continue;
                 }
 
+                // A handed-off shell still reads this source when it finishes.
+                let _guard = self.progress_updates.lock().await;
+                if self.tasks.read().await.values().any(|task| {
+                    task.output_source
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .as_ref()
+                        .is_some_and(|source| source == &path)
+                }) {
+                    result.skipped_running_files += 1;
+                    continue;
+                }
                 result.matched_files += 1;
                 if !dry_run {
                     fs::remove_file(&path).await?;

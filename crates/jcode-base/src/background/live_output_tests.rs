@@ -24,6 +24,13 @@ async fn first_live_source_is_stable_and_late_attachment_cannot_replace_the_resu
         .unwrap();
     std::fs::write(&first, "first-live").unwrap();
     assert_eq!(manager.output(&task.task_id).await.unwrap(), "first-live");
+    let preview = manager
+        .cleanup_filtered(0, &std::collections::HashSet::new(), true)
+        .await
+        .unwrap();
+    assert!(preview.skipped_running_files >= 2);
+    manager.cleanup(0).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "first-live");
     release.send(()).unwrap();
     manager
         .wait(&task.task_id, std::time::Duration::from_secs(5), false)
@@ -35,6 +42,8 @@ async fn first_live_source_is_stable_and_late_attachment_cannot_replace_the_resu
         .unwrap();
     std::fs::write(&first, "late-write").unwrap();
     assert_eq!(manager.output(&task.task_id).await.unwrap(), "final-result");
+    manager.cleanup(0).await.unwrap();
+    assert!(!first.exists(), "completed task retained its live source");
 }
 
 #[cfg(unix)]

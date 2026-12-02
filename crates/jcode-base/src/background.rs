@@ -618,7 +618,7 @@ impl BackgroundTaskManager {
             started_at,
             started_at_rfc3339,
             delivery_flags: delivery_flags_tx,
-            output_linked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            output_source: Arc::default(),
             handle,
         };
 
@@ -859,7 +859,7 @@ impl BackgroundTaskManager {
             started_at,
             started_at_rfc3339,
             delivery_flags: delivery_flags_tx,
-            output_linked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            output_source: Arc::default(),
             handle: wrapper_handle,
         };
 

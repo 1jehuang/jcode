@@ -46,6 +46,15 @@ async fn handed_off_detached_shell_keeps_its_output_file_live() {
         }
     })
     .await;
+    let cleanup_live = if live.is_ok() {
+        crate::background::global().cleanup(0).await.unwrap();
+        tokio::fs::read_to_string(&path)
+            .await
+            .unwrap()
+            .contains("first-output")
+    } else {
+        false
+    };
     // Release before asserting, so the failing control never strands a shell.
     tokio::fs::write(&release, "go").await.unwrap();
     let finished = crate::background::global()
@@ -56,6 +65,7 @@ async fn handed_off_detached_shell_keeps_its_output_file_live() {
         live.is_ok(),
         "adopted output stays empty while the shell is still running"
     );
+    assert!(cleanup_live, "cleanup removed running output");
     assert_eq!(
         finished.task.status,
         crate::bus::BackgroundTaskStatus::Completed
