@@ -1452,15 +1452,19 @@ fn append_session_results(
         return;
     }
 
+    let todo_title = crate::todo::load_session_title(&session.id);
+    let display_title = jcode_session_display_title(session, todo_title.as_deref());
+
     if role_filter_allows_metadata(options)
         && session_datetime_matches(session.updated_at, options.after, options.before)
-        && let Some(match_score) = score_message_match(&metadata_text(session), query)
+        && let Some(match_score) =
+            score_message_match(&metadata_text(session, display_title.as_deref()), query)
     {
         results.push(SearchResult {
             source: "jcode".to_string(),
             session_id: session.id.clone(),
             short_name: session.short_name.clone(),
-            title: session.display_title().map(ToOwned::to_owned),
+            title: display_title.clone(),
             working_dir: session.working_dir.clone(),
             provider_key: session.provider_key.clone(),
             model: session.model.clone(),
@@ -1511,7 +1515,7 @@ fn append_session_results(
             source: "jcode".to_string(),
             session_id: session.id.clone(),
             short_name: session.short_name.clone(),
-            title: session.display_title().map(ToOwned::to_owned),
+            title: display_title.clone(),
             working_dir: session.working_dir.clone(),
             provider_key: session.provider_key.clone(),
             model: session.model.clone(),
@@ -1530,7 +1534,24 @@ fn append_session_results(
     }
 }
 
-fn metadata_text(session: &Session) -> String {
+fn jcode_session_display_title(session: &Session, todo_title: Option<&str>) -> Option<String> {
+    fn non_empty(value: Option<&str>) -> Option<&str> {
+        value.map(str::trim).filter(|value| !value.is_empty())
+    }
+
+    non_empty(session.custom_title.as_deref())
+        .or_else(|| {
+            session
+                .saved
+                .then(|| non_empty(session.save_label.as_deref()))
+                .flatten()
+        })
+        .or_else(|| non_empty(todo_title))
+        .or_else(|| non_empty(session.title.as_deref()))
+        .map(ToOwned::to_owned)
+}
+
+fn metadata_text(session: &Session, display_title: Option<&str>) -> String {
     let mut fields = vec![
         format!("Session ID: {}", session.id),
         format!("Updated: {}", format_datetime(session.updated_at)),
@@ -1540,12 +1561,11 @@ fn metadata_text(session: &Session) -> String {
     if let Some(short_name) = &session.short_name {
         fields.push(format!("Short name: {short_name}"));
     }
-    if let Some(title) = session.display_title() {
+    if let Some(title) = display_title {
         fields.push(format!("Title: {title}"));
     }
     if let Some(generated_title) = &session.title
-        && session.custom_title.is_some()
-        && Some(generated_title.as_str()) != session.display_title()
+        && Some(generated_title.as_str()) != display_title
     {
         fields.push(format!("Generated title: {generated_title}"));
     }
@@ -1745,36 +1765,9 @@ fn role_label(msg: &StoredMessage) -> &'static str {
     }
 }
 
-fn compare_results(a: &SearchResult, b: &SearchResult) -> std::cmp::Ordering {
-    b.score
-        .partial_cmp(&a.score)
-        .unwrap_or(std::cmp::Ordering::Equal)
-        .then_with(|| b.updated_at.cmp(&a.updated_at))
-        .then_with(|| a.session_id.cmp(&b.session_id))
-        .then_with(|| a.message_index.cmp(&b.message_index))
-}
-
-fn group_and_limit_results(
-    results: Vec<SearchResult>,
-    options: &SearchOptions,
-) -> Vec<SearchResult> {
-    let mut grouped = Vec::new();
-    let mut per_session: HashMap<String, usize> = HashMap::new();
-
-    for result in results {
-        let count = per_session.entry(result.session_id.clone()).or_default();
-        if *count >= options.max_per_session {
-            continue;
-        }
-        *count += 1;
-        grouped.push(result);
-        if grouped.len() >= options.limit {
-            break;
-        }
-    }
-
-    grouped
-}
+#[path = "session_search_grouping.rs"]
+mod session_search_grouping;
+use session_search_grouping::{compare_results, group_and_limit_results};
 
 fn render_options(options: &SearchOptions) -> SessionSearchRenderOptions {
     SessionSearchRenderOptions {
