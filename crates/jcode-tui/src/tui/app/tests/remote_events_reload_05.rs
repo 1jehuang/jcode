@@ -633,6 +633,7 @@ fn ownership_gate_rechecks_actual_gap_changes_and_respects_budget() {
 #[test]
 fn scheduling_and_remote_done_accept_documented_stops_and_requested_only_results() {
     with_temp_jcode_home(|| {
+        write_test_config("[features]\ntodo_gate_digest = true\n");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         for remote_done in [false, true] {
@@ -660,11 +661,17 @@ fn scheduling_and_remote_done_accept_documented_stops_and_requested_only_results
                 goals[0].stopping_evidence = Some(
                     "USB read-back passed. Target laptop is unavailable; no further check is possible.".into(),
                 );
-                // Documented stops may retain delivery and check limitations.
+                // A partial outcome needs an explicit impossibility reason:
+                // iteration stopping evidence alone does not retire delivery.
                 // Requested-only success needs no additional ownership work.
                 if maturity == crate::todo::IterationMaturity::OutcomeReached {
                     goals[0].delivery_state = Some(crate::todo::DeliveryState::Delivered);
                     goals[0].stopping_evidence = None;
+                } else {
+                    goals[0].cannot_complete = Some(
+                        "The requested target-laptop check is impossible without the unavailable laptop."
+                            .into(),
+                    );
                 }
                 goals[0].difficulty = Some(crate::todo::Difficulty::Complex);
                 crate::todo::save_goals(&session_id, &goals).unwrap();
@@ -704,6 +711,53 @@ fn scheduling_and_remote_done_accept_documented_stops_and_requested_only_results
                 }));
                 assert_eq!(crate::todo::load_goals(&session_id).unwrap(), goals);
             }
+        }
+    });
+}
+
+#[test]
+fn documented_iteration_stops_do_not_retire_partially_delivered_goals() {
+    with_temp_jcode_home(|| {
+        // Delivery follow-through is required even without quality reviews.
+        write_test_config("[features]\ntodo_gate_digest = false\n");
+        for maturity in [
+            crate::todo::IterationMaturity::ConstraintsExhausted,
+            crate::todo::IterationMaturity::BudgetExhausted,
+            crate::todo::IterationMaturity::PlateauConfirmed,
+        ] {
+            let mut app = create_test_app();
+            app.auto_poke_incomplete_todos = true;
+            save_unfinished_ownership_fixture(&app.session.id);
+            let mut goals = crate::todo::load_goals(&app.session.id).unwrap();
+            goals[0].iteration_maturity = Some(maturity);
+            goals[0].autonomy = Some(crate::todo::Autonomy::RequestedOnly);
+            goals[0].stopping_evidence = Some(
+                "The current approach stopped; the requested outcome is not yet delivered.".into(),
+            );
+            assert!(goals[0].cannot_complete.is_none());
+            crate::todo::save_goals(&app.session.id, &goals).unwrap();
+
+            assert!(app.schedule_auto_poke_followup_if_needed());
+            assert_eq!(app.queued_messages.len(), 1);
+            let message = app.queued_messages.pop().unwrap();
+            assert!(message.starts_with(crate::todo::TODO_OWNERSHIP_CONTINUATION_MESSAGE));
+            assert!(message.contains("the requested outcome is still undelivered"));
+            app.pending_queued_dispatch = false;
+            assert!(app.display_messages().iter().any(|message| {
+                message
+                    .content
+                    .contains("Checking end-to-end ownership before finishing")
+            }));
+            assert_eq!(app.todo_completion_gate_attempts, 1);
+            // An unchanged delivery gap gets one actionable nudge, not a loop
+            // or a final-response handoff that falsely implies completion.
+            assert!(!app.schedule_auto_poke_followup_if_needed());
+            assert!(app.queued_messages.is_empty());
+            assert!(!app.pending_queued_dispatch);
+            assert!(!app.todo_final_response_requested);
+            assert!(app.auto_poke_incomplete_todos);
+            assert_eq!(app.todo_completion_gate_attempts, 1);
+            assert_eq!(crate::todo::load_goals(&app.session.id).unwrap(), goals);
         }
     });
 }
