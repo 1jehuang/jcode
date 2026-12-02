@@ -389,6 +389,13 @@ pub(super) async fn execute(
     let Some((operation, args)) = args.split_first() else {
         bail!("Missing account operation")
     };
+    if operation == "window" && args.is_empty() {
+        return Ok((
+            json!({"scope":"runtime host", "operation":"window", "account_window":
+            crate::provider::account_routes::account_window_snapshot(agent.provider_handle().as_ref(), agent.session_for_split())}),
+            String::new(),
+        ));
+    }
     let mut renamed_account = None;
     let mut unpinned_account = None;
     let message = match (operation.as_str(), args) {

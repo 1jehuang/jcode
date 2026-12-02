@@ -2,6 +2,26 @@
 use super::*;
 
 impl RemoteConnection {
+    pub fn request_window_accounts(&mut self) -> u64 {
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        self.pending_runtime_commands
+            .insert(id, RuntimeControlKind::WindowAccounts);
+        self.send_request_detached(
+            Request::RuntimeCommand {
+                id,
+                command: "ssh_account".into(),
+                args: vec!["window".into()],
+            },
+            "window_accounts",
+        );
+        id
+    }
+
+    pub fn is_window_accounts_request(&self, id: u64) -> bool {
+        self.pending_runtime_commands.get(&id) == Some(&RuntimeControlKind::WindowAccounts)
+    }
+
     pub async fn notify_auth_changed(&mut self) -> Result<()> {
         let id = self.next_request_id;
         self.next_request_id += 1;
@@ -72,7 +92,8 @@ impl RemoteConnection {
             label: label.to_string(),
         })
         .await?;
-        self.pending_runtime_commands.insert(id);
+        self.pending_runtime_commands
+            .insert(id, RuntimeControlKind::User);
         Ok(id)
     }
 
@@ -85,7 +106,8 @@ impl RemoteConnection {
             label: label.to_string(),
         })
         .await?;
-        self.pending_runtime_commands.insert(id);
+        self.pending_runtime_commands
+            .insert(id, RuntimeControlKind::User);
         Ok(id)
     }
 }

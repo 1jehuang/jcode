@@ -204,3 +204,65 @@ async fn host_default_and_unpin_keep_window_identity_billing_and_other_family() 
         );
     }
 }
+
+#[tokio::test]
+async fn host_window_snapshot_distinguishes_pins_defaults_and_reused_labels_without_credentials() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let a = save_account("snapshot-pinned");
+    let b = save_account("snapshot-default");
+    crate::auth::codex::set_default_account(&b).unwrap();
+    let pin = crate::auth::account_pins::openai_pin(&a).unwrap();
+    let provider = Arc::new(WindowProvider {
+        pins: std::sync::Mutex::new(HashMap::from([("openai".into(), pin.clone())])),
+        api: false,
+    });
+    let mut session = crate::session::Session::create(None, None);
+    session.account_pins.insert("openai".into(), pin.clone());
+    session.route_api_method = Some(format!("openai-oauth@{a}"));
+    let mut agent =
+        Agent::new_with_session(provider, crate::tool::Registry::empty(), session, None);
+    for stage in ["initial", "renamed", "reused"] {
+        if stage == "renamed" {
+            crate::auth::codex::rename_account(&a, "snapshot-renamed").unwrap();
+        }
+        if stage == "reused" {
+            crate::auth::codex::remove_account("snapshot-renamed").unwrap();
+            let replacement = save_account(&a);
+            assert_ne!(
+                crate::auth::account_pins::openai_pin(&replacement)
+                    .unwrap()
+                    .record_id,
+                pin.record_id
+            );
+        }
+        let (data, message) = execute(&mut agent, "ssh_account", &["window".into()])
+            .await
+            .unwrap();
+        assert!(message.is_empty());
+        let snapshot: crate::provider::account_routes::AccountWindowSnapshot =
+            serde_json::from_value(data["account_window"].clone()).unwrap();
+        assert_eq!(snapshot.session_id, agent.session_id());
+        assert_eq!(
+            snapshot.accounts["openai"].pin.as_ref().unwrap().record_id,
+            pin.record_id
+        );
+        assert_eq!(
+            snapshot.accounts["openai"].default_label.as_deref(),
+            Some(b.as_str())
+        );
+        assert_eq!(
+            snapshot.accounts["openai"].label.as_deref(),
+            match stage {
+                "initial" => Some(a.as_str()),
+                "renamed" => Some("snapshot-renamed"),
+                _ => None,
+            }
+        );
+        assert_eq!(snapshot.active_label, snapshot.accounts["openai"].label);
+        let payload = data.to_string();
+        assert!(!payload.contains("offline-snapshot-pinned-access"));
+        assert!(!payload.contains("offline-snapshot-pinned-refresh"));
+        assert!(!payload.contains("offline-snapshot-default-access"));
+        assert!(!payload.contains("offline-snapshot-default-refresh"));
+    }
+}

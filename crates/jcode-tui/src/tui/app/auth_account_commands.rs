@@ -539,6 +539,9 @@ pub(crate) async fn execute_account_command_remote(
     command: AccountCommand,
     remote: &mut crate::tui::backend::RemoteConnection,
 ) -> anyhow::Result<()> {
+    if matches!(&command, AccountCommand::OpenOverlay { .. }) {
+        app.request_window_accounts(remote);
+    }
     // Ordinary shared-daemon clients run on the same host as their auth/config.
     // is_remote means wire-connected, not SSH. Only SSH/cloud must isolate the
     // laptop stores. Named switches remain daemon-only for every wire client.

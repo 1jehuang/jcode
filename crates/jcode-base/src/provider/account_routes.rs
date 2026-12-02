@@ -1,6 +1,107 @@
 use crate::{provider::Provider, session::Session};
 use anyhow::{Context, Result};
 
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AccountWindowState {
+    pub pin: Option<jcode_provider_core::AccountPin>,
+    pub label: Option<String>,
+    pub default_label: Option<String>,
+}
+
+/// Host metadata only: no credential, email, or conversation content.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AccountWindowSnapshot {
+    pub session_id: String,
+    pub model: String,
+    pub provider: String,
+    pub credential: Option<jcode_provider_core::ResolvedCredential>,
+    pub active_label: Option<String>,
+    pub route_api_method: Option<String>,
+    pub provider_key: Option<String>,
+    pub accounts: std::collections::BTreeMap<String, AccountWindowState>,
+}
+
+pub fn account_window_snapshot(
+    provider: &dyn Provider,
+    session: &Session,
+) -> AccountWindowSnapshot {
+    use jcode_provider_core::AccountProviderKind as Kind;
+    let mut accounts = std::collections::BTreeMap::new();
+    for kind in Kind::ALL {
+        let pin = session
+            .account_pins
+            .get(kind.key())
+            .cloned()
+            .or_else(|| provider.account_pin(kind));
+        let selected = pin
+            .as_ref()
+            .map(|pin| match kind {
+                Kind::Claude => crate::auth::account_pins::resolve_claude(pin),
+                Kind::OpenAi => crate::auth::account_pins::resolve_openai(pin),
+            })
+            .transpose();
+        let label = match selected {
+            Ok(Some(label)) => Some(label),
+            Ok(None) if kind.matches_provider(provider.name()) => {
+                provider.serving_oauth_account_label()
+            }
+            Ok(None) => None,
+            Err(error) => {
+                crate::logging::debug(&format!(
+                    "Window {} account is unavailable: {error:#}",
+                    kind.key()
+                ));
+                None
+            }
+        };
+        let stored_default = match kind {
+            Kind::Claude => crate::auth::claude::default_account_label(),
+            Kind::OpenAi => crate::auth::codex::default_account_label(),
+        };
+        let default_label = match stored_default {
+            Ok(label) => label,
+            Err(error) => {
+                crate::logging::debug(&format!(
+                    "Saved {} default is unavailable: {error:#}",
+                    kind.key()
+                ));
+                None
+            }
+        };
+        accounts.insert(
+            kind.key().into(),
+            AccountWindowState {
+                pin,
+                label,
+                default_label,
+            },
+        );
+    }
+    let model = provider.model();
+    let model = provider
+        .explicit_provider_pin_for_current_model()
+        .map(|pin| format!("{model}@{pin}"))
+        .unwrap_or(model);
+    let credential = provider.active_resolved_credential();
+    let active_label = if credential == Some(jcode_provider_core::ResolvedCredential::Oauth) {
+        Kind::from_key(provider.name())
+            .and_then(|kind| accounts.get(kind.key()))
+            .and_then(|account| account.label.clone())
+    } else {
+        None
+    };
+    AccountWindowSnapshot {
+        session_id: session.id.clone(),
+        model,
+        provider: provider.display_name(),
+        credential,
+        active_label,
+        route_api_method: session.route_api_method.clone(),
+        provider_key: session.provider_key.clone(),
+        accounts,
+    }
+}
+
 /// A retained identity must still resolve before its label can authorize a switch.
 pub fn resolve_serving_oauth_account(provider: &dyn Provider) -> Result<Option<String>> {
     let Some(pin) = provider.oauth_account_pin() else {

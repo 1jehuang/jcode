@@ -279,3 +279,6 @@ fn stale_auth_job_cannot_restore_an_old_window_selection() {
 
 #[path = "auth_window_switch_ids_tests.rs"]
 mod switch_ids;
+
+#[path = "auth_window_snapshot_tests.rs"]
+mod snapshots;

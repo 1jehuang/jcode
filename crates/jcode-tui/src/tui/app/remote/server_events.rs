@@ -198,6 +198,33 @@ fn handle_server_event_inner(
         return true;
     }
 
+    if let ServerEvent::RuntimeCommandResult {
+        id, command, data, ..
+    } = &event
+        && command == "ssh_account"
+        && data["operation"] == "window"
+    {
+        let owned = remote.is_window_accounts_request(*id);
+        remote.finish_runtime_command(*id);
+        return owned && app.apply_window_accounts(*id, Some(data));
+    }
+    let window_accounts_request = match &event {
+        ServerEvent::RuntimeCommandResult { id, .. } | ServerEvent::Error { id, .. }
+            if remote.is_window_accounts_request(*id) =>
+        {
+            Some(*id)
+        }
+        _ => None,
+    };
+    if let Some(id) = window_accounts_request {
+        remote.finish_runtime_command(id);
+        let data = match &event {
+            ServerEvent::RuntimeCommandResult { data, .. } => Some(data),
+            _ => None,
+        };
+        return app.apply_window_accounts(id, data);
+    }
+
     // Control failures use the shared Error wire shape, but must not end an
     // unrelated active turn, trigger rate-limit retry, or discard draft input.
     if let ServerEvent::Error { id, message, .. } = &event

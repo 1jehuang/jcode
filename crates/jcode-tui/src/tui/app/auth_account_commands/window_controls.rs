@@ -4,10 +4,191 @@ use super::*;
 pub(in crate::tui::app) struct WindowAccountControls {
     pub(in crate::tui::app) generation: Arc<std::sync::Mutex<u64>>,
     pub(in crate::tui::app) pending_switch: Option<u64>,
+    pending_snapshot: Option<(u64, u64, String)>,
+    snapshot: Option<(u64, crate::provider::account_routes::AccountWindowSnapshot)>,
     pending_unpin: Option<(u64, u64, Option<String>, String)>,
 }
 
 impl App {
+    pub(in crate::tui::app) fn window_uses_subscription(
+        &self,
+        kind: jcode_provider_core::AccountProviderKind,
+    ) -> bool {
+        if self.is_remote {
+            self.remote_resolved_credential == Some(jcode_provider_core::ResolvedCredential::Oauth)
+                && self
+                    .remote_provider_name
+                    .as_deref()
+                    .is_some_and(|name| kind.matches_provider(name))
+        } else {
+            kind.matches_provider(self.provider.name())
+                && self.provider.active_resolved_credential()
+                    == Some(jcode_provider_core::ResolvedCredential::Oauth)
+        }
+    }
+
+    pub(in crate::tui::app) fn request_window_accounts(
+        &mut self,
+        remote: &mut impl crate::tui::backend::RemoteEventState,
+    ) {
+        if !self.is_remote {
+            return;
+        }
+        let Some(session_id) = self.remote_session_id.clone() else {
+            return;
+        };
+        let Some(id) = remote.request_window_accounts() else {
+            return;
+        };
+        let generation = *self
+            .account_controls
+            .generation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.account_controls.pending_snapshot = Some((id, generation, session_id));
+    }
+
+    pub(in crate::tui::app) fn apply_window_accounts(
+        &mut self,
+        id: u64,
+        data: Option<&serde_json::Value>,
+    ) -> bool {
+        let Some((expected, generation, session_id)) =
+            self.account_controls.pending_snapshot.as_ref()
+        else {
+            return false;
+        };
+        if *expected != id {
+            return false;
+        }
+        let context = (*generation, session_id.clone());
+        self.account_controls.pending_snapshot = None;
+        let Some(data) = data else {
+            return false;
+        };
+        let snapshot: crate::provider::account_routes::AccountWindowSnapshot =
+            match serde::Deserialize::deserialize(&data["account_window"]) {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    crate::logging::debug(&format!("Invalid window account metadata: {error}"));
+                    return false;
+                }
+            };
+        let generation = *self
+            .account_controls
+            .generation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if context.0 != generation
+            || context.1 != snapshot.session_id
+            || self.remote_session_id.as_deref() != Some(snapshot.session_id.as_str())
+            || self.remote_provider_model.as_deref() != Some(snapshot.model.as_str())
+            || !self.remote_provider_name.as_deref().is_some_and(|name| {
+                jcode_provider_core::model_route_provider_labels_match(name, &snapshot.provider)
+            })
+            || self.remote_resolved_credential != snapshot.credential
+            || self.account_controls.pending_switch.is_some()
+            || self.remote_model_switch_in_flight
+            || self.pending_route_selection.is_some()
+        {
+            return false;
+        }
+        if self.remote_provider_oauth_account_label != snapshot.active_label {
+            self.remote_provider_oauth_email = None;
+            self.remote_available_service_tiers = None;
+            self.usage_reset.openai_quota_rejected = false;
+        }
+        self.remote_provider_oauth_account_label = snapshot.active_label.clone();
+        self.session.route_api_method = snapshot.route_api_method.clone();
+        self.session.provider_key = snapshot.provider_key.clone();
+        self.session.model = Some(snapshot.model.clone());
+        for kind in jcode_provider_core::AccountProviderKind::ALL {
+            if let Some(state) = snapshot.accounts.get(kind.key()) {
+                match &state.pin {
+                    Some(pin) => {
+                        self.session
+                            .account_pins
+                            .insert(kind.key().into(), pin.clone());
+                    }
+                    None => {
+                        self.session.account_pins.remove(kind.key());
+                    }
+                }
+            }
+        }
+        let accounts = snapshot.accounts.clone();
+        let active_kind = jcode_provider_core::AccountProviderKind::from_key(&snapshot.provider);
+        let subscription =
+            snapshot.credential == Some(jcode_provider_core::ResolvedCredential::Oauth);
+        self.account_controls.snapshot = Some((generation, snapshot));
+        if let Some(picker) = self.inline_interactive_state.as_mut()
+            && picker.kind == crate::tui::PickerKind::Account
+        {
+            for entry in &mut picker.entries {
+                let crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Switch {
+                    provider_id,
+                    label,
+                }) = &entry.action
+                else {
+                    continue;
+                };
+                let Some(state) = accounts.get(provider_id) else {
+                    continue;
+                };
+                entry.is_current = subscription
+                    && jcode_provider_core::AccountProviderKind::from_key(provider_id)
+                        == active_kind
+                    && state.label.as_ref() == Some(label);
+                entry.is_default = state.default_label.as_ref() == Some(label);
+                let badge =
+                    crate::tui::app::auth_account_picker_saved_accounts::account_window_badge(
+                        Some(state),
+                        label,
+                        entry.is_current,
+                    );
+                if let Some(option) = entry.options.first_mut() {
+                    option.api_method = if badge.is_empty() {
+                        "remote OAuth".into()
+                    } else {
+                        format!("remote OAuth, {badge}")
+                    };
+                }
+            }
+        }
+        self.invalidate_model_picker_cache();
+        crate::tui::ui::prepare::invalidate_header_prep_cache();
+        true
+    }
+
+    pub(in crate::tui::app) fn window_account_state(
+        &self,
+        kind: jcode_provider_core::AccountProviderKind,
+    ) -> Option<crate::provider::account_routes::AccountWindowState> {
+        if !self.is_remote {
+            return crate::provider::account_routes::account_window_snapshot(
+                self.provider.as_ref(),
+                &self.session,
+            )
+            .accounts
+            .remove(kind.key());
+        }
+        let (generation, snapshot) = self.account_controls.snapshot.as_ref()?;
+        let current = *self
+            .account_controls
+            .generation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        (*generation == current
+            && self.remote_session_id.as_deref() == Some(snapshot.session_id.as_str())
+            && self.remote_provider_model.as_deref() == Some(snapshot.model.as_str())
+            && self.remote_resolved_credential == snapshot.credential
+            && self.remote_provider_name.as_deref().is_some_and(|name| {
+                jcode_provider_core::model_route_provider_labels_match(name, &snapshot.provider)
+            }))
+        .then(|| snapshot.accounts.get(kind.key()).cloned())
+        .flatten()
+    }
+
     pub(in crate::tui::app) fn finish_account_switch(&mut self, id: u64) -> bool {
         if self.account_controls.pending_switch != Some(id) {
             return false;
