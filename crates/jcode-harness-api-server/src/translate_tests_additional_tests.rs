@@ -96,3 +96,6 @@ fn receipt_only_controls_keep_ack_compatibility() {
         assert!(state.pending_simple.is_empty());
     }
 }
+
+#[path = "translate_tests/rewind_tests.rs"]
+mod rewind;

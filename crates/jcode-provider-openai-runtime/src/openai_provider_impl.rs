@@ -31,15 +31,14 @@ fn canonical_request_fields(request: &Value) -> [(&'static str, &Value); 12] {
 #[path = "openai_canonical_logging_tests.rs"]
 mod canonical_logging_tests;
 
-/// Whether a model catalog fetch error is an auth rejection (401/403) that a
-/// token force-refresh may fix, as opposed to a network/server failure.
-fn catalog_error_is_auth_rejection(err: &anyhow::Error) -> bool {
-    err.downcast_ref::<jcode_base::provider::ModelCatalogHttpStatus>()
-        .is_some_and(|status| status.0 == 401 || status.0 == 403)
-}
-
 #[async_trait]
 impl Provider for OpenAIProvider {
+    async fn reset_conversation_state(&self) -> Result<()> {
+        self.clear_persistent_ws("conversation history replaced")
+            .await;
+        Ok(())
+    }
+
     fn set_session_id(&self, session_id: &str) {
         if session_id.is_empty() {
             return;

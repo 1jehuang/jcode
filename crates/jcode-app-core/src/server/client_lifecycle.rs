@@ -1,3 +1,6 @@
+#[path = "client_checkpoint.rs"]
+mod checkpoint;
+
 use super::client_actions::{
     AgentTaskContext, NotifySessionContext, handle_agent_task, handle_compact, handle_input_shell,
     handle_notify_session, handle_rename_session, handle_run_subagent, handle_set_feature,
@@ -1361,128 +1364,66 @@ pub(super) async fn handle_client(
                 .await;
             }
 
-            Request::Rewind { id, message_index } => {
-                if client_is_processing {
-                    let _ = client_event_tx.send(ServerEvent::Error {
-                        id,
-                        message: "Cannot rewind while a turn is processing.".to_string(),
-                        retry_after_secs: None,
-                    });
-                    continue;
-                }
-
-                let rewind_result = {
-                    let mut agent_guard = agent.lock().await;
-                    agent_guard.rewind_to_message(message_index)
+            Request::ListRewindCheckpoints { id } => {
+                checkpoint::list(
+                    id,
+                    &client_session_id,
+                    client_is_processing,
+                    &agent,
+                    &client_event_tx,
+                );
+            }
+            Request::RewindCheckpoint {
+                id,
+                checkpoint_id,
+                mode,
+            } => {
+                let context = checkpoint::RestoreContext {
+                    session_id: &client_session_id,
+                    processing: client_is_processing,
+                    agent: &agent,
+                    provider: &provider,
+                    sessions: &sessions,
+                    connections: &client_connections,
+                    client_count: &client_count,
+                    writer: &writer,
+                    server_name: &server_name,
+                    server_icon: &server_icon,
+                    pdf_panels: supports_pdf_panels,
+                    turn_identity: supports_turn_identity,
+                    members: &swarm_members,
+                    plans: &swarm_plans,
+                    events: &client_event_tx,
                 };
-
-                match rewind_result {
-                    Ok(removed) => {
-                        crate::logging::info(&format!(
-                            "Rewound session {} to message {} (removed {})",
-                            client_session_id, message_index, removed
-                        ));
-                        if handle_get_history(
-                            id,
-                            &client_session_id,
-                            client_is_processing,
-                            &agent,
-                            &provider,
-                            &sessions,
-                            &client_connections,
-                            &client_count,
-                            &writer,
-                            &server_name,
-                            &server_icon,
-                            None,
-                            supports_pdf_panels,
-                            supports_turn_identity,
-                            None,
-                    )
-                        .await
-                        .is_err()
-                        {
-                            break;
-                        }
-                        // The truncated History replaces the client transcript
-                        // (dropping the inline plan graph); re-send the plan so
-                        // the diagram comes back.
-                        send_swarm_plan_to_session(
-                            &client_session_id,
-                            &swarm_members,
-                            &swarm_plans,
-                        )
-                        .await;
-                    }
-                    Err(message) => {
-                        let _ = client_event_tx.send(ServerEvent::Error {
-                            id,
-                            message,
-                            retry_after_secs: None,
-                        });
-                    }
+                if context.restore(id, &checkpoint_id, mode).await.is_err() {
+                    break;
                 }
             }
 
-            Request::RewindUndo { id } => {
-                if client_is_processing {
-                    let _ = client_event_tx.send(ServerEvent::Error {
-                        id,
-                        message: "Cannot undo rewind while a turn is processing.".to_string(),
-                        retry_after_secs: None,
-                    });
-                    continue;
-                }
-
-                let undo_result = {
-                    let mut agent_guard = agent.lock().await;
-                    agent_guard.undo_rewind()
+            request @ (Request::Rewind { id, .. } | Request::RewindUndo { id }) => {
+                let message_index = match request {
+                    Request::Rewind { message_index, .. } => Some(message_index),
+                    _ => None,
                 };
-
-                match undo_result {
-                    Ok(restored) => {
-                        crate::logging::info(&format!(
-                            "Undid rewind for session {} (restored {})",
-                            client_session_id, restored
-                        ));
-                        if handle_get_history(
-                            id,
-                            &client_session_id,
-                            client_is_processing,
-                            &agent,
-                            &provider,
-                            &sessions,
-                            &client_connections,
-                            &client_count,
-                            &writer,
-                            &server_name,
-                            &server_icon,
-                            None,
-                            supports_pdf_panels,
-                            supports_turn_identity,
-                            None,
-                    )
-                        .await
-                        .is_err()
-                        {
-                            break;
-                        }
-                        // Same as rewind: restore the inline plan graph after
-                        // the transcript replacement.
-                        send_swarm_plan_to_session(
-                            &client_session_id,
-                            &swarm_members,
-                            &swarm_plans,
-                        )
-                        .await;
-                    }
-                    Err(message) => {
-                        let _ = client_event_tx.send(ServerEvent::Error {
-                            id,
-                            message,
-                            retry_after_secs: None,
-                        });
-                    }
+                let context = checkpoint::RestoreContext {
+                    session_id: &client_session_id,
+                    processing: client_is_processing,
+                    agent: &agent,
+                    provider: &provider,
+                    sessions: &sessions,
+                    connections: &client_connections,
+                    client_count: &client_count,
+                    writer: &writer,
+                    server_name: &server_name,
+                    server_icon: &server_icon,
+                    pdf_panels: supports_pdf_panels,
+                    turn_identity: supports_turn_identity,
+                    members: &swarm_members,
+                    plans: &swarm_plans,
+                    events: &client_event_tx,
+                };
+                if context.restore_legacy(id, message_index).await.is_err() {
+                    break;
                 }
             }
 

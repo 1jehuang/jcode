@@ -416,77 +416,39 @@ impl Agent {
         };
 
         let mut injected = Vec::new();
-        let mut current_source: Option<SoftInterruptSource> = None;
-        let mut current_parts: Vec<String> = Vec::new();
-        let mut current_images: Vec<(String, String)> = Vec::new();
-        let mut current_ids: Vec<String> = Vec::new();
-
-        let flush_group = |agent: &mut Self,
-                           injected: &mut Vec<InjectedSoftInterrupt>,
-                           source: SoftInterruptSource,
-                           parts: &mut Vec<String>,
-                           images: &mut Vec<(String, String)>,
-                           ids: &mut Vec<String>| {
-            if parts.is_empty() && images.is_empty() {
-                ids.clear();
-                return;
-            }
-            let content = parts.join("\n\n");
-            parts.clear();
-            let mut blocks: Vec<ContentBlock> = std::mem::take(images)
+        for message in messages {
+            let checkpoint = self.checkpoint_user_input(
+                &message.content,
+                !message.images.is_empty(),
+                !matches!(
+                    message.source,
+                    SoftInterruptSource::User | SoftInterruptSource::JarvisUser
+                ),
+            );
+            let mut blocks: Vec<ContentBlock> = message
+                .images
                 .into_iter()
                 .map(|(media_type, data)| ContentBlock::Image { media_type, data })
                 .collect();
-            if !content.is_empty() {
+            if !message.content.is_empty() {
                 blocks.push(ContentBlock::Text {
-                    text: content.clone(),
+                    text: message.content.clone(),
                     cache_control: None,
                 });
             }
-            agent.add_message_with_display_role(
+            self.add_message_with_display_role(
                 Role::User,
                 blocks,
-                soft_interrupt_session_display_role(source),
+                soft_interrupt_session_display_role(message.source),
             );
-            injected.push(InjectedSoftInterrupt {
-                content,
-                source,
-                client_ids: std::mem::take(ids),
-            });
-        };
-
-        for message in messages {
-            // User follow-ups may share a model message. Notifications must
-            // retain their own delivery events and transcript entries.
-            match current_source {
-                Some(source) if source != message.source || source != SoftInterruptSource::User => {
-                    flush_group(
-                        self,
-                        &mut injected,
-                        source,
-                        &mut current_parts,
-                        &mut current_images,
-                        &mut current_ids,
-                    );
-                    current_source = Some(message.source);
-                }
-                None => current_source = Some(message.source),
-                _ => {}
+            if let Err(error) = self.bind_user_checkpoint(checkpoint) {
+                logging::warn(&format!("Steering checkpoint binding failed: {error:#}"));
             }
-            current_parts.push(message.content);
-            current_images.extend(message.images);
-            current_ids.extend(message.client_id);
-        }
-
-        if let Some(source) = current_source {
-            flush_group(
-                self,
-                &mut injected,
-                source,
-                &mut current_parts,
-                &mut current_images,
-                &mut current_ids,
-            );
+            injected.push(InjectedSoftInterrupt {
+                content: message.content,
+                source: message.source,
+                client_ids: message.client_id.into_iter().collect(),
+            });
         }
 
         self.persist_session_best_effort("soft interrupt injection");

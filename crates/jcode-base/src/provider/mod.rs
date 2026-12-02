@@ -1693,6 +1693,10 @@ impl Default for MultiProvider {
 
 #[async_trait]
 impl Provider for MultiProvider {
+    async fn reset_conversation_state(&self) -> Result<()> {
+        self.reset_existing_conversation_state().await
+    }
+
     fn set_working_dir(&self, dir: &std::path::Path) {
         if self.active_provider() == ActiveProvider::Antigravity
             && let Some(provider) = self.antigravity_provider()

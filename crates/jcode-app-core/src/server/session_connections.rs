@@ -62,6 +62,7 @@ pub(super) async fn connection_presence_pong(
             "session_tools".into(),
             "soft_interrupt_ids".into(),
             "runtime_commands".into(),
+            "rewind_checkpoints".into(),
             "session_connections".into(),
             crate::protocol::CLIENT_FOCUS_CAPABILITY.into(),
         ],

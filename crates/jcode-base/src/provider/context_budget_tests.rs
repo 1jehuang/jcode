@@ -108,3 +108,6 @@ fn input_token_limit_uses_the_active_compatible_profile_and_missing_runtime_fall
     assert_eq!(provider.input_token_limit(), DEFAULT_CONTEXT_LIMIT);
     assert_eq!(provider.context_window(), DEFAULT_CONTEXT_LIMIT);
 }
+
+#[path = "conversation_reset_tests.rs"]
+mod conversation_reset;

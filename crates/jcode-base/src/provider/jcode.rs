@@ -80,6 +80,10 @@ impl Default for JcodeProvider {
 
 #[async_trait]
 impl Provider for JcodeProvider {
+    async fn reset_conversation_state(&self) -> Result<()> {
+        self.inner.reset_conversation_state().await
+    }
+
     async fn complete(
         &self,
         messages: &[Message],

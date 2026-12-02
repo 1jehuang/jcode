@@ -51,6 +51,8 @@ const CAPABILITIES: &[Capability] = &[
     cap("clear", "clear"),
     cap("rewind", "rewind"),
     cap("rewind_undo", "rewindUndo"),
+    cap("list_rewind_checkpoints", "listRewindCheckpoints"),
+    cap("rewind_checkpoint", "rewindCheckpoint"),
     cap("respond_to_permission", "respondToPermission"),
     cap("list_models", "listModels"),
     cap("get_runtime_info", "getRuntimeInfo"),
@@ -109,7 +111,7 @@ fn the_rust_sdk_implements_every_shared_capability() {
     assert!(
         missing.is_empty(),
         "the shared SDK surface names capabilities the Rust SDK does not have: \
-         {missing:?}. Implement them in client.rs, or remove them from \
+         {missing:?}. Implement them in the client modules, or remove them from \
          CAPABILITIES if the capability is being dropped from both SDKs."
     );
 }
@@ -214,7 +216,7 @@ const TS_ONLY: &[(&str, &str)] = &[("close", "Rust closes through Drop")];
 
 fn rust_client_source() -> String {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    ["client.rs", "structured.rs"]
+    ["client.rs", "client/rewind.rs", "structured.rs"]
         .into_iter()
         .map(|file| {
             std::fs::read_to_string(root.join(file)).unwrap_or_else(|error| {

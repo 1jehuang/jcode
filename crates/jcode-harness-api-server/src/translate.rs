@@ -4,6 +4,7 @@
 mod control_replies;
 mod credentials;
 mod metadata;
+mod rewind;
 mod turn_identity;
 #[cfg(test)]
 mod turn_identity_tests;
@@ -54,6 +55,8 @@ const REQUIRES_ATTACH: &[&str] = &[
     "clear",
     "rewind",
     "rewind_undo",
+    "list_rewind_checkpoints",
+    "rewind_checkpoint",
     "get_history",
     "list_models",
     "set_model",
@@ -712,6 +715,9 @@ impl BridgeState {
                     "id": id,
                     "message_index": request["message_index"].as_u64().unwrap_or(1),
                 }))]
+            }
+            "list_rewind_checkpoints" | "rewind_checkpoint" => {
+                self.rewind_request(request, req, api_id)
             }
             "get_history" => {
                 let id = self.legacy_id();
@@ -2167,6 +2173,7 @@ impl BridgeState {
                 .take_simple(event["id"].as_u64().unwrap_or(0), SimpleKind::Ping)
                 .map(|api_id| vec![ServerFrame::reply(api_id, ApiEvent::Pong)])
                 .unwrap_or_default(),
+            "rewind_checkpoints" | "rewind_complete" => self.rewind_event(event),
             "history" => {
                 let id = event["id"].as_u64().unwrap_or(0);
                 // The daemon volunteers the full session set on `history`,
@@ -2226,9 +2233,11 @@ impl BridgeState {
                     self.note_models(event);
                     return vec![ServerFrame::reply(api_id, self.runtime_info())];
                 }
-                let Some(api_id) = self.take_simple(id, SimpleKind::History) else {
+                let rewind_history = self.rewind_history_pending(id);
+                let api_id = self.take_simple(id, SimpleKind::History);
+                if api_id.is_none() && !rewind_history {
                     return vec![];
-                };
+                }
                 let mut messages: Vec<HistoryMessage> = event["messages"]
                     .as_array()
                     .map(|messages| {
@@ -2253,14 +2262,15 @@ impl BridgeState {
                     }
                 }
                 let images = serde_json::from_value(event["images"].clone()).unwrap_or_default();
-                let mut frames = vec![ServerFrame::reply(
-                    api_id,
-                    ApiEvent::History {
-                        session_id: session(self),
-                        messages,
-                        images,
-                    },
-                )];
+                let history = ApiEvent::History {
+                    session_id: session(self),
+                    messages,
+                    images,
+                };
+                let mut frames = vec![match api_id {
+                    Some(api_id) => ServerFrame::reply(api_id, history),
+                    None => ServerFrame::event(history),
+                }];
                 // A snapshot requested before newer stream/terminal events must
                 // not resurrect a completed turn or stop a newly started one.
                 let fresh_activity =

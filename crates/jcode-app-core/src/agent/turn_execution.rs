@@ -10,46 +10,12 @@ mod session_memory_extraction;
 mod session_restore;
 
 impl Agent {
-    /// Refuse to run a model turn when this session moved to another machine
-    /// or this in-memory copy is older than the transcript on disk.
-    pub(crate) fn ensure_session_lease(&self) -> Result<()> {
-        let account_route = self
-            .session
-            .route_api_method
-            .as_deref()
-            .or(self.session.provider_key.as_deref());
-        if let Some(expected) = account_route.and_then(jcode_provider_core::oauth_account_label)
-            && self.provider.oauth_account_label().as_deref() != Some(expected)
-        {
-            anyhow::bail!(
-                "Saved account '{}' could not be restored for this session. Select an available account using /model or /login before sending a request.",
-                expected
-            );
-        }
-        match self.session.migration_lease_block() {
-            Some(block) => Err(anyhow::anyhow!("Session is not runnable here: {block}")),
-            None => Ok(()),
-        }
-    }
-
-    /// True when this copy may not run turns on this machine.
-    pub(crate) fn session_lease_blocked(&self) -> bool {
-        self.session.migration_lease_block().is_some()
-    }
-
-    /// True when a newer migrated transcript replaced this copy on disk.
-    pub(crate) fn session_copy_is_stale(&self) -> bool {
-        matches!(
-            self.session.migration_lease_block(),
-            Some(crate::storage::SessionLeaseBlock::StaleCopy { .. })
-        )
-    }
-
     /// Run a single turn with the given user message
     pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
         let _turn = self.claim_server_turn()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
+        let rewind_checkpoint = self.checkpoint_user_input(user_message, false, false);
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
         let input_id = self.add_message(
@@ -62,6 +28,7 @@ impl Agent {
                 cache_control: None,
             }],
         );
+        self.bind_user_checkpoint(rewind_checkpoint)?;
         if !user_message.trim().is_empty() {
             self.begin_model_usage_turn(&input_id);
         }
@@ -92,6 +59,11 @@ impl Agent {
         let _turn = self.claim_server_turn()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
+        let rewind_checkpoint = self.checkpoint_user_input(
+            user_message,
+            false,
+            display_role.is_some_and(|role| role != crate::session::StoredDisplayRole::JarvisUser),
+        );
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
         let input_id = self.add_message_with_display_role(
@@ -105,6 +77,7 @@ impl Agent {
             }],
             display_role,
         );
+        self.bind_user_checkpoint(rewind_checkpoint)?;
         if !user_message.trim().is_empty() {
             self.begin_model_usage_turn(&input_id);
         }
@@ -166,6 +139,11 @@ impl Agent {
         self.validate_server_turn(lease)?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
+        let rewind_checkpoint = self.checkpoint_user_input(
+            user_message,
+            !images.is_empty(),
+            display_role.is_some_and(|role| role != crate::session::StoredDisplayRole::JarvisUser),
+        );
         // Inject any pending notifications before the user message
         let alert_start = self.session.messages.len();
         let alerts = self.take_alerts();
@@ -203,7 +181,6 @@ impl Agent {
             ),
         };
         let announcement_start = self.session.messages.len();
-        self.announce_late_mcp_tools().await;
         self.announce_late_skills();
         self.emit_context_messages_since(announcement_start, &event_tx);
         let input_start = self.session.messages.len();
@@ -213,6 +190,7 @@ impl Agent {
             display_role,
             continues_turn,
         )?;
+        self.bind_user_checkpoint(rewind_checkpoint)?;
         // Jarvis input already has a user echo (or a turn-start pickup).
         if continues_turn
             || display_role
@@ -230,6 +208,9 @@ impl Agent {
             self.append_turn_system_reminder(&reminder)?;
             self.emit_context_messages_since(reminder_start, &event_tx);
         }
+        let mcp_announcement_start = self.session.messages.len();
+        self.announce_late_mcp_tools().await;
+        self.emit_context_messages_since(mcp_announcement_start, &event_tx);
         crate::telemetry::record_turn();
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
@@ -337,7 +318,9 @@ impl Agent {
         user_message: &str,
         images: Vec<(String, String)>,
     ) -> Result<()> {
-        self.append_user_context_message_with_display_role(user_message, images, None, false)
+        let checkpoint = self.checkpoint_user_input(user_message, !images.is_empty(), false);
+        self.append_user_context_message_with_display_role(user_message, images, None, false)?;
+        self.bind_user_checkpoint(checkpoint)
     }
 
     fn append_user_context_message_with_display_role(

@@ -105,6 +105,13 @@ pub trait Provider: Send + Sync {
     /// input through this hook or wait for a network warmup to finish.
     async fn prewarm(&self, _tools: &[ToolDefinition], _system_static: &str) {}
 
+    /// Discard resumable history after transcript replacement, preserving configuration.
+    /// Orchestrators reset existing inactive runtimes and profiles too. Failures
+    /// must keep later completion behind the caller's reset retry gate.
+    async fn reset_conversation_state(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// Send messages and get a streaming response.
     /// resume_session_id: Optional session ID to resume a previous conversation (provider-specific).
     async fn complete(

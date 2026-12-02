@@ -4585,6 +4585,7 @@ dependencies = [
  "libc",
  "memchr",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
