@@ -23,9 +23,13 @@ pub struct LinuxReleaseStatus {
 }
 
 pub fn linux_release_status_path() -> Option<PathBuf> {
-    jcode_storage::jcode_dir()
-        .ok()
-        .map(|dir| dir.join("logs").join("linux-release-status.json"))
+    match jcode_storage::jcode_dir() {
+        Ok(dir) => Some(dir.join("logs").join("linux-release-status.json")),
+        Err(error) => {
+            eprintln!("Cannot locate Linux release status directory: {error:#}");
+            None
+        }
+    }
 }
 
 pub fn read_linux_release_status() -> Option<LinuxReleaseStatus> {
@@ -34,8 +38,24 @@ pub fn read_linux_release_status() -> Option<LinuxReleaseStatus> {
 }
 
 pub fn read_linux_release_status_from(path: &Path) -> Option<LinuxReleaseStatus> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            eprintln!(
+                "Cannot read Linux release status {}: {error}",
+                path.display()
+            );
+            return None;
+        }
+    };
+    match serde_json::from_str(&raw) {
+        Ok(status) => Some(status),
+        Err(error) => {
+            eprintln!("Invalid Linux release status {}: {error}", path.display());
+            None
+        }
+    }
 }
 
 /// Snapshot eligibility before compiling. A feature branch pointing to master is not master.
@@ -100,6 +120,22 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn release_status_read_distinguishes_valid_optional_status_from_invalid_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status.json");
+        assert!(read_linux_release_status_from(&path).is_none());
+        fs::write(&path, "{broken").unwrap();
+        assert!(read_linux_release_status_from(&path).is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{broken");
+        fs::write(&path, r#"{"sha":"abc","state":"running","step":"build"}"#).unwrap();
+        let status = read_linux_release_status_from(&path).unwrap();
+        assert_eq!(status.sha, "abc");
+        assert_eq!(status.state, "running");
+        assert!(status.tag.is_none());
+        assert!(read_linux_release_status_from(dir.path()).is_none());
+    }
     #[test]
     fn prerelease_checks_local_and_remote_state_before_dispatch() {
         let dir = tempfile::tempdir().unwrap();

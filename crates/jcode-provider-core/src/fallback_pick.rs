@@ -74,7 +74,11 @@ fn frontier_gpt_version(model: &str) -> Option<(usize, usize)> {
         return None;
     }
     let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
-    let version = (major.parse::<usize>().ok()?, minor.parse::<usize>().ok()?);
+    let version = match (major.parse::<usize>(), minor.parse::<usize>()) {
+        (Ok(major), Ok(minor)) => (major, minor),
+        // Aliases and overflowing versions are not comparable frontier releases.
+        _ => return None,
+    };
     (version.0 < 1000 && version.1 < 1000).then_some(version)
 }
 
@@ -429,6 +433,19 @@ mod tests {
 #[cfg(test)]
 mod generation_tests {
     use super::*;
+
+    #[test]
+    fn frontier_versions_reject_aliases_invalid_numbers_and_overflow() {
+        for model in [
+            "gpt-latest",
+            "gpt-6.x",
+            "gpt-184467440737095516160.1",
+            "gpt-6.1000",
+        ] {
+            assert_eq!(frontier_gpt_version(model), None, "{model}");
+        }
+        assert_eq!(frontier_gpt_version("gpt-6.2"), Some((6, 2)));
+    }
 
     fn route(model: &str, provider: &str, api_method: &str) -> ModelRoute {
         ModelRoute {

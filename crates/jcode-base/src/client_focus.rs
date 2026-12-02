@@ -61,8 +61,22 @@ pub fn remember_current_client_session(session_id: &str) -> Result<()> {
 /// Last modification time of the global last-focused session marker, if any.
 /// Used by focus caches to detect focus/tab switches without re-walking `/proc`.
 pub fn last_focused_session_modified() -> Option<std::time::SystemTime> {
-    let path = last_focused_session_path().ok()?;
-    std::fs::metadata(path).ok()?.modified().ok()
+    let modified = || -> Result<std::time::SystemTime> {
+        let path = last_focused_session_path()?;
+        Ok(std::fs::metadata(path)?.modified()?)
+    };
+    match modified() {
+        Ok(time) => Some(time),
+        Err(error) => {
+            if !error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            {
+                crate::logging::debug(&format!("Cannot stat focused session marker: {error:#}"));
+            }
+            None
+        }
+    }
 }
 
 pub fn last_focused_session() -> Result<Option<String>> {

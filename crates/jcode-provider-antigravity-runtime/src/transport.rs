@@ -10,7 +10,9 @@ pub(super) struct Agent {
     session: String,
     pub catalog: CatalogSnapshot,
     pub can_restore: bool,
-    selected: String,
+    // ACP agents may omit model selection entirely. Do not invent an empty ID
+    // or send a model-switch RPC when using such an agent's default.
+    selected: Option<String>,
     model_option: Option<String>,
     legacy_models: bool,
     supports_images: bool,
@@ -132,7 +134,7 @@ impl Agent {
             (session, result)
         };
         let (catalog, model_option) = catalog(&result)?;
-        let selected = catalog.default_model_id.clone().unwrap_or_default();
+        let selected = catalog.default_model_id.clone();
         Ok(Self {
             _child: child,
             rpc,
@@ -161,12 +163,13 @@ impl Agent {
             self.catalog
                 .default_model_id
                 .as_deref()
-                .unwrap_or(&self.selected)
+                .or(self.selected.as_deref())
+                .unwrap_or("default")
         } else {
             model
         }
         .to_owned();
-        if model != self.selected {
+        if model != "default" && self.selected.as_deref() != Some(model.as_str()) {
             let (method, params) = if let Some(option) = &self.model_option {
                 (
                     "session/set_config_option",
@@ -185,7 +188,7 @@ impl Agent {
             self.rpc
                 .request(method, params, Some(&self.session), Some(tx))
                 .await?;
-            self.selected = model;
+            self.selected = Some(model);
         }
         let result = self
             .rpc
