@@ -12,8 +12,6 @@ use serde_json::{Value, json};
 #[cfg(unix)]
 use std::fs::OpenOptions;
 use std::path::Path;
-#[cfg(unix)]
-use std::process::Command as StdCommand;
 use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -745,20 +743,10 @@ fn cloud_command_environment(
 }
 
 #[cfg(unix)]
-fn build_detached_shell_wrapper(command: &str) -> StdCommand {
-    let mut cmd = StdCommand::new("bash");
-    cmd.arg("-lc")
-        .arg(
-            r#"eval "$JCODE_RELOAD_DETACH_COMMAND"; status=$?; printf '\n--- Command finished with exit code: %s ---\n' "$status"; exit "$status""#,
-        )
-        .env("JCODE_RELOAD_DETACH_COMMAND", command)
-        .envs(NON_INTERACTIVE_ENV.iter().copied())
-        .env_remove("SSH_ASKPASS");
-    if let Some(dir) = tool_scratch_dir() {
-        cmd.env("TMPDIR", &dir).env("JCODE_SCRATCH_DIR", dir);
-    }
-    cmd
-}
+#[path = "bash_detached.rs"]
+mod detached;
+#[cfg(unix)]
+use detached::build_detached_shell_wrapper;
 
 #[path = "bash_output.rs"]
 mod command_output;
@@ -1098,8 +1086,12 @@ impl BashTool {
             cmd.current_dir(dir);
         }
 
-        let mut child = crate::platform::spawn_detached(&mut cmd)?;
-        let pid = child.id();
+        let mut child = detached::spawn_detached(cmd)?;
+        let pid = child
+            .id()
+            .ok_or_else(|| anyhow::anyhow!("Detached shell has no process ID"))?;
+        let mut process_group_guard =
+            ProcessGroupKillGuard::new(super::handoff::has_outer_owner().then_some(pid));
         let shutdown_signal = ctx.graceful_shutdown_signal.clone();
         let progress_output = info.output_file.clone();
         super::handoff::on_backgrounded(move |task_id| async move {
@@ -1108,6 +1100,7 @@ impl BashTool {
 
         loop {
             if let Some(status) = child.try_wait()? {
+                process_group_guard.disarm();
                 let output = tokio::fs::read_to_string(&info.output_file)
                     .await
                     .unwrap_or_default();
@@ -1135,6 +1128,7 @@ impl BashTool {
                         params.wake(),
                     )
                     .await;
+                process_group_guard.disarm();
                 // Detached commands write straight to the output file, so no
                 // in-process reader sees their output. Follow the file to keep
                 // the task's progress bar live.
@@ -1195,6 +1189,7 @@ impl BashTool {
                         params.wake(),
                     )
                     .await;
+                process_group_guard.disarm();
                 spawn_detached_progress_follower(info.task_id.clone(), info.output_file.clone());
                 let output = format!(
                     "Command continued in background due to reload.\n\nTask ID: {}\nOutput file: {}\nStatus file: {}\n\n{}\n{BACKGROUND_WAIT_GUIDANCE}",
