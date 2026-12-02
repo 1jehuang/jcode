@@ -22,6 +22,9 @@
 // Foundational layer: re-export every `jcode-base` module so `crate::<module>`
 // paths resolve here exactly as they did before the split.
 pub use jcode_base::*;
+pub use jcode_serverless as serverless;
+pub mod serverless_client;
+pub mod serverless_runtime;
 
 // Upper layer (server / tool / agent and supporting leaves).
 pub mod agent;

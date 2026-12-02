@@ -1,11 +1,12 @@
 #[path = "turn_system_reminder.rs"]
 pub(super) mod system_reminder;
 use super::*;
-#[path = "turn_prepared_turn.rs"]
-mod prepared_turn;
-use prepared_turn::PendingStreamingTools;
 
 use crate::message::ToolDefinition;
+
+#[path = "turn_streaming_tools.rs"]
+mod streaming_tools;
+use streaming_tools::PendingStreamingTools;
 
 impl App {
     /// Run turn with interactive input handling (redraws UI, accepts input during streaming)

@@ -6,6 +6,7 @@ pub use await_members_state::set_dependency_delivery as set_await_dependency_del
 pub(crate) use await_members_state::subscribe_dependency as subscribe_await_dependency;
 mod background_tasks;
 mod client_actions;
+pub use self::client_actions::fork_session;
 mod client_api;
 mod client_comm;
 mod client_comm_channels;
@@ -424,22 +425,9 @@ fn headless_reload_continuation_message(reload_ctx: Option<ReloadContext>) -> Op
         .map(|directive| directive.continuation_message)
 }
 
-fn configured_server_name(cli_name: Option<String>) -> Option<String> {
-    cli_name
-        .as_deref()
-        .and_then(normalize_configured_server_name)
-        .or_else(configured_server_name_from_env)
-}
-
-fn configured_server_name_from_env() -> Option<String> {
-    [SERVER_NAME_ENV, SERVER_DISPLAY_NAME_ENV]
-        .into_iter()
-        .find_map(|key| {
-            std::env::var(key)
-                .ok()
-                .and_then(|value| normalize_configured_server_name(&value))
-        })
-}
+#[path = "server/server_name_config.rs"]
+mod server_name_config;
+use server_name_config::configured_server_name;
 
 #[derive(Default)]
 struct HeadlessRecoveryStats {
