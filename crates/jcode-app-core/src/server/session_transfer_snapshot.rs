@@ -92,8 +92,19 @@ fn clone_split_session_with_working_dir(
     child.provider_key = parent.provider_key.clone();
     child.route_api_method = parent.route_api_method.clone();
     if let Some(model) = feedback_model {
+        let credential_provider = child.provider_key.as_deref().and_then(|key| {
+            let route = jcode_provider_core::ModelRouteApiMethod::parse(key);
+            if route.is_openai_credential_route() {
+                Some("openai")
+            } else if route.is_anthropic_credential_route() {
+                Some("claude")
+            } else {
+                None
+            }
+        });
         if let Some(provider) = crate::provider::models::provider_for_model(&model)
             && child.provider_key.as_deref() != Some(provider)
+            && credential_provider != Some(provider)
             && jcode_provider_core::provider_key_from_hint(child.provider_key.as_deref())
                 != Some(provider)
         {

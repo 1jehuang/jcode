@@ -235,6 +235,46 @@ async fn feedback_split_routes_a_future_model_and_preserves_same_provider_detail
             "anthropic",
             Some("messages"),
         ),
+        (
+            "openai-oauth",
+            "gpt-parent",
+            "openai-oauth@work",
+            "gpt-feedback-future",
+            "openai-oauth",
+            Some("openai-oauth@work"),
+        ),
+        (
+            "openai-api",
+            "gpt-parent",
+            "openai-api-key",
+            "gpt-feedback-future",
+            "openai-api",
+            Some("openai-api-key"),
+        ),
+        (
+            "claude-oauth",
+            "claude-parent",
+            "claude-oauth@work",
+            "claude-feedback-future",
+            "claude-oauth",
+            Some("claude-oauth@work"),
+        ),
+        (
+            "claude-api",
+            "claude-parent",
+            "anthropic-api-key",
+            "claude-feedback-future",
+            "claude-api",
+            Some("anthropic-api-key"),
+        ),
+        (
+            "openai-oauth",
+            "gpt-parent",
+            "openai-oauth@work",
+            "claude-feedback-future",
+            "claude",
+            None,
+        ),
     ] {
         let agent = new_split_test_agent().await;
         let mut parent = agent.lock().await.session_for_split().clone();
