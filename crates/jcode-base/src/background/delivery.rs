@@ -43,7 +43,7 @@ impl BackgroundTaskManager {
         notify: bool,
         wake: bool,
     ) -> Result<Option<TaskStatusFile>> {
-        let _status_guard = self.progress_updates.lock().await;
+        let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
         let (notify, wake) = normalize_delivery(notify, wake);
         let status_path = self.status_path_for(task_id);
         let Some(mut status) = self.read_status_file(&status_path).await else {
@@ -65,7 +65,7 @@ impl BackgroundTaskManager {
                 progress: event_progress,
             },
         );
-        Self::write_status_file(&status_path, &status);
+        Self::write_status_file(&status_path, &status, Some(Arc::clone(&_status_guard))).await;
 
         if let Some(task) = self.tasks.read().await.get(task_id)
             && let Err(error) = task.delivery_flags.send((notify, wake))

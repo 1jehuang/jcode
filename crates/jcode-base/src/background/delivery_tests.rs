@@ -161,7 +161,7 @@ async fn reconciled_detached_and_orphaned_completions_obey_wait_delivery() -> Re
             status.pid = Some(dead_pid);
             fs::write(&info.output_file, format!("done\n{EXIT_MARKER_PREFIX}0\n")).await?;
         }
-        BackgroundTaskManager::write_status_file(&info.status_file, &status);
+        BackgroundTaskManager::persist_status_file(&info.status_file, &status)?;
         let terminal = manager
             .status(&info.task_id)
             .await
@@ -253,7 +253,7 @@ fn orphan_completion_keeps_suppression_after_terminal_visibility_and_wait_releas
                     let _ = task.handle.await;
                     let mut status = manager.read_status_file(&info.status_file).await.unwrap();
                     status.owner_instance = Some("previous-process-image".into());
-                    BackgroundTaskManager::write_status_file(&info.status_file, &status);
+                    BackgroundTaskManager::persist_status_file(&info.status_file, &status)?;
                     let mut finalizing = Box::pin(
                         manager.finalize_orphaned_status_if_needed(status, &info.status_file),
                     );
@@ -326,7 +326,7 @@ fn reconciliation_preserves_a_terminal_status_written_after_its_initial_snapshot
                     status.pid = Some(2_000_000_000);
                     assert!(!crate::platform::is_process_running(status.pid.unwrap()));
                 }
-                BackgroundTaskManager::write_status_file(&info.status_file, &status);
+                BackgroundTaskManager::persist_status_file(&info.status_file, &status)?;
                 let mut replacement = status.clone();
                 replacement.status = BackgroundTaskStatus::Superseded;
                 let (resume, blocker) = pause_reconciliation_reads().await;
@@ -342,7 +342,7 @@ fn reconciliation_preserves_a_terminal_status_written_after_its_initial_snapshot
                     }
                 });
                 assert!(futures::poll!(&mut finalizing).is_pending());
-                BackgroundTaskManager::write_status_file(&info.status_file, &replacement);
+                BackgroundTaskManager::persist_status_file(&info.status_file, &replacement)?;
                 resume.send(())?;
                 blocker.await?;
                 assert_eq!(finalizing.await.status, BackgroundTaskStatus::Superseded);

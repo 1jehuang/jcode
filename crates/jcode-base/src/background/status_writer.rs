@@ -2,6 +2,29 @@ use super::BackgroundTaskManager;
 use anyhow::Result;
 
 impl BackgroundTaskManager {
+    pub(super) async fn write_status_file(
+        path: &std::path::Path,
+        status: &super::TaskStatusFile,
+        status_guard: Option<std::sync::Arc<tokio::sync::OwnedMutexGuard<()>>>,
+    ) {
+        let path = path.to_path_buf();
+        let status = status.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            // A cancelled caller must not release serialization before replacement.
+            let _status_guard = status_guard;
+            if let Err(error) = Self::persist_status_file(&path, &status) {
+                crate::logging::warn(&format!(
+                    "Cannot persist background task status {}: {error}",
+                    path.display()
+                ));
+            }
+        })
+        .await
+        {
+            crate::logging::warn(&format!("Background status writer failed: {error}"));
+        }
+    }
+
     pub(super) fn persist_status_file(
         path: &std::path::Path,
         status: &impl serde::Serialize,
