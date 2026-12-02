@@ -91,6 +91,7 @@ impl App {
             || self.pending_server_reload
             || self.pending_migration.is_some()
             || self.voice_input.is_some()
+            || self.external_voice.is_some()
             || self.dictation_in_flight
             || self.remote_login.is_some()
             || self.pending_login.is_some()
