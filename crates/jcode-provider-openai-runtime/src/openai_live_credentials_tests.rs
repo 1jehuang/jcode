@@ -566,3 +566,64 @@ async fn complete_reloads_account_capabilities_before_preparing_the_next_request
     drop(credentials);
     tokio::task::yield_now().await;
 }
+
+#[tokio::test]
+async fn old_oauth_refresh_preserves_a_newer_api_key_catalog() {
+    let _env = TestEnv::new();
+    save("work", "old", "work-id");
+    let session = provider();
+    session
+        .set_credential_mode(OpenAICredentialMode::OAuth)
+        .unwrap();
+    let oauth_scope = session.catalog_scope();
+    let _key = EnvGuard::set("OPENAI_API_KEY", "fixture-new-platform-selection");
+    let api = codex::load_api_key_credentials().unwrap();
+    let api_scope = OpenAIProvider::catalog_scope_for(&api);
+    for (scope, model) in [
+        (&oauth_scope, "future-oauth-only"),
+        (&api_scope, "future-api-only"),
+    ] {
+        let mut catalog = jcode_base::provider::OpenAIModelCatalog::default();
+        catalog.available_models.push(model.into());
+        jcode_base::provider::persist_openai_model_catalog_for_scope(scope, &catalog);
+    }
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let cache = Arc::clone(&session.credentials);
+    let refresh = tokio::spawn(async move {
+        refresh_and_commit_openai_tokens(
+            OpenAICredentialMode::OAuth,
+            &cache,
+            "old-refresh",
+            None,
+            async move {
+                started_tx.send(()).unwrap();
+                release_rx.await.unwrap();
+                Ok(response("old-rotated"))
+            },
+        )
+        .await
+    });
+    started_rx.await.unwrap();
+    session
+        .set_credential_mode(OpenAICredentialMode::ApiKey)
+        .unwrap();
+    assert!(
+        session
+            .available_models_for_switching()
+            .contains(&"future-api-only".into())
+    );
+    release_tx.send(()).unwrap();
+    refresh.await.unwrap().unwrap();
+    assert!(
+        session
+            .available_models_for_switching()
+            .contains(&"future-api-only".into()),
+        "stale OAuth refresh replaced the newer API-key catalog"
+    );
+    assert_eq!(
+        session.credentials.read().await.access_token,
+        "fixture-new-platform-selection"
+    );
+    assert_eq!(session.catalog_scope(), api_scope);
+}
