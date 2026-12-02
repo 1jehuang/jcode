@@ -248,7 +248,9 @@ fn live_menubar_helper_pids() -> Vec<u32> {
 /// Read macOS's NUL-delimited executable and argv record, not ps's lossy text.
 #[cfg(target_os = "macos")]
 fn process_args(pid: u32) -> Option<Vec<u8>> {
-    let pid = i32::try_from(pid).ok()?;
+    let Ok(pid) = i32::try_from(pid) else {
+        return None;
+    };
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut size = 0;
     // SAFETY: the MIB and length pointers are valid and no data is written yet.
@@ -297,7 +299,9 @@ fn menubar_helper_pids(
     ps_output
         .lines()
         .filter_map(|line| {
-            let pid = line.trim().parse::<u32>().ok()?;
+            let Ok(pid) = line.trim().parse::<u32>() else {
+                return None;
+            };
             if pid == self_pid || pid == 0 {
                 return None;
             }
@@ -310,22 +314,17 @@ fn menubar_helper_pids(
 /// NUL-terminated argv and environment. Only exactly two argv entries qualify.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn is_menubar_process_args(bytes: &[u8]) -> bool {
-    let Some(argc) = bytes
-        .get(..4)
-        .and_then(|value| value.try_into().ok())
-        .map(i32::from_ne_bytes)
-    else {
+    let Some((argc, mut rest)) = bytes.split_first_chunk::<4>() else {
         return false;
     };
-    if argc != 2 {
+    if i32::from_ne_bytes(*argc) != 2 {
         return false;
     }
-    let mut rest = &bytes[4..];
     let Some(exe_end) = rest.iter().position(|&byte| byte == 0) else {
         return false;
     };
     let exe = &rest[..exe_end];
-    let name = exe.rsplit(|&byte| byte == b'/').next().unwrap_or_default();
+    let name = exe.rsplit(|&byte| byte == b'/').next().unwrap_or(exe);
     if !name.starts_with(b"jcode") {
         return false;
     }
