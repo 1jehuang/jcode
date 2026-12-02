@@ -293,9 +293,7 @@ fn store_blob(dir: &Path, bytes: &[u8]) -> Result<String> {
     let hash = hex::encode(Sha256::digest(bytes));
     let path = dir.join("blobs").join(&hash);
     if !path.exists() {
-        crate::storage::ensure_dir(&dir.join("blobs"))?;
-        crate::storage::write_bytes(&path, bytes)?;
-        crate::storage::harden_secret_file_permissions(&path);
+        crate::storage::write_bytes_secret(&path, bytes)?;
     }
     Ok(hash)
 }
