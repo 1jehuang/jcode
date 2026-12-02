@@ -296,3 +296,100 @@ fn scroll_to_bottom_default_binds_ctrl_end_and_alt_q() {
     assert!(!keys.is_to_bottom(KeyCode::Char('g'), KeyModifiers::CONTROL));
     assert!(keys.is_bookmark(KeyCode::Char('g'), KeyModifiers::CONTROL));
 }
+
+fn assert_alt_q_jumps_with_pane_focus(remote_mode: bool, diagram: bool) {
+    let _env_lock = crate::storage::lock_test_env();
+    let _render_lock = scroll_render_test_lock();
+    let (mut app, _terminal, _screen) = jump_to_bottom_scrolled_up_app();
+    if diagram {
+        app.diagram_mode = crate::config::DiagramDisplayMode::Pinned;
+        app.diagram_pane_enabled = true;
+        crate::tui::mermaid::register_active_diagram(0x2379, 100, 80, None);
+        app.diagram_focus = true;
+        assert!(app.diagram_available());
+    } else {
+        app.diff_mode = crate::config::DiffDisplayMode::File;
+        app.display_edit_tool_message_count = 1;
+        app.diff_pane_focus = true;
+        assert!(app.diff_pane_visible());
+    }
+    app.input = "keep this draft".into();
+    app.cursor_pos = app.input.len();
+    app.scroll_bookmark = Some(7);
+    app.enqueue_native_scroll(super::MouseScrollTarget::Chat, -20);
+    if remote_mode {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut connection = crate::tui::backend::RemoteConnection::dummy();
+        rt.block_on(app.handle_remote_key(KeyCode::Char('q'), KeyModifiers::ALT, &mut connection))
+            .unwrap();
+    } else {
+        app.handle_key(KeyCode::Char('q'), KeyModifiers::ALT)
+            .unwrap();
+    }
+    assert_eq!(
+        app.scroll_offset, 0,
+        "remote={remote_mode}, diagram={diagram}"
+    );
+    assert!(!app.auto_scroll_paused);
+    assert_eq!(app.scroll_bookmark, None);
+    assert_eq!(app.mouse_scroll_queue, 0);
+    assert_eq!(app.input, "keep this draft");
+    assert_eq!(
+        (app.diagram_focus, app.diff_pane_focus),
+        (diagram, !diagram)
+    );
+    crate::tui::mermaid::clear_active_diagrams();
+}
+
+#[test]
+fn scroll_to_bottom_alt_q_overrides_local_side_pane_focus() {
+    assert_alt_q_jumps_with_pane_focus(false, false);
+}
+
+#[test]
+fn scroll_to_bottom_alt_q_overrides_local_diagram_focus() {
+    assert_alt_q_jumps_with_pane_focus(false, true);
+}
+
+#[test]
+fn scroll_to_bottom_alt_q_overrides_remote_side_pane_focus() {
+    assert_alt_q_jumps_with_pane_focus(true, false);
+}
+
+#[test]
+fn scroll_to_bottom_alt_q_overrides_remote_diagram_focus() {
+    assert_alt_q_jumps_with_pane_focus(true, true);
+}
+
+#[test]
+fn scroll_to_bottom_alt_q_preserves_local_and_remote_modal_precedence() {
+    let _env_lock = crate::storage::lock_test_env();
+    let _render_lock = scroll_render_test_lock();
+    for remote_mode in [false, true] {
+        let (mut app, _terminal, _screen) = jump_to_bottom_scrolled_up_app();
+        let before = app.scroll_offset;
+        app.diff_pane_focus = true;
+        app.help_scroll = Some(0);
+        if remote_mode {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let _guard = rt.enter();
+            let mut connection = crate::tui::backend::RemoteConnection::dummy();
+            rt.block_on(app.handle_remote_key(
+                KeyCode::Char('q'),
+                KeyModifiers::ALT,
+                &mut connection,
+            ))
+            .unwrap();
+        } else {
+            app.handle_key(KeyCode::Char('q'), KeyModifiers::ALT)
+                .unwrap();
+        }
+        assert!(
+            app.help_scroll.is_none(),
+            "help owns q: remote={remote_mode}"
+        );
+        assert_eq!(app.scroll_offset, before);
+        assert!(app.auto_scroll_paused);
+    }
+}
