@@ -516,10 +516,11 @@ pub async fn request_for(owner: &str, action: &str, params: Value) -> Result<Val
         let wait = params["wait"].as_bool().unwrap_or(true);
         let source = navigation_script(&target, url, &session.token, wait);
         if !wait {
-            session.pending_navigation = Some((uuid::Uuid::new_v4().to_string(), Instant::now()));
-            // Retain the authorized transition if this request is cancelled after dispatch.
-            owned.insert(id, session.clone());
+            let pending = (uuid::Uuid::new_v4().to_string(), Instant::now());
             run(None, &source, timeout).await?;
+            // Failed or cancelled dispatch must not authorize adopting a replacement document.
+            session.pending_navigation = Some(pending);
+            owned.insert(id, session.clone());
             return Ok(json!({"navigated":true,"tabId":id,"windowId":id,"url":url,"pending":true}));
         }
         let actual_url = run(None, &source, timeout).await?;
@@ -686,6 +687,82 @@ mod tests {
             .await;
         sessions().lock().await.remove(&9081);
         result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejected_navigation_cannot_adopt_or_close_the_replacement_document() {
+        use std::{cell::RefCell, rc::Rc};
+        let id = 9094;
+        sessions().lock().await.insert(
+            id,
+            Session {
+                owner: "rejected-navigation-owner".into(),
+                url: "https://owned.example/".into(),
+                token: "owned-token".into(),
+                pending_navigation: None,
+            },
+        );
+        let adoption_attempts = Rc::new(RefCell::new(0));
+        let captured = adoption_attempts.clone();
+        let mut adopted = false;
+        let stub: ScriptStub = Box::new(move |language, source| {
+            if language == Some("JavaScript") {
+                return Ok("0".into());
+            }
+            if source.contains("set URL of targetTab") {
+                anyhow::bail!("Safari session URL changed before navigation");
+            }
+            if source.contains("bound:") {
+                *captured.borrow_mut() += 1;
+                adopted = true;
+                return Ok("{\"bound\":true,\"url\":\"https://replacement.example/\"}\nhttps://replacement.example/".into());
+            }
+            if !adopted {
+                anyhow::bail!("Safari session URL changed; refusing stale handle");
+            }
+            Ok(if source.contains("close targetWindow") {
+                String::new()
+            } else {
+                "{\"content\":\"replacement document\"}\nhttps://replacement.example/".into()
+            })
+        });
+        let (navigation, read, close) = SCRIPT_STUB
+            .scope(RefCell::new(stub), async {
+                let navigation = request_for(
+                    "rejected-navigation-owner",
+                    "navigate",
+                    json!({
+                        "tabId":id,"url":"https://requested.example/","wait":false
+                    }),
+                )
+                .await;
+                let read = request_for(
+                    "rejected-navigation-owner",
+                    "getContent",
+                    json!({"tabId":id}),
+                )
+                .await;
+                let close =
+                    request_for("rejected-navigation-owner", "closeTab", json!({"tabId":id})).await;
+                (navigation, read, close)
+            })
+            .await;
+        sessions().lock().await.remove(&id);
+        assert!(
+            navigation
+                .unwrap_err()
+                .to_string()
+                .contains("before navigation")
+        );
+        assert!(
+            read.is_err(),
+            "refused navigation authorized a replacement read: {read:?}"
+        );
+        assert!(
+            close.is_err(),
+            "refused navigation authorized closing a replacement: {close:?}"
+        );
+        assert_eq!(*adoption_attempts.borrow(), 0);
     }
 
     #[test]
