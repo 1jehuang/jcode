@@ -62,7 +62,7 @@ fn client_reload_policy_constructor_captures_handoff_without_changing_config() {
         for resume in [false, true] {
             for (resuming, fast) in [(false, false), (true, false), (false, true), (true, true)] {
                 with_policy(configured, resume, resuming, fast, |app, _| {
-                    let expected = configured && !(resume && (resuming || fast));
+                    let expected = configured && !(resume && fast);
                     assert_eq!(
                         app.auto_server_reload, expected,
                         "configured={configured}, resume={resume}, resuming={resuming}, fast={fast}"
@@ -102,21 +102,24 @@ fn client_reload_policy_disabled_applies_history_across_reconnects() {
 #[test]
 fn client_reload_policy_ordinary_startup_and_resume_keep_reload_deferral() {
     for resume in [false, true] {
-        with_policy(true, resume, false, false, |mut app, session_id| {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            let _runtime = runtime.enter();
-            let mut remote = RemoteConnection::dummy();
-            app.handle_server_event(update_history(&session_id), &mut remote);
-            assert!(!remote.has_loaded_history());
-            assert!(app.pending_server_reload);
-            assert_eq!(
-                app.pending_reload_session_id.as_deref(),
-                Some(session_id.as_str())
-            );
-        });
+        // self-dev sets RESUMING for ordinary --resume, without a handoff.
+        for resuming in [false, true] {
+            with_policy(true, resume, resuming, false, |mut app, session_id| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let _runtime = runtime.enter();
+                let mut remote = RemoteConnection::dummy();
+                app.handle_server_event(update_history(&session_id), &mut remote);
+                assert!(!remote.has_loaded_history());
+                assert!(app.pending_server_reload);
+                assert_eq!(
+                    app.pending_reload_session_id.as_deref(),
+                    Some(session_id.as_str())
+                );
+            });
+        }
     }
 }
 
