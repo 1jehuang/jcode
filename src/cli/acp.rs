@@ -464,6 +464,7 @@ impl AcpRuntime {
             "session/prompt" => self.handle_session_prompt(message).await?,
             "session/cancel" => self.handle_session_cancel(message).await?,
             "session/close" => self.handle_session_close(message).await?,
+            "session/fork" => self.handle_session_fork(message).await?,
             "session/set_config_option" => self.handle_set_config_option(message).await?,
             "session/set_model" => {
                 self.handle_compat_config_option(
@@ -725,6 +726,101 @@ impl AcpRuntime {
             let _ = session.send(&Request::Cancel { id: cancel_id }).await;
         }
         self.write_result(id, json!({})).await?;
+        Ok(())
+    }
+
+    async fn handle_session_fork(&self, message: JsonRpcMessage) -> Result<()> {
+        let Some(id) = message.id else {
+            return Ok(());
+        };
+        let session_id = match required_session_id(&message.params) {
+            Ok(session_id) => session_id,
+            Err(err) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
+                    .await?;
+                return Ok(());
+            }
+        };
+        if let Err(err) = validate_session_fork_params(&message.params) {
+            self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
+                .await?;
+            return Ok(());
+        }
+        // The persisted snapshot is authoritative: a chat may still be writing its
+        // current turn, and a fork must copy a saved conversation, never half of one.
+        let working_dir = match optional_absolute_cwd(&message.params) {
+            Ok(cwd) => cwd.map(|cwd| cwd.to_string_lossy().into_owned()),
+            Err(err) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
+                    .await?;
+                return Ok(());
+            }
+        };
+        let forked = tokio::task::spawn_blocking(move || {
+            let (child_id, _name) =
+                crate::server::fork_session(&session_id, working_dir.as_deref())?;
+            // ACP forks are active on the requesting connection, so the attach below
+            // needs the copy's saved directory when the client omitted `cwd`.
+            let cwd = crate::session::Session::load(&child_id)?.working_dir;
+            anyhow::Ok((child_id, cwd))
+        })
+        .await
+        .map_err(|err| err.to_string())
+        .and_then(|result| result.map_err(|err| format!("{err:#}")));
+        match forked {
+            Ok((child_id, child_cwd)) => {
+                let cwd = child_cwd.map(PathBuf::from).unwrap_or_else(|| {
+                    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+                });
+                match self
+                    .attach_existing_session(child_id.clone(), cwd, false)
+                    .await
+                {
+                    Ok(session) => {
+                        // A fork must stay addressable by the id just returned. If the
+                        // daemon attached a different (for example transient) session,
+                        // the client would resume a conversation that never reached disk.
+                        if session.session_id != child_id {
+                            self.write_error_value(
+                                id,
+                                JSONRPC_INTERNAL_ERROR,
+                                format!(
+                                    "Fork attached as '{}', expected '{child_id}'",
+                                    session.session_id
+                                ),
+                            )
+                            .await?;
+                            return Ok(());
+                        }
+                        let state = session.ui_state.lock().await.clone();
+                        self.sessions
+                            .lock()
+                            .await
+                            .insert(child_id.clone(), Arc::new(session));
+                        let mut result = json!({ "sessionId": child_id });
+                        insert_session_configuration(&mut result, &state);
+                        self.write_result(id, result).await?;
+                        self.write_available_commands(&child_id).await?;
+                    }
+                    Err(err) => {
+                        self.write_error_value(
+                            id,
+                            JSONRPC_INTERNAL_ERROR,
+                            format!("Could not activate forked session '{child_id}': {err:#}"),
+                        )
+                        .await?;
+                    }
+                }
+            }
+            Err(err) => {
+                self.write_error_value(
+                    id,
+                    JSONRPC_INTERNAL_ERROR,
+                    format!("Could not fork session: {err}"),
+                )
+                .await?;
+            }
+        }
         Ok(())
     }
 
@@ -1618,144 +1714,13 @@ async fn wait_for_effort_changed(session: &DaemonSession, request_id: u64) -> Re
 }
 
 struct EventMapper {
-    session_id: String,
+    _session_id: String,
     profile: AcpProfile,
     current_tool_id: Option<String>,
     tool_inputs: HashMap<String, String>,
 }
 
-impl EventMapper {
-    fn new(session_id: String, profile: AcpProfile) -> Self {
-        Self {
-            session_id,
-            profile,
-            current_tool_id: None,
-            tool_inputs: HashMap::new(),
-        }
-    }
-
-    fn map_event(&mut self, event: ServerEvent) -> Vec<Value> {
-        match super::commands::unwrap_turn_event(event) {
-            ServerEvent::TextDelta { text } => vec![agent_message_chunk(text)],
-            ServerEvent::TextReplace { text } => vec![agent_message_chunk(text)],
-            // ACP chunks cannot retract prior output. Surface the corrected
-            // source links rather than silently discarding provider metadata.
-            ServerEvent::TextSuffixReplace { new_text, .. } => {
-                vec![agent_message_chunk(format!("\n{new_text}"))]
-            }
-            ServerEvent::ToolStart { id, name } => {
-                self.current_tool_id = Some(id.clone());
-                self.tool_inputs.entry(id.clone()).or_default();
-                vec![json!({
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": id,
-                    "title": tool_title(&name),
-                    "kind": tool_kind(&name),
-                    "status": "pending",
-                })]
-            }
-            ServerEvent::ToolInput { id, delta } => {
-                // Older daemons omit the ID. Only those events should use the
-                // most recently started tool, since keyed streams can overlap.
-                let Some(tool_id) = id.or_else(|| self.current_tool_id.clone()) else {
-                    return Vec::new();
-                };
-                let buffer = self.tool_inputs.entry(tool_id.clone()).or_default();
-                buffer.push_str(&delta);
-                let Some(raw_input) = parse_json_object(buffer) else {
-                    return Vec::new();
-                };
-                vec![json!({
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": tool_id,
-                    "rawInput": raw_input,
-                })]
-            }
-            ServerEvent::ToolExec { id, name } => {
-                self.current_tool_id = Some(id.clone());
-                let mut update = json!({
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": id,
-                    "title": tool_title(&name),
-                    "kind": tool_kind(&name),
-                    "status": "in_progress",
-                });
-                if let Some(input) = self
-                    .tool_inputs
-                    .get(update["toolCallId"].as_str().unwrap_or_default())
-                    && let Some(raw_input) = parse_json_object(input)
-                    && let Some(object) = update.as_object_mut()
-                {
-                    object.insert("rawInput".to_string(), raw_input);
-                }
-                vec![update]
-            }
-            ServerEvent::ToolDone {
-                id,
-                name,
-                output,
-                error,
-            } => vec![json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": id,
-                "title": tool_title(&name),
-                "kind": tool_kind(&name),
-                "status": if error.is_some() { "failed" } else { "completed" },
-                "content": [{
-                    "type": "content",
-                    "content": {
-                        "type": "text",
-                        "text": output,
-                    }
-                }],
-                "rawOutput": {
-                    "output": output,
-                    "error": error,
-                }
-            })],
-            ServerEvent::GeneratedImage {
-                id,
-                path,
-                output_format,
-                revised_prompt,
-                ..
-            } => vec![json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": id,
-                "status": "completed",
-                "content": [{
-                    "type": "content",
-                    "content": {
-                        "type": "text",
-                        "text": format!("Generated image: {path} ({output_format}){}", revised_prompt.map(|prompt| format!("\nRevised prompt: {prompt}")).unwrap_or_default()),
-                    }
-                }]
-            })],
-            ServerEvent::Compaction { trigger, .. } if self.profile.is_extended() => vec![json!({
-                "sessionUpdate": "agent_message_chunk",
-                "content": {
-                    "type": "text",
-                    "text": format!("\n[Jcode compacted context: {trigger}]\n"),
-                }
-            })],
-            ServerEvent::SessionRenamed { display_title, .. } => vec![json!({
-                "sessionUpdate": "session_info_update",
-                "title": display_title,
-            })],
-            ServerEvent::McpStatus { servers } if self.profile.is_extended() => vec![json!({
-                "sessionUpdate": "agent_message_chunk",
-                "content": {
-                    "type": "text",
-                    "text": format!("\n[Jcode MCP status: {}]\n", servers.join(", ")),
-                }
-            })],
-            _ => {
-                let _ = &self.session_id;
-                Vec::new()
-            }
-        }
-    }
-}
+mod event_mapper;
 
 fn parse_json_object(input: &str) -> Option<Value> {
     let value: Value = serde_json::from_str(input).ok()?;
@@ -1807,6 +1772,7 @@ fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
         },
         "sessionCapabilities": {
             "close": {},
+            "fork": {},
             "resume": {},
         }
     });
