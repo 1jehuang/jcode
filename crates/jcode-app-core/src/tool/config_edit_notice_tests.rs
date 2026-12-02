@@ -236,3 +236,58 @@ async fn apply_patch_reports_config_changes() {
 
     restore_jcode_home(prev);
 }
+
+fn private_config_notice_with_broken_shared_file(malformed: bool) {
+    let shared = tempfile::tempdir().expect("shared home");
+    let config = shared.path().join("config.toml");
+    if malformed {
+        std::fs::write(&config, "[agents\n").expect("malformed shared config");
+    } else {
+        std::fs::create_dir(&config).expect("unreadable shared config");
+    }
+    let result = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args([
+            "--exact",
+            "tool::config_edit_notice::tests::the_write_tool_reports_config_changes_end_to_end",
+            "--nocapture",
+        ])
+        .env("JCODE_GLOBAL_HOME", shared.path())
+        .status()
+        .expect("run actual write-tool control in an isolated process");
+    assert!(
+        result.success(),
+        "valid private config edit was misreported"
+    );
+    if malformed {
+        assert_eq!(std::fs::read_to_string(config).unwrap(), "[agents\n");
+    } else {
+        assert!(config.is_dir());
+    }
+}
+
+#[test]
+fn private_config_edit_notice_ignores_shared_parse_error() {
+    private_config_notice_with_broken_shared_file(true);
+}
+
+#[test]
+fn private_config_edit_notice_ignores_shared_read_error() {
+    private_config_notice_with_broken_shared_file(false);
+}
+
+#[test]
+fn config_edit_notice_preserves_private_file_read_errors() {
+    let _guard = crate::storage::lock_test_env();
+    let (_dir, previous) = temp_jcode_home();
+    let path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir(&path).expect("unreadable private config");
+    let notice = config_edit_notice(
+        &path,
+        "[display]\ncentered = false\n",
+        "[display]\ncentered = true\n",
+    );
+    restore_jcode_home(previous);
+    let notice = notice.expect("an unreadable private config must be reported");
+    assert!(notice.contains("WARNING"), "{notice}");
+    assert!(notice.contains("Failed to read config file"), "{notice}");
+}
