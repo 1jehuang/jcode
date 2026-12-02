@@ -11,45 +11,7 @@ fn tool(code: &str) -> ToolCall {
 }
 
 #[test]
-fn codemode_preview_preserves_source_and_bounds_visual_rows() {
-    let _guard = viewport_snapshot_test_lock();
-    let source = "const value = 1\n  return value";
-    let lines = tools_ui::codemode_preview(&tool(source), 80);
-    assert!(lines[0].spans.iter().any(|span| span.style.fg.is_some()));
-    assert_eq!(
-        lines.iter().map(extract_line_text).collect::<Vec<_>>(),
-        vec!["    const value = 1", "      return value"]
-    );
-    let long = (0..10)
-        .map(|i| format!("return {i}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let lines = tools_ui::codemode_preview(&tool(&long), 80);
-    assert_eq!(lines.len(), 7);
-    assert!(extract_line_text(lines.last().unwrap()).contains("4 more lines"));
-    assert_eq!(
-        tools_ui::codemode_preview(&tool(&"return 1\n".repeat(6)), 80).len(),
-        6
-    );
-    for width in [1, 2, 4, 8, 20, 40] {
-        let lines = tools_ui::codemode_preview(&tool(&"const 世界 = 'abcdef'; ".repeat(30)), width);
-        assert!(lines.len() <= 7);
-        assert!(
-            lines.iter().all(|line| line.width() <= width),
-            "{width}: {lines:?}"
-        );
-    }
-    let lines = tools_ui::codemode_preview(&tool(&"x".repeat(200)), 20);
-    assert!(extract_line_text(lines.last().unwrap()).contains("code continues"));
-    assert!(tools_ui::codemode_preview(&tool(""), 80).is_empty());
-    assert!(tools_ui::codemode_preview(&tool("return 1"), 0).is_empty());
-    let mut other = tool("return 1");
-    other.name = "bash".into();
-    assert!(tools_ui::codemode_preview(&other, 80).is_empty());
-}
-
-#[test]
-fn codemode_preview_visible_on_success_and_failure() {
+fn codemode_source_hidden_on_success_and_failure() {
     let _guard = viewport_snapshot_test_lock();
     for content in ["result: 1", "error: TypeError: example"] {
         let msg = DisplayMessage {
@@ -66,12 +28,16 @@ fn codemode_preview_visible_on_success_and_failure() {
             .map(extract_line_text)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(all.contains("return 1"), "{all}");
+        assert!(!all.contains("return 1"), "{all}");
+        assert!(all.contains("Inspect project files"), "{all}");
+        if content.starts_with("error:") {
+            assert!(all.contains("TypeError"), "{all}");
+        }
     }
 }
 
 #[test]
-fn codemode_preview_live_updates_and_disappears_when_idle() {
+fn codemode_source_hidden_while_running_and_streaming() {
     let _guard = viewport_snapshot_test_lock();
     for centered in [false, true] {
         let mut state = TestState {
@@ -88,12 +54,12 @@ fn codemode_preview_live_updates_and_disappears_when_idle() {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        assert!(render(&state).contains("return 1"));
+        assert!(!render(&state).contains("return 1"));
         state.status = ProcessingStatus::Streaming;
-        assert!(render(&state).contains("return 1"));
+        assert!(!render(&state).contains("return 1"));
         state.streaming_tools[0] = tool("return 2");
         let updated = render(&state);
-        assert!(updated.contains("return 2"), "{updated}");
+        assert!(!updated.contains("return 2"), "{updated}");
         assert!(!updated.contains("return 1"));
         state.status = ProcessingStatus::Idle;
         assert!(!render(&state).contains("return 2"));
