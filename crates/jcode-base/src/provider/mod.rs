@@ -1488,23 +1488,18 @@ impl MultiProvider {
             registry.install_compatible_profile(GROK_BUILD_PROFILE_ID, grok);
         }
 
-        if let Some(anthropic) = self.anthropic_provider() {
-            self.spawn_post_auth_model_refresh(anthropic, "Anthropic");
-        }
-        if let Some(openai) = self.openai_provider() {
-            self.spawn_post_auth_model_refresh(openai, "OpenAI");
-        }
-        if let Some(antigravity) = self.antigravity_provider() {
-            self.spawn_post_auth_model_refresh(antigravity, "Antigravity");
-        }
-        if let Some(gemini) = self.gemini_provider() {
-            self.spawn_post_auth_model_refresh(gemini, "Gemini");
-        }
-        if let Some(cursor) = self.cursor_provider() {
-            self.spawn_post_auth_model_refresh(cursor, "Cursor");
-        }
-        if let Some(openrouter) = self.openrouter_provider() {
-            self.spawn_post_auth_model_refresh(openrouter, "OpenRouter");
+        for (provider, name) in [
+            (self.anthropic_provider(), "Anthropic"),
+            (self.openai_provider(), "OpenAI"),
+            (self.copilot_provider(), "Copilot"),
+            (self.antigravity_provider(), "Antigravity"),
+            (self.gemini_provider(), "Gemini"),
+            (self.cursor_provider(), "Cursor"),
+            (self.openrouter_provider(), "OpenRouter"),
+        ] {
+            if let Some(provider) = provider {
+                self.spawn_post_auth_model_refresh(provider, name);
+            }
         }
         if let Some(bedrock) = self.bedrock_provider() {
             self.spawn_post_auth_model_refresh(bedrock, "AWS Bedrock");

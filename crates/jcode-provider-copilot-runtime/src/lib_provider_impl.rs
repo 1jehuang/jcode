@@ -57,6 +57,7 @@ impl Provider for CopilotApiProvider {
             client: self.client.clone(),
             model: self.model.clone(),
             github_token: self.github_token.clone(),
+            endpoints: self.endpoints.clone(),
             bearer_token: self.bearer_token.clone(),
             fetched_models: self.fetched_models.clone(),
             catalog_source: self.catalog_source.clone(),
@@ -133,6 +134,21 @@ impl Provider for CopilotApiProvider {
         self.available_models_display()
     }
 
+    fn model_routes(&self) -> Vec<jcode_provider_core::ModelRoute> {
+        self.available_models_for_switching()
+            .into_iter()
+            .map(|model| jcode_provider_core::ModelRoute {
+                model,
+                provider: "Copilot".into(),
+                api_method: "copilot".into(),
+                available: true,
+                detail: self.model_catalog_detail_impl(),
+                usage: None,
+                cheapness: None,
+            })
+            .collect()
+    }
+
     async fn prefetch_models(&self) -> Result<()> {
         let grace_ms = Self::startup_prefetch_grace_ms();
         if self.created_at.elapsed().as_millis() < u128::from(grace_ms) {
@@ -190,6 +206,7 @@ impl Provider for CopilotApiProvider {
             client: self.client.clone(),
             model: Arc::new(RwLock::new(self.model())),
             github_token: self.github_token.clone(),
+            endpoints: self.endpoints.clone(),
             bearer_token: self.bearer_token.clone(),
             fetched_models: self.fetched_models.clone(),
             catalog_source: self.catalog_source.clone(),

@@ -12,6 +12,7 @@ use crate::provider_catalog::{
 use super::provider_init::{ProviderChoice, login_provider_for_choice};
 use crate::provider_catalog::save_named_api_key;
 
+mod copilot_host;
 mod device_login;
 mod existing_key_notice;
 mod google;
@@ -23,6 +24,7 @@ use scriptable::*;
 
 #[derive(Debug, Clone, Default)]
 pub struct LoginOptions {
+    pub copilot_enterprise_url: Option<String>,
     pub no_browser: bool,
     pub print_auth_url: bool,
     pub callback_url: Option<String>,
@@ -162,6 +164,8 @@ enum PendingScriptableLogin {
         services: Vec<auth::google::GoogleService>,
     },
     Copilot {
+        #[serde(default)]
+        login: Option<auth::copilot::CopilotLogin>,
         device_code: String,
         user_code: String,
         verification_uri: String,
@@ -280,6 +284,10 @@ pub async fn run_login_provider(
     options: LoginOptions,
 ) -> Result<()> {
     options.validate()?;
+    anyhow::ensure!(
+        options.copilot_enterprise_url.is_none() || provider.target == LoginProviderTarget::Copilot,
+        "--enterprise-url / --github-host requires --provider copilot"
+    );
     if options.cancel {
         return cancel_scriptable_login(provider, &options);
     }
@@ -419,7 +427,7 @@ pub async fn run_login_provider(
             LoginProviderTarget::Cursor => {
                 login_cursor_flow(&options).map(|_| LoginFlowOutcome::Completed)
             }
-            LoginProviderTarget::Copilot => device_login::login_copilot_flow(options.no_browser),
+            LoginProviderTarget::Copilot => device_login::login_copilot_flow(&options),
             LoginProviderTarget::Gemini => login_gemini_flow(options.no_browser)
                 .await
                 .map(|_| LoginFlowOutcome::Completed),
