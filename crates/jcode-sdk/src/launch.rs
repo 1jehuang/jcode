@@ -174,6 +174,12 @@ impl Drop for LaunchedInstance {
 /// The instance runs the launching binary and never auto-updates, so it stays on that jcode version.
 pub fn launch_instance(options: &LaunchOptions) -> Result<LaunchedInstance> {
     let user_home = std::path::absolute(user_jcode_home()).map_err(launch_io)?;
+    let global_home = std::path::absolute(
+        std::env::var_os("JCODE_GLOBAL_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| user_home.clone()),
+    )
+    .map_err(launch_io)?;
     let ephemeral = options.jcode_home.is_none();
     let jcode_home = match &options.jcode_home {
         Some(path) => {
@@ -251,7 +257,7 @@ pub fn launch_instance(options: &LaunchOptions) -> Result<LaunchedInstance> {
         .envs(options.env.iter())
         // Global agent defaults belong to the user's home even when callers
         // provide other per-instance environment overrides.
-        .env("JCODE_GLOBAL_HOME", &user_home)
+        .env("JCODE_GLOBAL_HOME", &global_home)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(if options.inherit_stderr {
@@ -824,6 +830,8 @@ mod tests {
             let root = fs::canonicalize(root).unwrap();
             let binary = root.join("capture-home");
             let captured = root.join("captured-home");
+            fs::create_dir(root.join("parent")).unwrap();
+            fs::write(root.join("parent/config.toml"), "private settings").unwrap();
             fs::create_dir(root.join("state")).unwrap();
             fs::create_dir(root.join("elsewhere")).unwrap();
             fs::write(root.join("state/config.toml"), "shared settings").unwrap();
@@ -836,7 +844,7 @@ mod tests {
             let mut options = LaunchOptions {
                 jcode_home: Some(root.join("instance")),
                 working_dir: Some(root.join("elsewhere")),
-                inherit_logins: false,
+                inherit_logins: true,
                 binary: Some(binary),
                 startup_timeout: Duration::from_secs(2),
                 ..LaunchOptions::default()
@@ -847,31 +855,45 @@ mod tests {
             );
             assert!(launch_instance(&options).is_err());
             assert_eq!(
+                fs::read_to_string(root.join("instance/config.toml")).unwrap(),
+                if std::env::var_os("JCODE_GLOBAL_HOME").is_some() {
+                    "private settings"
+                } else {
+                    "shared settings"
+                }
+            );
+            assert_eq!(
                 fs::read_to_string(captured).unwrap(),
                 format!("{}\nshared settings", root.join("state").display())
             );
             return;
         }
-        let root = tempfile::tempdir().unwrap();
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "launch::tests::relative_global_home_uses_launcher_working_directory",
-                "--nocapture",
-            ])
-            .current_dir(root.path())
-            .env(ROOT, root.path())
-            .env("JCODE_HOME", "./state")
-            .env_remove("JCODE_GLOBAL_HOME")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(root.path().join("captured-home").is_file());
+        for nested in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "launch::tests::relative_global_home_uses_launcher_working_directory",
+                    "--nocapture",
+                ])
+                .current_dir(root.path())
+                .env(ROOT, root.path())
+                .env("HOME", root.path())
+                .env("JCODE_HOME", if nested { "./parent" } else { "./state" })
+                .env_remove("JCODE_GLOBAL_HOME");
+            if nested {
+                command.env("JCODE_GLOBAL_HOME", "./state");
+            }
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "nested={nested}: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(root.path().join("captured-home").is_file());
+        }
     }
 
     #[cfg(unix)]
@@ -917,7 +939,16 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(captured).expect("captured model"),
-            format!("inherit|{}", user_jcode_home().display())
+            format!(
+                "inherit|{}",
+                std::path::absolute(
+                    std::env::var_os("JCODE_GLOBAL_HOME")
+                        .map(PathBuf::from)
+                        .unwrap_or_else(user_jcode_home)
+                )
+                .unwrap()
+                .display()
+            )
         );
     }
 
