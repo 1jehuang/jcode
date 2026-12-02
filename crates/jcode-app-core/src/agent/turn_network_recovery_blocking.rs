@@ -1,4 +1,5 @@
 use super::*;
+use crate::terminal_eprintln as eprintln;
 
 impl Agent {
     pub(in crate::agent) async fn wait_for_network_recovery_blocking(
