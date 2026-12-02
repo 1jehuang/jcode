@@ -126,6 +126,17 @@ fn cloud_fork_activation_rebinds_both_claimless_accounts_after_private_transfer(
         stage(&child, &manifest);
         run_activate(&child.id, 1).unwrap();
         let local = session::Session::load(&child.id).unwrap();
+        let tracked: Vec<TransferredAccount> =
+            read_json(&transferred_accounts_path(&child.id).unwrap()).unwrap();
+        let legacy: Vec<CloudAccount> =
+            read_json(&transferred_accounts_path(&child.id).unwrap()).unwrap();
+        assert_eq!(legacy.len(), 2);
+        for record in tracked {
+            assert_eq!(
+                record.record_id,
+                local.account_pins[record.account.provider.as_str()].record_id
+            );
+        }
         for family in ["claude", "openai"] {
             assert_ne!(
                 local.account_pins[family].record_id,
@@ -712,6 +723,14 @@ fn return_rejects_a_replacement_login_after_the_archive_snapshot() {
     let cloud: session::Session = read_json(&stage.join("session.json")).unwrap();
     let captured = cloud.account_pins["claude"].record_id.as_deref().unwrap();
     select_home(&sandbox.root().join("cloud"));
+    record_transferred_accounts(
+        &cloud,
+        &[CloudAccount {
+            provider: TransferProvider::Claude,
+            label: cloud.account_pins["claude"].label.clone(),
+        }],
+    )
+    .unwrap();
     claude::upsert_account(claude::AnthropicAccount {
         record_id: None,
         label: cloud.account_pins["claude"].label.clone(),
@@ -727,6 +746,12 @@ fn return_rejects_a_replacement_login_after_the_archive_snapshot() {
         account_pins::export_cloud_pin(TransferProvider::Claude, &cloud.account_pins["claude"])
             .is_err()
     );
+    let mut replaced = cloud.clone();
+    replaced.account_pins.insert(
+        "claude".into(),
+        account_pins::claude_pin(&cloud.account_pins["claude"].label).unwrap(),
+    );
+    assert!(return_pin_proofs(&mut replaced).is_err());
     let replacement = transfer::export_cloud_account_at(
         &storage::jcode_dir().unwrap(),
         TransferProvider::Claude,
@@ -840,3 +865,5 @@ fn old_credential_exporter_is_rejected_before_return_pauses_the_cloud_session() 
     assert!(calls.lines().any(|line| line == "export"));
     assert!(!calls.lines().any(|line| line == "credentials"));
 }
+
+include!("cloud_account_pins_return_tests.rs");
