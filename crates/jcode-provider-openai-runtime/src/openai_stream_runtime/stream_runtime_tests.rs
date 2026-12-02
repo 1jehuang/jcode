@@ -123,11 +123,17 @@ async fn refresh_commit_survives_caller_cancellation() {
     let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
     let caller_credentials = Arc::clone(&credentials);
     let caller = tokio::spawn(async move {
-        refresh_and_commit_openai_tokens(&caller_credentials, "rt_old", None, async move {
-            started_tx.send(()).unwrap();
-            release_rx.await.unwrap();
-            Ok(rotated_tokens())
-        })
+        refresh_and_commit_openai_tokens(
+            jcode_provider_core::CredentialMode::Auto,
+            &caller_credentials,
+            "rt_old",
+            None,
+            async move {
+                started_tx.send(()).unwrap();
+                release_rx.await.unwrap();
+                Ok(rotated_tokens())
+            },
+        )
         .await
     });
     started_rx.await.unwrap();
@@ -152,9 +158,15 @@ async fn refresh_commit_survives_caller_cancellation() {
 async fn refresh_failure_leaves_in_memory_credentials_untouched() {
     let _env = crate::openai_credentials::tests::TestEnv::new();
     let credentials = dummy_credentials();
-    let err = refresh_and_commit_openai_tokens(&credentials, "rt_old", None, async {
-        anyhow::bail!("OpenAI token refresh timed out after 30s waiting for response headers")
-    })
+    let err = refresh_and_commit_openai_tokens(
+        jcode_provider_core::CredentialMode::Auto,
+        &credentials,
+        "rt_old",
+        None,
+        async {
+            anyhow::bail!("OpenAI token refresh timed out after 30s waiting for response headers")
+        },
+    )
     .await
     .unwrap_err();
     assert!(err.to_string().contains("timed out"));

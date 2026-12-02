@@ -1348,14 +1348,17 @@ impl OpenAIProvider {
                     // the catalog request instead of guaranteeing a 401. Fall
                     // back to the raw snapshot if refresh fails; the fetch
                     // will then fail and finish the in-flight marker.
-                    let token =
-                        match openai_access_token(self.refresh_account_label(), &self.credentials)
-                            .await
-                        {
-                            Ok(token) => token,
-                            Err(_) if self.oauth_account_label().is_some() => String::new(),
-                            Err(_) => self.credentials.read().await.access_token.clone(),
-                        };
+                    let token = match openai_access_token(
+                        self.credential_mode_snapshot(),
+                        self.refresh_account_label(),
+                        &self.credentials,
+                    )
+                    .await
+                    {
+                        Ok(token) => token,
+                        Err(_) if self.oauth_account_label().is_some() => String::new(),
+                        Err(_) => self.credentials.read().await.access_token.clone(),
+                    };
                     jcode_base::provider::refresh_openai_model_catalog_in_background_for_scope(
                         token,
                         is_chatgpt_mode,

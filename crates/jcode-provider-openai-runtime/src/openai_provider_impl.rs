@@ -327,6 +327,7 @@ impl Provider for OpenAIProvider {
 
         let credentials = Arc::clone(&self.credentials);
         let account_label = self.refresh_account_label();
+        let credential_mode = self.credential_mode_snapshot();
         let transport_mode = transport_mode_snapshot;
         let websocket_cooldowns = Arc::clone(&self.websocket_cooldowns);
         let websocket_failure_streaks = Arc::clone(&self.websocket_failure_streaks);
@@ -378,6 +379,7 @@ impl Provider for OpenAIProvider {
                     match continuation_result {
                         PersistentWsResult::OpaqueWsRejection => {
                             recover_opaque_ws_rejection(
+                                credential_mode,
                                 Arc::clone(&credentials),
                                 account_label.clone(),
                                 &request,
@@ -558,6 +560,7 @@ impl Provider for OpenAIProvider {
                         jcode_provider_core::attempt_tracker::track_attempt_output(tx.clone());
                     let result = if use_websocket {
                         stream_response_websocket_persistent(
+                            credential_mode,
                             Arc::clone(&credentials),
                             account_label.clone(),
                             &request,
@@ -581,6 +584,7 @@ impl Provider for OpenAIProvider {
                             jcode_provider_core::fresh_transport_client()
                         };
                         stream_response(
+                            credential_mode,
                             attempt_client,
                             Arc::clone(&credentials),
                             account_label.clone(),
@@ -615,6 +619,7 @@ impl Provider for OpenAIProvider {
                     match result {
                         Err(OpenAIStreamFailure::OpaqueWsRejection) => {
                             recover_opaque_ws_rejection(
+                                credential_mode,
                                 Arc::clone(&credentials),
                                 account_label.clone(),
                                 &request,
