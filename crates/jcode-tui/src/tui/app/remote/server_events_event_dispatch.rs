@@ -198,6 +198,10 @@ pub(in crate::tui::app) fn handle_server_event(
     redraw
 }
 
+pub(super) fn allow_runtime_identity_mismatch() -> bool {
+    std::env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some()
+}
+
 /// Decide whether to defer applying remote session state because the server we
 /// attached to is not running the binary we expect.
 ///
