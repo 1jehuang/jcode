@@ -48,7 +48,8 @@ pub fn config_edit_notice(path: &Path, before: &str, after: &str) -> Option<Stri
     // `Config::load`, which falls back to defaults. That is the worst possible
     // outcome to leave unreported: the write "succeeded" while every setting
     // in the file quietly stopped applying. Surface it instead.
-    if let Err(error) = crate::config::Config::load_strict() {
+    // Validate this file without attributing another config layer's error to it.
+    if let Err(error) = crate::config::Config::load_from_path(path) {
         return Some(format!(
             "\n\nWARNING: {} no longer parses as TOML, so jcode is falling back to \
              default settings and every setting in this file is being ignored. \

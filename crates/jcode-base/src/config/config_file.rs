@@ -135,7 +135,8 @@ impl Config {
         Self::load_from_path(&path)
     }
 
-    fn load_from_path(path: &std::path::Path) -> anyhow::Result<Option<Self>> {
+    /// Load one file without applying shared defaults or environment overrides.
+    pub fn load_from_path(path: &std::path::Path) -> anyhow::Result<Option<Self>> {
         if !path.exists() {
             return Ok(None);
         }
