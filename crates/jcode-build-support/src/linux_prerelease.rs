@@ -1,6 +1,62 @@
 use super::SourceState;
-use std::path::Path;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinuxReleaseStatus {
+    pub sha: String,
+    #[serde(default)]
+    pub tag: Option<String>,
+    pub state: String,
+    pub step: String,
+    #[serde(default)]
+    pub macos_status: Option<String>,
+    #[serde(default)]
+    pub discord_status: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub log_file: Option<String>,
+}
+
+pub fn linux_release_status_path() -> Option<PathBuf> {
+    match jcode_storage::jcode_dir() {
+        Ok(dir) => Some(dir.join("logs").join("linux-release-status.json")),
+        Err(error) => {
+            eprintln!("Cannot locate Linux release status directory: {error:#}");
+            None
+        }
+    }
+}
+
+pub fn read_linux_release_status() -> Option<LinuxReleaseStatus> {
+    let path = linux_release_status_path()?;
+    read_linux_release_status_from(&path)
+}
+
+pub fn read_linux_release_status_from(path: &Path) -> Option<LinuxReleaseStatus> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            eprintln!(
+                "Cannot read Linux release status {}: {error}",
+                path.display()
+            );
+            return None;
+        }
+    };
+    match serde_json::from_str(&raw) {
+        Ok(status) => Some(status),
+        Err(error) => {
+            eprintln!("Invalid Linux release status {}: {error}", path.display());
+            None
+        }
+    }
+}
 
 /// Snapshot eligibility before compiling. A feature branch pointing to master is not master.
 pub fn linux_prerelease_candidate(repo: &Path, source: &SourceState) -> bool {
@@ -64,6 +120,22 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn release_status_read_distinguishes_valid_optional_status_from_invalid_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status.json");
+        assert!(read_linux_release_status_from(&path).is_none());
+        fs::write(&path, "{broken").unwrap();
+        assert!(read_linux_release_status_from(&path).is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{broken");
+        fs::write(&path, r#"{"sha":"abc","state":"running","step":"build"}"#).unwrap();
+        let status = read_linux_release_status_from(&path).unwrap();
+        assert_eq!(status.sha, "abc");
+        assert_eq!(status.state, "running");
+        assert!(status.tag.is_none());
+        assert!(read_linux_release_status_from(dir.path()).is_none());
+    }
     #[test]
     fn prerelease_checks_local_and_remote_state_before_dispatch() {
         let dir = tempfile::tempdir().unwrap();

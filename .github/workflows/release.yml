@@ -804,12 +804,15 @@ jobs:
         with:
           release: "15.1"
           usesh: true
-          # Give the build VM enough room: aws-lc-sys + tract pull in heavy C/Rust.
-          mem: 6144
+          # Give the build VM enough room: jcode release LTO/codegen peaks >6 GB.
+          mem: 10240
           cpu: 4
           # The project is OpenSSL-free (rustls + aws-lc-rs): only a C/C++
           # toolchain, cmake, and rust are needed.
           prepare: |
+            truncate -s 4G /swapfile
+            mdconfig -a -t vnode -f /swapfile -u 0
+            swapon /dev/md0
             pkg install -y rust cmake gmake pkgconf bash git
           run: |
             set -e
@@ -823,8 +826,8 @@ jobs:
             export CARGO_TERM_COLOR=always
             # The VM does not inherit the runner's workflow environment.
             export CARGO_PROFILE_RELEASE_OPT_LEVEL="${{ env.CARGO_PROFILE_RELEASE_OPT_LEVEL }}"
-            # CARGO_BUILD_JOBS keeps memory in check; aws-lc-sys is memory hungry.
-            export CARGO_BUILD_JOBS=3
+            # CARGO_BUILD_JOBS keeps peak memory in check during release LTO/link.
+            export CARGO_BUILD_JOBS=2
             export JCODE_RELEASE_BUILD=1
             export JCODE_CI_BUILD=1
             export JCODE_BUILD_SEMVER="${{ env.RELEASE_TAG }}"
