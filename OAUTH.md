@@ -399,12 +399,13 @@ If jcode finds matching API keys in trusted OpenCode/pi auth files, it can reuse
 
 ## Experimental CLI Providers
 
-J-Code also supports experimental CLI-backed providers, plus Antigravity with native OAuth login:
+J-Code includes these provider integrations:
 - `--provider cursor`
 - `--provider copilot`
-- `--provider antigravity`
+- `--provider antigravity` (official agent through ACP)
 
-Cursor uses jcode's native HTTPS transport. Copilot uses GitHub device-flow auth. Antigravity login/auth storage is handled natively by jcode.
+Cursor uses jcode's native HTTPS transport. Copilot uses GitHub device-flow auth.
+Antigravity uses the official `agy` runtime, which owns its OAuth login.
 
 ### Cursor
 - Login: `jcode login --provider cursor`
@@ -434,25 +435,51 @@ Cursor uses jcode's native HTTPS transport. Copilot uses GitHub device-flow auth
   - `JCODE_COPILOT_CLI_PATH` (optional override for CLI path)
   - `JCODE_COPILOT_MODEL` (default: `claude-sonnet-4`)
 
-### Antigravity
-- Login: `jcode login --provider antigravity` (native Google OAuth flow; does **not** require Antigravity to be installed)
-  - Headless / SSH: `jcode login --provider antigravity --no-browser`
-  - Scriptable remote flow: `jcode login --provider antigravity --print-auth-url`, then later complete with `--callback-url`
-- Tokens: `~/.jcode/antigravity_oauth.json`
-- Credential discovery order:
-  1. native jcode tokens at `~/.jcode/antigravity_oauth.json`
-  2. trusted OpenCode/pi OAuth entries when present
-- Runtime:
-  - jcode authenticates directly and stores/refreshes Antigravity OAuth tokens itself
-  - the provider transport still shells out to the Antigravity CLI for completions if you choose `--provider antigravity`
-- Env vars:
-  - `JCODE_ANTIGRAVITY_CLIENT_ID` (optional override for OAuth client id)
-  - `JCODE_ANTIGRAVITY_CLIENT_SECRET` (optional override for OAuth client secret)
-  - `JCODE_ANTIGRAVITY_VERSION` (optional override for Antigravity request fingerprint/version)
-  - `JCODE_ANTIGRAVITY_CLI_PATH` (default: `antigravity`, runtime only)
-  - `JCODE_ANTIGRAVITY_MODEL` (default: `default`)
-  - `JCODE_ANTIGRAVITY_PROMPT_FLAG` (default: `-p`)
-  - `JCODE_ANTIGRAVITY_MODEL_FLAG` (default: `--model`)
+### Antigravity (official agent via ACP)
+
+Select Antigravity through the existing `/model` route or
+`jcode --provider antigravity`. Jcode starts the **unmodified Antigravity agent**
+through `agy acp` and displays its streamed response and activity. Antigravity
+runs its own agent loop, tools, permissions, settings, and OAuth login.
+There is no model-callable Antigravity tool and no internal model-API fallback.
+
+Setup:
+1. Install the official Antigravity CLI using Google's installation instructions.
+2. Run `agy acp --help` to verify ACP support.
+3. Run `jcode login --provider antigravity` to sign in through the official CLI.
+4. Select Antigravity with `/model` or `--provider antigravity`.
+
+Set `JCODE_ANTIGRAVITY_CLI_PATH` to override the executable path (default `agy`).
+Jcode supplies the current workspace and user input through ACP, not its own
+inference system prompt, tools, memory injections, or automatic continuations.
+The Antigravity agent owns conversation state and executes its own tools.
+The bridge accepts text and images using native ACP content blocks. Image
+prompts require the official runtime to advertise its ACP `image` capability;
+otherwise Jcode reports the limitation without sending or dropping the image.
+Serialized prompts are bounded at 24 MiB.
+
+For runtimes advertising `loadSession`, Jcode saves the ACP conversation ID
+before sending the first task and uses `session/load` after a restart,
+cancellation, or transport failure. The mapping contains no credentials and is
+scoped to the Jcode session, canonical workspace, and executable. Loaded history
+is not displayed as a new answer, and prior tasks are never replayed. If the
+runtime cannot load a saved session, Jcode stops with an explanation instead
+of silently discarding its context.
+Model choices come from the official runtime's ACP session metadata rather
+than a private inference catalog.
+
+Permission requests are declined rather than silently approved. Configure
+permissions in the official runtime as needed. Stopping a task does not roll
+back changes its agent already made. Failed tasks are not automatically
+replayed, because native tool actions may already have occurred.
+
+Native Antigravity OAuth tokens previously saved by Jcode are not migrated or
+deleted, and are not used by ACP. The old direct internal-API completion path
+is removed. Installing ACP does not lift an account suspension.
+
+Official documentation:
+- https://antigravity.google/docs/cli/acp/
+- https://antigravity.google/terms
 
 ## Google / Gmail OAuth
 
