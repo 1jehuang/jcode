@@ -127,7 +127,7 @@ async fn refresh_commit_survives_caller_cancellation() {
             jcode_provider_core::CredentialMode::Auto,
             &caller_credentials,
             "rt_old",
-            None,
+            jcode_provider_core::AccountScope::Legacy,
             async move {
                 started_tx.send(()).unwrap();
                 release_rx.await.unwrap();
@@ -162,7 +162,7 @@ async fn refresh_failure_leaves_in_memory_credentials_untouched() {
         jcode_provider_core::CredentialMode::Auto,
         &credentials,
         "rt_old",
-        None,
+        jcode_provider_core::AccountScope::Legacy,
         async {
             anyhow::bail!("OpenAI token refresh timed out after 30s waiting for response headers")
         },

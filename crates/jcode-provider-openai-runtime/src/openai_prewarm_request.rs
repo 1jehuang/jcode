@@ -37,7 +37,7 @@ impl OpenAIProvider {
         };
         if super::openai_credentials::sync_locked(
             self.credential_mode_snapshot(),
-            self.oauth_account_pin().as_ref(),
+            &self.oauth_account_scope(),
             &mut credentials,
         )
         .is_err()

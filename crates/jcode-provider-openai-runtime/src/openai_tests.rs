@@ -221,7 +221,7 @@ async fn live_openai_catalog() -> Result<Option<jcode_base::provider::OpenAIMode
 
     let token = openai_access_token(
         jcode_provider_core::CredentialMode::Auto,
-        None,
+        jcode_provider_core::AccountScope::Legacy,
         &Arc::new(RwLock::new(creds.into())),
     )
     .await?;

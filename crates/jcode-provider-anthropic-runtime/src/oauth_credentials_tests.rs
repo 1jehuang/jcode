@@ -173,9 +173,12 @@ async fn live_credentials_forced_refresh_joins_new_login_without_network_or_old_
             .unwrap();
     }
     assert_eq!(
-        force_refresh_oauth_token(provider.credentials.clone(), &None)
-            .await
-            .unwrap(),
+        force_refresh_oauth_token(
+            provider.credentials.clone(),
+            &jcode_provider_core::AccountScope::Legacy
+        )
+        .await
+        .unwrap(),
         "replacement"
     );
     let mut auth = auth::claude::load_auth_file().unwrap();
@@ -183,9 +186,12 @@ async fn live_credentials_forced_refresh_joins_new_login_without_network_or_old_
     auth::claude::save_auth_file(&auth).unwrap();
     assert!(provider.get_oauth_access_token().await.is_err());
     assert!(
-        force_refresh_oauth_token(provider.credentials.clone(), &None)
-            .await
-            .is_err()
+        force_refresh_oauth_token(
+            provider.credentials.clone(),
+            &jcode_provider_core::AccountScope::Legacy
+        )
+        .await
+        .is_err()
     );
 }
 
@@ -201,7 +207,7 @@ async fn live_credentials_finished_refresh_does_not_restore_old_choice_or_remove
     assert_eq!(
         commit_claude_refresh(
             &credentials,
-            &None,
+            &jcode_provider_core::AccountScope::Legacy,
             source.clone(),
             response("rotated-first")
         )
@@ -213,9 +219,14 @@ async fn live_credentials_finished_refresh_does_not_restore_old_choice_or_remove
     let pin = auth::account_pins::claude_pin(&first).unwrap();
     auth::claude::remove_account(&first).unwrap();
     assert!(
-        commit_claude_refresh(&credentials, &Some(pin), source, response("rotated-first"))
-            .await
-            .is_err()
+        commit_claude_refresh(
+            &credentials,
+            &jcode_provider_core::AccountScope::Pinned(pin),
+            source,
+            response("rotated-first")
+        )
+        .await
+        .is_err()
     );
     assert!(credentials.read().await.is_none());
 }
@@ -229,7 +240,7 @@ async fn live_credentials_finished_refresh_keeps_external_rotation_and_persisted
     assert_eq!(
         commit_claude_refresh(
             &credentials,
-            &None,
+            &jcode_provider_core::AccountScope::Legacy,
             source.clone(),
             response("rotated-first")
         )
@@ -238,7 +249,7 @@ async fn live_credentials_finished_refresh_keeps_external_rotation_and_persisted
         "rotated-first"
     );
     assert_eq!(
-        resolve_oauth_access_token(&credentials, &None)
+        resolve_oauth_access_token(&credentials, &jcode_provider_core::AccountScope::Legacy)
             .await
             .unwrap()
             .0,
@@ -246,13 +257,18 @@ async fn live_credentials_finished_refresh_keeps_external_rotation_and_persisted
     );
     save(&label, "persisted-rotation");
     assert_eq!(
-        commit_claude_refresh(&credentials, &None, source, response("persisted-rotation"))
-            .await
-            .unwrap(),
+        commit_claude_refresh(
+            &credentials,
+            &jcode_provider_core::AccountScope::Legacy,
+            source,
+            response("persisted-rotation")
+        )
+        .await
+        .unwrap(),
         "persisted-rotation"
     );
     assert_eq!(
-        resolve_oauth_access_token(&credentials, &None)
+        resolve_oauth_access_token(&credentials, &jcode_provider_core::AccountScope::Legacy)
             .await
             .unwrap()
             .0,
@@ -297,61 +313,70 @@ const SUCCESS: &str = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\
 #[tokio::test]
 async fn live_credentials_real_fork_and_retry_use_the_latest_default_bearer() {
     let _env = TestEnv::new();
-    let first = save("work", "first");
-    let second = save("personal", "second");
-    auth::claude::set_active_account(&first).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
-    let mut provider = offline_provider();
-    provider.direct_transport.oauth_api_url = Some(url);
-    provider.oauth_preflight_done.store(true, Ordering::Relaxed);
-    provider.set_model("claude-sonnet-4-6").unwrap();
-    let fork = provider.fork();
-    let server = tokio::spawn(async move {
-        let mut seen = Vec::new();
-        for index in 0..3 {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            seen.push(request_bearer(&mut stream).await);
-            if index == 1 {
-                send_response(
-                    &mut stream,
-                    503,
-                    r#"{"error":{"type":"overloaded_error","message":"overloaded"}}"#,
-                )
-                .await;
-            } else {
-                send_response(&mut stream, 200, SUCCESS).await;
-            }
+    for follows_saved_default in [false, true] {
+        let first = save("work", "first");
+        let second = save("personal", "second");
+        auth::claude::set_active_account(&first).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
+        let mut provider = offline_provider();
+        provider.direct_transport.oauth_api_url = Some(url);
+        provider.oauth_preflight_done.store(true, Ordering::Relaxed);
+        provider.set_model("claude-sonnet-4-6").unwrap();
+        if follows_saved_default {
+            provider.set_oauth_account(None).unwrap();
         }
-        seen
-    });
-    let run = async {
-        let mut stream = fork.complete(&[], &[], "fixture", None).await.unwrap();
-        while let Some(event) = stream.next().await {
-            event.unwrap();
-        }
-        let mut stream = fork.complete(&[], &[], "fixture", None).await.unwrap();
-        let mut changed = false;
-        while let Some(event) = stream.next().await {
-            if matches!(
-                event.unwrap(),
-                StreamEvent::ConnectionPhase {
-                    phase: jcode_message_types::ConnectionPhase::Retrying { .. }
+        let fork = provider.fork();
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for index in 0..3 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                seen.push(request_bearer(&mut stream).await);
+                if index == 1 {
+                    send_response(
+                        &mut stream,
+                        503,
+                        r#"{"error":{"type":"overloaded_error","message":"overloaded"}}"#,
+                    )
+                    .await;
+                } else {
+                    send_response(&mut stream, 200, SUCCESS).await;
                 }
-            ) {
-                auth::claude::set_active_account(&second).unwrap();
-                changed = true;
             }
-        }
-        assert!(changed);
-        assert_eq!(
-            server.await.unwrap(),
-            ["Bearer first", "Bearer first", "Bearer second"]
-        );
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(10), run)
-        .await
-        .unwrap();
+            seen
+        });
+        let run = async {
+            let mut stream = fork.complete(&[], &[], "fixture", None).await.unwrap();
+            while let Some(event) = stream.next().await {
+                event.unwrap();
+            }
+            let mut stream = fork.complete(&[], &[], "fixture", None).await.unwrap();
+            let mut changed = false;
+            while let Some(event) = stream.next().await {
+                if matches!(
+                    event.unwrap(),
+                    StreamEvent::ConnectionPhase {
+                        phase: jcode_message_types::ConnectionPhase::Retrying { .. }
+                    }
+                ) {
+                    if follows_saved_default {
+                        auth::claude::set_default_account(&second).unwrap();
+                    } else {
+                        auth::claude::set_active_account(&second).unwrap();
+                    }
+                    changed = true;
+                }
+            }
+            assert!(changed);
+            assert_eq!(
+                server.await.unwrap(),
+                ["Bearer first", "Bearer first", "Bearer second"]
+            );
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), run)
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -368,7 +393,11 @@ async fn live_credentials_waiting_for_the_cache_lock_observe_the_current_login()
         let task = tokio::spawn(async move {
             started_tx.send(()).unwrap();
             if forced {
-                force_refresh_oauth_token(task_provider.credentials.clone(), &None).await
+                force_refresh_oauth_token(
+                    task_provider.credentials.clone(),
+                    &jcode_provider_core::AccountScope::Legacy,
+                )
+                .await
             } else {
                 task_provider
                     .get_oauth_access_token()
@@ -396,12 +425,13 @@ fn live_credentials_rejected_stale_refresh_can_use_a_new_login_but_not_stale_or_
     let label = save("work", "first");
     let source = ("first".into(), "first-refresh".into());
     assert_eq!(
-        replacement_after_refresh_failure(&None, &source).unwrap(),
+        replacement_after_refresh_failure(&jcode_provider_core::AccountScope::Legacy, &source)
+            .unwrap(),
         None
     );
     save(&label, "replacement");
     assert_eq!(
-        replacement_after_refresh_failure(&None, &source)
+        replacement_after_refresh_failure(&jcode_provider_core::AccountScope::Legacy, &source)
             .unwrap()
             .as_deref(),
         Some("replacement")
@@ -409,14 +439,23 @@ fn live_credentials_rejected_stale_refresh_can_use_a_new_login_but_not_stale_or_
     let mut saved = auth::claude::load_auth_file().unwrap();
     saved.anthropic_accounts[0].expires = 1;
     auth::claude::save_auth_file(&saved).unwrap();
-    assert!(replacement_after_refresh_failure(&None, &source).is_err());
+    assert!(
+        replacement_after_refresh_failure(&jcode_provider_core::AccountScope::Legacy, &source)
+            .is_err()
+    );
     saved.anthropic_accounts[0].expires = chrono::Utc::now().timestamp_millis() + 3_600_000;
     saved.anthropic_accounts[0].scopes = vec!["user:profile".into()];
     auth::claude::save_auth_file(&saved).unwrap();
-    assert!(replacement_after_refresh_failure(&None, &source).is_err());
+    assert!(
+        replacement_after_refresh_failure(&jcode_provider_core::AccountScope::Legacy, &source)
+            .is_err()
+    );
     let pin = auth::account_pins::claude_pin(&label).unwrap();
     auth::claude::remove_account(&label).unwrap();
-    assert!(replacement_after_refresh_failure(&Some(pin), &source).is_err());
+    assert!(
+        replacement_after_refresh_failure(&jcode_provider_core::AccountScope::Pinned(pin), &source)
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -435,7 +474,7 @@ async fn live_credentials_401_after_own_persisted_refresh_does_not_reuse_rejecte
     .unwrap();
     let token = commit_claude_refresh(
         &provider.credentials,
-        &None,
+        &jcode_provider_core::AccountScope::Legacy,
         ("first".into(), "first-refresh".into()),
         rotated,
     )
@@ -499,7 +538,7 @@ async fn live_credentials_401_after_own_persisted_refresh_does_not_reuse_rejecte
         request,
         tx,
         provider.credentials.clone(),
-        None,
+        jcode_provider_core::AccountScope::Legacy,
         "claude-sonnet-4-6".into(),
         provider.oauth_session_id.clone(),
         provider.model.clone(),
@@ -537,3 +576,172 @@ async fn live_credentials_401_after_own_persisted_refresh_does_not_reuse_rejecte
 
 #[path = "oauth_identity_tests.rs"]
 mod identity;
+
+#[tokio::test]
+async fn window_default_ignores_legacy_override_and_preserves_pinned_windows() {
+    use jcode_provider_core::AccountScope;
+    let _env = TestEnv::new();
+    let first = save("first", "first-token");
+    let second = save("second", "second-token");
+    auth::claude::set_active_account(&first).unwrap();
+    let legacy = offline_provider();
+    let follower = offline_provider();
+    follower.set_oauth_account(None).unwrap();
+    let pinned = offline_provider();
+    pinned.set_oauth_account(Some(&first)).unwrap();
+    assert_eq!(
+        follower.get_oauth_access_token().await.unwrap().0,
+        "first-token"
+    );
+    auth::claude::set_default_account(&second).unwrap();
+    assert_eq!(
+        auth::claude::get_active_account_override(),
+        Some(first.clone())
+    );
+    assert_eq!(
+        legacy.get_oauth_access_token().await.unwrap().0,
+        "first-token"
+    );
+    assert_eq!(
+        pinned.get_oauth_access_token().await.unwrap().0,
+        "first-token"
+    );
+    assert_eq!(
+        follower.get_oauth_access_token().await.unwrap().0,
+        "second-token"
+    );
+    assert_eq!(follower.fork().oauth_account_scope(), AccountScope::Default);
+    pinned.set_oauth_account(None).unwrap();
+    assert_eq!(
+        pinned.get_oauth_access_token().await.unwrap().0,
+        "second-token"
+    );
+    auth::claude::remove_account(&first).unwrap();
+    // Another process removes the row without clearing this process's override.
+    auth::claude::set_active_account_override(Some(first.clone()));
+    assert!(legacy.get_oauth_access_token().await.is_err());
+    assert_eq!(
+        follower.get_oauth_access_token().await.unwrap().0,
+        "second-token"
+    );
+}
+
+#[tokio::test]
+async fn window_default_refresh_commit_rechecks_the_stored_default() {
+    use jcode_provider_core::AccountScope;
+    let _env = TestEnv::new();
+    let _mode = EnvGuard::set("JCODE_RUNTIME_PROVIDER", "claude-oauth");
+    let first = save("first", "first-token");
+    let second = save("second", "second-token");
+    auth::claude::set_active_account(&first).unwrap();
+    let provider = offline_provider();
+    provider.set_oauth_account(None).unwrap();
+    provider.get_oauth_access_token().await.unwrap();
+    let old = ("first-token".into(), "first-token-refresh".into());
+    auth::claude::set_default_account(&second).unwrap();
+    assert_eq!(
+        commit_claude_refresh(
+            &provider.credentials,
+            &AccountScope::Default,
+            old,
+            response("late-first")
+        )
+        .await
+        .unwrap(),
+        "second-token"
+    );
+    assert_eq!(
+        provider.get_oauth_access_token().await.unwrap().0,
+        "second-token"
+    );
+    let _key = EnvGuard::set("ANTHROPIC_API_KEY", "fixture-api-key");
+    provider
+        .set_credential_mode(AnthropicCredentialMode::ApiKey)
+        .unwrap();
+    assert_eq!(
+        provider.get_access_token().await.unwrap(),
+        ("fixture-api-key".into(), false)
+    );
+    provider
+        .set_account_pin(
+            jcode_provider_core::AccountProviderKind::Claude,
+            Some(auth::account_pins::claude_pin(&first).unwrap()),
+        )
+        .unwrap();
+    assert_eq!(provider.oauth_account_pin().unwrap().label, first);
+    assert_eq!(
+        provider.request_credential.load(Ordering::Acquire),
+        2,
+        "an API window's retained OAuth pin must not invalidate its request credential"
+    );
+    provider.set_oauth_account(None).unwrap();
+    assert_eq!(
+        provider.get_access_token().await.unwrap(),
+        ("fixture-api-key".into(), false)
+    );
+    assert_eq!(
+        std::env::var("JCODE_RUNTIME_PROVIDER").unwrap(),
+        "claude-oauth",
+        "a window's billing choice must not become another window's startup preference"
+    );
+}
+
+#[test]
+fn session_constructor_uses_stored_default_quota_instead_of_legacy_override() {
+    let _env = TestEnv::new();
+    let _model = EnvGuard::remove("JCODE_ANTHROPIC_MODEL");
+    let _mode = EnvGuard::set("JCODE_RUNTIME_PROVIDER", "claude-oauth");
+    let _base = EnvGuard::remove("JCODE_ANTHROPIC_API_BASE");
+    let first = save("first", "constructor-first");
+    let second = save("second", "constructor-second");
+    let mut headers = reqwest::header::HeaderMap::new();
+    for window in ["5h", "7d"] {
+        headers.insert(
+            reqwest::header::HeaderName::from_bytes(
+                format!("anthropic-ratelimit-unified-{window}-utilization").as_bytes(),
+            )
+            .unwrap(),
+            "1".parse().unwrap(),
+        );
+        headers.insert(
+            reqwest::header::HeaderName::from_bytes(
+                format!("anthropic-ratelimit-unified-{window}-reset").as_bytes(),
+            )
+            .unwrap(),
+            (chrono::Utc::now() + chrono::Duration::days(1))
+                .timestamp()
+                .to_string()
+                .parse()
+                .unwrap(),
+        );
+    }
+    jcode_base::usage::record_anthropic_response_limits(
+        "constructor-first",
+        Some(&first),
+        &headers,
+    );
+    auth::claude::set_active_account(&first).unwrap();
+    auth::claude::set_default_account(&second).unwrap();
+    let ready = std::thread::spawn(AnthropicProvider::new_for_session)
+        .join()
+        .unwrap();
+    assert_eq!(ready.model(), DEFAULT_MODEL);
+    assert_eq!(
+        ready.oauth_account_scope(),
+        jcode_provider_core::AccountScope::Default
+    );
+    auth::claude::set_active_account(&second).unwrap();
+    auth::claude::set_default_account(&first).unwrap();
+    let spent = std::thread::spawn(AnthropicProvider::new_for_session)
+        .join()
+        .unwrap();
+    assert_eq!(spent.model(), "claude-sonnet-4-6");
+    let _mode = EnvGuard::set("JCODE_RUNTIME_PROVIDER", "anthropic-api");
+    assert_eq!(
+        std::thread::spawn(AnthropicProvider::new_for_session)
+            .join()
+            .unwrap()
+            .model(),
+        DEFAULT_MODEL
+    );
+}

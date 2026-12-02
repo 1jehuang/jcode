@@ -308,7 +308,8 @@ async fn oauth_account_binding_survives_global_switch_refresh_and_fork() {
     assert_eq!(
         provider
             .refresh_account_label()
-            .map(|pin| pin.label)
+            .pin()
+            .map(|pin| pin.label.clone())
             .as_deref(),
         Some(personal.as_str())
     );

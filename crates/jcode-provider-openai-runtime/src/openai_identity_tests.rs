@@ -39,7 +39,7 @@ async fn workspace_identity_pin_keeps_its_bearer_and_header_after_relabel_and_ro
     );
     let bearer = openai_access_token(
         session.credential_mode_snapshot(),
-        session.oauth_account_pin(),
+        session.oauth_account_scope(),
         &session.credentials,
     )
     .await
@@ -75,7 +75,7 @@ async fn workspace_identity_pin_keeps_its_bearer_and_header_after_relabel_and_ro
     assert!(
         openai_access_token(
             session.credential_mode_snapshot(),
-            session.oauth_account_pin(),
+            session.oauth_account_scope(),
             &session.credentials
         )
         .await
@@ -127,7 +127,7 @@ async fn unknown_identity_binding_survives_token_rotation_and_rejects_reused_lab
     assert!(
         openai_access_token(
             session.credential_mode_snapshot(),
-            session.oauth_account_pin(),
+            session.oauth_account_scope(),
             &session.credentials
         )
         .await
@@ -151,7 +151,7 @@ async fn cross_process_rename_keeps_stale_override_from_adopting_other_credentia
     session.reload_credentials();
     if let Ok(token) = openai_access_token(
         session.credential_mode_snapshot(),
-        None,
+        jcode_provider_core::AccountScope::Legacy,
         &session.credentials,
     )
     .await

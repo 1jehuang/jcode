@@ -706,7 +706,7 @@ pub struct OpenAIProvider {
     client: Client,
     credentials: Arc<RwLock<CachedCredentials>>,
     credential_mode: Arc<RwLock<OpenAICredentialMode>>,
-    oauth_account: Arc<StdRwLock<Option<jcode_provider_core::AccountPin>>>,
+    oauth_account: Arc<StdRwLock<jcode_provider_core::AccountScope>>,
     model: Arc<RwLock<String>>,
     prompt_cache_key: Option<String>,
     cache_session_id: StdRwLock<String>,
@@ -867,7 +867,7 @@ impl OpenAIProvider {
             client: jcode_provider_core::shared_http_client(),
             credentials: Arc::new(RwLock::new(credentials.into())),
             credential_mode: Arc::new(RwLock::new(credential_mode)),
-            oauth_account: Arc::new(StdRwLock::new(None)),
+            oauth_account: Arc::new(StdRwLock::new(jcode_provider_core::AccountScope::Legacy)),
             model: Arc::new(RwLock::new(model)),
             prompt_cache_key,
             cache_session_id: StdRwLock::new(Self::new_cache_session_id()),
@@ -900,17 +900,11 @@ impl OpenAIProvider {
     }
 
     fn load_selected_credentials(&self, mode: OpenAICredentialMode) -> Result<CodexCredentials> {
-        match (mode, self.oauth_account_pin()) {
-            (OpenAICredentialMode::Auto | OpenAICredentialMode::OAuth, Some(pin)) => {
-                jcode_base::auth::account_pins::load_openai(&pin)
-                    .map(|(credentials, _)| credentials)
-            }
-            _ => load_credentials_for_mode(mode),
-        }
+        account_binding::load_for_scope(mode, &self.oauth_account_scope())
     }
 
-    fn refresh_account_label(&self) -> Option<jcode_provider_core::AccountPin> {
-        self.oauth_account_pin()
+    fn refresh_account_label(&self) -> jcode_provider_core::AccountScope {
+        self.oauth_account_scope()
     }
 
     pub(crate) fn set_credential_mode(&self, mode: OpenAICredentialMode) -> Result<()> {
@@ -942,7 +936,11 @@ impl OpenAIProvider {
         // Keep the runtime provider identity in sync with the explicit credential
         // choice so UI surfaces report the auth method requests will actually use.
         // `Auto` leaves the existing identity untouched.
-        if let Some(route) = mode.auth_route(jcode_provider_core::DualAuthProvider::OpenAI) {
+        if matches!(
+            self.oauth_account_scope(),
+            jcode_provider_core::AccountScope::Legacy
+        ) && let Some(route) = mode.auth_route(jcode_provider_core::DualAuthProvider::OpenAI)
+        {
             jcode_base::env::set_var("JCODE_RUNTIME_PROVIDER", route.runtime_provider_key());
         }
         // Drop any cached auth snapshot so surfaces that still consult the cheap

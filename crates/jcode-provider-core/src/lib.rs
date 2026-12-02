@@ -227,7 +227,7 @@ pub trait Provider: Send + Sync {
     fn oauth_account_scope(&self) -> AccountScope {
         self.oauth_account_pin()
             .map(AccountScope::Pinned)
-            .unwrap_or_default()
+            .unwrap_or(AccountScope::Legacy)
     }
 
     fn account_pin(&self, kind: AccountProviderKind) -> Option<AccountPin> {

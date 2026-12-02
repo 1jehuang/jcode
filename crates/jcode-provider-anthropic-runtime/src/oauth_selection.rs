@@ -1,10 +1,8 @@
 use super::*;
 impl AnthropicProvider {
     pub(super) fn load_oauth_credentials(&self) -> Result<auth::claude::ClaudeCredentials> {
-        match self.oauth_account_pin() {
-            Some(pin) => auth::account_pins::load_claude(&pin).map(|(credentials, _)| credentials),
-            None => auth::claude::load_credentials(),
-        }
+        oauth_credentials::load_scoped_claude_credentials(&self.oauth_account_scope())
+            .map(|(credentials, _)| credentials)
     }
 
     pub(super) fn select_verified_oauth_route(

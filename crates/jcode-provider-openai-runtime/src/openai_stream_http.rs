@@ -4,7 +4,7 @@ pub(crate) async fn stream_response(
     credential_mode: OpenAICredentialMode,
     client: Client,
     credentials: Arc<RwLock<CachedCredentials>>,
-    account_label: Option<jcode_provider_core::AccountPin>,
+    account_label: jcode_provider_core::AccountScope,
     request: &Value,
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,

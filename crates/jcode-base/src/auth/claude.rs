@@ -426,40 +426,6 @@ pub fn active_account_label() -> Option<String> {
     )
 }
 
-pub fn default_account_label() -> Result<Option<String>> {
-    let auth = load_auth_file()?;
-    Ok(crate::auth::account_store::active_account_label(
-        None,
-        auth.active_anthropic_account,
-        &auth.anthropic_accounts,
-        |account| account.label.as_str(),
-    ))
-}
-
-/// Persist the active account choice to disk (and set the runtime override).
-pub fn set_active_account(label: &str) -> Result<()> {
-    let _store_lock =
-        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
-    set_default_account(label)?;
-    set_active_account_override(Some(label.to_string()));
-    Ok(())
-}
-
-/// Change the stored default without changing this process's existing selection.
-pub fn set_default_account(label: &str) -> Result<()> {
-    let _store_lock =
-        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
-    let mut auth = load_auth_file()?;
-    crate::auth::account_store::set_active_account(
-        label,
-        &auth.anthropic_accounts,
-        &mut auth.active_anthropic_account,
-        "No account with label '{}' found",
-        |account| account.label.as_str(),
-    )?;
-    save_auth_file(&auth)
-}
-
 /// Rename a saved login without replacing its identity, credentials or selection.
 pub fn rename_account(old_label: &str, new_label: &str) -> Result<()> {
     let new_label = new_label.trim();
@@ -696,11 +662,6 @@ pub fn account_identity(account: &AnthropicAccount) -> Option<String> {
 /// Falls through Claude Code -> jcode accounts -> OpenCode, preferring non-expired tokens.
 pub fn load_credentials() -> Result<ClaudeCredentials> {
     load_credentials_with_candidate(None, true)
-}
-
-/// Resolve the shared default while retaining approved external-source precedence.
-pub fn load_default_credentials() -> Result<ClaudeCredentials> {
-    load_credentials_with_candidate(None, false)
 }
 
 /// Validate source precedence without importing or trusting a native snapshot.
@@ -1230,3 +1191,9 @@ pub fn activate_native_credentials_if_unchanged(
     let label = import_native_credentials_into_account_from(credentials)?;
     set_active_account(&label)
 }
+
+#[path = "claude_defaults.rs"]
+mod defaults;
+pub use defaults::{
+    default_account_label, load_default_credentials, set_active_account, set_default_account,
+};

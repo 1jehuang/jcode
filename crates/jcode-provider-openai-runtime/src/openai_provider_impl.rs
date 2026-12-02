@@ -65,6 +65,10 @@ impl Provider for OpenAIProvider {
     }
 
     fn oauth_account_pin(&self) -> Option<jcode_provider_core::AccountPin> {
+        self.oauth_account_scope().pin().cloned()
+    }
+
+    fn oauth_account_scope(&self) -> jcode_provider_core::AccountScope {
         self.oauth_account
             .read()
             .unwrap_or_else(|p| p.into_inner())
@@ -1155,7 +1159,7 @@ impl Provider for OpenAIProvider {
             client: self.client.clone(),
             credentials: Arc::new(RwLock::new(credentials)),
             credential_mode: Arc::new(RwLock::new(mode)),
-            oauth_account: Arc::new(StdRwLock::new(self.oauth_account_pin())),
+            oauth_account: Arc::new(StdRwLock::new(self.oauth_account_scope())),
             model: Arc::new(RwLock::new(model)),
             prompt_cache_key: self.prompt_cache_key.clone(),
             cache_session_id: StdRwLock::new(

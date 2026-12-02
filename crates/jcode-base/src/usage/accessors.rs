@@ -46,6 +46,15 @@ pub fn active_claude_usage_exhausted_sync() -> bool {
     false
 }
 
+/// A session constructor must inspect the credential it will use, without a network probe.
+pub fn claude_usage_exhausted_for_access_token_sync(access_token: &str) -> bool {
+    let key = anthropic_usage_cache_key(access_token, None);
+    cached_or_shared_anthropic_usage(&key).is_some_and(|data| {
+        let snapshot = data.display_snapshot();
+        snapshot.five_hour >= 0.99 && snapshot.seven_day >= 0.99
+    })
+}
+
 pub(super) async fn get_usage() -> Arc<RwLock<ActiveUsage>> {
     USAGE
         .get_or_init(|| async { Arc::new(RwLock::new(ActiveUsage::default())) })

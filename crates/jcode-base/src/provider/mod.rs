@@ -1905,21 +1905,33 @@ impl Provider for MultiProvider {
     }
 
     fn active_oauth_account_email(&self) -> Option<String> {
-        let runtime = match self.active_provider() {
-            ActiveProvider::Claude => self.anthropic_provider(),
-            ActiveProvider::OpenAI => self.openai_provider(),
-            ActiveProvider::Copilot => self.copilot_provider(),
-            ActiveProvider::Antigravity => self.antigravity_provider(),
-            ActiveProvider::Gemini => self.gemini_provider(),
-            ActiveProvider::Cursor => self.cursor_provider(),
-            ActiveProvider::Bedrock => self.bedrock_provider().map(|p| p as Arc<dyn Provider>),
-            ActiveProvider::OpenRouter => self.active_openrouter_execution_provider(),
-        }?;
-        runtime.active_oauth_account_email()
+        self.selected_account_email()
     }
 
     fn set_oauth_account(&self, label: Option<&str>) -> Result<()> {
         self.select_saved_oauth_account(label)
+    }
+
+    fn account_pin(
+        &self,
+        kind: jcode_provider_core::AccountProviderKind,
+    ) -> Option<jcode_provider_core::AccountPin> {
+        self.account_runtime(kind)?.oauth_account_pin()
+    }
+
+    fn set_account_pin(
+        &self,
+        kind: jcode_provider_core::AccountProviderKind,
+        pin: Option<jcode_provider_core::AccountPin>,
+    ) -> Result<()> {
+        self.bind_family_account(kind, pin)
+    }
+
+    fn oauth_account_scope(&self) -> jcode_provider_core::AccountScope {
+        jcode_provider_core::AccountProviderKind::from_key(self.name())
+            .and_then(|kind| self.account_runtime(kind))
+            .map(|runtime| runtime.oauth_account_scope())
+            .unwrap_or(jcode_provider_core::AccountScope::Legacy)
     }
 
     fn oauth_account_pin(&self) -> Option<jcode_provider_core::AccountPin> {

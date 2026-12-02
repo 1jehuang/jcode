@@ -190,7 +190,7 @@ async fn oauth_account_binding_survives_global_switch_refresh_and_fork() {
     .unwrap();
     let token = force_refresh_oauth_token(
         Arc::clone(&provider.credentials),
-        &provider.oauth_account_pin(),
+        &provider.oauth_account_scope(),
     )
     .await
     .unwrap();

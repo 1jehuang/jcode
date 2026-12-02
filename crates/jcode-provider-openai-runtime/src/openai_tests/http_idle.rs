@@ -71,7 +71,7 @@ async fn http_transport_idle_case(heartbeats: bool, complete: bool) {
             jcode_provider_core::CredentialMode::Auto,
             Client::new(),
             creds,
-            None,
+            jcode_provider_core::AccountScope::Legacy,
             &serde_json::json!({"model":"fixture-model", "stream":true, "input":[]}),
             "fixture".into(),
             tx,

@@ -581,7 +581,7 @@ fn http_retry_decision_with_policy(
                 },
                 tx,
                 Arc::new(RwLock::new(None)),
-                Some(jcode_base::auth::account_pins::claude_pin(&account_labels[0]).unwrap()),
+                jcode_provider_core::AccountScope::Pinned(jcode_base::auth::account_pins::claude_pin(&account_labels[0]).unwrap()),
                 "claude-sonnet-4-6".into(),
                 "test-session".into(),
                 Arc::new(std::sync::RwLock::new("claude-sonnet-4-6".into())),

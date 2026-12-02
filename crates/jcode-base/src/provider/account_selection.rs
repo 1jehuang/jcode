@@ -1,6 +1,44 @@
 use super::*;
 
 impl MultiProvider {
+    pub(super) fn selected_account_email(&self) -> Option<String> {
+        let runtime = match self.active_provider() {
+            ActiveProvider::Claude => self.anthropic_provider(),
+            ActiveProvider::OpenAI => self.openai_provider(),
+            ActiveProvider::Copilot => self.copilot_provider(),
+            ActiveProvider::Antigravity => self.antigravity_provider(),
+            ActiveProvider::Gemini => self.gemini_provider(),
+            ActiveProvider::Cursor => self.cursor_provider(),
+            ActiveProvider::Bedrock => self.bedrock_provider().map(|p| p as Arc<dyn Provider>),
+            ActiveProvider::OpenRouter => self.active_openrouter_execution_provider(),
+        }?;
+        runtime.active_oauth_account_email()
+    }
+
+    pub(super) fn account_runtime(
+        &self,
+        kind: jcode_provider_core::AccountProviderKind,
+    ) -> Option<Arc<dyn Provider>> {
+        match kind {
+            jcode_provider_core::AccountProviderKind::Claude => self.anthropic_provider(),
+            jcode_provider_core::AccountProviderKind::OpenAi => self.openai_provider(),
+        }
+    }
+
+    pub(super) fn bind_family_account(
+        &self,
+        kind: jcode_provider_core::AccountProviderKind,
+        pin: Option<jcode_provider_core::AccountPin>,
+    ) -> Result<()> {
+        match self.account_runtime(kind) {
+            Some(runtime) => runtime.set_account_pin(kind, pin)?,
+            None if pin.is_none() => {}
+            None => anyhow::bail!("{} provider is not configured", kind.key()),
+        }
+        self.invalidate_routes_memo();
+        Ok(())
+    }
+
     /// Auto prefers saved subscriptions, but provider-level Auto can silently
     /// fall back to an API key when refresh fails. Bind the subscription before
     /// sending anything so only the pool/countdown router may change billing.
@@ -25,7 +63,17 @@ impl MultiProvider {
         if let Some(pin) = runtime.oauth_account_pin() {
             replacement.set_oauth_account_pin(&pin)?;
         } else {
-            let Some(label) = active_account_label_for_provider(target) else {
+            let label =
+                if runtime.oauth_account_scope() == jcode_provider_core::AccountScope::Default {
+                    match target {
+                        ActiveProvider::Claude => crate::auth::claude::default_account_label()?,
+                        ActiveProvider::OpenAI => crate::auth::codex::default_account_label()?,
+                        _ => None,
+                    }
+                } else {
+                    active_account_label_for_provider(target)
+                };
+            let Some(label) = label else {
                 return Ok(());
             };
             let saved = match target {
@@ -149,7 +197,13 @@ impl MultiProvider {
         }
         .ok_or_else(|| anyhow!("{} runtime is not configured", Self::provider_label(target)))?;
         let replacement = runtime.fork();
-        replacement.set_oauth_account(account)?;
+        if account.is_none()
+            && let Some(pin) = runtime.oauth_account_pin()
+        {
+            replacement.set_oauth_account_pin(&pin)?;
+        } else {
+            replacement.set_oauth_account(account)?;
+        }
         replacement.set_credential_mode(CredentialMode::OAuth)?;
         let model = model_name_for_provider(target, model.trim());
         if let Some(fingerprint) = fingerprint {
@@ -219,7 +273,7 @@ pub(super) fn fork_saved_account_runtime(
     key: &str,
 ) -> Option<Arc<dyn Provider>> {
     let runtime = runtime?;
-    if runtime.oauth_account_pin().is_some() {
+    if runtime.oauth_account_scope() != jcode_provider_core::AccountScope::Legacy {
         Some(runtime.fork())
     } else {
         external::instantiate_expected_external_provider(key)

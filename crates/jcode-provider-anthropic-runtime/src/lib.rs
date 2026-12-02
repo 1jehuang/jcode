@@ -482,7 +482,7 @@ pub struct AnthropicProvider {
     /// Cached OAuth credentials (None if using API key)
     credentials: Arc<RwLock<Option<CachedCredentials>>>,
     credential_mode: Arc<RwLock<AnthropicCredentialMode>>,
-    oauth_account: std::sync::RwLock<Option<jcode_provider_core::AccountPin>>,
+    oauth_account: std::sync::RwLock<jcode_provider_core::AccountScope>,
     /// Actual credential resolved for this runtime's latest request: unknown,
     /// OAuth, or API key. Auto may fall back after a failed OAuth refresh.
     request_credential: Arc<AtomicU8>,
@@ -500,10 +500,6 @@ pub struct AnthropicProvider {
 }
 
 impl AnthropicProvider {
-    fn is_usage_exhausted() -> bool {
-        jcode_base::usage::active_claude_usage_exhausted_sync()
-    }
-
     fn best_available_opus_model(exclude: &str) -> Option<String> {
         let mut models = jcode_base::provider::cached_anthropic_model_ids()
             .unwrap_or_else(jcode_base::provider::known_anthropic_model_ids);
@@ -583,25 +579,13 @@ impl AnthropicProvider {
     }
 
     pub fn new() -> Self {
-        let model = std::env::var("JCODE_ANTHROPIC_MODEL").unwrap_or_else(|_| {
-            if Self::is_usage_exhausted() {
-                "claude-sonnet-4-6".to_string()
-            } else {
-                DEFAULT_MODEL.to_string()
-            }
-        });
+        Self::new_with_account_scope(jcode_provider_core::AccountScope::Legacy)
+    }
 
-        // Trigger background usage fetch so extra_usage is known before first API call
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(async {
-                    let _ = jcode_base::usage::get().await;
-                });
-            }
-            Err(error) => {
-                jcode_base::logging::debug(&format!("Anthropic usage prewarm deferred: {error}"))
-            }
-        }
+    fn new_with_account_scope(scope: jcode_provider_core::AccountScope) -> Self {
+        let model = account_binding::initial_model(&scope);
+
+        account_binding::prefetch_usage(scope.clone());
 
         let max_tokens_override = std::env::var("JCODE_ANTHROPIC_MAX_TOKENS")
             .ok()
@@ -623,7 +607,7 @@ impl AnthropicProvider {
             model: Arc::new(std::sync::RwLock::new(model)),
             reasoning_effort: Arc::new(std::sync::RwLock::new(reasoning_effort)),
             service_tier: Arc::new(std::sync::RwLock::new(None)),
-            oauth_account: std::sync::RwLock::new(None),
+            oauth_account: std::sync::RwLock::new(scope),
             credentials: Arc::new(RwLock::new(None)),
             credential_mode: Arc::new(RwLock::new(AnthropicCredentialMode::from_runtime_env(
                 jcode_provider_core::DualAuthProvider::Anthropic,
@@ -966,7 +950,8 @@ impl AnthropicProvider {
         // A selected saved identity cannot silently switch to paid API billing.
         if matches!(mode, AnthropicCredentialMode::Auto)
             && self.oauth_account_pin().is_none()
-            && auth::claude::get_active_account_override().is_none()
+            && (self.oauth_account_scope() == jcode_provider_core::AccountScope::Default
+                || auth::claude::get_active_account_override().is_none())
         {
             match self.get_oauth_access_token().await {
                 Ok(token) => return Ok(token),
@@ -994,7 +979,7 @@ impl AnthropicProvider {
     }
 
     async fn get_oauth_access_token(&self) -> Result<(String, bool)> {
-        resolve_oauth_access_token(&self.credentials, &self.oauth_account_pin()).await
+        resolve_oauth_access_token(&self.credentials, &self.oauth_account_scope()).await
     }
 
     pub(crate) fn set_credential_mode(&self, mode: AnthropicCredentialMode) -> Result<()> {
@@ -1019,11 +1004,16 @@ impl AnthropicProvider {
         if let Ok(mut cached) = self.credentials.try_write() {
             *cached = None;
         }
+        self.oauth_preflight_done.store(false, Ordering::Release);
         // Keep the runtime provider identity in sync with the explicit credential
         // choice so UI surfaces (model picker, header widget) report the auth
         // method that requests will actually use, instead of inferring it from
         // credential presence. `Auto` leaves the existing identity untouched.
-        if let Some(route) = mode.auth_route(jcode_provider_core::DualAuthProvider::Anthropic) {
+        if matches!(
+            self.oauth_account_scope(),
+            jcode_provider_core::AccountScope::Legacy
+        ) && let Some(route) = mode.auth_route(jcode_provider_core::DualAuthProvider::Anthropic)
+        {
             jcode_base::env::set_var("JCODE_RUNTIME_PROVIDER", route.runtime_provider_key());
         }
         // Drop any cached auth snapshot so surfaces that still consult the cheap
@@ -1289,7 +1279,7 @@ impl Provider for AnthropicProvider {
         // Clone what we need for the async task
         let client = self.client.clone();
         let credentials = Arc::clone(&self.credentials);
-        let oauth_account_label = self.oauth_account_pin();
+        let oauth_account_label = self.oauth_account_scope();
         let oauth_session_id = self.oauth_session_id.clone();
         let model_state = Arc::clone(&self.model);
         let direct_transport = self.direct_transport.clone();
@@ -1372,6 +1362,10 @@ impl Provider for AnthropicProvider {
     }
 
     fn oauth_account_pin(&self) -> Option<jcode_provider_core::AccountPin> {
+        self.oauth_account_scope().pin().cloned()
+    }
+
+    fn oauth_account_scope(&self) -> jcode_provider_core::AccountScope {
         self.oauth_account
             .read()
             .unwrap_or_else(|p| p.into_inner())
@@ -1641,7 +1635,7 @@ impl Provider for AnthropicProvider {
             reasoning_effort: Arc::new(std::sync::RwLock::new(self.stored_reasoning_effort())),
             service_tier: Arc::new(std::sync::RwLock::new(self.service_tier())),
             credentials: Arc::new(RwLock::new(None)),
-            oauth_account: std::sync::RwLock::new(self.oauth_account_pin()),
+            oauth_account: std::sync::RwLock::new(self.oauth_account_scope()),
             credential_mode: Arc::new(RwLock::new(self.credential_mode_snapshot())),
             request_credential: Arc::new(AtomicU8::new(0)),
             max_tokens_override: self.max_tokens_override,
@@ -1740,7 +1734,7 @@ impl Provider for AnthropicProvider {
         // Clone what we need for the async task
         let client = self.client.clone();
         let credentials = Arc::clone(&self.credentials);
-        let oauth_account_label = self.oauth_account_pin();
+        let oauth_account_label = self.oauth_account_scope();
         let oauth_session_id = self.oauth_session_id.clone();
         let model_state = Arc::clone(&self.model);
         let direct_transport = self.direct_transport.clone();

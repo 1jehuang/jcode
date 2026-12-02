@@ -85,7 +85,7 @@ mod opaque_rejection_tests;
 pub(super) async fn recover_opaque_ws_rejection(
     credential_mode: OpenAICredentialMode,
     credentials: Arc<RwLock<CachedCredentials>>,
-    account_label: Option<jcode_provider_core::AccountPin>,
+    account_label: jcode_provider_core::AccountScope,
     request: &Value,
     tx: &mpsc::Sender<Result<StreamEvent>>,
 ) {
@@ -1306,7 +1306,7 @@ mod fresh_ws_wire_tests;
 pub(super) async fn stream_response_websocket_persistent(
     credential_mode: OpenAICredentialMode,
     credentials: Arc<RwLock<CachedCredentials>>,
-    account_label: Option<jcode_provider_core::AccountPin>,
+    account_label: jcode_provider_core::AccountScope,
     request: &Value,
     tx: mpsc::Sender<Result<StreamEvent>>,
     persistent_ws: Arc<Mutex<Option<PersistentWsState>>>,

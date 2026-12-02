@@ -37,22 +37,18 @@ fn same_login(a: &CodexCredentials, b: &CodexCredentials) -> bool {
 
 fn load_current(
     credential_mode: OpenAICredentialMode,
-    label: Option<&jcode_provider_core::AccountPin>,
+    label: &jcode_provider_core::AccountScope,
     cached: &CodexCredentials,
 ) -> Result<CodexCredentials> {
+    if matches!(label, jcode_provider_core::AccountScope::Default) {
+        return super::account_binding::load_for_scope(credential_mode, label);
+    }
     if credential_mode == OpenAICredentialMode::OAuth
         || (credential_mode == OpenAICredentialMode::Auto
             && (OpenAIProvider::is_chatgpt_mode(cached)
-                || (label.is_some() && cached.access_token.is_empty())))
+                || (label.pin().is_some() && cached.access_token.is_empty())))
     {
-        match label {
-            Some(pin) => {
-                jcode_base::auth::account_pins::load_openai(pin).map(|(credentials, _)| credentials)
-            }
-            None => {
-                jcode_base::auth::account_pins::load_default_openai(OpenAICredentialMode::OAuth)
-            }
-        }
+        super::account_binding::load_for_scope(OpenAICredentialMode::OAuth, label)
     } else {
         jcode_base::auth::codex::load_api_key_credentials()
     }
@@ -80,22 +76,24 @@ pub(super) fn adopt_stored(cached: &mut CachedCredentials, stored: CodexCredenti
 
 pub(super) fn sync_locked(
     credential_mode: OpenAICredentialMode,
-    label: Option<&jcode_provider_core::AccountPin>,
+    label: &jcode_provider_core::AccountScope,
     cached: &mut CachedCredentials,
 ) -> Result<()> {
     match load_current(credential_mode, label, cached) {
         Ok(stored) => adopt_stored(cached, stored),
         Err(error)
-            if (label.is_some()
+            if (label.pin().is_some()
                 && (credential_mode == OpenAICredentialMode::OAuth
                     || (credential_mode == OpenAICredentialMode::Auto
                         && OpenAIProvider::is_chatgpt_mode(cached))))
                 || (cached.access_token.is_empty()
                     && credential_mode != OpenAICredentialMode::ApiKey
-                    && (label.is_some() || credential_mode == OpenAICredentialMode::OAuth))
+                    && (label.pin().is_some()
+                        || credential_mode == OpenAICredentialMode::OAuth))
                 || (credential_mode != OpenAICredentialMode::ApiKey
                     && OpenAIProvider::is_chatgpt_mode(cached)
-                    && jcode_base::auth::codex::get_active_account_override().is_some()) =>
+                    && (matches!(label, jcode_provider_core::AccountScope::Default)
+                        || jcode_base::auth::codex::get_active_account_override().is_some())) =>
         {
             return Err(error);
         }
@@ -107,7 +105,7 @@ pub(super) fn sync_locked(
 
 pub(super) async fn sync(
     credential_mode: OpenAICredentialMode,
-    label: Option<&jcode_provider_core::AccountPin>,
+    label: &jcode_provider_core::AccountScope,
     credentials: &Arc<RwLock<CachedCredentials>>,
 ) -> Result<()> {
     // Read the file after obtaining the lock, so a queued reload cannot apply
@@ -117,12 +115,12 @@ pub(super) async fn sync(
 
 pub(super) async fn openai_access_token(
     credential_mode: OpenAICredentialMode,
-    account_label: Option<jcode_provider_core::AccountPin>,
+    account_label: jcode_provider_core::AccountScope,
     credentials: &Arc<RwLock<CachedCredentials>>,
 ) -> Result<String> {
     let (access, refresh, needs_refresh) = {
         let mut cached = credentials.write().await;
-        sync_locked(credential_mode, account_label.as_ref(), &mut cached)?;
+        sync_locked(credential_mode, &account_label, &mut cached)?;
         anyhow::ensure!(
             !cached.access_token.is_empty(),
             "OpenAI access token is empty"
@@ -147,11 +145,11 @@ pub(super) async fn force_refresh_openai_token(
     credential_mode: OpenAICredentialMode,
     credentials: &Arc<RwLock<CachedCredentials>>,
     refresh_token: &str,
-    account_label: Option<jcode_provider_core::AccountPin>,
+    account_label: jcode_provider_core::AccountScope,
 ) -> Result<String> {
     {
         let mut current = credentials.write().await;
-        sync_locked(credential_mode, account_label.as_ref(), &mut current)?;
+        sync_locked(credential_mode, &account_label, &mut current)?;
         if current.refresh_token != refresh_token && !current.access_token.is_empty() {
             return Ok(current.access_token.clone());
         }
@@ -166,14 +164,14 @@ pub(super) async fn force_refresh_openai_token(
         account_label,
         async move {
             match label {
-                Some(pin) => {
+                jcode_provider_core::AccountScope::Pinned(pin) => {
                     oauth::refresh_openai_tokens_for_account(
                         &refresh_token,
                         &jcode_base::auth::account_pins::resolve_openai(&pin)?,
                     )
                     .await
                 }
-                None => oauth::refresh_openai_tokens(&refresh_token).await,
+                _ => oauth::refresh_openai_tokens(&refresh_token).await,
             }
         },
     )
@@ -184,7 +182,7 @@ pub(super) async fn refresh_and_commit_openai_tokens(
     credential_mode: OpenAICredentialMode,
     credentials: &Arc<RwLock<CachedCredentials>>,
     expected_refresh: &str,
-    account_label: Option<jcode_provider_core::AccountPin>,
+    account_label: jcode_provider_core::AccountScope,
     refresh: impl std::future::Future<Output = Result<oauth::OAuthTokens>> + Send + 'static,
 ) -> Result<String> {
     let expected = credentials.read().await.clone();
@@ -196,7 +194,7 @@ pub(super) async fn refresh_and_commit_openai_tokens(
     oauth::run_refresh_transaction(async move {
         let result = refresh.await;
         let mut cached = credentials.write().await;
-        sync_locked(credential_mode, account_label.as_ref(), &mut cached)?;
+        sync_locked(credential_mode, &account_label, &mut cached)?;
         if !same_login(&cached, &expected) && !cached.access_token.is_empty() {
             return Ok(cached.access_token.clone());
         }
@@ -211,7 +209,7 @@ pub(super) async fn refresh_and_commit_openai_tokens(
         };
         // A persisted rotation becomes its own source. Only an unchanged
         // external source needs provenance to avoid reverting its new bearer.
-        let source = match load_current(credential_mode, account_label.as_ref(), &current) {
+        let source = match load_current(credential_mode, &account_label, &current) {
             Ok(stored) if same_login(&stored, &current) => None,
             _ => Some(source),
         };
@@ -226,7 +224,7 @@ impl OpenAIProvider {
         let credential_mode = self.credential_mode_snapshot();
         sync(
             credential_mode,
-            self.oauth_account_pin().as_ref(),
+            &self.oauth_account_scope(),
             &self.credentials,
         )
         .await?;
@@ -260,21 +258,15 @@ impl OpenAIProvider {
                         let mut cached = slot.write().await;
                         let mode = *mode.read().await;
                         let label = label.read().unwrap_or_else(|p| p.into_inner()).clone();
-                        let loaded = match (mode, label.as_ref()) {
-                            (
-                                OpenAICredentialMode::Auto | OpenAICredentialMode::OAuth,
-                                Some(label),
-                            ) => jcode_base::auth::account_pins::load_openai(label)
-                                .map(|(credentials, _)| credentials),
-                            _ => load_credentials_for_mode(mode),
-                        };
+                        let loaded = super::account_binding::load_for_scope(mode, &label);
                         if let Ok(credentials) = loaded {
                             adopt_stored(&mut cached, credentials);
                             let scope = if Self::is_chatgpt_mode(&cached) {
                                 label
+                                    .pin()
                                     .map(|pin| {
-                                        jcode_base::auth::account_pins::resolve_openai(&pin)
-                                            .unwrap_or(pin.label)
+                                        jcode_base::auth::account_pins::resolve_openai(pin)
+                                            .unwrap_or_else(|_| pin.label.clone())
                                     })
                                     .unwrap_or_else(|| Self::catalog_scope_for(&cached))
                             } else {
