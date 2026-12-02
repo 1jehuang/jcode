@@ -10,7 +10,8 @@
     "Codemode tool calls show compact progress and results instead of inline source previews"
   ],
   "improvements": [
-    "Sharing an OAuth account email in telemetry now requires explicit opt-in"
+    "Sharing an OAuth account email in telemetry now requires explicit opt-in",
+    "Claude OAuth startup runs independent preflight requests concurrently to reduce response delays"
   ],
   "fixes": [
     "Restored ACP sessions retain their model identity and recover more reliably across reconnects",
