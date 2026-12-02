@@ -8,6 +8,9 @@ use async_trait::async_trait;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
+#[path = "agent_tests/native_agent_route.rs"]
+mod native_agent_route;
+
 #[path = "agent_tests/cache_session_affinity.rs"]
 mod cache_session_affinity;
 
@@ -546,7 +549,19 @@ async fn context_limit_recovery_announces_measured_token_counts() {
         );
     }
 
-    assert!(agent.try_auto_compact_after_context_limit("maximum context length exceeded"));
+    let transcript = serde_json::to_value(&agent.session.messages).unwrap();
+    agent.provider_session_id = Some("stale-resume".into());
+    agent.session.provider_session_id = agent.provider_session_id.clone();
+    assert!(!agent.try_auto_compact_after_context_limit("HTTP 429: token limit exceeded"));
+    assert!(!agent.try_auto_compact_after_context_limit("HTTP 413: body length limit exceeded"));
+    assert_eq!(agent.provider_session_id.as_deref(), Some("stale-resume"));
+    assert!(agent.try_auto_compact_after_context_limit("context_length_exceeded"));
+    assert_eq!(
+        serde_json::to_value(&agent.session.messages).unwrap(),
+        transcript
+    );
+    assert!(agent.provider_session_id.is_none());
+    assert!(agent.session.provider_session_id.is_none());
     match agent.take_recovery_compaction_event() {
         ServerEvent::Compaction {
             trigger,
@@ -2986,72 +3001,6 @@ fn passive_screen_context_is_dynamic_session_local_and_never_transcribed() {
     );
 }
 
-#[test]
-fn sdk_system_prompt_append_is_session_local_static_and_cleared() {
-    let _lock = crate::storage::lock_test_env();
-    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
-    let mut agent = Agent::new(provider.clone(), Registry::empty());
-    let other = Agent::new(provider, Registry::empty());
-    let baseline = agent.build_system_prompt_split(None);
-    let other_baseline = other.build_system_prompt_split(None).static_part;
-    let id = agent.session_id().to_owned();
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let suffix = "Unique SDK session instructions";
-    let configure = || {
-        crate::tool::sdk::configure(
-            &id,
-            "prompt-agent-owner",
-            crate::protocol::SessionToolConfig {
-                system_prompt_append: Some(suffix.into()),
-                ..Default::default()
-            },
-            tx.clone(),
-        )
-        .unwrap();
-    };
-    configure();
-    for _ in 0..3 {
-        let split = agent.build_system_prompt_split(None);
-        assert_eq!(
-            split.static_part,
-            format!("{}\n\n{suffix}", baseline.static_part)
-        );
-        assert_eq!(split.static_part.matches(suffix).count(), 1);
-        assert_eq!(split.dynamic_part, baseline.dynamic_part);
-    }
-    assert_eq!(
-        other.build_system_prompt_split(None).static_part,
-        other_baseline
-    );
-    assert!(agent.session.system_prompt.is_none());
-    assert!(
-        !serde_json::to_string(&agent.session)
-            .unwrap()
-            .contains(suffix)
-    );
-    agent.session.system_prompt = Some("Explicit override".into());
-    let split = agent.build_system_prompt_split(Some("do not add memory to override"));
-    assert_eq!(split.static_part, format!("Explicit override\n\n{suffix}"));
-    assert!(split.dynamic_part.is_empty());
-    agent.session.system_prompt = Some(String::new());
-    assert_eq!(agent.build_system_prompt_split(None).static_part, suffix);
-    agent.session.system_prompt = None;
-    crate::tool::sdk::configure(&id, "prompt-agent-owner", Default::default(), tx.clone()).unwrap();
-    assert_eq!(
-        agent.build_system_prompt_split(None).static_part,
-        baseline.static_part
-    );
-    configure();
-    drop(crate::tool::sdk::ConnectionGuard(
-        "prompt-agent-owner".into(),
-    ));
-    assert!(crate::tool::sdk::config(&id).is_none());
-    assert_eq!(
-        agent.build_system_prompt_split(None).static_part,
-        baseline.static_part
-    );
-}
-
 /// Test provider advertising provider-native deferred tool loading.
 /// Provider whose deferred-loading capability can flip, like a mid-session
 /// switch between Claude and a non-native route.
@@ -3202,3 +3151,6 @@ mod credential_route_tests;
 
 #[path = "agent_tests_additional_tests.rs"]
 mod additional_working_directory_moves_preserve_first_active_session_origin;
+
+#[path = "agent_tests/sdk_prompt_tests.rs"]
+mod sdk_prompt_tests;
