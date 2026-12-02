@@ -5,8 +5,8 @@
 </p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/jcode-mark-inverse.svg">
-  <img src="assets/brand/jcode-mark.svg" alt="jcode halftone donut logo" width="160">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/jcode-mark-dark.png">
+  <img src="assets/brand/jcode-mark.png" alt="jcode drafted torus logo" width="160">
 </picture>
 
 # jcode
