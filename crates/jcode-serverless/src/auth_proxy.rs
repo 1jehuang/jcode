@@ -361,7 +361,14 @@ async fn handle_connection(
     if request_line.starts_with("GET /v1/vault/credential ")
         || request_line.starts_with("POST /v1/vault/credential/refresh ")
     {
-        let lookup_provider = requested_provider.as_deref().unwrap_or(&provider);
+        // The grant binds the provider; the caller-controlled header must not
+        // widen which secret the endpoint hands out.
+        if let Some(req_prov) = requested_provider
+            && req_prov != provider
+        {
+            return write_error(&mut client, "403 Forbidden", "provider mismatch").await;
+        }
+        let lookup_provider = provider.as_str();
         let rejected: Option<serde_json::Value> = if request_line.starts_with("POST ") {
             match serde_json::from_slice(&body) {
                 Ok(value) => Some(value),
@@ -576,5 +583,65 @@ mod tests {
         let wrong_provider =
             send_proxy_request(proxy.addr(), Some(grant_a.expose()), Some("openai")).await;
         assert!(wrong_provider.contains("403 Forbidden"), "{wrong_provider}");
+    }
+
+    /// Issue `GET /v1/vault/credential` against the proxy.
+    async fn send_credential_request(
+        proxy: SocketAddr,
+        grant: Option<&str>,
+        provider: Option<&str>,
+    ) -> String {
+        let mut sock = TcpStream::connect(proxy).await.unwrap();
+        let mut req = String::from("GET /v1/vault/credential HTTP/1.1\r\nHost: localhost\r\n");
+        if let Some(g) = grant {
+            req.push_str(&format!("{GRANT_HEADER}: {g}\r\n"));
+        }
+        if let Some(p) = provider {
+            req.push_str(&format!("{PROVIDER_HEADER}: {p}\r\n"));
+        }
+        req.push_str("Connection: close\r\n\r\n");
+        sock.write_all(req.as_bytes()).await.unwrap();
+        sock.flush().await.unwrap();
+        let mut resp = String::new();
+        sock.read_to_string(&mut resp).await.unwrap();
+        resp
+    }
+
+    #[tokio::test]
+    async fn credential_endpoint_rejects_provider_switching() {
+        let (upstream_addr, _upstream) = start_mock_upstream().await;
+        let signer = TenantGrantSigner::new(SecretString::new("proxy-master-signing-key"));
+        let vault = TenantSecretVault::new();
+
+        let tenant = TenantId::remote("tenant-a").unwrap();
+        vault.insert(&tenant, "anthropic", SecretString::new("ANTHROPIC_SECRET"));
+        vault.insert(&tenant, "openai", SecretString::new("OPENAI_SECRET"));
+
+        let proxy = AuthProxyServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            upstream_addr,
+            signer.clone(),
+            vault,
+        )
+        .await
+        .unwrap();
+
+        let grant = signer.issue(&tenant, "anthropic", 60);
+
+        // A grant for anthropic must not read the tenant's openai secret.
+        let switched =
+            send_credential_request(proxy.addr(), Some(grant.expose()), Some("openai")).await;
+        assert!(switched.contains("403 Forbidden"), "{switched}");
+        assert!(!switched.contains("OPENAI_SECRET"), "{switched}");
+
+        // Matching or absent provider header still returns the granted secret.
+        let ok =
+            send_credential_request(proxy.addr(), Some(grant.expose()), Some("anthropic")).await;
+        assert!(ok.contains("200 OK"), "{ok}");
+        assert!(ok.contains("ANTHROPIC_SECRET"), "{ok}");
+
+        let no_header = send_credential_request(proxy.addr(), Some(grant.expose()), None).await;
+        assert!(no_header.contains("200 OK"), "{no_header}");
+        assert!(no_header.contains("ANTHROPIC_SECRET"), "{no_header}");
     }
 }
