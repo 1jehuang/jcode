@@ -564,3 +564,5 @@ async fn claude_refresh_cas_follows_the_transactional_account_rename_api() {
     assert_eq!(credentials.access_token, "rotated-access");
     assert_eq!(credentials.refresh_token, "rotated-refresh");
 }
+#[path = "claude_usage_rotation_tests.rs"]
+mod usage_rotation;
