@@ -2160,6 +2160,11 @@ impl App {
         if let Some(project_id) = tokens.project_id.as_deref() {
             msg.push_str(&format!(" (project: {})", project_id));
         }
+        if crate::auth::antigravity::official_cli_available() {
+            msg.push_str(
+                "\nNote: Antigravity models run through the official `agy` CLI, which keeps its own sign-in. If requests fail with \"not signed in\", run `agy acp --login` in a terminal.",
+            );
+        }
         Ok(msg)
     }
 
