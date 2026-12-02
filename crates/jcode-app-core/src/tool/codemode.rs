@@ -51,7 +51,7 @@ struct RegistryHost {
     registry: Registry,
     ctx: ToolContext,
     counter: AtomicUsize,
-    outer_handoff: Option<tokio::sync::watch::Receiver<Option<String>>>,
+    outer_handoff: Option<super::handoff::OuterOwner>,
 }
 
 impl Host for RegistryHost {
