@@ -2103,9 +2103,39 @@ impl OpenRouterProvider {
         });
     }
 
-    /// Parse provider routing configuration from environment variables
+    /// Config supplies defaults, while explicitly configured environment controls win.
     fn parse_provider_routing() -> ProviderRouting {
-        jcode_provider_openrouter::parse_provider_routing_from_env()
+        Self::provider_routing_with_config(&jcode_base::config::config().provider)
+    }
+
+    fn provider_routing_with_config(pc: &jcode_base::config::ProviderConfig) -> ProviderRouting {
+        let mut routing = ProviderRouting {
+            order: pc.openrouter_provider.clone(),
+            allow_fallbacks: !pc.openrouter_no_fallback.unwrap_or(false),
+            sort: pc.openrouter_sort.clone(),
+            max_price: pc
+                .openrouter_max_price
+                .filter(|price| price.is_finite() && *price >= 0.0),
+            quantizations: pc.openrouter_quantizations.clone(),
+            ..Default::default()
+        };
+        let env = jcode_provider_openrouter::parse_provider_routing_from_env();
+        if env.order.is_some() {
+            routing.order = env.order;
+        }
+        if env.sort.is_some() {
+            routing.sort = env.sort;
+        }
+        if env.max_price.is_some() {
+            routing.max_price = env.max_price;
+        }
+        if env.quantizations.is_some() {
+            routing.quantizations = env.quantizations;
+        }
+        if !env.allow_fallbacks {
+            routing.allow_fallbacks = false;
+        }
+        routing
     }
 
     fn set_explicit_pin(&self, model: &str, provider: ParsedProvider) {
@@ -2159,7 +2189,11 @@ impl OpenRouterProvider {
             return ProviderRouting::default();
         }
 
-        let base = self.provider_routing.read().await.clone();
+        let mut base = self.provider_routing.read().await.clone();
+        // An explicit order wins over endpoint sorting. Never send both.
+        if base.order.is_some() {
+            base.sort = None;
+        }
         let pin = self
             .provider_pin
             .lock()
@@ -2184,6 +2218,7 @@ impl OpenRouterProvider {
 
             if use_pin {
                 let mut routing = base.clone();
+                routing.sort = None;
                 routing.order = Some(vec![pin.provider.clone()]);
                 // Pin hard: an explicit pin honors its own fallback preference,
                 // an observed (session) pin always disables fallbacks so every
@@ -2197,6 +2232,12 @@ impl OpenRouterProvider {
         }
 
         if base.order.is_some() {
+            return base;
+        }
+
+        // A configured sort is already a complete strategy. Do not fetch or
+        // attach a ranked endpoint order (including the Kimi fallback order).
+        if base.sort.is_some() {
             return base;
         }
 

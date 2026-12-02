@@ -213,6 +213,9 @@ impl Provider for OpenRouterProvider {
                 if let Some(max_price) = routing.max_price {
                     obj["max_price"] = serde_json::json!(max_price);
                 }
+                if let Some(ref quantizations) = routing.quantizations {
+                    obj["quantizations"] = serde_json::json!(quantizations);
+                }
                 if let Some(require_parameters) = routing.require_parameters {
                     obj["require_parameters"] = serde_json::json!(require_parameters);
                 }

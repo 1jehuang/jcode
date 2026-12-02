@@ -1265,6 +1265,17 @@ pub struct ProviderConfig {
     /// "openai-compatible:myprofile", ...), or openai-compatible profile ids
     /// ("myprofile"). The active model's routes always stay visible.
     pub model_picker_providers: Option<Vec<String>>,
+    /// OpenRouter endpoint sort metric: price, throughput, or latency.
+    pub openrouter_sort: Option<String>,
+    /// OpenRouter maximum per-token request price. Must be finite and nonnegative.
+    pub openrouter_max_price: Option<f64>,
+    /// Allowed OpenRouter endpoint quantizations, such as int4 or int8.
+    pub openrouter_quantizations: Option<Vec<String>>,
+    /// Preferred OpenRouter provider order. Overrides endpoint sorting.
+    pub openrouter_provider: Option<Vec<String>>,
+    /// Disable OpenRouter provider fallbacks. The presence-only
+    /// JCODE_OPENROUTER_NO_FALLBACK environment variable also disables them.
+    pub openrouter_no_fallback: Option<bool>,
     /// Max seconds to wait for streaming data before timing out a request with
     /// no data received. Base budget only: high reasoning efforts scale it up
     /// automatically (see `jcode_base::provider::stream_idle_timeout_for_effort`).
@@ -1308,6 +1319,11 @@ impl Default for ProviderConfig {
             gemini_force_oauth: false,
             gemini_project: None,
             model_picker_providers: None,
+            openrouter_sort: None,
+            openrouter_max_price: None,
+            openrouter_quantizations: None,
+            openrouter_provider: None,
+            openrouter_no_fallback: None,
             stream_idle_timeout_secs: 180,
             max_retries: 8,
             retry_backoff_cap_secs: 30,
