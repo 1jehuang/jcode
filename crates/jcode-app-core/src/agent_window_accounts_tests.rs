@@ -224,3 +224,6 @@ fn generic_model_selection_restores_inactive_identity_and_explicit_replacement_w
         }
     }
 }
+
+#[path = "agent_startup_account_tests.rs"]
+mod startup;

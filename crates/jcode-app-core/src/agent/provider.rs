@@ -35,6 +35,89 @@ impl Agent {
         Ok(())
     }
 
+    /// Validate every startup choice before changing the active window account.
+    pub fn apply_startup_account_pins(
+        &mut self,
+        requested: &std::collections::BTreeMap<String, jcode_provider_core::AccountPin>,
+    ) -> Result<()> {
+        use jcode_provider_core::AccountProviderKind as Kind;
+        let mut selected = std::collections::BTreeMap::new();
+        for (family, pin) in requested {
+            let kind = Kind::from_key(family)
+                .ok_or_else(|| anyhow::anyhow!("Unknown startup account provider: {family}"))?;
+            let pin = match kind {
+                Kind::Claude => crate::auth::account_pins::normalize_claude_pin(pin)?,
+                Kind::OpenAi => crate::auth::account_pins::normalize_openai_pin(pin)?,
+            };
+            anyhow::ensure!(
+                !selected.contains_key(kind.key()),
+                "Duplicate startup account provider"
+            );
+            selected.insert(kind.key().to_owned(), pin);
+        }
+        if selected.is_empty() {
+            return Ok(());
+        }
+        let active = Kind::from_key(self.provider.name());
+        let current = self.provider.oauth_account_pin();
+        let chosen = active.and_then(|kind| selected.get(kind.key()));
+        let same = chosen.is_none_or(|pin| {
+            current.as_ref().is_some_and(|current| {
+                current == pin || (pin.record_id.is_some() && current.record_id == pin.record_id)
+            })
+        });
+        let api = self.provider.credential_mode() == jcode_provider_core::CredentialMode::ApiKey;
+        let route = chosen.filter(|_| !api).and_then(|pin| {
+            let kind = active?;
+            let method = format!("{}-oauth@{}", kind.key(), pin.label);
+            (!same || self.session.route_api_method.as_deref() != Some(method.as_str())).then(
+                || crate::provider::RouteSelection {
+                    model: self.provider.model(),
+                    api_method: method,
+                    runtime_key: match kind {
+                        Kind::Claude => jcode_provider_core::RuntimeKey::ClaudeOAuth,
+                        Kind::OpenAi => jcode_provider_core::RuntimeKey::OpenAIOAuth,
+                    },
+                    provider_label: self.provider.name().into(),
+                    detail: String::new(),
+                },
+            )
+        });
+        if let (Some(route), Some(pin)) = (&route, chosen) {
+            self.provider.set_account_route(route, pin)?;
+        } else if !same && let Some(kind) = active {
+            self.provider.set_account_pin(kind, chosen.cloned())?;
+        }
+        let mut merged = self.session.account_pins.clone();
+        merged.extend(selected);
+        let changed = merged != self.session.account_pins || !same;
+        self.session.account_pins = merged;
+        // Inactive runtimes may be unavailable; their saved proof is checked before use.
+        crate::provider::account_routes::retain_session_account_pins(
+            self.provider.as_ref(),
+            &self.session,
+            active,
+        );
+        if !same && !api {
+            self.reset_provider_session();
+        }
+        if let Some(route) = &route {
+            self.record_route_selection(
+                route,
+                crate::provider::ProviderModelSelectionSource::User,
+            )?;
+        } else if changed {
+            self.provider_runtime_state
+                .apply(crate::provider::ProviderStateEvent::selected_model(
+                    crate::provider::ProviderModelSelectionSource::User,
+                    self.provider.model(),
+                ));
+            self.refresh_compaction_budget();
+            self.persist_session_best_effort("startup account selection");
+        }
+        Ok(())
+    }
+
     pub fn available_models(&self) -> Vec<&'static str> {
         self.provider.available_models()
     }
