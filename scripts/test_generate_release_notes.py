@@ -129,6 +129,49 @@ class GenerateReleaseNotesTests(unittest.TestCase):
                 output,
             )
 
+    def _render_entry(self, entry: dict) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._init_repo(root)
+            (root / "changelog/v1.0.3.json").write_text(json.dumps(entry))
+            return subprocess.check_output(
+                ["bash", str(root / "scripts/generate_release_notes.sh"), "v1.0.3", "v1.0.2"],
+                cwd=root,
+                env={**os.environ, "JCODE_SKIP_GITHUB_API": "1"},
+                text=True,
+            )
+
+    def test_visual_ui_has_dedicated_section_in_stable_order(self) -> None:
+        output = self._render_entry({
+            "title": "A clearer workspace",
+            "highlights": ["Faster startup"],
+            "visual_ui": ["Clearer status labels", "Task lists stay readable at narrow widths"],
+            "improvements": ["More reliable reconnects"],
+            "fixes": ["Preserve screenshot history"],
+        })
+        self.assertEqual(output, (
+            "**A clearer workspace**\n\n"
+            "### Highlights\n\n- Faster startup\n\n"
+            "### Visual & UI\n\n- Clearer status labels\n- Task lists stay readable at narrow widths\n\n"
+            "### Improvements\n\n- More reliable reconnects\n\n"
+            "### Fixes\n\n- Preserve screenshot history\n\n"
+            "**Full changelog**: https://github.com/1jehuang/jcode/compare/v1.0.2...v1.0.3\n"
+        ))
+
+    def test_missing_or_empty_visual_ui_keeps_existing_output_unchanged(self) -> None:
+        entry = {"highlights": ["Existing release highlight"], "fixes": ["Existing fix"]}
+        baseline = self._render_entry(entry)
+        self.assertNotIn("Visual & UI", baseline)
+        for value in ([], None):
+            with self.subTest(visual_ui=value):
+                self.assertEqual(self._render_entry({**entry, "visual_ui": value}), baseline)
+
+    def test_visual_ui_only_entry_renders_without_empty_sections(self) -> None:
+        output = self._render_entry({"visual_ui": ["Improved contrast for active tasks"]})
+        self.assertTrue(output.startswith("### Visual & UI\n\n- Improved contrast for active tasks\n\n"))
+        for section in ("Highlights", "Improvements", "Fixes"):
+            self.assertNotIn(f"### {section}", output)
+
 
 if __name__ == "__main__":
     unittest.main()
