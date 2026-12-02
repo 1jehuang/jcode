@@ -2,7 +2,9 @@ use super::*;
 use crate::auth::account_pins;
 
 /// Never infer OAuth from a bare provider name: it may actually use an API key.
-fn oauth_selection(sess: &session::Session) -> Result<Option<(TransferProvider, Option<&str>)>> {
+pub(super) fn oauth_selection(
+    sess: &session::Session,
+) -> Result<Option<(TransferProvider, Option<&str>)>> {
     let route = sess.route_api_method.as_deref().or_else(|| {
         sess.model
             .as_deref()
@@ -358,6 +360,7 @@ pub(super) fn return_pin_proofs(
     };
     let active = oauth_selection(sess)?.and_then(|(provider, label)| label.map(|_| provider));
     let mut proofs = account_pin_proofs(sess)?;
+    let mut unavailable = Vec::new();
     for proof in &mut proofs {
         let family = proof.account.provider.as_str();
         let pin = sess
@@ -388,14 +391,24 @@ pub(super) fn return_pin_proofs(
                 .context("returned account pin disappeared")?
                 .label = record.account.label.clone();
         } else {
-            anyhow::ensure!(
-                !records
-                    .iter()
-                    .any(|record| record.account == proof.account && record.record_id.is_some()),
-                "the transferred cloud account was replaced; its source credential was not changed"
-            );
+            let mut departed = records
+                .iter()
+                .filter(|record| record.account == proof.account && record.record_id.is_some());
+            if let Some(record) = departed.next() {
+                anyhow::ensure!(
+                    departed.next().is_none(),
+                    "ambiguous transferred account record"
+                );
+                // Guard credential export with the departed record; transcript-only returns need no grant.
+                sess.account_pins
+                    .get_mut(family)
+                    .context("returned account pin disappeared")?
+                    .record_id = record.record_id.clone();
+                unavailable.push(proof.account.provider);
+            }
         }
     }
+    proofs.retain(|proof| !unavailable.contains(&proof.account.provider));
     if let Some(provider) = active
         && let Some(pin) = sess.account_pins.get(provider.as_str())
     {

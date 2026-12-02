@@ -167,4 +167,147 @@ fn cloud_return_rejects_ambiguous_transferred_record_identity() {
     records.push(records[0].clone());
     storage::write_json_secret(&path, &records).unwrap();
     assert!(return_pin_proofs(&mut cloud).is_err());
+    records[0]["record_id"] = "removed-record-a".into();
+    records[1]["record_id"] = "removed-record-b".into();
+    storage::write_json_secret(&path, &records).unwrap();
+    assert!(return_pin_proofs(&mut cloud).is_err());
+}
+
+#[cfg(unix)]
+fn return_after_cloud_account_replacement(keep_local: bool) {
+    let sandbox = AuthTestSandbox::new().unwrap();
+    for (family, provider, auth_name) in [
+        ("claude", TransferProvider::Claude, "auth.json"),
+        ("openai", TransferProvider::OpenAi, "openai-auth.json"),
+    ] {
+        for api in [false, true] {
+            let root = sandbox.root().join(format!("{family}-{api}"));
+            let (mut local, target, source) = return_fixture(&root, false);
+            if api {
+                local.route_api_method = Some(format!("{family}-api"));
+                storage::write_json(&session::session_path(&local.id).unwrap(), &local).unwrap();
+            }
+            let mut cloud: session::Session =
+                read_json(&root.join("return-stage/session.json")).unwrap();
+            select_home(&root.join("cloud"));
+            let accounts = cloud
+                .account_pins
+                .iter()
+                .map(|(family, pin)| CloudAccount {
+                    provider: family.parse().unwrap(),
+                    label: pin.label.clone(),
+                })
+                .collect::<Vec<_>>();
+            record_transferred_accounts(&cloud, &accounts).unwrap();
+            let old = cloud.account_pins[family].clone();
+            let captured = old.record_id.clone().unwrap();
+            match provider {
+                TransferProvider::Claude => {
+                    let mut replacement = claude::load_auth_file()
+                        .unwrap()
+                        .anthropic_accounts
+                        .into_iter()
+                        .find(|a| a.label == old.label)
+                        .unwrap();
+                    replacement.record_id = None;
+                    replacement.email = None;
+                    replacement.access = "replacement-access".into();
+                    replacement.refresh = "replacement-refresh".into();
+                    claude::upsert_account(replacement).unwrap();
+                    cloud
+                        .account_pins
+                        .insert(family.into(), account_pins::claude_pin(&old.label).unwrap());
+                }
+                TransferProvider::OpenAi => {
+                    let mut replacement = codex::load_auth_file()
+                        .unwrap()
+                        .openai_accounts
+                        .into_iter()
+                        .find(|a| a.label == old.label)
+                        .unwrap();
+                    replacement.record_id = None;
+                    replacement.email = None;
+                    replacement.account_id = None;
+                    replacement.id_token = None;
+                    replacement.access_token = "replacement-access".into();
+                    replacement.refresh_token = "replacement-refresh".into();
+                    codex::upsert_account(replacement).unwrap();
+                    cloud
+                        .account_pins
+                        .insert(family.into(), account_pins::openai_pin(&old.label).unwrap());
+                }
+            }
+            assert_ne!(cloud.account_pins[family].record_id, old.record_id);
+            cloud.route_api_method = Some(format!("{family}-oauth@{}", old.label));
+            cloud.model = Some(format!("{family}-oauth@{}:fixture-model", old.label));
+            cloud.migration_epoch = 1;
+            cloud.save().unwrap();
+            storage::write_session_lease(&storage::SessionLease {
+                session_id: cloud.id.clone(),
+                epoch: 1,
+                away_host: None,
+                repo_root: None,
+                last_sync_snapshot: None,
+                last_sync_head: None,
+                updated_at: "fixture".into(),
+            })
+            .unwrap();
+            let archive = export_return_archive(&cloud.id, 2, true)
+                .expect("a transcript archive must not require the replaced cloud login");
+            assert_eq!(
+                session::Session::load(&cloud.id).unwrap().account_pins,
+                cloud.account_pins
+            );
+            std::fs::write(source.join("return-fixture.tar"), archive).unwrap();
+            let script = source.join("return-transport.sh");
+            let current = std::fs::read_to_string(&script).unwrap();
+            let marker = "printf 'credentials\\n' >> \"$JCODE_HOME/return-calls\"";
+            assert!(current.contains(marker));
+            let guarded = format!(
+                "case \"$1\" in *\"'--provider' '{family}'\"*\"'--expected-pin'\"*\"{captured}\"*) exit 23 ;; esac\n{marker}"
+            );
+            std::fs::write(&script, current.replace(marker, &guarded)).unwrap();
+            select_home(&source);
+            let before = std::fs::read(source.join(auth_name)).unwrap();
+            let result = run_return(Some(&local.id), &target, false, keep_local);
+            assert_eq!(std::fs::read(source.join(auth_name)).unwrap(), before);
+            let restored = session::Session::load(&local.id).unwrap();
+            assert_eq!(restored.account_pins, local.account_pins);
+            if keep_local {
+                result.expect(
+                    "keeping local auth must return the transcript after cloud account replacement",
+                );
+                assert_eq!(restored.route_api_method, local.route_api_method);
+                assert_eq!(restored.model, local.model);
+                assert_eq!(
+                    std::fs::read_to_string(source.join("return-calls")).unwrap(),
+                    "complete\n"
+                );
+                assert!(storage::read_session_lease(&local.id).unwrap().is_here());
+            } else {
+                assert!(
+                    result.is_err(),
+                    "normal return must retain the departed-record export guard"
+                );
+                assert!(
+                    std::fs::read_to_string(source.join("return-calls"))
+                        .unwrap()
+                        .lines()
+                        .any(|line| line == "cancel")
+                );
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn keep_local_auth_returns_transcript_after_cloud_account_replacement() {
+    return_after_cloud_account_replacement(true);
+}
+
+#[cfg(unix)]
+#[test]
+fn normal_auth_return_rejects_replaced_cloud_account_without_importing_it() {
+    return_after_cloud_account_replacement(false);
 }
