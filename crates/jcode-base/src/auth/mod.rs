@@ -887,11 +887,11 @@ fn build_auth_status_uncached(mode: AuthProbeMode) -> (AuthStatus, Vec<(&'static
         probe_copilot_status(&mut status)
     });
     record_auth_probe_step(&mut timings, "antigravity", || {
-        status.antigravity = refreshable_token_state(
-            "antigravity",
-            antigravity::load_tokens()
-                .map(|tokens| (tokens.is_expired(), tokens.refresh_token.clone())),
-        )
+        status.antigravity = if antigravity::official_cli_available() {
+            AuthState::Available
+        } else {
+            AuthState::NotConfigured
+        };
     });
     record_auth_probe_step(&mut timings, "gemini", || {
         // An official Gemini Developer API key is a static credential with no
@@ -1198,13 +1198,9 @@ fn assessment_for_key(
             (
                 source,
                 detail,
-                if state == AuthState::NotConfigured {
-                    AuthExpiryConfidence::Unknown
-                } else {
-                    AuthExpiryConfidence::Exact
-                },
-                AuthRefreshSupport::Automatic,
-                AuthValidationMethod::TimestampCheck,
+                AuthExpiryConfidence::PresenceOnly,
+                AuthRefreshSupport::ManualRelogin,
+                AuthValidationMethod::CompositeProbe,
             )
         }
         LoginProviderAuthStateKey::Gemini => {
@@ -1438,18 +1434,13 @@ fn gemini_source() -> Option<(AuthCredentialSource, String)> {
 }
 
 fn antigravity_source() -> Option<(AuthCredentialSource, String)> {
-    if let Ok(path) = crate::auth::antigravity::tokens_path()
-        && path.exists()
-    {
-        return Some((
-            AuthCredentialSource::JcodeManagedFile,
-            format!("{}", path.display()),
-        ));
-    }
-    crate::auth::external::load_antigravity_oauth_tokens().map(|_| {
+    antigravity::official_cli_path().map(|path| {
         (
-            AuthCredentialSource::TrustedExternalFile,
-            "trusted external auth import".to_string(),
+            AuthCredentialSource::LocalCliSession,
+            format!(
+                "Official Antigravity CLI: {} (login managed by agy)",
+                path.display()
+            ),
         )
     })
 }

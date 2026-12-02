@@ -1,0 +1,7 @@
+
+## Maintainer Mode
+
+Maintainer mode is enabled (`[selfdev] maintainer = true`). Keep `edit -> selfdev build-reload` fast — do not stall hot-reloads on release prep.
+
+- **Async prereleases**: when a clean commit is pushed to `master` (with `git config jcode.linuxPrerelease true`), `selfdev build-reload` triggers Linux/macOS/Discord release publishing asynchronously after reload. If `release_notes` is omitted, highlights are auto-generated from public commit subjects; pass `release_notes` (optionally after `selfdev logs`) only when you want custom public highlights.
+- **Discord UI diffs**: for user-visible UI updates, pass `attach_to_discord: true` to `selfdev before-after` to save into `changelog/discord/selfdev-<slug>.png` and commit it so the prerelease auto-attaches it.
