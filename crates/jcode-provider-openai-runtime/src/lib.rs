@@ -216,11 +216,7 @@ pub(crate) use jcode_provider_core::CredentialMode as OpenAICredentialMode;
 
 /// Load Codex credentials for the given credential pin.
 pub(crate) fn load_credentials_for_mode(mode: OpenAICredentialMode) -> Result<CodexCredentials> {
-    match mode {
-        OpenAICredentialMode::Auto => jcode_base::auth::codex::load_credentials(),
-        OpenAICredentialMode::OAuth => jcode_base::auth::codex::load_oauth_credentials(),
-        OpenAICredentialMode::ApiKey => jcode_base::auth::codex::load_api_key_credentials(),
-    }
+    jcode_base::auth::account_pins::load_default_openai(mode)
 }
 
 impl OpenAINativeCompactionMode {

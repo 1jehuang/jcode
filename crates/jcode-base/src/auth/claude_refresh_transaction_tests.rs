@@ -467,3 +467,23 @@ async fn claude_refresh_cas_all_generic_external_sources_observe_approval_and_to
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[tokio::test]
+async fn claude_refresh_cas_follows_the_transactional_account_rename_api() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    seed();
+    let original = crate::auth::account_pins::claude_pin("work").unwrap();
+    refresh_claude_tokens_with("original-refresh", "work", async {
+        let renamed =
+            crate::auth::account_pins::rename_saved_account("claude", "work", "Renamed Work")
+                .unwrap();
+        assert_eq!(renamed.record_id, original.record_id);
+        Ok(rotated())
+    })
+    .await
+    .unwrap();
+    let (credentials, label) = crate::auth::account_pins::load_claude(&original).unwrap();
+    assert_eq!(label, "Renamed Work");
+    assert_eq!(credentials.access_token, "rotated-access");
+    assert_eq!(credentials.refresh_token, "rotated-refresh");
+}

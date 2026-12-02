@@ -231,7 +231,10 @@ fn handle_server_event_inner(
         message,
     } = event
     {
-        remote.finish_runtime_command(id);
+        let was_pending = remote.finish_runtime_command(id);
+        if was_pending && command == "ssh_account" && data["operation"] == "rename" {
+            app.apply_account_rename_result(&data);
+        }
         if command == "poke"
             && let Some(enabled) = data["poke_enabled"].as_bool()
         {

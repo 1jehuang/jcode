@@ -205,6 +205,24 @@ impl Agent {
         self.last_connection_type.clone()
     }
 
+    pub(crate) fn follow_account_rename(
+        &mut self,
+        family: &str,
+        old_label: &str,
+        renamed: &jcode_provider_core::AccountPin,
+    ) -> Result<()> {
+        crate::provider::account_routes::follow_account_rename(
+            self.provider.as_ref(),
+            &mut self.session,
+            family,
+            old_label,
+            renamed,
+        )?;
+        self.session.save().map_err(|error| {
+            anyhow::anyhow!("Account was renamed, but this session could not be saved: {error:#}")
+        })
+    }
+
     pub fn last_status_detail(&self) -> Option<String> {
         self.last_status_detail.clone()
     }

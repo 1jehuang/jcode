@@ -973,7 +973,10 @@ impl AnthropicProvider {
         // prevented the configured API key from ever being tried and made
         // imported Claude Code sessions fail with a 401 on their first turn.
         // A selected saved identity cannot silently switch to paid API billing.
-        if matches!(mode, AnthropicCredentialMode::Auto) && self.oauth_account_pin().is_none() {
+        if matches!(mode, AnthropicCredentialMode::Auto)
+            && self.oauth_account_pin().is_none()
+            && auth::claude::get_active_account_override().is_none()
+        {
             match self.get_oauth_access_token().await {
                 Ok(token) => return Ok(token),
                 Err(oauth_err) => match self.direct_api_key() {

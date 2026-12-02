@@ -130,6 +130,51 @@ pub fn ensure_account_identity(provider: &dyn Provider, session: &Session) -> Re
     Ok(false)
 }
 
+/// Follow a rename only for the same stored identity; other account/model choices stay intact.
+pub fn follow_account_rename(
+    provider: &dyn Provider,
+    session: &mut Session,
+    family: &str,
+    old_label: &str,
+    renamed: &jcode_provider_core::AccountPin,
+) -> Result<()> {
+    let resolve = match family {
+        "claude" => crate::auth::account_pins::resolve_claude,
+        "openai" => crate::auth::account_pins::resolve_openai,
+        _ => anyhow::bail!("Provider does not support saved account rename"),
+    };
+    let follows = match session.account_pins.get(family) {
+        Some(pin) => matches!(resolve(pin), Ok(label) if label == renamed.label),
+        None => {
+            let same_family = match provider.name().to_ascii_lowercase().as_str() {
+                "claude" | "anthropic" => family == "claude",
+                "openai" => family == "openai",
+                _ => false,
+            };
+            same_family
+                && provider.oauth_account_pin().is_some_and(|held| {
+                    renamed.record_id.is_some() && held.record_id == renamed.record_id
+                })
+        }
+    };
+    if !follows {
+        return Ok(());
+    }
+    let method = if family == "claude" {
+        "claude-oauth"
+    } else {
+        "openai-oauth"
+    };
+    if session.route_api_method.as_deref() == Some(format!("{method}@{old_label}").as_str()) {
+        let mut previous = renamed.clone();
+        previous.label = old_label.to_owned();
+        session.account_pins.insert(family.into(), previous);
+        restore_account_pin_route(session)?;
+    }
+    session.account_pins.insert(family.into(), renamed.clone());
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "account_route_tests.rs"]
 mod tests;

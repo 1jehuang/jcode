@@ -162,7 +162,7 @@ fn load_scoped_claude_credentials(
     if let Some(pin) = account_label {
         return auth::account_pins::load_claude(pin);
     }
-    let credentials = auth::claude::load_credentials()?;
+    let credentials = auth::account_pins::load_default_claude()?;
     let refresh_label =
         auth::claude::active_account_label().unwrap_or_else(auth::claude::primary_account_label);
     Ok((credentials, refresh_label))

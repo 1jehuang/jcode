@@ -1,12 +1,12 @@
 use super::*;
 
-struct TestHome {
+pub(in crate::tui::app) struct TestHome {
     guards: Vec<(&'static str, Option<std::ffi::OsString>)>,
     _sandbox: crate::auth::test_sandbox::AuthTestSandbox,
     active_override: Option<String>,
 }
 impl TestHome {
-    fn new() -> Self {
+    pub(in crate::tui::app) fn new() -> Self {
         let active_override = crate::auth::claude::get_active_account_override();
         let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
         let mut guards = Vec::new();

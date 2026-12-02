@@ -122,3 +122,30 @@ async fn unknown_identity_binding_survives_token_rotation_and_rejects_reused_lab
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn cross_process_rename_keeps_stale_override_from_adopting_other_credentials() {
+    let _env = TestEnv::new();
+    let other = save("other", "other-access", "other-workspace");
+    let selected = save("selected", "selected-access", "selected-workspace");
+    codex::set_active_account(&other).unwrap();
+    codex::set_active_account_override(Some(selected.clone()));
+    let session = provider();
+    assert_eq!(token(&session).await, "selected-access");
+    codex::set_active_account_override(None);
+    jcode_base::auth::account_pins::rename_saved_account("openai", &selected, "Renamed Account")
+        .unwrap();
+    codex::set_active_account_override(Some(selected));
+    session.reload_credentials();
+    if let Ok(token) = openai_access_token(None, &session.credentials).await {
+        assert_eq!(
+            token, "selected-access",
+            "rename must not choose another workspace"
+        );
+    }
+    let _key = EnvGuard::set("OPENAI_API_KEY", "fixture-platform-key");
+    session
+        .set_credential_mode(OpenAICredentialMode::ApiKey)
+        .unwrap();
+    assert_eq!(token(&session).await, "fixture-platform-key");
+}

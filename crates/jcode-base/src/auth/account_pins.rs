@@ -180,6 +180,77 @@ pub fn rebind_cloud_pin(
     }
 }
 
+/// A legacy process-local selection must not fall through after another process renames it.
+pub fn load_default_claude() -> Result<claude::ClaudeCredentials> {
+    let selected = claude::get_active_account_override();
+    let _lock = selected
+        .as_ref()
+        .map(|_| super::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json"))
+        .transpose()?;
+    if let Some(label) = selected {
+        claude_pin(&label)?;
+    }
+    claude::load_credentials()
+}
+
+pub fn load_default_openai(
+    mode: jcode_provider_core::CredentialMode,
+) -> Result<codex::CodexCredentials> {
+    use jcode_provider_core::CredentialMode;
+    if mode == CredentialMode::ApiKey {
+        return codex::load_api_key_credentials();
+    }
+    let selected = codex::get_active_account_override();
+    let _lock = selected
+        .as_ref()
+        .map(|_| {
+            super::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")
+        })
+        .transpose()?;
+    if let Some(label) = &selected {
+        openai_pin(label)?;
+    }
+    if mode == CredentialMode::Auto && selected.is_none() {
+        codex::load_credentials()
+    } else {
+        codex::load_oauth_credentials()
+    }
+}
+
+/// Capture the exact renamed row while holding the existing store transaction lock.
+pub fn rename_saved_account(
+    provider: &str,
+    old_label: &str,
+    new_label: &str,
+) -> Result<AccountPin> {
+    let store = match provider {
+        "claude" => "auth.json",
+        "openai" => "openai-auth.json",
+        _ => anyhow::bail!("Provider does not support saved account rename"),
+    };
+    super::account_store::validate_renamed_account_label(provider, new_label.trim())?;
+    let _lock = super::account_store::lock_store(&crate::storage::jcode_dir()?, store)?;
+    let mut pin = match provider {
+        "claude" => {
+            let pin = claude_pin(old_label)?;
+            claude::rename_account(old_label, new_label)?;
+            pin
+        }
+        _ => {
+            let pin = openai_pin(old_label)?;
+            codex::rename_account(old_label, new_label)?;
+            pin
+        }
+    };
+    pin.label = new_label.trim().to_owned();
+    super::AuthStatus::invalidate_cache();
+    Ok(pin)
+}
+
 #[cfg(test)]
 #[path = "account_pin_identity_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "account_rename_tests.rs"]
+mod rename_tests;

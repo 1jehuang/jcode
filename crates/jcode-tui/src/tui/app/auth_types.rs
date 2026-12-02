@@ -203,6 +203,11 @@ pub(crate) enum AccountCommand {
         provider_id: String,
         label: String,
     },
+    Rename {
+        provider_id: String,
+        label: String,
+        new_label: String,
+    },
     SetDefaultProvider(Option<String>),
     SetDefaultModel(Option<String>),
     SetOpenAiTransport(Option<String>),

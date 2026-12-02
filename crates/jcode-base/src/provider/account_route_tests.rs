@@ -288,3 +288,62 @@ fn shared_auto_binding_keeps_the_existing_pin_and_never_adopts_a_reused_label() 
         assert!(ensure_account_identity(fork.as_ref(), &session).is_err());
     }
 }
+
+#[test]
+fn rename_updates_active_and_inactive_identity_metadata_without_switching_billing() {
+    let _home = TestHome::new();
+    let label = openai_account("rename-original", "original-workspace");
+    let (provider, mut session) = selected_session(&label);
+    let renamed = pins::rename_saved_account("openai", &label, "Work  Account").unwrap();
+    follow_account_rename(&provider, &mut session, "openai", &label, &renamed).unwrap();
+    assert_eq!(
+        session.route_api_method.as_deref(),
+        Some("openai-oauth@Work  Account")
+    );
+    assert_eq!(
+        session.model.as_deref(),
+        Some("openai-oauth@Work  Account:gpt-5.5")
+    );
+    assert_eq!(session.account_pins["openai"], renamed);
+    assert!(ensure_account_identity(&provider, &session).unwrap());
+    provider.mode.store(2, Ordering::Release);
+    session.route_api_method = Some("openai-api".into());
+    session.model = Some("platform-model".into());
+    let next = pins::rename_saved_account("openai", "Work  Account", "New Work").unwrap();
+    follow_account_rename(&provider, &mut session, "openai", "Work  Account", &next).unwrap();
+    assert_eq!(session.route_api_method.as_deref(), Some("openai-api"));
+    assert_eq!(session.model.as_deref(), Some("platform-model"));
+    assert_eq!(session.account_pins["openai"], next);
+    assert_eq!(
+        provider.credential_mode(),
+        jcode_provider_core::CredentialMode::ApiKey
+    );
+}
+
+#[test]
+fn renaming_another_or_replaced_row_does_not_adopt_it_as_the_session_account() {
+    let _home = TestHome::new();
+    let original = openai_account("original", "original-workspace");
+    let other = openai_account("other", "other-workspace");
+    let (provider, mut session) = selected_session(&original);
+    let expected = session.account_pins.clone();
+    let route = session.route_api_method.clone();
+    let renamed = pins::rename_saved_account("openai", &other, "Other Account").unwrap();
+    follow_account_rename(&provider, &mut session, "openai", &other, &renamed).unwrap();
+    assert_eq!(session.account_pins, expected);
+    assert_eq!(session.route_api_method, route);
+    crate::auth::codex::remove_account(&original).unwrap();
+    let replacement = openai_account("replacement", "foreign-workspace");
+    let mut auth = crate::auth::codex::load_auth_file().unwrap();
+    auth.openai_accounts
+        .iter_mut()
+        .find(|account| account.label == replacement)
+        .unwrap()
+        .label = original.clone();
+    crate::auth::codex::save_auth_file(&auth).unwrap();
+    let renamed = pins::rename_saved_account("openai", &original, "Foreign Account").unwrap();
+    follow_account_rename(&provider, &mut session, "openai", &original, &renamed).unwrap();
+    assert_eq!(session.account_pins, expected);
+    assert_eq!(session.route_api_method, route);
+    assert!(ensure_account_identity(&provider, &session).is_err());
+}

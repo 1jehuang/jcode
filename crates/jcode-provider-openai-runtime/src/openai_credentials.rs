@@ -44,7 +44,9 @@ fn load_current(
             Some(pin) => {
                 jcode_base::auth::account_pins::load_openai(pin).map(|(credentials, _)| credentials)
             }
-            None => jcode_base::auth::codex::load_oauth_credentials(),
+            None => {
+                jcode_base::auth::account_pins::load_default_openai(OpenAICredentialMode::OAuth)
+            }
         }
     } else {
         jcode_base::auth::codex::load_api_key_credentials()
@@ -77,7 +79,11 @@ pub(super) fn sync_locked(
 ) -> Result<()> {
     match load_current(label, cached) {
         Ok(stored) => adopt_stored(cached, stored),
-        Err(error) if label.is_some() && OpenAIProvider::is_chatgpt_mode(cached) => {
+        Err(error)
+            if OpenAIProvider::is_chatgpt_mode(cached)
+                && (label.is_some()
+                    || jcode_base::auth::codex::get_active_account_override().is_some()) =>
+        {
             return Err(error);
         }
         // A caller may supply credentials without a corresponding local file.

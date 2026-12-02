@@ -256,4 +256,4 @@ impl App {
 
 #[cfg(test)]
 #[path = "auth_claude_login_tests.rs"]
-mod tests;
+pub(in crate::tui::app) mod tests;

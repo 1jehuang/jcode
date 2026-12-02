@@ -415,6 +415,30 @@ pub fn set_active_account(label: &str) -> Result<()> {
     Ok(())
 }
 
+/// Rename a saved login without replacing its identity, credentials or selection.
+pub fn rename_account(old_label: &str, new_label: &str) -> Result<()> {
+    let new_label = new_label.trim();
+    crate::auth::account_store::validate_renamed_account_label(ACCOUNT_LABEL_PREFIX, new_label)?;
+    let _store_lock =
+        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
+    let mut auth = load_auth_file()?;
+    crate::auth::account_store::rename_account(
+        &mut auth.anthropic_accounts,
+        &mut auth.active_anthropic_account,
+        old_label,
+        new_label,
+        |account| &account.label,
+        |account, label| account.label = label,
+    )?;
+    save_auth_file(&auth)?;
+    crate::auth::account_store::rename_runtime_active_override(
+        ACCOUNT_LABEL_PREFIX,
+        old_label,
+        new_label,
+    );
+    Ok(())
+}
+
 /// Add or update an account. Returns the label used.
 pub fn upsert_account(mut account: AnthropicAccount) -> Result<String> {
     let _store_lock =

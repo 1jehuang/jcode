@@ -83,3 +83,43 @@ async fn bound_auto_identity_cannot_fall_back_to_api_billing_but_explicit_api_st
     );
     assert_eq!(fork.oauth_account_pin(), pin);
 }
+
+#[tokio::test]
+async fn cross_process_rename_does_not_turn_a_stale_default_override_into_other_billing() {
+    for rename_file_default in [false, true] {
+        let _env = TestEnv::new();
+        let _key = EnvGuard::set("ANTHROPIC_API_KEY", "fixture-platform-key");
+        let _token = EnvGuard::remove("ANTHROPIC_AUTH_TOKEN");
+        let other = save("other", "other");
+        let selected = save("selected", "selected");
+        auth::claude::set_active_account(if rename_file_default {
+            &selected
+        } else {
+            &other
+        })
+        .unwrap();
+        auth::claude::set_active_account_override(Some(selected.clone()));
+        let session = offline_provider();
+        assert_eq!(
+            session.get_access_token().await.unwrap(),
+            ("selected".into(), true)
+        );
+        auth::claude::set_active_account_override(None);
+        auth::account_pins::rename_saved_account("claude", &selected, "Renamed Account").unwrap();
+        // A different process cannot update this window's old process-local override.
+        auth::claude::set_active_account_override(Some(selected));
+        if let Ok((token, oauth)) = session.get_access_token().await {
+            assert!(
+                oauth && token == "selected",
+                "rename must keep the selected login or fail closed, never use another subscription/API key"
+            );
+        }
+        session
+            .set_credential_mode(AnthropicCredentialMode::ApiKey)
+            .unwrap();
+        assert_eq!(
+            session.get_access_token().await.unwrap(),
+            ("fixture-platform-key".into(), false)
+        );
+    }
+}
