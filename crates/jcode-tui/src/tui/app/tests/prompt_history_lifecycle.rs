@@ -687,3 +687,67 @@ fn prompt_history_capped_visible_capture_keeps_repeated_prompt_newest() {
     app.handle_key(KeyCode::Up, KeyModifiers::CONTROL).unwrap();
     assert_eq!(app.input, "journal prompt 17");
 }
+
+fn exercise_prompt_history_contended_input(backfill: bool) {
+    use crate::tui::app::prompt_history::{append_to_path, load_from_path};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("contended.jsonl");
+    append_to_path(&path, "newer");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let target = path.clone();
+    let writer = std::thread::spawn(move || {
+        let mut app = create_test_app();
+        app.merged_prompt_history();
+        app.prompt_history_scope.persistence_test_path = Some(target);
+        app.persisted_prompt_history = Some(vec!["newer".into()]);
+        ready_tx.send(()).unwrap();
+        if backfill {
+            app.replace_display_messages(vec![
+                DisplayMessage::user("older"),
+                DisplayMessage::user("newer"),
+            ]);
+            app.merged_prompt_history();
+        } else {
+            app.record_prompt_history("first");
+            app.record_prompt_history("second");
+            app.record_prompt_history("first");
+        }
+        app.handle_key(KeyCode::Char('x'), KeyModifiers::NONE)
+            .unwrap();
+        done_tx.send(app.input.clone()).unwrap();
+        drop(app);
+    });
+    ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let responsive = done_rx.recv_timeout(Duration::from_secs(2));
+    drop(lock);
+    writer.join().unwrap();
+    assert_eq!(
+        responsive.unwrap_or_else(|_| panic!("prompt-history disk lock blocked input")),
+        "x"
+    );
+    let expected = if backfill {
+        vec!["older", "newer"]
+    } else {
+        vec!["newer", "second", "first"]
+    };
+    assert_eq!(load_from_path(&path), expected);
+}
+
+#[test]
+fn prompt_history_submission_keeps_input_responsive_while_journal_is_locked() {
+    exercise_prompt_history_contended_input(false);
+}
+
+#[test]
+fn prompt_history_backfill_keeps_input_responsive_while_journal_is_locked() {
+    exercise_prompt_history_contended_input(true);
+}
