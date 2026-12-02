@@ -421,3 +421,89 @@ fn swarm_navigation_other_resume_discards_only_its_own_unsent_queue() {
         assert_eq!(queued(&other), Some("newer-queued-target"));
     });
 }
+
+#[test]
+fn swarm_navigation_actual_disconnect_waits_for_identity_without_replaying() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for returning in [false, true] {
+        for sent in [false, true] {
+            for adopted_target in [false, true] {
+                let mut app = navigation_app();
+                if returning {
+                    confirm_child(&mut app);
+                    back(&mut app);
+                } else {
+                    enter(&mut app);
+                }
+                runtime.block_on(async {
+                    let mut remote = RemoteConnection::dummy();
+                    let target = if returning {
+                        "parent-session"
+                    } else {
+                        "worker-session"
+                    };
+                    let source = if returning {
+                        "worker-session"
+                    } else {
+                        "parent-session"
+                    };
+                    if sent {
+                        assert_eq!(
+                            app.workspace_client
+                                .take_pending_resume_session()
+                                .as_deref(),
+                            Some(target)
+                        );
+                        app.resume_session(&mut remote, target).await.unwrap();
+                    }
+                    if sent {
+                        app.record_prompt_history("pending navigation prompt");
+                    }
+                    let mut run = super::super::remote::RemoteRunState::default();
+                    super::super::remote::handle_disconnect(&mut app, &mut run, None);
+                    assert_eq!(app.prompt_history_scope.switch_request, None);
+                    assert!(
+                        app.merged_prompt_history().is_empty(),
+                        "ownership waits for new identity"
+                    );
+                    assert_eq!(queued(&app), None);
+                    back(&mut app);
+                    assert_eq!(queued(&app), None, "no new switch on the dead connection");
+                    assert!(app.hold_swarm_navigation_until_ready(true));
+                    assert_eq!(queued(&app), None, "no automatic replay on reconnect");
+                    app.set_remote_prompt_history_session(if adopted_target {
+                        target
+                    } else {
+                        source
+                    });
+                    assert_eq!(queued(&app), None);
+                    let expected = if sent {
+                        vec!["pending navigation prompt"]
+                    } else {
+                        Vec::new()
+                    };
+                    assert_eq!(
+                        app.merged_prompt_history(),
+                        expected,
+                        "returning={returning}, sent={sent}, target={adopted_target}"
+                    );
+                    if returning && adopted_target {
+                        assert!(
+                            !app.handle_swarm_return_shortcut(
+                                KeyCode::Char('b'),
+                                KeyModifiers::ALT
+                            )
+                        );
+                    } else if returning || adopted_target {
+                        back(&mut app);
+                        assert_eq!(queued(&app), Some("parent-session"));
+                    } else {
+                        app.set_swarm_panel_focus(true);
+                        enter(&mut app);
+                        assert_eq!(queued(&app), Some("worker-session"));
+                    }
+                });
+            }
+        }
+    }
+}
