@@ -57,6 +57,10 @@ pub const CLIENT_TERMINAL_ENV_VARS: &[&str] = &[
     // Agent orchestrators that name the pane's agent. `yaran peer send` and
     // `amq send` read these to say who is speaking, so a shared server must
     // not hand every client the agent of the pane that started it.
+    // YARAN_HOME names the yaran that agent belongs to (and its AMQ root
+    // beside it), which a server started outside a yaran pane lacks.
+    "YARAN_HOME",
+    "DUX_HOME",
     "YARAN_SESSION_ID",
     "YARAN_STORE_ID",
     "YARAN_PROVIDER",

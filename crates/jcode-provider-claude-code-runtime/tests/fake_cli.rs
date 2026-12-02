@@ -484,6 +484,22 @@ async fn queued_turn_skips_claude_codes_own_follow_up_turn() {
 }
 
 #[tokio::test]
+async fn child_gets_the_requesting_clients_lane_env() {
+    let fake = Fake::new();
+    let provider = fake.provider();
+    let lane = vec![
+        ("AM_ME".to_string(), "lane-a".to_string()),
+        ("YARAN_HOME".to_string(), "/lanes/yaran".to_string()),
+    ];
+    let messages = [Message::user("text")];
+    jcode_base::hooks::with_client_terminal_env(lane, run_turn(&provider, &messages, None)).await;
+    let launch = &fake.launches()[0];
+    assert_eq!(launch["lane"]["AM_ME"], "lane-a");
+    assert_eq!(launch["lane"]["YARAN_HOME"], "/lanes/yaran");
+    provider.shutdown().await;
+}
+
+#[tokio::test]
 async fn spawn_argv_matches_the_sdk_protocol() {
     let fake = Fake::new();
     let provider = fake.provider();
