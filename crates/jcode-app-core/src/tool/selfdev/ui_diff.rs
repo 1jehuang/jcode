@@ -110,7 +110,7 @@ pub(super) async fn do_screenshot(
     repo_dir: Option<PathBuf>,
     ctx: &ToolContext,
 ) -> Result<ToolOutput> {
-    let size = args.size.unwrap_or_else(|| "64x34".to_string());
+    let size = args.size.unwrap_or_else(|| "110x34".to_string());
     let stem = sanitize_slug(args.label.as_deref().unwrap_or("tui-capture"));
     let base_dir = scratch_ui_dir();
     let png_path = args
@@ -170,7 +170,7 @@ pub(super) async fn do_before_after(
     }
 
     let base_dir = scratch_ui_dir();
-    let size = args.size.unwrap_or_else(|| "64x34".to_string());
+    let size = args.size.unwrap_or_else(|| "110x34".to_string());
     let after_path = match args.after.filter(|s| !s.trim().is_empty()) {
         Some(p) => PathBuf::from(p.trim()),
         None => {

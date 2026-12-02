@@ -249,6 +249,33 @@ fn test_render_swarm_await_wake_message_as_compact_rail_free_summary() {
 }
 
 #[test]
+fn test_render_swarm_await_applies_semantic_span_styles() {
+    crate::tui::markdown::set_center_code_blocks(false);
+    let msg = DisplayMessage::swarm(
+        "🐝 Swarm await",
+        "timed out · 0/2 matched · 1 failed, 1 completed",
+    );
+
+    let lines = render_swarm_message(&msg, 80, crate::config::DiffDisplayMode::Off);
+    assert_eq!(lines.len(), 1);
+    let spans = &lines[0].spans;
+
+    let find_fg = |text: &str| {
+        spans
+            .iter()
+            .find(|span| span.content.as_ref() == text)
+            .and_then(|span| span.style.fg)
+    };
+    assert_eq!(find_fg("Swarm await"), Some(rgb(145, 155, 175)));
+    assert_eq!(find_fg(" · "), Some(dim_color()));
+    assert_eq!(find_fg(", "), Some(dim_color()));
+    assert_eq!(find_fg("timed out"), Some(rgb(225, 180, 80)));
+    assert_eq!(find_fg("0/2 matched"), Some(rgb(155, 165, 180)));
+    assert_eq!(find_fg("1 failed"), Some(rgb(225, 105, 105)));
+    assert_eq!(find_fg("1 completed"), Some(rgb(105, 205, 165)));
+}
+
+#[test]
 fn test_render_swarm_message_trims_extra_newlines() {
     crate::tui::markdown::set_center_code_blocks(false);
     let msg = DisplayMessage::swarm("Broadcast · coordinator", "\n\nPlan updated\n\n");
