@@ -4,6 +4,10 @@ use crate::provider::{EventStream, Provider};
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(unix)]
+#[path = "session_manager_clear_channel_tests.rs"]
+mod clear_channel;
+
 struct TestHome {
     _dir: tempfile::TempDir,
     previous: Option<std::ffi::OsString>,

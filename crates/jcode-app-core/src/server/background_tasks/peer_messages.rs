@@ -104,14 +104,18 @@ pub(in crate::server) fn run_pending_peer_messages<'a>(
             queue,
             message: Some(pending),
         };
-        let started = super::super::live_turn::spawn_tracked_live_turn(
-            session_id,
-            agent,
-            content,
-            None,
-            Some(crate::session::StoredDisplayRole::System),
-            None,
-            swarm,
+        let terminal_env = agent.registry().client_terminal_env();
+        let started = crate::hooks::with_client_terminal_env(
+            terminal_env,
+            super::super::live_turn::spawn_tracked_live_turn(
+                session_id,
+                agent,
+                content,
+                None,
+                Some(crate::session::StoredDisplayRole::System),
+                None,
+                swarm,
+            ),
         )
         .await;
         if started {

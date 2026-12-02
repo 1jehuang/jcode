@@ -38,6 +38,7 @@ done
                     root.join("starts").to_string_lossy().into_owned(),
                 ),
                 ("YARAN_SESSION_ID".into(), "stale-daemon".into()),
+                ("JCODE_MCP_CHANNEL_SESSION".into(), "spoofed-owner".into()),
             ]
             .into(),
             shared: true,
@@ -89,6 +90,11 @@ async fn first_channel_connection_is_transferred_without_a_discarded_probe() {
     let (a, b) = tokio::join!(manager.connect_all(), manager.connect_all());
     assert!(a.unwrap().1.is_empty());
     assert!(b.unwrap().1.is_empty());
+    assert!(
+        events.try_recv().is_err(),
+        "catalog readiness alone cannot release a wake"
+    );
+    manager.activate_channel("peers").await;
     let event = next(&mut events).await;
     assert_eq!(event.session_id, "owner-a");
     assert!(event.notification.contains("first from owner-a"));
@@ -128,6 +134,8 @@ async fn concurrent_sessions_in_one_directory_get_distinct_children_and_client_i
     );
     assert!(a_result.unwrap().1.is_empty());
     assert!(b_result.unwrap().1.is_empty());
+    a.activate_channel("peers").await;
+    b.activate_channel("peers").await;
     let mut received = [next(&mut events).await, next(&mut events).await];
     received.sort_by(|a, b| a.session_id.cmp(&b.session_id));
     for (event, suffix) in received.iter().zip(["a", "b"]) {
@@ -212,6 +220,7 @@ async fn channel_startup_overflow_is_visible_and_does_not_poison_another_session
         good.connect_all().await.unwrap().1.is_empty(),
         "a channel failure has no global retry cooldown"
     );
+    good.activate_channel("peers").await;
     assert_eq!(next(&mut events).await.session_id, "good");
     assert_eq!(
         std::fs::read_to_string(root.path().join("starts"))

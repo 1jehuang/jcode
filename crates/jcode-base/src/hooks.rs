@@ -238,12 +238,17 @@ where
     }
 }
 
+/// Capture the current client snapshot for later server-initiated work.
+pub fn current_client_terminal_env() -> Option<Vec<(String, String)>> {
+    CLIENT_TERMINAL_ENV.try_with(Clone::clone).ok()
+}
+
 /// Give `cmd` the terminal identity of the client whose request runs it, so a
 /// shared server's children never speak as the pane that started the server.
 pub fn apply_current_client_terminal_env(cmd: &mut std::process::Command) {
-    let _ = CLIENT_TERMINAL_ENV.try_with(|env| {
-        crate::terminal_launch::apply_client_terminal_env(cmd, env);
-    });
+    if let Some(env) = current_client_terminal_env() {
+        crate::terminal_launch::apply_client_terminal_env(cmd, &env);
+    }
 }
 
 /// The configured commands for `event`, in declaration order.

@@ -3250,6 +3250,7 @@ pub(super) async fn handle_client(
                 handle_client_debug_response(id, output, &client_debug_response_tx);
             }
         }
+        registry.set_client_terminal_env(active_terminal_env.clone());
         if !client_is_processing {
             super::background_tasks::run_pending_peer_messages(&client_session_id, Arc::clone(&agent),
                 super::live_turn::LiveTurnSwarmContext::new(&swarm_members, &swarms_by_id, &event_history, &event_counter, &swarm_event_tx),

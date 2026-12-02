@@ -13,6 +13,9 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 mod channel;
 
+#[cfg(all(test, unix))]
+mod environment_tests;
+
 #[derive(Debug)]
 pub(super) struct ChannelConnectionFailure;
 impl std::fmt::Display for ChannelConnectionFailure {
@@ -84,6 +87,9 @@ impl McpHandle {
     }
 
     pub(super) fn activate_channel(&self) {
+        if self.is_closed() {
+            return;
+        }
         self.channel_route
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -274,6 +280,26 @@ impl McpClient {
                 .env("JCODE_MCP_CHANNEL_SESSION", owner);
         }
         crate::hooks::apply_current_client_terminal_env(&mut command);
+        // Client identity is authoritative; other explicit server settings win.
+        command.envs(config.env.iter().filter(|(key, _)| {
+            let key = key.strip_prefix("JCODE_CLIENT_").unwrap_or(key);
+            jcode_terminal_launch::CLIENT_TERMINAL_ENV_VARS.contains(&key)
+                && !matches!(
+                    key,
+                    "YARAN_SESSION_ID"
+                        | "YARAN_AMQ_HANDLE"
+                        | "DUX_SESSION_ID"
+                        | "DUX_AMQ_HANDLE"
+                        | "AM_ME"
+                )
+        }));
+        if !interactive {
+            for key in ["DISPLAY", "WAYLAND_DISPLAY"] {
+                if !config.env.contains_key(key) {
+                    command.env_remove(key);
+                }
+            }
+        }
         // Own process group so shutdown also stops `npx` wrapper descendants
         // (node), which otherwise outlive the wrapper and keep running.
         #[cfg(unix)]

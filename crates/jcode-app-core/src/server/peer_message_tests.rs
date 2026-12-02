@@ -41,7 +41,20 @@ async fn fixture(
     Arc<RwLock<HashMap<String, SwarmMember>>>,
     Option<mpsc::UnboundedReceiver<ServerEvent>>,
 ) {
-    let provider: Arc<dyn Provider> = Arc::new(UnusedProvider);
+    fixture_with_provider(headless, status, attached, Arc::new(UnusedProvider)).await
+}
+
+async fn fixture_with_provider(
+    headless: bool,
+    status: &str,
+    attached: bool,
+    provider: Arc<dyn Provider>,
+) -> (
+    String,
+    SessionAgents,
+    Arc<RwLock<HashMap<String, SwarmMember>>>,
+    Option<mpsc::UnboundedReceiver<ServerEvent>>,
+) {
     let registry = Registry::new(provider.clone()).await;
     let mut agent = Agent::new(provider, registry);
     agent.set_memory_enabled(false);
@@ -84,6 +97,157 @@ async fn fixture(
         Arc::new(RwLock::new(HashMap::from([(id, member)]))),
         receiver,
     )
+}
+
+#[cfg(unix)]
+#[derive(Clone)]
+struct IdentityProvider {
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    log: std::path::PathBuf,
+    final_started: Arc<tokio::sync::Notify>,
+    finish: Arc<tokio::sync::Notify>,
+}
+
+#[cfg(unix)]
+#[async_trait]
+impl Provider for IdentityProvider {
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> anyhow::Result<EventStream> {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let events = if call.is_multiple_of(2) {
+            vec![
+                StreamEvent::ToolUseStart { id: format!("identity-{call}"), name: "bash".into() },
+                StreamEvent::ToolInputDelta(serde_json::json!({"command":format!("printf '%s\\n' \"$YARAN_SESSION_ID\" >> {}", crate::terminal_launch::sh_escape(&self.log.to_string_lossy()))}).to_string()),
+                StreamEvent::ToolUseEnd,
+                StreamEvent::MessageEnd { stop_reason: Some("tool_use".into()) },
+            ]
+        } else {
+            if call == 1 {
+                self.final_started.notify_one();
+                self.finish.notified().await;
+            }
+            vec![
+                StreamEvent::TextDelta("peer handled".into()),
+                StreamEvent::MessageEnd {
+                    stop_reason: Some("end_turn".into()),
+                },
+            ]
+        };
+        Ok(Box::pin(tokio_stream::iter(events.into_iter().map(Ok))))
+    }
+    fn name(&self) -> &str {
+        "identity-test"
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn peer_bus_and_completion_wakes_run_tools_as_the_receiving_client() {
+    let root = tempfile::tempdir().unwrap();
+    let provider = IdentityProvider {
+        calls: Arc::default(),
+        log: root.path().join("identities"),
+        final_started: Arc::default(),
+        finish: Arc::default(),
+    };
+    let (id, sessions, members, mut receiver) =
+        fixture_with_provider(true, "ready", true, Arc::new(provider.clone())).await;
+    members.write().await.get_mut(&id).unwrap().swarm_id = Some("identity-swarm".into());
+    let agent = sessions.read().await[&id].clone();
+    let registry = agent.lock().await.registry();
+    crate::hooks::with_client_terminal_env(
+        vec![("YARAN_SESSION_ID".into(), "receiving-b".into())],
+        registry.register_mcp_tools_for_dir(
+            None,
+            None,
+            Some(id.clone()),
+            Some(root.path().to_owned()),
+        ),
+    )
+    .await;
+    let queue = agent.lock().await.soft_interrupt_queue();
+    let queues = Arc::new(RwLock::new(HashMap::from([(id.clone(), queue.clone())])));
+    let history = Arc::new(RwLock::new(VecDeque::new()));
+    let (tx, _) = broadcast::channel(16);
+    let swarm = LiveTurnSwarmContext::new(
+        &members,
+        &Arc::new(RwLock::new(HashMap::new())),
+        &history,
+        &Arc::new(AtomicU64::new(0)),
+        &tx,
+    );
+    crate::hooks::with_client_terminal_env(
+        vec![("YARAN_SESSION_ID".into(), "wrong-bus-a".into())],
+        super::super::background_tasks::dispatch_peer_message(
+            &crate::bus::PeerMessageReceived {
+                session_id: id.clone(),
+                notification: "<channel source=\"peers\">first</channel>".into(),
+            },
+            &sessions,
+            &queues,
+            swarm,
+        ),
+    )
+    .await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        provider.final_started.notified(),
+    )
+    .await
+    .unwrap();
+    // The final status changes before its history write, after the last Agent drain.
+    let barrier = history.write().await;
+    provider.finish.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while members.read().await[&id].status != "ready" {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    registry.set_client_terminal_env(vec![("YARAN_SESSION_ID".into(), "receiving-c".into())]);
+    queue
+        .lock()
+        .unwrap()
+        .push(jcode_agent_runtime::SoftInterruptMessage {
+            content: "<channel source=\"peers\">second</channel>".into(),
+            images: vec![],
+            urgent: false,
+            source: jcode_agent_runtime::SoftInterruptSource::PeerMessage,
+            client_id: None,
+        });
+    drop(barrier);
+    let receiver = receiver.as_mut().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut done = 0;
+        while done < 2 {
+            let event = receiver.recv().await.unwrap();
+            let event = match event {
+                ServerEvent::TurnEvent { event, .. } => *event,
+                event => event,
+            };
+            match event {
+                ServerEvent::Done { .. } => done += 1,
+                ServerEvent::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&provider.log).unwrap(),
+        "receiving-b\nreceiving-c\n"
+    );
+    assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 4);
 }
 
 #[tokio::test]

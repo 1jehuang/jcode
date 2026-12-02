@@ -180,14 +180,6 @@ pub(super) async fn handle_clear_session(
         working_dir.as_deref(),
     );
     let new_id = new_agent.session_id().to_string();
-    new_registry
-        .register_mcp_tools_for_dir(
-            Some(client_event_tx.clone()),
-            Some(Arc::clone(mcp_pool)),
-            Some(new_id.clone()),
-            working_dir.as_deref().map(PathBuf::from),
-        )
-        .await;
 
     if client_selfdev {
         new_registry.register_selfdev_tools().await;
@@ -343,6 +335,14 @@ pub(super) async fn handle_clear_session(
             info.last_seen = Instant::now();
         }
     }
+    new_registry
+        .register_mcp_tools_for_dir(
+            Some(client_event_tx.clone()),
+            Some(Arc::clone(mcp_pool)),
+            Some(new_id.clone()),
+            working_dir.as_deref().map(PathBuf::from),
+        )
+        .await;
     let _ = client_event_tx.send(ServerEvent::SessionId {
         session_id: new_id.clone(),
     });

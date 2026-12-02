@@ -21,6 +21,14 @@ const CONNECT_ON_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 type OwnedConnectionResult = Option<std::result::Result<(), String>>;
 type OwnedConnectionSender = watch::Sender<OwnedConnectionResult>;
 type OwnedConnecting = Arc<Mutex<HashMap<String, OwnedConnectionSender>>>;
+type ChannelCatalogInstaller = Arc<
+    dyn Fn(
+            String,
+            Vec<McpToolDef>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// Meter a completed tool call for partner-discovery provenance. No-op for
 /// servers without discovery provenance (the overwhelmingly common case) and
@@ -60,6 +68,7 @@ pub struct McpManager {
     /// the same session server at the same time.
     connecting: OwnedConnecting,
     config: McpConfig,
+    channel_catalog_installer: Option<ChannelCatalogInstaller>,
     session_id: Option<String>,
     /// Project directory used to resolve project-local MCP config. `None`
     /// loads only global config and never consults the process working directory.
@@ -118,6 +127,10 @@ impl Drop for OwnedConnectionAttemptGuard {
 }
 
 impl McpManager {
+    /// Also used by lazy reconnections, which have no startup refresh caller.
+    pub fn set_channel_catalog_installer(&mut self, installer: ChannelCatalogInstaller) {
+        self.channel_catalog_installer = Some(installer);
+    }
     /// Create a new manager in owned in-process mode (used by tests and local harnesses).
     pub fn new() -> Self {
         let project_dir = std::env::current_dir().ok();
@@ -127,6 +140,7 @@ impl McpManager {
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
             config: McpConfig::load_for_dir(project_dir.as_deref()),
+            channel_catalog_installer: None,
             session_id: None,
             project_dir,
         }
@@ -151,6 +165,7 @@ impl McpManager {
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
             config: McpConfig::load_for_dir(project_dir.as_deref()),
+            channel_catalog_installer: None,
             session_id: Some(session_id),
             project_dir,
         }
@@ -164,6 +179,7 @@ impl McpManager {
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
             config: McpConfig::load_for_dir(project_dir.as_deref()),
+            channel_catalog_installer: None,
             session_id: Some(session_id),
             project_dir,
         }
@@ -177,6 +193,7 @@ impl McpManager {
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
             config,
+            channel_catalog_installer: None,
             session_id: None,
             project_dir: None,
         }
@@ -298,12 +315,24 @@ impl McpManager {
         let result = match connection {
             Ok(super::pool::SessionConnection::Owned(client)) => {
                 let handle = client.handle();
-                let mut clients = self.owned_clients.write().await;
+                let ready = if handle.is_channel_server() {
+                    match &self.channel_catalog_installer {
+                        Some(install) => install(name.to_owned(), handle.tools()).await,
+                        None => false,
+                    }
+                } else {
+                    false
+                };
                 if handle.is_closed() {
                     Err(format!("MCP server '{name}' closed during connection"))
                 } else {
-                    clients.insert(name.to_owned(), *client);
-                    handle.activate_channel();
+                    self.owned_clients
+                        .write()
+                        .await
+                        .insert(name.to_owned(), *client);
+                    if ready {
+                        handle.activate_channel();
+                    }
                     Ok(())
                 }
             }
@@ -381,6 +410,13 @@ impl McpManager {
             for (_, mut client) in clients.drain() {
                 client.shutdown().await;
             }
+        }
+    }
+
+    /// Release channel notifications only after the caller installed reply tools.
+    pub async fn activate_channel(&self, server: &str) {
+        if let Some(client) = self.owned_clients.read().await.get(server) {
+            client.handle().activate_channel();
         }
     }
 
