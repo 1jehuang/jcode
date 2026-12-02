@@ -158,7 +158,6 @@ pub const NATIVE_COMMANDS: &[D] = &[
     D::public("/version", "Show current version"),
     D::public("/changelog", "Show recent changes in this build"),
     D::public("/info", "Show session info and tokens"),
-    D::public("/id", "Show and copy server, client, and session ID info"),
     D::public(
         "/reset",
         "Review and confirm an OpenAI or Claude usage limit reset",

@@ -248,7 +248,7 @@ async fn truncated_late_mcp_announcement_does_not_repeat_after_restore() {
         .filter(|t| t.contains("New MCP tools are available."))
         .collect();
     assert_eq!(first.len(), 1);
-    assert!(first[0].contains("... and 6 more; use mcp action=search to find them."));
+    assert!(first[0].contains("... and 6 more; use mcp_search to find them."));
 
     // Simulate a session reload/restore where the in-memory tracking set starts empty.
     agent.announced_mcp_tools.clear();

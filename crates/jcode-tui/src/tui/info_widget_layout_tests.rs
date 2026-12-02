@@ -23,6 +23,9 @@ fn contended_data() -> InfoWidgetData {
         model: Some("claude-test-1".to_string()),
         provider_name: Some("anthropic".to_string()),
         session_count: Some(3),
+        // Runtime facts upstream still renders, so the Runtime box has a body.
+        upstream_provider: Some("openrouter".to_string()),
+        tokens_per_second: Some(42.0),
         queue_mode: Some(true),
         context_info: Some(crate::prompt::ContextInfo {
             system_prompt_chars: 20_000,
@@ -420,7 +423,7 @@ fn model_and_context_data() -> InfoWidgetData {
     InfoWidgetData {
         model: Some("GLM-5.3".to_string()),
         provider_name: Some("e2e-mock".to_string()),
-        connection_type: Some("websocket".to_string()),
+        tokens_per_second: Some(42.0),
         usage_info: Some(crate::tui::info_widget::UsageInfo {
             provider: crate::tui::info_widget::UsageProvider::Anthropic,
             five_hour: 0.2,
@@ -944,6 +947,7 @@ fn remerge_keeps_slot_of_widget_hidden_below_top_band() {
     let mut data = InfoWidgetData {
         session_name: Some("slot-review".into()),
         connection_type: Some("https".into()),
+        upstream_provider: Some("openrouter".into()),
         tokens_per_second: Some(42.0),
         memory_info: Some(MemoryInfo {
             total_count: 4,

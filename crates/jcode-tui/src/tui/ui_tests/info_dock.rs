@@ -213,6 +213,7 @@ fn dock_width_ignores_content() {
     let before_reply = dock_data();
     let after_reply = info_widget::InfoWidgetData {
         session_name: Some("a much longer session name ".repeat(5)),
+        tokens_per_second: Some(42.0),
         cache_hit_info: Some(info_widget::CacheHitInfo {
             reported_input_tokens: 20_000,
             prompt_tokens: Some(38_000),
