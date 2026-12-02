@@ -460,7 +460,7 @@ impl App {
             return;
         }
         if self.prompt_history_scope.display_is_backfill {
-            self.backfill_visible_prompt_history();
+            self.backfill_visible_prompt_history(usize::MAX);
             return;
         }
         let prompts: Vec<String> = self
@@ -469,8 +469,19 @@ impl App {
             .filter(|message| message.role == "user")
             .map(|message| message.content.clone())
             .collect();
-        for prompt in prompts {
-            self.import_prompt_history(&prompt);
+        let fresh_start = prompts
+            .iter()
+            .rposition(|prompt| {
+                self.persisted_prompt_history
+                    .as_ref()
+                    .is_some_and(|history| history.iter().any(|entry| entry == prompt.trim()))
+            })
+            .map_or(0, |index| index + 1);
+        if fresh_start > 0 {
+            self.backfill_visible_prompt_history(fresh_start);
+        }
+        for prompt in prompts.into_iter().skip(fresh_start) {
+            self.store_prompt_history(&prompt);
         }
     }
 
@@ -495,12 +506,12 @@ impl App {
         self.ensure_persisted_prompt_history_loaded();
         self.prompt_history_scope.display_session_id = self.prompt_history_scope.session_id.clone();
         self.prompt_history_scope.display_is_backfill = true;
-        self.backfill_visible_prompt_history();
+        self.backfill_visible_prompt_history(usize::MAX);
     }
 
     /// Replacement/restoration is historical seeding, unlike a live user row
     /// passed through push_display_message or an explicit submitted prompt.
-    fn backfill_visible_prompt_history(&mut self) {
+    fn backfill_visible_prompt_history(&mut self, visible_user_rows: usize) {
         if self.prompt_history_scope.switch_pending
             || self.pending_login.is_some()
             || self.pending_account_input.is_some()
@@ -513,6 +524,7 @@ impl App {
             .display_messages
             .iter()
             .filter(|message| message.role == "user")
+            .take(visible_user_rows)
             .map(|message| message.content.trim().to_string())
             .filter(|text| !text.is_empty() && !text.starts_with('/') && !text.starts_with('!'))
             .collect();

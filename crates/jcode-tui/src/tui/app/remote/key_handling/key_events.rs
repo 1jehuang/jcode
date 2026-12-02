@@ -232,6 +232,10 @@ pub(super) async fn handle_remote_key_internal(
         return Ok(());
     }
 
+    if app.handle_swarm_return_shortcut(code, modifiers) {
+        return Ok(());
+    }
+
     if app.open_resume_key_matches(code, modifiers) {
         if crate::tui::is_ssh_remote() {
             app.set_status_notice(

@@ -9,6 +9,11 @@ use tokio::io::AsyncBufReadExt;
 fn navigation_app() -> App {
     let mut app = crate::tui::app::tests::create_test_app();
     app.is_remote = true;
+    app.onboarding_startup_checked = true;
+    app.open_resume_key = crate::tui::keybind::OptionalBinding {
+        binding: None,
+        label: None,
+    };
     app.set_remote_prompt_history_session("parent-session");
     app.swarm_enabled = true;
     app.debug_force_inline_gallery = true;
@@ -30,6 +35,16 @@ fn navigation_app() -> App {
     }];
     app.cycle_swarm_panel_view();
     app
+}
+
+fn enable_default_resume(app: &mut App) {
+    app.open_resume_key = crate::tui::keybind::OptionalBinding {
+        binding: Some(crate::tui::keybind::KeyBinding {
+            code: KeyCode::Char('b'),
+            modifiers: KeyModifiers::ALT,
+        }),
+        label: Some("Alt+B".into()),
+    };
 }
 
 fn enter(app: &mut App) {
@@ -321,6 +336,7 @@ fn swarm_navigation_clear_waits_before_wire_and_send_failure_keeps_parent() {
 #[test]
 fn swarm_navigation_remote_tick_and_correlated_errors_keep_return_retryable() {
     let mut app = navigation_app();
+    enable_default_resume(&mut app);
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let mut remote = RemoteConnection::dummy();
@@ -337,6 +353,7 @@ fn swarm_navigation_remote_tick_and_correlated_errors_keep_return_retryable() {
         );
         remote.mark_history_loaded();
         super::super::remote::handle_tick(&mut app, &mut remote).await;
+        assert!(app.prompt_history_scope.switch_request.is_some(), "enter request missing: queued={:?}, notice={:?}, inline={:?}, picker={}, provisional={}", queued(&app), app.status_notice(), app.inline_interactive_state.as_ref().map(|p|p.kind), app.session_picker_overlay.is_some(), app.remote_session_facts_provisional);
         let (enter_id, target) = next_resume(&mut reader).await;
         assert_eq!(target, "worker-session");
         assert_eq!(app.prompt_history_scope.switch_request, Some(enter_id));
@@ -348,11 +365,14 @@ fn swarm_navigation_remote_tick_and_correlated_errors_keep_return_retryable() {
         );
         assert_eq!(app.prompt_history_scope.switch_request, Some(enter_id));
         app.handle_server_event(ServerEvent::SessionId { session_id: target }, &mut remote);
+        assert!(app.swarm_navigation.return_to.is_some(), "confirmed target must keep parent");
+        assert!(app.session_picker_overlay.is_none(), "picker appeared during session switch");
         remote.mark_history_loaded();
         app.handle_remote_key(KeyCode::Char('b'), KeyModifiers::ALT, &mut remote)
             .await
             .unwrap();
         super::super::remote::handle_tick(&mut app, &mut remote).await;
+        assert!(app.prompt_history_scope.switch_request.is_some(), "return request missing: queued={:?}, notice={:?}, inline={:?}, picker={}, provisional={}", queued(&app), app.status_notice(), app.inline_interactive_state.as_ref().map(|p|p.kind), app.session_picker_overlay.is_some(), app.remote_session_facts_provisional);
         let (return_id, target) = next_resume(&mut reader).await;
         assert_eq!(target, "parent-session");
         let source_history = serde_json::from_value(serde_json::json!({
@@ -383,6 +403,7 @@ fn swarm_navigation_remote_tick_and_correlated_errors_keep_return_retryable() {
         assert_eq!(app.remote_session_id.as_deref(), Some("worker-session"));
         remote.mark_history_loaded();
         super::super::remote::handle_tick(&mut app, &mut remote).await;
+        assert!(app.prompt_history_scope.switch_request.is_some(), "retry request missing: queued={:?}, notice={:?}, inline={:?}, picker={}, provisional={}", queued(&app), app.status_notice(), app.inline_interactive_state.as_ref().map(|p|p.kind), app.session_picker_overlay.is_some(), app.remote_session_facts_provisional);
         let (retry_id, target) = next_resume(&mut reader).await;
         assert_ne!(retry_id, return_id);
         let target_history = serde_json::from_value(serde_json::json!({
@@ -506,4 +527,29 @@ fn swarm_navigation_actual_disconnect_waits_for_identity_without_replaying() {
             }
         }
     }
+}
+
+#[test]
+fn swarm_navigation_remote_default_resume_binding_returns_only_inside_navigation() {
+    let mut app = navigation_app();
+    enable_default_resume(&mut app);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut remote = RemoteConnection::dummy();
+        app.handle_remote_key(KeyCode::Char('b'), KeyModifiers::ALT, &mut remote)
+            .await
+            .unwrap();
+        assert!(app.session_picker_overlay.is_some());
+        app.session_picker_overlay = None;
+        confirm_child(&mut app);
+        app.handle_remote_key(KeyCode::Char('b'), KeyModifiers::ALT, &mut remote)
+            .await
+            .unwrap();
+        assert_eq!(queued(&app), Some("parent-session"));
+        assert!(app.session_picker_overlay.is_none());
+    });
 }
