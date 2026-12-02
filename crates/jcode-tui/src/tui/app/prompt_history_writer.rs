@@ -1,9 +1,10 @@
 use super::{
-    append_snapshot_to_path, append_to_path, backfill_history, cap_history, load_from_path,
+    append_snapshot_locked, append_submission_locked, backfill_history, cap_history,
+    load_from_path, read_history,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc, Weak,
+    Arc, Mutex, MutexGuard, Weak,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -12,22 +13,61 @@ pub(super) enum PromptHistoryWrite {
     Backfill(PathBuf, Vec<String>),
 }
 
+impl PromptHistoryWrite {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Submission(path, _) | Self::Backfill(path, _) => path,
+        }
+    }
+}
+
+struct Job {
+    write: PromptHistoryWrite,
+    persisted: AtomicU64,
+}
+
+#[derive(Default)]
+struct Recall {
+    path: Option<PathBuf>,
+    covered: u64,
+    saved: Option<(u64, Vec<String>)>,
+}
+
+fn lock_recall(recall: &Mutex<Recall>) -> MutexGuard<'_, Recall> {
+    match recall.lock() {
+        Ok(state) => state,
+        Err(error) => {
+            crate::logging::warn("prompt history: recovering poisoned recall state");
+            error.into_inner()
+        }
+    }
+}
+
 /// One owned writer preserves order and drains accepted writes at App teardown.
 #[derive(Default)]
 pub(super) struct PromptHistoryWriter {
-    sender: Option<std::sync::mpsc::Sender<Arc<PromptHistoryWrite>>>,
-    pending: Vec<Weak<PromptHistoryWrite>>,
-    worker: Option<std::thread::JoinHandle<()>>,
+    sender: Option<std::sync::mpsc::Sender<Arc<Job>>>,
+    pending: Vec<Weak<Job>>,
+    failed: Vec<Arc<Job>>,
+    worker: Option<std::thread::JoinHandle<Vec<Arc<Job>>>>,
     revision: Arc<AtomicU64>,
+    recall: Arc<Mutex<Recall>>,
+    #[cfg(test)]
+    pub(super) before_load: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(test)]
+    pub(super) after_load: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl PromptHistoryWriter {
     pub(super) fn finish(&mut self) {
         drop(self.sender.take());
-        if let Some(worker) = self.worker.take()
-            && worker.join().is_err()
-        {
-            crate::logging::warn("prompt history: writer failed while draining accepted writes");
+        if let Some(worker) = self.worker.take() {
+            match worker.join() {
+                Ok(failed) => self.failed.extend(failed),
+                Err(_) => crate::logging::warn(
+                    "prompt history: writer failed while draining accepted writes",
+                ),
+            }
         }
     }
 
@@ -35,65 +75,201 @@ impl PromptHistoryWriter {
         self.revision.load(Ordering::Acquire)
     }
 
-    pub(super) fn load(&mut self, path: &Path) -> Vec<String> {
+    pub(super) fn bind(&self, path: Option<PathBuf>) {
+        let previous = {
+            let mut recall = lock_recall(&self.recall);
+            if recall.path == path {
+                return;
+            }
+            recall.path = path;
+            recall.covered = 0;
+            recall.saved.take()
+        };
+        drop(previous);
+    }
+
+    fn capture(&mut self) -> Vec<Arc<Job>> {
         self.pending.retain(|job| job.strong_count() > 0);
-        // Capture accepted writes before reading disk, including the in-flight job.
-        let pending: Vec<_> = self.pending.iter().filter_map(Weak::upgrade).collect();
-        let mut history = load_from_path(path);
-        for job in pending {
-            match job.as_ref() {
-                PromptHistoryWrite::Submission(target, text) if target == path => {
+        self.pending.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    fn replay(
+        path: &Path,
+        mut history: Vec<String>,
+        jobs: &[Arc<Job>],
+        covered: u64,
+    ) -> Vec<String> {
+        for job in jobs {
+            let persisted = job.persisted.load(Ordering::Acquire);
+            if job.write.path() != path || (persisted != 0 && persisted <= covered) {
+                continue;
+            }
+            match &job.write {
+                PromptHistoryWrite::Submission(_, text) => {
                     history.retain(|entry| entry != text);
                     history.push(text.clone());
                     cap_history(&mut history);
                 }
-                PromptHistoryWrite::Backfill(target, entries) if target == path => {
+                PromptHistoryWrite::Backfill(_, entries) => {
                     history = backfill_history(&history, entries.clone());
                 }
-                _ => {}
             }
         }
         history
     }
 
-    pub(super) fn enqueue(&mut self, job: PromptHistoryWrite) {
+    /// Cold session loading never waits on the journal's write lock.
+    pub(super) fn load(&mut self, path: &Path) -> (Vec<String>, u64) {
+        let pending = self.capture();
+        let mut revision = self.revision();
+        #[cfg(test)]
+        if let Some(hook) = self.before_load.take() {
+            hook();
+        }
+        loop {
+            let history = load_from_path(path);
+            #[cfg(test)]
+            if let Some(hook) = self.after_load.take() {
+                hook();
+            }
+            let after = self.revision();
+            if after != revision {
+                // Each retry observes completed accepted work; it never waits for a lock.
+                revision = after;
+                continue;
+            }
+            let discarded = {
+                let mut recall = lock_recall(&self.recall);
+                if recall.path.as_deref() == Some(path) {
+                    recall.covered = recall.covered.max(revision);
+                    if recall
+                        .saved
+                        .as_ref()
+                        .is_some_and(|(saved, _)| *saved <= revision)
+                    {
+                        recall.saved.take()
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            drop(discarded);
+            return (Self::replay(path, history, &pending, revision), revision);
+        }
+    }
+
+    pub(super) fn take_saved(&mut self, path: &Path) -> Option<(Vec<String>, u64)> {
+        let pending = self.capture();
+        let (revision, history) = {
+            let mut recall = lock_recall(&self.recall);
+            if recall.path.as_deref() != Some(path) {
+                return None;
+            }
+            let saved = recall.saved.take()?;
+            if saved.0 <= recall.covered {
+                return None;
+            }
+            recall.covered = saved.0;
+            saved
+        };
+        Some((Self::replay(path, history, &pending, revision), revision))
+    }
+
+    fn persist(job: &Job, revision: &AtomicU64, recall: &Mutex<Recall>) -> bool {
+        let path = job.write.path();
+        let saved =
+            match &job.write {
+                PromptHistoryWrite::Submission(_, text) => append_submission_locked(path, text)
+                    .map(|lock| {
+                        let history = match read_history(path) {
+                            Ok(history) => Some(history),
+                            Err(error) => {
+                                crate::logging::warn(&format!(
+                                    "prompt history: cannot read saved journal: {error}"
+                                ));
+                                None
+                            }
+                        };
+                        (lock, history)
+                    }),
+                PromptHistoryWrite::Backfill(_, entries) => append_snapshot_locked(path, entries)
+                    .map(|(lock, history)| (lock, Some(history))),
+            };
+        let Some((_lock, history)) = saved else {
+            return false;
+        };
+        // Publish coverage before releasing the file lock, so another client cannot overtake the ack.
+        let revision = revision.fetch_add(1, Ordering::Release) + 1;
+        job.persisted.store(revision, Ordering::Release);
+        if let Some(history) = history {
+            let previous = {
+                let mut recall = lock_recall(recall);
+                if recall.path.as_deref() == Some(path) && revision > recall.covered {
+                    recall.saved.replace((revision, history))
+                } else {
+                    None
+                }
+            };
+            drop(previous);
+        }
+        true
+    }
+
+    pub(super) fn enqueue(&mut self, write: PromptHistoryWrite) {
+        self.pending.retain(|job| job.strong_count() > 0);
+        let job = Arc::new(Job {
+            write,
+            persisted: AtomicU64::new(0),
+        });
+        self.pending.push(Arc::downgrade(&job));
         if self.sender.is_none() {
-            let (sender, receiver) = std::sync::mpsc::channel::<Arc<PromptHistoryWrite>>();
+            let (sender, receiver) = std::sync::mpsc::channel::<Arc<Job>>();
             let revision = Arc::clone(&self.revision);
+            let recall = Arc::clone(&self.recall);
+            let mut failed = self.failed.clone();
             let worker = std::thread::Builder::new()
                 .name("jcode-prompt-history".into())
                 .spawn(move || {
                     for job in receiver {
-                        match job.as_ref() {
-                            PromptHistoryWrite::Submission(path, text) => {
-                                append_to_path(path, text)
-                            }
-                            PromptHistoryWrite::Backfill(path, entries) => {
-                                drop(append_snapshot_to_path(path, entries));
+                        let mut blocked = false;
+                        for prior in failed
+                            .iter()
+                            .filter(|prior: &&Arc<Job>| prior.write.path() == job.write.path())
+                        {
+                            if !Self::persist(prior, &revision, &recall) {
+                                blocked = true;
+                                break;
                             }
                         }
-                        revision.fetch_add(1, Ordering::Release);
+                        failed.retain(|prior| prior.persisted.load(Ordering::Acquire) == 0);
+                        if blocked || !Self::persist(&job, &revision, &recall) {
+                            failed.push(job);
+                        }
                     }
+                    failed
                 });
             match worker {
                 Ok(worker) => {
+                    self.failed.clear();
                     self.sender = Some(sender);
                     self.worker = Some(worker);
                 }
                 Err(error) => {
+                    self.failed.push(job);
                     crate::logging::warn(&format!("prompt history: cannot start writer: {error}"));
                     return;
                 }
             }
         }
-        self.pending.retain(|job| job.strong_count() > 0);
-        let job = Arc::new(job);
-        self.pending.push(Arc::downgrade(&job));
-        // shortcut: queued writes wait in memory; use a durable spool if indefinite locks must be supported.
+        // shortcut: blocked/failed writes stay in memory; use a durable spool for crash recovery.
         if let Some(sender) = &self.sender
-            && sender.send(job).is_err()
+            && let Err(error) = sender.send(job)
         {
+            self.failed.push(error.0);
             crate::logging::warn("prompt history: writer stopped before accepting a write");
+            self.finish();
         }
     }
 }
