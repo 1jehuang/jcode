@@ -194,6 +194,10 @@ pub(super) async fn refresh_and_commit_openai_tokens(
     oauth::run_refresh_transaction(async move {
         let result = refresh.await;
         let mut cached = credentials.write().await;
+        // A newer explicit selection owns this cache before the old mode can reload it.
+        if !same_login(&cached, &expected) && !cached.access_token.is_empty() {
+            return Ok(cached.access_token.clone());
+        }
         sync_locked(credential_mode, &account_label, &mut cached)?;
         if !same_login(&cached, &expected) && !cached.access_token.is_empty() {
             return Ok(cached.access_token.clone());
