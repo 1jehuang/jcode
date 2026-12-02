@@ -434,3 +434,38 @@ fn opencode_stream_is_session_scoped_filters_synthetic_and_stops_early() {
     .unwrap();
     assert!(!absent.exists());
 }
+
+#[test]
+fn opencode_db_prefilter_skips_malformed_parts_without_hiding_other_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixture_path(&dir);
+    let db = fixture::Fixture::create(&path);
+    for (id, text) in [
+        ("healthy", "needle"),
+        ("mixed", "needle"),
+        ("damaged", "unused"),
+        ("unrelated", "ordinary text"),
+    ] {
+        db.session(id, None, "Chat", "/fixture", "p", "m", 3_000_000, None)
+            .message(id, id, "user", 100)
+            .text(id, id, id, text);
+    }
+    db.text("mixed", "mixed", "mixed_bad", "unused");
+    db.0.execute(
+        "UPDATE part SET data = ?1 WHERE id IN ('damaged', 'mixed_bad')",
+        ["not-json needle"],
+    )
+    .unwrap();
+    drop(db);
+    let before = std::fs::read(&path).unwrap();
+    let ids = ["healthy", "mixed", "damaged", "unrelated"].map(str::to_string);
+    for include_tools in [false, true] {
+        let matched = sessions_matching_terms(&path, &ids, &["needle".into()], 1, include_tools)
+            .expect("damaged JSON must not discard the rest of the batch");
+        assert_eq!(
+            matched,
+            std::collections::HashSet::from(["healthy".to_string(), "mixed".to_string()])
+        );
+    }
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}

@@ -658,7 +658,7 @@ pub fn sessions_matching_terms(
         "SELECT p.session_id, {hits}, \
          MAX(length(CAST({field} AS BLOB)) != length({field}) OR instr({field}, '\\u') > 0) \
          FROM part p \
-         WHERE p.session_id IN ({ids}) AND json_extract(p.data, '$.type') IN {types} \
+         WHERE p.session_id IN ({ids}) AND CASE WHEN json_valid(p.data) THEN json_extract(p.data, '$.type') END IN {types} \
          GROUP BY p.session_id"
     );
     let db = open(path)?;
