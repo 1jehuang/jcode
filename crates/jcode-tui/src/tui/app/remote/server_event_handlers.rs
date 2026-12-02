@@ -142,7 +142,11 @@ pub(super) fn handle_session_id(
     app.cloud_environment_session_changed(&session_id);
     app.set_remote_prompt_history_session(&session_id);
     crate::set_current_session(&session_id);
-    app.note_client_focus(true);
+    if app.client_focused() {
+        app.note_client_focus(true);
+    } else {
+        app.note_client_session_only();
+    }
     app.update_terminal_title();
     false
 }
