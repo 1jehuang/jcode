@@ -133,6 +133,8 @@ fn rename_validation_collision_and_missing_names_preserve_the_exact_store() {
             format!("{provider}-0"),
             format!("{provider}-9999999999999999999999999999999999999"),
             "bad:name".into(),
+            "work@example.com".into(),
+            "two@names".into(),
             "bad\nname".into(),
             "bad\0name".into(),
             "x".repeat(257),

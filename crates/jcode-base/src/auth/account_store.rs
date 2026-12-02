@@ -263,8 +263,8 @@ pub fn rename_runtime_active_override(prefix: &str, old_label: &str, new_label: 
 pub fn validate_renamed_account_label(prefix: &str, label: &str) -> Result<()> {
     anyhow::ensure!(!label.is_empty(), "New account name cannot be empty");
     anyhow::ensure!(
-        label.len() <= 256 && !label.chars().any(char::is_control) && !label.contains(':'),
-        "Account names must be at most 256 bytes and cannot contain controls or ':'"
+        label.len() <= 256 && !label.chars().any(char::is_control) && !label.contains([':', '@']),
+        "Account names must be at most 256 bytes and cannot contain controls, ':' or '@'"
     );
     anyhow::ensure!(
         !matches!(label, "default" | "main")
