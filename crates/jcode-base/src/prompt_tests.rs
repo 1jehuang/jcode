@@ -546,13 +546,11 @@ fn test_split_selfdev_prompt_defaults_to_tui_focus_for_repo_root() {
 #[test]
 fn test_selfdev_prompt_prefers_publish_flow_for_active_builds() {
     let prompt = build_system_prompt_with_selfdev(None, &[], true);
+    assert!(prompt.contains("selfdev build-reload"));
     assert!(prompt.contains("selfdev build"));
     assert!(prompt.contains("cancel-build"));
     assert!(prompt.contains("selfdev reload"));
-    assert!(prompt.contains("fallback when `selfdev build` is not appropriate"));
-    assert!(prompt.contains("scripts/dev_cargo.sh build --profile selfdev -p jcode --bin jcode"));
-    assert!(prompt.contains("remote build host is configured"));
-    assert!(prompt.contains("Do not wait for user input"));
+    assert!(prompt.contains("continue automatically without waiting for user input"));
 }
 
 #[test]
@@ -575,6 +573,8 @@ fn test_selfdev_prompt_template_placeholders_are_resolved() {
     let dynamic_prompt = build_selfdev_prompt();
     assert!(!static_prompt.contains("__DEBUG_SOCKET_BLOCK__"));
     assert!(!dynamic_prompt.contains("__DEBUG_SOCKET_BLOCK__"));
+    assert!(!static_prompt.contains("__SELFDEV_MAINTAINER_BLOCK__"));
+    assert!(!dynamic_prompt.contains("__SELFDEV_MAINTAINER_BLOCK__"));
     assert!(!static_prompt.contains("__SELFDEV_PRODUCT_FOCUS__"));
     assert!(!dynamic_prompt.contains("__SELFDEV_PRODUCT_FOCUS__"));
     assert_eq!(static_prompt, dynamic_prompt);
