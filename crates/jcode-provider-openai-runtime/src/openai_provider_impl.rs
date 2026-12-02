@@ -7,6 +7,8 @@ use super::*;
 
 #[path = "openai_catalog_prefetch.rs"]
 mod catalog_prefetch;
+#[path = "openai_context_window.rs"]
+mod context_window;
 
 /// Historical canonical selection, sorted exactly like serde_json's object map.
 fn canonical_request_fields(request: &Value) -> [(&'static str, &Value); 12] {
@@ -1149,9 +1151,7 @@ impl Provider for OpenAIProvider {
     }
 
     fn context_window(&self) -> usize {
-        let model = self.model();
-        jcode_base::provider::context_limit_for_model_with_provider(&model, Some(self.name()))
-            .unwrap_or(jcode_provider_core::DEFAULT_CONTEXT_LIMIT)
+        self.scoped_context_window()
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
