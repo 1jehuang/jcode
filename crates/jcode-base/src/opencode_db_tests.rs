@@ -347,3 +347,83 @@ fn large_part_scan_uses_constant_sql_work_and_borrows_the_full_payload() {
         "SQL steps grew with payload: {work:?}"
     );
 }
+
+#[test]
+fn opencode_stream_is_session_scoped_filters_synthetic_and_stops_early() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixture_path(&dir);
+    let f = fixture::Fixture::create(&path);
+    for id in ["one", "two"] {
+        f.session(
+            id,
+            None,
+            "Conversation",
+            "/tmp/sqlite",
+            "p",
+            "m",
+            3000,
+            None,
+        );
+        f.message(id, id, "user", 100);
+    }
+    f.text("one", "one", "a_text", "owned-text")
+     .part("one", "one", "b_reasoning", serde_json::json!({"type":"reasoning", "text":"owned-reasoning"}))
+     .part("one", "one", "c_tool", serde_json::json!({"type":"tool", "state":{"input":{"q":"owned-input"},"output":"owned-output"}}))
+     .text("two", "two", "d_foreign", "foreign-text")
+     .text("two", "one", "e_mismatched", "misowned-text")
+     .part("one", "one", "f_synthetic", serde_json::json!({"type":"text", "text":"synthetic-text", "synthetic":true}));
+    f.0.execute("INSERT INTO part (id,message_id,session_id,time_created,time_updated,data) VALUES ('g_malformed','one','one',0,0,'broken-json')", []).unwrap();
+    let mut kinds = Vec::new();
+    visit_search_parts(
+        &path,
+        "one",
+        || false,
+        |role, kind, json| {
+            assert_eq!(role, "user");
+            assert!(
+                !json.contains("foreign-text")
+                    && !json.contains("misowned-text")
+                    && !json.contains("synthetic-text")
+            );
+            kinds.push(kind.to_owned());
+            true
+        },
+    )
+    .unwrap();
+    assert_eq!(kinds, ["text", "reasoning", "tool"]);
+    let mut calls = 0;
+    visit_search_parts(
+        &path,
+        "one",
+        || false,
+        |_, _, _| {
+            calls += 1;
+            false
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, 1);
+    let cancelled = std::cell::Cell::new(false);
+    calls = 0;
+    visit_search_parts(
+        &path,
+        "one",
+        || cancelled.get(),
+        |_, _, _| {
+            calls += 1;
+            cancelled.set(true);
+            true
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, 1);
+    let absent = dir.path().join("absent.db");
+    visit_search_parts(
+        &absent,
+        "one",
+        || true,
+        |_, _, _| panic!("cancelled scan visited a row"),
+    )
+    .unwrap();
+    assert!(!absent.exists());
+}

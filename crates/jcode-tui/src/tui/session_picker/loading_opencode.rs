@@ -169,3 +169,260 @@ pub(super) fn load_opencode_session_info(
     };
     Ok(Some((session, search)))
 }
+
+pub(super) fn load_external_opencode_sessions(scan_limit: usize) -> Vec<SessionInfo> {
+    let mut legacy = load_legacy_opencode_sessions(scan_limit);
+    let mut sessions = Vec::new();
+    if let Some(db) = crate::opencode_db::existing_db_path() {
+        match crate::opencode_db::list_sessions(&db, scan_limit) {
+            Ok(rows) => {
+                sessions = rows
+                    .into_iter()
+                    .map(|row| opencode_db_session_info(&db, row, Vec::new()))
+                    .collect();
+                // Archived/child database IDs must not return through stale JSON copies.
+                let ids: Vec<_> = legacy
+                    .iter()
+                    .filter_map(|s| s.id.strip_prefix("opencode:").map(str::to_owned))
+                    .collect();
+                for chunk in ids.chunks(500) {
+                    match crate::opencode_db::session_ids_present(&db, chunk) {
+                        Ok(present) => legacy.retain(|s| {
+                            !present.contains(s.id.strip_prefix("opencode:").unwrap_or(&s.id))
+                        }),
+                        Err(error) => crate::logging::warn(&format!(
+                            "Cannot reconcile OpenCode JSON IDs: {error}"
+                        )),
+                    }
+                }
+            }
+            Err(error) => crate::logging::warn(&format!(
+                "Cannot read OpenCode database {}: {error}",
+                db.display()
+            )),
+        }
+    }
+    let seen: HashSet<_> = sessions.iter().map(|s| s.id.clone()).collect();
+    sessions.extend(legacy.into_iter().filter(|s| !seen.contains(&s.id)));
+    sessions.sort_by(|a, b| {
+        b.last_message_time
+            .cmp(&a.last_message_time)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    sessions.truncate(scan_limit);
+    sessions
+}
+
+pub(in super::super) fn load_opencode_external_preview(
+    path: &Path,
+    session_id: &str,
+) -> Option<ExternalPreview> {
+    if !crate::opencode_db::is_db_path(path) {
+        let (session, search) = super::super::preview_result(
+            load_opencode_session_info(path),
+            "OpenCode JSON decode",
+        )??;
+        return Some(ExternalPreview {
+            messages: session.messages_preview,
+            search,
+        });
+    }
+    let rows = super::super::preview_result(
+        crate::opencode_db::load_messages(path, session_id, Some(40)),
+        "OpenCode database decode",
+    )?;
+    let mut messages = Vec::new();
+    let mut search = SourceBuckets::default();
+    for row in rows {
+        search.push(
+            message_role_source(&row.role),
+            &row.text,
+            SEARCH_CONTENT_BUDGET_BYTES,
+        );
+        push_preview_message(&mut messages, &row.role, row.text);
+    }
+    Some(ExternalPreview { messages, search })
+}
+
+fn opencode_db_session_info(
+    db: &Path,
+    row: crate::opencode_db::OpenCodeDbSession,
+    preview: Vec<PreviewMessage>,
+) -> SessionInfo {
+    let session_id = row.id;
+    let short_name = format!(
+        "opencode {}",
+        jcode_core::util::truncate_str(&session_id, 8)
+    );
+    let title = row
+        .title
+        .as_deref()
+        .map(|s| truncate_title_text(s, 72))
+        .unwrap_or_else(|| {
+            format!(
+                "OpenCode session {}",
+                jcode_core::util::truncate_str(&session_id, 8)
+            )
+        });
+    let search_index = build_search_index(
+        &format!("opencode:{session_id}"),
+        &short_name,
+        &title,
+        row.directory.as_deref(),
+        None,
+        &preview,
+    );
+    let first_user_prompt = preview
+        .iter()
+        .find(|msg| msg.role == "user" && !msg.content.trim().is_empty())
+        .map(|msg| msg.content.clone());
+    let db_path = db.to_string_lossy().to_string();
+    SessionInfo {
+        id: format!("opencode:{session_id}"),
+        parent_id: None,
+        short_name,
+        icon: "◌".to_string(),
+        title,
+        message_count: row.message_count,
+        user_message_count: 0,
+        assistant_message_count: 0,
+        created_at: row.created_at,
+        last_message_time: row.updated_at,
+        last_active_at: Some(row.updated_at),
+        working_dir: row.directory,
+        model: row.model_id,
+        provider_key: Some(row.provider_id.unwrap_or_else(|| "opencode".to_string())),
+        is_canary: false,
+        is_debug: false,
+        saved: false,
+        save_label: None,
+        status: SessionStatus::Closed,
+        needs_catchup: false,
+        estimated_tokens: 0,
+        first_user_prompt,
+        messages_preview: preview,
+        search_index,
+        server_name: None,
+        server_icon: None,
+        source: SessionSource::OpenCode,
+        user_intention: None,
+        todo_statuses: Vec::new(),
+        resume_target: ResumeTarget::OpenCodeSession {
+            session_id,
+            session_path: db_path.clone(),
+        },
+        external_path: Some(db_path),
+    }
+}
+
+fn load_legacy_opencode_sessions(scan_limit: usize) -> Vec<SessionInfo> {
+    let Ok(root) = crate::storage::user_home_path(".local/share/opencode/storage/session") else {
+        return Vec::new();
+    };
+    if !root.exists() {
+        return Vec::new();
+    }
+
+    let paths = collect_recent_files_recursive(&root, "json", scan_limit);
+    parallel_map(paths, |path| match load_opencode_session_stub(&path) {
+        Ok(session) => session,
+        Err(error) => {
+            crate::logging::debug(&format!(
+                "Skipping OpenCode JSON {}: {error}",
+                path.display()
+            ));
+            None
+        }
+    })
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn load_opencode_session_stub(path: &Path) -> Result<Option<SessionInfo>> {
+    let value: serde_json::Value = serde_json::from_reader(File::open(path)?)?;
+    let session_id = value
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if session_id.is_empty() {
+        return Ok(None);
+    }
+
+    let created_at = value
+        .get("time")
+        .and_then(|time| time.get("created"))
+        .and_then(|v| v.as_i64())
+        .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+        .unwrap_or_else(chrono::Utc::now);
+    let last_message_time = value
+        .get("time")
+        .and_then(|time| time.get("updated"))
+        .and_then(|v| v.as_i64())
+        .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+        .unwrap_or(created_at);
+    let working_dir = value
+        .get("directory")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let short_name = format!(
+        "opencode {}",
+        jcode_core::util::truncate_str(&session_id, 8)
+    );
+    let title = value
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(|s| truncate_title_text(s, 72))
+        .unwrap_or_else(|| {
+            format!(
+                "OpenCode session {}",
+                jcode_core::util::truncate_str(&session_id, 8)
+            )
+        });
+    let search_index = build_search_index(
+        &format!("opencode:{session_id}"),
+        &short_name,
+        &title,
+        working_dir.as_deref(),
+        None,
+        &[],
+    );
+
+    Ok(Some(SessionInfo {
+        id: format!("opencode:{session_id}"),
+        parent_id: None,
+        short_name,
+        icon: "◌".to_string(),
+        title,
+        message_count: 0,
+        user_message_count: 0,
+        assistant_message_count: 0,
+        created_at,
+        last_message_time,
+        last_active_at: Some(last_message_time),
+        working_dir,
+        model: None,
+        provider_key: Some("opencode".to_string()),
+        is_canary: false,
+        is_debug: false,
+        saved: false,
+        save_label: None,
+        status: SessionStatus::Closed,
+        needs_catchup: false,
+        estimated_tokens: 0,
+        first_user_prompt: None,
+        messages_preview: Vec::new(),
+        search_index,
+        server_name: None,
+        server_icon: None,
+        source: SessionSource::OpenCode,
+        resume_target: ResumeTarget::OpenCodeSession {
+            session_id,
+            session_path: path.to_string_lossy().to_string(),
+        },
+        external_path: Some(path.to_string_lossy().to_string()),
+        user_intention: None,
+        todo_statuses: Vec::new(),
+    }))
+}

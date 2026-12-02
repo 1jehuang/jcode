@@ -426,6 +426,45 @@ impl ImportText {
     }
 }
 
+/// Visit searchable parts of one session without retaining its history.
+/// The callback borrows `(role, kind, JSON)` from SQLite and returns whether
+/// to continue. Cancellation is checked before opening and between rows;
+/// SQLite's own query/JSON buffers are outside the Rust retention budget.
+pub fn visit_search_parts(
+    path: &Path,
+    session_id: &str,
+    cancelled: impl Fn() -> bool,
+    mut visit: impl FnMut(&str, &str, &str) -> bool,
+) -> Result<()> {
+    if cancelled() {
+        return Ok(());
+    }
+    let db = open(path)?;
+    let mut statement = db.prepare(
+        "SELECT json_extract(m.data, '$.role'), json_extract(p.data, '$.type'), p.data \
+         FROM message m JOIN part p ON p.message_id = m.id AND p.session_id = m.session_id \
+         WHERE m.session_id = ?1 \
+           AND CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.role') IN ('user','assistant') ELSE 0 END \
+           AND CASE WHEN json_valid(p.data) THEN json_extract(p.data, '$.type') IN ('text','reasoning','tool') \
+             AND COALESCE(json_extract(p.data, '$.synthetic'), 0) = 0 ELSE 0 END \
+         ORDER BY m.time_created, m.id, p.id"
+    )?;
+    let mut rows = statement.query(params![session_id])?;
+    while !cancelled() {
+        let Some(row) = rows.next()? else {
+            break;
+        };
+        if !visit(
+            row.get_ref(0)?.as_str()?,
+            row.get_ref(1)?.as_str()?,
+            row.get_ref(2)?.as_str()?,
+        ) {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// Like [`load_messages`] without a limit, but for session search: with
 /// `include_tools` the text also carries `reasoning` parts and `tool` part
 /// input and output, exactly like the legacy JSON store's search text.

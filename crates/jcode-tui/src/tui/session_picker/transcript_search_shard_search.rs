@@ -28,8 +28,8 @@ fn search_shard(
         if cancel.load(Ordering::Relaxed) {
             return;
         }
-        if !short && phrase.is_some() && !candidate.paths.is_empty() {
-            phrase_jobs.push((candidate.id.clone(), candidate.paths.clone(), priority));
+        if !short && phrase.is_some() && candidate.has_transcript() {
+            phrase_jobs.push((Arc::clone(&candidate.entry), priority));
         }
         if priority.opening_prompt > 0 {
             let mut rank =
@@ -53,10 +53,10 @@ fn search_shard(
             if sender.send((candidate.id.clone(), rank)).is_err() {
                 return;
             }
-            if short && priority.opening_prompt == 0 && !candidate.paths.is_empty() {
-                phrase_jobs.push((candidate.id.clone(), candidate.paths.clone(), rank));
+            if short && priority.opening_prompt == 0 && candidate.has_transcript() {
+                phrase_jobs.push((Arc::clone(&candidate.entry), rank));
             }
-            if !candidate.paths.is_empty()
+            if candidate.has_transcript()
                 && candidate
                     .prior
                     .iter()
@@ -84,7 +84,7 @@ fn search_shard(
         if fuzzy_missing.is_empty() && sender.send((candidate.id.clone(), rank)).is_err() {
             return;
         }
-        if !candidate.paths.is_empty() {
+        if candidate.has_transcript() {
             transcripts.push((candidate, fuzzy_missing, rank));
         }
     }
@@ -99,17 +99,10 @@ fn search_shard(
         if cancel.load(Ordering::Relaxed) {
             return;
         }
-        match cached_paths_scan_with_scores(
-            &candidate.paths,
-            tokens,
-            &candidate.prior,
-            cancel,
-            false,
-            &mut scores,
-        ) {
+        match candidate.cached_scan(tokens, &candidate.prior, cancel, false, &mut scores) {
             Some(Some(evidence)) => {
                 if short && rank.opening_prompt == 0 {
-                    phrase_jobs.push((candidate.id.clone(), candidate.paths.clone(), rank));
+                    phrase_jobs.push((Arc::clone(&candidate.entry), rank));
                 }
                 if sender
                     .send((
@@ -132,14 +125,7 @@ fn search_shard(
     }
     for (candidate, missing, rank) in warm_fuzzy {
         let prior = fuzzy_prior(tokens, &candidate.prior, &missing);
-        match cached_paths_scan_with_scores(
-            &candidate.paths,
-            tokens,
-            &prior,
-            cancel,
-            true,
-            &mut scores,
-        ) {
+        match candidate.cached_scan(tokens, &prior, cancel, true, &mut scores) {
             Some(Some(evidence)) => {
                 if sender
                     .send((
@@ -164,8 +150,7 @@ fn search_shard(
         if cancel.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(evidence) = scan_paths_with_scores(
-            &candidate.paths,
+        if let Some(evidence) = candidate.scan(
             tokens,
             &candidate.prior,
             cancel,
@@ -173,7 +158,7 @@ fn search_shard(
             &mut scores,
         ) {
             if short && rank.opening_prompt == 0 {
-                phrase_jobs.push((candidate.id.clone(), candidate.paths.clone(), rank));
+                phrase_jobs.push((Arc::clone(&candidate.entry), rank));
             }
             if sender
                 .send((
@@ -199,8 +184,7 @@ fn search_shard(
         if cancel.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(evidence) = scan_paths_with_scores(
-            &candidate.paths,
+        if let Some(evidence) = candidate.scan(
             tokens,
             &candidate.prior,
             cancel,
@@ -224,14 +208,8 @@ fn search_shard(
             return;
         }
         let prior = fuzzy_prior(tokens, &candidate.prior, &missing);
-        if let Some(evidence) = scan_paths_with_scores(
-            &candidate.paths,
-            tokens,
-            &prior,
-            cancel,
-            ScanMode::Fuzzy,
-            &mut scores,
-        ) {
+        if let Some(evidence) = candidate.scan(tokens, &prior, cancel, ScanMode::Fuzzy, &mut scores)
+        {
             let rank = SearchRank {
                 score: rank.score + evidence.score,
                 source_weight: source::weighted_source_weight(&evidence.sources, idf),
@@ -245,15 +223,15 @@ fn search_shard(
     // A follow-up prompt the user retyped outranks scattered
     // word hits, the same as a retyped opening prompt.
     if let Some(phrase) = &phrase {
-        for (id, paths, priority) in phrase_jobs {
+        for (entry, priority) in phrase_jobs {
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let matched = user_prompt_phrase_rank(&paths, phrase, cancel);
+            let matched = entry.phrase_rank(phrase, cancel);
             if matched > priority.opening_prompt
                 && sender
                     .send((
-                        id,
+                        entry.id.clone(),
                         SearchRank {
                             opening_prompt: matched,
                             source_weight: priority.source_weight.max(
