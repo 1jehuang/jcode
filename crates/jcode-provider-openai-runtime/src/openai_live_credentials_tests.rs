@@ -91,9 +91,13 @@ fn provider() -> OpenAIProvider {
         .unwrap()
 }
 async fn token(provider: &OpenAIProvider) -> String {
-    openai_access_token(provider.oauth_account_label(), &provider.credentials)
-        .await
-        .unwrap()
+    openai_access_token(
+        provider.credential_mode_snapshot(),
+        provider.oauth_account_label(),
+        &provider.credentials,
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -107,7 +111,9 @@ async fn same_label_relogin_reaches_independent_and_copied_caches() {
         assert_eq!(token(session).await, "replacement");
     }
     assert_eq!(
-        openai_access_token(None, &copied).await.unwrap(),
+        openai_access_token(jcode_provider_core::CredentialMode::Auto, None, &copied)
+            .await
+            .unwrap(),
         "replacement"
     );
     assert_eq!(
@@ -141,7 +147,9 @@ async fn source_is_reread_after_waiting_for_the_cache_lock() {
     let session = provider();
     let guard = session.credentials.read().await;
     let cache = Arc::clone(&session.credentials);
-    let task = tokio::spawn(async move { openai_access_token(None, &cache).await });
+    let task = tokio::spawn(async move {
+        openai_access_token(jcode_provider_core::CredentialMode::Auto, None, &cache).await
+    });
     tokio::task::yield_now().await;
     save(&label, "latest", "work-id");
     drop(guard);
@@ -180,9 +188,14 @@ async fn forced_refresh_adopts_replacement_without_rotating_old_grant() {
     let label = save("work", "old", "work-id");
     let session = provider();
     save(&label, "new", "new-id");
-    let bearer = force_refresh_openai_token(&session.credentials, "old-refresh", None)
-        .await
-        .unwrap();
+    let bearer = force_refresh_openai_token(
+        jcode_provider_core::CredentialMode::Auto,
+        &session.credentials,
+        "old-refresh",
+        None,
+    )
+    .await
+    .unwrap();
     assert_eq!(bearer, "new");
     assert_eq!(
         session.credentials.read().await.account_id.as_deref(),
@@ -199,11 +212,17 @@ async fn completed_refresh_cannot_overwrite_login_replaced_on_disk_without_reloa
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
     let cache = Arc::clone(&session.credentials);
     let task = tokio::spawn(async move {
-        refresh_and_commit_openai_tokens(&cache, "old-refresh", None, async move {
-            started_tx.send(()).unwrap();
-            release_rx.await.unwrap();
-            Ok(response("old-rotated"))
-        })
+        refresh_and_commit_openai_tokens(
+            jcode_provider_core::CredentialMode::Auto,
+            &cache,
+            "old-refresh",
+            None,
+            async move {
+                started_tx.send(()).unwrap();
+                release_rx.await.unwrap();
+                Ok(response("old-rotated"))
+            },
+        )
         .await
     });
     started_rx.await.unwrap();
@@ -221,20 +240,28 @@ async fn failed_stale_refresh_can_use_new_login_but_unchanged_failure_stays_an_e
     let label = save("work", "old", "old-id");
     let session = provider();
     let replacement = label.clone();
-    let bearer =
-        refresh_and_commit_openai_tokens(&session.credentials, "old-refresh", None, async move {
+    let bearer = refresh_and_commit_openai_tokens(
+        jcode_provider_core::CredentialMode::Auto,
+        &session.credentials,
+        "old-refresh",
+        None,
+        async move {
             save(&replacement, "new", "new-id");
             anyhow::bail!("old grant rejected")
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(bearer, "new");
-    let error =
-        refresh_and_commit_openai_tokens(&session.credentials, "new-refresh", None, async {
-            anyhow::bail!("current grant rejected")
-        })
-        .await
-        .unwrap_err();
+    let error = refresh_and_commit_openai_tokens(
+        jcode_provider_core::CredentialMode::Auto,
+        &session.credentials,
+        "new-refresh",
+        None,
+        async { anyhow::bail!("current grant rejected") },
+    )
+    .await
+    .unwrap_err();
     assert!(error.to_string().contains("current grant rejected"));
 }
 
@@ -248,6 +275,7 @@ async fn external_rotations_survive_unchanged_source_and_adopt_external_relogin(
         ("rotated-one", "rotated-two"),
     ] {
         let bearer = refresh_and_commit_openai_tokens(
+            jcode_provider_core::CredentialMode::Auto,
             &session.credentials,
             &format!("{old}-refresh"),
             None,
@@ -275,10 +303,16 @@ async fn persisted_rotation_does_not_skip_a_later_rejection_of_its_own_bearer() 
     let _env = TestEnv::new();
     let label = save("work", "old", "work-id");
     let session = provider();
-    refresh_and_commit_openai_tokens(&session.credentials, "old-refresh", None, async move {
-        save(&label, "rotated", "work-id");
-        Ok(response("rotated"))
-    })
+    refresh_and_commit_openai_tokens(
+        jcode_provider_core::CredentialMode::Auto,
+        &session.credentials,
+        "old-refresh",
+        None,
+        async move {
+            save(&label, "rotated", "work-id");
+            Ok(response("rotated"))
+        },
+    )
     .await
     .unwrap();
     assert_eq!(token(&session).await, "rotated");
@@ -286,9 +320,14 @@ async fn persisted_rotation_does_not_skip_a_later_rejection_of_its_own_bearer() 
         "invalid_grant fixture terminal refresh rejection"
     ));
     jcode_base::auth::refresh_state::record_refresh_outcome("openai", "rotated-refresh", &failure);
-    let err = force_refresh_openai_token(&session.credentials, "rotated-refresh", None)
-        .await
-        .unwrap_err();
+    let err = force_refresh_openai_token(
+        jcode_provider_core::CredentialMode::Auto,
+        &session.credentials,
+        "rotated-refresh",
+        None,
+    )
+    .await
+    .unwrap_err();
     assert!(err.to_string().contains("previously rejected"), "{err:#}");
 }
 
@@ -300,9 +339,13 @@ async fn deleted_explicit_oauth_binding_fails_closed_but_api_key_rotation_ignore
     session.set_oauth_account(Some(&label)).unwrap();
     codex::remove_account(&label).unwrap();
     assert!(
-        openai_access_token(Some(label.clone()), &session.credentials)
-            .await
-            .is_err()
+        openai_access_token(
+            jcode_provider_core::CredentialMode::Auto,
+            Some(label.clone()),
+            &session.credentials
+        )
+        .await
+        .is_err()
     );
     let _key = EnvGuard::set("OPENAI_API_KEY", "fixture-platform-one");
     session
@@ -343,6 +386,7 @@ async fn deleted_explicit_oauth_binding_fails_closed_but_api_key_rotation_ignore
     });
     let (tx, mut rx) = mpsc::channel(128);
     super::super::openai_stream_runtime::stream_response(
+        jcode_provider_core::CredentialMode::Auto,
         Client::new(),
         Arc::clone(&session.credentials),
         Some(label),
@@ -370,9 +414,13 @@ async fn external_identity_hydration_keeps_its_rotated_refresh_generation() {
     file["tokens"]["account_id"] = Value::Null;
     jcode_base::storage::write_json_secret(&path, &file).unwrap();
     let session = provider();
-    refresh_and_commit_openai_tokens(&session.credentials, "external-old-refresh", None, async {
-        Ok(response("rotated"))
-    })
+    refresh_and_commit_openai_tokens(
+        jcode_provider_core::CredentialMode::Auto,
+        &session.credentials,
+        "external-old-refresh",
+        None,
+        async { Ok(response("rotated")) },
+    )
     .await
     .unwrap();
     file["tokens"]["account_id"] = Value::String("hydrated-workspace".into());

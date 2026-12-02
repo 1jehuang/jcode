@@ -68,6 +68,7 @@ async fn http_transport_idle_case(heartbeats: bool, complete: bool) {
     let result = tokio::time::timeout(
         Duration::from_secs(5),
         openai_stream_runtime::stream_response(
+            jcode_provider_core::CredentialMode::Auto,
             Client::new(),
             creds,
             None,

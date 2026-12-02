@@ -36,6 +36,7 @@ impl OpenAIProvider {
             return;
         };
         if super::openai_credentials::sync_locked(
+            self.credential_mode_snapshot(),
             self.oauth_account_label().as_deref(),
             &mut credentials,
         )

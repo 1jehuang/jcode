@@ -83,6 +83,7 @@ mod opaque_rejection_tests;
 /// This is intentionally outside the generic retry loop. Even a transient
 /// failure of this single HTTPS attempt must not schedule another replay.
 pub(super) async fn recover_opaque_ws_rejection(
+    credential_mode: OpenAICredentialMode,
     credentials: Arc<RwLock<CachedCredentials>>,
     account_label: Option<String>,
     request: &Value,
@@ -94,6 +95,7 @@ pub(super) async fn recover_opaque_ws_rejection(
     );
     let (recovery_tx, mut recovery_rx) = mpsc::channel(100);
     let recovery = stream_response(
+        credential_mode,
         jcode_provider_core::fresh_transport_client(),
         credentials,
         account_label,
@@ -1302,6 +1304,7 @@ mod fresh_ws_wire_tests;
 /// Stream response via WebSocket, saving the connection for reuse.
 /// This replaces the old `stream_response_websocket` for the fresh-connection path.
 pub(super) async fn stream_response_websocket_persistent(
+    credential_mode: OpenAICredentialMode,
     credentials: Arc<RwLock<CachedCredentials>>,
     account_label: Option<String>,
     request: &Value,
@@ -1312,7 +1315,7 @@ pub(super) async fn stream_response_websocket_persistent(
     let request_credentials = Arc::clone(&credentials);
     let result = after_authentication(
         &tx,
-        openai_access_token(account_label, &credentials),
+        openai_access_token(credential_mode, account_label, &credentials),
         |access_token| {
             stream_response_websocket_authenticated(
                 request_credentials,
