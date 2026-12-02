@@ -1,0 +1,21 @@
+{
+  "version": "1.4.0",
+  "date": "2026-12-01",
+  "title": "ACP images, reliable restoration, and safer updates",
+  "highlights": [
+    "Antigravity now connects and signs in through its official ACP integration",
+    "ACP conversations support image attachments and durable session restoration"
+  ],
+  "visual_ui": [
+    "Codemode tool calls show compact progress and results instead of inline source previews"
+  ],
+  "improvements": [
+    "Sharing an OAuth account email in telemetry now requires explicit opt-in"
+  ],
+  "fixes": [
+    "Restored ACP sessions retain their model identity and recover more reliably across reconnects",
+    "Background reload handoffs retain recoverable state when persistence fails and report failures instead of silently losing them",
+    "Partial direct-build artifacts remain draft-only until the complete multi-platform release passes its publication checks",
+    "Updated dependencies to address published cookie parsing and cryptographic implementation vulnerabilities"
+  ]
+}
