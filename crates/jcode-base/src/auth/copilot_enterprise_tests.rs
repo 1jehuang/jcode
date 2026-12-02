@@ -17,6 +17,7 @@ impl TestHome {
             "GH_TOKEN",
             "GITHUB_TOKEN",
             "JCODE_COPILOT_ALLOW_GH_AUTH_TOKEN",
+            "JCODE_COPILOT_PREMIUM",
         ];
         let previous = keys
             .into_iter()
@@ -466,9 +467,19 @@ fn copilot_config_writer_process() {
 
 #[test]
 fn copilot_commit_serializes_with_actual_config_writers_and_preserves_later_preferences() {
+    assert_config_writer_transactions(false);
+}
+
+fn assert_config_writer_transactions(linked: bool) {
     let _guard = crate::storage::lock_test_env();
     for mode in ["premium", "full-save"] {
         let _home = TestHome::new();
+        #[cfg(unix)]
+        if linked {
+            linked_config();
+        }
+        #[cfg(not(unix))]
+        assert!(!linked);
         let root = crate::storage::jcode_dir().unwrap();
         let login = CopilotLogin::begin(Some("tenant.ghe.com")).unwrap();
         let held = super::super::account_store::lock_store(&root, "config.toml").unwrap();
@@ -501,6 +512,15 @@ fn copilot_commit_serializes_with_actual_config_writers_and_preserves_later_pref
         );
         finished.unwrap();
         let cfg = crate::config::Config::load_strict().unwrap();
+        #[cfg(unix)]
+        if linked {
+            assert!(
+                std::fs::symlink_metadata(crate::config::Config::path().unwrap())
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+        }
         if mode == "premium" {
             assert_eq!(
                 cfg.provider.copilot_enterprise_url.as_deref(),
@@ -518,4 +538,111 @@ fn copilot_commit_serializes_with_actual_config_writers_and_preserves_later_pref
             );
         }
     }
+}
+
+#[cfg(unix)]
+fn linked_config() -> std::path::PathBuf {
+    crate::config::Config::default().save().unwrap();
+    let path = crate::config::Config::path().unwrap();
+    let target = path.parent().unwrap().join("dotfiles/config.toml");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::rename(&path, &target).unwrap();
+    std::os::unix::fs::symlink("dotfiles/config.toml", &path).unwrap();
+    target
+}
+
+#[cfg(unix)]
+#[test]
+fn config_saves_preserve_the_link_and_update_its_target() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = crate::storage::lock_test_env();
+    let _home = TestHome::new();
+    let target = linked_config();
+    let parent = target.parent().unwrap();
+    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+    crate::config::Config::set_display_centered(true).unwrap();
+    let path = crate::config::Config::path().unwrap();
+    assert!(
+        std::fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "saving must retain the user's config symlink"
+    );
+    let saved: crate::config::Config =
+        toml::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+    assert!(saved.display.centered);
+    assert_eq!(
+        std::fs::metadata(parent).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    crate::config::Config::create_default_config_file().unwrap();
+    assert!(
+        std::fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        crate::config::Config::default_config_file_contents()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_config_login_serializes_with_actual_config_writers() {
+    assert_config_writer_transactions(true);
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_config_login_rejects_retargeting_even_when_contents_match() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = TestHome::new();
+    let target = linked_config();
+    save_github_token("gho_existing_link_fixture", "old").unwrap();
+    let before_hosts = std::fs::read(saved_hosts_path()).unwrap();
+    let before_config = std::fs::read(&target).unwrap();
+    let login = CopilotLogin::begin(Some("tenant.ghe.com")).unwrap();
+    let other = target.with_file_name("other.toml");
+    std::fs::write(&other, &before_config).unwrap();
+    let path = crate::config::Config::path().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+    assert!(login.finish("gho_new_link_fixture", "new").is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), before_config);
+    assert_eq!(std::fs::read(&other).unwrap(), before_config);
+    assert_eq!(std::fs::read(saved_hosts_path()).unwrap(), before_hosts);
+    assert_eq!(std::fs::read_link(path).unwrap(), other);
+}
+
+#[cfg(unix)]
+#[test]
+fn unsafe_config_links_fail_without_replacing_the_link_or_credentials() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = TestHome::new();
+    let path = crate::config::Config::path().unwrap();
+    save_github_token("gho_existing_link_fixture", "old").unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let before = std::fs::read(saved_hosts_path()).unwrap();
+    for destination in [
+        std::path::PathBuf::from("missing-target"),
+        path.clone(),
+        path.parent().unwrap().to_path_buf(),
+    ] {
+        std::os::unix::fs::symlink(&destination, &path).unwrap();
+        assert!(crate::config::Config::default().save().is_err());
+        assert!(crate::config::Config::create_default_config_file().is_err());
+        assert!(CopilotLogin::begin(Some("tenant.ghe.com")).is_err());
+        assert_eq!(std::fs::read_link(&path).unwrap(), destination);
+        assert_eq!(std::fs::read(saved_hosts_path()).unwrap(), before);
+        std::fs::remove_file(&path).unwrap();
+    }
+    assert!(!path.parent().unwrap().join("missing-target").exists());
 }

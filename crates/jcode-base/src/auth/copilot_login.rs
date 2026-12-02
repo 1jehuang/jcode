@@ -6,6 +6,8 @@ use sha2::{Digest, Sha256};
 pub struct CopilotLogin {
     host: String,
     config_path: PathBuf,
+    #[serde(default)]
+    config_target: Option<PathBuf>,
     credentials_path: PathBuf,
     config_version: Option<String>,
     credentials_version: Option<String>,
@@ -19,10 +21,12 @@ impl CopilotLogin {
             None => configured,
         };
         let config_path = std::path::absolute(config_path()?)?;
+        let config_target = crate::config::Config::write_target()?;
         let credentials_path = std::path::absolute(saved_hosts_path())?;
         Ok(Self {
             host: endpoints.host,
-            config_version: version(&config_path)?,
+            config_version: version(&config_target)?,
+            config_target: Some(config_target),
             credentials_version: version(&credentials_path)?,
             config_path,
             credentials_path,
@@ -44,6 +48,11 @@ impl CopilotLogin {
             "Copilot login home changed; start a new login"
         );
         let _selection = crate::config::Config::lock_for_update()?;
+        let config_target = crate::config::Config::write_target()?;
+        anyhow::ensure!(
+            self.config_target.as_ref() == Some(&config_target),
+            "Copilot config target changed; start a new login"
+        );
         let directory = hosts_path
             .parent()
             .context("No Copilot credential directory")?;
@@ -51,7 +60,7 @@ impl CopilotLogin {
         crate::platform::set_directory_permissions_owner_only(directory)?;
         let _credentials = super::super::account_store::lock_store(directory, "hosts.json")?;
         anyhow::ensure!(
-            version(&config_path)? == self.config_version
+            version(&config_target)? == self.config_version
                 && version(&hosts_path)? == self.credentials_version,
             "Copilot settings or credentials changed during login; start a new login"
         );
@@ -94,10 +103,11 @@ impl CopilotLogin {
             // An unrelated process may have changed the selection while the file
             // was being written. Never replace that newer choice.
             anyhow::ensure!(
-                version(&config_path)? == self.config_version,
+                crate::config::Config::write_target()? == config_target
+                    && version(&config_target)? == self.config_version,
                 "Copilot settings changed during login; start a new login"
             );
-            crate::storage::write_text_secret(&config_path, &toml::to_string_pretty(&config)?)
+            crate::config::Config::write_contents(&config_target, &toml::to_string_pretty(&config)?)
         };
         if let Err(error) = save_config() {
             match previous {

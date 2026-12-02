@@ -7,11 +7,10 @@ impl Config {
         let _config_lock = Self::lock_for_update()?;
         let path = Self::path().ok_or_else(|| anyhow::anyhow!("No config path"))?;
 
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        crate::storage::write_text_secret(&path, &Self::default_config_file_contents())?;
+        Self::write_contents(
+            &Self::write_target()?,
+            &Self::default_config_file_contents(),
+        )?;
         Ok(path)
     }
 

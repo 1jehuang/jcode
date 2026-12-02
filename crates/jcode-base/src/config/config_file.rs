@@ -49,6 +49,49 @@ impl Config {
         crate::auth::account_store::lock_store(&jcode_dir()?, "config.toml")
     }
 
+    /// Resolve file links before atomic replacement; a dangling link must survive a failed save.
+    pub(crate) fn write_target() -> anyhow::Result<PathBuf> {
+        let path =
+            std::path::absolute(Self::path().ok_or_else(|| anyhow::anyhow!("No config path"))?)?;
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {
+                let target = std::fs::canonicalize(&path)?;
+                anyhow::ensure!(
+                    std::fs::metadata(&target)?.is_file(),
+                    "Config target is not a regular file"
+                );
+                Ok(target)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Replace the captured target without changing permissions on its container.
+    pub(crate) fn write_contents(target: &std::path::Path, content: &str) -> anyhow::Result<()> {
+        use std::io::Write;
+        let parent = target
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("No config directory"))?;
+        std::fs::create_dir_all(parent)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        crate::platform::set_permissions_owner_only(temporary.path())?;
+        #[cfg(unix)]
+        match std::fs::metadata(target) {
+            Ok(metadata) => temporary
+                .as_file()
+                .set_permissions(metadata.permissions())?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+        temporary.write_all(content.as_bytes())?;
+        temporary.as_file().sync_all()?;
+        temporary.persist(target)?;
+        #[cfg(unix)]
+        std::fs::File::open(parent)?.sync_all()?;
+        Ok(())
+    }
+
     /// Load the on-disk config for a read-modify-write operation.
     ///
     /// Unlike [`Self::load`], this never converts a parse error into defaults.
@@ -93,15 +136,10 @@ impl Config {
     /// Save config to file
     pub fn save(&self) -> anyhow::Result<()> {
         let _config_lock = Self::lock_for_update()?;
-        let path = Self::path().ok_or_else(|| anyhow::anyhow!("No config path"))?;
-
-        // Ensure parent directory exists
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        let path = Self::write_target()?;
 
         let content = toml::to_string_pretty(self)?;
-        crate::storage::write_text_secret(&path, &content)?;
+        Self::write_contents(&path, &content)?;
         Self::invalidate_cache();
         Ok(())
     }
@@ -542,7 +580,7 @@ impl Config {
         if content.ends_with('\n') {
             new_content.push('\n');
         }
-        match crate::storage::write_text_secret(&path, &new_content) {
+        match Self::write_target().and_then(|target| Self::write_contents(&target, &new_content)) {
             Ok(()) => {
                 Self::invalidate_cache();
                 write_marker();
@@ -634,7 +672,7 @@ impl Config {
         if content.ends_with('\n') {
             new_content.push('\n');
         }
-        match crate::storage::write_text_secret(&path, &new_content) {
+        match Self::write_target().and_then(|target| Self::write_contents(&target, &new_content)) {
             Ok(()) => {
                 Self::invalidate_cache();
                 write_marker();
