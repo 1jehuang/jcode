@@ -4,7 +4,7 @@ use crate::tui::ui::OAUTH_LOGIN_DETAILS_MARKER;
 pub(super) const OPENAI_LOGIN_TITLE: &str = "OpenAI login";
 pub(super) const CLAUDE_LOGIN_TITLE: &str = "Claude login";
 pub(super) const GEMINI_LOGIN_TITLE: &str = "Gemini login";
-pub(super) const ANTIGRAVITY_LOGIN_TITLE: &str = "Antigravity login";
+pub(in crate::tui::app) const ANTIGRAVITY_LOGIN_TITLE: &str = "Antigravity login";
 pub(super) const COPILOT_LOGIN_TITLE: &str = "Copilot login";
 pub(super) const JCODE_LOGIN_TITLE: &str = "Jcode login";
 pub(super) const GROK_BUILD_LOGIN_TITLE: &str = "Grok Build login";
@@ -35,7 +35,9 @@ pub(in crate::tui::app) fn login_card_title_for_pending(
         PendingLogin::OpenAiAccount { .. } => Some(OPENAI_LOGIN_TITLE),
         PendingLogin::ClaudeAccount { .. } => Some(CLAUDE_LOGIN_TITLE),
         PendingLogin::Gemini { .. } => Some(GEMINI_LOGIN_TITLE),
-        PendingLogin::Antigravity { .. } => Some(ANTIGRAVITY_LOGIN_TITLE),
+        PendingLogin::Antigravity { .. } | PendingLogin::AntigravityCli { .. } => {
+            Some(ANTIGRAVITY_LOGIN_TITLE)
+        }
         PendingLogin::Copilot => Some(COPILOT_LOGIN_TITLE),
         PendingLogin::GrokBuild => Some(GROK_BUILD_LOGIN_TITLE),
         PendingLogin::MuseSubscription { .. } => Some(MUSE_LOGIN_TITLE),
