@@ -267,3 +267,87 @@ fn role_update_refuses_dangling_symlink_without_replacing_it() {
     assert!(Config::set_agent_model_default("review", Some("new")).is_err());
     assert!(home.path().is_symlink());
 }
+
+#[test]
+fn shared_agent_defaults_strict_load_reports_parse_errors() {
+    let _guard = crate::storage::lock_test_env();
+    let shared = tempfile::tempdir().unwrap();
+    let home = TestHome::new();
+    let original = "[agents]\nswarm_model = 'private'\n";
+    std::fs::write(home.path(), original).unwrap();
+    let shared_path = shared.path().join("config.toml");
+    std::fs::write(&shared_path, "[agents\n").unwrap();
+    crate::env::set_var("JCODE_GLOBAL_HOME", shared.path());
+
+    let error = Config::load_strict().expect_err("malformed shared defaults must be reported");
+    assert!(error.to_string().contains("Failed to parse config file"));
+    assert!(
+        error
+            .to_string()
+            .contains(shared_path.to_string_lossy().as_ref())
+    );
+    assert_eq!(std::fs::read_to_string(home.path()).unwrap(), original);
+    assert_eq!(std::fs::read_to_string(shared_path).unwrap(), "[agents\n");
+}
+
+#[test]
+fn shared_agent_defaults_strict_load_reports_read_errors() {
+    let _guard = crate::storage::lock_test_env();
+    let shared = tempfile::tempdir().unwrap();
+    let home = TestHome::new();
+    let original = "[autoreview]\nmodel = 'private'\n";
+    std::fs::write(home.path(), original).unwrap();
+    let shared_path = shared.path().join("config.toml");
+    std::fs::create_dir(&shared_path).unwrap();
+    crate::env::set_var("JCODE_GLOBAL_HOME", shared.path());
+
+    let error = Config::load_strict().expect_err("unreadable shared defaults must be reported");
+    assert!(error.to_string().contains("Failed to read config file"));
+    assert!(
+        error
+            .to_string()
+            .contains(shared_path.to_string_lossy().as_ref())
+    );
+    assert_eq!(std::fs::read_to_string(home.path()).unwrap(), original);
+}
+
+#[test]
+fn shared_agent_defaults_ordinary_load_logs_error() {
+    const CHILD: &str = "JCODE_SHARED_DEFAULTS_LOG_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        crate::logging::init();
+        let config = Config::load();
+        assert_eq!(config.agents.swarm_model.as_deref(), Some("private"));
+        assert!(!config.display.centered);
+        return;
+    }
+    let _guard = crate::storage::lock_test_env();
+    let shared = tempfile::tempdir().unwrap();
+    let home = TestHome::new();
+    let original = "[agents]\nswarm_model = 'private'\n[display]\ncentered = false\n";
+    std::fs::write(home.path(), original).unwrap();
+    let shared_path = shared.path().join("config.toml");
+    std::fs::write(&shared_path, "[agents\n").unwrap();
+    crate::env::set_var("JCODE_GLOBAL_HOME", shared.path());
+
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "config::config_file::role_transaction_tests::shared_agent_defaults_ordinary_load_logs_error",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let log = std::fs::read_to_string(crate::logging::log_path().unwrap()).unwrap();
+    assert!(
+        log.contains("Failed to load shared agent defaults"),
+        "{log}"
+    );
+    assert!(
+        log.contains(shared_path.to_string_lossy().as_ref()),
+        "{log}"
+    );
+    assert_eq!(std::fs::read_to_string(home.path()).unwrap(), original);
+}

@@ -81,7 +81,9 @@ impl Config {
     /// Load config from file, with environment variable overrides
     pub fn load() -> Self {
         let mut config = Self::load_from_file().unwrap_or_default();
-        Self::apply_global_agent_defaults(&mut config);
+        if let Err(error) = Self::apply_global_agent_defaults(&mut config) {
+            crate::logging::error(&format!("Failed to load shared agent defaults: {error}"));
+        }
         config.apply_env_overrides();
         config
     }
@@ -92,7 +94,7 @@ impl Config {
     /// to distinguish a malformed config from an absent config.
     pub fn load_strict() -> anyhow::Result<Self> {
         let mut config = Self::load_from_file_strict()?.unwrap_or_default();
-        Self::apply_global_agent_defaults(&mut config);
+        Self::apply_global_agent_defaults(&mut config)?;
         config.apply_env_overrides();
         Ok(config)
     }
@@ -258,21 +260,23 @@ impl Config {
             .or_else(Self::path)
     }
 
-    fn apply_global_agent_defaults(config: &mut Self) {
+    fn apply_global_agent_defaults(config: &mut Self) -> anyhow::Result<()> {
         let Some(global_home) = std::env::var_os("JCODE_GLOBAL_HOME") else {
-            return;
+            return Ok(());
         };
         let path = PathBuf::from(global_home).join("config.toml");
-        let global = match Self::load_from_path(&path) {
-            Ok(Some(config)) => config,
-            Ok(None) => Self::default(),
-            Err(_) => return,
+        // Keep the absent-file case explicit for the swallowed-error guardrail.
+        #[allow(clippy::manual_unwrap_or_default)]
+        let global = match Self::load_from_path(&path)? {
+            Some(global) => global,
+            None => Self::default(),
         };
         config.agents.swarm_model = global.agents.swarm_model;
         config.agents.memory_model = global.agents.memory_model;
         config.autoreview.model = global.autoreview.model;
         config.autojudge.model = global.autojudge.model;
         config.ambient.model = global.ambient.model;
+        Ok(())
     }
 
     /// Persist the Anthropic cache duration for clients and the shared daemon.
