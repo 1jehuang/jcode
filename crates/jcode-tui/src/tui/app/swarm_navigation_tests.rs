@@ -233,7 +233,7 @@ fn swarm_navigation_does_not_replace_an_existing_queued_or_wire_switch() {
     enter(&mut app);
     assert_eq!(queued(&app), Some("existing-workspace"));
     app.workspace_client.take_pending_resume_session();
-    app.suspend_prompt_history_for_request(44);
+    app.suspend_prompt_history_for_request(44, None, false);
     enter(&mut app);
     assert_eq!(queued(&app), None);
     assert_eq!(app.prompt_history_scope.switch_request, Some(44));
@@ -375,13 +375,7 @@ fn swarm_navigation_remote_tick_and_correlated_errors_keep_return_retryable() {
         assert!(app.prompt_history_scope.switch_request.is_some(), "return request missing: queued={:?}, notice={:?}, inline={:?}, picker={}, provisional={}", queued(&app), app.status_notice(), app.inline_interactive_state.as_ref().map(|p|p.kind), app.session_picker_overlay.is_some(), app.remote_session_facts_provisional);
         let (return_id, target) = next_resume(&mut reader).await;
         assert_eq!(target, "parent-session");
-        let source_history = serde_json::from_value(serde_json::json!({
-            "type": "history", "id": 71, "session_id": "worker-session",
-            "messages": [], "mcp_servers": [], "skills": [], "all_sessions": []
-        }))
-        .unwrap();
-        app.handle_server_event(source_history, &mut remote);
-        assert_eq!(app.prompt_history_scope.switch_request, Some(return_id));
+        assert!(!remote.has_loaded_history(), "a pending resume is still waiting for its target history");
         for id in [return_id + 100, return_id] {
             app.handle_server_event(
                 ServerEvent::Error {
@@ -401,7 +395,7 @@ fn swarm_navigation_remote_tick_and_correlated_errors_keep_return_retryable() {
         }
         assert_eq!(queued(&app), Some("parent-session"));
         assert_eq!(app.remote_session_id.as_deref(), Some("worker-session"));
-        remote.mark_history_loaded();
+        assert!(remote.has_loaded_history(), "confirmed rejection must restore the source history before retry");
         super::super::remote::handle_tick(&mut app, &mut remote).await;
         assert!(app.prompt_history_scope.switch_request.is_some(), "retry request missing: queued={:?}, notice={:?}, inline={:?}, picker={}, provisional={}", queued(&app), app.status_notice(), app.inline_interactive_state.as_ref().map(|p|p.kind), app.session_picker_overlay.is_some(), app.remote_session_facts_provisional);
         let (retry_id, target) = next_resume(&mut reader).await;

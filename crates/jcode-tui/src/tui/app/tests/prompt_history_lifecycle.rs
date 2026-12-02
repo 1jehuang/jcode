@@ -378,7 +378,7 @@ fn test_prompt_history_submission_during_switch_belongs_to_target_session() {
     app.is_remote = true;
     app.set_remote_prompt_history_session("pending-recall-source");
     app.record_prompt_history("source prompt");
-    app.suspend_prompt_history_for_request(77);
+    app.suspend_prompt_history_for_request(77, None, false);
     app.record_prompt_history("target prompt sent before session acknowledgement");
     assert!(app.merged_prompt_history().is_empty());
     app.set_remote_prompt_history_session("pending-recall-target");
@@ -400,7 +400,7 @@ fn test_prompt_history_pending_switch_ignores_unrelated_server_error() {
     app.is_remote = true;
     app.set_remote_prompt_history_session("pending-error-source");
     app.record_prompt_history("source prompt");
-    app.suspend_prompt_history_for_request(77);
+    app.suspend_prompt_history_for_request(77, None, false);
     let error = |id| {
         serde_json::from_value(serde_json::json!({
             "type": "error", "id": id, "message": "control request failed"
@@ -419,7 +419,7 @@ fn test_prompt_history_failed_switch_keeps_submission_in_source_journal() {
     app.is_remote = true;
     app.set_remote_prompt_history_session("failed-recall-source");
     app.record_prompt_history("source prompt");
-    app.suspend_prompt_history_for_request(77);
+    app.suspend_prompt_history_for_request(77, None, false);
     app.record_prompt_history("prompt after rejected switch");
     app.push_display_message(DisplayMessage::user("prompt after rejected switch"));
     app.fail_prompt_history_switch(77);
@@ -509,7 +509,7 @@ fn test_prompt_history_switch_buffer_excludes_login_responses() {
     app.is_remote = true;
     app.set_remote_prompt_history_session("login-buffer-source");
     app.record_prompt_history("source prompt");
-    app.suspend_prompt_history_for_request(77);
+    app.suspend_prompt_history_for_request(77, None, false);
     app.pending_login = Some(PendingLogin::Gemini {
         verifier: "test".into(),
         expected_state: None,
@@ -617,7 +617,11 @@ fn test_prompt_history_concurrent_backfills_and_submissions_preserve_order_throu
     let path = std::sync::Arc::new(dir.path().join("concurrent.jsonl"));
     std::fs::write(
         path.as_ref(),
-        "\"FIRST\"\n\"SECOND\"\n".repeat(MAX_PERSISTED_PROMPTS + 1),
+        format!(
+            "\"{}\"\n{}",
+            "x".repeat(32 * 1024 * 1024),
+            "\"FIRST\"\n\"SECOND\"\n".repeat(MAX_PERSISTED_PROMPTS + 1)
+        ),
     )
     .unwrap();
     let start = std::sync::Arc::new(std::sync::Barrier::new(2));

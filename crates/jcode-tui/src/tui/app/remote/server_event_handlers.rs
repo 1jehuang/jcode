@@ -134,6 +134,9 @@ pub(super) fn handle_session_id(
     remote: &mut impl RemoteEventState,
     session_id: String,
 ) -> bool {
+    if !app.prompt_history_switch_accepts(&session_id, None) {
+        return false;
+    }
     app.jarvis_session_changed(&session_id);
     if app.remote_session_id.as_deref() != Some(session_id.as_str()) {
         app.remote_available_service_tiers = None;

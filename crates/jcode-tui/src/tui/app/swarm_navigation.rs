@@ -185,11 +185,11 @@ impl App {
 
     pub(super) fn reset_swarm_navigation_connection(&mut self) {
         self.swarm_navigation.connected = false;
+        self.reset_prompt_history_connection();
         if let Some(pending) = self.swarm_navigation.pending.as_ref() {
             self.workspace_client
                 .discard_pending_resume_session(&pending.target);
             // Retain intent and journal ownership until the new connection identifies itself.
-            self.prompt_history_scope.switch_request = None;
         }
     }
 
