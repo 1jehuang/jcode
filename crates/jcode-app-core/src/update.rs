@@ -149,24 +149,8 @@ pub fn run_git_pull_ff_only(repo_dir: &Path, quiet: bool) -> Result<()> {
     }
 }
 
-fn is_inside_git_repo(path: &std::path::Path) -> bool {
-    let mut dir = if path.is_dir() {
-        Some(path)
-    } else {
-        path.parent()
-    };
-
-    while let Some(d) = dir {
-        if d.join(".git").exists() {
-            return true;
-        }
-        dir = d.parent();
-    }
-    false
-}
-
 fn auto_update_git_repo_skip_reason(path: &std::path::Path) -> Option<&'static str> {
-    is_inside_git_repo(path).then_some(
+    update_dev_guard::is_inside_git_repo(path).then_some(
         "Automatic update check skipped because the running executable is inside a Git repository. Rebuild this checkout executable, or run `jcode update` and relaunch with the installed `jcode` launcher.",
     )
 }
