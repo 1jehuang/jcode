@@ -679,6 +679,17 @@ fn test_tui_api_key_auth_refreshes_catalog_shows_diff_without_opening_picker() {
 
     let mut bus_rx = crate::bus::Bus::global().subscribe();
     while bus_rx.try_recv().is_ok() {}
+    {
+        // Keep synthetic broadcasts out of other fixtures holding the env lock.
+        let _noise_lock = crate::storage::lock_test_env();
+        crate::bus::Bus::global().publish(crate::bus::BusEvent::ProviderModelActivated {
+            session_id: "other-fixture-session".into(),
+            model: "foreign-fixture-model".into(),
+            provider_key: None,
+            message: "foreign fixture activation".into(),
+            open_picker: false,
+        });
+    }
 
     let _guard = rt.enter();
     app.start_openai_compatible_post_login_activation(
@@ -694,10 +705,12 @@ fn test_tui_api_key_auth_refreshes_catalog_shows_diff_without_opening_picker() {
         "auth-triggered discovery should not open /model automatically"
     );
 
+    let own_session = app.session.id.clone();
     let activation = rt.block_on(async {
         loop {
             match tokio::time::timeout(Duration::from_secs(2), bus_rx.recv()).await {
-                Ok(Ok(event @ crate::bus::BusEvent::ProviderModelActivated { .. })) => break event,
+                Ok(Ok(event @ crate::bus::BusEvent::ProviderModelActivated { .. }))
+                    if matches!(&event, crate::bus::BusEvent::ProviderModelActivated { session_id, .. } if session_id == &own_session) => break event,
                 Ok(Ok(_)) => continue,
                 other => panic!("expected ProviderModelActivated event, got {other:?}"),
             }
@@ -1080,6 +1093,16 @@ fn test_tui_openai_compatible_empty_catalog_does_not_switch_to_profile_default()
 
     let mut bus_rx = crate::bus::Bus::global().subscribe();
     while bus_rx.try_recv().is_ok() {}
+    {
+        let _noise_lock = crate::storage::lock_test_env();
+        crate::bus::Bus::global().publish(crate::bus::BusEvent::ProviderModelActivated {
+            session_id: "other-fixture-session".into(),
+            model: "foreign-fixture-model".into(),
+            provider_key: None,
+            message: "foreign fixture activation".into(),
+            open_picker: false,
+        });
+    }
 
     let _guard = rt.enter();
     app.start_openai_compatible_post_login_activation(
@@ -1087,13 +1110,18 @@ fn test_tui_openai_compatible_empty_catalog_does_not_switch_to_profile_default()
         "Cerebras".to_string(),
     );
 
+    let own_session = app.session.id.clone();
     let activity = rt.block_on(async {
         loop {
             match tokio::time::timeout(Duration::from_secs(2), bus_rx.recv()).await {
-                Ok(Ok(crate::bus::BusEvent::ProviderModelActivated { .. })) => {
+                Ok(Ok(crate::bus::BusEvent::ProviderModelActivated { session_id, .. }))
+                    if session_id == own_session =>
+                {
                     panic!("empty catalog must not activate a provider model")
                 }
-                Ok(Ok(crate::bus::BusEvent::LoginCompleted(login))) => {
+                Ok(Ok(crate::bus::BusEvent::LoginCompleted(login)))
+                    if login.provider == "Cerebras" =>
+                {
                     panic!("empty local catalog must not publish final login failure: {login:?}")
                 }
                 Ok(Ok(crate::bus::BusEvent::UiActivity(activity)))
@@ -1140,6 +1168,16 @@ fn test_tui_openai_compatible_local_refresh_failure_is_pending_not_final_failure
 
     let mut bus_rx = crate::bus::Bus::global().subscribe();
     while bus_rx.try_recv().is_ok() {}
+    {
+        let _noise_lock = crate::storage::lock_test_env();
+        crate::bus::Bus::global().publish(crate::bus::BusEvent::ProviderModelActivated {
+            session_id: "other-fixture-session".into(),
+            model: "foreign-fixture-model".into(),
+            provider_key: None,
+            message: "foreign fixture activation".into(),
+            open_picker: false,
+        });
+    }
 
     let _guard = rt.enter();
     app.start_openai_compatible_post_login_activation(
@@ -1147,13 +1185,14 @@ fn test_tui_openai_compatible_local_refresh_failure_is_pending_not_final_failure
         "Cerebras".to_string(),
     );
 
+    let own_session = app.session.id.clone();
     let activity = rt.block_on(async {
         loop {
             match tokio::time::timeout(Duration::from_secs(2), bus_rx.recv()).await {
-                Ok(Ok(crate::bus::BusEvent::ProviderModelActivated { .. })) => {
+                Ok(Ok(crate::bus::BusEvent::ProviderModelActivated { session_id, .. })) if session_id == own_session => {
                     panic!("failing local refresh must not activate a provider model")
                 }
-                Ok(Ok(crate::bus::BusEvent::LoginCompleted(login))) => {
+                Ok(Ok(crate::bus::BusEvent::LoginCompleted(login))) if login.provider == "Cerebras" => {
                     panic!(
                         "local refresh failure must not publish a final login failure while server auth-change recovery can still finish: {login:?}"
                     )

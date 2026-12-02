@@ -388,3 +388,100 @@ fn tui_auto_api_key_masks_secret_input_and_disambiguates_ambiguous_prefix() {
                 && candidates.iter().any(|c| *c == "deepseek")
     ));
 }
+
+#[test]
+fn import_continue_reaches_ready_quality_first_openai_model() {
+    use crate::external_auth::ExternalAuthReviewCandidate;
+    use crate::tui::app::onboarding_flow::ImportReview;
+
+    with_temp_jcode_home(|| {
+        let legacy_auth = crate::auth::codex::legacy_auth_file_path().expect("legacy auth path");
+        std::fs::create_dir_all(legacy_auth.parent().expect("legacy auth parent"))
+            .expect("create legacy auth dir");
+        std::fs::write(legacy_auth, r#"{"OPENAI_API_KEY":"sk-onboarding-test"}"#)
+            .expect("seed importable Codex key");
+        crate::auth::AuthStatus::invalidate_cache();
+
+        // App construction performs synchronous runtime-backed setup, so build
+        // it before entering the async test runtime to avoid nested `block_on`.
+        let mut app = quality_first_openai_test_app();
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        runtime.block_on(async {
+            app.onboarding_flow = None;
+            app.begin_onboarding_flow_at_login();
+            let mut review = ImportReview::new(vec![ExternalAuthReviewCandidate::fixture(
+                "OpenAI/Codex",
+                "Codex auth.json",
+            )])
+            .unwrap();
+            review.focus_summary_pill(crate::tui::app::onboarding_flow::SummaryPill::Continue);
+            if let Some(flow) = app.onboarding_flow.as_mut() {
+                flow.phase = OnboardingPhase::Login {
+                    import: Some(review),
+                };
+            }
+
+            let mut bus_rx = crate::bus::Bus::global().subscribe();
+            assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
+
+            let login = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                loop {
+                    if let Ok(crate::bus::BusEvent::LoginCompleted(login)) = bus_rx.recv().await {
+                        break login;
+                    }
+                }
+            })
+            .await
+            .expect("import completion event");
+            assert!(
+                login.success,
+                "Continue should complete the approved import: {}",
+                login.message
+            );
+            assert_eq!(
+                login.provider, "openai-api",
+                "import completion must preserve the concrete provider route"
+            );
+            assert!(
+                app.onboarding_should_prefer_strongest_model(),
+                "first-run import without explicit defaults should use global ranking"
+            );
+
+            crate::bus::Bus::global().publish(crate::bus::BusEvent::ProviderModelActivated {
+                session_id: "other-fixture-session".into(),
+                model: "foreign-fixture-model".into(),
+                provider_key: None,
+                message: "foreign fixture activation".into(),
+                open_picker: false,
+            });
+            app.handle_login_completed(login);
+            assert!(matches!(
+                app.onboarding_phase(),
+                Some(OnboardingPhase::StartChoice { .. })
+            ));
+            let own_session = app.session.id.clone();
+            let (model, provider_key) =
+                tokio::time::timeout(std::time::Duration::from_secs(4), async {
+                    loop {
+                        match bus_rx.recv().await {
+                            Ok(crate::bus::BusEvent::ProviderModelActivated {
+                                session_id,
+                                model,
+                                provider_key,
+                                ..
+                            }) if session_id == own_session => break (model, provider_key),
+                            Ok(crate::bus::BusEvent::AuthCatalogRefreshReady) => {
+                                app.finish_auth_catalog_refresh();
+                            }
+                            _ => {}
+                        }
+                    }
+                })
+                .await
+                .expect("strongest model activation event");
+
+            assert_eq!(model, jcode_provider_core::DEFAULT_OPENAI_MODEL);
+            assert_eq!(provider_key.as_deref(), Some("openai-api"));
+        });
+    });
+}
