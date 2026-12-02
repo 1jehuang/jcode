@@ -1,0 +1,222 @@
+//! Durable live-turn execution, crash recovery, and transcript persistence.
+
+use super::*;
+use anyhow::{Context, bail};
+
+#[cfg(test)]
+#[path = "turns_tests.rs"]
+mod tests;
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+pub(super) struct StoredTranscript {
+    pub(super) turns: Vec<StoredTurn>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct StoredTurn {
+    pub(super) prompt: String,
+    pub(super) response: String,
+}
+
+fn load_transcript(ctx: &TenantContext, session_id: &str) -> Result<StoredTranscript> {
+    let rel = format!("sessions/{session_id}.json");
+    match ctx.store.read_scoped(&rel) {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("decode stored transcript"),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(StoredTranscript::default())
+        }
+        Err(error) => Err(error).context("read stored transcript"),
+    }
+}
+
+fn store_checkpoint(ctx: &TenantContext, checkpoint: &TurnCheckpoint) -> Result<()> {
+    let rel = format!("sessions/{}.checkpoint.json", checkpoint.session_id);
+    ctx.store
+        .write_scoped(rel, &serde_json::to_vec(checkpoint)?)
+        .context("persist turn checkpoint")?;
+    Ok(())
+}
+
+fn store_result(
+    ctx: &TenantContext,
+    checkpoint: &TurnCheckpoint,
+    mut transcript: StoredTranscript,
+    response: String,
+) -> Result<usize> {
+    transcript.turns.push(StoredTurn {
+        prompt: checkpoint.prompt.clone(),
+        response,
+    });
+    let rel = format!("sessions/{}.json", checkpoint.session_id);
+    ctx.store
+        .write_scoped(rel, &serde_json::to_vec(&transcript)?)
+        .context("persist turn transcript")?;
+    // Only clear a checkpoint after the result is durable. A failed recovery
+    // must remain discoverable on the next startup rather than disappear.
+    store_checkpoint(
+        ctx,
+        &TurnCheckpoint {
+            in_flight: false,
+            updated_at_unix_s: now_unix_s(),
+            ..checkpoint.clone()
+        },
+    )?;
+    Ok(transcript.turns.len())
+}
+
+pub(super) async fn resume_checkpoint(
+    ctx: TenantContext,
+    checkpoint: TurnCheckpoint,
+    executor: &TurnExecutor,
+) -> Result<()> {
+    anyhow::ensure!(
+        valid_session_id(&checkpoint.session_id),
+        "invalid checkpoint session id"
+    );
+    let transcript = load_transcript(&ctx, &checkpoint.session_id)?;
+    let result = executor(
+        ctx.clone(),
+        checkpoint.session_id.clone(),
+        TurnRequest {
+            prompt: checkpoint.prompt.clone(),
+            provider: checkpoint.provider.clone(),
+        },
+    )
+    .await
+    .context("resume checkpoint execution")?;
+    store_result(&ctx, &checkpoint, transcript, result.response)?;
+    Ok(())
+}
+
+async fn execute_turn(
+    ctx: &TenantContext,
+    session_id: &str,
+    req: &TurnRequest,
+    executor: Option<TurnExecutor>,
+) -> Result<String> {
+    if let Some(executor) = executor {
+        return Ok(executor(ctx.clone(), session_id.to_string(), req.clone())
+            .await?
+            .response);
+    }
+    let crate::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport else {
+        bail!("missing auth proxy transport");
+    };
+    let proxy_addr = endpoint.strip_prefix("http://").unwrap_or(endpoint);
+    let mut proxy_sock = TcpStream::connect(proxy_addr)
+        .await
+        .context("connect auth proxy")?;
+    let upstream_body = serde_json::json!({ "prompt": req.prompt }).to_string();
+    let http_req = format!(
+        "POST /v1/messages HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        GRANT_HEADER,
+        grant.expose(),
+        crate::auth_proxy::PROVIDER_HEADER,
+        req.provider,
+        upstream_body.len(),
+        upstream_body
+    );
+    proxy_sock.write_all(http_req.as_bytes()).await?;
+    proxy_sock.flush().await?;
+    let mut raw_resp = String::new();
+    proxy_sock.read_to_string(&mut raw_resp).await?;
+    let (head, body) = raw_resp
+        .split_once("\r\n\r\n")
+        .context("malformed auth proxy response")?;
+    anyhow::ensure!(head.starts_with("HTTP/1.1 200"), "auth proxy rejected turn");
+    Ok(body.to_string())
+}
+
+pub(super) async fn handle_live_turn(
+    stream: &mut TcpStream,
+    ctx: &TenantContext,
+    session_id: &str,
+    body: &[u8],
+    executor: Option<TurnExecutor>,
+    metrics: Arc<StdMutex<GatewayMetrics>>,
+) -> Result<()> {
+    let Ok(req) = serde_json::from_slice::<TurnRequest>(body) else {
+        return respond(
+            stream,
+            "400 Bad Request",
+            "text/plain",
+            b"invalid turn json",
+        )
+        .await;
+    };
+    let started = Instant::now();
+    {
+        let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+        m.active_turns += 1;
+        m.total_turns += 1;
+    }
+    let checkpoint = TurnCheckpoint {
+        tenant_id: ctx.tenant_id.as_key().to_string(),
+        session_id: session_id.to_string(),
+        prompt: req.prompt.clone(),
+        provider: req.provider.clone(),
+        in_flight: true,
+        updated_at_unix_s: now_unix_s(),
+    };
+    let outcome: std::result::Result<_, (&str, anyhow::Error)> = async {
+        let transcript = load_transcript(ctx, session_id)
+            .map_err(|error| ("500 Internal Server Error", error))?;
+        store_checkpoint(ctx, &checkpoint).map_err(|error| ("500 Internal Server Error", error))?;
+        let response = execute_turn(ctx, session_id, &req, executor)
+            .await
+            .map_err(|error| ("502 Bad Gateway", error))?;
+        let count = store_result(ctx, &checkpoint, transcript, response.clone())
+            .map_err(|error| ("500 Internal Server Error", error))?;
+        Ok((response, count))
+    }
+    .await;
+    let status = match &outcome {
+        Ok(_) => "200 OK",
+        Err((status, _)) => status,
+    };
+    {
+        let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+        m.active_turns = m.active_turns.saturating_sub(1);
+        if outcome.is_err() {
+            m.failed_turns += 1;
+        }
+        if m.recent_turns.len() >= 50 {
+            m.recent_turns.pop_front();
+        }
+        m.recent_turns.push_back(TurnSnapshot {
+            tenant_id: ctx.tenant_id.as_key().to_string(),
+            session_id: session_id.to_string(),
+            provider: req.provider,
+            latency_ms: started.elapsed().as_millis() as u64,
+            ok: outcome.is_ok(),
+            status: status.to_string(),
+            at_unix_s: now_unix_s(),
+        });
+    }
+    match outcome {
+        Ok((response, turn_count)) => {
+            let out = serde_json::json!({
+                "session_id": session_id,
+                "tenant_id": ctx.tenant_id.as_key(),
+                "response": response,
+                "turn_count": turn_count,
+            })
+            .to_string();
+            respond(stream, "200 OK", "application/json", out.as_bytes()).await
+        }
+        Err((status, error)) => {
+            eprintln!("gateway turn failed ({status}): {error:#}");
+            respond(
+                stream,
+                status,
+                "text/plain",
+                b"turn execution or persistence failed",
+            )
+            .await
+        }
+    }
+}
