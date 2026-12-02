@@ -566,17 +566,42 @@ pub struct RuntimeBusDelivery {
     _activity: Option<Arc<crate::runtime_activity::ActivityReservation>>,
 }
 
-struct PendingRuntimeDelivery(Arc<AtomicUsize>);
+#[derive(Default)]
+struct RuntimePeerBudget {
+    sessions: std::collections::HashMap<String, (usize, usize)>,
+    messages: usize,
+    bytes: usize,
+}
+
+struct PendingRuntimeDelivery {
+    count: Arc<AtomicUsize>,
+    peer: Option<(Arc<Mutex<RuntimePeerBudget>>, String, usize)>,
+}
 
 impl Drop for PendingRuntimeDelivery {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.count.fetch_sub(1, Ordering::SeqCst);
+        if let Some((state, session, bytes)) = &self.peer {
+            let mut state = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.messages -= 1;
+            state.bytes -= *bytes;
+            if let Some(pending) = state.sessions.get_mut(session) {
+                pending.0 -= 1;
+                pending.1 -= *bytes;
+                if pending.0 == 0 {
+                    state.sessions.remove(session);
+                }
+            }
+        }
     }
 }
 
 pub struct Bus {
     sender: broadcast::Sender<BusEvent>,
     runtime_pending: Arc<AtomicUsize>,
+    runtime_peers: Arc<Mutex<RuntimePeerBudget>>,
     runtime_epoch: AtomicUsize,
     runtime_publication: Mutex<Vec<tokio::sync::mpsc::UnboundedSender<RuntimeBusDelivery>>>,
     /// Debounce state for [`Bus::publish_models_updated`]. Per-instance (not a
@@ -625,6 +650,7 @@ impl Bus {
         Bus {
             sender,
             runtime_pending: Arc::new(AtomicUsize::new(0)),
+            runtime_peers: Arc::default(),
             runtime_epoch: AtomicUsize::new(0),
             runtime_publication: Mutex::new(Vec::new()),
             models_updated_state: std::sync::Arc::new(Mutex::new(
@@ -671,6 +697,51 @@ impl Bus {
             .runtime_publication
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        publication.retain(|sender| !sender.is_closed());
+        // Bound retained copies before queueing, including deliveries already being dispatched.
+        let peer = if let BusEvent::PeerMessageReceived(peer) = &event
+            && !publication.is_empty()
+        {
+            let copies = publication.len();
+            let bytes = peer
+                .notification
+                .len()
+                .saturating_add(peer.session_id.len().saturating_mul(2));
+            let total_bytes = bytes.saturating_mul(copies);
+            let mut budget = self
+                .runtime_peers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (pending, pending_bytes) = budget
+                .sessions
+                .get(&peer.session_id)
+                .copied()
+                .unwrap_or((0, 0));
+            if pending.saturating_add(copies) > 16
+                || pending_bytes.saturating_add(total_bytes) > 1024 * 1024
+                || budget.messages.saturating_add(copies) > 256
+                || budget.bytes.saturating_add(total_bytes) > 8 * 1024 * 1024
+            {
+                drop(budget);
+                drop(publication);
+                crate::logging::event_rate_limited(
+                    crate::logging::LogLevel::Warn,
+                    "runtime_peer_backlog_full",
+                    Duration::from_secs(60),
+                    "MCP_PEER_BACKLOG_FULL",
+                    vec![("policy", "reject newest peer notification")],
+                );
+                return;
+            }
+            budget.messages += copies;
+            budget.bytes += total_bytes;
+            let pending = budget.sessions.entry(peer.session_id.clone()).or_default();
+            pending.0 += copies;
+            pending.1 += total_bytes;
+            Some((peer.session_id.clone(), bytes))
+        } else {
+            None
+        };
         // Only server-consumed events need reliable delivery. Do not retain
         // ignored UI-only payloads in the runtime continuation queue.
         if matches!(
@@ -705,7 +776,12 @@ impl Bus {
                 sender
                     .send(RuntimeBusDelivery {
                         event: event.clone(),
-                        _pending: Arc::new(PendingRuntimeDelivery(self.runtime_pending.clone())),
+                        _pending: Arc::new(PendingRuntimeDelivery {
+                            count: self.runtime_pending.clone(),
+                            peer: peer.as_ref().map(|(session, bytes)| {
+                                (self.runtime_peers.clone(), session.clone(), *bytes)
+                            }),
+                        }),
                         _activity: activity,
                     })
                     .is_ok()
@@ -801,7 +877,7 @@ mod tests {
     use super::{Bus, BusEvent};
     use tokio::time::{Duration, timeout};
 
-    fn completion() -> BusEvent {
+    pub(super) fn completion() -> BusEvent {
         BusEvent::SwarmAwaitCompleted(super::SwarmAwaitCompleted {
             session_id: "idle-session".into(),
             completed: true,
@@ -949,3 +1025,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "bus_peer_admission_tests.rs"]
+mod peer_admission_tests;
