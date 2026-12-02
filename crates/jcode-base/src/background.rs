@@ -196,14 +196,12 @@ impl BackgroundTaskManager {
             terminal_event_record(final_status.clone(), exit_code, final_error.as_deref()),
         );
 
-        Self::write_status_file(status_path, &status, status_guard).await;
-
         let output_preview = if output.len() > 500 {
             format!("{}...", crate::util::truncate_str(&output, 500))
         } else {
             output
         };
-        Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
+        let completion = BackgroundTaskCompleted {
             task_id: status.task_id.clone(),
             tool_name: status.tool_name.clone(),
             display_name: status.display_name.clone(),
@@ -215,7 +213,14 @@ impl BackgroundTaskManager {
             duration_secs: duration_secs.unwrap_or_default(),
             notify: status.notify,
             wake: status.wake,
-        }));
+        };
+        Self::write_status_file_with_completion(
+            status_path,
+            &status,
+            status_guard,
+            Some(completion),
+        )
+        .await;
 
         status
     }
@@ -1122,11 +1127,11 @@ impl BackgroundTaskManager {
                 progress: event_progress,
             },
         );
-        Self::write_status_file(&status_path, &status, Some(Arc::clone(&_status_guard))).await;
-
         if let Some(task) = self.tasks.read().await.get(task_id) {
             let _ = task.delivery_flags.send((notify, wake));
         }
+
+        Self::write_status_file(&status_path, &status, Some(Arc::clone(&_status_guard))).await;
 
         Ok(Some(status))
     }
@@ -1196,26 +1201,27 @@ impl BackgroundTaskManager {
                 &mut final_status,
                 terminal_event_record(event_status, event_exit_code, event_error.as_deref()),
             );
-            Self::write_status_file(
-                &task.status_path,
-                &final_status,
-                Some(Arc::clone(&_status_guard)),
-            )
-            .await;
             let output_path = self.output_path_for(&final_status.task_id);
-            Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
-                task_id: final_status.task_id,
-                tool_name: final_status.tool_name,
-                display_name: final_status.display_name,
-                session_id: final_status.session_id,
-                status: final_status.status,
+            let completion = BackgroundTaskCompleted {
+                task_id: final_status.task_id.clone(),
+                tool_name: final_status.tool_name.clone(),
+                display_name: final_status.display_name.clone(),
+                session_id: final_status.session_id.clone(),
+                status: final_status.status.clone(),
                 exit_code: final_status.exit_code,
                 output_preview: "Cancelled by user".to_string(),
                 output_file: output_path,
                 duration_secs: final_status.duration_secs.unwrap_or_default(),
                 notify: notify_flag,
                 wake: wake_flag,
-            }));
+            };
+            Self::write_status_file_with_completion(
+                &task.status_path,
+                &final_status,
+                Some(Arc::clone(&_status_guard)),
+                Some(completion),
+            )
+            .await;
 
             Ok(true)
         } else {
@@ -1266,21 +1272,27 @@ impl BackgroundTaskManager {
                 &mut status,
                 terminal_event_record(event_status, event_exit_code, event_error.as_deref()),
             );
-            Self::write_status_file(&status_path, &status, Some(Arc::clone(&_status_guard))).await;
             let output_path = self.output_path_for(&status.task_id);
-            Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
-                task_id: status.task_id,
-                tool_name: status.tool_name,
-                display_name: status.display_name,
-                session_id: status.session_id,
-                status: status.status,
+            let completion = BackgroundTaskCompleted {
+                task_id: status.task_id.clone(),
+                tool_name: status.tool_name.clone(),
+                display_name: status.display_name.clone(),
+                session_id: status.session_id.clone(),
+                status: status.status.clone(),
                 exit_code: status.exit_code,
                 output_preview: "Cancelled by user".to_string(),
                 output_file: output_path,
                 duration_secs: status.duration_secs.unwrap_or_default(),
                 notify: status.notify,
                 wake: status.wake,
-            }));
+            };
+            Self::write_status_file_with_completion(
+                &status_path,
+                &status,
+                Some(Arc::clone(&_status_guard)),
+                Some(completion),
+            )
+            .await;
             Ok(true)
         }
     }
