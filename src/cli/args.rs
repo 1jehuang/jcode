@@ -9,7 +9,7 @@ mod cloud_runtime;
 mod google;
 mod mcp;
 pub(crate) use cloud_ephemeral::CloudEphemeralCommand;
-pub(crate) use cloud_runtime::{CloudMoveTarget, CloudRuntimeCommand};
+pub(crate) use cloud_runtime::{CloudMachineAction, CloudMoveTarget, CloudRuntimeCommand};
 #[allow(unused_imports)]
 pub(crate) use google::{GoogleAccessTierArg, GoogleLoginArgs};
 pub(crate) use mcp::McpCommand;
@@ -37,6 +37,14 @@ pub(crate) struct Args {
     /// Initial provider to use (jcode, claude, openai, openai-api, openrouter, azure, opencode, opencode-go, zai, 302ai, baseten, conifer, cortecs, comtegra, deepseek, fpt, firmware, huggingface, moonshotai, nebius, scaleway, stackit, groq, mistral, perplexity, togetherai, deepinfra, xai, grok-build, nvidia-nim, lmstudio, ollama, chutes, cerebras, alibaba-coding-plan, openai-compatible, cursor, copilot, gemini, antigravity, google, or auto-detect). Interactive sessions can switch providers with /model.
     #[arg(short, long, default_value = "auto", global = true)]
     pub(crate) provider: ProviderChoice,
+
+    /// Pin this window to a saved Claude/OpenAI account; repeat once per provider
+    #[arg(
+        long = "account",
+        id = "startup_accounts",
+        value_name = "LABEL_OR_EMAIL"
+    )]
+    pub(crate) startup_accounts: Vec<String>,
 
     /// Working directory for the local client process
     #[arg(short = 'C', long, global = true)]
@@ -1166,16 +1174,6 @@ pub(crate) enum CloudCommand {
         #[arg(long)]
         epoch: u64,
     },
-}
-
-#[derive(clap::ValueEnum, Debug, Clone, Copy)]
-pub(crate) enum CloudMachineAction {
-    Status,
-    Wake,
-    Stop,
-    /// Internal: prepare local managed SSH credentials without contacting cloud.
-    #[value(hide = true)]
-    PrepareSsh,
 }
 
 mod cloud_sessions;

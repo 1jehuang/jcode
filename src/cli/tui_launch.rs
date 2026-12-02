@@ -2,6 +2,9 @@
 
 use anyhow::{Context, Result};
 
+#[path = "terminal_account_client.rs"]
+mod account_client;
+
 const MAX_INTERACTIVE_SWARM_REPLAY_PANES: usize = 16;
 use std::io::{self, Write};
 use std::process::Command as ProcessCommand;
@@ -18,7 +21,14 @@ use super::terminal::{
 
 pub(crate) use crate::session_launch::resumed_window_title;
 
-pub async fn run_client() -> Result<()> {
+pub async fn run_client(
+    accounts: Vec<String>,
+    model: Option<String>,
+    resume: Option<String>,
+) -> Result<()> {
+    if !accounts.is_empty() {
+        return account_client::run(accounts, model, resume).await;
+    }
     let mut client = server::Client::connect().await?;
 
     if !client.ping().await? {
@@ -144,6 +154,7 @@ pub struct TuiLaunchOptions {
     pub onboarding_sim: bool,
     pub update_sim: bool,
     pub initial_model_spec: Option<String>,
+    pub startup_accounts: Vec<String>,
 }
 
 pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
@@ -156,6 +167,7 @@ pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
         onboarding_sim,
         update_sim,
         initial_model_spec,
+        startup_accounts,
     } = options;
     startup_profile::mark("tui_client_enter");
     let (terminal, tui_runtime) = init_tui_runtime()?;
@@ -216,6 +228,7 @@ pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
     if let Some(model_spec) = initial_model_spec {
         app.set_initial_model_spec(model_spec);
     }
+    app.set_startup_accounts(startup_accounts);
     if should_show_server_spawning(server_spawning).await {
         app.set_server_spawning();
     }

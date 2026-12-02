@@ -39,29 +39,12 @@ fn optional_env(key: &str) -> Option<String> {
 pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     arm_debug_client_parent_death_signal();
     if args.ssh.is_some() {
+        super::startup_accounts::validate(&args)?;
         // A remote session ID and working directory belong to the remote host.
         // Do not run local resume lookup, provider bootstrap, or self-dev setup.
         return super::ssh::run(args).await;
     }
-    let startup_pins = if let Some(Command::Run { accounts, .. }) = &args.command {
-        anyhow::ensure!(
-            accounts.is_empty() || !args.serverless,
-            "run --account selects local saved accounts and cannot be used with --serverless"
-        );
-        anyhow::ensure!(
-            accounts.is_empty() || args.resume.as_deref() != Some(""),
-            "run --account requires a concrete --resume session ID, not the session picker"
-        );
-        let pins = auth::account_selectors::resolve(accounts)?;
-        args.model = args
-            .model
-            .as_deref()
-            .map(|model| auth::account_selectors::capture_model(model, &pins))
-            .transpose()?;
-        pins
-    } else {
-        std::collections::BTreeMap::new()
-    };
+    let startup_pins = super::startup_accounts::prepare(&mut args)?;
     // Import is a narrow stdin-only credential operation. Do not trigger config
     // migrations, provider discovery, or unrelated credential imports first.
     if let Some(Command::Auth(AuthCommand::Import { json, .. })) = &args.command {
@@ -81,7 +64,11 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     if args.resume.as_deref() == Some("") {
         return tui_launch::list_sessions();
     }
-    resolve_resume_arg(&mut args)?;
+    if args.startup_accounts.is_empty()
+        || matches!(args.command, Some(Command::Run { .. } | Command::Repl))
+    {
+        resolve_resume_arg(&mut args)?;
+    }
 
     // One-time config migration: users whose config.toml still carries the old
     // baked-in `swarm_spawn_mode = "visible"` default get flipped to the
@@ -191,7 +178,12 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             .await?;
         }
         Some(Command::Connect) => {
-            tui_launch::run_client().await?;
+            let model = client_initial_model_spec(
+                &args.provider,
+                args.model.as_deref(),
+                args.provider_profile.as_deref(),
+            );
+            tui_launch::run_client(args.startup_accounts, model, args.resume).await?;
         }
         #[cfg(unix)]
         Some(Command::ApiBridge { api_socket, stdio }) => {
@@ -400,10 +392,32 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         },
         Some(Command::Mobile { action }) => account::run_mobile(action).await?,
         Some(Command::Repl) => {
-            let (provider, registry) =
+            let (provider, registry) = if startup_pins.is_empty() {
                 provider_init::init_provider_and_registry(&args.provider, args.model.as_deref())
-                    .await?;
+                    .await?
+            } else {
+                let provider = provider_init::init_provider_for_run(
+                    &args.provider,
+                    args.model.as_deref(),
+                    true,
+                    &startup_pins,
+                )
+                .await?;
+                let registry = crate::tool::Registry::new(provider.clone()).await;
+                (provider, registry)
+            };
             let mut agent = agent::Agent::new(provider, registry);
+            let restored = args
+                .resume
+                .as_deref()
+                .filter(|_| !startup_pins.is_empty())
+                .map_or(Ok(()), |session| agent.restore_session(session).map(|_| ()));
+            if let Err(error) = restored.and_then(|()| {
+                agent.apply_startup_account_pins(&startup_pins, args.model.as_deref())
+            }) {
+                agent.mark_closed();
+                return Err(error);
+            }
             agent.repl().await?;
         }
         Some(Command::Update {
@@ -992,7 +1006,9 @@ async fn run_default_command(args: Args) -> Result<()> {
             ));
         }
 
-        maybe_prompt_server_bootstrap_login(&args.provider).await?;
+        if args.startup_accounts.is_empty() {
+            maybe_prompt_server_bootstrap_login(&args.provider).await?;
+        }
         spawn_server(
             &args.provider,
             args.model.as_deref(),
@@ -1014,6 +1030,7 @@ async fn run_default_command(args: Args) -> Result<()> {
         onboarding_sim: args.onboarding_sim,
         update_sim: args.update_sim,
         initial_model_spec,
+        startup_accounts: args.startup_accounts,
     })
     .await?;
 

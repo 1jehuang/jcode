@@ -102,9 +102,11 @@ mod deferred_operations;
 use deferred_operations::{
     apply_auth_route_to_agent, apply_auth_runtime_model_to_agent, auth_refresh_targets,
     log_provider_control_completed, log_provider_control_deferred,
-    log_provider_control_lock_acquired, spawn_deferred_agent_mutation,
-    spawn_deferred_auth_refreshes, spawn_deferred_provider_operation,
+    log_provider_control_lock_acquired, spawn_deferred_auth_refreshes,
+    spawn_deferred_provider_operation,
 };
+
+pub(super) use deferred_operations::spawn_deferred_agent_mutation;
 
 fn send_model_changed_result(
     id: u64,

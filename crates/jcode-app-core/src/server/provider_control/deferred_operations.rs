@@ -62,7 +62,7 @@ pub(super) async fn ordered_agent_lock(
     }
 }
 
-pub(super) async fn spawn_deferred_agent_mutation<F>(
+pub(in crate::server) async fn spawn_deferred_agent_mutation<F>(
     operation: &'static str,
     id: u64,
     agent: Arc<Mutex<Agent>>,

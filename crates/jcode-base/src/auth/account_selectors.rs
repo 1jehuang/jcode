@@ -4,6 +4,17 @@ use anyhow::{Context, Result};
 use jcode_provider_core::{AccountPin, AccountProviderKind as Kind};
 use std::collections::BTreeMap;
 
+/// Metadata-only bootstrap correlation; selectors are resolved by the runtime host.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartupAccountRequest {
+    pub attempt: String,
+    pub client_instance_id: String,
+    pub target_session_id: Option<String>,
+    pub selectors: Vec<String>,
+    pub model: Option<String>,
+}
+
 /// Capture identity before startup waits; a later rename may update its label.
 pub fn resolve(values: &[String]) -> Result<BTreeMap<String, AccountPin>> {
     if values.is_empty() {

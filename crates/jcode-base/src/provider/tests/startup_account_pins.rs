@@ -264,3 +264,38 @@ fn explicit_startup_pin_is_not_replaced_by_the_fresh_session_pool() {
     assert_eq!(provider.credential_mode(), CredentialMode::Auto);
     assert_eq!(auth::account_pool::AccountPool::load(), pool);
 }
+
+#[test]
+fn captured_route_initializes_native_slot_after_daemon_starts_without_credentials() {
+    for kind in Kind::ALL {
+        let _home = auth::account_pins::default_tests::Home::new();
+        let runtime = enter_test_runtime();
+        let _runtime = runtime.enter();
+        let _factories = Factories::new();
+        let provider = MultiProvider::new_fast();
+        let target = if kind == Kind::Claude {
+            ActiveProvider::Claude
+        } else {
+            ActiveProvider::OpenAI
+        };
+        assert!(!provider.provider_slot_available(target));
+        let label = saved(kind, "daemon-startup-selected");
+        let pin = pin(kind, &label);
+        let model = ScopedRuntime::new(kind).model();
+        let selection = RouteSelection {
+            model: model.clone(),
+            runtime_key: if kind == Kind::Claude {
+                RuntimeKey::ClaudeOAuth
+            } else {
+                RuntimeKey::OpenAIOAuth
+            },
+            api_method: format!("{}-oauth@{}", kind.key(), label),
+            provider_label: kind.key().into(),
+            detail: String::new(),
+        };
+        provider.set_account_route(&selection, &pin).unwrap();
+        assert_eq!(provider.account_pin(kind), Some(pin));
+        assert_eq!(provider.model(), model);
+        assert_eq!(provider.credential_mode(), CredentialMode::OAuth);
+    }
+}

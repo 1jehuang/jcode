@@ -74,6 +74,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
 use super::SessionAgents;
+#[path = "account_startup.rs"]
+mod account_startup;
 type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
 const RELOAD_STARTING_GUARD_MAX_AGE: Duration = Duration::from_secs(30);
 const REQUEST_HANDLER_STALL_THRESHOLDS_MS: [u64; 3] = [2_000, 10_000, 60_000];
@@ -171,6 +173,7 @@ pub(super) async fn handle_client(
     let writer = Arc::new(Mutex::new(writer));
     let mut line = String::new();
 
+    let mut startup_capture = None;
     let mut initial_request = loop {
         line.clear();
         let n = match reader.read_line(&mut line).await {
@@ -192,6 +195,11 @@ pub(super) async fn handle_client(
 
         match decode_request(&line) {
             Ok(request) => {
+                if account_startup::is_capture(&request) {
+                    account_startup::receive(&request, &sessions, &writer, &mut startup_capture)
+                        .await?;
+                    continue;
+                }
                 if !request.is_lightweight_control_request() {
                     crate::logging::info(&format!(
                         "[TIMING] handle_client initial request read: bytes={}, handler_to_read={}ms",
@@ -251,6 +259,10 @@ pub(super) async fn handle_client(
         }
     };
 
+    let client_connection_id = id::new_id("conn");
+    let mut startup_accounts =
+        account_startup::prepare(startup_capture, &mut initial_request, &client_connection_id)
+            .await?;
     let supports_turn_identity = matches!(
         &initial_request,
         Request::Subscribe {
@@ -313,7 +325,7 @@ pub(super) async fn handle_client(
         } => crate::session::session_exists(target),
         _ => false,
     };
-    let provider = if resumes_persisted_session {
+    let provider = if resumes_persisted_session || startup_accounts.is_some() {
         provider_template.fork()
     } else {
         provider_template.fork_for_new_session()
@@ -354,7 +366,7 @@ pub(super) async fn handle_client(
             ..
         }
     );
-    if !resuming_existing_session {
+    if !resuming_existing_session && startup_accounts.is_none() {
         new_agent.prewarm_provider_idle().await;
     }
     let prewarm_ms = prewarm_start.elapsed().as_millis();
@@ -365,7 +377,6 @@ pub(super) async fn handle_client(
     ));
     let mut client_session_id = new_agent.session_id().to_string();
     let friendly_name = new_agent.session_short_name().map(|s| s.to_string());
-    let client_connection_id = id::new_id("conn");
     let connected_at = Instant::now();
     let (disconnect_tx, mut disconnect_rx) = mpsc::unbounded_channel::<()>();
 
@@ -425,6 +436,7 @@ pub(super) async fn handle_client(
     sessions
         .register_new(client_session_id.clone(), Arc::clone(&agent))
         .await?;
+    account_startup::registered(&mut startup_accounts, &client_session_id);
     crate::runtime_memory_log::emit_event(
         crate::runtime_memory_log::RuntimeMemoryLogEvent::new(
             "session_created",
@@ -1070,6 +1082,9 @@ pub(super) async fn handle_client(
             let _ = client_event_tx.send(ServerEvent::Error {
                 id: request.id(), message, retry_after_secs: None,
             });
+            continue;
+        }
+        if account_startup::apply_request(&request, &startup_accounts, &agent, &client_connection_id, &client_event_tx).await {
             continue;
         }
         let sdk_session_before_request = client_session_id.clone();
@@ -3274,6 +3289,7 @@ pub(super) async fn handle_client(
     Ok(())
     }.await;
 
+    account_startup::disconnected(&startup_accounts);
     drop(_sdk_connection_guard);
 
     super::client_disconnect_cleanup::record_transport_closed(
@@ -3443,101 +3459,13 @@ use client_processing::{
     try_available_models_snapshot,
 };
 
-/// Process a message and stream events (mpsc channel - per-client)
+#[path = "client_turn_execution.rs"]
+mod turn_execution;
 #[cfg(test)]
-pub(super) async fn process_message_streaming_mpsc(
-    agent: Arc<Mutex<Agent>>,
-    content: &str,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    event_tx: tokio::sync::mpsc::UnboundedSender<ServerEvent>,
-) -> Result<()> {
-    let mut agent = agent.lock().await;
-    process_locked_message_streaming_mpsc(&mut agent, content, images, system_reminder, event_tx)
-        .await
-}
-
-/// Same as [`process_message_streaming_mpsc`] for a caller that already holds
-/// the agent lock (e.g. a wake turn that reserved the idle agent up front, see
-/// #1152).
-#[cfg(test)]
-pub(super) async fn process_locked_message_streaming_mpsc(
-    agent: &mut Agent,
-    content: &str,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    event_tx: tokio::sync::mpsc::UnboundedSender<ServerEvent>,
-) -> Result<()> {
-    let lease = agent.claim_server_turn()?;
-    process_reserved_message_streaming_mpsc(
-        agent,
-        &lease,
-        content,
-        images,
-        system_reminder,
-        event_tx,
-    )
-    .await
-}
-
-/// Execute only with this runtime's non-cloneable turn reservation.
-pub(super) async fn process_reserved_message_streaming_mpsc(
-    agent: &mut Agent,
-    lease: &crate::agent::TurnLease,
-    content: &str,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    event_tx: mpsc::UnboundedSender<ServerEvent>,
-) -> Result<()> {
-    process_reserved_message_with_role(
-        agent,
-        lease,
-        content,
-        images,
-        system_reminder,
-        event_tx,
-        None,
-    )
-    .await
-}
-
-pub(super) async fn process_reserved_message_with_role(
-    agent: &mut Agent,
-    lease: &crate::agent::TurnLease,
-    content: &str,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    event_tx: mpsc::UnboundedSender<ServerEvent>,
-    display_role: Option<crate::session::StoredDisplayRole>,
-) -> Result<()> {
-    agent.validate_server_turn(lease)?;
-    let session_id = agent.session_id().to_string();
-    let result = agent
-        .run_reserved_streaming_mpsc(
-            lease,
-            content,
-            images,
-            system_reminder,
-            event_tx,
-            display_role,
-        )
-        .await;
-    if result.is_ok() {
-        crate::runtime_memory_log::emit_event(
-            crate::runtime_memory_log::RuntimeMemoryLogEvent::new(
-                "turn_completed",
-                "message_turn_finished",
-            )
-            .with_session_id(session_id)
-            .force_attribution(),
-        );
-        crate::process_memory::release_retained_heap_debounced(
-            "server_turn_completed",
-            std::time::Duration::from_secs(30),
-        );
-    }
-    result
-}
+pub(super) use turn_execution::process_message_streaming_mpsc;
+pub(super) use turn_execution::{
+    process_reserved_message_streaming_mpsc, process_reserved_message_with_role,
+};
 
 #[cfg(test)]
 #[path = "client_lifecycle_tests.rs"]

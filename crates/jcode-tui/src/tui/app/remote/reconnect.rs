@@ -494,13 +494,14 @@ pub(in crate::tui::app) async fn connect_with_retry(
         session_to_resume.and_then(|session_id| app.take_history_base_for_subscribe(session_id));
     let client_instance_id = app.remote_client_instance_id.clone();
     let allow_session_takeover = should_allow_reconnect_takeover(app, state, session_to_resume);
-    let connect = RemoteConnection::connect_with_session(
+    let connect = RemoteConnection::connect_with_startup(
         session_to_resume,
         Some(client_instance_id.as_str()),
         client_has_local_history,
         history_base,
         allow_session_takeover,
         remote_working_dir,
+        app.pending_startup_accounts.clone(),
     );
     crate::logging::info(&format!(
         "Remote reconnect attempt: resume={:?}, reconnect_attempts={}, client_instance_id={}, local_history={}, allow_takeover={}",
@@ -527,6 +528,14 @@ pub(in crate::tui::app) async fn connect_with_retry(
         }
     } {
         Ok(remote) => {
+            if app.pending_startup_accounts.take().is_some() {
+                let session = remote
+                    .session_id()
+                    .ok_or_else(|| anyhow::anyhow!("Startup account connection has no session"))?
+                    .to_string();
+                app.remote_session_id = Some(session.clone());
+                app.resume_session_id = Some(session);
+            }
             // Request IDs are scoped to a connection. Old acknowledgements cannot
             // arrive on this new socket and must not swallow a new turn's Done.
             app.usage_reset.invalidate_requests.clear();
@@ -547,6 +556,9 @@ pub(in crate::tui::app) async fn connect_with_retry(
             Ok(ConnectOutcome::Connected(remote))
         }
         Err(e) => {
+            if crate::tui::backend::StartupAccounts::is_rejected(&e) {
+                return Err(e);
+            }
             if state.reconnect_attempts == 0 && !app.server_spawning {
                 if let Some(host) = crate::tui::ssh_remote_host() {
                     return Err(anyhow::anyhow!(

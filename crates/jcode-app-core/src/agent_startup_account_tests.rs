@@ -314,3 +314,39 @@ fn startup_refuses_to_continue_when_captured_pins_cannot_be_saved() {
     std::fs::remove_dir(&path).unwrap();
     agent.mark_closed();
 }
+
+#[tokio::test]
+async fn startup_origin_observer_sees_successful_user_choices_while_agent_is_locked() {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let _env = AccountTestEnv::new(sandbox.root());
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        provider(Kind::Claude, true),
+        Registry::empty(),
+    )));
+    let mut held = agent.lock().await;
+    let observer = held.server_turn_observer();
+    let generation = observer.runtime_generation().to_owned();
+    let turn = observer.snapshot();
+    assert_eq!(observer.user_choice_revision(), 0);
+    held.set_model_from_auth("claude-api:auth-choice").unwrap();
+    assert_eq!(observer.user_choice_revision(), 0);
+    held.set_model("claude-api:manual-choice").unwrap();
+    let read = observer.clone();
+    assert_eq!(
+        std::thread::spawn(move || read.user_choice_revision())
+            .join()
+            .unwrap(),
+        1
+    );
+    held.set_model_from_auth("claude-api:later-auth-choice")
+        .unwrap();
+    assert_eq!(observer.user_choice_revision(), 1);
+    assert_eq!(observer.runtime_generation(), generation);
+    assert_eq!(observer.snapshot(), turn);
+    let removed = save_window_account(Kind::Claude, "observer-removed", "removed-grant");
+    let pins = [("claude".into(), saved_pin(Kind::Claude, &removed))].into();
+    crate::auth::claude::remove_account(&removed).unwrap();
+    assert!(held.apply_startup_account_pins(&pins, None).is_err());
+    assert_eq!(observer.user_choice_revision(), 1);
+    held.mark_closed();
+}

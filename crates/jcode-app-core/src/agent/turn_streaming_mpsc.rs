@@ -1341,7 +1341,7 @@ impl Agent {
                     model_at_request_start, model_after_stream
                 ));
                 self.session.model = Some(self.provider_model());
-                self.provider_runtime_state.apply(
+                self.apply_provider_state_event(
                     crate::provider::ProviderStateEvent::RuntimeModelObserved {
                         model: model_after_stream.clone(),
                     },

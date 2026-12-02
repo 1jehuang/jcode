@@ -1378,6 +1378,7 @@ pub struct App {
     /// CLI-requested `--provider`/`--model` spec to apply once after connecting
     /// to an already-running shared server.
     pending_initial_model_spec: Option<String>,
+    pending_startup_accounts: Option<Arc<crate::tui::backend::StartupAccounts>>,
     pending_startup_transcript: Option<std::sync::mpsc::Receiver<StartupTranscript>>,
     /// Fingerprint of the locally rendered startup transcript, delivered by
     /// the startup transcript thread before display conversion so the

@@ -295,6 +295,16 @@ impl App {
         self.pending_initial_model_spec = Some(model_spec);
     }
 
+    pub fn set_startup_accounts(&mut self, selectors: Vec<String>) {
+        if !selectors.is_empty() {
+            self.pending_startup_accounts =
+                Some(Arc::new(crate::tui::backend::StartupAccounts::new(
+                    selectors,
+                    self.pending_initial_model_spec.take(),
+                )));
+        }
+    }
+
     pub(in crate::tui::app) fn take_pending_initial_model_spec(&mut self) -> Option<String> {
         self.pending_initial_model_spec.take()
     }

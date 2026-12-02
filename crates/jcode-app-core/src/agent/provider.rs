@@ -136,11 +136,10 @@ impl Agent {
                 crate::provider::ProviderModelSelectionSource::User,
             )?;
         } else if changed {
-            self.provider_runtime_state
-                .apply(crate::provider::ProviderStateEvent::selected_model(
-                    crate::provider::ProviderModelSelectionSource::User,
-                    self.provider.model(),
-                ));
+            self.apply_provider_state_event(crate::provider::ProviderStateEvent::selected_model(
+                crate::provider::ProviderModelSelectionSource::User,
+                self.provider.model(),
+            ));
             self.refresh_compaction_budget();
         }
         self.session
@@ -437,11 +436,10 @@ impl Agent {
         if changed {
             self.provider_session_id = None;
             self.session.provider_session_id = None;
-            self.provider_runtime_state
-                .apply(crate::provider::ProviderStateEvent::selected_model(
-                    crate::provider::ProviderModelSelectionSource::User,
-                    self.provider.model(),
-                ));
+            self.apply_provider_state_event(crate::provider::ProviderStateEvent::selected_model(
+                crate::provider::ProviderModelSelectionSource::User,
+                self.provider.model(),
+            ));
             self.refresh_compaction_budget();
         }
         let warning = match self.session.save() {
@@ -519,7 +517,7 @@ impl Agent {
             &mut self.session,
         );
         let event = crate::provider::ProviderStateEvent::selected_model(source, resolved_model);
-        self.provider_runtime_state.apply(event);
+        self.apply_provider_state_event(event);
         self.refresh_compaction_budget();
         self.persist_session_best_effort("route selection");
         self.log_env_snapshot("set_route_selection");
@@ -574,11 +572,24 @@ impl Agent {
             &mut self.session,
         );
         let event = crate::provider::ProviderStateEvent::selected_model(source, resolved_model);
-        self.provider_runtime_state.apply(event);
+        self.apply_provider_state_event(event);
         self.refresh_compaction_budget();
         self.persist_session_best_effort("model selection");
         self.log_env_snapshot("set_model");
         Ok(())
+    }
+
+    pub(super) fn apply_provider_state_event(
+        &mut self,
+        event: crate::provider::ProviderStateEvent,
+    ) {
+        if matches!(
+            event,
+            crate::provider::ProviderStateEvent::UserSelectedModel { .. }
+        ) {
+            self.turn_ownership.note_user_choice();
+        }
+        self.provider_runtime_state.apply(event);
     }
 
     pub(crate) fn provider_model_selection_generation(&self) -> u64 {
@@ -658,7 +669,7 @@ impl Agent {
                 crate::provider::ProviderModelSelectionSource::User,
                 new_model,
             );
-            self.provider_runtime_state.apply(event);
+            self.apply_provider_state_event(event);
             self.refresh_compaction_budget();
         }
         // Keep the side-table in sync (see `restore_reasoning_effort_from_session`).

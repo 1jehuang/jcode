@@ -221,7 +221,9 @@ pub(crate) async fn run_self_dev(should_build: bool, mut args: Args) -> Result<(
     }
 
     if !server_running {
-        super::dispatch::maybe_prompt_server_bootstrap_login(&ProviderChoice::Auto).await?;
+        if args.startup_accounts.is_empty() {
+            super::dispatch::maybe_prompt_server_bootstrap_login(&ProviderChoice::Auto).await?;
+        }
         super::dispatch::spawn_server(&ProviderChoice::Auto, None, None).await?;
     }
 
@@ -234,6 +236,7 @@ pub(crate) async fn run_self_dev(should_build: bool, mut args: Args) -> Result<(
     super::tui_launch::run_tui_client(super::tui_launch::TuiLaunchOptions {
         resume_session: Some(session_id),
         server_spawning: !server_running,
+        startup_accounts: args.startup_accounts.clone(),
         ..Default::default()
     })
     .await

@@ -120,6 +120,13 @@ impl RemoteConnection {
     /// protocol line" warnings, the real `History` was discarded, and the
     /// session stayed stuck on "loading session…" until a manual `/restart`.
     pub async fn next_event(&mut self) -> RemoteRead {
+        if let Some(event) = self.deferred_events.pop_front() {
+            return RemoteRead::Event(event);
+        }
+        self.next_wire_event().await
+    }
+
+    pub(super) async fn next_wire_event(&mut self) -> RemoteRead {
         let mut stray_lines = 0usize;
         loop {
             // Serve any complete line already buffered before touching the
@@ -187,6 +194,17 @@ impl RemoteConnection {
 }
 
 impl RemoteConnection {
+    pub(super) fn remember_control_done(&self, id: u64) {
+        let mut ids = self
+            .control_done_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if ids.len() >= 256 {
+            ids.pop_front();
+        }
+        ids.push_back(id);
+    }
+
     pub(super) async fn send_request_with_interrupt_trigger(
         &self,
         request: Request,
@@ -202,14 +220,7 @@ impl RemoteConnection {
             _ => None,
         };
         if let Some(id) = control_id {
-            let mut ids = self
-                .control_done_ids
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if ids.len() >= 256 {
-                ids.pop_front();
-            }
-            ids.push_back(id);
+            self.remember_control_done(id);
         }
         let json = serde_json::to_string(&request)? + "\n";
         let interrupt_log = self.interrupt_request_log_fields(&request, interrupt_trigger);

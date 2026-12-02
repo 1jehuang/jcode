@@ -317,3 +317,97 @@ fn local_run_accounts_reject_serverless_and_resume_picker_before_auth_reads() {
         assert!(!root.join("openai-auth.json").exists());
     }
 }
+
+#[test]
+fn cli_startup_choices_override_one_family_and_capture_repl_identity_before_waits() {
+    use clap::Parser;
+    let _home = Home::new();
+    let claude = save(Kind::Claude, "cli-claude");
+    let first = save(Kind::OpenAi, "cli-first");
+    let second = save(Kind::OpenAi, "cli-second");
+    let mut args = crate::cli::args::Args::try_parse_from([
+        "jcode",
+        "--account",
+        &claude,
+        "--account",
+        &first,
+        "--model",
+        &format!("openai-oauth@{second}:future-cli-model"),
+        "run",
+        "--account",
+        &second,
+        "hello",
+    ])
+    .unwrap();
+    let pins = crate::cli::startup_accounts::prepare(&mut args).unwrap();
+    assert_eq!(pins["claude"], pin(Kind::Claude, &claude));
+    assert_eq!(pins["openai"], pin(Kind::OpenAi, &second));
+    assert_eq!(args.model.as_deref(), Some("openai-oauth:future-cli-model"));
+    let mut repl =
+        crate::cli::args::Args::try_parse_from(["jcode", "--account", &second, "repl"]).unwrap();
+    let captured = crate::cli::startup_accounts::prepare(&mut repl).unwrap();
+    crate::auth::account_pins::rename_saved_account("openai", &second, "cli-renamed").unwrap();
+    save(Kind::OpenAi, &second);
+    assert_eq!(
+        crate::auth::account_selectors::normalize(&captured).unwrap()["openai"].label,
+        "cli-renamed"
+    );
+    for argv in [
+        vec![
+            "jcode",
+            "--account",
+            &first,
+            "--account",
+            &second,
+            "run",
+            "hello",
+        ],
+        vec![
+            "jcode",
+            "run",
+            "--account",
+            &first,
+            "--account",
+            &second,
+            "hello",
+        ],
+    ] {
+        let mut args = crate::cli::args::Args::try_parse_from(argv).unwrap();
+        assert!(crate::cli::startup_accounts::prepare(&mut args).is_err());
+    }
+}
+
+#[test]
+fn daemon_startup_selectors_never_read_local_auth_and_unsupported_commands_reject_first() {
+    use clap::Parser;
+    let _home = Home::new();
+    let path = crate::storage::jcode_dir().unwrap().join("auth.json");
+    std::fs::write(&path, "malformed-laptop-auth").unwrap();
+    for suffix in [
+        vec![],
+        vec!["self-dev"],
+        vec!["connect"],
+        vec!["--ssh", "private-host"],
+    ] {
+        let mut argv = vec!["jcode", "--account", "host-only-account"];
+        argv.extend(suffix);
+        let mut args = crate::cli::args::Args::try_parse_from(argv).unwrap();
+        assert!(
+            crate::cli::startup_accounts::prepare(&mut args)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(args.startup_accounts, ["host-only-account"]);
+    }
+    for suffix in [vec!["serve"], vec!["--serverless"], vec!["--resume", ""]] {
+        let mut argv = vec!["jcode", "--account", "host-only-account"];
+        argv.extend(suffix);
+        let mut args = crate::cli::args::Args::try_parse_from(argv).unwrap();
+        let error = crate::cli::startup_accounts::prepare(&mut args).unwrap_err();
+        assert!(!format!("{error:#}").contains("malformed-laptop-auth"));
+    }
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "malformed-laptop-auth"
+    );
+}

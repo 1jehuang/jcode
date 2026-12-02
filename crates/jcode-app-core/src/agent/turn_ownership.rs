@@ -7,6 +7,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 struct TurnState {
     latest: u64,
     active: Option<TurnIdentity>,
+    user_choices: u64,
 }
 
 /// Read-only runtime identity snapshot, available while the Agent is locked.
@@ -19,6 +20,14 @@ pub(crate) struct TurnObserver {
 impl TurnObserver {
     pub(crate) fn runtime_generation(&self) -> &str {
         &self.generation
+    }
+
+    /// Window choices remain observable while a model turn owns the Agent.
+    pub(crate) fn user_choice_revision(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .user_choices
     }
 
     pub(crate) fn snapshot(&self) -> (u64, Option<TurnIdentity>) {
@@ -121,6 +130,15 @@ impl TurnLease {
 impl TurnOwnership {
     pub(super) fn observer(&self) -> TurnObserver {
         self.observer.clone()
+    }
+
+    pub(super) fn note_user_choice(&self) {
+        let mut state = self
+            .observer
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.user_choices = state.user_choices.saturating_add(1);
     }
 
     pub(super) fn claim_mutation(&self) -> anyhow::Result<RuntimeMutationLease> {

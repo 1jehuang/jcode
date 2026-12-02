@@ -83,5 +83,7 @@ fn run_account_selectors_are_repeatable_without_stealing_login_account() {
     assert!(
         matches!(login.command, Some(Command::Login { account: Some(account), .. }) if account == "new-label")
     );
-    assert!(Args::try_parse_from(["jcode", "--account", "work"]).is_err());
+    let headed = Args::try_parse_from(["jcode", "--account", "work"]).unwrap();
+    assert_eq!(headed.startup_accounts, ["work"]);
+    assert!(headed.command.is_none());
 }
