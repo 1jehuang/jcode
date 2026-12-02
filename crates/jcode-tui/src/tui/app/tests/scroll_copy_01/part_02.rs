@@ -449,7 +449,7 @@ fn test_remote_prompt_jump_ctrl_esc_fallback_on_macos() {
 }
 
 #[test]
-fn test_remote_escape_interrupt_disables_auto_poke_while_processing() {
+fn test_remote_escape_interrupt_pauses_auto_poke_while_processing() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
@@ -457,6 +457,7 @@ fn test_remote_escape_interrupt_disables_auto_poke_while_processing() {
 
     app.is_processing = true;
     app.auto_poke_incomplete_todos = true;
+    app.auto_poke_default_on = true;
     app.queued_messages
         .push(super::commands::build_poke_message(&[
             crate::todo::TodoItem {
@@ -484,10 +485,11 @@ fn test_remote_escape_interrupt_disables_auto_poke_while_processing() {
         .unwrap();
 
     assert!(!app.auto_poke_incomplete_todos);
+    assert!(!app.auto_poke_default_on);
     assert!(app.queued_messages.is_empty());
     assert_eq!(
         app.status_notice(),
-        Some("Interrupting... Auto-poke OFF".to_string())
+        Some("Interrupting... Auto-poke paused".to_string())
     );
 }
 

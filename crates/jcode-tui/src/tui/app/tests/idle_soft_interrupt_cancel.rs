@@ -521,3 +521,62 @@ fn soft_interrupt_clear_ack_excludes_a_draft_recalled_before_a_new_send() {
         );
     });
 }
+
+#[test]
+fn soft_interrupt_recovery_preserves_image_payload_order_and_markers() {
+    use crate::protocol::ServerEvent;
+    use remote::queue_recovery::SoftInterruptRecovery;
+    with_temp_jcode_home(|| {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        for clear_all in [false, true] {
+            let mut app = create_test_app();
+            app.is_remote = true;
+            let mut remote = crate::tui::backend::RemoteConnection::dummy();
+            let image = |data: &str| ("image/png".to_string(), data.to_string());
+            app.queued_messages = vec!["[image 1] later".into()];
+            app.queued_images = vec![image("later")];
+            app.track_pending_soft_interrupt_with_images(
+                41,
+                "[image 1] first".into(),
+                vec![image("first")],
+            );
+            app.track_pending_soft_interrupt_with_images(
+                42,
+                "[image 1] second".into(),
+                vec![image("second")],
+            );
+            if clear_all {
+                app.soft_interrupt_recovery =
+                    Some(SoftInterruptRecovery::ClearAll(99, Instant::now(), 2));
+                app.handle_server_event(ServerEvent::Ack { id: 99 }, &mut remote);
+            } else {
+                app.soft_interrupt_recovery = Some(SoftInterruptRecovery::ById(99, Instant::now()));
+                app.handle_server_event(
+                    ServerEvent::SoftInterruptsCancelled {
+                        id: 99,
+                        cancelled: vec![
+                            crate::tui::backend::soft_interrupt_client_id(42),
+                            crate::tui::backend::soft_interrupt_client_id(41),
+                        ],
+                        not_queued: vec![],
+                    },
+                    &mut remote,
+                );
+            }
+            assert_eq!(
+                app.queued_messages,
+                ["[image 1] first", "[image 2] second", "[image 3] later"],
+                "clear_all={clear_all}"
+            );
+            assert_eq!(
+                app.queued_images,
+                [image("first"), image("second"), image("later")]
+            );
+            assert!(app.pending_soft_interrupts.is_empty());
+            assert!(app.pending_soft_interrupt_images.is_empty());
+            assert!(app.pending_soft_interrupt_requests.is_empty());
+            assert!(app.sent_soft_interrupts.is_empty());
+        }
+    });
+}

@@ -34,6 +34,15 @@ impl App {
         request_id: u64,
         content: String,
     ) {
+        self.track_pending_soft_interrupt_with_images(request_id, content, Vec::new());
+    }
+
+    pub(in crate::tui::app) fn track_pending_soft_interrupt_with_images(
+        &mut self,
+        request_id: u64,
+        content: String,
+        images: Vec<(String, String)>,
+    ) {
         let content_bytes = content.len();
         let content_chars = content.chars().count();
         if self.pending_soft_interrupts.is_empty() {
@@ -43,6 +52,11 @@ impl App {
             {
                 *covered = 0;
             }
+            self.pending_soft_interrupt_images.clear();
+        }
+        if !images.is_empty() {
+            self.pending_soft_interrupt_images
+                .push((content.clone(), images));
         }
         self.sent_soft_interrupts
             .push((request_id, content.clone()));
@@ -65,11 +79,14 @@ impl App {
         {
             let mut recovered = Vec::new();
             for _ in 0..covered.min(self.pending_soft_interrupts.len()) {
-                recovered.push(self.remove_pending_soft_interrupt(0));
+                let content = self.remove_pending_soft_interrupt(0);
+                let images = self.take_pending_soft_interrupt_images(&content);
+                recovered.push((content, images));
             }
             self.soft_interrupt_recovery = None;
-            recovered.append(&mut self.queued_messages);
-            self.queued_messages = recovered;
+            for (content, images) in recovered.into_iter().rev() {
+                prepend_queued_payload(self, content, images);
+            }
             self.set_status_notice("Recovered queued interleave after turn finished");
             return true;
         }
@@ -106,6 +123,7 @@ impl App {
             self.pending_soft_interrupts.len()
         ));
         self.pending_soft_interrupts.clear();
+        self.pending_soft_interrupt_images.clear();
         self.pending_soft_interrupt_requests.clear();
         self.sent_soft_interrupts.clear();
         self.soft_interrupt_recovery = None;
@@ -230,8 +248,9 @@ impl App {
                 continue;
             };
             self.pending_soft_interrupts.remove(pending);
+            let images = self.take_pending_soft_interrupt_images(&content);
             if was_queued || unacked {
-                recovered.push(content);
+                recovered.push((content, images));
             } else {
                 accepted += 1;
             }
@@ -246,14 +265,27 @@ impl App {
             self.pending_soft_interrupts.len()
         ));
         if !recovered.is_empty() {
-            recovered.append(&mut self.queued_messages);
-            self.queued_messages = recovered;
+            for (content, images) in recovered.into_iter().rev() {
+                prepend_queued_payload(self, content, images);
+            }
             self.set_status_notice("Recovered queued interleave after turn finished");
         }
         true
     }
 
-    pub(super) fn mark_soft_interrupt_injected(&mut self, content: &str) {
+    fn take_pending_soft_interrupt_images(&mut self, content: &str) -> Vec<(String, String)> {
+        if let Some(index) = self
+            .pending_soft_interrupt_images
+            .iter()
+            .position(|(pending, _)| pending == content)
+        {
+            self.pending_soft_interrupt_images.remove(index).1
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(super) fn mark_soft_interrupt_injected(&mut self, content: &str) -> Vec<(String, String)> {
         crate::logging::info(&format!(
             "REMOTE_SOFT_INTERRUPT_MARK_INJECTED content_bytes={} content_chars={} pending_requests={} pending_messages={}",
             content.len(),
@@ -261,20 +293,27 @@ impl App {
             self.pending_soft_interrupt_requests.len(),
             self.pending_soft_interrupts.len()
         ));
-        if self.mark_combined_soft_interrupt_injected(content) {
-            return;
+        if let Some(images) = self.mark_combined_soft_interrupt_injected(content) {
+            return images;
         }
 
+        let mut injected_images = Vec::new();
         if let Some(index) = self
             .pending_soft_interrupts
             .iter()
             .position(|pending| pending == content)
         {
             drop(self.remove_pending_soft_interrupt(index));
+            injected_images = self.take_pending_soft_interrupt_images(content);
         }
+
+        injected_images
     }
 
-    fn mark_combined_soft_interrupt_injected(&mut self, content: &str) -> bool {
+    fn mark_combined_soft_interrupt_injected(
+        &mut self,
+        content: &str,
+    ) -> Option<Vec<(String, String)>> {
         let mut combined = String::new();
         for (index, pending) in self.pending_soft_interrupts.iter().enumerate() {
             if index > 0 {
@@ -284,10 +323,12 @@ impl App {
 
             if combined == content {
                 let count = index + 1;
+                let mut images = Vec::new();
                 for _ in 0..count {
-                    drop(self.remove_pending_soft_interrupt(0));
+                    let removed_content = self.remove_pending_soft_interrupt(0);
+                    images.extend(self.take_pending_soft_interrupt_images(&removed_content));
                 }
-                return true;
+                return Some(images);
             }
 
             if !content.starts_with(&combined) {
@@ -295,7 +336,7 @@ impl App {
             }
         }
 
-        false
+        None
     }
 }
 

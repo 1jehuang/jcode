@@ -5,6 +5,12 @@
 //!
 //! Also provides debug socket events for exposing full TUI state.
 
+#[path = "backend_poll_policy.rs"]
+mod poll_policy;
+use poll_policy::{
+    account_usage_poll_due, account_usage_poll_interval, remote_protocol_frame_exceeds_limit,
+};
+
 mod debug_events;
 #[path = "backend_screen.rs"]
 mod screen;
@@ -225,24 +231,6 @@ const ACCOUNT_USAGE_POLL: Duration = Duration::from_secs(30);
 /// clients the 30s poll alone sent the shared server a request every second.
 const ACCOUNT_USAGE_POLL_UNFOCUSED: Duration = Duration::from_secs(300);
 
-fn account_usage_poll_interval(focused: bool) -> Duration {
-    if focused {
-        ACCOUNT_USAGE_POLL
-    } else {
-        ACCOUNT_USAGE_POLL_UNFOCUSED
-    }
-}
-
-fn account_usage_poll_due(last_poll: Option<Instant>, now: Instant, interval: Duration) -> bool {
-    last_poll.is_none_or(|last| now.saturating_duration_since(last) >= interval)
-}
-
-fn remote_protocol_frame_exceeds_limit(buffered: usize, incoming: usize) -> bool {
-    buffered
-        .checked_add(incoming)
-        .is_none_or(|total| total > MAX_REMOTE_PROTOCOL_FRAME_BYTES)
-}
-
 pub(crate) trait RemoteEventState {
     fn finish_local_tools_request(&mut self, _id: u64, _accepted: bool) -> bool {
         false
@@ -404,7 +392,9 @@ impl RemoteConnection {
         let (working_dir, selfdev) = super::subscribe_metadata(remote_working_dir);
         let resume_target = resume_session
             .filter(|session_id| {
-                super::is_ssh_remote() || crate::session::session_exists(session_id)
+                super::is_ssh_remote()
+                    || crate::session::session_exists(session_id)
+                    || crate::session::has_reload_handoff(session_id)
             })
             .map(|session_id| session_id.to_string());
         conn.send_request(Request::Subscribe {
@@ -856,8 +846,13 @@ impl RemoteConnection {
         if !account_usage_poll_due(self.last_account_usage_poll, now, interval) {
             return Ok(());
         }
+        self.request_account_usage_now().await
+    }
+
+    /// Immediately request account quotas from the daemon (e.g. after `/usage`).
+    pub async fn request_account_usage_now(&mut self) -> Result<()> {
         // Throttle failed sends too, so a slow connection cannot flood retries.
-        self.last_account_usage_poll = Some(now);
+        self.last_account_usage_poll = Some(Instant::now());
         let id = self.next_request_id;
         self.next_request_id += 1;
         self.send_request(Request::AccountUsage { id }).await
