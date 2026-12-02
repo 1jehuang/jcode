@@ -7,7 +7,7 @@ fn context(root: &std::path::Path) -> TenantContext {
     TenantContext::remote(
         TenantId::remote("test-tenant").unwrap(),
         root,
-        "http://127.0.0.1:1".into(),
+        "http://127.0.0.1:1",
         SecretString::new("test-grant"),
     )
     .unwrap()
