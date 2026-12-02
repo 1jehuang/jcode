@@ -14,9 +14,8 @@ use std::path::{Path, PathBuf};
 
 /// Hard cap on persisted history entries (after dedupe, newest kept).
 pub(crate) const MAX_PERSISTED_PROMPTS: usize = 1000;
-/// Compact (dedupe + cap + rewrite) the append-only file once it exceeds this
-/// many lines.
-const COMPACT_THRESHOLD_LINES: usize = MAX_PERSISTED_PROMPTS * 2;
+/// Bound journal reads and retained recall while keeping full submitted prompts.
+const MAX_PERSISTED_BYTES: usize = 32 * 1024 * 1024;
 /// Cap on search matches kept in the overlay state.
 const MAX_SEARCH_MATCHES: usize = 50;
 
@@ -48,6 +47,9 @@ pub(super) struct PromptHistoryScope {
     sessions: std::collections::HashMap<String, Vec<String>>,
     switch_pending: bool,
     pub(super) switch_request: Option<u64>,
+    switch_target: Option<String>,
+    switch_had_history: bool,
+    history_identity_after: Option<u64>,
     pending_submissions: Vec<String>,
 }
 
@@ -74,16 +76,35 @@ pub(crate) fn load_from_path(path: &Path) -> Vec<String> {
 }
 
 fn read_history(path: &Path) -> std::io::Result<Vec<String>> {
-    let content = std::fs::read_to_string(path)?;
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let start = file
+        .metadata()?
+        .len()
+        .saturating_sub(MAX_PERSISTED_BYTES as u64);
+    let prefix = u64::from(start > 0);
+    file.seek(SeekFrom::Start(start - prefix))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_PERSISTED_BYTES as u64 + prefix)
+        .read_to_end(&mut bytes)?;
+    // Include the preceding byte so an aligned complete line is not discarded.
+    let offset = if start > 0 {
+        bytes
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(bytes.len(), |index| index + 1)
+    } else {
+        0
+    };
+    let content = std::str::from_utf8(&bytes[offset..])
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     let entries = content
         .lines()
         .filter_map(|line| serde_json::from_str::<String>(line).ok())
         .filter(|entry| !entry.trim().is_empty())
         .collect();
     let mut entries = dedupe_keep_last(entries);
-    if entries.len() > MAX_PERSISTED_PROMPTS {
-        entries.drain(..entries.len() - MAX_PERSISTED_PROMPTS);
-    }
+    cap_history(&mut entries);
     Ok(entries)
 }
 
@@ -167,35 +188,49 @@ fn append_locked<'a>(
         .open(path)?;
     for text in entries {
         let line = serde_json::to_string(text).map_err(std::io::Error::other)?;
+        if line.len() >= MAX_PERSISTED_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "prompt exceeds journal byte limit",
+            ));
+        }
+        if maybe_compact(path)? {
+            file = std::fs::OpenOptions::new().append(true).open(path)?;
+        }
         writeln!(file, "{line}")?;
     }
-    maybe_compact(path);
+    maybe_compact(path)?;
     Ok(())
 }
 
-fn maybe_compact(path: &Path) {
-    let Ok(content) = std::fs::read_to_string(path) else {
-        return;
-    };
-    if content.lines().count() <= COMPACT_THRESHOLD_LINES {
-        return;
+fn maybe_compact(path: &Path) -> std::io::Result<bool> {
+    if std::fs::metadata(path)?.len() <= MAX_PERSISTED_BYTES as u64 {
+        return Ok(false);
     }
-    let entries = load_from_path(path);
+    let entries = read_history(path)?;
     let mut out = String::new();
     for entry in &entries {
-        if let Ok(line) = serde_json::to_string(entry) {
-            out.push_str(&line);
-            out.push('\n');
-        }
+        let line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
+        out.push_str(&line);
+        out.push('\n');
     }
     let tmp = path.with_extension("jsonl.tmp");
-    if let Err(error) = std::fs::write(&tmp, out) {
-        crate::logging::warn(&format!("prompt history: compact write failed: {}", error));
-        return;
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(true)
+}
+
+fn cap_history(entries: &mut Vec<String>) {
+    entries.retain(|entry| entry.len() <= MAX_PERSISTED_BYTES);
+    let (mut bytes, mut keep) = (0, 0);
+    for entry in entries.iter().rev().take(MAX_PERSISTED_PROMPTS) {
+        if entry.len() > MAX_PERSISTED_BYTES - bytes {
+            break;
+        }
+        bytes += entry.len();
+        keep += 1;
     }
-    if let Err(error) = std::fs::rename(&tmp, path) {
-        crate::logging::warn(&format!("prompt history: compact rename failed: {}", error));
-    }
+    entries.drain(..entries.len() - keep);
 }
 
 /// Dedupe keeping the last occurrence of each entry, preserving order.
@@ -241,9 +276,7 @@ fn backfill_history(history: &[String], transcript: Vec<String>) -> Vec<String> 
             merged.push(prompt.clone());
         }
     }
-    if merged.len() > MAX_PERSISTED_PROMPTS {
-        merged.drain(..merged.len() - MAX_PERSISTED_PROMPTS);
-    }
+    cap_history(&mut merged);
     merged
 }
 
@@ -318,7 +351,9 @@ impl App {
     /// The first server id names the provisional startup session. Subsequent
     /// ids are real switches, even when the old transcript is still on screen.
     pub(super) fn set_remote_prompt_history_session(&mut self, session_id: &str) {
-        if !self.observe_swarm_navigation_session(session_id) {
+        if !self.prompt_history_switch_accepts(session_id, None)
+            || !self.observe_swarm_navigation_session(session_id)
+        {
             return;
         }
         self.capture_visible_prompt_history();
@@ -331,6 +366,8 @@ impl App {
         self.remote_session_id = Some(session_id.to_string());
         self.prompt_history_scope.switch_pending = false;
         self.prompt_history_scope.switch_request = None;
+        self.prompt_history_scope.switch_target = None;
+        self.prompt_history_scope.switch_had_history = false;
         for prompt in std::mem::take(&mut self.prompt_history_scope.pending_submissions) {
             self.store_prompt_history(&prompt);
         }
@@ -355,25 +392,81 @@ impl App {
         self.cancel_pending_swarm_navigation();
         self.prompt_history_scope.switch_pending = false;
         self.prompt_history_scope.switch_request = None;
+        self.prompt_history_scope.switch_target = None;
+        self.prompt_history_scope.switch_had_history = false;
         for prompt in std::mem::take(&mut self.prompt_history_scope.pending_submissions) {
             self.store_prompt_history(&prompt);
         }
     }
 
-    pub(super) fn fail_prompt_history_switch(&mut self, id: u64) {
+    pub(super) fn fail_prompt_history_switch(&mut self, id: u64) -> bool {
         if self.prompt_history_scope.switch_request == Some(id) {
+            let had_history = self.prompt_history_scope.switch_had_history;
             self.cancel_prompt_history_switch();
+            return had_history;
+        }
+        false
+    }
+
+    pub(super) fn suspend_prompt_history_for_request(
+        &mut self,
+        id: u64,
+        target: Option<&str>,
+        had_history: bool,
+    ) {
+        self.suspend_prompt_history_for_switch();
+        self.prompt_history_scope.switch_request = Some(id);
+        self.prompt_history_scope.switch_target = target.map(str::to_owned);
+        self.prompt_history_scope.switch_had_history = had_history;
+        self.prompt_history_scope.history_identity_after = Some(id);
+    }
+
+    pub(super) fn prompt_history_switch_accepts(
+        &self,
+        session_id: &str,
+        history_request: Option<u64>,
+    ) -> bool {
+        let scope = &self.prompt_history_scope;
+        if history_request
+            .is_some_and(|id| scope.history_identity_after.is_some_and(|after| id < after))
+            && self
+                .remote_session_id
+                .as_deref()
+                .is_some_and(|current| current != session_id)
+        {
+            return false;
+        }
+        if !scope.switch_pending
+            || (scope.switch_request.is_none() && scope.switch_target.is_none())
+        {
+            return true;
+        }
+        if history_request.is_some()
+            && self.remote_session_id.as_deref() == Some(session_id)
+            && history_request != scope.switch_request
+        {
+            return false;
+        }
+        match scope.switch_target.as_deref() {
+            // A different authoritative session still cancels obsolete navigation.
+            Some(target) => {
+                target == session_id || self.remote_session_id.as_deref() != Some(session_id)
+            }
+            None => self.remote_session_id.as_deref() != Some(session_id),
         }
     }
 
-    pub(super) fn suspend_prompt_history_for_request(&mut self, id: u64) {
-        self.suspend_prompt_history_for_switch();
-        self.prompt_history_scope.switch_request = Some(id);
+    pub(super) fn reset_prompt_history_connection(&mut self) {
+        self.prompt_history_scope.switch_request = None;
+        self.prompt_history_scope.switch_target = None;
+        self.prompt_history_scope.switch_had_history = false;
+        self.prompt_history_scope.history_identity_after = None;
     }
 
     pub(super) fn queue_prompt_history_resume(&mut self, session_id: String) {
         self.prepare_swarm_navigation_resume(&session_id);
         self.suspend_prompt_history_for_switch();
+        self.prompt_history_scope.switch_target = Some(session_id.clone());
         self.workspace_client.queue_resume_session(session_id);
     }
 
@@ -384,9 +477,10 @@ impl App {
     ) -> anyhow::Result<()> {
         self.check_prompt_history_switch()?;
         self.prepare_swarm_navigation_resume(session_id);
+        let had_history = remote.has_loaded_history();
         match remote.resume_session(session_id).await {
             Ok(id) => {
-                self.suspend_prompt_history_for_request(id);
+                self.suspend_prompt_history_for_request(id, Some(session_id), had_history);
                 Ok(())
             }
             Err(error) => {
@@ -424,7 +518,8 @@ impl App {
         if self.wait_for_prompt_history_switch() {
             return Ok(());
         }
-        self.suspend_prompt_history_for_request(remote.clear().await?);
+        let had_history = remote.has_loaded_history();
+        self.suspend_prompt_history_for_request(remote.clear().await?, None, had_history);
         self.clear_provider_messages();
         self.clear_display_messages();
         self.queued_messages.clear();
@@ -599,10 +694,7 @@ impl App {
         let already_most_recent = history.last().is_some_and(|last| last == trimmed);
         history.retain(|prompt| prompt != trimmed);
         history.push(trimmed.to_string());
-        if history.len() > MAX_PERSISTED_PROMPTS {
-            let overflow = history.len() - MAX_PERSISTED_PROMPTS;
-            history.drain(..overflow);
-        }
+        cap_history(history);
         // Disk writes are skipped in unit tests (shared JCODE_HOME) and when
         // the prompt is already the newest entry (no state change to persist).
         if !already_most_recent

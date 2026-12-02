@@ -1535,6 +1535,7 @@ fn handle_server_event_inner(
             false
         }
         ServerEvent::History {
+            id,
             mut messages,
             messages_base_count,
             images_unchanged,
@@ -1575,6 +1576,9 @@ fn handle_server_event_inner(
             side_panel,
             ..
         } => {
+            if !app.prompt_history_switch_accepts(&session_id, Some(id)) {
+                return false;
+            }
             if let Some(base_count) = messages_base_count {
                 // Delta History: the server verified our advertised prefix and
                 // sent only the messages after it. Rebuild the full list so the
