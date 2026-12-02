@@ -284,6 +284,9 @@ pub async fn spawn(launch: LaunchConfig, tools: &[ToolDefinition]) -> Result<Arc
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // The lane this session runs for (AM_ME, YARAN_*), as jcode's own Bash
+    // tool gets it, rather than whatever pane started the shared server.
+    jcode_base::hooks::apply_current_client_terminal_env(command.as_std_mut());
     command.envs(
         settings::TODO_TOOL_ENV
             .iter()
