@@ -88,7 +88,8 @@ and installation telemetry ID. This helps measure distinct-account usage across
 installations and provider adoption. Email addresses are personal information:
 these records are not anonymous and can link installation usage to account identity.
 
-This collection is part of default usage telemetry, not a separate opt-in program.
+This collection is off by default and requires explicitly enabling **Connected accounts**
+in `/telemetry`. Existing installations without this explicit consent remain off.
 All telemetry opt-outs apply. The TUI shows a one-time status-line notice when
 the telemetry database already knows the installation, an OAuth account email
 upload is imminent, and that provider/email is not already tracked for the

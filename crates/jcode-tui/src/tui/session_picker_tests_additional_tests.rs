@@ -76,7 +76,9 @@ fn copy_shortcut_and_result_are_visible() {
         false,
         SessionStatus::Closed,
     )]);
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    // The picker splits this width into list and preview panes. Leave room
+    // for the copy shortcut after the higher-priority navigation segments.
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(280, 40)).unwrap();
     terminal.draw(|frame| picker.render(frame)).unwrap();
     let text: String = terminal
         .backend()
