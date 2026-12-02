@@ -145,6 +145,12 @@ fn mask(file: &File, kind: u32, bits: &[u8]) -> io::Result<()> {
         &mut value,
     )
 }
+/// Shared `CLOCK_BOOTTIME` timestamp in nanoseconds used by the global voice
+/// routing registry.
+pub fn monotonic_boottime_ns() -> io::Result<u64> {
+    now()
+}
+
 fn now() -> io::Result<u64> {
     let mut t = libc::timespec {
         tv_sec: 0,
@@ -235,6 +241,20 @@ impl Registration {
             published: None,
         })
     }
+    fn write_registration(&mut self, stamp: u64, eligible: bool) -> io::Result<()> {
+        let _guard = match Lock::take(&self.dir.join("routing.lock")) {
+            Ok(guard) => guard,
+            // Another host is routing a press. Preserve a live hold and retry
+            // the heartbeat next poll rather than releasing on contention.
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.set_len(0)?;
+        writeln!(self.file, "{} {} {}", self.focus, stamp, u8::from(eligible))?;
+        self.published = Some((self.focus, eligible, stamp));
+        Ok(())
+    }
     fn update(&mut self, active: Option<bool>, eligible: bool) -> io::Result<()> {
         let stamp = now()?;
         if let Some(active) = active {
@@ -253,17 +273,26 @@ impl Registration {
         {
             return Ok(());
         }
-        let _guard = match Lock::take(&self.dir.join("routing.lock")) {
-            Ok(guard) => guard,
-            // Another host is routing a press. Preserve a live hold and retry
-            // the heartbeat next poll rather than releasing on contention.
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        self.file.seek(SeekFrom::Start(0))?;
-        self.file.set_len(0)?;
-        writeln!(self.file, "{} {} {}", self.focus, stamp, u8::from(eligible))?;
-        self.published = Some((self.focus, eligible, stamp));
+        self.write_registration(stamp, eligible)
+    }
+    fn confirm_active_at(
+        &mut self,
+        observed_at: u64,
+        force_publish: bool,
+        eligible: bool,
+    ) -> io::Result<()> {
+        let stamp = now()?;
+        let was_active = self.active;
+        self.active = true;
+        let next_focus = self.focus.max(observed_at.min(stamp));
+        let focus_changed = next_focus != self.focus;
+        let heartbeat_due = self.published.is_none_or(|(_, was_eligible, written)| {
+            was_eligible != eligible || stamp.saturating_sub(written) >= 500_000_000
+        });
+        if !was_active || (force_publish && focus_changed) || heartbeat_due {
+            self.focus = next_focus;
+            return self.write_registration(stamp, eligible);
+        }
         Ok(())
     }
     fn capture(&self, event_stamp: u64) -> io::Result<Option<Lock>> {
@@ -675,6 +704,26 @@ impl Listener {
             .registration
             .update(
                 Some(active),
+                self.eligible && self.healthy && !self.devices.is_empty(),
+            )
+            .is_ok();
+    }
+    /// Confirm active focus observed at `observed_at` (`CLOCK_BOOTTIME` ns,
+    /// captured before querying the compositor).
+    ///
+    /// Polling observers (such as `jcode companion`) can miss a brief focus
+    /// visit to another registrant between polls, leaving their edge-triggered
+    /// focus timestamp permanently older than an unfocused peer until the user
+    /// focuses away and back. Recording the pre-query observation timestamp
+    /// lets the active target reclaim priority immediately on a compositor
+    /// focus change (and on periodic heartbeats) while still letting any peer
+    /// that gained focus *after* `observed_at` win immediately.
+    pub fn confirm_active_at(&mut self, observed_at: u64, force_publish: bool) {
+        self.registration_ok = self
+            .registration
+            .confirm_active_at(
+                observed_at,
+                force_publish,
                 self.eligible && self.healthy && !self.devices.is_empty(),
             )
             .is_ok();
