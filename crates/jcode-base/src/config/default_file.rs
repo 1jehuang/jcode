@@ -4,13 +4,14 @@ use std::path::PathBuf;
 impl Config {
     /// Create a default config file with comments
     pub fn create_default_config_file() -> anyhow::Result<PathBuf> {
+        let _config_lock = Self::lock_for_update()?;
         let path = Self::path().ok_or_else(|| anyhow::anyhow!("No config path"))?;
 
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
 
-        std::fs::write(&path, Self::default_config_file_contents())?;
+        crate::storage::write_text_secret(&path, &Self::default_config_file_contents())?;
         Ok(path)
     }
 

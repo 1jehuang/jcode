@@ -423,3 +423,99 @@ fn copilot_catalog_only_activation_preserves_process_defaults() {
         assert_eq!(std::env::var(key).as_deref(), Ok("unchanged-fixture"));
     }
 }
+
+struct ConfigWorker(std::process::Child);
+impl Drop for ConfigWorker {
+    fn drop(&mut self) {
+        self.0.kill().ok();
+        self.0.wait().ok();
+    }
+}
+fn wait_for_marker(path: &std::path::Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !path.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing config worker marker"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+#[ignore = "private subprocess fixture invoked by the transaction regression"]
+fn copilot_config_writer_process() {
+    let mode = std::env::var("JCODE_TEST_COPILOT_WRITER").unwrap();
+    let root = crate::storage::jcode_dir().unwrap();
+    match mode.as_str() {
+        "premium" => {
+            std::fs::write(root.join("writer-ready"), "ready").unwrap();
+            crate::config::Config::set_copilot_premium(Some("zero")).unwrap();
+        }
+        "full-save" => {
+            let mut cfg = crate::config::Config::load_for_update().unwrap();
+            cfg.provider.default_model = Some("newer-user-model".into());
+            cfg.provider.copilot_enterprise_url = Some("next.ghe.com".into());
+            std::fs::write(root.join("writer-ready"), "ready").unwrap();
+            cfg.save().unwrap();
+        }
+        _ => panic!("unknown config worker mode"),
+    }
+    std::fs::write(root.join("writer-done"), "done").unwrap();
+}
+
+#[test]
+fn copilot_commit_serializes_with_actual_config_writers_and_preserves_later_preferences() {
+    let _guard = crate::storage::lock_test_env();
+    for mode in ["premium", "full-save"] {
+        let _home = TestHome::new();
+        let root = crate::storage::jcode_dir().unwrap();
+        let login = CopilotLogin::begin(Some("tenant.ghe.com")).unwrap();
+        let held = super::super::account_store::lock_store(&root, "config.toml").unwrap();
+        let mut worker = ConfigWorker(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "auth::copilot::enterprise_tests::copilot_config_writer_process",
+                    "--test-threads=1",
+                ])
+                .env("JCODE_TEST_COPILOT_WRITER", mode)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        wait_for_marker(&root.join("writer-ready"));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let blocked = !root.join("writer-done").exists();
+        let finished = login.finish("gho_config_lock_fixture", "fixture");
+        drop(held);
+        wait_for_marker(&root.join("writer-done"));
+        let status = worker.0.wait().unwrap();
+        assert!(status.success());
+        assert!(
+            blocked,
+            "ordinary config writer crossed the login transaction: {mode}"
+        );
+        finished.unwrap();
+        let cfg = crate::config::Config::load_strict().unwrap();
+        if mode == "premium" {
+            assert_eq!(
+                cfg.provider.copilot_enterprise_url.as_deref(),
+                Some("tenant.ghe.com")
+            );
+            assert_eq!(cfg.provider.copilot_premium.as_deref(), Some("zero"));
+        } else {
+            assert_eq!(
+                cfg.provider.copilot_enterprise_url.as_deref(),
+                Some("next.ghe.com")
+            );
+            assert_eq!(
+                cfg.provider.default_model.as_deref(),
+                Some("newer-user-model")
+            );
+        }
+    }
+}

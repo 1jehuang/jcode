@@ -43,10 +43,7 @@ impl CopilotLogin {
             config_path == self.config_path && hosts_path == self.credentials_path,
             "Copilot login home changed; start a new login"
         );
-        let _selection = super::super::account_store::lock_store(
-            config_path.parent().context("No config directory")?,
-            "copilot-login",
-        )?;
+        let _selection = crate::config::Config::lock_for_update()?;
         let directory = hosts_path
             .parent()
             .context("No Copilot credential directory")?;

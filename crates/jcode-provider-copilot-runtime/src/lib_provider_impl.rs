@@ -56,6 +56,7 @@ impl Provider for CopilotApiProvider {
         let provider = CopilotApiProvider {
             client: self.client.clone(),
             model: self.model.clone(),
+            model_selected: self.model_selected.clone(),
             github_token: self.github_token.clone(),
             endpoints: self.endpoints.clone(),
             bearer_token: self.bearer_token.clone(),
@@ -105,6 +106,8 @@ impl Provider for CopilotApiProvider {
             );
         }
         if let Ok(mut current) = self.model.try_write() {
+            self.model_selected
+                .store(true, std::sync::atomic::Ordering::Release);
             *current = trimmed.to_string();
             Ok(())
         } else {
@@ -205,6 +208,10 @@ impl Provider for CopilotApiProvider {
         Arc::new(CopilotApiProvider {
             client: self.client.clone(),
             model: Arc::new(RwLock::new(self.model())),
+            model_selected: Arc::new(std::sync::atomic::AtomicBool::new(
+                self.model_selected
+                    .load(std::sync::atomic::Ordering::Acquire),
+            )),
             github_token: self.github_token.clone(),
             endpoints: self.endpoints.clone(),
             bearer_token: self.bearer_token.clone(),

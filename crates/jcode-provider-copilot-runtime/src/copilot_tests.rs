@@ -43,6 +43,7 @@ fn make_test_provider(fetched: Vec<String>) -> CopilotApiProvider {
     CopilotApiProvider {
         client: jcode_base::provider::shared_http_client(),
         model: Arc::new(RwLock::new(DEFAULT_MODEL.to_string())),
+        model_selected: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         github_token: "test-token".to_string(),
         endpoints: copilot_auth::CopilotEndpoints::from_enterprise_url(None).unwrap(),
         bearer_token: Arc::new(tokio::sync::RwLock::new(None)),

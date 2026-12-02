@@ -50,6 +50,8 @@ impl HomeGuard {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let keys = [
+            "JCODE_COPILOT_MODEL",
+            "JCODE_COPILOT_PREFETCH_STARTUP_GRACE_MS",
             "JCODE_HOME",
             "JCODE_GLOBAL_HOME",
             "COPILOT_GITHUB_TOKEN",
@@ -202,5 +204,54 @@ fn catalog_provenance_rejects_another_endpoint_and_unscoped_enterprise_data() {
     assert_eq!(
         public.load_persisted_catalog().unwrap().models,
         ["legacy-public-model"]
+    );
+}
+
+#[test]
+fn auth_refresh_and_fork_keep_an_explicit_default_model_for_the_actual_request() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let _home = HomeGuard::new();
+    let catalog = json!({"data":[
+        {"id":DEFAULT_MODEL,"model_picker_enabled":true},
+        {"id":"claude-opus-4.6","model_picker_enabled":true}
+    ]})
+    .to_string();
+    let (base,worker) = serve(vec![
+        ("application/json",json!({"token":"loopback-manual-bearer","expires_at":Utc::now().timestamp()+3600}).to_string()),
+        ("application/json",catalog.clone()),("application/json",catalog),
+        ("text/event-stream","data: {\"choices\":[{\"delta\":{\"content\":\"manual-model-fixture\"}}]}\n\ndata: [DONE]\n\n".into()),
+    ]);
+    let mut endpoints =
+        copilot_auth::CopilotEndpoints::from_enterprise_url(Some("manual.ghe.com")).unwrap();
+    endpoints.api_base = base.clone();
+    endpoints.token_url = format!("{base}/token");
+    let mut provider = CopilotApiProvider::with_endpoints("gho_manual_fixture".into(), endpoints);
+    provider.client = reqwest::Client::builder().no_proxy().build().unwrap();
+    provider.created_at = std::time::Instant::now() - std::time::Duration::from_secs(10);
+    provider.set_model(DEFAULT_MODEL).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let after_prefetch = runtime.block_on(async {
+        provider.prefetch_models().await.unwrap();
+        let selected = provider.model();
+        let fork = provider.fork();
+        fork.refresh_model_catalog().await.unwrap();
+        let mut stream = fork.complete(&[], &[], "fixture", None).await.unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        selected
+    });
+    let requests = worker.join().unwrap();
+    assert_eq!(
+        after_prefetch, DEFAULT_MODEL,
+        "auth catalog refresh replaced the explicit selection"
+    );
+    assert_eq!(provider.model(), DEFAULT_MODEL);
+    assert!(
+        requests[3].contains(&format!("\"model\":\"{DEFAULT_MODEL}\"")),
+        "fork request must retain the selected model"
     );
 }
