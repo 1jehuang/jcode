@@ -91,6 +91,23 @@ pub(in crate::tui::app) fn model_switch_failure_message(error: &str, is_remote: 
     lines.join("\n")
 }
 
+/// True when an unavailable route's detail means the provider has no usable
+/// credentials, so selecting it should start that provider's login flow.
+pub(in crate::tui::app) fn route_detail_needs_login(detail: &str) -> bool {
+    let detail = detail.trim().to_ascii_lowercase();
+    [
+        "no credentials",
+        "not configured",
+        "not logged in",
+        "login required",
+        "needs login",
+        "missing api key",
+        "no api key",
+    ]
+    .iter()
+    .any(|needle| detail.contains(needle))
+}
+
 pub(in crate::tui::app) fn unavailable_model_route_message(
     model: &str,
     provider: &str,

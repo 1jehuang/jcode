@@ -93,6 +93,7 @@ test("attribution migration preserves historical rollups and compact receipts", 
     cache_creation_input_tokens, total_tokens) VALUES (X'01', '2026-01-01', 'agent',
     'OpenAI', 'historical-alias', '', 0, 1, 10, 2, 0, 0, 12)`);
   db.exec(sql("migrations/0032_usage_model_attribution.sql"));
+  db.exec(sql("migrations/0033_daily_user_model_usage.sql"));
   assert.equal(usage(db)[0].model, "historical-alias");
   assert.equal(db.prepare("SELECT resolved_model FROM usage_report_ledger").get().resolved_model, null);
   assert.equal(db.prepare("SELECT count(*) n FROM daily_model_attribution_v1").get().n, 0);
