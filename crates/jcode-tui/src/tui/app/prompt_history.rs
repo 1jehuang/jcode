@@ -312,7 +312,7 @@ impl App {
 
     /// Close the search overlay and restore the input-line draft that was
     /// active when it opened.
-    fn cancel_prompt_history_search(&mut self) {
+    pub(super) fn cancel_prompt_history_search(&mut self) {
         if let Some(state) = self.prompt_history_search.take() {
             self.restore_input_draft(state.original_draft);
         }
