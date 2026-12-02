@@ -3,12 +3,15 @@ use super::{
     Margins, MemoryActivity, MemoryEvent, MemoryEventKind, MemoryInfo, MemoryState, PipelineState,
     StepStatus, SwarmInfo, UsageInfo, UsageProvider, WidgetKind, calculate_placements,
     calculate_widget_height, effective_prompt_tokens, occasional_status_tip,
-    render_kv_cache_widget, render_memory_compact, render_memory_widget, render_model_widget,
-    render_usage_compact, render_usage_widget,
+    render_kv_cache_widget, render_memory_compact, render_memory_widget, render_usage_compact,
+    render_usage_widget,
 };
 use crate::protocol::SwarmMemberStatus;
 use ratatui::layout::Rect;
 use std::time::{Duration, Instant};
+
+#[path = "info_widget_runtime_tests.rs"]
+mod runtime_tests;
 
 fn lines_text_concat(lines: &[ratatui::text::Line<'_>]) -> String {
     lines
@@ -711,19 +714,22 @@ fn overview_requires_multiple_sections() {
     // Status-line facts (model identity) are never an overview section.
     let identity_only = InfoWidgetData {
         model: Some("gpt-test".to_string()),
+        session_name: Some("sauropod".to_string()),
+        connection_type: Some("websocket".to_string()),
         queue_mode: Some(true),
         ..Default::default()
     };
     assert!(!identity_only.has_data_for(WidgetKind::Overview));
+    assert!(!identity_only.has_data_for(WidgetKind::ModelInfo));
 
     let one_section = InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         ..Default::default()
     };
     assert!(!one_section.has_data_for(WidgetKind::Overview));
 
     let two_sections = InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         queue_mode: Some(true),
         ..Default::default()
     };
@@ -743,7 +749,7 @@ fn overview_widget_is_placed_when_space_allows() {
     }
 
     let data = InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         queue_mode: Some(true),
         ..Default::default()
     };
@@ -798,25 +804,6 @@ fn workspace_widget_has_high_priority_when_enabled() {
         placements.first().map(|p| p.kind),
         Some(WidgetKind::WorkspaceMap)
     );
-}
-
-#[test]
-fn model_widget_renders_connection_type() {
-    let data = InfoWidgetData {
-        model: Some("gpt-5.3-codex".to_string()),
-        provider_name: Some("openai".to_string()),
-        connection_type: Some("websocket".to_string()),
-        ..Default::default()
-    };
-    let text = render_model_widget(&data, Rect::new(0, 0, 40, 10))
-        .all_lines()
-        .iter()
-        .flat_map(|line| line.spans.iter())
-        .map(|span| span.content.as_ref())
-        .collect::<Vec<_>>()
-        .join("\n")
-        .to_lowercase();
-    assert!(text.contains("websocket"));
 }
 
 fn managed_member(id: &str, status: &str, role: Option<&str>) -> SwarmMemberStatus {
@@ -1402,7 +1389,7 @@ fn sticky_placement_clamps_width_to_current_margin() {
     }
 
     let data = InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         queue_mode: Some(true),
         ..Default::default()
     };
