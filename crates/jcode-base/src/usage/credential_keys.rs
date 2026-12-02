@@ -79,7 +79,7 @@ pub(super) fn anthropic_usage_cache_key(
     use sha2::{Digest, Sha256};
     format!(
         "token:sha256:{}",
-        hex::encode(Sha256::digest(access_token.trim().as_bytes()))
+        hex::encode(Sha256::digest(access_token.as_bytes()))
     )
 }
 

@@ -1,4 +1,6 @@
-use super::openai_helpers::{classify_openai_limits, usage_percent_to_ratio};
+use super::openai_helpers::classify_openai_limits;
+#[cfg(test)]
+use super::openai_helpers::usage_percent_to_ratio;
 use super::{AccountUsageSnapshot, OpenAIUsageData, ProviderUsage, UsageData, UsageLimit};
 use std::collections::HashMap;
 use std::time::Instant;
@@ -301,6 +303,7 @@ mod account_snapshot_tests {
             key,
             anthropic_usage_cache_key("shared-prefix-20chars-account-b", None)
         );
+        assert_ne!(key, anthropic_usage_cache_key(&format!(" {token}"), None));
         assert!(key.starts_with("token:sha256:"));
         assert!(!key.contains("shared-prefix"));
     }

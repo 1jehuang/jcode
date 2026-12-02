@@ -217,17 +217,34 @@ fn cross_process_replacement_discards_active_and_persisted_quota() {
             data,
         };
         assert!(active_claude_usage_exhausted_sync());
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "usage::credential_cache_tests::usage_credential_replacement_process",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env("JCODE_TEST_USAGE_REPLACEMENT", "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut child = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "usage::credential_cache_tests::usage_credential_replacement_process",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("JCODE_TEST_USAGE_REPLACEMENT", "1")
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(Instant::now() < deadline, "credential writer must finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(
             !active_claude_usage_exhausted_sync(),
             "actual request precheck must reread the replacement credential"
