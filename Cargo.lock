@@ -4199,19 +4199,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "chrono",
  "jcode-base",
  "jcode-message-types",
  "jcode-provider-antigravity",
  "jcode-provider-core",
- "jcode-provider-gemini",
- "jcode-schema-dialect",
- "reqwest 0.12.28",
  "serde_json",
  "tempfile",
  "tokio",
  "tokio-stream",
- "uuid",
 ]
 
 [[package]]
@@ -4577,7 +4572,6 @@ dependencies = [
  "crossterm 0.28.1",
  "jcode-serverless",
  "ratatui 0.29.0",
- "serde",
  "serde_json",
  "unicode-width 0.2.0",
 ]
