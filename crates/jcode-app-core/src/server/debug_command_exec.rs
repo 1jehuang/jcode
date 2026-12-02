@@ -582,8 +582,9 @@ pub(super) async fn execute_debug_command(
         if model.is_empty() {
             return Err(anyhow::anyhow!("set_model: requires a model name"));
         }
+        let captured = super::provider_control::captured_routes::capture_model(model)?;
         let mut agent = agent.lock().await;
-        agent.set_model(model)?;
+        super::provider_control::captured_routes::apply_model(&mut agent, model, captured)?;
         let payload = serde_json::json!({
             "model": agent.provider_model(),
             "provider": agent.provider_name(),

@@ -56,13 +56,13 @@ pub(super) fn account_switch_selection(
 pub(super) fn apply_account_switch(
     id: u64,
     provider_kind: &str,
-    account_label: &str,
+    pin: &jcode_provider_core::AccountPin,
     agent: &mut Agent,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
     let current = agent.provider_model();
-    let result = account_switch_selection(agent, provider_kind, account_label)
-        .and_then(|selection| agent.set_route_selection(&selection))
+    let result = account_switch_selection(agent, provider_kind, &pin.label)
+        .and_then(|selection| agent.set_account_route(&selection, pin))
         .map(|_| {
             agent.reset_provider_session();
             (
@@ -78,13 +78,14 @@ pub(super) fn apply_account_switch(
     send_model_changed_result(id, result, current, agent, client_event_tx);
 }
 
-pub(super) fn spawn_account_switch_refresh(
+pub(super) async fn spawn_account_switch_refresh(
     id: u64,
     provider_kind: &'static str,
-    account_label: String,
+    pin: jcode_provider_core::AccountPin,
     agent: Arc<Mutex<Agent>>,
     client_event_tx: mpsc::UnboundedSender<ServerEvent>,
 ) {
+    let account_label = pin.label.clone();
     // Clear the selected login's failure before waiting for a busy agent. The
     // global active account can change while the asynchronous refresh waits.
     match provider_kind {
@@ -97,10 +98,13 @@ pub(super) fn spawn_account_switch_refresh(
             crate::provider::clear_openai_provider_unavailability_for_account_label(Some(
                 &account_label,
             ));
-            crate::provider::clear_all_model_unavailability_for_account();
+            crate::provider::models::clear_all_model_unavailability_for_saved_account(
+                &account_label,
+            );
         }
         _ => {}
     }
+    let pending = super::deferred_operations::ordered_agent_lock(Arc::clone(&agent)).await;
     crate::runtime_activity::spawn(async move {
         let started = Instant::now();
         crate::logging::event_info(
@@ -111,27 +115,12 @@ pub(super) fn spawn_account_switch_refresh(
                 ("request_id", id.to_string()),
             ],
         );
-        if let Ok(mut agent_guard) = agent.try_lock() {
-            apply_account_switch(
-                id,
-                provider_kind,
-                &account_label,
-                &mut agent_guard,
-                &client_event_tx,
-            );
-        } else {
-            let queued_at = log_provider_control_deferred("account_switch_refresh", id);
-            let mut agent_guard = agent.lock().await;
-            log_provider_control_lock_acquired("account_switch_refresh", id, queued_at);
-            apply_account_switch(
-                id,
-                provider_kind,
-                &account_label,
-                &mut agent_guard,
-                &client_event_tx,
-            );
-            log_provider_control_completed("account_switch_refresh", id, queued_at);
-        }
+        let queued_at = log_provider_control_deferred("account_switch_refresh", id);
+        let mut agent_guard = pending.await;
+        log_provider_control_lock_acquired("account_switch_refresh", id, queued_at);
+        apply_account_switch(id, provider_kind, &pin, &mut agent_guard, &client_event_tx);
+        drop(agent_guard);
+        log_provider_control_completed("account_switch_refresh", id, queued_at);
 
         match provider_kind {
             "anthropic" => {

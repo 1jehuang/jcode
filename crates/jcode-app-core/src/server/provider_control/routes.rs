@@ -47,6 +47,7 @@ fn apply_set_route(
     selection: crate::provider::RouteSelection,
     automatic_failover: bool,
     verification: Option<jcode_provider_core::AuthRouteVerification>,
+    captured: anyhow::Result<Option<jcode_provider_core::AccountPin>>,
     agent: &mut Agent,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
@@ -94,7 +95,10 @@ fn apply_set_route(
                 },
             )
         } else {
-            agent.set_route_selection(&selection)
+            captured.and_then(|captured| match captured {
+                Some(pin) => agent.set_account_route(&selection, &pin),
+                None => agent.set_route_selection(&selection),
+            })
         };
         if result.is_ok() {
             agent.reset_provider_session();
@@ -129,12 +133,18 @@ pub(in crate::server) async fn handle_set_route_verified(
     agent: &Arc<Mutex<Agent>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
+    let captured = if verification.is_none() {
+        super::captured_routes::capture_account(&selection)
+    } else {
+        Ok(None)
+    };
     if let Ok(mut agent_guard) = agent.try_lock() {
         apply_set_route(
             id,
             selection,
             automatic_failover,
             verification,
+            captured,
             &mut agent_guard,
             client_event_tx,
         );
@@ -150,11 +160,13 @@ pub(in crate::server) async fn handle_set_route_verified(
                     selection,
                     automatic_failover,
                     verification,
+                    captured,
                     agent_guard,
                     client_event_tx,
                 );
             },
-        );
+        )
+        .await;
     }
 }
 

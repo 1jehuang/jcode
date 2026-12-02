@@ -390,7 +390,28 @@ pub(super) async fn execute(
         bail!("Missing account operation")
     };
     let mut renamed_account = None;
+    let mut unpinned_account = None;
     let message = match (operation.as_str(), args) {
+        ("default-account", [provider, label]) => {
+            let kind = account_family(provider)?;
+            crate::auth::account_pins::set_default_saved_account(kind, label)?;
+            format!(
+                "Saved {label} as the {provider} default for new and unpinned windows on runtime host."
+            )
+        }
+        ("unpin", [provider]) => {
+            let kind = account_family(provider)?;
+            let before = account_window_state(agent, kind);
+            let (changed, warning) = agent.unpin_saved_account(kind)?;
+            unpinned_account = Some(json!({
+                "provider": kind.key(), "session_id": agent.session_id(),
+                "before": before, "after": account_window_state(agent, kind),
+                "active_changed": changed, "persisted": warning.is_none()
+            }));
+            warning.unwrap_or_else(|| {
+                format!("Removed the {provider} account pin from this window on runtime host.")
+            })
+        }
         ("reset", args) => reset(agent, args).await?,
         ("usage", []) => {
             let usage = crate::usage::fetch_all_provider_usage().await;
@@ -550,7 +571,26 @@ pub(super) async fn execute(
     if let Some(renamed) = renamed_account {
         data["account_renamed"] = renamed;
     }
+    if let Some(unpinned) = unpinned_account {
+        data["account_unpinned"] = unpinned;
+    }
     Ok((data, message))
+}
+
+fn account_family(provider: &str) -> Result<jcode_provider_core::AccountProviderKind> {
+    jcode_provider_core::AccountProviderKind::from_key(provider)
+        .ok_or_else(|| anyhow::anyhow!("Provider does not support saved account selection"))
+}
+
+fn account_window_state(agent: &Agent, kind: jcode_provider_core::AccountProviderKind) -> Value {
+    let session = agent.session_for_split();
+    json!({
+        "pin": session.account_pins.get(kind.key()),
+        "route_api_method": session.route_api_method, "provider_key": session.provider_key,
+        "model": session.model, "provider": agent.provider_name(),
+        "account_label": agent.provider_handle().serving_oauth_account_label(),
+        "resolved_credential": agent.active_resolved_credential()
+    })
 }
 
 #[cfg(test)]
@@ -861,3 +901,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "runtime_ssh_window_accounts_tests.rs"]
+mod window_tests;

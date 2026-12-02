@@ -1705,6 +1705,7 @@ pub struct App {
     pending_account_picker_action: Option<crate::tui::AccountPickerAction>,
     /// Last sent account switch, used only as the cycle cursor until acknowledged.
     pending_account_switch_target: Option<crate::tui::AccountPickerAction>,
+    account_controls: auth::WindowAccountControls,
     // Keybindings for model switching
     model_switch_keys: ModelSwitchKeys,
     // Keybindings for effort switching

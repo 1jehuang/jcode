@@ -6,6 +6,11 @@ impl Agent {
     /// Refuse to run a model turn when this session moved to another machine
     /// or this in-memory copy is older than the transcript on disk.
     pub(crate) fn ensure_session_lease(&self) -> Result<()> {
+        crate::provider::account_routes::retain_session_account_pins(
+            self.provider.as_ref(),
+            &self.session,
+            None,
+        );
         let identity_verified = crate::provider::account_routes::ensure_account_identity(
             self.provider.as_ref(),
             &self.session,

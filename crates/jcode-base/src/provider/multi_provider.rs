@@ -508,8 +508,7 @@ impl MultiProvider {
             anyhow::bail!("Model cannot be empty");
         }
 
-        // An unqualified structured OAuth route selects default resolution,
-        // including approved external sources, rather than retaining a saved pin.
+        // Generic OAuth model changes retain this window's explicit account pin.
         if selection.runtime_key == RuntimeKey::ClaudeOAuth
             && selection.api_method == "claude-oauth"
         {
@@ -517,6 +516,7 @@ impl MultiProvider {
                 ActiveProvider::Claude,
                 None,
                 &selection.model,
+                None,
                 None,
             );
         }
@@ -554,6 +554,7 @@ impl MultiProvider {
             selection.account_label(),
             &selection.model,
             Some(fingerprint),
+            None,
         )
     }
 }

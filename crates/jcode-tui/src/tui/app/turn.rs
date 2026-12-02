@@ -23,6 +23,11 @@ impl App {
         let mut status_spinner_renderer = super::run_shell::StatusSpinnerRenderer::default();
 
         'turn_loop: loop {
+            crate::provider::account_routes::retain_session_account_pins(
+                self.provider.as_ref(),
+                &self.session,
+                None,
+            );
             crate::provider::account_routes::ensure_account_identity(
                 self.provider.as_ref(),
                 &self.session,

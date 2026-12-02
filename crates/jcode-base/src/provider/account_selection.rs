@@ -234,7 +234,7 @@ impl MultiProvider {
             }
             ActiveProvider::OpenAI
         };
-        self.set_model_on_oauth_account(target, Some(label), model, None)
+        self.set_model_on_oauth_account(target, Some(label), model, None, None)
     }
 
     pub(super) fn set_model_on_oauth_account(
@@ -243,6 +243,7 @@ impl MultiProvider {
         account: Option<&str>,
         model: &str,
         fingerprint: Option<&str>,
+        captured_pin: Option<&jcode_provider_core::AccountPin>,
     ) -> Result<()> {
         self.reconcile_auth_if_provider_missing(target);
         let runtime = match target {
@@ -252,7 +253,10 @@ impl MultiProvider {
         }
         .ok_or_else(|| anyhow!("{} runtime is not configured", Self::provider_label(target)))?;
         let replacement = runtime.fork();
-        if account.is_none()
+        if let Some(pin) = captured_pin {
+            replacement.set_oauth_account_pin(pin)?;
+        } else if account.is_none()
+            && fingerprint.is_none()
             && let Some(pin) = runtime.oauth_account_pin()
         {
             replacement.set_oauth_account_pin(&pin)?;
@@ -274,6 +278,9 @@ impl MultiProvider {
             )?;
         } else {
             replacement.set_model(&model)?;
+        }
+        if let Some(pin) = captured_pin {
+            replacement.set_oauth_account_pin(pin)?;
         }
         let slot = match target {
             ActiveProvider::Claude => &self.anthropic,

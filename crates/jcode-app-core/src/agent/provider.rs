@@ -277,6 +277,51 @@ impl Agent {
         )
     }
 
+    pub(crate) fn set_account_route(
+        &mut self,
+        selection: &crate::provider::RouteSelection,
+        pin: &jcode_provider_core::AccountPin,
+    ) -> Result<()> {
+        crate::provider::account_routes::prepare_account_selection(
+            self.provider.as_ref(),
+            &self.session,
+            &selection.api_method,
+        );
+        self.provider.set_account_route(selection, pin)?;
+        self.record_route_selection(
+            selection,
+            crate::provider::ProviderModelSelectionSource::User,
+        )
+    }
+
+    pub(crate) fn unpin_saved_account(
+        &mut self,
+        kind: jcode_provider_core::AccountProviderKind,
+    ) -> Result<(bool, Option<String>)> {
+        let changed = crate::provider::account_routes::unpin_account(
+            self.provider.as_ref(),
+            &mut self.session,
+            kind,
+        )?;
+        if changed {
+            self.provider_session_id = None;
+            self.session.provider_session_id = None;
+            self.provider_runtime_state
+                .apply(crate::provider::ProviderStateEvent::selected_model(
+                    crate::provider::ProviderModelSelectionSource::User,
+                    self.provider.model(),
+                ));
+            self.refresh_compaction_budget();
+        }
+        let warning = match self.session.save() {
+            Ok(()) => None,
+            Err(error) => Some(format!(
+                "Account unpinned, but this session could not be saved: {error:#}"
+            )),
+        };
+        Ok((changed, warning))
+    }
+
     pub(crate) fn set_route_selection_from_auth(
         &mut self,
         selection: &crate::provider::RouteSelection,
@@ -292,6 +337,11 @@ impl Agent {
         selection: &crate::provider::RouteSelection,
         source: crate::provider::ProviderModelSelectionSource,
     ) -> Result<()> {
+        crate::provider::account_routes::prepare_account_selection(
+            self.provider.as_ref(),
+            &self.session,
+            &selection.api_method,
+        );
         self.provider.set_route_selection(selection)?;
         self.record_route_selection(selection, source)
     }
@@ -301,8 +351,19 @@ impl Agent {
         selection: &crate::provider::RouteSelection,
         fingerprint: &str,
     ) -> Result<()> {
+        let family = crate::provider::account_routes::oauth_account_family(&selection.api_method);
+        crate::provider::account_routes::retain_session_account_pins(
+            self.provider.as_ref(),
+            &self.session,
+            family,
+        );
         self.provider
             .set_route_selection_verified(selection, fingerprint)?;
+        if selection.account_label().is_none()
+            && let Some(family) = family
+        {
+            self.session.account_pins.remove(family.key());
+        }
         self.record_route_selection(
             selection,
             crate::provider::ProviderModelSelectionSource::Auth,
@@ -316,7 +377,11 @@ impl Agent {
     ) -> Result<()> {
         let resolved_model = self.provider.model();
         self.session.provider_key = Some(selection.runtime_key.stable_id());
-        self.session.route_api_method = Some(selection.api_method.clone());
+        self.session.route_api_method = Some(
+            crate::provider::account_routes::observed_oauth_account_route(self.provider.as_ref())
+                .map(|(method, label)| format!("{method}@{label}"))
+                .unwrap_or_else(|| selection.api_method.clone()),
+        );
         self.session.model = Some(self.provider_model());
         crate::provider::account_routes::record_account_pin(
             self.provider.as_ref(),
@@ -342,6 +407,11 @@ impl Agent {
         model: &str,
         source: crate::provider::ProviderModelSelectionSource,
     ) -> Result<()> {
+        crate::provider::account_routes::prepare_account_selection(
+            self.provider.as_ref(),
+            &self.session,
+            model,
+        );
         crate::provider::set_model_with_auth_refresh(self.provider.as_ref(), model)?;
         let resolved_model = self.provider.model();
         self.session.provider_key =

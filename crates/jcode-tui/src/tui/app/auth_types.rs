@@ -214,6 +214,13 @@ pub(crate) enum AccountCommand {
         label: String,
         new_label: String,
     },
+    SetDefaultAccount {
+        provider_id: String,
+        label: String,
+    },
+    Unpin {
+        provider_id: String,
+    },
     SetDefaultProvider(Option<String>),
     SetDefaultModel(Option<String>),
     SetOpenAiTransport(Option<String>),

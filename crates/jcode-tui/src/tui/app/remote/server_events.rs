@@ -219,6 +219,9 @@ fn handle_server_event_inner(
         if was_pending && command == "ssh_account" && data["operation"] == "rename" {
             app.apply_account_rename_result(&data);
         }
+        if was_pending && command == "ssh_account" && data["operation"] == "unpin" {
+            app.apply_account_unpin_result(id, &data);
+        }
         if command == "poke"
             && let Some(enabled) = data["poke_enabled"].as_bool()
         {

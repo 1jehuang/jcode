@@ -56,7 +56,9 @@ pub(in crate::tui::app) fn handle_model_command(app: &mut App, trimmed: &str) ->
     if let Some(model_name) = trimmed.strip_prefix("/model ") {
         app.record_keybinding_slow(crate::tui::app::shortcut_hints::LearnableAction::ModelSwitch);
         let model_name = model_name.trim();
-        match app.provider.set_model(model_name) {
+        match app
+            .apply_window_account_selection(model_name, |provider| provider.set_model(model_name))
+        {
             Ok(()) => {
                 let active_model = app.finalize_model_switch(model_name);
                 let auth_suffix = switched_model_account_suffix(

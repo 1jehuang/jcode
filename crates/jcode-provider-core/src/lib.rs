@@ -304,6 +304,15 @@ pub trait Provider: Send + Sync {
         self.set_model(&selection.routed_model_spec())
     }
 
+    /// Select using identity captured when a deferred request was accepted.
+    fn set_account_route(&self, selection: &RouteSelection, pin: &AccountPin) -> Result<()> {
+        anyhow::ensure!(
+            pin.identity.is_none() && pin.record_id.is_none(),
+            "This provider cannot verify a captured account identity"
+        );
+        self.set_route_selection(selection)
+    }
+
     /// Atomically select a route only when its OAuth grant matches the sign-in result.
     fn set_route_selection_verified(
         &self,

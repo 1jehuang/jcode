@@ -327,3 +327,6 @@ fn identity_pin_agent_preserves_api_billing_and_clears_stale_generic_oauth() {
     agent.sync_bound_account_route();
     assert!(agent.session.route_api_method.is_none());
 }
+
+#[path = "agent_tests_window_accounts.rs"]
+mod window_accounts;

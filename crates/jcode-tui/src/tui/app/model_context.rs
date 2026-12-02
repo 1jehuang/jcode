@@ -112,7 +112,7 @@ impl App {
             crate::provider::MultiProvider::is_failover_route_pool_approved(route),
             "Target is no longer in the auto-switch pool. Use /model to switch manually."
         );
-        self.provider.set_model(route)?;
+        self.apply_window_account_selection(route, |provider| provider.set_model(route))?;
         Ok(self.finalize_model_switch(route))
     }
 
@@ -821,7 +821,9 @@ impl App {
             return true;
         }
 
-        match self.provider.set_route_selection(&offer.selection) {
+        match self.apply_window_account_selection(&offer.selection.api_method, |provider| {
+            provider.set_route_selection(&offer.selection)
+        }) {
             Ok(()) => {
                 let spec = offer.selection.routed_model_spec();
                 self.provider_session_id = None;
@@ -885,7 +887,9 @@ impl App {
         };
         let next_model = models[next_index].clone();
 
-        match self.provider.set_model(&next_model) {
+        match self
+            .apply_window_account_selection(&next_model, |provider| provider.set_model(&next_model))
+        {
             Ok(()) => {
                 self.finalize_model_switch(&next_model);
                 let auth_suffix = switched_model_account_suffix(

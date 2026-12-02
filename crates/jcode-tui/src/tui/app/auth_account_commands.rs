@@ -267,6 +267,27 @@ fn parse_account_command(trimmed: &str) -> Option<Result<AccountCommand, String>
                     label: value.to_string(),
                 }
             }
+            "default" if matches!(provider.id, "claude" | "openai") => {
+                if value.is_empty() {
+                    return Some(Err(format!(
+                        "Usage: /account {} default <label>",
+                        provider.id
+                    )));
+                }
+                AccountCommand::SetDefaultAccount {
+                    provider_id: provider_id.clone(),
+                    label: value.into(),
+                }
+            }
+            "unpin" if matches!(provider.id, "claude" | "openai") && value.is_empty() => {
+                AccountCommand::Unpin {
+                    provider_id: provider_id.clone(),
+                }
+            }
+            "default" | "unpin" => return Some(Err(
+                "Use /account <claude|openai> default <label> or /account <claude|openai> unpin."
+                    .into(),
+            )),
             "rename" if matches!(provider.id, "claude" | "openai") => {
                 let (label, new_label) = match parse_rename_names(value) {
                     Ok(names) => names,
@@ -478,6 +499,10 @@ pub(crate) fn execute_account_command_local(app: &mut App, command: AccountComma
             label,
             new_label,
         } => rename::rename_account_local(app, &provider_id, &label, &new_label),
+        AccountCommand::SetDefaultAccount { provider_id, label } => {
+            window_controls::set_default_account(app, &provider_id, &label)
+        }
+        AccountCommand::Unpin { provider_id } => window_controls::unpin_account(app, &provider_id),
         AccountCommand::SetDefaultProvider(provider) => {
             save_default_provider_setting(app, provider.as_deref())
         }
@@ -523,6 +548,8 @@ pub(crate) async fn execute_account_command_remote(
             AccountCommand::Switch { .. }
                 | AccountCommand::SwitchShorthand { .. }
                 | AccountCommand::Rename { .. }
+                | AccountCommand::SetDefaultAccount { .. }
+                | AccountCommand::Unpin { .. }
         )
     {
         match command {
@@ -549,6 +576,20 @@ pub(crate) async fn execute_account_command_remote(
         return Ok(());
     }
     match command {
+        AccountCommand::SetDefaultAccount { provider_id, label } => {
+            remote
+                .runtime_command(
+                    "ssh_account",
+                    vec!["default-account".into(), provider_id, label],
+                )
+                .await?;
+        }
+        AccountCommand::Unpin { provider_id } => {
+            let id = remote
+                .runtime_command("ssh_account", vec!["unpin".into(), provider_id.clone()])
+                .await?;
+            app.remember_account_unpin(id, &provider_id);
+        }
         AccountCommand::Rename {
             provider_id,
             label,
@@ -658,6 +699,10 @@ fn ssh_account_runtime_args(command: &AccountCommand) -> Option<Vec<String>> {
         AccountCommand::Remove { provider_id, label } => {
             vec!["remove".into(), provider_id.clone(), label.clone()]
         }
+        AccountCommand::SetDefaultAccount { provider_id, label } => {
+            vec!["default-account".into(), provider_id.clone(), label.clone()]
+        }
+        AccountCommand::Unpin { provider_id } => vec!["unpin".into(), provider_id.clone()],
         AccountCommand::SetDefaultProvider(v) => vec![
             "default-provider".into(),
             v.clone().unwrap_or_else(|| "clear".into()),
@@ -1093,100 +1138,8 @@ mod diagnostics;
 use diagnostics::render_auth_doctor_markdown;
 use diagnostics::render_provider_settings_markdown;
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_account_doctor_subcommands() {
-        assert!(matches!(
-            parse_account_command("/account doctor"),
-            Some(Ok(AccountCommand::Doctor { provider_id: None }))
-        ));
-        assert!(matches!(
-            parse_account_command("/account openai doctor"),
-            Some(Ok(AccountCommand::Doctor { provider_id: Some(provider_id) })) if provider_id == "openai"
-        ));
-    }
-
-    #[test]
-    fn parse_native_jcode_account_actions() {
-        assert!(matches!(
-            parse_account_command("/account jcode login"),
-            Some(Ok(AccountCommand::Login { provider_id })) if provider_id == "jcode"
-        ));
-        assert!(matches!(
-            parse_account_command("/account jcode status"),
-            Some(Ok(AccountCommand::JcodeStatus))
-        ));
-        assert!(matches!(
-            parse_account_command("/account jcode manage"),
-            Some(Ok(AccountCommand::JcodeManage))
-        ));
-        assert!(matches!(
-            parse_account_command("/account jcode logout"),
-            Some(Ok(AccountCommand::JcodeLogout))
-        ));
-    }
-
-    #[test]
-    fn parse_account_command_requires_a_token_boundary() {
-        assert!(
-            parse_account_command("/accounting").is_none(),
-            "/accounting must not be parsed as /account with label `ing`"
-        );
-        assert!(matches!(
-            parse_account_command("/accounts"),
-            Some(Ok(AccountCommand::OpenOverlay {
-                provider_filter: None
-            }))
-        ));
-    }
-
-    #[test]
-    fn named_provider_login_does_not_discard_label() {
-        assert!(
-            matches!(parse_account_command("/account openai login work team"), Some(Ok(AccountCommand::Add { provider_id, label: Some(label) })) if provider_id == "openai" && label == "work team")
-        );
-    }
-
-    #[test]
-    fn ssh_account_runtime_arguments_preserve_labels_and_clear_values() {
-        assert_eq!(
-            ssh_account_runtime_args(&AccountCommand::Remove {
-                provider_id: "openai".into(),
-                label: "work confirm".into()
-            })
-            .unwrap(),
-            vec!["remove", "openai", "work confirm"]
-        );
-        assert_eq!(
-            ssh_account_runtime_args(&AccountCommand::SetDefaultModel(None)).unwrap(),
-            vec!["default-model", "clear"]
-        );
-        assert_eq!(
-            ssh_account_runtime_args(&AccountCommand::SetOpenAiFast(true)).unwrap(),
-            vec!["openai", "fast", "on"]
-        );
-        assert_eq!(
-            ssh_account_runtime_args(&AccountCommand::Doctor { provider_id: None }).unwrap(),
-            vec!["doctor"]
-        );
-        assert!(
-            ssh_account_runtime_args(&AccountCommand::Add {
-                provider_id: "openai".into(),
-                label: Some("work".into())
-            })
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn render_auth_doctor_markdown_includes_recovery_steps() {
-        let _guard = crate::storage::lock_test_env();
-        let markdown = render_auth_doctor_markdown(Some("openai"));
-        assert!(markdown.contains("OpenAI (openai)"));
-        assert!(markdown.contains("Next steps"));
-        assert!(markdown.contains("jcode login --provider openai"));
-        assert!(markdown.contains("Review current state: jcode auth status --json"));
-    }
-}
+#[path = "auth_account_commands/tests.rs"]
+mod tests;
+#[path = "auth_account_commands/window_controls.rs"]
+mod window_controls;
+pub(in crate::tui::app) use window_controls::WindowAccountControls;

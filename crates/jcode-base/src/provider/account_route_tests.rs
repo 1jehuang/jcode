@@ -30,6 +30,10 @@ impl Provider for SelectedAccount {
     fn model(&self) -> String {
         "gpt-5.5".into()
     }
+    fn set_model(&self, model: &str) -> Result<()> {
+        anyhow::ensure!(model == "gpt-5.5", "Unsupported offline model");
+        Ok(())
+    }
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
             pin: Mutex::new(self.pin.lock().unwrap().clone()),
@@ -82,11 +86,11 @@ impl Provider for SelectedAccount {
         Ok(())
     }
     fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
-        Some(if self.mode.load(Ordering::Acquire) == 2 {
-            jcode_provider_core::ResolvedCredential::ApiKey
-        } else {
-            jcode_provider_core::ResolvedCredential::Oauth
-        })
+        match self.mode.load(Ordering::Acquire) {
+            0 => None,
+            2 => Some(jcode_provider_core::ResolvedCredential::ApiKey),
+            _ => Some(jcode_provider_core::ResolvedCredential::Oauth),
+        }
     }
 }
 
@@ -618,4 +622,78 @@ async fn external_default_request_neither_reads_nor_poisons_a_saved_accounts_coo
         .is_some()
     );
     crate::provider::models::clear_claude_provider_unavailability_for_account_label(Some(&scope));
+}
+
+#[test]
+fn unpin_unknown_auto_resets_its_oauth_identity_but_repeated_default_unpin_is_idle() {
+    let _home = TestHome::new();
+    let label = openai_account("selected", "unpin-auto-workspace");
+    let (provider, mut session) = selected_session(&label);
+    provider.mode.store(0, Ordering::Release);
+    assert!(
+        unpin_account(
+            &provider,
+            &mut session,
+            jcode_provider_core::AccountProviderKind::OpenAi
+        )
+        .unwrap()
+    );
+    assert_eq!(session.route_api_method.as_deref(), Some("openai-oauth"));
+    assert!(provider.oauth_account_pin().is_none());
+    assert!(
+        !unpin_account(
+            &provider,
+            &mut session,
+            jcode_provider_core::AccountProviderKind::OpenAi
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+fn captured_account_route_keeps_identity_across_rename_and_rejects_reuse_or_bad_model() {
+    let _home = crate::auth::account_pins::default_tests::Home::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    for rename in [false, true] {
+        let original = openai_account("original", "captured-original");
+        let target = openai_account("target", "captured-target");
+        let (source, _) = selected_session(&original);
+        let source = Arc::new(source);
+        let provider = crate::provider::MultiProvider::new_fast();
+        *provider.openai.write().unwrap() = Some(source.clone());
+        provider.set_active_provider(crate::provider::ActiveProvider::OpenAI);
+        let pin = pins::openai_pin(&target).unwrap();
+        let route = crate::provider::RouteSelection {
+            model: "unsupported-model".into(),
+            api_method: format!("openai-oauth@{target}"),
+            runtime_key: jcode_provider_core::RuntimeKey::OpenAIOAuth,
+            provider_label: "OpenAI".into(),
+            detail: String::new(),
+        };
+        assert!(provider.set_account_route(&route, &pin).is_err());
+        assert_eq!(provider.oauth_account_pin(), source.oauth_account_pin());
+        let mut route = route;
+        route.model = "gpt-5.5".into();
+        if rename {
+            crate::auth::codex::rename_account(&target, "openai-renamed-captured").unwrap();
+            provider.set_account_route(&route, &pin).unwrap();
+            assert_eq!(
+                provider.oauth_account_label().as_deref(),
+                Some("openai-renamed-captured")
+            );
+            assert_eq!(
+                provider.oauth_account_pin().unwrap().record_id,
+                pin.record_id
+            );
+        } else {
+            crate::auth::codex::remove_account(&target).unwrap();
+            openai_account(&target, "replacement-captured-target");
+            assert!(provider.set_account_route(&route, &pin).is_err());
+            assert_eq!(provider.oauth_account_pin(), source.oauth_account_pin());
+        }
+    }
 }

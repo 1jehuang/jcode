@@ -2218,6 +2218,30 @@ impl Provider for MultiProvider {
     fn set_route_selection(&self, selection: &RouteSelection) -> Result<()> {
         self.select_route(selection)
     }
+    fn set_account_route(
+        &self,
+        selection: &RouteSelection,
+        pin: &jcode_provider_core::AccountPin,
+    ) -> Result<()> {
+        let kind = account_routes::oauth_account_family(&selection.api_method)
+            .context("Captured account requires an OAuth route")?;
+        let (target, key) = match kind {
+            jcode_provider_core::AccountProviderKind::Claude => {
+                (ActiveProvider::Claude, RuntimeKey::ClaudeOAuth)
+            }
+            jcode_provider_core::AccountProviderKind::OpenAi => {
+                (ActiveProvider::OpenAI, RuntimeKey::OpenAIOAuth)
+            }
+        };
+        anyhow::ensure!(
+            selection.runtime_key == key
+                && selection.account_label() == Some(pin.label.as_str())
+                && !selection.model.trim().is_empty(),
+            "Captured account route is inconsistent"
+        );
+        self.set_model_on_oauth_account(target, Some(&pin.label), &selection.model, None, Some(pin))
+    }
+
     fn set_route_selection_verified(
         &self,
         selection: &RouteSelection,

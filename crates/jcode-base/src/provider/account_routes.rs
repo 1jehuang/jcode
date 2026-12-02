@@ -20,13 +20,22 @@ pub fn record_account_pin(provider: &dyn Provider, session: &mut Session) {
     let Some(mut pin) = provider.oauth_account_pin() else {
         return;
     };
-    let Some(method) = session.route_api_method.as_deref() else {
+    let Some(route) = session.route_api_method.clone() else {
         return;
     };
-    let Some((method, label)) = method.split_once('@') else {
-        return;
+    let (method, label) = match route.split_once('@') {
+        Some((method, label)) => (method, label.to_owned()),
+        None if provider.active_resolved_credential()
+            == Some(jcode_provider_core::ResolvedCredential::Oauth) =>
+        {
+            let Some(label) = provider.oauth_account_label() else {
+                return;
+            };
+            (route.as_str(), label)
+        }
+        None => return,
     };
-    if pin.label != label && provider.oauth_account_label().as_deref() != Some(label) {
+    if pin.label != label && provider.oauth_account_label().as_deref() != Some(label.as_str()) {
         return;
     }
     let key = match method {
@@ -34,7 +43,8 @@ pub fn record_account_pin(provider: &dyn Provider, session: &mut Session) {
         "openai-oauth" => "openai",
         _ => return,
     };
-    pin.label = label.to_owned();
+    session.route_api_method = Some(format!("{method}@{label}"));
+    pin.label = label;
     session.account_pins.insert(key.into(), pin);
 }
 
@@ -75,6 +85,30 @@ pub fn restore_account_pin_route(session: &mut Session) -> Result<()> {
     Ok(())
 }
 
+pub fn oauth_account_family(method: &str) -> Option<jcode_provider_core::AccountProviderKind> {
+    match jcode_provider_core::ModelRouteApiMethod::parse(method) {
+        jcode_provider_core::ModelRouteApiMethod::ClaudeOAuth => {
+            Some(jcode_provider_core::AccountProviderKind::Claude)
+        }
+        jcode_provider_core::ModelRouteApiMethod::OpenAIOAuth => {
+            Some(jcode_provider_core::AccountProviderKind::OpenAi)
+        }
+        _ => None,
+    }
+}
+
+/// Generic choices retain historical pins; an explicit account replaces its own family.
+pub fn prepare_account_selection(provider: &dyn Provider, session: &Session, selection: &str) {
+    let method = selection
+        .split_once(':')
+        .map_or(selection, |(method, _)| method);
+    let except = method
+        .contains('@')
+        .then(|| oauth_account_family(method))
+        .flatten();
+    retain_session_account_pins(provider, session, except);
+}
+
 /// Retain inactive-family identity without changing the active route or validating unused grants.
 pub fn retain_session_account_pins(
     provider: &dyn Provider,
@@ -103,9 +137,18 @@ pub fn unpin_account(
     session: &mut Session,
     kind: jcode_provider_core::AccountProviderKind,
 ) -> Result<bool> {
-    let active_oauth = kind.matches_provider(provider.name())
+    let active = kind.matches_provider(provider.name());
+    let has_selection =
+        provider.account_pin(kind).is_some() || session.account_pins.contains_key(kind.key());
+    if !has_selection
+        && (!active || provider.oauth_account_scope() != jcode_provider_core::AccountScope::Legacy)
+    {
+        return Ok(false);
+    }
+    let active_oauth = active
+        && provider.credential_mode() != jcode_provider_core::CredentialMode::ApiKey
         && provider.active_resolved_credential()
-            == Some(jcode_provider_core::ResolvedCredential::Oauth);
+            != Some(jcode_provider_core::ResolvedCredential::ApiKey);
     provider.set_account_pin(kind, None)?;
     session.account_pins.remove(kind.key());
     let method = match kind {

@@ -82,6 +82,7 @@ pub(super) fn handle_model_changed(app: &mut App, event: ServerEvent) -> bool {
             "Model switch failed"
         });
     } else {
+        app.account_selection_changed();
         // ModelChanged predates capability metadata. Fetch the typed
         // History catalog after a successful model/account switch.
         app.model_catalog_after_history = true;

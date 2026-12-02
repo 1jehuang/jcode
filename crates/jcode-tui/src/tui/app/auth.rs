@@ -9,6 +9,7 @@ mod subscription_status;
 
 #[path = "auth_account_commands.rs"]
 mod auth_account_commands;
+pub(super) use auth_account_commands::WindowAccountControls;
 #[path = "auth_account_picker.rs"]
 mod auth_account_picker;
 #[path = "auth/auth_muse.rs"]
@@ -846,7 +847,9 @@ impl App {
             }
         };
         let model_request = selection.routed_model_spec();
-        if let Err(error) = self.provider.set_route_selection(&selection) {
+        if let Err(error) = self.apply_window_account_selection(&selection.api_method, |provider| {
+            provider.set_route_selection(&selection)
+        }) {
             self.push_display_message(DisplayMessage::error(format!(
                 "Failed to switch {} account: {}",
                 selection.provider_label, error
@@ -856,22 +859,12 @@ impl App {
         // Reset upstream conversation state and persist the qualified account
         // route, not just the process-wide saved-login preference.
         self.finalize_model_switch(&model_request);
-        let saved = if provider_id == "claude" {
-            crate::auth::claude::set_active_account(label)
-        } else {
-            crate::auth::codex::set_active_account(label)
-        };
-        if let Err(error) = saved {
-            self.push_display_message(DisplayMessage::error(format!(
-                "Selected {} account {} for this session, but could not save the active login: {}",
-                selection.provider_label, label, error
-            )));
-        } else {
-            self.push_display_message(DisplayMessage::system(format!(
-                "Switched to {} account {}.",
-                selection.provider_label, label
-            )));
-        }
+        self.onboarding_auto_model_selection_active
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.push_display_message(DisplayMessage::system(format!(
+            "Selected {} account {} for this window.",
+            selection.provider_label, label
+        )));
         crate::auth::AuthStatus::invalidate_cache();
         let provider = self.provider.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -2946,167 +2939,6 @@ impl App {
         !has_explicit_default && !runtime_provider_explicit
     }
 
-    fn trigger_provider_auth_changed(
-        &mut self,
-        provider_hint: Option<&str>,
-        prefer_strongest: bool,
-        select_local_model: bool,
-    ) {
-        crate::logging::auth_event(
-            "auth_changed_triggered",
-            self.provider.name(),
-            &[("surface", "tui")],
-        );
-        crate::bus::Bus::global().publish(crate::bus::BusEvent::UiActivity(
-            crate::bus::UiActivity::auth(
-                Some(self.session.id.clone()),
-                "",
-                Some("Auth: refreshing model routes..."),
-            ),
-        ));
-        // Remote mode forwards the auth change to the server immediately after
-        // this handler returns. Refreshing the client-side provider as well used
-        // to duplicate every catalog network request and could race the first
-        // onboarding prompt with a second model switch.
-        if self.is_remote {
-            return;
-        }
-        let provider = Arc::clone(&self.provider);
-        let provider_hint = provider_hint.map(str::to_string);
-        let session_id = self.session.id.clone();
-        let auto_selection_active = Arc::clone(&self.onboarding_auto_model_selection_active);
-        let auto_selection_baseline = Arc::clone(&self.onboarding_auto_model_selection_baseline);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                let activation = crate::auth::lifecycle::activate_auth_change(
-                    &crate::auth::lifecycle::AuthActivationRequest::new(provider_hint, None),
-                );
-                provider.on_auth_changed();
-                if select_local_model && activation.provider_id.is_some() {
-                    let model_before_catalog_wait = provider.model();
-                    // Select from hot/local routes once. Live catalogs publish
-                    // ModelsUpdated and are handled by the UI without holding the
-                    // login flow in a polling loop.
-                    'select_local: {
-                        let routes = provider.model_routes();
-                        let selection = if prefer_strongest {
-                            if !auto_selection_active.load(std::sync::atomic::Ordering::Acquire)
-                                || provider.model() != model_before_catalog_wait
-                            {
-                                break 'select_local;
-                            }
-                            let Some(route) =
-                                crate::auth::lifecycle::globally_preferred_default_route(&routes)
-                            else {
-                                break 'select_local;
-                            };
-                            let exact_route = crate::provider::RouteSelection::from_model_route(&route);
-                            let default_selection =
-                                crate::provider::MultiProvider::default_model_selection_from_route(
-                                    &route.model,
-                                    &route.api_method,
-                                    &route.provider,
-                                );
-                            Some((
-                                route.model,
-                                exact_route.routed_model_spec(),
-                                default_selection.provider_key,
-                                Some(exact_route),
-                            ))
-                        } else {
-                            let current_model = provider.model();
-                            crate::auth::lifecycle::provider_model_to_select_after_auth_with_configured_default(
-                                &activation,
-                                crate::config::config().provider.default_model.as_deref(),
-                                Some(&current_model),
-                                &routes,
-                            )
-                            .map(|model| {
-                                let model_request =
-                                    activation.model_switch_request(provider.name(), &model);
-                                let provider_key = crate::provider::MultiProvider::session_provider_key_for_model_request(
-                                    &model_request,
-                                    provider.name(),
-                                );
-                                (model, model_request, provider_key, None)
-                            })
-                        };
-                        let Some((model, model_request, provider_key, exact_route)) = selection else {
-                            break 'select_local;
-                        };
-                        if prefer_strongest
-                            && (!auto_selection_active
-                                .load(std::sync::atomic::Ordering::Acquire)
-                                || provider.model() != model_before_catalog_wait)
-                        {
-                            break 'select_local;
-                        }
-                        let applied = exact_route.as_ref().map_or_else(
-                            || provider.set_model(&model_request),
-                            |selection| provider.set_route_selection(selection),
-                        );
-                        if applied.is_ok() {
-                            *auto_selection_baseline
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                                Some(provider.model());
-                            crate::bus::Bus::global().publish_models_updated();
-                            crate::bus::Bus::global().publish(
-                                crate::bus::BusEvent::ProviderModelActivated {
-                                    session_id: session_id.clone(),
-                                    model: model.clone(),
-                                    provider_key,
-                                    message: format!(
-                                        "Login ready. Switched to the strongest available default model: {model}."
-                                    ),
-                                    open_picker: false,
-                                },
-                            );
-                        }
-                    }
-                }
-                // Hot provider initialization is complete even if live catalog
-                // prefetches are still running. Wake the picker now so it can use
-                // the newly available routes instead of the pre-login snapshot.
-                crate::bus::Bus::global().publish(crate::bus::BusEvent::AuthCatalogRefreshReady);
-            });
-        } else {
-            let activation = crate::auth::lifecycle::activate_auth_change(
-                &crate::auth::lifecycle::AuthActivationRequest::new(provider_hint, None),
-            );
-            provider.on_auth_changed();
-            if select_local_model && activation.provider_id.is_some() {
-                let routes = provider.model_routes();
-                if prefer_strongest {
-                    if let Some(route) =
-                        crate::auth::lifecycle::globally_preferred_default_route(&routes)
-                    {
-                        let selection = crate::provider::RouteSelection::from_model_route(&route);
-                        let model_request = selection.routed_model_spec();
-                        if provider.set_route_selection(&selection).is_ok() {
-                            self.finalize_model_switch(&model_request);
-                        }
-                    }
-                } else {
-                    let current_model = provider.model();
-                    if let Some(model) = crate::auth::lifecycle::provider_model_to_select_after_auth_with_configured_default(
-                        &activation,
-                        crate::config::config().provider.default_model.as_deref(),
-                        Some(&current_model),
-                        &routes,
-                    ) {
-                        let model_request =
-                            activation.model_switch_request(provider.name(), &model);
-                        if provider.set_model(&model_request).is_ok() {
-                            self.finalize_model_switch(&model_request);
-                        }
-                    }
-                }
-            }
-            self.finish_auth_catalog_refresh();
-        }
-    }
-
     /// Adopt a better route delivered by a background catalog refresh, but
     /// never override a model the user selected after onboarding began.
     pub(super) fn maybe_apply_event_driven_onboarding_model(&mut self) {
@@ -3860,3 +3692,10 @@ fn antigravity_input_requires_state_validation(input: &str, expected_state: Opti
 #[cfg(test)]
 #[path = "auth_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "auth_window_account_tests.rs"]
+mod window_account_tests;
+
+#[path = "auth_window_selection.rs"]
+mod window_selection;

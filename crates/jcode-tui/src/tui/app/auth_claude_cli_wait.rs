@@ -238,8 +238,20 @@ impl App {
                             provider_label: "Claude".into(),
                             detail: String::new(),
                         };
+                        let gate = Arc::clone(&self.account_controls.generation);
+                        let mut generation = gate.lock().unwrap_or_else(|e| e.into_inner());
+                        crate::provider::account_routes::retain_session_account_pins(
+                            self.provider.as_ref(),
+                            &self.session,
+                            Some(jcode_provider_core::AccountProviderKind::Claude),
+                        );
                         self.provider
                             .set_route_selection_verified(&selection, &completed.fingerprint)?;
+                        *generation = generation.wrapping_add(1);
+                        drop(generation);
+                        if completed.saved_account.is_none() {
+                            self.session.account_pins.remove("claude");
+                        }
                         self.finalize_model_switch(&selection.routed_model_spec());
                     }
                     Ok(())

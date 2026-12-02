@@ -12,6 +12,7 @@ use std::time::Instant;
 use tokio::sync::{Mutex, mpsc};
 
 use super::SessionAgents;
+pub(super) mod captured_routes;
 mod routes;
 #[cfg(test)]
 use routes::handle_set_route;
@@ -239,7 +240,8 @@ pub(super) async fn handle_cycle_model(
             move |agent_guard, client_event_tx| {
                 apply_cycle_model(id, direction, agent_guard, client_event_tx);
             },
-        );
+        )
+        .await;
     }
 }
 
@@ -250,6 +252,7 @@ pub(super) use premium_mode_control::handle_set_premium_mode;
 fn apply_set_model(
     id: u64,
     model: String,
+    captured: anyhow::Result<Option<(RouteSelection, jcode_provider_core::AccountPin)>>,
     agent: &mut Agent,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
@@ -265,7 +268,8 @@ fn apply_set_model(
 
     let current = agent.provider_model();
     let result = {
-        let result = agent.set_model(&model);
+        let result =
+            captured.and_then(|captured| captured_routes::apply_model(agent, &model, captured));
         if result.is_ok() {
             agent.reset_provider_session();
         }
@@ -361,8 +365,9 @@ pub(super) async fn handle_set_model(
     agent: &Arc<Mutex<Agent>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
+    let captured = captured_routes::capture_model(&model);
     if let Ok(mut agent_guard) = agent.try_lock() {
-        apply_set_model(id, model, &mut agent_guard, client_event_tx);
+        apply_set_model(id, model, captured, &mut agent_guard, client_event_tx);
     } else {
         spawn_deferred_agent_mutation(
             "set_model",
@@ -370,9 +375,10 @@ pub(super) async fn handle_set_model(
             Arc::clone(agent),
             client_event_tx.clone(),
             move |agent_guard, client_event_tx| {
-                apply_set_model(id, model, agent_guard, client_event_tx);
+                apply_set_model(id, model, captured, agent_guard, client_event_tx);
             },
-        );
+        )
+        .await;
     }
 }
 
@@ -1082,16 +1088,17 @@ pub(super) async fn handle_switch_anthropic_account(
     agent: &Arc<Mutex<Agent>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
-    match crate::auth::claude::set_active_account(&label) {
-        Ok(()) => {
+    match crate::auth::account_pins::claude_pin(&label) {
+        Ok(pin) => {
             crate::auth::AuthStatus::invalidate_cache();
             spawn_account_switch_refresh(
                 id,
                 "anthropic",
-                label,
+                pin,
                 Arc::clone(agent),
                 client_event_tx.clone(),
-            );
+            )
+            .await;
         }
         Err(e) => {
             let _ = client_event_tx.send(ServerEvent::Error {
@@ -1109,16 +1116,17 @@ pub(super) async fn handle_switch_openai_account(
     agent: &Arc<Mutex<Agent>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
-    match crate::auth::codex::set_active_account(&label) {
-        Ok(()) => {
+    match crate::auth::account_pins::openai_pin(&label) {
+        Ok(pin) => {
             crate::auth::AuthStatus::invalidate_cache();
             spawn_account_switch_refresh(
                 id,
                 "openai",
-                label,
+                pin,
                 Arc::clone(agent),
                 client_event_tx.clone(),
-            );
+            )
+            .await;
         }
         Err(e) => {
             let _ = client_event_tx.send(ServerEvent::Error {

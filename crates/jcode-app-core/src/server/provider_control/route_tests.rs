@@ -229,3 +229,121 @@ async fn deferred_sign_in_route_checks_attempt_origin_source_and_exact_grant_at_
         );
     }
 }
+
+#[derive(Default)]
+struct OrderedChoiceProvider(std::sync::Mutex<String>, std::sync::atomic::AtomicBool);
+#[async_trait::async_trait]
+impl Provider for OrderedChoiceProvider {
+    async fn complete(
+        &self,
+        _: &[crate::message::Message],
+        _: &[crate::message::ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> anyhow::Result<crate::provider::EventStream> {
+        panic!("control ordering never infers")
+    }
+    fn name(&self) -> &str {
+        "ordered-test"
+    }
+    fn model(&self) -> String {
+        self.0.lock().unwrap().clone()
+    }
+    fn set_model(&self, model: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(!model.is_empty(), "invalid model choice");
+        *self.0.lock().unwrap() = model.into();
+        Ok(())
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self(
+            std::sync::Mutex::new(self.model()),
+            std::sync::atomic::AtomicBool::new(self.1.load(Ordering::Acquire)),
+        ))
+    }
+    fn set_premium_mode(&self, mode: crate::provider::copilot::PremiumMode) {
+        self.1.store(
+            matches!(mode, crate::provider::copilot::PremiumMode::Zero),
+            Ordering::Release,
+        );
+    }
+}
+
+#[tokio::test]
+async fn deferred_premium_mode_still_applies_and_acknowledges_after_fifo_enrollment() {
+    let _home = Home::new();
+    let provider = Arc::new(OrderedChoiceProvider::default());
+    let agent = Arc::new(Mutex::new(Agent::new(
+        provider.clone(),
+        crate::tool::Registry::empty(),
+    )));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let held = agent.lock().await;
+    tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        super::super::premium_mode_control::handle_set_premium_mode(903, 2, &agent, &tx),
+    )
+    .await
+    .unwrap();
+    assert!(rx.try_recv().is_err());
+    assert!(!provider.1.load(Ordering::Acquire));
+    drop(held);
+    let ack = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ack, ServerEvent::Ack { id: 903 }));
+    assert!(provider.1.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn deferred_manual_choice_is_enrolled_before_an_unpolled_task_can_be_overtaken() {
+    for later in ["newer-manual-choice", ""] {
+        let _home = Home::new();
+        let provider = Arc::new(OrderedChoiceProvider::default());
+        let agent = Arc::new(Mutex::new(Agent::new(
+            provider.clone(),
+            crate::tool::Registry::empty(),
+        )));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let busy = agent.lock().await;
+        super::super::handle_set_model(901, "older-manual-choice".into(), &agent, &tx).await;
+        drop(busy);
+        super::super::handle_set_model(902, later.into(), &agent, &tx).await;
+        let mut outcomes = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while outcomes.len() < 2 {
+                if let Some(ServerEvent::ModelChanged { id, error, .. }) = rx.recv().await {
+                    outcomes.push((id, error));
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            provider.model(),
+            if later.is_empty() {
+                "older-manual-choice"
+            } else {
+                later
+            },
+            "an older deferred request overwrote a newer successful choice"
+        );
+        assert!(
+            outcomes
+                .iter()
+                .find(|(id, _)| *id == 901)
+                .unwrap()
+                .1
+                .is_none()
+        );
+        assert_eq!(
+            outcomes
+                .iter()
+                .find(|(id, _)| *id == 902)
+                .unwrap()
+                .1
+                .is_some(),
+            later.is_empty()
+        );
+    }
+}
