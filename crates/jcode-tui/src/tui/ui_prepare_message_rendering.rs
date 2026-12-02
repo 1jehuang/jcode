@@ -147,9 +147,21 @@ pub(super) fn render_message_into(
             }
         }
         "meta" => {
+            let content = if msg_global_idx + 1 == ctx.messages.len() {
+                if let Some(age) = ctx
+                    .app
+                    .and_then(super::super::input_ui::last_response_age_for_footer)
+                {
+                    format!("{} · {}", msg.content, age)
+                } else {
+                    msg.content.clone()
+                }
+            } else {
+                msg.content.clone()
+            };
             let raw_line = acc.raw_plain_lines.len();
-            acc.raw_plain_lines.push(msg.content.clone());
-            let raw_width = unicode_width::UnicodeWidthStr::width(msg.content.as_str());
+            acc.raw_plain_lines.push(content.clone());
+            let raw_width = unicode_width::UnicodeWidthStr::width(content.as_str());
             let prefix_width = if centered {
                 0
             } else {
@@ -158,7 +170,7 @@ pub(super) fn render_message_into(
             acc.lines.push(
                 Line::from(vec![
                     Span::raw(if centered { "" } else { "  " }),
-                    Span::styled(msg.content.clone(), Style::default().fg(dim_color())),
+                    Span::styled(content, Style::default().fg(dim_color())),
                 ])
                 .alignment(align),
             );
