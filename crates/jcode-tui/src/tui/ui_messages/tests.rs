@@ -1550,7 +1550,7 @@ fn render_todos_message_shows_goal_scores_without_verbose_feedback() {
         feedback_loop: Some("Inspect a debug frame".to_string()),
         feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
         feedback_loop_coverage: Some(crate::todo::FeedbackLoopCoverage::MainPaths),
-        delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+        delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
         ..Default::default()
     }];
     let plan = crate::todo::TodoPlan {
@@ -1569,7 +1569,7 @@ fn render_todos_message_shows_goal_scores_without_verbose_feedback() {
         .join("\n");
 
     assert!(plain.contains("Closed feedback loop strong"), "{plain}");
-    assert!(plain.contains("Delivery workflow_validated"), "{plain}");
+    assert!(plain.contains("Delivery partially_delivered"), "{plain}");
     assert!(!plain.contains("Relevance representative"), "{plain}");
     assert!(!plain.contains("Coverage main_paths"), "{plain}");
     // Only the plan-level assessment renders above the groups.
@@ -1889,7 +1889,7 @@ fn render_todos_message_collapses_passing_quality_gates() {
         feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::AcceptanceAligned),
         feedback_loop_coverage: Some(crate::todo::FeedbackLoopCoverage::EdgeAndIntegrationPaths),
         feedback_loop_traceability: Some(crate::todo::FeedbackLoopTraceability::Complete),
-        delivery_state: Some(crate::todo::DeliveryState::OutcomeDelivered),
+        delivery_state: Some(crate::todo::DeliveryState::Delivered),
         ..Default::default()
     }];
     let msg =
@@ -1904,7 +1904,7 @@ fn render_todos_message_collapses_passing_quality_gates() {
         .join("\n");
 
     assert!(plain.contains("✓ All quality gates passing"), "{plain}");
-    assert!(plain.contains("Delivery outcome_delivered"), "{plain}");
+    assert!(plain.contains("Delivery delivered"), "{plain}");
     assert!(!plain.contains("Closed feedback loop closed"), "{plain}");
     assert!(!plain.contains("Relevance acceptance_aligned"), "{plain}");
     assert!(
@@ -1917,6 +1917,30 @@ fn render_todos_message_collapses_passing_quality_gates() {
         .find(|span| span.content.as_ref() == "✓ All quality gates passing")
         .and_then(|span| span.style.fg);
     assert_eq!(passing, Some(todo_score_color()));
+}
+
+#[test]
+fn pinned_completed_todos_color_delivery_independently_of_verification() {
+    for (delivery, expected) in [
+        ("undelivered", todo_failure_color()),
+        ("partially_delivered", todo_warning_color()),
+        ("delivered", todo_score_color()),
+    ] {
+        let msg = DisplayMessage::todos(serde_json::json!({
+            "todos": [{"id": "1", "content": "Finish task", "status": "completed", "priority": "high"}],
+            "goals": [{"delivery_state": delivery, "verification_state": "checked_end_to_end"}],
+        }).to_string());
+        let lines = render_pinned_todos_message(&msg, 100, crate::config::DiffDisplayMode::Off);
+        let color = |value: &str| {
+            lines
+                .iter()
+                .flat_map(|l| &l.spans)
+                .find(|s| s.content.as_ref() == value)
+                .and_then(|s| s.style.fg)
+        };
+        assert_eq!(color(delivery), Some(expected));
+        assert_eq!(color("checked_end_to_end"), None);
+    }
 }
 
 #[test]
@@ -1944,7 +1968,7 @@ fn render_todos_message_wraps_goal_scores_at_narrow_widths() {
         group: Some("todo rendering".to_string()),
         closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Strong),
         feedback_loop: None,
-        delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+        delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
         ..Default::default()
     }];
     let msg =
@@ -1958,7 +1982,7 @@ fn render_todos_message_wraps_goal_scores_at_narrow_widths() {
         .join("\n");
 
     assert!(plain.contains("Closed feedback loop strong"), "{plain}");
-    assert!(plain.contains("Delivery workflow_validated"), "{plain}");
+    assert!(plain.contains("Delivery partially_delivered"), "{plain}");
     assert!(
         lines.iter().all(|line| line.width() <= 38),
         "card exceeded its 38-column content budget: {plain}"
@@ -1991,7 +2015,7 @@ fn render_todos_message_packs_multiple_goal_gates_per_row() {
         closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Usable),
         feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
         feedback_loop_coverage: Some(crate::todo::FeedbackLoopCoverage::MainPaths),
-        delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+        delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
         ..Default::default()
     }];
     let msg =
@@ -2065,7 +2089,7 @@ fn render_todo_tool_result_uses_borderless_card_with_goal_scores() {
         group: Some("todo rendering".to_string()),
         closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Strong),
         feedback_loop: Some("Inspect the rendered frame".to_string()),
-        delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+        delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
         ..Default::default()
     }];
     let content = format!(
@@ -2100,7 +2124,7 @@ fn render_todo_tool_result_uses_borderless_card_with_goal_scores() {
     assert!(plain.contains("Closed feedback loop strong"), "{plain}");
     assert!(plain.contains("Relevance missing"), "{plain}");
     assert!(plain.contains("Coverage missing"), "{plain}");
-    assert!(plain.contains("Delivery workflow_validated"), "{plain}");
+    assert!(plain.contains("Delivery partially_delivered"), "{plain}");
     assert!(plain.contains("● Render the todo result"), "{plain}");
     assert!(!plain.contains("(high)"), "{plain}");
     assert!(
@@ -2212,7 +2236,7 @@ fn render_goal_update_size_is_bounded_when_narrative_evidence_is_long() {
     let goal = crate::todo::TodoGoal {
         group: Some("compact assessment".to_string()),
         closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Strong),
-        delivery_state: Some(crate::todo::DeliveryState::Integrated),
+        delivery_state: Some(crate::todo::DeliveryState::Undelivered),
         autonomy: Some(crate::todo::Autonomy::NecessaryFollowthrough),
         iteration_maturity: Some(crate::todo::IterationMaturity::OutcomeReached),
         feedback_loop: Some(long_text.clone()),
@@ -2570,7 +2594,7 @@ fn render_ownership_gated_todo_result_keeps_the_full_card() {
         feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
         feedback_loop_coverage: Some(crate::todo::FeedbackLoopCoverage::MainPaths),
         feedback_loop_traceability: Some(crate::todo::FeedbackLoopTraceability::Complete),
-        delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+        delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
         ..Default::default()
     }];
     let content = format!(
@@ -2603,7 +2627,7 @@ fn render_ownership_gated_todo_result_keeps_the_full_card() {
     assert!(plain.contains("ship outcome  ●"), "{plain}");
     assert!(plain.contains("Deliver the complete workflow"), "{plain}");
     assert!(plain.contains("✓ All quality gates passing"), "{plain}");
-    assert!(plain.contains("Delivery workflow_validated"), "{plain}");
+    assert!(plain.contains("Delivery partially_delivered"), "{plain}");
     assert!(!plain.contains("todo 1 items"), "{plain}");
 }
 
@@ -3465,115 +3489,7 @@ fn tool_failure_reason_handles_exit_codes_fallback_and_unicode_widths() {
     }
 }
 
-#[test]
-fn render_tool_message_hides_bash_output() {
-    let msg = DisplayMessage {
-        role: "tool".to_string(),
-        content: "<class 'zip'>\n[('p', 'b'), ('a', 'a'), ('l', 'l'), ('e', 'e')]".to_string(),
-        tool_calls: Vec::new(),
-        duration_secs: None,
-        title: None,
-        tool_data: Some(crate::message::ToolCall {
-            id: "call_bash_output".to_string(),
-            name: "bash".to_string(),
-            input: serde_json::json!({
-                "command": "python3 -c \"s='pale'; t='bale'; print(type(zip(s,t))); print(list(zip(s,t)))\""
-            }),
-            intent: None,
-            thought_signature: None,
-        }),
-    };
-
-    let lines = render_tool_message(&msg, 120, crate::config::DiffDisplayMode::Off);
-    let rendered = lines.iter().map(extract_line_text).collect::<Vec<_>>();
-
-    assert!(!rendered.iter().any(|line| line.contains("<class 'zip'>")));
-    assert!(!rendered.iter().any(|line| line.contains("[('p', 'b')")));
-}
-
-#[test]
-fn render_tool_message_shows_bash_output_when_enabled() {
-    crate::tui::ui::tools_ui::tests_show_bash_output_override::set(true);
-    let msg = DisplayMessage {
-        role: "tool".to_string(),
-        content: "one\ntwo\nthree\nfour".to_string(),
-        tool_calls: Vec::new(),
-        duration_secs: None,
-        title: None,
-        tool_data: Some(crate::message::ToolCall {
-            id: "call_bash_output_enabled".to_string(),
-            name: "bash".to_string(),
-            input: serde_json::json!({"command": "printf output"}),
-            intent: Some("Print output".to_string()),
-            thought_signature: None,
-        }),
-    };
-
-    let rendered = render_tool_message(&msg, 120, crate::config::DiffDisplayMode::Off)
-        .iter()
-        .map(extract_line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered.len(), 4);
-    assert!(!rendered.iter().any(|line| line.trim() == "one"));
-    assert!(rendered.iter().any(|line| line.trim() == "two"));
-    assert!(rendered.iter().any(|line| line.trim() == "four"));
-    crate::tui::ui::tools_ui::tests_show_bash_output_override::set(false);
-}
-
 include!("gmail_drafts_tests.rs");
-
-#[test]
-fn render_batch_tool_message_shows_flat_and_nested_subcall_intents() {
-    crate::tui::ui::tools_ui::tests_tool_call_details_override::set(true);
-    let msg = DisplayMessage {
-        role: "tool".to_string(),
-        content: "--- [1] read ---\nflat output\n\n--- [2] read ---\nnested output\n\nCompleted: 2 succeeded, 0 failed".to_string(),
-        tool_calls: Vec::new(),
-        duration_secs: None,
-        title: None,
-        tool_data: Some(crate::message::ToolCall {
-            id: "call_batch_intents".to_string(),
-            name: "batch".to_string(),
-            input: serde_json::json!({
-                "tool_calls": [
-                    {
-                        "tool": "read",
-                        "intent": "Inspect flat batch input",
-                        "file_path": "src/flat.rs"
-                    },
-                    {
-                        "tool": "read",
-                        "parameters": {
-                            "intent": "Inspect nested batch input",
-                            "file_path": "src/nested.rs"
-                        }
-                    }
-                ]
-            }),
-            intent: None,
-            thought_signature: None,
-        }),
-    };
-
-    let plain = render_tool_message(&msg, 120, crate::config::DiffDisplayMode::Off)
-        .iter()
-        .map(extract_line_text)
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    assert!(
-        plain.contains("read · Inspect flat batch input ·"),
-        "{plain}"
-    );
-    assert!(
-        plain.contains("read · Inspect nested batch input ·"),
-        "{plain}"
-    );
-    assert!(plain.contains("flat.rs"), "{plain}");
-    assert!(plain.contains("nested.rs"), "{plain}");
-    crate::tui::ui::tools_ui::tests_tool_call_details_override::set(false);
-}
 
 #[path = "discovery_tests.rs"]
 mod discovery_cards;
@@ -3586,3 +3502,6 @@ mod provider_card_tests;
 
 #[path = "tests_additional_tests.rs"]
 mod additional_pinned_dependency_label_uses_available_width_and_palette;
+
+#[path = "tests_tool_output_visibility.rs"]
+mod tool_output_visibility;

@@ -231,12 +231,12 @@ pub(crate) async fn run_self_dev(should_build: bool, mut args: Args) -> Result<(
 
     output::stderr_info("Starting self-dev TUI...");
 
-    args.resume = Some(session_id);
-    args.fresh_spawn = false;
-    args.remote_working_dir = None;
-    args.onboarding_sim = false;
-    args.update_sim = false;
-    super::tui_launch::run_tui_client(&args, None, !server_running, None).await
+    super::tui_launch::run_tui_client(super::tui_launch::TuiLaunchOptions {
+        resume_session: Some(session_id),
+        server_spawning: !server_running,
+        ..Default::default()
+    })
+    .await
 }
 #[cfg(test)]
 #[path = "selfdev_tests.rs"]
