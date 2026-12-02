@@ -105,8 +105,7 @@ fn complete_blocker_panel_preserves_reason_and_invalidates_cache() {
     let mut item = todo("1", "Connect", "pending", "high", None, None);
     let before = hash_todos_payload(None, &[item.clone()], &plan(), &[]);
     item.requires_user_auth = Some(crate::todo::TodoUserAuth {
-        reason: "Only the account owner can grant access.\nKeep this entire explanation."
-            .into(),
+        reason: "Only the account owner can grant access.\nKeep this entire explanation.".into(),
     });
     let after = hash_todos_payload(None, &[item.clone()], &plan(), &[]);
     assert_ne!(before, after);
@@ -195,9 +194,23 @@ fn todos_view_markdown_is_bounded_and_keeps_group_context() {
         Some(crate::todo::ConfidenceState::Plausible),
     );
     grouped_b.group = Some("optimize rendering".to_string());
-    let mut other = todo("o1", "Fix scrollback", "pending", "low", Some(crate::todo::ConfidenceState::Plausible), None);
+    let mut other = todo(
+        "o1",
+        "Fix scrollback",
+        "pending",
+        "low",
+        Some(crate::todo::ConfidenceState::Plausible),
+        None,
+    );
     other.group = Some("scrollback".to_string());
-    let ungrouped = todo("u1", "Misc cleanup", "pending", "low", Some(crate::todo::ConfidenceState::Plausible), None);
+    let ungrouped = todo(
+        "u1",
+        "Misc cleanup",
+        "pending",
+        "low",
+        Some(crate::todo::ConfidenceState::Plausible),
+        None,
+    );
 
     let mut todos = vec![grouped_a, grouped_b, other, ungrouped];
     for index in 0..8 {
@@ -217,9 +230,7 @@ fn todos_view_markdown_is_bounded_and_keeps_group_context() {
         &[crate::todo::TodoGoal {
             group: Some("optimize rendering".to_string()),
             closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Strong),
-            feedback_loop: Some(
-                "run the frame benchmark and compare p95 frame time".to_string(),
-            ),
+            feedback_loop: Some("run the frame benchmark and compare p95 frame time".to_string()),
             feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
             feedback_loop_coverage: Some(crate::todo::FeedbackLoopCoverage::MainPaths),
             delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
@@ -229,7 +240,11 @@ fn todos_view_markdown_is_bounded_and_keeps_group_context() {
     );
 
     assert!(markdown.contains("_(optimize rendering)_"), "{markdown}");
-    assert!(markdown.contains("Delivery partially_delivered") && !markdown.contains("checked_end_to_end"), "{markdown}");
+    assert!(
+        markdown.contains("Delivery partially_delivered")
+            && !markdown.contains("checked_end_to_end"),
+        "{markdown}"
+    );
     assert!(!markdown.contains("Feedback loop:"), "{markdown}");
     assert!(markdown.contains("_… and 4 more._"), "{markdown}");
     assert_eq!(markdown.matches("- [").count(), 8, "{markdown}");
@@ -237,7 +252,14 @@ fn todos_view_markdown_is_bounded_and_keeps_group_context() {
 
 #[test]
 fn todos_view_hash_changes_when_group_changes() {
-    let mut todos = vec![todo("g", "Group hash", "pending", "high", Some(crate::todo::ConfidenceState::Plausible), None)];
+    let mut todos = vec![todo(
+        "g",
+        "Group hash",
+        "pending",
+        "high",
+        Some(crate::todo::ConfidenceState::Plausible),
+        None,
+    )];
     let before = hash_todos_payload(Some("session_test"), &todos, &plan(), &[]);
     todos[0].group = Some("rendering".to_string());
     let after = hash_todos_payload(Some("session_test"), &todos, &plan(), &[]);
@@ -246,7 +268,14 @@ fn todos_view_hash_changes_when_group_changes() {
 
 #[test]
 fn todos_view_hash_changes_when_goals_change() {
-    let todos = vec![todo("g", "Goal hash", "pending", "high", Some(crate::todo::ConfidenceState::Plausible), None)];
+    let todos = vec![todo(
+        "g",
+        "Goal hash",
+        "pending",
+        "high",
+        Some(crate::todo::ConfidenceState::Plausible),
+        None,
+    )];
     let before = hash_todos_payload(Some("session_test"), &todos, &plan(), &[]);
     let goals = vec![crate::todo::TodoGoal {
         closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Weak),
@@ -272,7 +301,14 @@ fn todos_view_hash_changes_when_only_verification_changes() {
 
 #[test]
 fn todos_view_hash_changes_when_feedback_loop_changes() {
-    let todos = vec![todo("g", "Goal hash", "pending", "high", Some(crate::todo::ConfidenceState::Plausible), None)];
+    let todos = vec![todo(
+        "g",
+        "Goal hash",
+        "pending",
+        "high",
+        Some(crate::todo::ConfidenceState::Plausible),
+        None,
+    )];
     let mut goals = vec![crate::todo::TodoGoal {
         feedback_loop: Some("run test A".to_string()),
         ..Default::default()
@@ -285,7 +321,14 @@ fn todos_view_hash_changes_when_feedback_loop_changes() {
 
 #[test]
 fn todos_view_hash_changes_when_user_intention_changes() {
-    let todos = vec![todo("g", "Goal hash", "pending", "high", Some(crate::todo::ConfidenceState::Plausible), None)];
+    let todos = vec![todo(
+        "g",
+        "Goal hash",
+        "pending",
+        "high",
+        Some(crate::todo::ConfidenceState::Plausible),
+        None,
+    )];
     let mut current = plan();
     let before = hash_todos_payload(Some("session_test"), &todos, &current, &[]);
     current.user_intention = Some("increase clarity".to_string());
@@ -295,7 +338,14 @@ fn todos_view_hash_changes_when_user_intention_changes() {
 
 #[test]
 fn todos_view_hash_changes_when_intent_understanding_changes() {
-    let todos = vec![todo("g", "Goal hash", "pending", "high", Some(crate::todo::ConfidenceState::Plausible), None)];
+    let todos = vec![todo(
+        "g",
+        "Goal hash",
+        "pending",
+        "high",
+        Some(crate::todo::ConfidenceState::Plausible),
+        None,
+    )];
     let mut current = plan();
     let before = hash_todos_payload(Some("session_test"), &todos, &current, &[]);
     current.understands_user_intent = Some(crate::todo::IntentUnderstanding::Partial);

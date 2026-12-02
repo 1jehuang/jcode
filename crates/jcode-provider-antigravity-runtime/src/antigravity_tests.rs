@@ -437,10 +437,15 @@ async fn image_prompt_uses_official_acp_blocks_and_declines_unsupported_runtime(
             let requests = std::fs::read_to_string(dir.path().join("requests")).unwrap();
             assert!(!requests.contains("session/prompt"));
             // An unsupported image must not poison a healthy conversation.
-            let mut followup = provider.complete(&[Message::user("text followup")], &[], "", None).await.unwrap();
+            let mut followup = provider
+                .complete(&[Message::user("text followup")], &[], "", None)
+                .await
+                .unwrap();
             let mut answer = String::new();
             while let Some(event) = followup.next().await {
-                if let StreamEvent::TextDelta(chunk) = event.unwrap() { answer.push_str(&chunk); }
+                if let StreamEvent::TextDelta(chunk) = event.unwrap() {
+                    answer.push_str(&chunk);
+                }
             }
             assert_eq!(answer, "text followup");
         }
@@ -465,7 +470,11 @@ async fn native_image_payload_larger_than_old_text_limit_is_sent_without_loss() 
     .unwrap();
     drop(rpc);
     let sent: Value = serde_json::from_slice(&output).unwrap();
-    assert!(sent["params"]["prompt"][0]["data"].as_str().is_some_and(|sent| sent == data));
+    assert!(
+        sent["params"]["prompt"][0]["data"]
+            .as_str()
+            .is_some_and(|sent| sent == data)
+    );
     assert_eq!(sent["params"]["prompt"][0]["mimeType"], "image/png");
 }
 

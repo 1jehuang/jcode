@@ -63,7 +63,10 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
 /// Verify that a client advertising `X-Jcode-Capabilities` supports all
 /// `required` capabilities. Clients that do not send the header are treated as
 /// unspecified (legacy/curl) so basic tooling keeps working.
-pub fn check_capabilities(header: Option<&str>, required: &[&str]) -> std::result::Result<(), Vec<String>> {
+pub fn check_capabilities(
+    header: Option<&str>,
+    required: &[&str],
+) -> std::result::Result<(), Vec<String>> {
     let Some(raw) = header else {
         return Ok(());
     };
@@ -117,9 +120,8 @@ pub type WorkerAttachHandler = Arc<
         + Sync,
 >;
 
-pub type AccountVerifier = Arc<
-    dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<TenantId>> + Send>> + Send + Sync,
->;
+pub type AccountVerifier =
+    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<TenantId>> + Send>> + Send + Sync>;
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct AuthExchangeRequest {
@@ -207,10 +209,7 @@ impl ServerlessGateway {
         let listener = TcpListener::bind(bind_addr).await?;
         let addr = listener.local_addr()?;
         let recovered = scan_inflight_checkpoints(&storage_root);
-        let mut initial_metrics = GatewayMetrics::new(
-            proxy_endpoint.clone(),
-            storage_root.clone(),
-        );
+        let mut initial_metrics = GatewayMetrics::new(proxy_endpoint.clone(), storage_root.clone());
         initial_metrics.resumed_on_boot = recovered.len();
         let metrics = Arc::new(StdMutex::new(initial_metrics));
 
@@ -287,7 +286,12 @@ impl Drop for ServerlessGateway {
     }
 }
 
-async fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) -> Result<()> {
+async fn respond(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) -> Result<()> {
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -341,7 +345,13 @@ async fn handle_request(
             tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_line(&mut line)).await
         else {
             drop(reader);
-            return respond(&mut stream, "408 Request Timeout", "text/plain", b"request timeout").await;
+            return respond(
+                &mut stream,
+                "408 Request Timeout",
+                "text/plain",
+                b"request timeout",
+            )
+            .await;
         };
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
@@ -391,7 +401,13 @@ async fn handle_request(
             tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_exact(&mut body)).await
         else {
             drop(reader);
-            return respond(&mut stream, "408 Request Timeout", "text/plain", b"body read timeout").await;
+            return respond(
+                &mut stream,
+                "408 Request Timeout",
+                "text/plain",
+                b"body read timeout",
+            )
+            .await;
         };
     }
     drop(reader);
@@ -429,18 +445,12 @@ async fn handle_request(
                 Some(_) => {}
             }
         }
-        let mut snap = metrics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .snapshot();
+        let mut snap = metrics.lock().unwrap_or_else(|e| e.into_inner()).snapshot();
         let proxy_addr = proxy_endpoint
             .strip_prefix("http://")
             .unwrap_or(proxy_endpoint.as_str());
-        if let Ok(Ok(mut proxy_sock)) = tokio::time::timeout(
-            Duration::from_millis(500),
-            TcpStream::connect(proxy_addr),
-        )
-        .await
+        if let Ok(Ok(mut proxy_sock)) =
+            tokio::time::timeout(Duration::from_millis(500), TcpStream::connect(proxy_addr)).await
         {
             let req = format!(
                 "GET /v1/vault/summary HTTP/1.1\r\nHost: {proxy_addr}\r\nConnection: close\r\n\r\n"
@@ -500,7 +510,13 @@ async fn handle_request(
             }
         } else {
             let Ok(parsed) = serde_json::from_slice(&body) else {
-                return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid reload json").await;
+                return respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    b"invalid reload json",
+                )
+                .await;
             };
             parsed
         };
@@ -516,11 +532,23 @@ async fn handle_request(
         match handler(req).await {
             Ok(detail) => {
                 let out = serde_json::json!({ "reloading": true, "detail": detail }).to_string();
-                return respond(&mut stream, "202 Accepted", "application/json", out.as_bytes()).await;
+                return respond(
+                    &mut stream,
+                    "202 Accepted",
+                    "application/json",
+                    out.as_bytes(),
+                )
+                .await;
             }
             Err(err) => {
                 let msg = format!("reload failed: {err}");
-                return respond(&mut stream, "500 Internal Server Error", "text/plain", msg.as_bytes()).await;
+                return respond(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    "text/plain",
+                    msg.as_bytes(),
+                )
+                .await;
             }
         }
     }
@@ -536,14 +564,26 @@ async fn handle_request(
             .await;
         };
         let Ok(req) = serde_json::from_slice::<AuthExchangeRequest>(&body) else {
-            return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid exchange json").await;
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid exchange json",
+            )
+            .await;
         };
         let Ok(tenant_id) = verifier(req.account_token).await else {
             metrics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .auth_rejections += 1;
-            return respond(&mut stream, "401 Unauthorized", "text/plain", b"invalid account token").await;
+            return respond(
+                &mut stream,
+                "401 Unauthorized",
+                "text/plain",
+                b"invalid account token",
+            )
+            .await;
         };
         const GRANT_TTL_SECS: u64 = 3600;
         let grant = signer.issue(&tenant_id, &req.provider, GRANT_TTL_SECS);
@@ -554,7 +594,13 @@ async fn handle_request(
             .unwrap_or(proxy_endpoint.as_str());
         if !req.credentials.is_empty() {
             let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
-                return respond(&mut stream, "502 Bad Gateway", "text/plain", b"auth proxy unreachable").await;
+                return respond(
+                    &mut stream,
+                    "502 Bad Gateway",
+                    "text/plain",
+                    b"auth proxy unreachable",
+                )
+                .await;
             };
             let cred_json = serde_json::to_string(&req.credentials)?;
             let http_req = format!(
@@ -569,7 +615,13 @@ async fn handle_request(
             let mut raw = String::new();
             proxy_sock.read_to_string(&mut raw).await?;
             if !raw.starts_with("HTTP/1.1 200") {
-                return respond(&mut stream, "502 Bad Gateway", "text/plain", b"vault import failed").await;
+                return respond(
+                    &mut stream,
+                    "502 Bad Gateway",
+                    "text/plain",
+                    b"vault import failed",
+                )
+                .await;
             }
             if let Some((_, body_str)) = raw.split_once("\r\n\r\n")
                 && let Ok(v) = serde_json::from_str::<serde_json::Value>(body_str)
@@ -626,17 +678,35 @@ async fn handle_request(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .auth_rejections += 1;
-        return respond(&mut stream, "401 Unauthorized", "text/plain", b"missing tenant grant").await;
+        return respond(
+            &mut stream,
+            "401 Unauthorized",
+            "text/plain",
+            b"missing tenant grant",
+        )
+        .await;
     };
     let Ok((tenant_key, _provider)) = signer.verify(&token) else {
         metrics
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .auth_rejections += 1;
-        return respond(&mut stream, "403 Forbidden", "text/plain", b"invalid tenant grant").await;
+        return respond(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain",
+            b"invalid tenant grant",
+        )
+        .await;
     };
     let Ok(tenant_id) = TenantId::remote(tenant_key) else {
-        return respond(&mut stream, "403 Forbidden", "text/plain", b"invalid tenant id").await;
+        return respond(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain",
+            b"invalid tenant id",
+        )
+        .await;
     };
     metrics
         .lock()
@@ -649,31 +719,69 @@ async fn handle_request(
         proxy_endpoint,
         SecretString::new(token),
     ) else {
-        return respond(&mut stream, "500 Internal Server Error", "text/plain", b"store error").await;
+        return respond(
+            &mut stream,
+            "500 Internal Server Error",
+            "text/plain",
+            b"store error",
+        )
+        .await;
     };
 
     if let Some(rest) = path.strip_prefix("/v1/sessions/") {
         if let Some(session_id) = rest.strip_suffix("/worker") {
             if method != "POST" {
-                return respond(&mut stream, "405 Method Not Allowed", "text/plain", b"method not allowed").await;
+                return respond(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "text/plain",
+                    b"method not allowed",
+                )
+                .await;
             }
             if !valid_session_id(session_id) {
-                return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid session id").await;
+                return respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    b"invalid session id",
+                )
+                .await;
             }
-            if let Err(missing) = check_capabilities(capabilities_header.as_deref(), &[CAP_EXEC_WORKER_V1]) {
+            if let Err(missing) =
+                check_capabilities(capabilities_header.as_deref(), &[CAP_EXEC_WORKER_V1])
+            {
                 let err_body = serde_json::json!({
                     "error": "missing_capabilities",
                     "missing": missing,
                     "required": [CAP_EXEC_WORKER_V1],
                 })
                 .to_string();
-                return respond(&mut stream, "426 Upgrade Required", "application/json", err_body.as_bytes()).await;
+                return respond(
+                    &mut stream,
+                    "426 Upgrade Required",
+                    "application/json",
+                    err_body.as_bytes(),
+                )
+                .await;
             }
             if upgrade_proto.as_deref() != Some(WORKER_UPGRADE_PROTOCOL) {
-                return respond(&mut stream, "426 Upgrade Required", "text/plain", b"expected Upgrade: jcode-exec-worker").await;
+                return respond(
+                    &mut stream,
+                    "426 Upgrade Required",
+                    "text/plain",
+                    b"expected Upgrade: jcode-exec-worker",
+                )
+                .await;
             }
             let Some(attach) = handlers.worker_attach else {
-                return respond(&mut stream, "501 Not Implemented", "text/plain", b"worker attach handler not configured").await;
+                return respond(
+                    &mut stream,
+                    "501 Not Implemented",
+                    "text/plain",
+                    b"worker attach handler not configured",
+                )
+                .await;
             };
             let switch_resp = format!(
                 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {WORKER_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\n"
@@ -698,21 +806,43 @@ async fn handle_request(
         }
         if let Some(session_id) = rest.strip_suffix("/turn") {
             if method != "POST" {
-                return respond(&mut stream, "405 Method Not Allowed", "text/plain", b"method not allowed").await;
+                return respond(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "text/plain",
+                    b"method not allowed",
+                )
+                .await;
             }
             if !valid_session_id(session_id) {
-                return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid session id").await;
+                return respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    b"invalid session id",
+                )
+                .await;
             }
-            if let Err(missing) = check_capabilities(capabilities_header.as_deref(), &[CAP_TURNS_V1]) {
+            if let Err(missing) =
+                check_capabilities(capabilities_header.as_deref(), &[CAP_TURNS_V1])
+            {
                 let err_body = serde_json::json!({
                     "error": "missing_capabilities",
                     "missing": missing,
                     "required": [CAP_TURNS_V1],
                 })
                 .to_string();
-                return respond(&mut stream, "426 Upgrade Required", "application/json", err_body.as_bytes()).await;
+                return respond(
+                    &mut stream,
+                    "426 Upgrade Required",
+                    "application/json",
+                    err_body.as_bytes(),
+                )
+                .await;
             }
-            let max_rpm = handlers.max_turns_per_minute.unwrap_or(MAX_TURNS_PER_MINUTE);
+            let max_rpm = handlers
+                .max_turns_per_minute
+                .unwrap_or(MAX_TURNS_PER_MINUTE);
             let allowed = metrics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -738,19 +868,51 @@ async fn handle_request(
         }
         let session_id = rest;
         if !valid_session_id(session_id) {
-            return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid session id").await;
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid session id",
+            )
+            .await;
         }
         let rel = format!("sessions/{session_id}.json");
         match method {
             "PUT" => match ctx.store.write_scoped(&rel, &body) {
-                Ok(_) => return respond(&mut stream, "200 OK", "application/json", br#"{"saved":true}"#).await,
-                Err(_) => return respond(&mut stream, "500 Internal Server Error", "text/plain", b"write failed").await,
+                Ok(_) => {
+                    return respond(
+                        &mut stream,
+                        "200 OK",
+                        "application/json",
+                        br#"{"saved":true}"#,
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    return respond(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        "text/plain",
+                        b"write failed",
+                    )
+                    .await;
+                }
             },
             "GET" => match ctx.store.read_scoped(&rel) {
                 Ok(data) => return respond(&mut stream, "200 OK", "application/json", &data).await,
-                Err(_) => return respond(&mut stream, "404 Not Found", "text/plain", b"not found").await,
+                Err(_) => {
+                    return respond(&mut stream, "404 Not Found", "text/plain", b"not found").await;
+                }
             },
-            _ => return respond(&mut stream, "405 Method Not Allowed", "text/plain", b"method not allowed").await,
+            _ => {
+                return respond(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "text/plain",
+                    b"method not allowed",
+                )
+                .await;
+            }
         }
     }
 

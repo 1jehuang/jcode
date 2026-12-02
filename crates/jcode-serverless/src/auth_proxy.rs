@@ -100,7 +100,10 @@ impl TenantSecretVault {
 
     pub fn insert(&self, tenant_id: &TenantId, provider: &str, secret: SecretString) {
         let mut map = self.secrets.write().unwrap_or_else(|e| e.into_inner());
-        map.insert((tenant_id.as_key().to_string(), provider.to_string()), secret);
+        map.insert(
+            (tenant_id.as_key().to_string(), provider.to_string()),
+            secret,
+        );
     }
 
     pub fn get(&self, tenant_key: &str, provider: &str) -> Option<SecretString> {
@@ -159,7 +162,9 @@ impl AuthProxyServer {
                 let signer = signer.clone();
                 let vault = vault.clone();
                 tokio::spawn(async move {
-                    if let Err(error) = handle_connection(stream, upstream_addr, signer, vault).await {
+                    if let Err(error) =
+                        handle_connection(stream, upstream_addr, signer, vault).await
+                    {
                         eprintln!("auth proxy connection failed: {error:#}");
                     }
                 });
@@ -313,7 +318,12 @@ async fn handle_connection(
     if request_line.starts_with("GET /v1/vault/credential ") {
         let lookup_provider = requested_provider.as_deref().unwrap_or(&provider);
         let Some(secret) = vault.get(&tenant_key, lookup_provider) else {
-            return write_error(&mut client, "404 Not Found", "no secret for tenant/provider").await;
+            return write_error(
+                &mut client,
+                "404 Not Found",
+                "no secret for tenant/provider",
+            )
+            .await;
         };
         let resp_body = serde_json::json!({ "secret": secret.expose() }).to_string();
         let resp = format!(
@@ -457,11 +467,17 @@ mod tests {
         assert!(!resp_b.contains("CANARY_SECRET_A"), "{resp_b}");
 
         // Forged grant and provider mismatch are rejected with 403 and leak nothing.
-        let forged = send_proxy_request(proxy.addr(), Some("tenant-a:anthropic:9999999999.deadbeef"), Some("anthropic")).await;
+        let forged = send_proxy_request(
+            proxy.addr(),
+            Some("tenant-a:anthropic:9999999999.deadbeef"),
+            Some("anthropic"),
+        )
+        .await;
         assert!(forged.contains("403 Forbidden"), "{forged}");
         assert!(!forged.contains("CANARY_SECRET_A") && !forged.contains("CANARY_SECRET_B"));
 
-        let wrong_provider = send_proxy_request(proxy.addr(), Some(grant_a.expose()), Some("openai")).await;
+        let wrong_provider =
+            send_proxy_request(proxy.addr(), Some(grant_a.expose()), Some("openai")).await;
         assert!(wrong_provider.contains("403 Forbidden"), "{wrong_provider}");
     }
 }

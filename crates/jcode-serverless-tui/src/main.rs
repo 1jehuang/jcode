@@ -437,7 +437,10 @@ pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<Gate
         .split_once("\r\n\r\n")
         .ok_or_else(|| anyhow::anyhow!("malformed HTTP response"))?;
     if !head.starts_with("HTTP/1.1 200") {
-        anyhow::bail!("gateway returned {}", head.lines().next().unwrap_or("error"));
+        anyhow::bail!(
+            "gateway returned {}",
+            head.lines().next().unwrap_or("error")
+        );
     }
     Ok(serde_json::from_str(body)?)
 }
@@ -482,7 +485,11 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     if state.demo {
         row1.extend(pill("Demo", Tone::Warn));
     } else if state.snapshot.is_some() {
-        let pulse = if state.poll_count % 2 == 0 { "Online" } else { "Online ·" };
+        let pulse = if state.poll_count % 2 == 0 {
+            "Online"
+        } else {
+            "Online ·"
+        };
         row1.extend(pill(pulse, Tone::Ok));
     } else {
         row1.extend(pill("Offline", Tone::Bad));
@@ -557,7 +564,10 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
 
     if tab == 0 {
         lines.push(fit_line(
-            vec![bold("STATUS  KIND         TENANT       SESSION          TARGET", HEADER)],
+            vec![bold(
+                "STATUS  KIND         TENANT       SESSION          TARGET",
+                HEADER,
+            )],
             w,
         ));
         if snap.connected_clients.is_empty() {
@@ -586,7 +596,10 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         }
     } else if tab == 1 {
         lines.push(fit_line(
-            vec![bold("STATUS  TENANT       SESSION          WORKDIR", HEADER)],
+            vec![bold(
+                "STATUS  TENANT       SESSION          WORKDIR",
+                HEADER,
+            )],
             w,
         ));
         if snap.active_workers.is_empty() {
@@ -600,7 +613,11 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 let mut row: Spans = Vec::new();
                 row.extend(pill("live ", Tone::Ok));
                 row.push(s(
-                    format!(" {:<12} {:<16} ", clip_str(&worker.tenant_id, 12), clip_str(&worker.session_id, 16)),
+                    format!(
+                        " {:<12} {:<16} ",
+                        clip_str(&worker.tenant_id, 12),
+                        clip_str(&worker.session_id, 16)
+                    ),
                     INK,
                 ));
                 row.push(s(
@@ -661,7 +678,10 @@ fn render_turns(frame: &mut Frame, area: Rect, view: &View, state: &DashboardSta
 
     if tab == 0 {
         lines.push(fit_line(
-            vec![bold("STATE   TENANT       SESSION          PROVIDER    LATENCY", HEADER)],
+            vec![bold(
+                "STATE   TENANT       SESSION          PROVIDER    LATENCY",
+                HEADER,
+            )],
             w,
         ));
         if snap.recent_turns.is_empty() {
@@ -770,8 +790,14 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 lines.push(fit_line(
                     vec![
                         s("Public IP:    ", MUTED),
-                        bold(host.public_ip.clone().unwrap_or_else(|| "-".to_string()), ACCENT),
-                        s(format!("  name: {}", host.name.as_deref().unwrap_or("-")), MUTED),
+                        bold(
+                            host.public_ip.clone().unwrap_or_else(|| "-".to_string()),
+                            ACCENT,
+                        ),
+                        s(
+                            format!("  name: {}", host.name.as_deref().unwrap_or("-")),
+                            MUTED,
+                        ),
                     ],
                     w,
                 ));
@@ -895,11 +921,17 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
     } else if tab == 2 {
         if let Some(snap) = &state.snapshot {
             lines.push(fit_line(
-                vec![s("Auth Proxy:   ", MUTED), bold(snap.proxy_endpoint.clone(), INK)],
+                vec![
+                    s("Auth Proxy:   ", MUTED),
+                    bold(snap.proxy_endpoint.clone(), INK),
+                ],
                 w,
             ));
             lines.push(fit_line(
-                vec![s("Tenant Store: ", MUTED), s(snap.storage_root.clone(), INK)],
+                vec![
+                    s("Tenant Store: ", MUTED),
+                    s(snap.storage_root.clone(), INK),
+                ],
                 w,
             ));
             lines.push(fit_line(
@@ -913,10 +945,31 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             lines.push(fit_line(vec![s("Disconnected from gateway.", MUTED)], w));
         }
     } else {
-        lines.push(fit_line(vec![s("GET  /health", GOOD), s("  liveness probe", MUTED)], w));
-        lines.push(fit_line(vec![s("GET  /v1/admin/status", GOOD), s("  live runtime telemetry", MUTED)], w));
-        lines.push(fit_line(vec![s("POST /v1/sessions/:id/worker", ACCENT), s("  reverse exec-worker upgrade", MUTED)], w));
-        lines.push(fit_line(vec![s("POST /v1/sessions/:id/turn", ACCENT), s("  live agent loop turn", MUTED)], w));
+        lines.push(fit_line(
+            vec![s("GET  /health", GOOD), s("  liveness probe", MUTED)],
+            w,
+        ));
+        lines.push(fit_line(
+            vec![
+                s("GET  /v1/admin/status", GOOD),
+                s("  live runtime telemetry", MUTED),
+            ],
+            w,
+        ));
+        lines.push(fit_line(
+            vec![
+                s("POST /v1/sessions/:id/worker", ACCENT),
+                s("  reverse exec-worker upgrade", MUTED),
+            ],
+            w,
+        ));
+        lines.push(fit_line(
+            vec![
+                s("POST /v1/sessions/:id/turn", ACCENT),
+                s("  live agent loop turn", MUTED),
+            ],
+            w,
+        ));
     }
     frame.render_widget(Paragraph::new(lines), inner);
 }
