@@ -1729,11 +1729,15 @@ impl Agent {
                     Registry::resolve_tool_name_for_session(&self.session.id, &tc.name).to_owned();
                 let tool_name_for_spawn = tc.name.clone();
                 let tool_input_for_spawn = tc.input.clone();
-                let (task_owner, call) = crate::tool::handoff::scope_with_task(async move {
-                    registry_clone
-                        .execute(&tool_name_for_spawn, tool_input_for_spawn, ctx)
-                        .await
-                });
+                let handoff = InterruptSignal::new();
+                let (task_owner, call) = crate::tool::handoff::scope_with_task(
+                    async move {
+                        registry_clone
+                            .execute(&tool_name_for_spawn, tool_input_for_spawn, ctx)
+                            .await
+                    },
+                    handoff.clone(),
+                );
                 let tool_handle = crate::runtime_activity::spawn_session(&self.session.id, call)
                     .ok_or_else(|| {
                         anyhow::anyhow!("Session transfer in progress; tool not accepted")
@@ -1758,7 +1762,12 @@ impl Agent {
                             Err(e) => Err(anyhow::anyhow!("Tool task panicked: {}", e)),
                         });
                     }
-                    automatic = wait_for_tool_handoff(&bg_signal, &shutdown_signal, auto_background_allowed(&tc.name, &tc.input), foreground_budget) => {
+                    automatic = async {
+                        tokio::select! {
+                            automatic = wait_for_tool_handoff(&bg_signal, &shutdown_signal, auto_background_allowed(&tc.name, &tc.input), foreground_budget) => automatic,
+                            _ = handoff.notified() => true,
+                        }
+                    } => {
                         automatic_background = automatic;
                         if self.is_graceful_shutdown() && allow_reload_handoff {
                             tool_result = match tokio::time::timeout(
@@ -1922,7 +1931,11 @@ impl Agent {
                     .await;
 
                     let reason = if automatic_background {
-                        tool_handoff::automatic_handoff_reason(foreground_budget)
+                        tool_handoff::automatic_handoff_reason(if foreground_budget.is_zero() {
+                            tool_elapsed
+                        } else {
+                            foreground_budget.min(tool_elapsed)
+                        })
                     } else {
                         "by the user".to_string()
                     };

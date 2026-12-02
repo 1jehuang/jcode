@@ -949,46 +949,49 @@ impl BashTool {
         // Run the command (read stdout/stderr, service stdin, wait for exit) in a
         // dedicated task so that, if it exceeds the foreground timeout, we can hand
         // the still-running task off to the background manager instead of killing it.
-        let mut work_handle: tokio::task::JoinHandle<Result<ToolOutput>> =
-            tokio::spawn(async move {
-                let stdout_task = tokio::spawn(collect_output_reporting_progress(
-                    stdout_handle,
-                    stdout_progress,
-                ));
+        let work_handle: tokio::task::JoinHandle<Result<ToolOutput>> = tokio::spawn(async move {
+            let stdout_task = tokio::spawn(collect_output_reporting_progress(
+                stdout_handle,
+                stdout_progress,
+            ));
 
-                let stderr_task = tokio::spawn(collect_output_reporting_progress(
-                    stderr_handle,
-                    stderr_progress,
-                ));
+            let stderr_task = tokio::spawn(collect_output_reporting_progress(
+                stderr_handle,
+                stderr_progress,
+            ));
 
-                // Commands are always non-interactive: stdin is /dev/null, so
-                // anything that reads it gets EOF immediately.
-                drop(stdin_handle);
+            // Commands are always non-interactive: stdin is /dev/null, so
+            // anything that reads it gets EOF immediately.
+            drop(stdin_handle);
 
-                let status = child.wait().await?;
+            let status = child.wait().await?;
 
-                let stdout = stdout_task.await.unwrap_or_default();
-                let stderr = stderr_task.await.unwrap_or_default();
+            let stdout = stdout_task.await.unwrap_or_default();
+            let stderr = stderr_task.await.unwrap_or_default();
 
-                let mut output = String::new();
-                if !stdout.is_empty() {
-                    output.push_str(&stdout);
+            let mut output = String::new();
+            if !stdout.is_empty() {
+                output.push_str(&stdout);
+            }
+            if !stderr.is_empty() {
+                if !output.is_empty() {
+                    output.push('\n');
                 }
-                if !stderr.is_empty() {
-                    if !output.is_empty() {
-                        output.push('\n');
-                    }
-                    output.push_str(&stderr);
-                }
-                Ok(command_tool_output(output, status.code()).with_title(title_for_work))
-            });
+                output.push_str(&stderr);
+            }
+            Ok(command_tool_output(output, status.code()).with_title(title_for_work))
+        });
 
-        // The outer executor keeps this future alive and owns its completion.
-        let result = if super::handoff::has_outer_owner() {
-            Ok((&mut work_handle).await)
-        } else {
-            tokio::time::timeout(timeout_duration, &mut work_handle).await
-        };
+        let mut work_handle = tokio_util::task::AbortOnDropHandle::new(work_handle);
+        let mut result =
+            if super::handoff::has_outer_owner() && !super::handoff::can_request_handoff() {
+                Ok((&mut work_handle).await)
+            } else {
+                tokio::time::timeout(timeout_duration, &mut work_handle).await
+            };
+        if result.is_err() && super::handoff::request_handoff() {
+            result = Ok((&mut work_handle).await);
+        }
         match result {
             Ok(join_result) => match join_result {
                 Ok(Ok(output)) => Ok(output),
@@ -1008,7 +1011,7 @@ impl BashTool {
                         &ctx.session_id,
                         params.notify,
                         params.wake(),
-                        work_handle,
+                        work_handle.detach(),
                     )
                     .await;
                 // Route progress parsed from the still-running command's output
@@ -1114,7 +1117,10 @@ impl BashTool {
                 ));
             }
 
-            if started.elapsed() >= timeout_duration && !super::handoff::has_outer_owner() {
+            if started.elapsed() >= timeout_duration
+                && !super::handoff::request_handoff()
+                && !super::handoff::has_outer_owner()
+            {
                 let elapsed = started.elapsed();
                 manager
                     .register_detached_task(
