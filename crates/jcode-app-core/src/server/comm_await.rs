@@ -1,6 +1,7 @@
 use super::await_members_state::{
-    PersistedAwaitMembersState, all_pending_await_members_including_expired, ensure_pending_state,
-    load_state, persist_final_response, request_key, save_state,
+    PersistedAwaitMembersResult, PersistedAwaitMembersState,
+    all_pending_await_members_including_expired, ensure_pending_state, load_state,
+    persist_final_response, persist_satisfied_state, request_key, save_state,
 };
 use super::{AwaitMembersRuntime, SwarmEvent, SwarmMember};
 use crate::bus::{Bus, BusEvent, SwarmAwaitCompleted, UiActivity};
@@ -358,6 +359,53 @@ pub(super) struct CommAwaitMembersContext<'a> {
     pub await_members_runtime: &'a AwaitMembersRuntime,
 }
 
+fn can_use_durable_final_fallback(
+    initial_statuses: &[AwaitedMemberStatus],
+    final_response: &PersistedAwaitMembersResult,
+    mode: Option<&str>,
+) -> bool {
+    if initial_statuses
+        .iter()
+        .any(|member| member.status != "unknown")
+    {
+        return false;
+    }
+
+    if final_response.completed {
+        if !mode_satisfied(&final_response.members, mode) {
+            return false;
+        }
+        if completion_mode(mode) != "any"
+            && initial_statuses.iter().any(|member| {
+                !final_response
+                    .members
+                    .iter()
+                    .any(|saved| saved.session_id == member.session_id && saved.done)
+            })
+        {
+            return false;
+        }
+        return initial_statuses.iter().all(|member| {
+            final_response
+                .members
+                .iter()
+                .any(|saved| saved.session_id == member.session_id)
+        });
+    }
+
+    !final_response.members.is_empty()
+        && final_response
+            .members
+            .iter()
+            .all(|saved| saved.status != "unknown")
+        && initial_statuses.iter().all(|member| {
+            final_response
+                .members
+                .iter()
+                .any(|saved| saved.session_id == member.session_id)
+        })
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "await request carries protocol fields plus delivery flags; grouping would churn many call sites"
@@ -405,9 +453,7 @@ pub(super) async fn handle_comm_await_members(
             .as_ref()
             .and_then(|state| state.final_response.clone())
         {
-            let current_still_satisfies =
-                initial_statuses.is_empty() || mode_satisfied(&initial_statuses, mode.as_deref());
-            if current_still_satisfies {
+            if can_use_durable_final_fallback(&initial_statuses, &final_response, mode.as_deref()) {
                 let _ = ctx
                     .client_event_tx
                     .send(ServerEvent::CommAwaitMembersResponse {
@@ -436,11 +482,42 @@ pub(super) async fn handle_comm_await_members(
             return;
         }
 
+        let requested_deadline = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
+            + Duration::from_secs(timeout_secs.unwrap_or(3600)).as_millis() as u64;
+
         // Already satisfied right now: answer inline regardless of background
         // mode. There is nothing to wait for, so the agent should get the
         // result immediately instead of a "watching in background" stub.
         if mode_satisfied(&initial_statuses, mode.as_deref()) {
             let summary = mode_summary(&initial_statuses, mode.as_deref());
+            if let Some(pending_state) = persisted.as_ref() {
+                finalize_await(
+                    ctx.await_members_runtime,
+                    pending_state,
+                    true,
+                    initial_statuses.clone(),
+                    summary.clone(),
+                )
+                .await;
+            } else {
+                persist_satisfied_state(
+                    &key,
+                    &req_session_id,
+                    &swarm_id,
+                    &requested_ids,
+                    &target_status,
+                    mode.as_deref(),
+                    requested_deadline,
+                    background,
+                    notify,
+                    wake,
+                    initial_statuses.clone(),
+                    summary.clone(),
+                );
+            }
             let _ = ctx
                 .client_event_tx
                 .send(ServerEvent::CommAwaitMembersResponse {
@@ -453,11 +530,6 @@ pub(super) async fn handle_comm_await_members(
             return;
         }
 
-        let requested_deadline = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64
-            + Duration::from_secs(timeout_secs.unwrap_or(3600)).as_millis() as u64;
         let mut state = persisted.unwrap_or_else(|| {
             ensure_pending_state(
                 &key,
