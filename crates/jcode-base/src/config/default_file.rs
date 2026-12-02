@@ -136,8 +136,6 @@ session_picker_enter = "current-terminal"
 # Experimental `jcode --jarvis-always-on` uses local voice detection, Nari,
 # and a single-shot Jev request gate. Settings alone never open the microphone.
 # [jarvis.listening]
-# max_audio_seconds_per_hour = 600
-# max_classifications_per_hour = 120
 # max_agent_turns_per_hour = 0 # 0 disables the agent-turn cap
 # action_probability = 0.5  # 0.5..1; Fn tap sends recent speech without the gate
 # trigger_sound = "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"  # "" = silent
@@ -221,8 +219,8 @@ show_thinking = true
 # How to display reasoning/thinking content: "off", "full", or "current".
 #   off     - never show reasoning
 #   full    - keep every reasoning trace in the transcript
-#   current - show only the live reasoning; collapse it once the model commits
-#             an assistant message or runs a tool, then show the next one
+#   current - show only the current turn's thinking (anchored in place while
+#             reading, cleared on the next prompt and omitted on reload)
 # When unset, falls back to show_thinking (true => full, false => off).
 reasoning_display = "full"
 

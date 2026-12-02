@@ -605,14 +605,9 @@ async fn validate_gemini_import() -> Result<String> {
 }
 
 async fn validate_antigravity_import() -> Result<String> {
-    let tokens = auth::antigravity::load_tokens()?;
-    if tokens.access_token.trim().is_empty() && tokens.refresh_token.trim().is_empty() {
-        anyhow::bail!("Antigravity source did not expose a usable access or refresh token.");
-    }
-    Ok(format!(
-        "Loaded Antigravity credentials.{}",
-        token_freshness_note(tokens.expires_at)
-    ))
+    anyhow::bail!(
+        "Antigravity uses the official CLI session, not imported OAuth tokens. Run `jcode login --provider antigravity` or `agy acp --login`."
+    )
 }
 
 async fn validate_copilot_import() -> Result<String> {

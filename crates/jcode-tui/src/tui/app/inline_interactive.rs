@@ -1,3 +1,9 @@
+#[path = "inline_interactive_catalog_validation.rs"]
+mod catalog_validation;
+#[cfg(test)]
+use catalog_validation::remote_catalog_api_method_is_safe;
+use catalog_validation::remote_model_catalog_snapshot_is_safe;
+
 #[path = "inline_interactive/cache_signature.rs"]
 mod cache_signature;
 use super::*;
@@ -374,69 +380,6 @@ fn remote_model_catalog_cache_path() -> Option<std::path::PathBuf> {
 
 fn remote_model_catalog_cache_origin() -> String {
     crate::server::socket_path().to_string_lossy().into_owned()
-}
-
-fn remote_catalog_text_is_safe(value: &str, max_bytes: usize, allow_empty: bool) -> bool {
-    value.len() <= max_bytes
-        && (allow_empty || !value.trim().is_empty())
-        && !value.chars().any(char::is_control)
-}
-
-fn remote_catalog_api_method_is_safe(api_method: &str) -> bool {
-    use crate::provider::ModelRouteApiMethod as Method;
-    match Method::parse(api_method) {
-        Method::Other(_) | Method::Current => false,
-        Method::OpenAiCompatible {
-            profile_id: Some(profile_id),
-        } => {
-            profile_id.len() <= 128
-                && profile_id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-        }
-        _ => true,
-    }
-}
-
-fn remote_model_catalog_snapshot_is_safe(
-    snapshot: &jcode_provider_core::ModelCatalogSnapshot,
-) -> bool {
-    if snapshot.available_models.len() > REMOTE_MODEL_CATALOG_MAX_ROUTES
-        || snapshot.model_routes.len() > REMOTE_MODEL_CATALOG_MAX_ROUTES
-    {
-        return false;
-    }
-    if snapshot.provider_name.as_deref().is_some_and(|value| {
-        !remote_catalog_text_is_safe(value, REMOTE_MODEL_CATALOG_MAX_PROVIDER_BYTES, false)
-    }) || snapshot.provider_model.as_deref().is_some_and(|value| {
-        !remote_catalog_text_is_safe(value, REMOTE_MODEL_CATALOG_MAX_MODEL_BYTES, false)
-    }) {
-        return false;
-    }
-    if snapshot.available_models.iter().any(|model| {
-        !remote_catalog_text_is_safe(model, REMOTE_MODEL_CATALOG_MAX_MODEL_BYTES, false)
-    }) {
-        return false;
-    }
-    snapshot.model_routes.iter().all(|route| {
-        remote_catalog_text_is_safe(&route.model, REMOTE_MODEL_CATALOG_MAX_MODEL_BYTES, false)
-            && remote_catalog_text_is_safe(
-                &route.provider,
-                REMOTE_MODEL_CATALOG_MAX_PROVIDER_BYTES,
-                false,
-            )
-            && remote_catalog_text_is_safe(
-                &route.api_method,
-                REMOTE_MODEL_CATALOG_MAX_PROVIDER_BYTES,
-                false,
-            )
-            && remote_catalog_text_is_safe(
-                &route.detail,
-                REMOTE_MODEL_CATALOG_MAX_DETAIL_BYTES,
-                true,
-            )
-            && remote_catalog_api_method_is_safe(&route.api_method)
-    })
 }
 
 fn remote_model_catalog_cache_is_fresh(cache: &RemoteModelCatalogCache, now: u64) -> bool {
@@ -2376,6 +2319,7 @@ impl App {
         picker.set_current_dir(current_dir);
         picker.set_current_session_id(Some(super::commands::active_session_id(self)));
         picker.apply_resume_project_scope_default();
+        picker.activate_search();
         self.session_picker_overlay = Some(RefCell::new(picker));
         self.session_picker_mode = SessionPickerMode::Resume;
         self.set_status_notice("Loading sessions...");
@@ -2491,6 +2435,7 @@ impl App {
                 picker.set_current_dir(self.session.working_dir.clone());
                 picker.set_current_session_id(Some(super::commands::active_session_id(self)));
                 picker.apply_resume_project_scope_default();
+                picker.activate_search();
                 self.session_picker_overlay = Some(RefCell::new(picker));
                 self.set_status_notice("Sessions loaded");
                 true
@@ -3742,6 +3687,31 @@ impl App {
                     }
                     PickerAction::Model => {
                         if !route.available {
+                            // Close the picker so the explanation is visible;
+                            // leaving it open made the selection look like a no-op.
+                            self.inline_interactive_state = None;
+                            let login_descriptor =
+                                if crate::tui::app::model_context::route_detail_needs_login(
+                                    &route.detail,
+                                ) {
+                                    crate::provider_catalog::resolve_login_provider_loose(
+                                        &route.provider,
+                                    )
+                                } else {
+                                    None
+                                };
+                            if let Some(descriptor) = login_descriptor {
+                                self.push_display_message(DisplayMessage::system(format!(
+                                    "{} is not logged in, so {} can't be used yet. Starting {} login…",
+                                    route.provider, entry.name, descriptor.display_name
+                                )));
+                                self.set_status_notice(format!(
+                                    "{} not logged in · starting login",
+                                    route.provider
+                                ));
+                                self.start_login_provider(descriptor);
+                                return Ok(());
+                            }
                             self.push_display_message(DisplayMessage::error(
                                 crate::tui::app::model_context::unavailable_model_route_message(
                                     &entry.name,
@@ -3889,7 +3859,7 @@ impl App {
                         if let Some(effort) = effort {
                             let _ = self.provider.set_reasoning_effort(&effort);
                         }
-                        if !route_detail.is_empty() {
+                        if !self.is_remote && !route_detail.is_empty() {
                             self.push_display_message(DisplayMessage::system(format!(
                                 "{}\n{}",
                                 notice, route_detail

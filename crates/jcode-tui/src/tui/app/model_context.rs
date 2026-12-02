@@ -1384,10 +1384,9 @@ impl App {
             }
         }
 
-        let observed_tokens = self
-            .current_stream_context_tokens()
-            .unwrap_or(self.context_limit);
-        manager.update_observed_input_tokens(observed_tokens);
+        if let Some(observed_tokens) = self.current_stream_context_tokens() {
+            manager.update_observed_input_tokens(observed_tokens);
+        }
 
         match manager.force_compact_with(&provider_messages, self.provider.clone()) {
             Ok(()) => Some(
@@ -1514,6 +1513,7 @@ impl App {
 
     pub(super) fn handle_usage_report(&mut self, results: Vec<crate::usage::ProviderUsage>) {
         self.usage_report_refreshing = false;
+        crate::tui::ui::prepare::invalidate_header_prep_cache();
         self.clear_usage_transient_ui();
         let shown = self.filter_usage_reports(&results);
         let cards = self.usage_cards(&shown, false, results.len(), results.len(), false);

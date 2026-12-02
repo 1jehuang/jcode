@@ -1,3 +1,6 @@
+#[path = "app_cache_prefix.rs"]
+mod cache_prefix;
+
 #[path = "app/cache_fingerprints.rs"]
 mod cache_fingerprints;
 mod cache_request;
@@ -58,6 +61,7 @@ pub enum AppRuntimeMode {
 
 mod auth;
 mod auth_account_picker_saved_accounts;
+mod auth_antigravity_cli;
 mod auth_remote;
 mod cache_diagnostics;
 mod catchup;
@@ -1039,6 +1043,8 @@ pub struct App {
     context_revision: u64,
     // Track last streaming activity for "stale" detection
     last_stream_activity: Option<Instant>,
+    // Wall-clock time when the last assistant response was completed/pushed
+    last_response_at: Option<std::time::SystemTime>,
     // When the user last pressed a key, mouse-scrolled, or pasted.
     //
     // Distinct from `last_stream_activity`, which tracks *provider* output: a
@@ -1369,6 +1375,9 @@ pub struct App {
     /// the conversation appears without waiting for the server's History.
     /// Send GetModelCatalog once bootstrap History has arrived.
     model_catalog_after_history: bool,
+    /// CLI-requested `--provider`/`--model` spec to apply once after connecting
+    /// to an already-running shared server.
+    pending_initial_model_spec: Option<String>,
     pending_startup_transcript: Option<std::sync::mpsc::Receiver<StartupTranscript>>,
     /// Fingerprint of the locally rendered startup transcript, delivered by
     /// the startup transcript thread before display conversion so the
@@ -1607,6 +1616,8 @@ pub struct App {
     background_task_rows: Vec<crate::tui::BackgroundTaskRow>,
     /// Asynchronous, bounded queries of justrust's public live-status API.
     justrust_status: crate::tui::justrust_status::Poller,
+    /// Tracks synchronous tool waiting vs thinking/editing time for the session.
+    sync_wait_ratio: crate::tui::sync_wait_ratio::Tracker,
     last_side_panel_refresh: Option<Instant>,
     // Most recently persisted focus target for dictation routing.
     last_client_focus_recorded_at: Option<Instant>,
@@ -1670,6 +1681,10 @@ pub struct App {
     // default effort (low by default) and silently runs the newly selected
     // model at the wrong effort (issue #427).
     pending_reasoning_effort: Option<String>,
+    // Companion SetReasoningEffort forwarded right after a model-picker switch:
+    // suppress the separate "✓ Reasoning effort → ..." transcript line since
+    // the model switch already confirmed the selection.
+    suppress_next_reasoning_effort_message: bool,
     // Remote SetModel has been sent but ModelChanged has not arrived yet. User
     // prompts submitted in this window are held so the first request cannot race
     // the model switch and use stale provider/model state.
@@ -1780,6 +1795,7 @@ pub struct App {
     interleave_images: Vec<(String, String)>,
     // Message sent as soft interrupt but not yet injected (shown in queue preview until injected)
     pending_soft_interrupts: Vec<String>,
+    pending_soft_interrupt_images: Vec<(String, Vec<(String, String)>)>,
     // Soft interrupts written to the socket but not yet acknowledged by the server.
     pending_soft_interrupt_requests: Vec<(u64, String)>,
     // Every soft interrupt still shown as pending, by request id. Unlike the
@@ -2492,26 +2508,6 @@ impl App {
             token_label,
             detail,
         ));
-    }
-
-    fn kv_cache_checked_prefix_unchanged(request: &PendingKvCacheRequest) -> bool {
-        let Some((previous, current)) = request
-            .baseline
-            .as_ref()
-            .and_then(|baseline| baseline.signature.as_ref())
-            .zip(request.signature.as_ref())
-        else {
-            return false;
-        };
-        previous.message_count > 0
-            && previous.system_static_hash != 0
-            && previous.tools_hash != 0
-            && previous.message_hashes.len() == previous.message_count
-            && current.message_hashes.len() == current.message_count
-            && current.system_static_hash == previous.system_static_hash
-            && current.tools_hash == previous.tools_hash
-            && current.tool_count == previous.tool_count
-            && Self::kv_cache_signatures_prefix_match(current, previous)
     }
 
     /// Specific, human-readable cause: what changed (from -> to) and the
