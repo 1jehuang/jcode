@@ -1,3 +1,45 @@
+/// Step ordinary reasoning levels, entering orchestration only above an
+/// explicitly selected maximum. Missing levels never activate orchestration.
+pub(in crate::tui::app) fn cycled_effort_index(
+    efforts: &[&str],
+    current: Option<&str>,
+    direction: i8,
+) -> Option<usize> {
+    let ordinary = |index: &usize| !crate::prompt::is_swarm_effort(efforts[*index]);
+    let first = (0..efforts.len()).find(ordinary)?;
+    let highest = (0..efforts.len()).rfind(ordinary)?;
+    let Some(index) = current.and_then(|value| efforts.iter().position(|effort| *effort == value))
+    else {
+        return Some(if direction > 0 {
+            highest
+        } else {
+            (0..highest).rfind(ordinary).unwrap_or(highest)
+        });
+    };
+    Some(if direction > 0 {
+        if crate::prompt::is_swarm_effort(efforts[index]) {
+            first
+        } else {
+            (index + 1..efforts.len())
+                .find(ordinary)
+                .or_else(|| {
+                    efforts
+                        .iter()
+                        .position(|effort| crate::prompt::is_swarm_effort(effort))
+                })
+                .unwrap_or(first)
+        }
+    } else {
+        (0..index).rfind(ordinary).unwrap_or(highest)
+    })
+}
+
+pub(in crate::tui::app) fn default_effort_bar_index(efforts: &[&str]) -> Option<usize> {
+    efforts
+        .iter()
+        .rposition(|effort| !crate::prompt::is_swarm_effort(effort))
+}
+
 pub(in crate::tui::app) fn effort_bar(index: usize, total: usize) -> String {
     let mut bar = String::new();
     for i in 0..total {
@@ -81,6 +123,22 @@ mod tests {
                 Some(expected),
                 "{current:?} direction {direction}"
             );
+        }
+        for (levels, current, direction, expected) in [
+            (&["swarm", "low", "high"][..], Some("low"), -1, "high"),
+            (&["swarm", "low", "high"][..], Some("high"), 1, "swarm"),
+            (&["swarm", "low", "high"][..], Some("swarm"), 1, "low"),
+            (&["high"][..], None, -1, "high"),
+            (&["high"][..], Some("high"), 1, "high"),
+        ] {
+            let mut app = crate::tui::app::tests::create_test_app();
+            let provider = EffortProvider {
+                effort: Arc::new(Mutex::new(current.map(str::to_owned))),
+                levels,
+            };
+            app.provider = Arc::new(provider.clone());
+            app.cycle_effort(direction);
+            assert_eq!(provider.reasoning_effort().as_deref(), Some(expected));
         }
         for levels in [&[][..], &["swarm"][..]] {
             let mut app = crate::tui::app::tests::create_test_app();

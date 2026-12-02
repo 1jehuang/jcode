@@ -745,7 +745,7 @@ pub(super) fn inferred_reasoning_efforts(
 
 #[path = "helpers/effort_cycling.rs"]
 mod effort_cycling;
-pub(super) use effort_cycling::effort_bar;
+pub(super) use effort_cycling::{cycled_effort_index, default_effort_bar_index, effort_bar};
 
 /// Status line for the speed-tier hotkey, e.g. "Speed: Fast ○●○".
 /// `at_end` carries the attempted direction when the tier could not move.
