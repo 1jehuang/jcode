@@ -173,3 +173,5 @@ OAuth test. It does not consume a real account reset, remove an actual account,
 exercise microphone hardware, perform installation/rebuilds, or validate
 cross-machine platform/network differences. Those limits remain explicit rather
 than claiming universal slash-command parity.
+
+`/plugin` manages the local plugin registry and is blocked in SSH clients. Run it on the host directly; the client never reads or mutates laptop catalogs on behalf of that host.

@@ -53,6 +53,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     if super::trust::is_offline_command(args.command.as_ref()) {
         return super::trust::run_offline_command(args.command).await;
     }
+    if let Some(Command::Plugin(plugin)) = args.command {
+        return super::plugin::run(plugin, args.cwd.as_deref());
+    }
     // The standalone picker is the entire command, not a resume ID lookup.
     // In particular, cancelling it must not continue into provider/agent startup
     // with an empty session ID.
@@ -133,7 +136,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     super::trust::maybe_prompt_for_project_trust(args.command.as_ref())?;
 
     match args.command {
-        Some(Command::Mcp { .. } | Command::Trust { .. }) => unreachable!("handled above"),
+        Some(Command::Mcp { .. } | Command::Trust { .. } | Command::Plugin(_)) => {
+            unreachable!("handled above")
+        }
         Some(Command::Serve {
             temporary_server,
             owner_pid,

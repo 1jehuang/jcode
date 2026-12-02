@@ -204,6 +204,7 @@ impl Dialog {
         let mut dialog = Self {
             stack: Vec::new(),
             tasks: Some(snapshot),
+            plugin: None,
             status: None,
         };
         dialog.stack.push(dialog.tasks_list_view());
@@ -251,6 +252,7 @@ impl Dialog {
                 Some(ItemAction::Open(Route::TaskAgent(id))) => TaskTarget::Agent(id.clone()),
                 _ => return None,
             },
+            _ => return None,
         };
         match (code, &target) {
             (KeyCode::Char('x'), _) if self.task_running(&target) => {

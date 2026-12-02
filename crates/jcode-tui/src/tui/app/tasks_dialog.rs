@@ -179,7 +179,7 @@ impl App {
     }
 
     pub(super) fn refresh_tasks_dialog(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.dialog.as_mut().is_some_and(Dialog::refresh_plugin);
         if let Some(receiver) = self.tasks_ui.local_stop.as_ref() {
             let result = match receiver.try_recv() {
                 Ok(result) => Some(result),

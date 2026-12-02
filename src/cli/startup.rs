@@ -36,10 +36,13 @@ pub async fn run() -> Result<()> {
                 Command::Auth(super::args::AuthCommand::Import { .. })
                     | Command::Mcp { .. }
                     | Command::Trust { .. }
+                    | Command::Plugin(_)
             )
         )
     {
-        if let Some(cwd) = &args.cwd {
+        if let Some(cwd) = &args.cwd
+            && !matches!(args.command, Some(Command::Plugin(_)))
+        {
             std::env::set_current_dir(cwd)?;
         }
         return dispatch::run_main(args).await;
