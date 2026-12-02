@@ -145,6 +145,22 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
     }
 
     let auth_or_access = [
+        // Some backends omit HTTP status codes for disabled accounts.
+        "account_deactivated",
+        "account_disabled",
+        "account_banned",
+        "account_suspended",
+        "account has been deactivated",
+        "account has been disabled",
+        "account has been banned",
+        "account has been suspended",
+        "account is deactivated",
+        "account is disabled",
+        "account is banned",
+        "account is suspended",
+        "account suspended",
+        "account banned",
+        "organization has been disabled",
         "access denied",
         "not accessible by integration",
         "provider unavailable",
@@ -176,6 +192,34 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_accounts_trigger_rotation_without_http_status() {
+        for message in [
+            "account_deactivated: contact support",
+            "Your account has been banned",
+            "Your account is suspended",
+            "account_disabled",
+            "account_suspended",
+            "account banned",
+            "Your organization has been disabled",
+        ] {
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::RetryAndMarkUnavailable,
+                "{message}"
+            );
+        }
+        for message in [
+            "content blocked by safety policy",
+            "tool execution disabled",
+        ] {
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::None
+            );
+        }
+    }
 
     #[test]
     fn definitive_exhaustion_excludes_ambiguous_rate_limits() {

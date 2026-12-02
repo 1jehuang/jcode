@@ -11,33 +11,16 @@ use std::sync::Arc;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-#[test]
-fn run_auto_poke_default_skips_quality_reviews_but_keeps_unfinished_work() {
-    let mut spiked = test_todo(
-        "a",
-        "completed",
-        "high",
-        Some(ConfidenceState::Speculative),
-        Some(ConfidenceState::Verified),
-    );
-    spiked.confidence_history = vec![ConfidenceState::Speculative, ConfidenceState::Verified];
-    for todo in [spiked, test_todo("b", "completed", "high", None, None)] {
-        assert!(
-            build_run_auto_poke_follow_up_from_todos(
-                false,
-                &[todo],
-                false,
-                Some("stale digest".into())
-            )
-            .is_none()
-        );
+fn run_delivery_goal(group: &str) -> crate::todo::TodoGoal {
+    crate::todo::TodoGoal {
+        group: Some(group.into()),
+        delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
+        ..Default::default()
     }
-    let open = test_todo("open", "pending", "high", None, None);
-    assert!(matches!(
-        build_run_auto_poke_follow_up_from_todos(false, &[open], false, None),
-        Some(RunAutoPokeFollowUp::Incomplete { .. })
-    ));
 }
+
+#[path = "commands/tests/delivery_followup.rs"]
+mod delivery_followup;
 
 #[test]
 fn run_report_names_local_profile_instead_of_openrouter_slot() {
@@ -1318,6 +1301,15 @@ async fn restore_agent_session_if_requested_restores_resumed_session() {
 
 #[tokio::test]
 async fn incomplete_todo_followups_stop_after_three_in_all_output_modes() {
+    check_followup_dispatch_all_modes(false).await;
+}
+
+#[tokio::test]
+async fn run_delivery_pokes_once_for_goal_without_items_in_all_output_modes() {
+    check_followup_dispatch_all_modes(true).await;
+}
+
+async fn check_followup_dispatch_all_modes(goal_only: bool) {
     let _guard = crate::storage::lock_test_env();
     let _saved = SavedEnv::capture(&[
         "JCODE_HOME",
@@ -1334,11 +1326,15 @@ async fn incomplete_todo_followups_stop_after_three_in_all_output_modes() {
             let provider: Arc<dyn Provider> = Arc::new(TestProvider);
             let registry = Registry::new(provider.clone()).await;
             let mut agent = crate::agent::Agent::new(provider.clone(), registry);
-            crate::todo::save_todos(
-                agent.session_id(),
-                &[test_todo("open", "pending", "high", None, None)],
-            )
-            .unwrap();
+            if goal_only {
+                crate::todo::save_goals(agent.session_id(), &[run_delivery_goal("ship")]).unwrap();
+            } else {
+                crate::todo::save_todos(
+                    agent.session_id(),
+                    &[test_todo("open", "pending", "high", None, None)],
+                )
+                .unwrap();
+            }
             // Exercise the actual CLI output dispatcher, not only the local
             // loop helpers. Daemon-owned continuation must not accidentally
             // disable this standalone Agent's follow-ups in any output mode.
@@ -1367,8 +1363,12 @@ async fn incomplete_todo_followups_stop_after_three_in_all_output_modes() {
                 .count();
             assert_eq!(
                 followups,
-                if enabled { 3 } else { 0 },
-                "{mode}, enabled={enabled}"
+                match (enabled, goal_only) {
+                    (false, _) => 0,
+                    (true, true) => 1,
+                    (true, false) => 3,
+                },
+                "{mode}, enabled={enabled}, goal_only={goal_only}"
             );
         }
     }
