@@ -372,6 +372,23 @@ fn catalog_credential_identity_survives_token_refresh_but_changes_accounts() {
     );
 }
 
+#[tokio::test]
+async fn context_window_honors_configured_cache_for_unknown_models() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let provider = OpenAIProvider::new_browser_only();
+    let model = "audit-future-openai-context-model";
+    jcode_base::provider::populate_context_limits(HashMap::from([(model.to_string(), 32_768)]));
+    // Write the runtime selection directly: this test exercises budgeting, not
+    // catalog validation or credentials, and must never contact a provider.
+    *provider.model.write().await = model.to_string();
+    assert_eq!(provider.context_window(), 32_768);
+    *provider.model.write().await = "audit-unconfigured-context-model".to_string();
+    assert_eq!(
+        provider.context_window(),
+        jcode_provider_core::DEFAULT_CONTEXT_LIMIT
+    );
+}
+
 include!("openai_tests/persistent_terminal.rs");
 include!("openai_tests/opaque_recovery.rs");
 

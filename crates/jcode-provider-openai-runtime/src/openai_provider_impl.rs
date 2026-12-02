@@ -1150,7 +1150,9 @@ impl Provider for OpenAIProvider {
 
     fn context_window(&self) -> usize {
         let model = self.model();
-        jcode_provider_core::context_limit_for_model_with_provider(&model, Some(self.name()))
+        // Compaction must use the same configured/catalog cache as the UI.
+        // The core convenience wrapper deliberately has no cache attached.
+        jcode_base::provider::context_limit_for_model_with_provider(&model, Some(self.name()))
             .unwrap_or(jcode_provider_core::DEFAULT_CONTEXT_LIMIT)
     }
 
