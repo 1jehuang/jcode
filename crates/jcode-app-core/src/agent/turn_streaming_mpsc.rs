@@ -1744,7 +1744,7 @@ impl Agent {
                 let bg_signal = self.background_tool_signal.clone();
                 let shutdown_signal = self.graceful_shutdown.clone();
                 let foreground_budget = tool_handoff::foreground_budget();
-                let allow_reload_handoff = tc.name == "bash";
+                let allow_reload_handoff = adopted_name == "bash";
                 let tool_result;
                 let mut automatic_background = false;
                 let mut tool_handle = tool_handle;
