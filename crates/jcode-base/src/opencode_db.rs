@@ -250,6 +250,12 @@ pub(crate) struct ImportMessages {
     pub model_id: Option<String>,
 }
 
+/// Retain up to 40 recent preview turns, with 128 KiB of body text overall
+/// and 16 KiB per turn. The SQL limit avoids scanning older history.
+pub fn load_preview_messages(path: &Path, session_id: &str) -> Result<Vec<OpenCodeDbMessage>> {
+    Ok(load_retained_messages(path, session_id, 40, 128 * 1024, 16 * 1024, Some(40))?.messages)
+}
+
 /// Retain only a provider-safe tail while borrowing each SQLite text payload.
 /// Each scan extracts JSON once; neither a whole part nor the full history is
 /// copied into Rust. Older turns are scanned for exact omission diagnostics and
@@ -262,6 +268,24 @@ pub(crate) fn load_import_messages(
     max_bytes: usize,
     max_block_bytes: usize,
 ) -> Result<ImportMessages> {
+    load_retained_messages(
+        path,
+        session_id,
+        max_messages,
+        max_bytes,
+        max_block_bytes,
+        None,
+    )
+}
+
+fn load_retained_messages(
+    path: &Path,
+    session_id: &str,
+    max_messages: usize,
+    max_bytes: usize,
+    max_block_bytes: usize,
+    scan_limit: Option<usize>,
+) -> Result<ImportMessages> {
     anyhow::ensure!(
         max_messages > 0 && max_block_bytes >= 128 && max_block_bytes <= max_bytes,
         "Invalid OpenCode import retention budgets"
@@ -272,10 +296,10 @@ pub(crate) fn load_import_messages(
          json_extract(data, '$.providerID'), json_extract(data, '$.modelID') \
          FROM message WHERE session_id = ?1 \
          AND json_extract(data, '$.role') IN ('user', 'assistant') \
-         ORDER BY time_created DESC, id DESC",
+         ORDER BY time_created DESC, id DESC LIMIT ?2",
     )?;
     let mut parts = db.prepare(
-        "SELECT id FROM part WHERE message_id = ?1 \
+        "SELECT id FROM part WHERE message_id = ?1 AND session_id = ?2 \
          AND json_extract(data, '$.type') = 'text' \
          AND COALESCE(json_extract(data, '$.synthetic'), 0) = 0 ORDER BY id",
     )?;
@@ -283,7 +307,12 @@ pub(crate) fn load_import_messages(
         "SELECT CAST(json_extract(data, '$.text') AS BLOB) \
          FROM part WHERE id = ?1",
     )?;
-    let mut rows = stmt.query(params![session_id])?;
+    let mut rows = stmt.query(params![
+        session_id,
+        scan_limit
+            .map(|n| n.min(i64::MAX as usize) as i64)
+            .unwrap_or(-1)
+    ])?;
     let mut result = ImportMessages {
         messages: Vec::new(),
         omitted: 0,
@@ -308,7 +337,7 @@ pub(crate) fn load_import_messages(
             result.model_id = message.model_id.clone();
         }
         let mut text = ImportText::new(max_block_bytes);
-        let mut part_rows = parts.query(params![message.id])?;
+        let mut part_rows = parts.query(params![message.id, session_id])?;
         let mut has_part = false;
         while let Some(part) = part_rows.next()? {
             let id: String = part.get(0)?;

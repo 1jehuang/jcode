@@ -391,6 +391,13 @@ fn opencode_stream_is_session_scoped_filters_synthetic_and_stops_early() {
     )
     .unwrap();
     assert_eq!(kinds, ["text", "reasoning", "tool"]);
+    assert!(load_preview_messages(&path, "one").is_err());
+    f.0.execute("DELETE FROM part WHERE id='g_malformed'", [])
+        .unwrap();
+    let preview = load_preview_messages(&path, "one").unwrap();
+    assert_eq!(preview.len(), 1);
+    assert_eq!(preview[0].text, "owned-text");
+
     let mut calls = 0;
     visit_search_parts(
         &path,

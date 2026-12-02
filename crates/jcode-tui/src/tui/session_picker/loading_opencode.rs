@@ -228,7 +228,7 @@ pub(in super::super) fn load_opencode_external_preview(
         });
     }
     let rows = super::super::preview_result(
-        crate::opencode_db::load_messages(path, session_id, Some(40)),
+        crate::opencode_db::load_preview_messages(path, session_id),
         "OpenCode database decode",
     )?;
     let mut messages = Vec::new();

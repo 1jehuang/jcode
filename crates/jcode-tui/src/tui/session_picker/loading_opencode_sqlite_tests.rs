@@ -226,7 +226,7 @@ fn opencode_sqlite_transcript_search_is_session_scoped_and_sees_wal_updates() {
                 &msg,
                 &format!("{id}_part{i:03}"),
                 if id == "session_one" && i == 0 {
-                    "sqliteisolationplatypus"
+                    "sqliteisolationplatypus Kubernetes"
                 } else {
                     "ordinary later text"
                 },
@@ -237,6 +237,10 @@ fn opencode_sqlite_transcript_search_is_session_scoped_and_sees_wal_updates() {
     let mut picker = crate::tui::session_picker::SessionPicker::new(sessions);
     assert_eq!(
         sqlite_search_ids(&mut picker, "sqliteisolationplatypus"),
+        vec!["opencode:session_one"]
+    );
+    assert_eq!(
+        sqlite_search_ids(&mut picker, "kubernetes"),
         vec!["opencode:session_one"]
     );
     assert!(sqlite_search_ids(&mut picker, "walrefreshplatypus").is_empty());
@@ -377,5 +381,69 @@ fn opencode_sqlite_deep_tool_json_does_not_hide_later_user_turns() {
     assert_eq!(
         sqlite_search_ids(&mut picker, "laterplatypus"),
         vec!["opencode:deep"]
+    );
+}
+
+#[test]
+fn opencode_sqlite_preview_retains_bounded_latest_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("opencode.db");
+    let f = crate::opencode_db::fixture::Fixture::create(&db);
+    f.session(
+        "bounded",
+        None,
+        "Conversation",
+        "/tmp/sqlite",
+        "p",
+        "m",
+        3000,
+        None,
+    );
+    for i in 0..50 {
+        let msg = format!("message_{i:03}");
+        f.message("bounded", &msg, "user", i).text(
+            "bounded",
+            &msg,
+            &format!("part_{i:03}"),
+            &format!("turn-{i}-marker {}", "界".repeat(22000)),
+        );
+    }
+    let target = ResumeTarget::OpenCodeSession {
+        session_id: "bounded".into(),
+        session_path: db.to_string_lossy().into(),
+    };
+    let preview = crate::tui::session_picker::SessionPicker::load_external_preview_for_target(
+        target,
+        Some(db.to_string_lossy().into()),
+    )
+    .unwrap();
+    assert!(preview.messages.len() <= 40);
+    assert!(
+        preview
+            .messages
+            .iter()
+            .all(|m| m.content.len() <= 16 * 1024)
+    );
+    assert!(
+        preview
+            .messages
+            .iter()
+            .map(|m| m.content.len())
+            .sum::<usize>()
+            <= 128 * 1024
+    );
+    assert!(
+        preview
+            .messages
+            .last()
+            .unwrap()
+            .content
+            .contains("turn-49-marker")
+    );
+    assert!(
+        !preview
+            .messages
+            .iter()
+            .any(|m| m.content.contains("turn-0-marker"))
     );
 }
