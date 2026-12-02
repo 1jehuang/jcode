@@ -140,7 +140,7 @@ pub fn revoke_project_mcp(project_root: &Path) -> Result<bool> {
     crate::project_trust::revoke(project_root, Some(crate::project_trust::Scope::Mcp))
 }
 
-fn key_looks_secret(key: &str) -> bool {
+pub(super) fn key_looks_secret(key: &str) -> bool {
     let key = key.to_ascii_uppercase();
     [
         "KEY",
@@ -157,8 +157,8 @@ fn key_looks_secret(key: &str) -> bool {
 
 /// Hide secret-looking command-line arguments: known token shapes, the value
 /// of `--secret-flag=value`, and the argument following a bare `--secret-flag`.
-fn redact_arg(arg: &str, follows_secret_flag: bool) -> String {
-    if follows_secret_flag && !arg.starts_with('-') {
+pub(super) fn redact_arg(arg: &str, follows_secret_flag: bool) -> String {
+    if follows_secret_flag {
         return "[redacted]".to_string();
     }
     let shown = crate::message::redact_secrets(arg);

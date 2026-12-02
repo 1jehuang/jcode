@@ -204,3 +204,57 @@ async fn runtime_commands_keep_older_daemons_connected_and_explain_safe_upgrade(
 async fn runtime_commands_distinguish_probe_failure_from_unsupported_runtime() {
     runtime_capability_case(false, None).await;
 }
+
+#[tokio::test]
+async fn mcp_management_capability_is_forwarded_only_from_the_daemon() {
+    for supported in [false, true] {
+        let root = std::env::temp_dir().join(format!(
+            "mcp-capability-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("daemon.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (client, bridge) = tokio::io::duplex(8192);
+        let (bridge_read, bridge_write) = tokio::io::split(bridge);
+        let task = tokio::spawn(run_bridge_stream(bridge_read, bridge_write, path));
+        let (read, mut write) = tokio::io::split(client);
+        let mut replies = BufReader::new(read);
+        write_json_line(&mut write, &json!({"v":1,"id":1,"req":"hello","min_version":1,"max_version":1,"client":"mcp-capability-test"})).await.unwrap();
+        let (daemon, _) = listener.accept().await.unwrap();
+        let (probe, _) = listener.accept().await.unwrap();
+        let mut probe = BufReader::new(probe);
+        assert_eq!(next_json(&mut probe).await, json!({"type":"ping","id":0}));
+        let capabilities = if supported {
+            vec!["runtime_commands", "mcp_management"]
+        } else {
+            vec!["runtime_commands"]
+        };
+        write_json_line(
+            probe.get_mut(),
+            &json!({"type":"pong","id":0,"capabilities":capabilities}),
+        )
+        .await
+        .unwrap();
+        let hello = reply_to(&mut replies, 1).await;
+        assert_eq!(hello["ev"], "hello_ok");
+        assert_eq!(
+            hello["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("mcp_management")),
+            supported
+        );
+        drop(probe);
+        drop(daemon);
+        drop(write);
+        drop(replies);
+        task.await.unwrap().unwrap();
+        drop(listener);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

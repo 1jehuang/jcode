@@ -343,6 +343,8 @@ struct McpPolicyIndex {
     history: HashMap<(String, String), HashSet<String>>,
 }
 
+type SharedMcpController = Arc<StdRwLock<Option<std::sync::Weak<mcp::McpManagementTool>>>>;
+
 type SharedClientTerminalEnv = Arc<StdRwLock<Vec<(String, String)>>>;
 
 /// Registry of available tools (Arc-wrapped for sharing)
@@ -353,6 +355,7 @@ pub struct Registry {
     tools: Arc<RwLock<HashMap<String, Arc<dyn Tool>>>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
     client_terminal_env: SharedClientTerminalEnv,
+    mcp_controller: SharedMcpController,
     skills: Arc<RwLock<SkillRegistry>>,
     compaction: Arc<RwLock<CompactionManager>>,
 }
@@ -366,6 +369,7 @@ pub(super) struct WeakRegistry {
     tools: std::sync::Weak<RwLock<HashMap<String, Arc<dyn Tool>>>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
     client_terminal_env: SharedClientTerminalEnv,
+    mcp_controller: SharedMcpController,
     skills: Arc<RwLock<SkillRegistry>>,
     compaction: Arc<RwLock<CompactionManager>>,
 }
@@ -376,6 +380,7 @@ impl WeakRegistry {
             tools: self.tools.upgrade()?,
             mcp_policy: Arc::clone(&self.mcp_policy),
             client_terminal_env: Arc::clone(&self.client_terminal_env),
+            mcp_controller: Arc::clone(&self.mcp_controller),
             skills: Arc::clone(&self.skills),
             compaction: Arc::clone(&self.compaction),
         })
@@ -388,6 +393,7 @@ impl Clone for Registry {
             tools: self.tools.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
             client_terminal_env: Arc::clone(&self.client_terminal_env),
+            mcp_controller: Arc::clone(&self.mcp_controller),
             skills: self.skills.clone(),
             // Each clone gets a fresh CompactionManager to prevent parallel
             // subagents from corrupting each other's message history
@@ -429,6 +435,7 @@ impl Registry {
             tools: Arc::downgrade(&self.tools),
             mcp_policy: Arc::clone(&self.mcp_policy),
             client_terminal_env: Arc::clone(&self.client_terminal_env),
+            mcp_controller: Arc::clone(&self.mcp_controller),
             skills: Arc::clone(&self.skills),
             compaction: Arc::clone(&self.compaction),
         }
@@ -465,6 +472,7 @@ impl Registry {
             tools: Arc::new(RwLock::new(HashMap::new())),
             mcp_policy: Arc::default(),
             client_terminal_env: Arc::default(),
+            mcp_controller: Arc::default(),
             skills: Arc::new(RwLock::new(SkillRegistry::default())),
             compaction: Arc::new(RwLock::new(CompactionManager::new())),
         }
@@ -610,6 +618,7 @@ impl Registry {
             tools: Arc::new(RwLock::new(HashMap::new())),
             mcp_policy: Arc::default(),
             client_terminal_env: Arc::default(),
+            mcp_controller: Arc::default(),
             skills: skills.clone(),
             compaction: compaction.clone(),
         };

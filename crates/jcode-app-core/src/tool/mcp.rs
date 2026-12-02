@@ -4,6 +4,9 @@
 #[path = "mcp_remote_management_tests.rs"]
 mod remote_management_tests;
 
+#[path = "mcp_runtime.rs"]
+mod runtime;
+
 use crate::mcp::{ContentBlock, McpManager, McpServerConfig, dispatch_name};
 use crate::tool::{Tool, ToolContext, ToolOutput};
 use anyhow::Result;

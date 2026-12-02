@@ -1,6 +1,22 @@
 use super::*;
 
 impl Registry {
+    /// User runtime controls use the session's actual manager, outside model tool dispatch.
+    pub async fn mcp_runtime_command(&self, args: &[String]) -> Result<(Value, String)> {
+        let controller = self
+            .mcp_controller
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or_else(|| anyhow::anyhow!("MCP management is not ready for this session"))?;
+        crate::hooks::with_client_terminal_env(
+            self.client_terminal_env(),
+            controller.runtime_command(args),
+        )
+        .await
+    }
+
     pub(crate) fn set_client_terminal_env(&self, env: Vec<(String, String)>) {
         *self
             .client_terminal_env
@@ -64,10 +80,15 @@ impl Registry {
             }));
 
         // Register MCP management tool immediately (with registry for dynamic tool registration)
-        let mcp_tool =
-            mcp::McpManagementTool::new(Arc::clone(&mcp_manager)).with_registry(self.clone());
-        self.register("mcp".to_string(), Arc::new(mcp_tool) as Arc<dyn Tool>)
+        let mcp_tool = Arc::new(
+            mcp::McpManagementTool::new(Arc::clone(&mcp_manager)).with_registry(self.clone()),
+        );
+        self.register("mcp".to_string(), mcp_tool.clone() as Arc<dyn Tool>)
             .await;
+        *self
+            .mcp_controller
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&mcp_tool));
         self.register(
             "mcp_search".to_string(),
             Arc::new(mcp::McpSearchTool::new(Arc::clone(&mcp_manager)).with_registry(self.clone()))

@@ -87,3 +87,11 @@ test("socket path rules match the Rust resolver", async () => {
   }
   assert.ok(source.includes("jcode-api.sock") && sdk.includes("jcode-api.sock"));
 });
+
+test("runtime command names match the Rust enum", () => {
+  const source = fs.readFileSync(path.resolve(here, "../src/protocol.ts"), "utf8");
+  const union = /export type RuntimeCommand = ([\s\S]*?);/.exec(source);
+  assert.ok(union, "RuntimeCommand union not found");
+  const names = [...union[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(names.sort(), enumVariants("runtime_commands.rs", "RuntimeCommand").sort());
+});

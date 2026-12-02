@@ -118,6 +118,7 @@ pub(super) async fn execute(
         | RuntimeCommand::ServerReload => {
             bail!("Command must be routed through the server control handler")
         }
+        RuntimeCommand::Mcp => return agent.registry().mcp_runtime_command(args).await,
         RuntimeCommand::Skills => {
             status_only(args)?;
             agent.registry().skills().write().await.reload_global()?;

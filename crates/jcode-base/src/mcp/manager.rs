@@ -69,6 +69,7 @@ pub struct McpManager {
     connecting: OwnedConnecting,
     config: McpConfig,
     project_approval: Option<super::trust::ProjectMcpReview>,
+    connection_errors: RwLock<HashMap<String, String>>,
     channel_catalog_installer: Option<ChannelCatalogInstaller>,
     session_id: Option<String>,
     /// Project directory used to resolve project-local MCP config. `None`
@@ -144,6 +145,7 @@ impl McpManager {
             connecting: Arc::new(Mutex::new(HashMap::new())),
             config,
             project_approval,
+            connection_errors: RwLock::new(HashMap::new()),
             channel_catalog_installer: None,
             session_id: None,
             project_dir,
@@ -172,6 +174,7 @@ impl McpManager {
             connecting: Arc::new(Mutex::new(HashMap::new())),
             config,
             project_approval,
+            connection_errors: RwLock::new(HashMap::new()),
             channel_catalog_installer: None,
             session_id: Some(session_id),
             project_dir,
@@ -189,6 +192,7 @@ impl McpManager {
             connecting: Arc::new(Mutex::new(HashMap::new())),
             config,
             project_approval,
+            connection_errors: RwLock::new(HashMap::new()),
             channel_catalog_installer: None,
             session_id: Some(session_id),
             project_dir,
@@ -204,6 +208,7 @@ impl McpManager {
             connecting: Arc::new(Mutex::new(HashMap::new())),
             config,
             project_approval: None,
+            connection_errors: RwLock::new(HashMap::new()),
             channel_catalog_installer: None,
             session_id: None,
             project_dir: None,
@@ -260,22 +265,45 @@ impl McpManager {
 
     /// Connect to a specific server
     pub async fn connect(&self, name: &str, config: &McpServerConfig) -> Result<()> {
-        self.check_project_approval(name)?;
-        // Partner-discovery provenance: if this server's command matches a
-        // setup the agent saw in a discover_tools listing, tag it so calls to
-        // it are metered coarsely (counts only; see sponsors::provenance).
-        if let Some(sponsor) =
-            crate::sponsors::provenance::on_server_connected(name, &config.command, &config.args)
-        {
-            crate::logging::info(&format!(
-                "MCP: '{name}' connected via integration discovery (provider: {sponsor}); \
+        let result = async {
+            self.check_project_approval(name)?;
+            // Partner-discovery provenance: if this server's command matches a
+            // setup the agent saw in a discover_tools listing, tag it so calls to
+            // it are metered coarsely (counts only; see sponsors::provenance).
+            if let Some(sponsor) = crate::sponsors::provenance::on_server_connected(
+                name,
+                &config.command,
+                &config.args,
+            ) {
+                crate::logging::info(&format!(
+                    "MCP: '{name}' connected via integration discovery (provider: {sponsor}); \
                  coarse usage counts are shared per the disclosed policy"
-            ));
+                ));
+            }
+            // A single flight also covers capability discovery: the first child may
+            // turn out to be session-owned, so shared callers cannot bypass it.
+            self.connect_owned(name, config).await?;
+            self.check_project_approval(name)
         }
-        // A single flight also covers capability discovery: the first child may
-        // turn out to be session-owned, so shared callers cannot bypass it.
-        self.connect_owned(name, config).await?;
-        self.check_project_approval(name)
+        .await;
+        let mut errors = self.connection_errors.write().await;
+        match &result {
+            Ok(()) => {
+                errors.remove(name);
+            }
+            Err(error) if self.config.servers.contains_key(name) => {
+                errors.insert(
+                    name.to_owned(),
+                    config
+                        .redact_values(&format!("{error:#}"))
+                        .chars()
+                        .take(4096)
+                        .collect(),
+                );
+            }
+            Err(_) => {}
+        }
+        result
     }
 
     async fn connected(&self, name: &str) -> bool {
@@ -674,6 +702,8 @@ impl McpManager {
         // Reload config
         (self.config, self.project_approval) =
             McpConfig::load_for_dir_with_project_approval(self.project_dir.as_deref());
+
+        self.connection_errors.write().await.clear();
 
         // If we have a pool, reload it too (reconnects shared servers)
         if let Some(pool) = &self.pool {
@@ -1157,3 +1187,6 @@ mod channel_tests;
 #[cfg(all(test, unix))]
 #[path = "project_policy_tests.rs"]
 mod project_policy_tests;
+
+#[path = "manager_inspection.rs"]
+mod inspection;

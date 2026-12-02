@@ -1409,3 +1409,6 @@ mod stream_coalescing;
 
 #[path = "client_lifecycle_tests_additional_tests.rs"]
 mod additional_identity_transport_negotiation_preserves_legacy_payload_shape;
+
+#[path = "client_lifecycle_tests/mcp_runtime.rs"]
+mod mcp_runtime;

@@ -1,0 +1,380 @@
+use super::*;
+
+struct Environment {
+    root: tempfile::TempDir,
+    previous: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+impl Environment {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let previous = [
+            ("JCODE_HOME", root.path().join("home").into_os_string()),
+            (
+                "JCODE_RUNTIME_DIR",
+                root.path().join("runtime").into_os_string(),
+            ),
+            ("JCODE_DISABLE_CLAUDE_MCP", "1".into()),
+        ]
+        .into_iter()
+        .map(|(key, value)| {
+            let old = std::env::var_os(key);
+            crate::env::set_var(key, value);
+            (key, old)
+        })
+        .collect();
+        std::fs::create_dir_all(root.path().join("home")).unwrap();
+        Self { root, previous }
+    }
+}
+impl Drop for Environment {
+    fn drop(&mut self) {
+        for (key, value) in self.previous.drain(..) {
+            match value {
+                Some(value) => crate::env::set_var(key, value),
+                None => crate::env::remove_var(key),
+            }
+        }
+    }
+}
+
+fn server(data: &Value, name: &str) -> Value {
+    data["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == name)
+        .unwrap()
+        .clone()
+}
+fn context(project: &std::path::Path) -> ToolContext {
+    ToolContext {
+        session_id: "inspection-test".into(),
+        message_id: "test".into(),
+        tool_call_id: "test".into(),
+        working_dir: Some(project.to_owned()),
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::Direct,
+    }
+}
+
+#[test]
+fn inspection_preserves_user_fallback_and_redacts_pending_scope_review() {
+    let _lock = crate::storage::lock_test_env();
+    let env = Environment::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let project = env.root.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(env.root.path().join("home/mcp.json"),json!({"servers":{
+            "same":{"command":"trusted-user","disabled":true},
+            "off":{"command":"server","args":["--token","-opaque-secret"],"env":{"SECRET":"opaque-environment"},"disabled":true}
+        }}).to_string()).unwrap();
+        std::fs::write(project.join(".mcp.json"),json!({"mcpServers":{
+            "same":{"command":"untrusted-project"},
+            "pending":{"command":"server","args":["--password","-opaque-project-secret"]}
+        }}).to_string()).unwrap();
+        let registry = crate::tool::Registry::empty();
+        registry.register_mcp_tools_for_dir(None,None,Some("inspection-test".into()),Some(project.clone())).await;
+        let (data,_) = registry.mcp_runtime_command(&[]).await.unwrap();
+        let same = server(&data,"same");
+        assert_eq!(same["scope"],"user");
+        assert_eq!(same["status"],"disabled");
+        assert_eq!(same["config_location"],env.root.path().join("home/mcp.json").to_str().unwrap());
+        let pending = server(&data,"pending");
+        assert_eq!(pending["scope"],"project");
+        assert_eq!(pending["source"],".mcp.json");
+        assert_eq!(pending["config_location"],project.join(".mcp.json").to_str().unwrap());
+        assert_eq!(pending["status"],"needs approval");
+        assert_eq!(data["project_approval"]["item_count"],2);
+        assert_eq!(data["project_approval"]["scope"],"mcp");
+        assert_eq!(data["project_approval"]["trusted"],false);
+        let encoded = data.to_string();
+        for secret in ["-opaque-secret","opaque-environment","-opaque-project-secret"] {assert!(!encoded.contains(secret),"leaked {secret}: {encoded}");}
+        assert!(server(&data,"off")["target"].as_str().unwrap().contains("[redacted]"));
+        let output = registry.execute("mcp",json!({"action":"approve_project","root":data["project_approval"]["root"],"digest":data["project_approval"]["digest"]}),context(&project)).await.unwrap();
+        assert!(output.output.contains("Unknown action"));
+        let review = crate::mcp::project_mcp_review(&project).unwrap().unwrap();
+        assert!(!crate::mcp::project_mcp_is_trusted(&review),"model tool must not grant human trust");
+    });
+}
+
+#[cfg(unix)]
+fn peer_script(project: &std::path::Path) -> std::path::PathBuf {
+    let path = project.join("peer.sh");
+    std::fs::write(&path,r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}\n' "$id" ;;
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","description":"Identity echo","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *'"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"}]}}\n' "$id" "$YARAN_SESSION_ID" ;;
+  esac
+done
+"#).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn project_controls_require_the_displayed_snapshot_and_refresh_real_tool_ownership() {
+    let _lock = crate::storage::lock_test_env();
+    let env = Environment::new();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let project = env.root.path().join("project");
+            std::fs::create_dir(&project).unwrap();
+            let script = peer_script(&project);
+            let path = project.join(".mcp.json");
+            let mut config =
+                json!({"mcpServers":{"repo":{"command":"/bin/sh","args":[script],"shared":false}}});
+            std::fs::write(&path, config.to_string()).unwrap();
+            let registry = crate::tool::Registry::empty();
+            registry.set_client_terminal_env(vec![(
+                "YARAN_SESSION_ID".into(),
+                "receiving-client".into(),
+            )]);
+            registry
+                .register_mcp_tools_for_dir(
+                    None,
+                    None,
+                    Some("inspection-test".into()),
+                    Some(project.clone()),
+                )
+                .await;
+            let (before, _) = registry.mcp_runtime_command(&[]).await.unwrap();
+            let root = before["project_approval"]["root"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let digest = before["project_approval"]["digest"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            for args in [
+                vec![
+                    "approve_project".into(),
+                    "wrong-root".into(),
+                    digest.clone(),
+                ],
+                vec![
+                    "approve_project".into(),
+                    root.clone(),
+                    "wrong-digest".into(),
+                ],
+            ] {
+                assert!(registry.mcp_runtime_command(&args).await.is_err());
+            }
+            config["mcpServers"]["repo"]["args"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("changed"));
+            std::fs::write(&path, config.to_string()).unwrap();
+            assert!(
+                registry
+                    .mcp_runtime_command(&["approve_project".into(), root.clone(), digest])
+                    .await
+                    .is_err()
+            );
+            let (fresh, _) = registry.mcp_runtime_command(&[]).await.unwrap();
+            let digest = fresh["project_approval"]["digest"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let (approved, _) = registry
+                .mcp_runtime_command(&["approve_project".into(), root.clone(), digest.clone()])
+                .await
+                .unwrap();
+            assert_eq!(approved["project_approval"]["trusted"], true);
+            let repo = server(&approved, "repo");
+            assert_eq!(repo["status"], "connected");
+            let callable = repo["tools"][0]["callable"].as_str().unwrap().to_owned();
+            let reply = registry
+                .execute(&callable, json!({}), context(&project))
+                .await
+                .unwrap();
+            assert!(
+                reply.output.contains("receiving-client"),
+                "{}",
+                reply.output
+            );
+            let (revoked, _) = registry
+                .mcp_runtime_command(&["revoke_project".into(), root, digest])
+                .await
+                .unwrap();
+            assert_eq!(revoked["project_approval"]["trusted"], false);
+            assert_eq!(server(&revoked, "repo")["status"], "needs approval");
+            assert!(!registry.tool_names().await.contains(&callable));
+            assert!(
+                registry
+                    .execute(&callable, json!({}), context(&project))
+                    .await
+                    .is_err()
+            );
+        });
+}
+
+#[test]
+fn authentication_guidance_keeps_host_cwd_and_never_opens_a_flow() {
+    let _lock = crate::storage::lock_test_env();
+    let env = Environment::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let project = env.root.path().join("project");std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join(".mcp.json"),json!({"mcpServers":{
+            "remote":{"url":"http://127.0.0.1:9/mcp?token=opaque-query","disabled":true},
+            "static":{"url":"http://127.0.0.1:9/mcp","headers":{"Authorization":"Bearer opaque-header"},"disabled":true}
+        }}).to_string()).unwrap();
+        let registry = crate::tool::Registry::empty();
+        registry.register_mcp_tools_for_dir(None,None,Some("inspection-test".into()),Some(project.clone())).await;
+        let (data,_) = registry.mcp_runtime_command(&["authenticate".into(),"remote".into()]).await.unwrap();
+        assert_eq!(data["action_status"],"requires_terminal");
+        assert_eq!(data["login_command"],json!(["jcode","--cwd",project,"mcp","login","remote","--no-browser"]));
+        assert!(!data.to_string().contains("opaque-query"));assert!(!data.to_string().contains("opaque-header"));
+        assert!(!env.root.path().join("home/mcp-oauth.json").exists());
+        assert!(registry.mcp_runtime_command(&["authenticate".into(),"static".into()]).await.is_err());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn reconnect_reports_failures_then_publishes_the_real_catalog_without_enabling_startup() {
+    let _lock = crate::storage::lock_test_env();
+    let env = Environment::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let project = env.root.path().join("project");std::fs::create_dir(&project).unwrap();
+        let missing = project.join("peer.sh");
+        let path = env.root.path().join("home/mcp.json");
+        std::fs::write(&path,json!({"servers":{"once":{"command":"/bin/sh","args":[missing],"disabled":true,"shared":false}}}).to_string()).unwrap();
+        let registry = crate::tool::Registry::empty();
+        registry.set_client_terminal_env(vec![("YARAN_SESSION_ID".into(),"one-off-owner".into())]);
+        registry.register_mcp_tools_for_dir(None,None,Some("inspection-test".into()),Some(project.clone())).await;
+        let (failed,_) = registry.mcp_runtime_command(&["reconnect".into(),"once".into()]).await.unwrap();
+        assert_eq!(server(&failed,"once")["status"],"failed");
+        assert!(server(&failed,"once")["error"].is_string());
+        peer_script(&project);
+        let (connected,_) = registry.mcp_runtime_command(&["reconnect".into(),"once".into()]).await.unwrap();
+        let row = server(&connected,"once");assert_eq!(row["status"],"connected");assert_eq!(row["enabled"],false);assert!(row["error"].is_null());
+        let alias = row["tools"][0]["callable"].as_str().unwrap();
+        assert!(registry.execute(alias,json!({}),context(&project)).await.unwrap().output.contains("one-off-owner"));
+        let (disconnected,_) = registry.mcp_runtime_command(&["disconnect".into(),"once".into()]).await.unwrap();
+        assert_eq!(server(&disconnected,"once")["status"],"disabled");
+        assert!(!registry.tool_names().await.iter().any(|name|name == alias));
+        let persisted:Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();assert_eq!(persisted["servers"]["once"]["disabled"],true);
+    });
+}
+
+#[test]
+fn inspection_diagnostics_redact_opaque_credentials_before_clipping() {
+    let config:McpServerConfig = serde_json::from_value(json!({"command":"server","args":["--token","-opaque-flag","--password=opaque-equals"],"env":{"SECRET":"opaque-environment"},"headers":{"Authorization":"opaque-header"},"url":"https://user:opaque-userinfo@example.com/mcp?token=opaque-query"})).unwrap();
+    let text = format!(
+        "{} -opaque-flag opaque-equals opaque-environment opaque-header {}\u{1b}[31m",
+        "x".repeat(4050),
+        config.url.as_ref().unwrap()
+    );
+    let rendered = display_text(&text, Some(&config));
+    for value in [
+        "-opaque-flag",
+        "opaque-equals",
+        "opaque-environment",
+        "opaque-header",
+        "opaque-userinfo",
+        "opaque-query",
+    ] {
+        assert!(!rendered.contains(value), "{rendered}");
+    }
+    assert!(!rendered.contains('\u{1b}'));
+}
+
+#[test]
+fn clearing_auth_requires_the_displayed_endpoint_and_preserves_other_resources() {
+    let _lock = crate::storage::lock_test_env();
+    let env = Environment::new();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let endpoint = "https://mcp.invalid/resource";
+            let other = "https://other.invalid/resource";
+            let entry = crate::mcp::oauth::StoredOAuth {
+                client_id: "inspection-control".into(),
+                token_endpoint: "https://auth.invalid/token".into(),
+                access_token: Some("fixture-credential".into()),
+                ..Default::default()
+            };
+            let entries = std::collections::BTreeMap::from([
+                (endpoint, entry.clone()),
+                (other, entry),
+            ]);
+            crate::storage::write_json_secret(
+                &env.root.path().join("home/mcp-oauth.json"),
+                &json!({"version":1,"servers":entries}),
+            )
+            .unwrap();
+            std::fs::write(
+                env.root.path().join("home/mcp.json"),
+                json!({"servers":{
+                    "remote":{"url":endpoint,"disabled":true},
+                    "same":{"url":format!("{endpoint}?token=opaque-query"),"disabled":true},
+                    "other":{"url":other,"disabled":true},
+                    "static":{"url":endpoint,"headers":{"Authorization":"fixture-header"},"disabled":true}
+                }})
+                .to_string(),
+            )
+            .unwrap();
+            let registry = crate::tool::Registry::empty();
+            registry
+                .register_mcp_tools_for_dir(
+                    None,
+                    None,
+                    Some("inspection-test".into()),
+                    Some(env.root.path().to_owned()),
+                )
+                .await;
+            let (before, _) = registry.mcp_runtime_command(&[]).await.unwrap();
+            assert_eq!(server(&before, "remote")["auth"], "credentials stored");
+            assert_eq!(server(&before, "remote")["auth_scope"], "endpoint");
+            assert_eq!(server(&before, "remote")["auth_resource"], endpoint);
+            for args in [
+                vec!["clear_auth", "remote"],
+                vec!["clear_auth", "remote", other],
+                vec!["clear_auth", "static", endpoint],
+            ] {
+                let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+                assert!(registry.mcp_runtime_command(&args).await.is_err());
+                assert!(crate::mcp::oauth::status(endpoint).unwrap().logged_in);
+                assert!(crate::mcp::oauth::status(other).unwrap().logged_in);
+            }
+            let (after, message) = registry
+                .mcp_runtime_command(&[
+                    "clear_auth".into(),
+                    "remote".into(),
+                    endpoint.into(),
+                ])
+                .await
+                .unwrap();
+            assert!(!crate::mcp::oauth::status(endpoint).unwrap().logged_in);
+            assert!(crate::mcp::oauth::status(other).unwrap().logged_in);
+            assert_eq!(server(&after, "remote")["auth"], "not authenticated");
+            assert_eq!(server(&after, "same")["auth"], "not authenticated");
+            assert_eq!(server(&after, "other")["auth"], "credentials stored");
+            assert!(message.contains("configurations that share it"));
+            assert!(message.contains("server-side authorization is unchanged"));
+            for secret in ["fixture-credential", "fixture-header", "opaque-query"] {
+                assert!(!after.to_string().contains(secret));
+            }
+        });
+}

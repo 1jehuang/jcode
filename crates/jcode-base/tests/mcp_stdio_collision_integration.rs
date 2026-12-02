@@ -107,6 +107,7 @@ fn real_stdio_collision_aliases_preserve_original_targets() {
 
 fn config() -> McpConfig {
     McpConfig {
+        sources: Default::default(),
         servers: SERVERS
             .iter()
             .map(|(server, names)| {
