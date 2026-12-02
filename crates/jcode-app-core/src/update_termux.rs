@@ -65,11 +65,11 @@ pub(super) fn patch_termux_interpreter_if_needed(binary: &Path) -> Result<()> {
 }
 
 pub(super) fn running_on_termux() -> bool {
-    let termux_version = std::env::var("TERMUX_VERSION").ok();
-    let prefix = std::env::var("PREFIX").ok();
+    let termux_version = std::env::var_os("TERMUX_VERSION");
+    let prefix = std::env::var_os("PREFIX");
     is_termux_env(
-        termux_version.as_deref(),
-        prefix.as_deref(),
+        termux_version.as_deref().and_then(std::ffi::OsStr::to_str),
+        prefix.as_deref().and_then(std::ffi::OsStr::to_str),
         Path::new(TERMUX_PREFIX).is_dir(),
     )
 }
