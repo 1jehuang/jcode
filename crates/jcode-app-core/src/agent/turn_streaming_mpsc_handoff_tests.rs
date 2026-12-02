@@ -405,6 +405,143 @@ mod bash_completion {
     use super::*;
 
     #[tokio::test]
+    async fn cancelling_outer_owned_detached_bash_stops_the_actual_command() {
+        let directory = tempfile::tempdir().unwrap();
+        let started = directory.path().join("started");
+        let release = directory.path().join("release");
+        let changed = directory.path().join("changed-after-cancel");
+        let session = format!(
+            "cancel-detached-{}",
+            directory.path().file_name().unwrap().to_string_lossy()
+        );
+        let registry = Registry::new(Arc::new(NoRequestProvider)).await;
+        let ctx = ToolContext {
+            session_id: session.clone(),
+            message_id: "message".into(),
+            tool_call_id: "cancel-detached".into(),
+            working_dir: None,
+            stdin_request_tx: None,
+            graceful_shutdown_signal: Some(InterruptSignal::new()),
+            execution_mode: ToolExecutionMode::AgentTurn,
+        };
+        let output = execute_with_background_budget(registry, "bash".into(), serde_json::json!({
+            "command": format!("printf '%s' \"$$\" > '{}'; while [ ! -f '{}' ]; do sleep 0.02; done; printf late > '{}'",
+                started.display(), release.display(), changed.display()),
+            "timeout": 80,
+        }), ctx, Duration::from_millis(20)).await.unwrap();
+        let id = output
+            .output
+            .split("task_id: ")
+            .nth(1)
+            .unwrap()
+            .split(')')
+            .next()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("detached shell reaches its real command");
+        let pid: u32 = std::fs::read_to_string(&started).unwrap().parse().unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            crate::background::global()
+                .list()
+                .await
+                .iter()
+                .filter(|task| task.session_id == session)
+                .count(),
+            1
+        );
+        assert!(crate::background::global().cancel(id).await.unwrap());
+        let stopped = tokio::time::timeout(Duration::from_secs(2), async {
+            while crate::platform::is_process_running(pid) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok();
+        // Always stop the owned fixture when exercising the original broken code.
+        if !stopped {
+            let _ = crate::platform::signal_detached_process_group(pid, libc::SIGKILL);
+            let _ = crate::platform::try_reap_child_process(pid);
+        }
+        std::fs::write(&release, "ready").unwrap();
+        assert!(
+            stopped,
+            "bg cancel returned while its detached shell was still running"
+        );
+        assert!(
+            !changed.exists(),
+            "a cancelled command must not keep changing files"
+        );
+        assert_eq!(
+            crate::background::global().status(id).await.unwrap().status,
+            crate::bus::BackgroundTaskStatus::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn outer_owned_detached_bash_survives_its_persisted_reload_handoff() {
+        let directory = tempfile::tempdir().unwrap();
+        let started = directory.path().join("started");
+        let release = directory.path().join("release");
+        let signal = InterruptSignal::new();
+        let ctx = ToolContext {
+            session_id: format!(
+                "reload-detached-{}",
+                directory.path().file_name().unwrap().to_string_lossy()
+            ),
+            message_id: "message".into(),
+            tool_call_id: "reload-detached".into(),
+            working_dir: None,
+            stdin_request_tx: None,
+            graceful_shutdown_signal: Some(signal.clone()),
+            execution_mode: ToolExecutionMode::AgentTurn,
+        };
+        let registry = Registry::new(Arc::new(NoRequestProvider)).await;
+        let call = crate::tool::handoff::scope(registry.execute("bash", serde_json::json!({
+            "command": format!("printf started > '{}'; while [ ! -f '{}' ]; do sleep 0.02; done; printf survived-reload", started.display(), release.display()),
+            "timeout": 80,
+        }), ctx));
+        tokio::pin!(call);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                tokio::select! {
+                    result = &mut call => panic!("shell exited before reload: {result:?}"),
+                    _ = tokio::time::sleep(Duration::from_millis(10)) => if started.exists() { break; },
+                }
+            }
+        }).await.unwrap();
+        signal.fire();
+        let result = tokio::time::timeout(Duration::from_secs(3), call)
+            .await
+            .unwrap()
+            .unwrap();
+        let metadata = result.metadata.unwrap();
+        assert_eq!(metadata["reload_persisted"], true);
+        let id = metadata["task_id"].as_str().unwrap();
+        std::fs::write(&release, "ready").unwrap();
+        let done = crate::background::global()
+            .wait(id, Duration::from_secs(5), false)
+            .await
+            .unwrap();
+        assert_eq!(
+            done.task.status,
+            crate::bus::BackgroundTaskStatus::Completed
+        );
+        assert!(
+            crate::background::global()
+                .output(id)
+                .await
+                .unwrap()
+                .contains("survived-reload")
+        );
+    }
+
+    #[tokio::test]
     async fn bash_outer_handoff_publishes_one_final_completion() {
         check_bash_outer_completion(false).await;
     }
