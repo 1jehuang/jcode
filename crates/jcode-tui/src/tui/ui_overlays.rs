@@ -340,6 +340,10 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
         "/support",
         "Email support with diagnostics prefilled",
     ));
+    lines.push(help_entry(
+        "/id",
+        "Show and copy server, client, and session ID",
+    ));
     lines.push(help_entry("/version", "Show version and build details"));
     lines.push(help_entry(
         "/changelog",

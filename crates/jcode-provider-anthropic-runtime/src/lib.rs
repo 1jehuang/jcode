@@ -376,38 +376,6 @@ async fn ensure_oauth_preflight(
         reqwest::header::HeaderValue::from_static("oauth-2025-04-20"),
     );
 
-    let mut all_ok = true;
-    all_ok &= record_oauth_preflight_result(
-        "bootstrap",
-        oauth_preflight_get(
-            client,
-            &headers,
-            "bootstrap",
-            "https://api.anthropic.com/api/claude_cli/bootstrap",
-        )
-        .await,
-    );
-    all_ok &= record_oauth_preflight_result(
-        "account settings",
-        oauth_preflight_get(
-            client,
-            &headers,
-            "account settings",
-            "https://api.anthropic.com/api/oauth/account/settings",
-        )
-        .await,
-    );
-    all_ok &= record_oauth_preflight_result(
-        "grove",
-        oauth_preflight_get(
-            client,
-            &headers,
-            "grove",
-            "https://api.anthropic.com/api/claude_code_grove",
-        )
-        .await,
-    );
-
     let eval = OAuthEvalRequest {
         attributes: OAuthEvalAttributes {
             id: device_id.clone(),
@@ -429,17 +397,41 @@ async fn ensure_oauth_preflight(
         url: String::new(),
     };
 
-    all_ok &= record_oauth_preflight_result(
-        "eval",
+    // These calls are nonessential bootstrap traffic. Run them concurrently so
+    // a slow or unreachable endpoint costs at most one per-request timeout
+    // instead of stacking four sequential timeouts before the real request.
+    let (bootstrap, settings, grove, eval_result) = tokio::join!(
+        oauth_preflight_get(
+            client,
+            &headers,
+            "bootstrap",
+            "https://api.anthropic.com/api/claude_cli/bootstrap",
+        ),
+        oauth_preflight_get(
+            client,
+            &headers,
+            "account settings",
+            "https://api.anthropic.com/api/oauth/account/settings",
+        ),
+        oauth_preflight_get(
+            client,
+            &headers,
+            "grove",
+            "https://api.anthropic.com/api/claude_code_grove",
+        ),
         oauth_preflight_post_json(
             client,
             &headers,
             "eval",
             "https://api.anthropic.com/api/eval/sdk-zAZezfDKGoZuXXKe",
             &eval,
-        )
-        .await,
+        ),
     );
+    let mut all_ok = true;
+    all_ok &= record_oauth_preflight_result("bootstrap", bootstrap);
+    all_ok &= record_oauth_preflight_result("account settings", settings);
+    all_ok &= record_oauth_preflight_result("grove", grove);
+    all_ok &= record_oauth_preflight_result("eval", eval_result);
 
     done_flag.store(true, Ordering::Relaxed);
     if all_ok {
