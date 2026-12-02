@@ -1267,7 +1267,8 @@ pub struct ProviderConfig {
     pub model_picker_providers: Option<Vec<String>>,
     /// OpenRouter endpoint sort metric: price, throughput, or latency.
     pub openrouter_sort: Option<String>,
-    /// OpenRouter maximum per-token request price. Must be finite and nonnegative.
+    /// OpenRouter cap in USD per million tokens, applied equally to prompt and
+    /// completion prices. Must be finite and nonnegative (zero allows free only).
     pub openrouter_max_price: Option<f64>,
     /// Allowed OpenRouter endpoint quantizations, such as int4 or int8.
     pub openrouter_quantizations: Option<Vec<String>>,

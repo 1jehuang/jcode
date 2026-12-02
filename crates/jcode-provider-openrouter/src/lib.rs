@@ -669,6 +669,8 @@ pub struct ProviderRouting {
     pub sort: Option<String>,
     pub preferred_min_throughput: Option<u32>,
     pub preferred_max_latency: Option<u32>,
+    /// Convenience cap in USD per million tokens, applied equally to prompt
+    /// and completion pricing. Invalid/nonfinite/negative values are omitted.
     pub max_price: Option<f64>,
     pub require_parameters: Option<bool>,
     pub quantizations: Option<Vec<String>>,

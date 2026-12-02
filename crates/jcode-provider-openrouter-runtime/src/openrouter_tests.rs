@@ -1467,7 +1467,10 @@ fn provider_routing_serializes_cost_controls_and_never_sort_with_order() {
         let request = request_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let body = parse_captured_request_body(&request);
         let routing = &body["provider"];
-        assert_eq!(routing["max_price"], serde_json::json!(0.66));
+        assert_eq!(
+            routing["max_price"],
+            serde_json::json!({"prompt": 0.66, "completion": 0.66})
+        );
         assert_eq!(
             routing["quantizations"],
             serde_json::json!(["int4", "int8"])
@@ -1478,6 +1481,57 @@ fn provider_routing_serializes_cost_controls_and_never_sort_with_order() {
         } else {
             assert_eq!(routing["sort"], "price");
             assert!(routing.get("order").is_none());
+        }
+    }
+}
+
+#[test]
+fn provider_routing_omits_invalid_runtime_price_caps_and_preserves_zero() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for cap in [
+        None,
+        Some(f64::NAN),
+        Some(f64::INFINITY),
+        Some(f64::NEG_INFINITY),
+        Some(-0.1),
+        Some(0.0),
+    ] {
+        let (api_base, request_rx) = spawn_single_response_chat_server();
+        let provider = OpenRouterProvider {
+            api_base,
+            supports_model_catalog: false,
+            ..make_provider()
+        };
+        rt.block_on(async {
+            // Public runtime configuration bypasses the env/config parsers,
+            // so validation must also happen at the serialization boundary.
+            provider
+                .set_provider_routing(ProviderRouting {
+                    sort: Some("price".into()),
+                    max_price: cap,
+                    ..Default::default()
+                })
+                .await;
+            let mut stream = provider.complete(&[], &[], "", None).await.unwrap();
+            while let Some(event) = stream.next().await {
+                event.expect("loopback request succeeds");
+            }
+        });
+        let request = request_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let body = parse_captured_request_body(&request);
+        if cap == Some(0.0) {
+            assert_eq!(
+                body["provider"]["max_price"],
+                serde_json::json!({"prompt": 0.0, "completion": 0.0})
+            );
+        } else {
+            assert!(
+                body["provider"].get("max_price").is_none(),
+                "{cap:?}: {body}"
+            );
         }
     }
 }
