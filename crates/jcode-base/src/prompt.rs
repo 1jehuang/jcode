@@ -137,6 +137,7 @@ pub fn with_swarm_user_message_reminder(message: &str, effort: Option<&str>) -> 
 /// alongside the other prompt templates.
 pub const MISSION_CONTINUATION_TEMPLATE: &str = include_str!("prompt/mission_continuation.md");
 const SELFDEV_MODE_PROMPT: &str = include_str!("prompt/selfdev_mode.txt");
+const SELFDEV_MAINTAINER_PROMPT: &str = include_str!("prompt/selfdev_maintainer_mode.txt");
 const DESKTOP_SELFDEV_MODE_PROMPT: &str = include_str!("prompt/desktop_selfdev_mode.txt");
 const SELFDEV_FOCUS_TUI_PROMPT: &str = include_str!("prompt/selfdev_focus_tui.txt");
 /// Split system prompt for efficient caching
@@ -650,7 +651,14 @@ fn build_selfdev_prompt_static_for_context(context: SelfDevProductContext) -> St
 }
 
 fn build_selfdev_prompt_for_context(context: SelfDevProductContext) -> String {
-    SELFDEV_MODE_PROMPT.replace("__SELFDEV_PRODUCT_FOCUS__", context.prompt_block())
+    let maintainer_block = if crate::config::config().selfdev.maintainer {
+        SELFDEV_MAINTAINER_PROMPT
+    } else {
+        ""
+    };
+    SELFDEV_MODE_PROMPT
+        .replace("__SELFDEV_MAINTAINER_BLOCK__", maintainer_block)
+        .replace("__SELFDEV_PRODUCT_FOCUS__", context.prompt_block())
 }
 
 /// Build immutable session context captured once per session.

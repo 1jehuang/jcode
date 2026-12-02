@@ -1,4 +1,19 @@
+#[path = "ui_viewport_copy_badge_layout.rs"]
+mod copy_badge_layout;
+pub(crate) use copy_badge_layout::{
+    copy_badge_reserved_width, pick_copy_badge_line, reserve_copy_badge_margins,
+};
+
+#[path = "ui_viewport_pinned_band.rs"]
+mod pinned_band;
+pub(crate) use pinned_band::pinned_todo_band_lines;
+
 use super::*;
+#[path = "ui_viewport_todo_margins.rs"]
+mod todo_margins;
+pub(crate) use todo_margins::compute_visible_margins;
+pub(crate) use todo_margins::pinned_todo_band_lines_for_payload;
+
 use std::fmt::Write as _;
 use unicode_width::UnicodeWidthStr;
 
@@ -167,158 +182,6 @@ mod viewport_text;
 use viewport_text::copy_badge_alt_label_from_config;
 pub(crate) use viewport_text::{truncate_line_for_copy_badge, truncate_line_in_place_to_width};
 
-/// Choose the wrapped line that hosts an inline copy badge for a copy target
-/// spanning `block_start..block_end`.
-///
-/// Prefers the target's natural badge line (the `┌─ lang` header for code
-/// blocks), but when that line is too wide to fit the badge without cutting
-/// content (e.g. a full-width blockquote line), falls back to the first
-/// visible line of the block with enough free width. Returns the natural line
-/// when nothing fits; the caller then truncates with a visible ellipsis.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn pick_copy_badge_line(
-    preferred: usize,
-    block_start: usize,
-    block_end: usize,
-    scroll: usize,
-    visible_end: usize,
-    visible_lines: &[Line<'_>],
-    content_width: usize,
-    reserved: usize,
-) -> usize {
-    let fits = |abs_line: usize| -> bool {
-        if abs_line < scroll || abs_line >= visible_end {
-            return false;
-        }
-        visible_lines
-            .get(abs_line - scroll)
-            .is_some_and(|line| line.width().saturating_add(reserved) <= content_width)
-    };
-    if fits(preferred) {
-        return preferred;
-    }
-    (block_start.max(scroll)..block_end.min(visible_end))
-        .find(|&abs_line| abs_line != preferred && fits(abs_line))
-        .unwrap_or(preferred)
-}
-
-pub(crate) fn copy_badge_reserved_width(
-    key: char,
-    copy_badge_ui: &crate::tui::app::CopyBadgeUiState,
-    now: std::time::Instant,
-) -> usize {
-    let mut reserved = copy_badge_shortcut_width("A");
-    if copy_badge_ui.feedback_for_key(key, now).is_some() {
-        // Feedback text plus the spacer between it and the shortcut badges.
-        // The separator before the feedback is already counted in
-        // `copy_badge_shortcut_width`.
-        reserved = reserved.saturating_add(UnicodeWidthStr::width("✓ Copied! "));
-    }
-    reserved
-}
-
-pub(crate) fn compute_visible_margins(
-    lines: &[Line],
-    visible_user_indices: &[usize],
-    area: Rect,
-    centered: bool,
-) -> info_widget::Margins {
-    let visible_height = area.height as usize;
-    let mut visible_user_cursor = 0usize;
-
-    let mut right_widths = Vec::with_capacity(visible_height);
-    let mut left_widths = Vec::with_capacity(visible_height);
-
-    for row in 0..visible_height {
-        while visible_user_cursor < visible_user_indices.len()
-            && visible_user_indices[visible_user_cursor] < row
-        {
-            visible_user_cursor += 1;
-        }
-        let is_user_line = visible_user_cursor < visible_user_indices.len()
-            && visible_user_indices[visible_user_cursor] == row;
-
-        if row < lines.len() {
-            let mut used = lines[row].width().min(area.width as usize) as u16;
-            if is_user_line && area.width > 0 {
-                used = used.saturating_add(1).min(area.width);
-            }
-
-            // Compute the true free space on each side from the line's *rendered*
-            // alignment. This matters even in left-aligned mode: the header lines
-            // (`server:`/`client:`/model/version, auth status, mcp list, changelog
-            // box, etc.) are always centered regardless of mode, so a centered line
-            // of width `used` leaves only ~half the slack on the right. Reporting
-            // the full `area.width - used` here would let a right-side info widget
-            // overlap the centered header text.
-            let total_margin = area.width.saturating_sub(used);
-            let default_alignment = if centered {
-                Alignment::Center
-            } else {
-                Alignment::Left
-            };
-            let effective_alignment = lines[row].alignment.unwrap_or(default_alignment);
-            let (left_margin, right_margin) = match effective_alignment {
-                Alignment::Left => (0, total_margin),
-                Alignment::Center => {
-                    let left = total_margin / 2;
-                    let right = total_margin.saturating_sub(left);
-                    (left, right)
-                }
-                Alignment::Right => (total_margin, 0),
-            };
-
-            if centered {
-                left_widths.push(left_margin);
-                right_widths.push(right_margin);
-            } else {
-                // Left-aligned mode never places left-side widgets (content is
-                // flush-left), so the left gap is reported as 0; the right gap
-                // still respects per-line alignment so widgets clear the header.
-                left_widths.push(0);
-                right_widths.push(right_margin);
-            }
-        } else if centered {
-            let half = area.width / 2;
-            left_widths.push(half);
-            right_widths.push(area.width.saturating_sub(half));
-        } else {
-            left_widths.push(0);
-            right_widths.push(area.width);
-        }
-    }
-
-    info_widget::Margins {
-        right_widths,
-        left_widths,
-        centered,
-        ..Default::default()
-    }
-}
-
-pub(crate) fn reserve_copy_badge_margins(
-    margins: &mut info_widget::Margins,
-    scroll: usize,
-    visible_end: usize,
-    badge_assignments: &[(usize, char)],
-    copy_badge_ui: &crate::tui::app::CopyBadgeUiState,
-    now: std::time::Instant,
-) {
-    for &(badge_line, key) in badge_assignments {
-        if badge_line < scroll || badge_line >= visible_end {
-            continue;
-        }
-
-        let rel_idx = badge_line - scroll;
-        if rel_idx >= margins.right_widths.len() {
-            continue;
-        }
-
-        let reserved = copy_badge_reserved_width(key, copy_badge_ui, now) as u16;
-        margins.right_widths[rel_idx] = margins.right_widths[rel_idx].saturating_sub(reserved);
-    }
-}
-
 pub(super) fn draw_messages(
     frame: &mut Frame,
     app: &dyn TuiState,
@@ -352,6 +215,7 @@ pub(super) fn draw_messages(
     // the sticky previous-prompt preview, including at the top of the transcript.
     let (pinned_todo_band, pinned_todo_more_line) =
         pinned_todo_band_lines(app, text_render_area.width, render_area.height);
+    let pinned_todo_band_rows = pinned_todo_band.len() as u16;
     let max_scroll = compute_max_scroll_with_prompt_preview(
         total_lines,
         wrapped_user_prompt_starts,
@@ -428,6 +292,12 @@ pub(super) fn draw_messages(
         0u16
     };
     let pinned_todo_lines = pinned_todo_band.len() as u16;
+    publish_pinned_todo_scroll((pinned_todo_band_rows > 0).then(|| Rect {
+        x: text_render_area.x,
+        y: render_area.y.saturating_add(prompt_preview_lines),
+        width: text_render_area.width,
+        height: pinned_todo_band_rows,
+    }));
     set_pinned_todo_more_area(pinned_todo_more_line.map(|line| {
         Rect {
             x: text_render_area.x,
@@ -709,6 +579,57 @@ pub(super) fn draw_messages(
                 }
             }
         }
+    }
+
+    // Refresh live relative ages (`finished Xs ago`) on visible todo completion
+    // reports in place so cached transcript frames stay current without
+    // invalidating the body cache.
+    {
+        let mut earliest_age_due_ms: Option<u64> = None;
+        if let Some(body) = prepared
+            .sections
+            .iter()
+            .find(|section| section.kind == PreparedSectionKind::Body)
+        {
+            let messages = app.display_messages();
+            let now_utc = chrono::Utc::now();
+            let content_width = area.width.saturating_sub(4).max(1) as usize;
+            let mut prev_end = 0usize;
+            for (msg_idx, boundary) in body.prepared.message_boundaries.iter().enumerate() {
+                let start = body.line_start + prev_end;
+                let end = body.line_start + boundary.wrapped_len;
+                prev_end = boundary.wrapped_len;
+                if end <= scroll || start >= visible_end {
+                    continue;
+                }
+                let Some(msg) = messages.get(msg_idx) else {
+                    continue;
+                };
+                let Some(completed_at) =
+                    crate::tui::ui::messages::todo_completion::completed_at(msg)
+                else {
+                    continue;
+                };
+                for abs_idx in start.max(scroll)..end.min(visible_end) {
+                    if let Some(line) = visible_lines.get_mut(abs_idx - scroll) {
+                        crate::tui::ui::messages::todo_completion::refresh_age_in_line(
+                            line,
+                            completed_at,
+                            now_utc,
+                            content_width,
+                        );
+                    }
+                }
+                let delay = crate::tui::ui::messages::todo_completion::next_age_change_delay(
+                    completed_at,
+                    now_utc,
+                );
+                let due_ms = now_ms.saturating_add(delay.as_millis().min(u64::MAX as u128) as u64);
+                earliest_age_due_ms =
+                    Some(earliest_age_due_ms.map_or(due_ms, |prev| prev.min(due_ms)));
+            }
+        }
+        super::todo_completion_flash::record_visible_age_deadline(earliest_age_due_ms);
     }
 
     // A todo completion report that just arrived pulses its text color briefly.
@@ -1359,132 +1280,73 @@ pub(super) fn draw_messages(
 mod viewport_margins;
 pub(super) use viewport_margins::{INFO_WIDGET_LOOKAHEAD_ROWS, windowed_min};
 
-/// Passive worker status lives in the todo lanes. The focused swarm panel
-/// remains available for keyboard navigation and its transcript controls.
-pub(crate) fn pinned_todos_show_workers(app: &dyn TuiState, width: u16) -> bool {
-    crate::config::config().display.pin_todos
-        && app.pinned_todos_payload().is_some()
-        && app.inline_swarm_gallery_active()
-        && !app.inline_swarm_members().is_empty()
-        && !pinned_todo_band_lines_for_payload(
-            app.pinned_todos_payload(),
-            app.pinned_todos_expanded(),
-            app.diff_mode(),
-            width,
-            3,
-        )
-        .0
-        .is_empty()
+static PINNED_TODO_SCROLL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static PINNED_TODO_MAX_SCROLL: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+/// Max scroll computed by the most recent band build. Only the live viewport
+/// render publishes it, since layout probes build bands at other heights.
+static PINNED_TODO_LAST_MAX: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+static PINNED_TODO_BAND_AREA: std::sync::Mutex<Option<Rect>> = std::sync::Mutex::new(None);
+
+fn pinned_todo_scroll() -> usize {
+    PINNED_TODO_SCROLL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-pub(crate) fn pinned_todo_band_lines(
-    app: &dyn TuiState,
-    width: u16,
-    viewport_height: u16,
-) -> (Vec<Line<'static>>, Option<usize>) {
-    let (mut lines, more) = pinned_todo_band_lines_for_payload(
-        app.pinned_todos_payload(),
-        app.pinned_todos_expanded(),
-        app.diff_mode(),
-        width,
-        viewport_height,
-    );
-    if width > 0
-        && viewport_height >= 3
-        && let Some(status) = app.justrust_status()
-    {
-        let color = match status.tone {
-            crate::tui::justrust_status::Tone::Active => ratatui::style::Color::Cyan,
-            crate::tui::justrust_status::Tone::Success => ratatui::style::Color::Green,
-            crate::tui::justrust_status::Tone::Failure => ratatui::style::Color::Red,
-        };
-        let label_color = if status.own_session {
-            ratatui::style::Color::Cyan
-        } else {
-            ratatui::style::Color::Magenta
-        };
-        let (label, rest) = status.text.split_once(' ').unwrap_or((&status.text, ""));
-        let line = Line::from(vec![
-            Span::raw("  "),
-            Span::styled(label.to_owned(), Style::default().fg(label_color)),
-            Span::styled(format!(" {rest}"), Style::default().fg(color)),
-        ]);
-        lines.push(super::truncate_line_with_ellipsis_to_width(
-            &line,
-            width as usize,
-        ));
+fn publish_pinned_todo_scroll(band_area: Option<Rect>) {
+    if super::secondary_render_active() {
+        return;
     }
-    (lines, more)
+    let max = PINNED_TODO_LAST_MAX.load(std::sync::atomic::Ordering::Relaxed);
+    PINNED_TODO_MAX_SCROLL.store(max, std::sync::atomic::Ordering::Relaxed);
+    if pinned_todo_scroll() > max {
+        PINNED_TODO_SCROLL.store(max, std::sync::atomic::Ordering::Relaxed);
+    }
+    set_pinned_todo_band_area(band_area);
 }
 
-/// Pinned todo band for an arbitrary todo payload. Shared by the live chat
-/// viewport and the `/resume` preview so both render the band identically.
-pub(crate) fn pinned_todo_band_lines_for_payload(
-    payload: Option<&str>,
-    expanded: bool,
-    diff_mode: crate::config::DiffDisplayMode,
-    width: u16,
-    viewport_height: u16,
-) -> (Vec<Line<'static>>, Option<usize>) {
-    if width < 16 || viewport_height < 3 {
-        return (Vec::new(), None);
-    }
+#[cfg(test)]
+pub(crate) fn publish_pinned_todo_scroll_for_test() {
+    publish_pinned_todo_scroll(None);
+}
 
-    let card_lines = if crate::config::config().display.pin_todos {
-        payload
-            .map(|payload| {
-                // Distinct title keeps the line cache from sharing entries with
-                // the width-capped inline transcript card.
-                let mut msg = crate::tui::DisplayMessage::todos(payload.to_string());
-                msg.title = Some("Pinned todos".to_string());
-                super::messages::get_cached_message_lines(
-                    &msg,
-                    width,
-                    diff_mode,
-                    super::messages::render_pinned_todos_message,
-                )
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    if card_lines.is_empty() {
-        return (Vec::new(), None);
-    }
-    let mut card_lines = card_lines;
-    super::messages::animate_lane_spinners(&mut card_lines);
+/// Scroll the expanded pinned todo band. Returns true when the offset changed.
+pub(crate) fn scroll_pinned_todos(delta: isize) -> bool {
+    let max = PINNED_TODO_MAX_SCROLL.load(std::sync::atomic::Ordering::Relaxed);
+    let current = pinned_todo_scroll();
+    let next = current.saturating_add_signed(delta).min(max);
+    PINNED_TODO_SCROLL.store(next, std::sync::atomic::Ordering::Relaxed);
+    next != current
+}
 
-    // Band budget: about a third of the viewport.
-    let budget = ((viewport_height as usize) / 3).clamp(2, 12);
-    let content_budget = budget.max(2);
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let has_more = card_lines.len() > content_budget && !expanded;
-    let mut more_line = None;
-    if has_more {
-        let shown = content_budget.saturating_sub(1);
-        let hidden = card_lines.len() - shown;
-        lines.extend(card_lines.into_iter().take(shown));
-        more_line = Some(lines.len());
-        lines.push(Line::from(Span::styled(
-            format!("  … +{} more (todo)", hidden),
-            Style::default().fg(dim_color()),
-        )));
-    } else {
-        if expanded {
-            more_line = Some(lines.len());
-            lines.push(Line::from(Span::styled(
-                "  ▴ Collapse todos",
-                Style::default().fg(dim_color()),
-            )));
-        }
-        lines.extend(card_lines);
+pub(crate) fn reset_pinned_todo_scroll() {
+    PINNED_TODO_SCROLL.store(0, std::sync::atomic::Ordering::Relaxed);
+    PINNED_TODO_MAX_SCROLL.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn set_pinned_todo_band_area(area: Option<Rect>) {
+    if super::secondary_render_active() {
+        return;
     }
-    (lines, more_line)
+    if let Ok(mut current) = PINNED_TODO_BAND_AREA.lock() {
+        *current = area;
+    }
+}
+
+/// Screen rect of the pinned todo band, when it is scrollable (expanded with overflow).
+pub(crate) fn pinned_todo_scroll_area() -> Option<Rect> {
+    if PINNED_TODO_MAX_SCROLL.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        return None;
+    }
+    PINNED_TODO_BAND_AREA.lock().ok().and_then(|area| *area)
 }
 
 static PINNED_TODO_MORE_AREA: std::sync::Mutex<Option<Rect>> = std::sync::Mutex::new(None);
 
 fn set_pinned_todo_more_area(area: Option<Rect>) {
+    if super::secondary_render_active() {
+        return;
+    }
     if let Ok(mut current) = PINNED_TODO_MORE_AREA.lock() {
         *current = area;
     }
@@ -1503,8 +1365,7 @@ pub(crate) fn pinned_todo_more_area() -> Option<Rect> {
 /// bounded head/tail graphemes instead of allocating every character in a prompt.
 #[path = "ui_viewport/prompt_preview.rs"]
 mod prompt_preview;
-#[cfg(test)]
-use prompt_preview::EXPANDED_PROMPT_PREVIEW_COUNT;
+pub(crate) use prompt_preview::EXPANDED_PROMPT_PREVIEW_COUNT;
 use prompt_preview::compute_max_scroll_with_prompt_preview;
 use prompt_preview::compute_prompt_preview_line_count;
 use prompt_preview::expanded_prompt_preview_items;

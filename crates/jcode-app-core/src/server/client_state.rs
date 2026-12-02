@@ -1,6 +1,4 @@
-use super::ClientConnectionInfo;
-use super::SessionAgents;
-use super::server_has_newer_binary;
+use super::{ClientConnectionInfo, SessionAgents, server_has_newer_binary};
 use crate::agent::Agent;
 use crate::bus::Bus;
 use crate::message::{ContentBlock, Role};
@@ -24,6 +22,11 @@ use tokio::sync::{Mutex, RwLock};
 
 const ATTACH_MODEL_PREFETCH_DEBOUNCE_SECS: u64 = 15;
 const RELOAD_RESTORE_MARKER_MAX_AGE: Duration = Duration::from_secs(60);
+
+#[path = "history_timing.rs"]
+mod history_timing;
+use history_timing::Timing;
+pub(super) use history_timing::send_resume_todos;
 
 /// Do not probe any identity until telemetry is enabled. Only the provider
 /// may identify its effective OAuth credential. An API-key route must not expose the email
@@ -79,61 +82,9 @@ fn should_debounce_attach_model_prefetch(provider_name: &str) -> bool {
     false
 }
 
-fn history_provider_name_from_session(session: &crate::session::Session) -> Option<String> {
-    let key = session.provider_key.as_deref()?.trim();
-    if key.is_empty() {
-        return None;
-    }
-
-    let label = match key.to_ascii_lowercase().as_str() {
-        "openai" => "OpenAI".to_string(),
-        "claude" | "anthropic" => "Anthropic".to_string(),
-        "openrouter" => "OpenRouter".to_string(),
-        "copilot" => "GitHub Copilot".to_string(),
-        "cursor" => "Cursor".to_string(),
-        "gemini" => "Gemini".to_string(),
-        "bedrock" => "Bedrock".to_string(),
-        "antigravity" => "Antigravity".to_string(),
-        "jcode" => "Jcode".to_string(),
-        // A direct OpenAI-compatible profile is persisted either bare
-        // (`deepseek`, the session vocabulary) or as its source key
-        // (`openai-compatible:deepseek`). Both name the same profile, so report
-        // its display name like every other arm here; a raw key would otherwise
-        // reach the header, and `source_key_for_provider_label` maps the
-        // prefixed shape away from `openai:api-key` only by accident (#1286).
-        other => {
-            // Import-source codes are stored in the same field but are not
-            // profile routes; `opencode` in particular collides with the
-            // `OpenCode Zen` profile id, so it must stay verbatim.
-            const IMPORT_SOURCE_CODES: &[&str] = &["opencode", "claude-code", "openai-codex"];
-            if IMPORT_SOURCE_CODES.contains(&other) {
-                other.to_string()
-            } else {
-                let profile_id = other.strip_prefix("openai-compatible:").unwrap_or(other);
-                crate::provider_catalog::openai_compatible_profile_by_id(profile_id)
-                    .map(|profile| profile.display_name.to_string())
-                    .unwrap_or_else(|| other.to_string())
-            }
-        }
-    };
-
-    Some(label)
-}
-
-/// The provider name a `History` payload reports.
-///
-/// The persisted session key wins when there is one. Otherwise ask for the
-/// profile-aware label: `Provider::name()` is the stable machine id for the
-/// provider *class* (`OpenRouter` for the multiplexing slot, `openrouter` for
-/// a concrete runtime instance), and that slot also serves every direct
-/// OpenAI-compatible profile, so it must not be shown as this session's
-/// provider (issue #1286).
-fn history_provider_name(
-    session: &crate::session::Session,
-    provider: &dyn Provider,
-) -> Option<String> {
-    history_provider_name_from_session(session).or_else(|| Some(provider.display_name()))
-}
+#[path = "history_provider_label.rs"]
+mod history_provider_label;
+use history_provider_label::*;
 
 pub(super) async fn handle_get_state(
     id: u64,
@@ -183,6 +134,7 @@ pub(super) async fn handle_get_history(
     supports_turn_identity: bool,
     history_base: Option<crate::protocol::HistoryBase>,
 ) -> Result<()> {
+    let mut timing = Timing::new("history", Some(id), client_session_id);
     let history_start = Instant::now();
     let activity =
         session_activity_snapshot(client_connections, client_session_id, client_is_processing)
@@ -196,7 +148,8 @@ pub(super) async fn handle_get_history(
             "handle_get_history: session {} busy, falling back to persisted remote-startup snapshot",
             client_session_id
         ));
-        send_history_from_persisted_session(
+        timing.stage("persisted");
+        let result = send_history_from_persisted_session(
             id,
             client_session_id,
             provider,
@@ -211,7 +164,9 @@ pub(super) async fn handle_get_history(
             supports_turn_identity,
             history_base,
         )
-        .await?;
+        .await;
+        timing.result(&result);
+        result?;
         crate::logging::info(&format!(
             "[TIMING] handle_get_history: session={}, persisted_fallback total={}ms",
             client_session_id,
@@ -220,7 +175,8 @@ pub(super) async fn handle_get_history(
         return Ok(());
     };
 
-    send_history_with_guard(
+    timing.stage("live");
+    let result = send_history_with_guard(
         id,
         client_session_id,
         agent_guard,
@@ -237,7 +193,9 @@ pub(super) async fn handle_get_history(
         supports_turn_identity,
         history_base,
     )
-    .await?;
+    .await;
+    timing.result(&result);
+    result?;
     let send_history_ms = history_start.elapsed().as_millis();
 
     let prefetch_start = Instant::now();
@@ -454,71 +412,116 @@ pub(super) async fn handle_get_model_catalog(
     Ok(())
 }
 
-pub(super) async fn handle_get_compacted_history(
-    id: u64,
-    session_id: &str,
-    agent: &Arc<Mutex<Agent>>,
-    writer: &Arc<Mutex<WriteHalf>>,
-    visible_messages: usize,
-) -> Result<()> {
-    let started = Instant::now();
-    let (messages, images, compacted_info, source) = match agent.try_lock() {
-        Ok(agent_guard) => {
-            let (messages, images, info) = agent_guard
-                .get_history_and_rendered_images_with_compacted_history(visible_messages);
-            (messages, images, info, "live")
-        }
-        Err(_) => {
-            let session = crate::session::Session::load_for_remote_startup(session_id)
-                .or_else(|_| crate::session::Session::load_startup_stub(session_id))?;
-            let (rendered_messages, images, info) =
-                crate::session::render_messages_and_images_with_compacted_history(
-                    &session,
-                    visible_messages,
-                );
-            (
-                rendered_messages
-                    .into_iter()
-                    .map(rendered_to_history_message)
-                    .collect(),
-                images,
-                info,
-                "persisted",
-            )
-        }
+#[path = "history_paging.rs"]
+mod history_paging;
+pub(super) use history_paging::handle_get_compacted_history;
+
+/// Window canonical rendered entries, not raw provider messages. Images follow
+/// their rendered entry and the synthetic marker occupies its own index.
+pub(super) fn recent_history_window(
+    mut messages: Vec<HistoryMessage>,
+    images: Vec<crate::session::RenderedImage>,
+    visible: usize,
+) -> (
+    Vec<HistoryMessage>,
+    Vec<crate::session::RenderedImage>,
+    crate::session::RenderedCompactedHistoryInfo,
+) {
+    let total = messages.len();
+    let start = total.saturating_sub(visible.max(1));
+    let archived_prompts = messages
+        .iter()
+        .filter(|message| {
+            message.role == "system"
+                && message
+                    .content
+                    .starts_with("Earlier conversation compacted - ")
+        })
+        .filter_map(|message| {
+            message
+                .content
+                .split("Hidden user prompts: ")
+                .nth(1)?
+                .split('.')
+                .next()?
+                .parse::<usize>()
+                .ok()
+        })
+        .sum::<usize>();
+    let is_prompt = |message: &&HistoryMessage| {
+        matches!(message.role.as_str(), "user" | "jarvis_user")
+            && !crate::session::is_attached_image_label_text(&message.content)
     };
-
-    let compacted_info = compacted_info.unwrap_or(crate::session::RenderedCompactedHistoryInfo {
-        total_messages: 0,
-        visible_messages: 0,
-        remaining_messages: 0,
-        hidden_user_prompts: 0,
+    let excluded_prompts = messages[..start].iter().filter(is_prompt).count();
+    let hidden_user_prompts = archived_prompts + excluded_prompts;
+    let info = crate::session::RenderedCompactedHistoryInfo {
+        total_messages: total,
+        visible_messages: total - start,
+        remaining_messages: start,
+        hidden_user_prompts,
+    };
+    if start == 0 {
+        return (messages, images, info);
+    }
+    messages = messages.split_off(start);
+    messages.insert(0, HistoryMessage {
+        response_stats: None,
+        role: "system".to_owned(),
+        content: format!("{}{start} older historical messages hidden. Showing {} of {total} messages. Scroll to the top to load more. Hidden user prompts: {hidden_user_prompts}.", crate::protocol::RECENT_HISTORY_MARKER_PREFIX, info.visible_messages),
+        tool_calls: None,
+        tool_data: None,
     });
-    crate::logging::info(&format!(
-        "[TIMING] get_compacted_history: session={}, source={}, requested={}, visible={}, remaining={}, messages={}, total={}ms",
-        session_id,
-        source,
-        visible_messages,
-        compacted_info.visible_messages,
-        compacted_info.remaining_messages,
-        messages.len(),
-        started.elapsed().as_millis(),
-    ));
+    let visible_prompts = messages.iter().filter(is_prompt).count();
+    let images = images
+        .into_iter()
+        .filter_map(|mut image| {
+            match &mut image.anchor {
+                Some(crate::session::RenderedImageAnchor::UserPrompt { ordinal }) => {
+                    *ordinal = ordinal.checked_sub(excluded_prompts)?;
+                    if *ordinal >= visible_prompts {
+                        return None;
+                    }
+                }
+                Some(crate::session::RenderedImageAnchor::ToolCall { id }) => {
+                    if !messages.iter().any(|message| {
+                        message
+                            .tool_data
+                            .as_ref()
+                            .is_some_and(|tool| &tool.id == id)
+                    }) {
+                        return None;
+                    }
+                }
+                None if image.history_message_index.is_none() => return None,
+                None => {}
+            }
+            if let Some(index) = image.history_message_index {
+                if index < start || index > total {
+                    return None;
+                }
+                image.history_message_index = Some(index - start + 1);
+            }
+            Some(image)
+        })
+        .collect();
+    (messages, images, info)
+}
 
-    write_event(
-        writer,
-        &ServerEvent::CompactedHistory {
-            id,
-            session_id: session_id.to_string(),
-            messages,
-            images,
-            compacted_total: compacted_info.total_messages,
-            compacted_visible: compacted_info.visible_messages,
-            compacted_remaining: compacted_info.remaining_messages,
-            compacted_hidden_prompts: compacted_info.hidden_user_prompts,
-        },
-    )
-    .await
+fn apply_recent_history_base(
+    messages: Vec<HistoryMessage>,
+    images: Vec<crate::session::RenderedImage>,
+    history_base: Option<crate::protocol::HistoryBase>,
+    messages_base_count: Option<usize>,
+) -> (Vec<HistoryMessage>, Vec<crate::session::RenderedImage>) {
+    if messages_base_count.is_none()
+        && let Some(visible) = history_base
+            .filter(|base| base.count == 0)
+            .and_then(|base| base.recent_messages)
+    {
+        let (messages, images, _) = recent_history_window(messages, images, visible);
+        return (messages, images);
+    }
+    (messages, images)
 }
 
 /// Trim History to the messages after the client's verified prefix.
@@ -703,19 +706,24 @@ fn session_interrupted_by_reload(session: &Session) -> bool {
     let last_is_user = session
         .messages
         .last()
-        .map(|message| message.role == Role::User)
-        .unwrap_or(false);
+        .is_some_and(|message| message.role == Role::User && !message.has_context_display_role());
     let marker_active = crate::server::reload_marker_active(RELOAD_RESTORE_MARKER_MAX_AGE);
+    let pending_turn = last_is_user
+        || session
+            .messages
+            .last()
+            .is_some_and(super::client_session::last_message_has_pending_tool);
     let interrupted = matches!(session.status, SessionStatus::Crashed { .. })
-        || (matches!(session.status, SessionStatus::Active) && last_is_user && marker_active)
-        || (matches!(session.status, SessionStatus::Closed) && last_is_user && marker_active)
+        || (matches!(session.status, SessionStatus::Active) && pending_turn && marker_active)
+        || (matches!(session.status, SessionStatus::Closed) && pending_turn && marker_active)
         || persisted_session_has_reload_interruption_marker(session);
 
     crate::logging::info(&format!(
-        "history_reload_recovery_snapshot: fallback inspect session={} status={} last_is_user={} marker_active={} interrupted={}",
+        "history_reload_recovery_snapshot: fallback inspect session={} status={} last_is_user={} pending_turn={} marker_active={} interrupted={}",
         session_id,
         session.status.display(),
         last_is_user,
+        pending_turn,
         marker_active,
         interrupted
     ));
@@ -742,6 +750,7 @@ async fn send_history_from_persisted_session(
     supports_turn_identity: bool,
     history_base: Option<crate::protocol::HistoryBase>,
 ) -> Result<()> {
+    let mut timing = Timing::new("persisted_history", Some(id), session_id);
     let loaded = super::run_blocking_io(|| {
         crate::session::Session::load_for_remote_startup(session_id)
             .or_else(|_| crate::session::Session::load_startup_stub(session_id))
@@ -762,8 +771,12 @@ async fn send_history_from_persisted_session(
             // Do not save this synthetic snapshot or mask other I/O errors.
             Session::create_with_id(session_id.to_string(), None, None)
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            timing.result(&Err::<(), _>(()));
+            return Err(error);
+        }
     };
+    timing.stage("render");
     let token_usage_totals = session.token_usage_totals();
     let (rendered_messages, images) = crate::session::render_messages_and_images(&session);
     // Extract the small metadata fields we need, then drop the full Session
@@ -791,6 +804,8 @@ async fn send_history_from_persisted_session(
         .map(rendered_to_history_message)
         .collect();
     let (messages, messages_base_count) = apply_history_base(messages, history_base);
+    let (messages, images) =
+        apply_recent_history_base(messages, images, history_base, messages_base_count);
     let (images, images_unchanged) = apply_history_images_base(
         images,
         history_base.filter(|_| messages_base_count.is_some()),
@@ -861,15 +876,23 @@ async fn send_history_from_persisted_session(
         applets: crate::applets::snapshot_for_session(session_id).unwrap_or_default(),
     };
 
+    timing.stage("encode");
     let json = encode_event(&history_event);
+    timing.stage("writer_lock");
     let mut writer_guard = writer.lock().await;
+    timing.stage("write");
     if supports_turn_identity && let Some(state) = history_turn_state(sessions, session_id) {
-        writer_guard
+        let sent = writer_guard
             .write_all(encode_event(&state).as_bytes())
-            .await?;
+            .await;
+        if sent.is_err() {
+            timing.result(&sent);
+        }
+        sent?;
     }
-    writer_guard.write_all(json.as_bytes()).await?;
-    Ok(())
+    let result = writer_guard.write_all(json.as_bytes()).await;
+    timing.result(&result);
+    result.map_err(Into::into)
 }
 
 /// How long the bootstrap History payload may wait on the model-name catalog.
@@ -923,6 +946,7 @@ async fn send_history_with_guard(
     supports_turn_identity: bool,
     history_base: Option<crate::protocol::HistoryBase>,
 ) -> Result<()> {
+    let mut timing = Timing::new("live_history", Some(id), session_id);
     let history_start = Instant::now();
     let catalog_provider = include_model_catalog.then(|| agent_guard.provider_handle());
     let (
@@ -1124,6 +1148,8 @@ async fn send_history_with_guard(
             )
         });
     let (messages, messages_base_count) = apply_history_base(messages, history_base);
+    let (messages, images) =
+        apply_recent_history_base(messages, images, history_base, messages_base_count);
     let (images, images_unchanged) = apply_history_images_base(
         images,
         history_base.filter(|_| messages_base_count.is_some()),
@@ -1171,6 +1197,7 @@ async fn send_history_with_guard(
         applets,
     };
     let build_ms = build_start.elapsed().as_millis();
+    timing.stage("encode");
     let encode_start = Instant::now();
     let json = encode_event(&history_event);
     // Free the structured event as soon as the wire bytes exist so only ~1x
@@ -1178,16 +1205,23 @@ async fn send_history_with_guard(
     drop(history_event);
     let json_len = json.len();
     let encode_ms = encode_start.elapsed().as_millis();
+    timing.stage("writer_lock");
     let writer_lock_start = Instant::now();
     let mut writer_guard = writer.lock().await;
     let writer_lock_ms = writer_lock_start.elapsed().as_millis();
+    timing.stage("write");
     let write_start = Instant::now();
     if supports_turn_identity && let Some(state) = history_turn_state(sessions, session_id) {
-        writer_guard
+        let sent = writer_guard
             .write_all(encode_event(&state).as_bytes())
-            .await?;
+            .await;
+        if sent.is_err() {
+            timing.result(&sent);
+        }
+        sent?;
     }
     let result = writer_guard.write_all(json.as_bytes()).await;
+    timing.result(&result);
     drop(writer_guard);
     // Release the serialized payload before any further work (logging below
     // only needs the captured length).

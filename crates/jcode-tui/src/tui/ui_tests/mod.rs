@@ -1,7 +1,10 @@
 use super::*;
 
 mod cloud_directories;
+mod codemode_preview;
+mod compact_agent_dms;
 mod preview_redraw_schedule;
+mod queued_reminders;
 mod resume_parity;
 use crate::tui::session_picker;
 use crate::tui::ui::tools_ui;
@@ -129,6 +132,7 @@ struct TestState {
     display_messages: Vec<DisplayMessage>,
     messages_version: u64,
     streaming_text: String,
+    streaming_tools: Vec<ToolCall>,
     batch_progress: Option<crate::bus::BatchProgress>,
     queued_messages: Vec<String>,
     pending_soft_interrupts: Vec<String>,
@@ -141,6 +145,8 @@ struct TestState {
     anim_elapsed: f32,
     now_ms: u64,
     time_since_activity: Option<Duration>,
+    /// `Some(pending)` overrides the trait's conservative default.
+    stream_reveal_pending: Option<bool>,
     remote_startup_phase_active: bool,
     inline_view_state: Option<crate::tui::InlineViewState>,
     inline_interactive_state: Option<crate::tui::InlineInteractiveState>,
@@ -164,6 +170,7 @@ struct TestState {
     swarm_panel_focused: bool,
     pinned_todos_payload: Option<String>,
     justrust_status: Option<crate::tui::justrust_status::StatusRow>,
+    sync_wait_ratio_row: Option<crate::tui::sync_wait_ratio::SyncWaitRow>,
     swarm_panel_full_page: bool,
 }
 
@@ -173,6 +180,9 @@ impl crate::tui::TuiState for TestState {
     }
     fn justrust_status(&self) -> Option<&crate::tui::justrust_status::StatusRow> {
         self.justrust_status.as_ref()
+    }
+    fn sync_wait_ratio_row(&self) -> Option<&crate::tui::sync_wait_ratio::SyncWaitRow> {
+        self.sync_wait_ratio_row.as_ref()
     }
     fn pinned_todos_payload(&self) -> Option<&str> {
         self.pinned_todos_payload.as_deref()
@@ -269,7 +279,7 @@ impl crate::tui::TuiState for TestState {
         None
     }
     fn streaming_tool_calls(&self) -> Vec<ToolCall> {
-        Vec::new()
+        self.streaming_tools.clone()
     }
     fn elapsed(&self) -> Option<Duration> {
         None
@@ -291,6 +301,9 @@ impl crate::tui::TuiState for TestState {
     }
     fn time_since_activity(&self) -> Option<Duration> {
         self.time_since_activity
+    }
+    fn stream_reveal_pending(&self) -> bool {
+        self.stream_reveal_pending.unwrap_or(true)
     }
     fn total_session_tokens(&self) -> Option<(u64, u64)> {
         None

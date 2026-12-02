@@ -1,6 +1,13 @@
+#[path = "commands_git_status.rs"]
+mod git_status;
+use git_status::{build_git_status_message_for_dir, git_command_repo_dir};
+
 #[path = "commands_release_prompts.rs"]
 mod release_prompts;
 pub(super) use release_prompts::*;
+#[path = "commands_manual_subagent.rs"]
+mod manual_subagent;
+use manual_subagent::launch_manual_subagent;
 
 pub(super) use super::commands_improve::{
     build_improve_prompt, build_improve_resume_prompt, build_refactor_prompt,
@@ -46,7 +53,7 @@ const TODO_CONFIDENCE_SPIKE_CONTINUATION_MESSAGE: &str =
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct TodoConfidenceSummary {
-    pub completion_average: Option<u8>,
+    pub completion_average: Option<crate::todo::ConfidenceState>,
     pub completion_confidence_needs_validation: bool,
     pub confidence_spike_detected: bool,
     pub needs_more_work: bool,
@@ -90,6 +97,39 @@ pub(super) fn is_todo_confidence_summary_message(message: &str) -> bool {
         || message.starts_with("All todos are done. Todo confidence summary:")
 }
 
+fn is_incomplete_todo_poke(message: &str) -> bool {
+    let trimmed = message.trim();
+    trimmed.starts_with("You have ")
+        && trimmed
+            .lines()
+            .next()
+            .is_some_and(|line| line.contains(" incomplete todo"))
+        && is_poke_message(trimmed)
+}
+
+/// An incomplete-todo poke can linger in the queue (for example re-queued
+/// after a server busy rejection) while the model finishes every todo.
+/// Sending it afterwards nags about finished work, so drop it at dispatch.
+pub(super) fn drop_stale_incomplete_todo_pokes(app: &App, messages: &mut Vec<String>) {
+    if !messages.iter().any(|m| is_incomplete_todo_poke(m)) {
+        return;
+    }
+    let actionable: Vec<_> = incomplete_poke_todos(app)
+        .into_iter()
+        .filter(|todo| !app.todo_is_paused_for_auto_followup(todo))
+        .collect();
+    messages.retain_mut(|message| {
+        if !is_incomplete_todo_poke(message) {
+            return true;
+        }
+        if actionable.is_empty() {
+            return false;
+        }
+        *message = build_poke_message(&actionable);
+        true
+    });
+}
+
 pub(super) fn queued_messages_are_only_pokes(messages: &[String]) -> bool {
     !messages.is_empty() && messages.iter().all(|message| is_poke_message(message))
 }
@@ -127,64 +167,10 @@ pub(super) fn disable_auto_poke(app: &mut App) -> usize {
 
 #[path = "commands_auto_poke_errors.rs"]
 mod auto_poke_errors;
-pub(super) use auto_poke_errors::is_non_retryable_auto_poke_error;
-
-/// Whether `error` is a transient connectivity failure (DNS, name resolution,
-/// routing, unreachable host) that the agent itself cannot repair by resending
-/// immediately. These are NOT non-retryable: they resolve once the network
-/// environment recovers, so callers route them to a network-wait/resume path
-/// rather than stopping auto-poke. Kept separate from
-/// [`is_non_retryable_auto_poke_error`] precisely so a transient disconnect is
-/// never treated as a permanent failure.
-pub(super) fn is_auto_poke_connectivity_error(error: &str) -> bool {
-    // Delegate to the shared connectivity classifier (jcode-app-core's
-    // network_retry) so this list can never drift out of sync with the wait-
-    // for-network path, then add wrappers specific to this call site.
-    if crate::network_retry::classify_message(error).is_some() {
-        return true;
-    }
-
-    let lower = error.to_ascii_lowercase();
-
-    let connectivity_markers = [
-        "failed to send openai-compatible chat request",
-        "could not resolve host",
-        "couldn't resolve host",
-    ];
-
-    connectivity_markers
-        .iter()
-        .any(|marker| lower.contains(marker))
-}
-
-/// Whether `error` is a deterministic model/endpoint-capability failure that can
-/// never succeed by resending the identical request: the configured model is not
-/// valid for the configured endpoint (e.g. Volcengine Ark's coding-plan endpoint
-/// returning `404 UnsupportedModel` for a model that lacks the coding plan
-/// feature, or a plain model-not-found). Unlike the broader
-/// [`is_non_retryable_auto_poke_error`] set (which also covers billing, payload
-/// size, auth, etc.), this is narrow enough that we can fail fast *regardless of
-/// auto-poke* during reconnect/recovery continuation instead of burning the
-/// retry budget on a request that is structurally guaranteed to 4xx. See #387.
-pub(super) fn is_fatal_model_endpoint_error(error: &str) -> bool {
-    let lower = error.to_ascii_lowercase();
-
-    let model_endpoint_markers = [
-        "unsupportedmodel",
-        "unsupported model",
-        "does not support the coding plan",
-        "coding plan feature",
-        "model_not_found",
-        "model_not_supported",
-        "invalid model",
-        "the model does not exist",
-        "model does not exist",
-    ];
-
-    model_endpoint_markers
-        .iter()
-        .any(|marker| lower.contains(marker))
-}
+pub(super) use auto_poke_errors::{
+    is_auto_poke_connectivity_error, is_fatal_model_endpoint_error,
+    is_non_retryable_auto_poke_error,
+};
 
 pub(super) fn stop_auto_poke_for_non_retryable_error(app: &mut App, error: &str) -> bool {
     if !app.auto_poke_incomplete_todos || !is_non_retryable_auto_poke_error(error) {
@@ -375,10 +361,11 @@ pub(super) fn create_transfer_session_from_parent(
     // not foreign dependencies, and leave the parent's durable todos intact.
     for todo in &mut todos {
         todo.waiting_on.clear();
+        todo.waiting_reason = None;
     }
     let mut child = crate::session::Session::create(Some(parent_session_id.to_string()), None);
     child.messages.clear();
-    child.compaction = compaction;
+    child.compaction = compaction.map(std::sync::Arc::new);
     child.system_prompt = parent.system_prompt.clone();
     child.working_dir = parent.working_dir.clone();
     child.model = parent.model.clone();
@@ -403,7 +390,7 @@ async fn prepare_transfer_session_local(
     let compaction = crate::compaction::build_transfer_compaction_state(
         provider,
         transfer_active_messages(&parent),
-        parent.compaction.clone(),
+        parent.compaction.as_deref().cloned(),
     )
     .await?;
     let (session_id, session_name) =
@@ -651,116 +638,6 @@ pub(super) fn parse_manual_subagent_spec(rest: &str) -> Result<ManualSubagentSpe
         session_id,
         prompt,
     })
-}
-
-fn launch_manual_subagent(app: &mut App, spec: ManualSubagentSpec) {
-    let description = derive_subagent_description(&spec.prompt);
-    let tool_call = crate::message::ToolCall {
-        id: id::new_id("call"),
-        name: "subagent".to_string(),
-        input: serde_json::json!({
-            "description": description,
-            "prompt": spec.prompt,
-            "subagent_type": spec.subagent_type,
-            "model": spec.model,
-            "session_id": spec.session_id,
-            "command": "/subagent",
-        }),
-        intent: None,
-        thought_signature: None,
-    };
-
-    app.push_display_message(DisplayMessage {
-        role: "tool".to_string(),
-        content: tool_call.name.clone(),
-        tool_calls: vec![],
-        duration_secs: None,
-        title: None,
-        tool_data: Some(tool_call.clone()),
-    });
-
-    let content_blocks = vec![ContentBlock::ToolUse {
-        id: tool_call.id.clone(),
-        name: tool_call.name.clone(),
-        input: tool_call.input.clone(),
-        thought_signature: None,
-    }];
-    app.add_provider_message(Message {
-        role: Role::Assistant,
-        content: content_blocks.clone(),
-        timestamp: Some(chrono::Utc::now()),
-        tool_duration_ms: None,
-    });
-    let message_id = app.session.add_message(Role::Assistant, content_blocks);
-    let _ = app.session.save();
-    app.subagent_status = Some("starting subagent".to_string());
-    app.set_status_notice("Running subagent");
-
-    let registry = app.registry.clone();
-    let session_id = app.session.id.clone();
-    let working_dir = app.session.working_dir.clone();
-    let tool_call_for_task = tool_call.clone();
-    tokio::spawn(async move {
-        Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
-            session_id: session_id.clone(),
-            message_id: message_id.clone(),
-            tool_call_id: tool_call_for_task.id.clone(),
-            tool_name: tool_call_for_task.name.clone(),
-            status: ToolStatus::Running,
-            intent: tool_call_for_task.intent.clone(),
-            title: None,
-        }));
-
-        let ctx = crate::tool::ToolContext {
-            session_id: session_id.clone(),
-            message_id: message_id.clone(),
-            tool_call_id: tool_call_for_task.id.clone(),
-            working_dir: working_dir.as_deref().map(PathBuf::from),
-            stdin_request_tx: None,
-            graceful_shutdown_signal: None,
-            execution_mode: crate::tool::ToolExecutionMode::Direct,
-        };
-
-        let start = Instant::now();
-        let result = registry
-            .execute(
-                &tool_call_for_task.name,
-                tool_call_for_task.input.clone(),
-                ctx,
-            )
-            .await;
-        let duration_ms = start.elapsed().as_millis() as u64;
-
-        let (output, is_error, title, status) = match result {
-            Ok(output) => {
-                crate::telemetry::record_tool_call();
-                (output.output, false, output.title, ToolStatus::Completed)
-            }
-            Err(error) => {
-                crate::telemetry::record_tool_failure();
-                (format!("Error: {}", error), true, None, ToolStatus::Error)
-            }
-        };
-
-        Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
-            session_id: session_id.clone(),
-            message_id,
-            tool_call_id: tool_call_for_task.id.clone(),
-            tool_name: tool_call_for_task.name.clone(),
-            status,
-            intent: tool_call_for_task.intent.clone(),
-            title: title.clone(),
-        }));
-
-        Bus::global().publish(BusEvent::ManualToolCompleted(ManualToolCompleted {
-            session_id,
-            tool_call: tool_call_for_task,
-            output,
-            is_error,
-            title,
-            duration_ms,
-        }));
-    });
 }
 
 fn handle_subagent_model_command(app: &mut App, trimmed: &str) -> bool {
@@ -1487,92 +1364,6 @@ fn handle_back_command(app: &mut App, trimmed: &str) -> bool {
     )));
     app.set_status_notice(format!("Back → {}", target_name));
     true
-}
-
-fn git_command_repo_dir(app: &App) -> Result<PathBuf, String> {
-    if let Some(path) = active_working_dir(app) {
-        if path.is_dir() {
-            return Ok(path);
-        }
-
-        return Err(format!(
-            "Unable to run /git: session working directory {} is not accessible from this jcode client.",
-            path.display()
-        ));
-    }
-
-    if app.is_remote {
-        return Err(
-            "Unable to run /git: the remote session does not have a working directory.".to_string(),
-        );
-    }
-
-    std::env::current_dir()
-        .map_err(|_| "Unable to determine a working directory for /git.".to_string())
-}
-
-fn run_git_command(repo_dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(repo_dir)
-        .output()
-        .map_err(|error| format!("Failed to run git {}: {}", args.join(" "), error))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let failure = if stderr.is_empty() {
-            format!(
-                "git {} exited with status {}",
-                args.join(" "),
-                output.status
-            )
-        } else {
-            stderr
-        };
-        return Err(failure);
-    }
-
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .trim_end()
-        .to_string())
-}
-
-fn build_git_status_message_for_dir(repo_dir: PathBuf) -> Result<String, String> {
-    let repo_root =
-        run_git_command(&repo_dir, &["rev-parse", "--show-toplevel"]).map_err(|error| {
-            format!(
-                "No git repository found for {}: {}",
-                repo_dir.display(),
-                error
-            )
-        })?;
-    let status = run_git_command(&repo_dir, &["status", "--short", "--branch"])?;
-
-    let repo_root_path = std::path::Path::new(&repo_root);
-    let relative_dir = repo_dir
-        .strip_prefix(repo_root_path)
-        .ok()
-        .and_then(|path| {
-            if path.as_os_str().is_empty() {
-                None
-            } else {
-                Some(path.display().to_string())
-            }
-        })
-        .unwrap_or_else(|| ".".to_string());
-
-    let heading = if relative_dir == "." {
-        format!("/git in {}", repo_root)
-    } else {
-        format!("/git in {} ({})", repo_root, relative_dir)
-    };
-
-    let status_block = status
-        .lines()
-        .map(|line| format!("  {}", line))
-        .collect::<Vec<_>>()
-        .join("\n");
-    Ok(format!("{heading}\n\n{status_block}"))
 }
 
 fn handle_git_command(app: &mut App, trimmed: &str) -> bool {
@@ -2780,26 +2571,21 @@ fn todo_confidence_weight(priority: &str) -> u32 {
     }
 }
 
-fn weighted_confidence_average(scores: impl IntoIterator<Item = (u8, u32)>) -> Option<u8> {
+fn weighted_confidence_average(
+    scores: impl IntoIterator<Item = (crate::todo::ConfidenceState, u32)>,
+) -> Option<crate::todo::ConfidenceState> {
     let mut weighted_sum = 0u32;
     let mut total_weight = 0u32;
-    for (score, weight) in scores {
-        weighted_sum += u32::from(score) * weight;
+    for (state, weight) in scores {
+        weighted_sum += u32::from(state.level()) * weight;
         total_weight += weight;
     }
     if total_weight == 0 {
         None
     } else {
-        Some(((weighted_sum + total_weight / 2) / total_weight) as u8)
-    }
-}
-
-pub(super) fn build_todo_confidence_summary_message(todos: &[crate::todo::TodoItem]) -> String {
-    let summary = todo_confidence_summary(todos);
-    if summary.confidence_spike_detected && !summary.completion_confidence_needs_validation {
-        crate::todo::build_todo_confidence_spike_continuation_message(todos)
-    } else {
-        crate::todo::build_todo_completion_continuation_message(todos)
+        Some(crate::todo::ConfidenceState::from_level(
+            ((weighted_sum + total_weight / 2) / total_weight) as u8,
+        ))
     }
 }
 
@@ -2819,7 +2605,7 @@ pub(super) fn todo_confidence_summary(todos: &[crate::todo::TodoItem]) -> TodoCo
     let completion_average = weighted_confidence_average(
         completion_states
             .iter()
-            .map(|(_, state, weight)| (state.legacy_score(), *weight)),
+            .map(|(_, state, weight)| (*state, *weight)),
     );
     let missing_completion_confidence = completed
         .iter()
@@ -2851,6 +2637,11 @@ pub(super) fn active_working_dir(app: &App) -> Option<std::path::PathBuf> {
 }
 
 pub(super) fn handle_dictation_command(app: &mut App, trimmed: &str) -> bool {
+    if let Some(rest) = slash_command_rest(trimmed, "/voice history") {
+        let notice = app.jarvis_listener.queue_history(rest);
+        app.set_status_notice(notice);
+        return true;
+    }
     if trimmed == "/voice" {
         app.toggle_voice_input();
         return true;
@@ -3295,7 +3086,11 @@ fn resume_terminal_after_editor() {
     // signal arriving while these modes are re-armed runs the full cleanup.
     // Re-enter the TUI before returning to the event loop. The existing
     // ratatui Terminal remains usable and the next loop iteration redraws it.
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(ratatui::init));
+    if let Err(error) = jcode_tui_style::init_terminal() {
+        crate::logging::warn(&format!(
+            "failed to re-enter the TUI after the editor: {error}"
+        ));
+    }
     let policy = crate::perf::tui_policy();
     let _ = crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
     if policy.enable_focus_change {
@@ -3412,7 +3207,7 @@ fn handle_reasoning_display_command(app: &mut App, trimmed: &str) -> bool {
              Modes:\n\
              • off - never show thinking text\n\
              • full - keep every thinking trace in the transcript\n\
-             • current - show only the live thinking, then collapse it once a tool runs or the answer commits\n\n\
+             • current - show only the current turn's thinking (anchored in place while reading, cleared on the next prompt and omitted on reload)\n\n\
              Use /thinking-display <off|full|current> to change it. To change how hard the model thinks, use /effort.",
             current.label()
         )));
@@ -3427,7 +3222,9 @@ fn handle_reasoning_display_command(app: &mut App, trimmed: &str) -> bool {
     };
 
     app.set_status_notice(format!("Thinking display: {}", mode.label()));
-    match crate::config::Config::set_reasoning_display(mode) {
+    let save_result = crate::config::Config::set_reasoning_display(mode);
+    app.apply_reasoning_display_mode_immediately(mode);
+    match save_result {
         Ok(()) => app.push_display_message(DisplayMessage::system(format!(
             "Saved thinking display: {}. Applied to this session immediately.",
             mode.label()
@@ -3727,6 +3524,8 @@ pub(super) fn handle_usage_command(app: &mut App, trimmed: &str) -> bool {
         return false;
     }
 
+    let filter = rest.trim();
+    app.usage_provider_filter = (!filter.is_empty()).then(|| filter.to_string());
     app.open_usage_inline_loading();
     app.request_usage_report();
     true

@@ -2,6 +2,7 @@ pub mod account_pool;
 pub mod account_store;
 pub mod active_method;
 pub mod antigravity;
+pub mod api_key_login;
 pub mod azure;
 pub mod claude;
 pub mod codex;
@@ -206,7 +207,7 @@ fn log_auth_status_snapshot(event: &str, status: &AuthStatus) {
         "all",
         &[
             ("jcode", auth_state_label(status.jcode)),
-            ("claude", auth_state_label(status.anthropic.state)),
+            ("claude", auth_state_label(status.anthropic.oauth_state)),
             ("openai", auth_state_label(status.openai)),
             ("openrouter", auth_state_label(status.openrouter)),
             ("azure", auth_state_label(status.azure)),
@@ -485,6 +486,7 @@ impl AuthStatus {
     pub fn has_any_untrusted_external_auth() -> bool {
         crate::auth::codex::has_unconsented_legacy_credentials()
             || crate::auth::claude::has_unconsented_external_auth().is_some()
+            || crate::auth::claude::has_unconsented_native_auth()
             || crate::auth::external::has_any_unconsented_external_auth()
             || crate::auth::gemini::has_unconsented_cli_auth()
             || crate::auth::copilot::has_unconsented_external_auth().is_some()
@@ -885,11 +887,11 @@ fn build_auth_status_uncached(mode: AuthProbeMode) -> (AuthStatus, Vec<(&'static
         probe_copilot_status(&mut status)
     });
     record_auth_probe_step(&mut timings, "antigravity", || {
-        status.antigravity = refreshable_token_state(
-            "antigravity",
-            antigravity::load_tokens()
-                .map(|tokens| (tokens.is_expired(), tokens.refresh_token.clone())),
-        )
+        status.antigravity = if antigravity::official_cli_available() {
+            AuthState::Available
+        } else {
+            AuthState::NotConfigured
+        };
     });
     record_auth_probe_step(&mut timings, "gemini", || {
         // An official Gemini Developer API key is a static credential with no
@@ -993,11 +995,13 @@ fn probe_anthropic_status(status: &mut AuthStatus) {
     if let Ok(creds) = claude::load_credentials() {
         let now_ms = chrono::Utc::now().timestamp_millis();
         anthropic.has_oauth = true;
-        if creds.expires_at > now_ms {
-            anthropic.state = AuthState::Available;
-        } else {
-            anthropic.state = AuthState::Expired;
-        }
+        anthropic.state = refreshable_token_state(
+            "claude",
+            Ok((
+                creds.access_token.is_empty() || creds.expires_at <= now_ms,
+                creds.refresh_token,
+            )),
+        );
         // Record the OAuth credential's own state before the API key below can
         // mask an expired (or absent) OAuth login in the combined `state`.
         anthropic.oauth_state = anthropic.state;
@@ -1194,13 +1198,9 @@ fn assessment_for_key(
             (
                 source,
                 detail,
-                if state == AuthState::NotConfigured {
-                    AuthExpiryConfidence::Unknown
-                } else {
-                    AuthExpiryConfidence::Exact
-                },
-                AuthRefreshSupport::Automatic,
-                AuthValidationMethod::TimestampCheck,
+                AuthExpiryConfidence::PresenceOnly,
+                AuthRefreshSupport::ManualRelogin,
+                AuthValidationMethod::CompositeProbe,
             )
         }
         LoginProviderAuthStateKey::Gemini => {
@@ -1434,18 +1434,13 @@ fn gemini_source() -> Option<(AuthCredentialSource, String)> {
 }
 
 fn antigravity_source() -> Option<(AuthCredentialSource, String)> {
-    if let Ok(path) = crate::auth::antigravity::tokens_path()
-        && path.exists()
-    {
-        return Some((
-            AuthCredentialSource::JcodeManagedFile,
-            format!("{}", path.display()),
-        ));
-    }
-    crate::auth::external::load_antigravity_oauth_tokens().map(|_| {
+    antigravity::official_cli_path().map(|path| {
         (
-            AuthCredentialSource::TrustedExternalFile,
-            "trusted external auth import".to_string(),
+            AuthCredentialSource::LocalCliSession,
+            format!(
+                "Official Antigravity CLI: {} (login managed by agy)",
+                path.display()
+            ),
         )
     })
 }

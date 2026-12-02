@@ -2,69 +2,6 @@ use super::*;
 use anyhow::{Result, anyhow};
 
 #[test]
-fn test_session_exists_roundtrip() -> Result<()> {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "jcode-session-test-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| anyhow!(e))?
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(tmp_dir.join("sessions"))?;
-
-    assert!(!session_path_in_dir(&tmp_dir, "missing-session").exists());
-
-    let session_path = session_path_in_dir(&tmp_dir, "exists-session");
-    std::fs::write(&session_path, "{}")?;
-    assert!(session_path.exists());
-
-    let random_id = format!(
-        "missing-session-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| anyhow!(e))?
-            .as_nanos()
-    );
-    assert!(!session_exists(&random_id));
-    Ok(())
-}
-
-#[test]
-fn released_provider_message_cache_rebuilds_from_canonical_history() {
-    let mut session = Session::create_with_id(
-        "session_provider_cache_release_test".to_string(),
-        None,
-        Some("Provider cache release".to_string()),
-    );
-    session.add_message(
-        Role::User,
-        vec![ContentBlock::Text {
-            text: "large derived payload".repeat(1024),
-            cache_control: None,
-        }],
-    );
-
-    let before = session.provider_messages().to_vec();
-    assert_eq!(before.len(), 1);
-    assert_eq!(
-        session.debug_memory_profile()["provider_messages_cache"]["count"],
-        1
-    );
-
-    session.release_provider_messages_cache();
-    let released = session.debug_memory_profile();
-    assert_eq!(released["provider_messages_cache"]["count"], 0);
-    assert_eq!(released["provider_messages_cache"]["json_bytes"], 0);
-
-    let rebuilt = session.provider_messages();
-    assert_eq!(rebuilt.len(), 1);
-    assert_eq!(
-        serde_json::to_value(rebuilt).unwrap(),
-        serde_json::to_value(before).unwrap()
-    );
-}
-
-#[test]
 fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist() {
     let mut session = Session::create_with_id(
         "session_token_usage_totals_test".to_string(),
@@ -84,6 +21,7 @@ fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist(
             output_tokens: 10,
             cache_read_input_tokens: None,
             cache_creation_input_tokens: None,
+            request_elapsed_ms: None,
         }),
     );
     session.add_message_ext(
@@ -99,6 +37,7 @@ fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist(
             output_tokens: 20,
             cache_read_input_tokens: Some(150),
             cache_creation_input_tokens: Some(25),
+            request_elapsed_ms: None,
         }),
     );
 
@@ -339,7 +278,8 @@ fn load_startup_stub_preserves_metadata_but_skips_heavy_vectors() -> Result<()> 
         content: vec![ContentBlock::Text {
             text: "hello world".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         display_role: None,
         timestamp: Some(Utc::now()),
         tool_duration_ms: None,
@@ -413,7 +353,8 @@ fn load_for_remote_startup_preserves_messages_and_replay_but_skips_heavy_vectors
         content: vec![ContentBlock::Text {
             text: "hello remote startup".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         display_role: None,
         timestamp: Some(Utc::now()),
         tool_duration_ms: None,
@@ -702,18 +643,89 @@ fn test_save_persists_compaction_state() -> Result<()> {
         None,
         Some("compaction persistence test".to_string()),
     );
-    session.compaction = Some(StoredCompactionState {
-        summary_text: "saved summary".to_string(),
-        openai_encrypted_content: None,
-        covers_up_to_turn: 8,
-        original_turn_count: 8,
-        compacted_count: 8,
-    });
+    session.compaction = Some(
+        StoredCompactionState {
+            summary_text: "saved summary".to_string(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: 8,
+            original_turn_count: 8,
+            compacted_count: 8,
+        }
+        .into(),
+    );
 
     session.save()?;
 
     let loaded = Session::load("session_compaction_persist_test")?;
     assert_eq!(loaded.compaction, session.compaction);
+    Ok(())
+}
+
+/// A metadata-only stub (no transcript, no compaction loaded) that is saved
+/// through the journal must not erase the owner's compaction summary. Doing so
+/// made the next resume/split see the whole transcript and emergency-compact it.
+#[test]
+fn test_startup_stub_save_preserves_compaction_state() -> Result<()> {
+    let _env_lock = lock_env();
+    let temp_home = tempfile::Builder::new()
+        .prefix("jcode-session-stub-compaction-test-")
+        .tempdir()
+        .map_err(|e| anyhow!(e))?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+
+    let id = "session_stub_compaction_test";
+    let mut owner = Session::create_with_id(id.to_string(), None, Some("owner".to_string()));
+    for i in 0..4 {
+        owner.add_message(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: format!("message {i}"),
+                cache_control: None,
+            }],
+        );
+    }
+    owner.save()?;
+    // Compaction lands in the journal, as it does for a live large session.
+    owner.compaction = Some(
+        StoredCompactionState {
+            summary_text: "owner summary".to_string(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: 3,
+            original_turn_count: 3,
+            compacted_count: 3,
+        }
+        .into(),
+    );
+    owner.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "after compaction".into(),
+            cache_control: None,
+        }],
+    );
+    owner.save()?;
+    // A later append marks compaction unchanged, so the stub, which reads only
+    // the latest journal metadata, never sees the summary.
+    owner.add_message(
+        Role::Assistant,
+        vec![ContentBlock::Text {
+            text: "reply".into(),
+            cache_control: None,
+        }],
+    );
+    owner.save()?;
+
+    let mut stub = Session::load_startup_stub(id)?;
+    stub.compaction = None;
+    stub.last_pid = Some(1);
+    stub.save()?;
+    let mut stub = Session::load_startup_stub(id)?;
+    assert!(stub.messages.is_empty());
+    stub.save()?;
+
+    let loaded = Session::load(id)?;
+    assert_eq!(loaded.compaction, owner.compaction);
+    assert_eq!(loaded.messages.len(), 6);
     Ok(())
 }
 
@@ -1247,177 +1259,8 @@ fn test_corrupt_journal_heals_via_checkpoint_on_next_save() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn test_redacted_for_export_redacts_tool_result_and_tool_input() -> Result<()> {
-    let mut session = Session::create_with_id(
-        "session_redact_persist_test".to_string(),
-        None,
-        Some("redaction test".to_string()),
-    );
-
-    session.add_message(
-        Role::User,
-        vec![ContentBlock::ToolResult {
-            tool_use_id: "tool_1".to_string(),
-            content: "OPENROUTER_API_KEY=sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789".to_string(),
-            is_error: None,
-        }],
-    );
-
-    session.add_message(
-        Role::Assistant,
-        vec![ContentBlock::ToolUse {
-            id: "tool_2".to_string(),
-            name: "bash".to_string(),
-            input: serde_json::json!({
-                "command": "echo ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123",
-                "api_key": "short-secret-value",
-                "source": "fn add(a: i32, b: i32) -> i32 { a + b }"
-            }),
-            thought_signature: None,
-        }],
-    );
-
-    let persisted = session.redacted_for_export();
-
-    let first_content = &persisted.messages[0].content[0];
-    let ContentBlock::ToolResult { content, .. } = first_content else {
-        return Err(anyhow!("expected tool result block"));
-    };
-    assert!(content.contains("OPENROUTER_API_KEY=[REDACTED_SECRET]"));
-    assert!(!content.contains("sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789"));
-
-    let second_content = &persisted.messages[1].content[0];
-    let ContentBlock::ToolUse { input, .. } = second_content else {
-        return Err(anyhow!("expected tool use block"));
-    };
-    let input_str = input.to_string();
-    assert!(input_str.contains("[REDACTED_SECRET]"));
-    assert!(!input_str.contains("ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123"));
-    assert!(!input_str.contains("short-secret-value"));
-    assert!(input_str.contains("fn add(a: i32, b: i32)"));
-    Ok(())
-}
-
-#[test]
-fn test_redacted_for_export_redacts_provider_native_items_only_in_copy() -> Result<()> {
-    let mut session = Session::create_with_id(
-        "session_redact_native_test".to_string(),
-        None,
-        Some("redaction test".to_string()),
-    );
-    let item = serde_json::json!({
-        "type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search",
-        "input": {"query": "why does ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123 fail"}
-    });
-    session.add_message(
-        Role::Assistant,
-        vec![ContentBlock::ProviderNative {
-            provider: "anthropic".to_string(),
-            item: item.clone(),
-        }],
-    );
-
-    let persisted = session.redacted_for_export();
-    let ContentBlock::ProviderNative { item: exported, .. } = &persisted.messages[0].content[0]
-    else {
-        return Err(anyhow!("expected provider-native block"));
-    };
-    assert!(
-        !exported
-            .to_string()
-            .contains("ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123")
-    );
-    // The live session keeps the item verbatim for replay.
-    let ContentBlock::ProviderNative { item: stored, .. } = &session.messages[0].content[0] else {
-        return Err(anyhow!("expected provider-native block"));
-    };
-    assert_eq!(stored, &item);
-    Ok(())
-}
-
-#[test]
-fn test_redacted_for_export_redacts_replay_events() -> Result<()> {
-    let mut session = Session::create_with_id(
-        "session_redacted_replay_events_test".to_string(),
-        None,
-        Some("redacted replay events".to_string()),
-    );
-
-    session.record_replay_display_message(
-        "swarm",
-        Some("DM from fox".to_string()),
-        "OPENROUTER_API_KEY=sk-or-v1-secret-value",
-    );
-    session.record_swarm_status_event(vec![crate::protocol::SwarmMemberStatus {
-        session_id: "session_fox".to_string(),
-        friendly_name: Some("fox".to_string()),
-        status: "running".to_string(),
-        detail: Some("ANTHROPIC_API_KEY=sk-ant-secret-value".to_string()),
-        role: Some("agent".to_string()),
-        is_headless: None,
-        live_attachments: None,
-        status_age_secs: None,
-        output_tail: None,
-        report_back_to_session_id: None,
-        todo_progress: None,
-        todo_items: Vec::new(),
-        task_label: None,
-        runtime: crate::protocol::SwarmMemberRuntime::default(),
-    }]);
-    session.record_swarm_plan_event(
-        "swarm_test".to_string(),
-        1,
-        vec![crate::plan::PlanItem {
-            content: "OPENROUTER_API_KEY=sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789".to_string(),
-            status: "pending".to_string(),
-            priority: "high".to_string(),
-            id: "task-1".to_string(),
-            subsystem: None,
-            file_scope: Vec::new(),
-            blocked_by: vec![],
-            assigned_to: None,
-        }],
-        vec![],
-        Some("ANTHROPIC_API_KEY=sk-ant-secret-value".to_string()),
-    );
-
-    let redacted = session.redacted_for_export();
-    assert_eq!(redacted.replay_events.len(), 3);
-
-    let StoredReplayEventKind::DisplayMessage { content, .. } = &redacted.replay_events[0].kind
-    else {
-        return Err(anyhow!("expected display message replay event"));
-    };
-    assert!(content.contains("OPENROUTER_API_KEY=[REDACTED_SECRET]"));
-    assert!(!content.contains("sk-or-v1-secret-value"));
-
-    let StoredReplayEventKind::SwarmStatus { members } = &redacted.replay_events[1].kind else {
-        return Err(anyhow!("expected swarm status replay event"));
-    };
-    let detail = members[0].detail.as_deref().unwrap_or_default();
-    assert!(detail.contains("ANTHROPIC_API_KEY=[REDACTED_SECRET]"));
-    assert!(!detail.contains("sk-ant-secret-value"));
-
-    let StoredReplayEventKind::SwarmPlan { items, reason, .. } = &redacted.replay_events[2].kind
-    else {
-        return Err(anyhow!("expected swarm plan replay event"));
-    };
-    assert!(
-        items[0]
-            .content
-            .contains("OPENROUTER_API_KEY=[REDACTED_SECRET]")
-    );
-    assert!(
-        !items[0]
-            .content
-            .contains("sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789")
-    );
-    let reason = reason.as_deref().unwrap_or_default();
-    assert!(reason.contains("ANTHROPIC_API_KEY=[REDACTED_SECRET]"));
-    assert!(!reason.contains("sk-ant-secret-value"));
-    Ok(())
-}
+#[path = "export_redaction.rs"]
+mod export_redaction;
 
 #[test]
 fn test_summarize_tool_calls_includes_tool_only_assistant_messages() {
@@ -1532,13 +1375,16 @@ fn failed_wake_errors_follow_compacted_history_window() {
     session.messages[100].timestamp = Some(start + chrono::Duration::seconds(100));
     session.record_replay_display_message("error", None, "current failure");
     session.replay_events.last_mut().unwrap().timestamp = start + chrono::Duration::seconds(101);
-    session.compaction = Some(StoredCompactionState {
-        summary_text: "older context".into(),
-        openai_encrypted_content: None,
-        covers_up_to_turn: 20,
-        original_turn_count: 20,
-        compacted_count: 100,
-    });
+    session.compaction = Some(
+        StoredCompactionState {
+            summary_text: "older context".into(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: 20,
+            original_turn_count: 20,
+            compacted_count: 100,
+        }
+        .into(),
+    );
     let (limited, _, info) = render_messages_and_images_with_compacted_history(&session, 10);
     assert!(info.unwrap().remaining_messages > 0);
     assert!(!limited.iter().any(|message| message.content == "failure 0"));
@@ -1767,13 +1613,16 @@ fn test_render_messages_shows_recent_compacted_history_by_default() {
             cache_control: None,
         }],
     );
-    session.compaction = Some(StoredCompactionState {
-        summary_text: "old prompt and response".to_string(),
-        openai_encrypted_content: None,
-        covers_up_to_turn: 2,
-        original_turn_count: 2,
-        compacted_count: 2,
-    });
+    session.compaction = Some(
+        StoredCompactionState {
+            summary_text: "old prompt and response".to_string(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: 2,
+            original_turn_count: 2,
+            compacted_count: 2,
+        }
+        .into(),
+    );
 
     let rendered = render_messages(&session);
     assert_eq!(rendered.len(), 4);
@@ -1816,13 +1665,16 @@ fn test_render_messages_can_expand_compacted_history_window() {
             cache_control: None,
         }],
     );
-    session.compaction = Some(StoredCompactionState {
-        summary_text: "old prompt and response".to_string(),
-        openai_encrypted_content: None,
-        covers_up_to_turn: 2,
-        original_turn_count: 2,
-        compacted_count: 2,
-    });
+    session.compaction = Some(
+        StoredCompactionState {
+            summary_text: "old prompt and response".to_string(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: 2,
+            original_turn_count: 2,
+            compacted_count: 2,
+        }
+        .into(),
+    );
 
     // A small compacted prefix (few renderable messages, a single turn) must
     // never be truncated, even when a tiny visible window is requested. A single
@@ -1892,13 +1744,16 @@ fn test_compacted_history_truncates_only_when_long_and_many_turns() {
     );
 
     let compacted_count = prefix_turns * 5; // every prefix message is compacted
-    session.compaction = Some(StoredCompactionState {
-        summary_text: "older compacted context".to_string(),
-        openai_encrypted_content: None,
-        covers_up_to_turn: prefix_turns,
-        original_turn_count: prefix_turns,
-        compacted_count,
-    });
+    session.compaction = Some(
+        StoredCompactionState {
+            summary_text: "older compacted context".to_string(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: prefix_turns,
+            original_turn_count: prefix_turns,
+            compacted_count,
+        }
+        .into(),
+    );
 
     let total_renderable = prefix_turns * 5; // 100
 
@@ -1961,13 +1816,16 @@ fn test_compacted_history_never_truncates_single_long_turn() {
     );
 
     let compacted_count = 151; // prompt + 150 responses
-    session.compaction = Some(StoredCompactionState {
-        summary_text: "older compacted context".to_string(),
-        openai_encrypted_content: None,
-        covers_up_to_turn: 1,
-        original_turn_count: 1,
-        compacted_count,
-    });
+    session.compaction = Some(
+        StoredCompactionState {
+            summary_text: "older compacted context".to_string(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: 1,
+            original_turn_count: 1,
+            compacted_count,
+        }
+        .into(),
+    );
 
     // Even with a tiny requested window, a single long turn is never truncated.
     let (_rendered, _images, info) = render_messages_and_images_with_compacted_history(&session, 5);
@@ -2021,13 +1879,16 @@ fn test_compacted_history_window_counts_renderable_messages_not_hidden_reminders
             cache_control: None,
         }],
     );
-    session.compaction = Some(StoredCompactionState {
-        summary_text: "older compacted context".to_string(),
-        openai_encrypted_content: None,
-        covers_up_to_turn: 4,
-        original_turn_count: 4,
-        compacted_count: 4,
-    });
+    session.compaction = Some(
+        StoredCompactionState {
+            summary_text: "older compacted context".to_string(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: 4,
+            original_turn_count: 4,
+            compacted_count: 4,
+        }
+        .into(),
+    );
 
     let (rendered, _images, info) = render_messages_and_images_with_compacted_history(&session, 1);
     let info = info.expect("compacted info");
@@ -2141,7 +2002,8 @@ fn reasoning_trace_survives_session_save_and_load() -> Result<()> {
                 text: "Here is my answer.".to_string(),
                 cache_control: None,
             },
-        ],
+        ]
+        .into(),
         display_role: None,
         timestamp: Some(Utc::now()),
         tool_duration_ms: None,
@@ -2624,13 +2486,16 @@ fn restored_tool_image_boundaries_follow_returned_history_rows() {
 
     // Compaction adds a synthetic notice. Boundaries count returned rows, not
     // stored message indices or user-prompt ordinals.
-    session.compaction = Some(StoredCompactionState {
-        summary_text: "summary".into(),
-        openai_encrypted_content: None,
-        covers_up_to_turn: 1,
-        original_turn_count: 1,
-        compacted_count: 1,
-    });
+    session.compaction = Some(
+        StoredCompactionState {
+            summary_text: "summary".into(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: 1,
+            original_turn_count: 1,
+            compacted_count: 1,
+        }
+        .into(),
+    );
     let (messages, images, _) =
         render_messages_and_images_with_compacted_history(&session, usize::MAX);
     assert_eq!(messages[0].role, "system");
@@ -2691,6 +2556,7 @@ fn cache_prompt_totals_preserve_mixed_provider_accounting_and_legacy_unknown() {
             output_tokens: 100,
             cache_read_input_tokens: Some(6_000),
             cache_creation_input_tokens: Some(2_000),
+            request_elapsed_ms: Some(1_234),
         },
         // Anthropic uncached input: read and write are disjoint.
         StoredTokenUsage {
@@ -2699,11 +2565,13 @@ fn cache_prompt_totals_preserve_mixed_provider_accounting_and_legacy_unknown() {
             output_tokens: 100,
             cache_read_input_tokens: Some(7_000),
             cache_creation_input_tokens: Some(2_000),
+            request_elapsed_ms: Some(1_234),
         },
     ] {
         let json = serde_json::to_string(&usage).unwrap();
         let restored: StoredTokenUsage = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.prompt_tokens, Some(10_000));
+        assert_eq!(restored.request_elapsed_ms, Some(1_234));
         session.add_message_ext(Role::Assistant, vec![], None, Some(restored));
     }
     let totals = session.token_usage_totals();
@@ -2713,6 +2581,7 @@ fn cache_prompt_totals_preserve_mixed_provider_accounting_and_legacy_unknown() {
     assert_eq!(totals.cache_creation_input_tokens, 4_000);
     let legacy: StoredTokenUsage = serde_json::from_str(r#"{"input_tokens":10000,"output_tokens":100,"cache_read_input_tokens":6000,"cache_creation_input_tokens":2000}"#).unwrap();
     assert_eq!(legacy.prompt_tokens, None);
+    assert_eq!(legacy.request_elapsed_ms, None);
     session.add_message_ext(Role::Assistant, vec![], None, Some(legacy));
     assert_eq!(session.token_usage_totals().cache_prompt_tokens, None);
     assert_eq!(session.token_usage_totals().cache_read_input_tokens, 19_000);
@@ -2830,7 +2699,8 @@ fn env_snapshot_past_cap_appends_instead_of_rewriting_snapshot() -> Result<()> {
         content: vec![ContentBlock::Text {
             text: "hello".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         display_role: None,
         timestamp: Some(Utc::now()),
         tool_duration_ms: None,
@@ -2904,7 +2774,8 @@ fn metadata_change_on_large_session_is_journaled_not_rewritten() -> Result<()> {
             content: vec![ContentBlock::Text {
                 text: big.clone(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             display_role: None,
             timestamp: Some(Utc::now()),
             tool_duration_ms: None,
@@ -2969,7 +2840,8 @@ fn route_journal_roundtrip(large: bool) -> Result<()> {
         content: vec![ContentBlock::Text {
             text: "x".repeat(if large { 2 * 1024 * 1024 } else { 10 }),
             cache_control: None,
-        }],
+        }]
+        .into(),
         display_role: None,
         timestamp: Some(Utc::now()),
         tool_duration_ms: None,
@@ -3043,14 +2915,15 @@ fn route_journal_legacy_entries_preserve_snapshot_and_prior_journal_route() -> R
     Ok(())
 }
 
-fn big_compaction(tag: &str) -> crate::session::StoredCompactionState {
+fn big_compaction(tag: &str) -> std::sync::Arc<crate::session::StoredCompactionState> {
     crate::session::StoredCompactionState {
         summary_text: String::new(),
-        openai_encrypted_content: Some(format!("{tag}{}", "e".repeat(300 * 1024))),
+        openai_encrypted_content: Some(format!("{tag}{}", "e".repeat(300 * 1024)).into()),
         covers_up_to_turn: 3,
         original_turn_count: 3,
         compacted_count: 3,
     }
+    .into()
 }
 
 /// Multi-MB compaction state must not be repeated in every journal entry
@@ -3073,7 +2946,8 @@ fn journal_entries_elide_unchanged_compaction_but_loads_keep_it() -> Result<()> 
         content: vec![ContentBlock::Text {
             text: format!("hello {i}"),
             cache_control: None,
-        }],
+        }]
+        .into(),
         display_role: None,
         timestamp: Some(Utc::now()),
         tool_duration_ms: None,
@@ -3142,7 +3016,8 @@ fn legacy_journal_entries_with_inline_compaction_still_load() -> Result<()> {
         content: vec![ContentBlock::Text {
             text: "hi".into(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         display_role: None,
         timestamp: Some(Utc::now()),
         tool_duration_ms: None,
@@ -3189,7 +3064,8 @@ fn write_compaction_elision_compat_fixture() -> Result<()> {
             content: vec![ContentBlock::Text {
                 text: format!("compat {i}"),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             display_role: None,
             timestamp: Some(Utc::now()),
             tool_duration_ms: None,
@@ -3231,3 +3107,6 @@ mod provider_identity;
 
 #[path = "memory_profile_tests.rs"]
 mod memory_profile;
+
+#[path = "cases_additional_tests.rs"]
+mod additional_test_session_exists_roundtrip;
