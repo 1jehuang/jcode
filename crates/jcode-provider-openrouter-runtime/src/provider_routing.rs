@@ -14,7 +14,11 @@ impl OpenRouterProvider {
         let mut routing = ProviderRouting {
             order: pc.openrouter_provider.clone(),
             allow_fallbacks: !pc.openrouter_no_fallback.unwrap_or(false),
-            sort: pc.openrouter_sort.clone(),
+            sort: pc
+                .openrouter_sort
+                .as_deref()
+                .and_then(ProviderRouting::validated_sort)
+                .map(str::to_string),
             max_price: pc
                 .openrouter_max_price
                 .filter(|price| price.is_finite() && *price >= 0.0),
@@ -46,6 +50,11 @@ impl OpenRouterProvider {
         }
 
         let mut base = self.provider_routing.read().await.clone();
+        base.sort = base
+            .sort
+            .as_deref()
+            .and_then(ProviderRouting::validated_sort)
+            .map(str::to_string);
         // An explicit order wins over endpoint sorting. Never send both.
         if base.order.is_some() {
             base.sort = None;

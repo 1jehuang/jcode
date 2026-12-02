@@ -2164,7 +2164,8 @@ impl OpenRouterProvider {
     }
 
     /// Return the currently preferred provider for display.
-    /// Returns the pinned provider if set, otherwise the top-ranked provider from endpoint data.
+    /// Returns the effective pin or explicit order, otherwise a ranked endpoint.
+    /// A server-side sort has no concrete provider until a response is observed.
     pub fn preferred_provider(&self) -> Option<String> {
         if !self.supports_provider_features {
             return None;
@@ -2172,23 +2173,28 @@ impl OpenRouterProvider {
 
         let model = self.model.try_read().ok()?.clone();
 
-        // Check pin first
+        let routing = self.provider_routing.try_read().ok()?;
         let pin = self
             .provider_pin
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(ref pin) = *pin
             && pin.model == model
+            && (matches!(pin.source, PinSource::Explicit) || routing.order.is_none())
         {
             return Some(pin.provider.clone());
         }
 
-        // Check explicit routing
-        if let Ok(routing) = self.provider_routing.try_read()
-            && let Some(ref order) = routing.order
-            && let Some(first) = order.first()
+        if let Some(ref order) = routing.order {
+            return order.first().cloned();
+        }
+        if routing
+            .sort
+            .as_deref()
+            .and_then(ProviderRouting::validated_sort)
+            .is_some()
         {
-            return Some(first.clone());
+            return None;
         }
 
         // Fall back to ranked endpoint data

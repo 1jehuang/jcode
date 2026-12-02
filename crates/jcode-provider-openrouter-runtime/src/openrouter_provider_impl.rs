@@ -201,7 +201,11 @@ impl Provider for OpenRouterProvider {
                 if !routing.allow_fallbacks {
                     obj["allow_fallbacks"] = serde_json::json!(false);
                 }
-                if let Some(ref sort) = routing.sort {
+                if let Some(sort) = routing
+                    .sort
+                    .as_deref()
+                    .and_then(ProviderRouting::validated_sort)
+                {
                     obj["sort"] = serde_json::json!(sort);
                 }
                 if let Some(min_tp) = routing.preferred_min_throughput {

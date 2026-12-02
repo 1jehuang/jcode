@@ -692,6 +692,14 @@ impl Default for ProviderRouting {
 }
 
 impl ProviderRouting {
+    /// Accept only wire-supported sort strategies, trimming surrounding space.
+    pub fn validated_sort(sort: &str) -> Option<&str> {
+        match sort.trim() {
+            value @ ("price" | "throughput" | "latency") => Some(value),
+            _ => None,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.order.is_none()
             && self.sort.is_none()
@@ -723,10 +731,7 @@ pub fn parse_provider_routing_from_env() -> ProviderRouting {
     }
 
     if let Ok(sort) = std::env::var("JCODE_OPENROUTER_SORT") {
-        let sort = sort.trim();
-        if !sort.is_empty() {
-            routing.sort = Some(sort.to_string());
-        }
+        routing.sort = ProviderRouting::validated_sort(&sort).map(str::to_string);
     }
     if let Ok(value) = std::env::var("JCODE_OPENROUTER_MAX_PRICE")
         && let Ok(price) = value.trim().parse::<f64>()

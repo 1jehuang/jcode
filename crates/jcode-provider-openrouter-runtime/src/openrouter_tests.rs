@@ -1,4 +1,7 @@
 use super::*;
+
+#[path = "routing_review_tests.rs"]
+mod routing_review_tests;
 use bytes::Bytes;
 use futures::StreamExt;
 use jcode_provider_openrouter::stream::OpenRouterStream;
