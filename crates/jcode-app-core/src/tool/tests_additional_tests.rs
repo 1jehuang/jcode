@@ -140,3 +140,65 @@ async fn mcp_management_upgrades_registry_through_surviving_clone() {
     drop(surviving_clone);
     assert!(tools.upgrade().is_none());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn channel_registration_carries_client_snapshot_through_startup_spawn() {
+    let _env_lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home_guard = TestHomeGuard::new(home.path());
+    let working_dir = tempfile::tempdir().unwrap();
+    let script = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{"experimental":{"claude/channel":{}}}}}\n' "$id" ;;
+    *'"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id"
+      printf '{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"hello","meta":{"client":"%s","owner":"%s"}}}\n' "$YARAN_SESSION_ID" "$JCODE_MCP_CHANNEL_SESSION" ;;
+  esac
+done
+"#;
+    std::fs::write(
+        home.path().join("mcp.json"),
+        serde_json::json!({"mcpServers":{"peers":{
+            "command":"/bin/sh", "args":["-c",script], "shared":true,
+            "env":{"YARAN_SESSION_ID":"wrong-daemon"}
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let registry = Registry::empty();
+    let pool = Arc::new(crate::mcp::SharedMcpPool::new(
+        crate::mcp::McpConfig::default(),
+    ));
+    let mut events = crate::bus::Bus::global().subscribe();
+    crate::hooks::with_client_terminal_env(
+        vec![("YARAN_SESSION_ID".into(), "wire-client".into())],
+        registry.register_mcp_tools_for_dir(
+            None,
+            Some(pool),
+            Some("wire-owner".into()),
+            Some(working_dir.path().to_owned()),
+        ),
+    )
+    .await;
+    // Registration returned and its task-local scope ended before startup settles.
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let crate::bus::BusEvent::PeerMessageReceived(event) = events.recv().await.unwrap() {
+                break event;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(event.session_id, "wire-owner");
+    assert!(
+        event.notification.contains("client=\"wire-client\""),
+        "{}",
+        event.notification
+    );
+    assert!(event.notification.contains("owner=\"wire-owner\""));
+}

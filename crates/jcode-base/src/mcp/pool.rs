@@ -42,6 +42,11 @@ fn failed_connect_cooldown(failures: u32) -> Duration {
         .min(MAX_FAILED_CONNECT_RETRY_COOLDOWN)
 }
 
+pub(super) enum SessionConnection {
+    Shared(bool),
+    Owned(Box<McpClient>),
+}
+
 enum ConnectAttempt {
     Connected,
     Leader(Arc<Notify>),
@@ -96,6 +101,7 @@ pub struct SharedMcpPool {
     ref_counts: Mutex<HashMap<String, usize>>,
     connecting: Connecting,
     last_errors: RwLock<HashMap<String, FailedConnectRecord>>,
+    per_session: std::sync::RwLock<std::collections::HashSet<String>>,
 }
 
 impl SharedMcpPool {
@@ -113,6 +119,7 @@ impl SharedMcpPool {
             ref_counts: Mutex::new(HashMap::new()),
             connecting: Arc::default(),
             last_errors: RwLock::new(HashMap::new()),
+            per_session: Default::default(),
         }
     }
 
@@ -180,6 +187,42 @@ impl SharedMcpPool {
         }
 
         (successes, failures)
+    }
+
+    pub(super) async fn connect_session(
+        &self,
+        name: &str,
+        config: &McpServerConfig,
+        session: &str,
+        cwd: Option<&std::path::Path>,
+    ) -> Result<SessionConnection> {
+        self.ensure_connected_scoped(name.to_owned(), config.clone(), Some((session, cwd)))
+            .await
+            .map_err(anyhow::Error::msg)
+    }
+
+    fn is_per_session(&self, name: &str) -> bool {
+        self.per_session
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(name)
+    }
+
+    pub(super) async fn acquire_handle(&self, name: &str) -> Option<McpHandle> {
+        let handle = self
+            .handles
+            .read()
+            .await
+            .get(name)
+            .filter(|handle| !handle.is_closed())
+            .cloned()?;
+        *self
+            .ref_counts
+            .lock()
+            .await
+            .entry(name.to_owned())
+            .or_insert(0) += 1;
+        Some(handle)
     }
 
     /// Connect to a specific server by name and config
@@ -330,9 +373,17 @@ impl SharedMcpPool {
     }
 
     /// Reload config and reconnect all servers
-    pub async fn reload(&self) -> (usize, Vec<(String, String)>) {
+    pub(super) async fn reload_config(&self) {
         self.disconnect_all().await;
         *self.config.write().await = McpConfig::load_for_dir(self.config_dir.as_deref());
+        self.per_session
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    pub async fn reload(&self) -> (usize, Vec<(String, String)>) {
+        self.reload_config().await;
         self.connect_all().await
     }
 
@@ -405,11 +456,15 @@ impl SharedMcpPool {
             }
         }
 
+        self.end_connect(name, &notify).await;
+    }
+
+    async fn end_connect(&self, name: &str, notify: &Arc<Notify>) {
         {
             let mut connecting = self.connecting.lock().await;
             if connecting
                 .get(name)
-                .map(|current| Arc::ptr_eq(current, &notify))
+                .map(|current| Arc::ptr_eq(current, notify))
                 .unwrap_or(false)
             {
                 connecting.remove(name);
@@ -424,6 +479,21 @@ impl SharedMcpPool {
         name: String,
         config: McpServerConfig,
     ) -> std::result::Result<bool, String> {
+        match self.ensure_connected_scoped(name, config, None).await? {
+            SessionConnection::Shared(new) => Ok(new),
+            SessionConnection::Owned(_) => unreachable!("an owned connection requires a session"),
+        }
+    }
+
+    async fn ensure_connected_scoped(
+        &self,
+        name: String,
+        config: McpServerConfig,
+        session: Option<(&str, Option<&std::path::Path>)>,
+    ) -> std::result::Result<SessionConnection, String> {
+        if self.is_per_session(&name) {
+            return Self::connect_channel(name, &config, session).await;
+        }
         if let Some(record) = self.recent_failure(&name).await {
             let retry_after = record
                 .cooldown()
@@ -441,7 +511,7 @@ impl SharedMcpPool {
         }
 
         match self.begin_connect(&name).await {
-            ConnectAttempt::Connected => Ok(false),
+            ConnectAttempt::Connected => Ok(SessionConnection::Shared(false)),
             ConnectAttempt::Wait(notify) => {
                 // Another session leads this handshake; never wait longer than
                 // this server's own request budget for it.
@@ -455,6 +525,9 @@ impl SharedMcpPool {
                         limit.as_secs()
                     ));
                 }
+                if self.is_per_session(&name) {
+                    return Self::connect_channel(name, &config, session).await;
+                }
                 if self
                     .handles
                     .read()
@@ -462,7 +535,7 @@ impl SharedMcpPool {
                     .get(&name)
                     .is_some_and(|handle| !handle.is_closed())
                 {
-                    Ok(false)
+                    Ok(SessionConnection::Shared(false))
                 } else {
                     let error = self
                         .last_errors
@@ -482,9 +555,32 @@ impl SharedMcpPool {
                     name: name.clone(),
                     notify: Some(Arc::clone(&notify)),
                 };
-                let result = McpClient::connect(name.clone(), &config).await;
+                let (owner, cwd) = match session {
+                    Some((owner, cwd)) => (Some(owner), cwd),
+                    None => (None, None),
+                };
+                let result =
+                    McpClient::connect_for_session(name.clone(), &config, cwd, owner).await;
+                let channel = match &result {
+                    Ok(client) => client.handle().is_channel_server(),
+                    Err(error) => error.is::<super::client::ChannelConnectionFailure>(),
+                };
+                if channel {
+                    self.per_session
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(name.clone());
+                    self.last_errors.write().await.remove(&name);
+                    self.end_connect(&name, &notify).await;
+                    guard.notify = None;
+                    return match (session, result) {
+                        (Some(_), Ok(client)) => Ok(SessionConnection::Owned(Box::new(client))),
+                        (_, Err(error)) => Err(format!("{error:#}")),
+                        _ => Err(format!("MCP channel '{name}' requires a session manager")),
+                    };
+                }
                 let outcome = match &result {
-                    Ok(_) => Ok(true),
+                    Ok(_) => Ok(SessionConnection::Shared(true)),
                     Err(error) => Err(format!("{:#}", error)),
                 };
                 self.finish_connect(&name, notify, result).await;
@@ -492,6 +588,20 @@ impl SharedMcpPool {
                 outcome
             }
         }
+    }
+
+    async fn connect_channel(
+        name: String,
+        config: &McpServerConfig,
+        session: Option<(&str, Option<&std::path::Path>)>,
+    ) -> std::result::Result<SessionConnection, String> {
+        let Some((owner, cwd)) = session else {
+            return Err(format!("MCP channel '{name}' requires a session manager"));
+        };
+        McpClient::connect_for_session(name, config, cwd, Some(owner))
+            .await
+            .map(|client| SessionConnection::Owned(Box::new(client)))
+            .map_err(|error| format!("{error:#}"))
     }
 
     async fn wait_for_connect(&self, name: &str, notify: &Arc<Notify>) {

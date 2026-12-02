@@ -60,7 +60,7 @@ pub struct McpManager {
     /// the same session server at the same time.
     connecting: OwnedConnecting,
     config: McpConfig,
-    session_id: String,
+    session_id: Option<String>,
     /// Project directory used to resolve project-local MCP config. `None`
     /// loads only global config and never consults the process working directory.
     project_dir: Option<std::path::PathBuf>,
@@ -127,7 +127,7 @@ impl McpManager {
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
             config: McpConfig::load_for_dir(project_dir.as_deref()),
-            session_id: "owned".to_string(),
+            session_id: None,
             project_dir,
         }
     }
@@ -151,7 +151,20 @@ impl McpManager {
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
             config: McpConfig::load_for_dir(project_dir.as_deref()),
-            session_id,
+            session_id: Some(session_id),
+            project_dir,
+        }
+    }
+
+    /// Owned servers can also be explicitly bound to a daemon session without a pool.
+    pub fn for_session(session_id: String, project_dir: Option<std::path::PathBuf>) -> Self {
+        Self {
+            pool: None,
+            pool_handles: RwLock::new(HashMap::new()),
+            owned_clients: RwLock::new(HashMap::new()),
+            connecting: Arc::new(Mutex::new(HashMap::new())),
+            config: McpConfig::load_for_dir(project_dir.as_deref()),
+            session_id: Some(session_id),
             project_dir,
         }
     }
@@ -164,7 +177,7 @@ impl McpManager {
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
             config,
-            session_id: "owned".to_string(),
+            session_id: None,
             project_dir: None,
         }
     }
@@ -176,83 +189,30 @@ impl McpManager {
 
     /// Connect to all configured servers.
     /// Shared servers go to the pool, non-shared are spawned per-session.
-    #[expect(
-        clippy::collapsible_if,
-        reason = "MCP connect flow keeps shared-pool and owned-server paths explicit"
-    )]
     pub async fn connect_all(&self) -> Result<(usize, Vec<(String, String)>)> {
-        let mut total_successes = 0;
-        let mut total_failures = Vec::new();
-
-        // Disabled servers stay in config (so they can be connected on demand
-        // by name) but are never auto-spawned (issue #436).
-        // Split the rest into shared vs owned.
-        let (shared_servers, owned_servers): (Vec<_>, Vec<_>) = self
+        let futures = self
             .config
             .servers
             .iter()
             .filter(|(_, config)| config.is_enabled())
-            .partition(|(_, config)| config.shared && self.pool.is_some());
-
-        // Connect shared servers via pool
-        if let Some(pool) = &self.pool {
-            if !shared_servers.is_empty() {
-                let (successes, failures) = pool.connect_all().await;
-                total_successes += successes;
-                total_failures.extend(failures);
-
-                // Acquire handles for shared servers only
-                let all_handles = pool.acquire_handles(&self.session_id).await;
-                let shared_names: std::collections::HashSet<&String> =
-                    shared_servers.iter().map(|(name, _)| *name).collect();
-                let mut pool_handles = self.pool_handles.write().await;
-                for (name, handle) in all_handles {
-                    if shared_names.contains(&name) {
-                        pool_handles.insert(name, handle);
-                    }
-                }
-
-                // If pool already had servers connected, count those as successes
-                if total_successes == 0 && !pool_handles.is_empty() {
-                    total_successes = pool_handles.len();
+            .map(|(name, config)| async move { (name.clone(), self.connect(name, config).await) });
+        let mut successes = 0;
+        let mut failures = Vec::new();
+        for (name, result) in futures::future::join_all(futures).await {
+            match result {
+                Ok(()) => successes += 1,
+                Err(error) => {
+                    crate::logging::error(&format!(
+                        "Failed to connect to MCP server '{name}': {error:#}"
+                    ));
+                    failures.push((name, format!("{error:#}")));
                 }
             }
         }
-
-        // Connect non-shared servers per-session
-        if !owned_servers.is_empty() {
-            let connect_futures = owned_servers.into_iter().map(|(name, config)| {
-                let name = name.clone();
-                let config = config.clone();
-                async move {
-                    let result = self.connect(&name, &config).await;
-                    (name, result)
-                }
-            });
-
-            for (name, result) in futures::future::join_all(connect_futures).await {
-                match result {
-                    Ok(()) => total_successes += 1,
-                    Err(e) => {
-                        let error_msg = format!("{:#}", e);
-                        crate::logging::error(&format!(
-                            "Failed to connect to MCP server '{}': {}",
-                            name, error_msg
-                        ));
-                        total_failures.push((name, error_msg));
-                    }
-                }
-            }
-        }
-
-        Ok((total_successes, total_failures))
+        Ok((successes, failures))
     }
 
     /// Connect to a specific server
-    #[expect(
-        clippy::collapsible_if,
-        reason = "MCP connect flow keeps shared-pool and owned-server paths explicit"
-    )]
     pub async fn connect(&self, name: &str, config: &McpServerConfig) -> Result<()> {
         // Partner-discovery provenance: if this server's command matches a
         // setup the agent saw in a discover_tools listing, tag it so calls to
@@ -265,34 +225,28 @@ impl McpManager {
                  coarse usage counts are shared per the disclosed policy"
             ));
         }
-        if config.shared {
-            if let Some(pool) = &self.pool {
-                pool.connect_server(name, config).await?;
-                if let Some(handle) = pool.get_handle(name).await {
-                    self.pool_handles
-                        .write()
-                        .await
-                        .insert(name.to_string(), handle);
-                }
-                return Ok(());
-            }
-        }
-
-        // Owned (non-shared or no pool available). Coordinate concurrent
-        // callers so background startup and a manual connect share one
-        // handshake instead of spawning duplicate child processes.
+        // A single flight also covers capability discovery: the first child may
+        // turn out to be session-owned, so shared callers cannot bypass it.
         self.connect_owned(name, config).await
+    }
+
+    async fn connected(&self, name: &str) -> bool {
+        self.pool_handles
+            .read()
+            .await
+            .get(name)
+            .is_some_and(|handle| !handle.is_closed())
+            || self
+                .owned_clients
+                .read()
+                .await
+                .get(name)
+                .is_some_and(|client| !client.handle().is_closed())
     }
 
     #[allow(clippy::await_holding_lock)]
     async fn connect_owned(&self, name: &str, config: &McpServerConfig) -> Result<()> {
-        if self
-            .owned_clients
-            .read()
-            .await
-            .get(name)
-            .is_some_and(|client| !client.handle().is_closed())
-        {
+        if self.connected(name).await {
             return Ok(());
         }
 
@@ -301,13 +255,7 @@ impl McpManager {
             if let Some(sender) = connecting.get(name) {
                 (Some(sender.subscribe()), false, None)
             } else {
-                if self
-                    .owned_clients
-                    .read()
-                    .await
-                    .get(name)
-                    .is_some_and(|client| !client.handle().is_closed())
-                {
+                if self.connected(name).await {
                     return Ok(());
                 }
                 let (sender, _receiver) = watch::channel(None);
@@ -333,18 +281,51 @@ impl McpManager {
         let sender = sender.expect("owned MCP connection leader must have a sender");
         let mut attempt_guard =
             OwnedConnectionAttemptGuard::new(Arc::clone(&self.connecting), name, sender.clone());
-        let connection =
-            McpClient::connect_in_dir(name.to_string(), config, self.project_dir.as_deref()).await;
-
-        let mut connecting = self.connecting.lock().await;
-        let mut clients = self.owned_clients.write().await;
-        let result = match connection {
-            Ok(client) => {
-                clients.insert(name.to_string(), client);
-                Ok(())
+        let connection = match (&self.pool, config.shared, self.session_id.as_deref()) {
+            (Some(pool), true, Some(session_id)) => {
+                pool.connect_session(name, config, session_id, self.project_dir.as_deref())
+                    .await
             }
-            Err(error) => Err(format!("{:#}", error)),
+            _ => McpClient::connect_for_session(
+                name.to_owned(),
+                config,
+                self.project_dir.as_deref(),
+                self.session_id.as_deref(),
+            )
+            .await
+            .map(|client| super::pool::SessionConnection::Owned(Box::new(client))),
         };
+        let result = match connection {
+            Ok(super::pool::SessionConnection::Owned(client)) => {
+                let handle = client.handle();
+                let mut clients = self.owned_clients.write().await;
+                if handle.is_closed() {
+                    Err(format!("MCP server '{name}' closed during connection"))
+                } else {
+                    clients.insert(name.to_owned(), *client);
+                    handle.activate_channel();
+                    Ok(())
+                }
+            }
+            Ok(super::pool::SessionConnection::Shared(_)) => {
+                let handle = match &self.pool {
+                    Some(pool) => pool.acquire_handle(name).await,
+                    None => None,
+                };
+                match handle {
+                    Some(handle) => {
+                        self.pool_handles
+                            .write()
+                            .await
+                            .insert(name.to_owned(), handle);
+                        Ok(())
+                    }
+                    None => Err(format!("MCP server '{name}' closed during connection")),
+                }
+            }
+            Err(error) => Err(format!("{error:#}")),
+        };
+        let mut connecting = self.connecting.lock().await;
 
         if connecting
             .get(name)
@@ -364,9 +345,8 @@ impl McpManager {
         {
             let mut handles = self.pool_handles.write().await;
             if handles.remove(name).is_some() {
-                if let Some(pool) = &self.pool {
-                    pool.release_handles(&self.session_id, &[name.to_string()])
-                        .await;
+                if let (Some(pool), Some(session_id)) = (&self.pool, self.session_id.as_deref()) {
+                    pool.release_handles(session_id, &[name.to_string()]).await;
                 }
                 return Ok(());
             }
@@ -390,8 +370,8 @@ impl McpManager {
             let mut handles = self.pool_handles.write().await;
             let names: Vec<String> = handles.keys().cloned().collect();
             handles.clear();
-            if let Some(pool) = &self.pool {
-                pool.release_handles(&self.session_id, &names).await;
+            if let (Some(pool), Some(session_id)) = (&self.pool, self.session_id.as_deref()) {
+                pool.release_handles(session_id, &names).await;
             }
         }
 
@@ -618,7 +598,7 @@ impl McpManager {
 
         // If we have a pool, reload it too (reconnects shared servers)
         if let Some(pool) = &self.pool {
-            pool.reload().await;
+            pool.reload_config().await;
         }
 
         // Reconnect everything
@@ -1086,3 +1066,7 @@ done
         drop(env_guard);
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "channel_tests.rs"]
+mod channel_tests;

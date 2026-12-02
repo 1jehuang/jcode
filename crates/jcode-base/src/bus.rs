@@ -88,6 +88,13 @@ pub struct ManualToolCompleted {
     pub duration_ms: u64,
 }
 
+/// A push from a capability-declaring MCP server owned by one session.
+#[derive(Clone, Debug)]
+pub struct PeerMessageReceived {
+    pub session_id: String,
+    pub notification: String,
+}
+
 /// Type of file operation for swarm awareness
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum FileOp {
@@ -424,6 +431,7 @@ pub enum SessionUpdateStatus {
 
 #[derive(Clone, Debug)]
 pub enum BusEvent {
+    PeerMessageReceived(PeerMessageReceived),
     ToolUpdated(ToolEvent),
     TodoUpdated(TodoEvent),
     /// A session's stored todo list, plan or goals were rewritten. Carries the
@@ -528,6 +536,7 @@ impl BusEvent {
     /// global rather than being guessed from the publisher's current turn.
     pub fn runtime_session_id(&self) -> Option<&str> {
         match self {
+            Self::PeerMessageReceived(event) => Some(&event.session_id),
             Self::FileTouch(event) => Some(&event.session_id),
             Self::LaneEdited(event) => Some(&event.worker),
             Self::BackgroundTaskCompleted(event) => Some(&event.session_id),

@@ -1412,16 +1412,14 @@ impl Registry {
         use std::sync::Arc;
         use tokio::sync::RwLock;
 
-        let mcp_manager = if let Some(pool) = shared_pool {
-            let sid = session_id.unwrap_or_else(|| "unknown".to_string());
-            Arc::new(RwLock::new(McpManager::with_shared_pool_for_dir(
-                pool,
-                sid,
-                working_dir,
-            )))
-        } else {
-            Arc::new(RwLock::new(McpManager::new()))
+        let manager = match (shared_pool, session_id) {
+            (Some(pool), Some(session_id)) => {
+                McpManager::with_shared_pool_for_dir(pool, session_id, working_dir)
+            }
+            (_, Some(session_id)) => McpManager::for_session(session_id, working_dir),
+            (_, None) => McpManager::new(),
         };
+        let mcp_manager = Arc::new(RwLock::new(manager));
 
         // Register MCP management tool immediately (with registry for dynamic tool registration)
         let mcp_tool =
@@ -1548,7 +1546,7 @@ impl Registry {
             // Publish each completed connection independently. A slow handshake
             // must not hide an already-connected peer until an entire batch ends.
             let registry = self.clone();
-            tokio::spawn(async move {
+            tokio::spawn(crate::hooks::inherit_client_terminal_env(async move {
                 use futures::StreamExt;
 
                 let configs: Vec<_> = mcp_manager
@@ -1665,7 +1663,7 @@ impl Registry {
                         let _ = tx.send(crate::protocol::ServerEvent::McpStatus { servers });
                     }
                 }
-            });
+            }));
         }
     }
 

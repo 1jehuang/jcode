@@ -564,6 +564,7 @@ pub(super) async fn handle_client(
             }
             done = processing_done_rx.recv() => {
                 if let Some(done) = done {
+                    let peer_owner = processing_session_id.clone();
                     reconcile_processing_completions(
                         Some(done), &mut processing_done_rx,
                         &mut ProcessingState {
@@ -581,6 +582,14 @@ pub(super) async fn handle_client(
                             event_tx: &swarm_event_tx,
                         },
                     ).await;
+                    if let Some(owner) = peer_owner {
+                        let completed_agent = sessions.read().await.get(&owner).cloned();
+                        if let Some(agent) = completed_agent {
+                            super::background_tasks::run_pending_peer_messages(&owner, agent,
+                                super::live_turn::LiveTurnSwarmContext::new(&swarm_members, &swarms_by_id, &event_history, &event_counter, &swarm_event_tx),
+                            ).await;
+                        }
+                    }
                 } else {
                     break;
                 }
@@ -1648,7 +1657,7 @@ pub(super) async fn handle_client(
                         )
                         .await;
                         if client_session_id == target_session_id {
-                            handle_subscribe(
+                            crate::hooks::with_client_terminal_env(active_terminal_env.clone(), handle_subscribe(
                                 id,
                                 subscribe_working_dir,
                                 selfdev,
@@ -1673,7 +1682,7 @@ pub(super) async fn handle_client(
                                 &swarm_event_tx,
                                 &sessions,
                                 &soft_interrupt_queues,
-                            )
+                            ))
                             .await;
                             if let Some(snapshot) = try_available_models_snapshot(&agent).await {
                                 last_available_models_snapshot = Some(snapshot);
@@ -1689,7 +1698,7 @@ pub(super) async fn handle_client(
                         if provisional_session {
                             agent.lock().await.activate_concurrency_tracking();
                         }
-                        handle_subscribe(
+                        crate::hooks::with_client_terminal_env(active_terminal_env.clone(), handle_subscribe(
                             id,
                             subscribe_working_dir,
                             selfdev,
@@ -1714,14 +1723,14 @@ pub(super) async fn handle_client(
                             &swarm_event_tx,
                             &sessions,
                             &soft_interrupt_queues,
-                        )
+                        ))
                         .await;
                     }
                 } else {
                     if provisional_session {
                         agent.lock().await.activate_concurrency_tracking();
                     }
-                    handle_subscribe(
+                    crate::hooks::with_client_terminal_env(active_terminal_env.clone(), handle_subscribe(
                         id,
                         subscribe_working_dir,
                         selfdev,
@@ -1746,7 +1755,7 @@ pub(super) async fn handle_client(
                         &swarm_event_tx,
                         &sessions,
                         &soft_interrupt_queues,
-                    )
+                    ))
                     .await;
                     // No catalog dedup baseline here. A fresh subscribe sends
                     // no catalog to the client (History does, and GetHistory
@@ -3241,6 +3250,11 @@ pub(super) async fn handle_client(
                 handle_client_debug_response(id, output, &client_debug_response_tx);
             }
         }
+        if !client_is_processing {
+            super::background_tasks::run_pending_peer_messages(&client_session_id, Arc::clone(&agent),
+                super::live_turn::LiveTurnSwarmContext::new(&swarm_members, &swarms_by_id, &event_history, &event_counter, &swarm_event_tx),
+            ).await;
+        }
         if let Some(name) = connection_client_name.as_deref() {
             crate::mobile_push::note_client_attached(&client_session_id, name);
         }
@@ -3479,64 +3493,9 @@ pub(super) async fn process_locked_message_streaming_mpsc(
     .await
 }
 
-/// Execute only with this runtime's non-cloneable turn reservation.
-pub(super) async fn process_reserved_message_streaming_mpsc(
-    agent: &mut Agent,
-    lease: &crate::agent::TurnLease,
-    content: &str,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    event_tx: mpsc::UnboundedSender<ServerEvent>,
-) -> Result<()> {
-    process_reserved_message_with_role(
-        agent,
-        lease,
-        content,
-        images,
-        system_reminder,
-        event_tx,
-        None,
-    )
-    .await
-}
-
-pub(super) async fn process_reserved_message_with_role(
-    agent: &mut Agent,
-    lease: &crate::agent::TurnLease,
-    content: &str,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    event_tx: mpsc::UnboundedSender<ServerEvent>,
-    display_role: Option<crate::session::StoredDisplayRole>,
-) -> Result<()> {
-    agent.validate_server_turn(lease)?;
-    let session_id = agent.session_id().to_string();
-    let result = agent
-        .run_reserved_streaming_mpsc(
-            lease,
-            content,
-            images,
-            system_reminder,
-            event_tx,
-            display_role,
-        )
-        .await;
-    if result.is_ok() {
-        crate::runtime_memory_log::emit_event(
-            crate::runtime_memory_log::RuntimeMemoryLogEvent::new(
-                "turn_completed",
-                "message_turn_finished",
-            )
-            .with_session_id(session_id)
-            .force_attribution(),
-        );
-        crate::process_memory::release_retained_heap_debounced(
-            "server_turn_completed",
-            std::time::Duration::from_secs(30),
-        );
-    }
-    result
-}
+pub(super) use client_processing::{
+    process_reserved_message_streaming_mpsc, process_reserved_message_with_role,
+};
 
 #[cfg(test)]
 #[path = "client_lifecycle_tests.rs"]
