@@ -13,12 +13,34 @@ impl OpenAIProvider {
             .as_ref()
             .map(jcode_base::auth::account_pins::load_openai)
             .transpose()?;
+        self.apply_account_scope(
+            jcode_provider_core::AccountScope::from_pin(pin),
+            selected.map(|(credentials, _)| credentials),
+        )
+    }
+
+    pub(super) fn restore_account_binding(
+        &self,
+        pin: &jcode_provider_core::AccountPin,
+    ) -> Result<()> {
+        let scope = jcode_provider_core::AccountScope::Pinned(pin.clone());
+        if self.oauth_account_scope() == scope {
+            return Ok(());
+        }
+        self.apply_account_scope(scope, None)
+    }
+
+    fn apply_account_scope(
+        &self,
+        scope: jcode_provider_core::AccountScope,
+        selected: Option<CodexCredentials>,
+    ) -> Result<()> {
+        let follows_default = scope == jcode_provider_core::AccountScope::Default;
         if self.credential_mode_snapshot() == OpenAICredentialMode::ApiKey {
             *self
                 .oauth_account
                 .write()
-                .unwrap_or_else(|p| p.into_inner()) =
-                jcode_provider_core::AccountScope::from_pin(pin);
+                .unwrap_or_else(|p| p.into_inner()) = scope;
             return Ok(());
         }
         let mut credentials = self.credentials.try_write().map_err(|_| {
@@ -27,20 +49,23 @@ impl OpenAIProvider {
         *self
             .oauth_account
             .write()
-            .unwrap_or_else(|p| p.into_inner()) = jcode_provider_core::AccountScope::from_pin(pin);
-        if let Some((selected, _)) = selected {
+            .unwrap_or_else(|p| p.into_inner()) = scope;
+        if let Some(selected) = selected {
             *credentials = selected.into();
             self.browser_only.store(false, AtomicOrdering::Release);
         } else {
-            *credentials = match jcode_base::auth::codex::load_default_oauth_credentials() {
-                Ok(selected) => selected,
-                Err(_) => CodexCredentials {
-                    access_token: String::new(),
-                    refresh_token: String::new(),
-                    id_token: None,
-                    account_id: None,
-                    expires_at: None,
-                },
+            *credentials = if follows_default {
+                match jcode_base::auth::codex::load_default_oauth_credentials() {
+                    Ok(selected) => selected,
+                    Err(error) => {
+                        jcode_base::logging::debug(&format!(
+                            "OpenAI default credentials unavailable after account change: {error:#}"
+                        ));
+                        CodexCredentials::default()
+                    }
+                }
+            } else {
+                CodexCredentials::default()
             }
             .into();
         }

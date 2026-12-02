@@ -181,25 +181,35 @@ pub(super) async fn force_refresh_openai_token(
     let refresh_from = refresh_token.to_owned();
     let refresh_token = refresh_token.to_owned();
     let label = account_label.clone();
+    let source = credentials.read().await.current.clone();
     refresh_and_commit_openai_tokens(
         credential_mode,
         credentials,
         &refresh_from,
         account_label,
-        async move {
-            match label {
-                jcode_provider_core::AccountScope::Pinned(pin) => {
-                    oauth::refresh_openai_tokens_for_account(
-                        &refresh_token,
-                        &jcode_base::auth::account_pins::resolve_openai(&pin)?,
-                    )
-                    .await
-                }
-                _ => oauth::refresh_openai_tokens(&refresh_token).await,
-            }
-        },
+        async move { refresh_scoped_openai_tokens(&label, &source, &refresh_token).await },
     )
     .await
+}
+
+async fn refresh_scoped_openai_tokens(
+    scope: &jcode_provider_core::AccountScope,
+    source: &CodexCredentials,
+    refresh_token: &str,
+) -> Result<oauth::OAuthTokens> {
+    use jcode_provider_core::AccountScope;
+    let label = match scope {
+        AccountScope::Pinned(pin) => Some(jcode_base::auth::account_pins::resolve_openai(pin)?),
+        AccountScope::Default => {
+            return oauth::refresh_openai_tokens_for_source(&source.access_token, refresh_token)
+                .await;
+        }
+        AccountScope::Legacy => None,
+    };
+    match label {
+        Some(label) => oauth::refresh_openai_tokens_for_account(refresh_token, &label).await,
+        None => oauth::refresh_openai_tokens(refresh_token).await,
+    }
 }
 
 pub(super) async fn refresh_and_commit_openai_tokens(

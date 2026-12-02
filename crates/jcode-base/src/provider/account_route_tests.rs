@@ -10,7 +10,7 @@ use std::sync::{
 };
 
 struct SelectedAccount {
-    pin: Mutex<AccountPin>,
+    pin: Mutex<Option<AccountPin>>,
     mode: AtomicU8,
 }
 #[async_trait::async_trait]
@@ -37,14 +37,30 @@ impl Provider for SelectedAccount {
         })
     }
     fn oauth_account_pin(&self) -> Option<AccountPin> {
-        Some(self.pin.lock().unwrap().clone())
+        self.pin.lock().unwrap().clone()
+    }
+    fn oauth_account_scope(&self) -> jcode_provider_core::AccountScope {
+        jcode_provider_core::AccountScope::from_pin(self.oauth_account_pin())
     }
     fn oauth_account_label(&self) -> Option<String> {
         let pin = self.pin.lock().unwrap();
-        Some(pins::resolve_openai(&pin).unwrap_or_else(|_| pin.label.clone()))
+        let pin = pin.as_ref()?;
+        Some(pins::resolve_openai(pin).unwrap_or_else(|_| pin.label.clone()))
     }
     fn set_oauth_account_pin(&self, pin: &AccountPin) -> Result<()> {
-        *self.pin.lock().unwrap() = pins::normalize_openai_pin(pin)?;
+        *self.pin.lock().unwrap() = Some(pins::normalize_openai_pin(pin)?);
+        Ok(())
+    }
+    fn set_account_pin(
+        &self,
+        kind: jcode_provider_core::AccountProviderKind,
+        pin: Option<AccountPin>,
+    ) -> Result<()> {
+        if kind == jcode_provider_core::AccountProviderKind::Claude {
+            anyhow::ensure!(pin.is_none(), "Inactive runtime is unavailable");
+        } else {
+            *self.pin.lock().unwrap() = pin;
+        }
         Ok(())
     }
     fn credential_mode(&self) -> jcode_provider_core::CredentialMode {
@@ -76,7 +92,7 @@ impl Provider for SelectedAccount {
 
 fn selected_session(label: &str) -> (SelectedAccount, Session) {
     let provider = SelectedAccount {
-        pin: Mutex::new(pins::openai_pin(label).unwrap()),
+        pin: Mutex::new(Some(pins::openai_pin(label).unwrap())),
         mode: AtomicU8::new(1),
     };
     let route = format!("openai-oauth@{label}");
@@ -346,4 +362,131 @@ fn renaming_another_or_replaced_row_does_not_adopt_it_as_the_session_account() {
     assert_eq!(session.account_pins, expected);
     assert_eq!(session.route_api_method, route);
     assert!(ensure_account_identity(&provider, &session).is_err());
+}
+
+#[test]
+fn unpin_persists_a_default_follower_without_changing_shared_default() {
+    let _home = TestHome::new();
+    let a = openai_account("a", "a-workspace");
+    let b = openai_account("b", "b-workspace");
+    crate::auth::codex::set_default_account(&b).unwrap();
+    let (provider, mut session) = selected_session(&a);
+    assert!(
+        unpin_account(
+            &provider,
+            &mut session,
+            jcode_provider_core::AccountProviderKind::OpenAi
+        )
+        .unwrap()
+    );
+    assert!(provider.oauth_account_pin().is_none());
+    assert!(session.account_pins.is_empty());
+    assert_eq!(session.route_api_method.as_deref(), Some("openai-oauth"));
+    assert_eq!(session.provider_key.as_deref(), Some("openai-oauth"));
+    assert_eq!(session.model.as_deref(), Some("openai-oauth:gpt-5.5"));
+    assert_eq!(
+        crate::auth::codex::default_account_label().unwrap(),
+        Some(b)
+    );
+    session.save().unwrap();
+    let encoded = Session::load(&session.id).unwrap();
+    assert!(encoded.account_pins.is_empty());
+    assert_eq!(encoded.route_api_method.as_deref(), Some("openai-oauth"));
+}
+
+#[test]
+fn inactive_and_api_unpin_preserve_current_model_and_billing_route() {
+    let _home = TestHome::new();
+    let label = openai_account("a", "a-workspace");
+    let (provider, mut session) = selected_session(&label);
+    session.account_pins.insert(
+        "claude".into(),
+        AccountPin::new("missing-inactive", Some("id:old".into())),
+    );
+    assert!(
+        !unpin_account(
+            &provider,
+            &mut session,
+            jcode_provider_core::AccountProviderKind::Claude
+        )
+        .unwrap()
+    );
+    assert!(provider.oauth_account_pin().is_some());
+    assert!(session.account_pins.contains_key("openai"));
+    assert!(!session.account_pins.contains_key("claude"));
+    provider
+        .set_credential_mode(jcode_provider_core::CredentialMode::ApiKey)
+        .unwrap();
+    session.route_api_method = Some("openai-api".into());
+    session.provider_key = Some("openai-api".into());
+    session.model = Some("gpt-5.5".into());
+    assert!(
+        !unpin_account(
+            &provider,
+            &mut session,
+            jcode_provider_core::AccountProviderKind::OpenAi
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        provider.credential_mode(),
+        jcode_provider_core::CredentialMode::ApiKey
+    );
+    assert_eq!(session.route_api_method.as_deref(), Some("openai-api"));
+    assert_eq!(session.provider_key.as_deref(), Some("openai-api"));
+    assert_eq!(session.model.as_deref(), Some("gpt-5.5"));
+    assert!(session.account_pins.is_empty());
+}
+
+#[test]
+fn shared_auto_default_stays_a_follower_when_it_selects_subscription_billing() {
+    let _home = crate::auth::account_pins::default_tests::Home::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let first = openai_account("legacy", "legacy-workspace");
+    let second = openai_account("shared", "shared-workspace");
+    crate::auth::codex::set_active_account(&first).unwrap();
+    crate::auth::codex::set_default_account(&second).unwrap();
+    let provider = crate::provider::MultiProvider::new_fast();
+    let original = Arc::new(SelectedAccount {
+        pin: Mutex::new(None),
+        mode: AtomicU8::new(0),
+    });
+    *provider.openai.write().unwrap() = Some(original.clone());
+    provider.set_active_provider(crate::provider::ActiveProvider::OpenAI);
+    provider
+        .bind_auto_account_for_request(crate::provider::ActiveProvider::OpenAI)
+        .unwrap();
+    assert_eq!(
+        provider.credential_mode(),
+        jcode_provider_core::CredentialMode::OAuth
+    );
+    assert_eq!(
+        provider.openai_provider().unwrap().oauth_account_scope(),
+        jcode_provider_core::AccountScope::Default
+    );
+    assert_eq!(
+        original.credential_mode(),
+        jcode_provider_core::CredentialMode::Auto
+    );
+    assert!(provider.oauth_account_pin().is_none());
+    assert_eq!(
+        provider.request_account_for_provider(crate::provider::ActiveProvider::OpenAI),
+        Some(second.clone())
+    );
+    assert_eq!(
+        provider.fork_model_switch_request(crate::provider::ActiveProvider::OpenAI, "gpt-5.5"),
+        "openai-oauth:gpt-5.5"
+    );
+    assert_eq!(
+        crate::auth::codex::get_active_account_override(),
+        Some(first)
+    );
+    assert_eq!(
+        crate::auth::codex::default_account_label().unwrap(),
+        Some(second)
+    );
 }

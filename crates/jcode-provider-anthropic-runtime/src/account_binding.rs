@@ -16,12 +16,26 @@ impl AnthropicProvider {
         if let Some(pin) = &pin {
             auth::account_pins::load_claude(pin)?;
         }
+        self.apply_account_scope(jcode_provider_core::AccountScope::from_pin(pin))
+    }
+
+    pub(super) fn restore_account_binding(
+        &self,
+        pin: &jcode_provider_core::AccountPin,
+    ) -> Result<()> {
+        let scope = jcode_provider_core::AccountScope::Pinned(pin.clone());
+        if self.oauth_account_scope() == scope {
+            return Ok(());
+        }
+        self.apply_account_scope(scope)
+    }
+
+    fn apply_account_scope(&self, scope: jcode_provider_core::AccountScope) -> Result<()> {
         if self.credential_mode_snapshot() == AnthropicCredentialMode::ApiKey {
             *self
                 .oauth_account
                 .write()
-                .unwrap_or_else(|p| p.into_inner()) =
-                jcode_provider_core::AccountScope::from_pin(pin);
+                .unwrap_or_else(|p| p.into_inner()) = scope;
             return Ok(());
         }
         let mut cached = self.credentials.try_write().map_err(|_| {
@@ -30,7 +44,7 @@ impl AnthropicProvider {
         *self
             .oauth_account
             .write()
-            .unwrap_or_else(|p| p.into_inner()) = jcode_provider_core::AccountScope::from_pin(pin);
+            .unwrap_or_else(|p| p.into_inner()) = scope;
         *cached = None;
         self.request_credential.store(0, Ordering::Release);
         self.oauth_preflight_done.store(false, Ordering::Release);

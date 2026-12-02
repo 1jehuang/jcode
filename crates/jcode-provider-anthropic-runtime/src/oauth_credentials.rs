@@ -5,7 +5,7 @@ pub(super) async fn resolve_oauth_access_token(
     account_label: &jcode_provider_core::AccountScope,
 ) -> Result<(String, bool)> {
     let cached = credentials.read().await;
-    let (fresh_creds, refresh_label) = load_scoped_claude_credentials(account_label)?;
+    let (fresh_creds, _) = load_scoped_claude_credentials(account_label)?;
     ensure_inference_scope(&fresh_creds)?;
     let source = (
         fresh_creds.access_token.clone(),
@@ -42,7 +42,7 @@ pub(super) async fn resolve_oauth_access_token(
     {
         jcode_base::logging::info("OAuth token expired or expiring soon, attempting refresh...");
 
-        match oauth::refresh_claude_tokens_for_account(&fresh_creds.refresh_token, &refresh_label)
+        match refresh_scoped_claude_tokens(account_label, &fresh_creds, &fresh_creds.refresh_token)
             .await
         {
             Ok(refreshed) => {
@@ -98,9 +98,9 @@ pub(super) async fn force_refresh_oauth_token(
     // Always start from the stored credential: after a relogin or account
     // switch the cache still holds the previous account's refresh token, and
     // refreshing that would mint a token for the wrong account.
-    let (loaded, refresh_label, source) = {
+    let (loaded, source) = {
         let mut cached = credentials.write().await;
-        let (loaded, refresh_label) = load_scoped_claude_credentials(account_label)
+        let (loaded, _) = load_scoped_claude_credentials(account_label)
             .context("Failed to load Claude credentials for forced refresh")?;
         ensure_inference_scope(&loaded)?;
         let source = (loaded.access_token.clone(), loaded.refresh_token.clone());
@@ -120,7 +120,7 @@ pub(super) async fn force_refresh_oauth_token(
             });
             return Ok(loaded.access_token);
         }
-        (loaded, refresh_label, source)
+        (loaded, source)
     };
     // A token we refreshed ourselves (e.g. from an external source that is not
     // rewritten on refresh) rotates the refresh token, so prefer the cached one
@@ -138,21 +138,34 @@ pub(super) async fn force_refresh_oauth_token(
         None if loaded.refresh_token.is_empty() => {
             anyhow::bail!("No refresh token available in Claude credentials");
         }
-        None => loaded.refresh_token,
+        None => loaded.refresh_token.clone(),
     };
 
-    let refreshed =
-        match oauth::refresh_claude_tokens_for_account(&refresh_token, &refresh_label).await {
-            Ok(refreshed) => refreshed,
-            Err(err) => {
-                if let Some(current) = replacement_after_refresh_failure(account_label, &source)? {
-                    return Ok(current);
-                }
-                anyhow::bail!("OAuth refresh endpoint rejected the refresh token: {err:#}");
+    let refreshed = match refresh_scoped_claude_tokens(account_label, &loaded, &refresh_token).await
+    {
+        Ok(refreshed) => refreshed,
+        Err(err) => {
+            if let Some(current) = replacement_after_refresh_failure(account_label, &source)? {
+                return Ok(current);
             }
-        };
+            anyhow::bail!("OAuth refresh endpoint rejected the refresh token: {err:#}");
+        }
+    };
 
     commit_claude_refresh(&credentials, account_label, source, refreshed).await
+}
+
+async fn refresh_scoped_claude_tokens(
+    scope: &jcode_provider_core::AccountScope,
+    credentials: &auth::claude::ClaudeCredentials,
+    refresh_token: &str,
+) -> Result<oauth::OAuthTokens> {
+    if matches!(scope, jcode_provider_core::AccountScope::Default) {
+        oauth::refresh_claude_tokens_for_source(&credentials.access_token, refresh_token).await
+    } else {
+        let (_, label) = load_scoped_claude_credentials(scope)?;
+        oauth::refresh_claude_tokens_for_account(refresh_token, &label).await
+    }
 }
 
 /// Explicit bindings fail closed when removed; an unbound runtime follows default resolution.

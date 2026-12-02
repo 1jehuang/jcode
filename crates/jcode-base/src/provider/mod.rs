@@ -368,9 +368,7 @@ impl MultiProvider {
         {
             // Preserve the router's exact-route approval/countdown boundary.
             // A reset must not spend a grant while a permitted route is ready.
-            let account = self
-                .selected_account_for_provider(provider)
-                .or_else(|| active_account_label_for_provider(provider));
+            let account = self.request_account_for_provider(provider);
             models::record_provider_unavailable_for_account_label(
                 Self::provider_key(provider),
                 account.as_deref(),
@@ -378,9 +376,7 @@ impl MultiProvider {
             );
             return Err(anyhow::anyhow!(prompt.to_error_message()));
         }
-        let account = self
-            .selected_account_for_provider(provider)
-            .or_else(|| active_account_label_for_provider(provider));
+        let account = self.request_account_for_provider(provider);
         let reset = match provider {
             ActiveProvider::OpenAI => crate::usage::auto_reset_weekly_usage(account).await,
             ActiveProvider::Claude => crate::usage::auto_reset_fable_usage(account).await,
@@ -1925,6 +1921,14 @@ impl Provider for MultiProvider {
         pin: Option<jcode_provider_core::AccountPin>,
     ) -> Result<()> {
         self.bind_family_account(kind, pin)
+    }
+
+    fn restore_account_pin(
+        &self,
+        kind: jcode_provider_core::AccountProviderKind,
+        pin: &jcode_provider_core::AccountPin,
+    ) -> Result<()> {
+        self.restore_family_account_pin(kind, pin)
     }
 
     fn oauth_account_scope(&self) -> jcode_provider_core::AccountScope {

@@ -870,3 +870,84 @@ async fn stale_refresh_before_entry_rechecks_a_removed_binding() {
     .await;
     assert!(result.is_err(), "stale entry reused a removed account");
 }
+
+#[tokio::test]
+async fn restored_retained_pin_keeps_api_billing_and_rejects_reused_label_on_oauth() {
+    for same_workspace in [false, true] {
+        let _env = TestEnv::new();
+        let _key = EnvGuard::set("OPENAI_API_KEY", "fixture-retained-api");
+        let label = save("retained", "original-retained", "original-workspace");
+        let pin = jcode_base::auth::account_pins::openai_pin(&label).unwrap();
+        let session = provider();
+        session.set_oauth_account(None).unwrap();
+        session
+            .set_credential_mode(OpenAICredentialMode::ApiKey)
+            .unwrap();
+        assert_eq!(token(&session).await, "fixture-retained-api");
+        codex::remove_account(&label).unwrap();
+        let replacement_workspace = if same_workspace {
+            "original-workspace"
+        } else {
+            "reused-workspace"
+        };
+        save(&label, "reused-retained", replacement_workspace);
+        session
+            .restore_account_pin(jcode_provider_core::AccountProviderKind::OpenAi, &pin)
+            .unwrap();
+        assert_eq!(session.oauth_account_pin(), Some(pin.clone()));
+        assert_eq!(session.fork().oauth_account_pin(), Some(pin));
+        assert_eq!(
+            session.credentials.read().await.access_token,
+            "fixture-retained-api"
+        );
+        assert_eq!(token(&session).await, "fixture-retained-api");
+        let selection = session.set_credential_mode(OpenAICredentialMode::OAuth);
+        if same_workspace {
+            // OpenAI's known workspace id can rebind a missing local record.
+            selection.unwrap();
+        } else {
+            assert!(selection.is_err());
+            assert_eq!(
+                session.credential_mode_snapshot(),
+                OpenAICredentialMode::ApiKey
+            );
+            session.set_oauth_account(Some(&label)).unwrap();
+            session
+                .set_credential_mode(OpenAICredentialMode::OAuth)
+                .unwrap();
+        }
+        assert_eq!(token(&session).await, "reused-retained");
+        assert_eq!(
+            session.credentials.read().await.account_id.as_deref(),
+            Some(replacement_workspace)
+        );
+    }
+}
+
+#[tokio::test]
+async fn default_refresh_coordinator_uses_the_selected_subscription_not_legacy_override() {
+    let _env = TestEnv::new();
+    let first = save("first", "legacy-refreshed", "legacy-workspace");
+    let second = save("second", "default-refreshed", "default-workspace");
+    codex::set_active_account(&first).unwrap();
+    codex::set_default_account(&second).unwrap();
+    let source = codex::load_default_oauth_credentials().unwrap();
+    let tokens = refresh_scoped_openai_tokens(
+        &jcode_provider_core::AccountScope::Default,
+        &source,
+        "previous-default-refresh",
+    )
+    .await
+    .unwrap();
+    assert_eq!(tokens.access_token, "default-refreshed");
+    assert_eq!(tokens.refresh_token, "default-refreshed-refresh");
+    assert_eq!(codex::get_active_account_override(), Some(first));
+    let tokens = refresh_scoped_openai_tokens(
+        &jcode_provider_core::AccountScope::Legacy,
+        &source,
+        "previous-default-refresh",
+    )
+    .await
+    .unwrap();
+    assert_eq!(tokens.access_token, "legacy-refreshed");
+}

@@ -200,10 +200,19 @@ pub fn account_for_route<'a>(
 }
 
 fn active_label(provider: &str) -> Option<String> {
-    match provider {
-        "claude" => crate::auth::claude::active_account_label(),
-        "openai" => crate::auth::codex::active_account_label(),
-        _ => None,
+    let saved = match provider {
+        "claude" => crate::auth::claude::default_account_label(),
+        "openai" => crate::auth::codex::default_account_label(),
+        _ => return None,
+    };
+    match saved {
+        Ok(label) => label,
+        Err(error) => {
+            crate::logging::debug(&format!(
+                "Cannot read {provider} default account: {error:#}"
+            ));
+            None
+        }
     }
 }
 

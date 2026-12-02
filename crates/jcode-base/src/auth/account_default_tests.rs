@@ -1,13 +1,13 @@
 use super::*;
 
-struct Home {
+pub(crate) struct Home {
     _home: super::tests::TestHome,
     env: Vec<(&'static str, Option<std::ffi::OsString>)>,
     claude_override: Option<String>,
     openai_override: Option<String>,
 }
 impl Home {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let home = super::tests::TestHome::new();
         let keys = ["CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"];
         let env = keys
@@ -195,5 +195,49 @@ fn shared_default_loading_preserves_explicit_native_consent_and_precedence() {
     assert_eq!(
         claude::load_credentials().unwrap().access_token,
         "fixture-explicit-native-default"
+    );
+}
+
+#[test]
+fn saved_default_setting_preserves_windows_and_another_familys_default_route() {
+    use jcode_provider_core::AccountProviderKind;
+    let _home = Home::new();
+    let a = claude_account("first");
+    let b = claude_account("second");
+    let x = super::tests::openai_account("first", "first-workspace");
+    let y = super::tests::openai_account("second", "second-workspace");
+    claude::set_active_account(&a).unwrap();
+    codex::set_active_account(&x).unwrap();
+    crate::config::Config::set_default_provider(Some("claude-oauth")).unwrap();
+    let mut pool = super::super::account_pool::AccountPool::default();
+    pool.members = vec![
+        format!("claude:{a}"),
+        format!("claude:{b}"),
+        format!("openai:{x}"),
+        format!("openai:{y}"),
+    ];
+    pool.save().unwrap();
+    let original = pool.clone();
+    set_default_saved_account(AccountProviderKind::OpenAi, &y).unwrap();
+    assert_eq!(
+        super::super::account_pool::AccountPool::load(),
+        original,
+        "another provider's saved default cannot move the configured default route"
+    );
+    set_default_saved_account(AccountProviderKind::Claude, &b).unwrap();
+    assert_eq!(
+        super::super::account_pool::AccountPool::load().members[0],
+        format!("claude:{b}")
+    );
+    assert_eq!(claude::get_active_account_override(), Some(a));
+    assert_eq!(codex::get_active_account_override(), Some(x));
+    assert_eq!(claude::default_account_label().unwrap(), Some(b));
+    assert_eq!(codex::default_account_label().unwrap(), Some(y));
+    assert_eq!(
+        crate::config::Config::load()
+            .provider
+            .default_provider
+            .as_deref(),
+        Some("claude-oauth")
     );
 }

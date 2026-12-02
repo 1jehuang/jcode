@@ -745,3 +745,101 @@ fn session_constructor_uses_stored_default_quota_instead_of_legacy_override() {
         DEFAULT_MODEL
     );
 }
+
+#[tokio::test]
+async fn restored_retained_pin_keeps_api_billing_and_rejects_reused_label_on_oauth() {
+    let _env = TestEnv::new();
+    let _key = EnvGuard::set("ANTHROPIC_API_KEY", "fixture-retained-api");
+    let label = save("retained", "original-retained");
+    let pin = auth::account_pins::claude_pin(&label).unwrap();
+    let provider = offline_provider();
+    provider.set_oauth_account(None).unwrap();
+    provider
+        .set_credential_mode(AnthropicCredentialMode::ApiKey)
+        .unwrap();
+    assert_eq!(
+        provider.get_access_token().await.unwrap(),
+        ("fixture-retained-api".into(), false)
+    );
+    auth::claude::remove_account(&label).unwrap();
+    let mut replacement = account(&label, "reused-retained");
+    replacement.email = Some("original-retained@example.invalid".into());
+    auth::claude::upsert_account(replacement).unwrap();
+    provider
+        .restore_account_pin(jcode_provider_core::AccountProviderKind::Claude, &pin)
+        .unwrap();
+    assert_eq!(provider.oauth_account_pin(), Some(pin.clone()));
+    assert_eq!(provider.fork().oauth_account_pin(), Some(pin));
+    assert_eq!(
+        provider.get_access_token().await.unwrap(),
+        ("fixture-retained-api".into(), false)
+    );
+    assert!(
+        provider
+            .set_credential_mode(AnthropicCredentialMode::OAuth)
+            .is_err()
+    );
+    assert_eq!(
+        provider.credential_mode_snapshot(),
+        AnthropicCredentialMode::ApiKey
+    );
+    provider.set_oauth_account(Some(&label)).unwrap();
+    provider
+        .set_credential_mode(AnthropicCredentialMode::OAuth)
+        .unwrap();
+    assert_eq!(
+        provider.get_oauth_access_token().await.unwrap().0,
+        "reused-retained"
+    );
+}
+
+#[tokio::test]
+async fn default_external_refresh_joins_its_saved_grant_instead_of_another_default() {
+    let env = TestEnv::new();
+    let default = save("default", "unrelated-default");
+    let mut rotated = account("external", "external-login");
+    rotated.refresh = "external-rotated-refresh".into();
+    let external = auth::claude::upsert_account(rotated).unwrap();
+    auth::claude::set_active_account(&default).unwrap();
+    let path = env.sandbox.root().join("claude-config/.credentials.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        serde_json::json!({"claudeAiOauth": {
+            "accessToken": "external-login", "refreshToken": "external-login-refresh",
+            "expiresAt": chrono::Utc::now().timestamp_millis() + 120_000,
+            "scopes": ["user:inference"]
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    jcode_base::config::Config::allow_external_auth_source_for_path(
+        auth::claude::CLAUDE_CODE_AUTH_SOURCE_ID,
+        &path,
+    )
+    .unwrap();
+    let provider = offline_provider();
+    provider.set_oauth_account(None).unwrap();
+    provider
+        .set_credential_mode(AnthropicCredentialMode::OAuth)
+        .unwrap();
+    assert_eq!(
+        provider.get_oauth_access_token().await.unwrap().0,
+        "external-login"
+    );
+    assert_eq!(
+        provider
+            .credentials
+            .read()
+            .await
+            .as_ref()
+            .unwrap()
+            .refresh_token,
+        "external-rotated-refresh"
+    );
+    assert_eq!(
+        auth::claude::default_account_label().unwrap(),
+        Some(default)
+    );
+    assert_ne!(auth::claude::active_account_label(), Some(external));
+}

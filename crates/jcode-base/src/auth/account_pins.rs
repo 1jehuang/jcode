@@ -257,4 +257,28 @@ mod rename_tests;
 
 #[cfg(test)]
 #[path = "account_default_tests.rs"]
-mod default_tests;
+pub(crate) mod default_tests;
+
+/// Changing a stored default never changes a window's process-local selection.
+pub fn set_default_saved_account(
+    kind: jcode_provider_core::AccountProviderKind,
+    label: &str,
+) -> Result<()> {
+    match kind {
+        jcode_provider_core::AccountProviderKind::Claude => claude::set_default_account(label)?,
+        jcode_provider_core::AccountProviderKind::OpenAi => codex::set_default_account(label)?,
+    }
+    if let Some(route) = super::account_pool::default_route_for_key(kind.key())
+        && crate::config::Config::load()
+            .provider
+            .default_provider
+            .as_deref()
+            .is_some_and(|current| super::account_pool::same_route(current, route))
+        && let Err(error) = super::account_pool::sync_order_with_default_route(route)
+    {
+        crate::logging::warn(&format!("Could not sync default account order: {error:#}"));
+    }
+    super::AuthStatus::invalidate_cache();
+    crate::bus::Bus::global().publish_models_updated();
+    Ok(())
+}

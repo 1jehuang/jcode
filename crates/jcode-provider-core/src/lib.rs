@@ -248,6 +248,11 @@ pub trait Provider: Send + Sync {
         }
     }
 
+    /// Retain session identity evidence, validating it before credentials are used.
+    fn restore_account_pin(&self, kind: AccountProviderKind, pin: &AccountPin) -> Result<()> {
+        self.set_account_pin(kind, Some(pin.clone()))
+    }
+
     fn set_oauth_account_pin(&self, pin: &AccountPin) -> Result<()> {
         anyhow::ensure!(
             pin.identity.is_none() && pin.record_id.is_none(),

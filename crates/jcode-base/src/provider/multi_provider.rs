@@ -119,11 +119,7 @@ impl MultiProvider {
         tokens: usize,
     ) -> Option<ProviderFailoverPrompt> {
         let from_provider = Self::provider_key(from);
-        let from_label = self.selected_account_for_provider(from).or_else(|| {
-            self.provider_uses_oauth_accounts(from)
-                .then(|| active_account_label_for_provider(from))
-                .flatten()
-        });
+        let from_label = self.request_account_for_provider(from);
         let source_key = match from {
             ActiveProvider::OpenAI if from_label.is_none() => "openai-api".to_owned(),
             ActiveProvider::Claude if from_label.is_none() => "anthropic-api".to_owned(),
@@ -329,9 +325,7 @@ impl MultiProvider {
         if !self.provider_uses_oauth_accounts(provider) {
             return Ok(None);
         }
-        let current = self
-            .selected_account_for_provider(provider)
-            .or_else(|| active_account_label_for_provider(provider));
+        let current = self.request_account_for_provider(provider);
         if let Some(prompt) = current.as_deref().and_then(|current| {
             self.account_failover_prompt(provider, current, initial_reason, messages, tools, mode)
         }) {

@@ -30,11 +30,57 @@ impl MultiProvider {
         kind: jcode_provider_core::AccountProviderKind,
         pin: Option<jcode_provider_core::AccountPin>,
     ) -> Result<()> {
+        let slot = match kind {
+            jcode_provider_core::AccountProviderKind::Claude => &self.anthropic,
+            jcode_provider_core::AccountProviderKind::OpenAi => &self.openai,
+        };
         match self.account_runtime(kind) {
-            Some(runtime) => runtime.set_account_pin(kind, pin)?,
+            Some(runtime) => {
+                let selected = if runtime.credential_mode() == CredentialMode::ApiKey {
+                    runtime
+                } else {
+                    runtime.fork()
+                };
+                selected.set_account_pin(kind, pin)?;
+                self.bind_provider_session(selected.as_ref());
+                *slot.write().unwrap_or_else(|p| p.into_inner()) = Some(selected);
+            }
             None if pin.is_none() => {}
             None => anyhow::bail!("{} provider is not configured", kind.key()),
         }
+        self.invalidate_routes_memo();
+        Ok(())
+    }
+
+    pub(super) fn restore_family_account_pin(
+        &self,
+        kind: jcode_provider_core::AccountProviderKind,
+        pin: &jcode_provider_core::AccountPin,
+    ) -> Result<()> {
+        let (slot, key) = match kind {
+            jcode_provider_core::AccountProviderKind::Claude => {
+                (&self.anthropic, external::ANTHROPIC_RUNTIME)
+            }
+            jcode_provider_core::AccountProviderKind::OpenAi => {
+                (&self.openai, external::OPENAI_RUNTIME)
+            }
+        };
+        let runtime = self
+            .account_runtime(kind)
+            .or_else(|| external::instantiate_expected_external_provider(key))
+            .ok_or_else(|| anyhow!("{} provider is not configured", kind.key()))?;
+        if runtime.oauth_account_pin().as_ref() == Some(pin) {
+            return Ok(());
+        }
+        // A detached refresh retains its old cache; API metadata keeps its current socket.
+        let selected = if runtime.credential_mode() == CredentialMode::ApiKey {
+            runtime
+        } else {
+            runtime.fork()
+        };
+        selected.restore_account_pin(kind, pin)?;
+        self.bind_provider_session(selected.as_ref());
+        *slot.write().unwrap_or_else(|p| p.into_inner()) = Some(selected);
         self.invalidate_routes_memo();
         Ok(())
     }
@@ -43,12 +89,6 @@ impl MultiProvider {
     /// fall back to an API key when refresh fails. Bind the subscription before
     /// sending anything so only the pool/countdown router may change billing.
     pub(super) fn bind_auto_account_for_request(&self, target: ActiveProvider) -> Result<()> {
-        if target == ActiveProvider::Claude
-            && std::env::var("CLAUDE_CODE_OAUTH_TOKEN").is_ok_and(|token| !token.trim().is_empty())
-        {
-            // External OAuth tokens retain their existing precedence and identity.
-            return Ok(());
-        }
         let runtime = match target {
             ActiveProvider::Claude => self.anthropic_provider(),
             ActiveProvider::OpenAI => self.openai_provider(),
@@ -59,63 +99,75 @@ impl MultiProvider {
         else {
             return Ok(());
         };
+        let follows_default =
+            runtime.oauth_account_scope() == jcode_provider_core::AccountScope::Default;
+        if runtime.oauth_account_scope() == jcode_provider_core::AccountScope::Legacy
+            && target == ActiveProvider::Claude
+            && std::env::var("CLAUDE_CODE_OAUTH_TOKEN").is_ok_and(|token| !token.trim().is_empty())
+        {
+            return Ok(());
+        }
         let replacement = runtime.fork();
         if let Some(pin) = runtime.oauth_account_pin() {
             replacement.set_oauth_account_pin(&pin)?;
         } else {
-            let label =
-                if runtime.oauth_account_scope() == jcode_provider_core::AccountScope::Default {
-                    match target {
-                        ActiveProvider::Claude => crate::auth::claude::default_account_label()?,
-                        ActiveProvider::OpenAI => crate::auth::codex::default_account_label()?,
-                        _ => None,
+            let label = if follows_default {
+                match default_subscription_label(target) {
+                    Ok(label) => label,
+                    Err(error) => {
+                        crate::logging::debug(&format!(
+                            "Auto has no default subscription: {error:#}"
+                        ));
+                        return Ok(());
                     }
-                } else {
-                    active_account_label_for_provider(target)
+                }
+            } else {
+                let Some(label) = active_account_label_for_provider(target) else {
+                    return Ok(());
                 };
-            let Some(label) = label else {
-                return Ok(());
+                Some(label)
             };
-            let saved = match target {
-                ActiveProvider::Claude => crate::auth::claude::list_accounts()?
-                    .iter()
-                    .any(|account| account.label == label),
-                ActiveProvider::OpenAI => crate::auth::codex::list_accounts()?
-                    .iter()
-                    .any(|account| account.label == label),
-                _ => false,
-            };
-            if !saved {
-                return Ok(());
-            }
-            // A freshly spawned session inherits the process-wide account. If that
-            // login is known to be spent (local cooldown or cached quota, no network
-            // IO), start on the next ready pool member instead of failing the first
-            // request. Use the same exact-account usage check as the request guard:
-            // usage reports can establish exhaustion before a request records 429.
-            let label = match models::provider_unavailability_detail_for_account_label(
-                Self::provider_key(target),
-                Some(&label),
-            )
-            .or_else(|| {
-                account_failover::multi_account_provider_kind(target)
-                    .filter(|kind| crate::usage::account_known_exhausted(*kind, &label))
-                    .map(|_| "OAuth usage exhausted".to_string())
-            }) {
-                Some(reason) if same_provider_account_failover_enabled() => {
-                    match account_failover::same_provider_account_candidates(target)
+            if let Some(label) = label {
+                let saved = match target {
+                    ActiveProvider::Claude => crate::auth::claude::list_accounts()?
+                        .iter()
+                        .any(|account| account.label == label),
+                    ActiveProvider::OpenAI => crate::auth::codex::list_accounts()?
+                        .iter()
+                        .any(|account| account.label == label),
+                    _ => false,
+                };
+                if !saved {
+                    return Ok(());
+                }
+                // Check the credential actually selected for this window before any request.
+                // A known spent login may rotate only through configured pool members.
+                let selected = match models::provider_unavailability_detail_for_account_label(
+                    Self::provider_key(target),
+                    Some(&label),
+                )
+                .or_else(|| {
+                    account_failover::multi_account_provider_kind(target)
+                        .filter(|kind| crate::usage::account_known_exhausted(*kind, &label))
+                        .map(|_| "OAuth usage exhausted".to_string())
+                }) {
+                    Some(reason) if same_provider_account_failover_enabled() => {
+                        match account_failover::same_provider_account_candidates_from(
+                            target,
+                            Some(&label),
+                        )
                         .into_iter()
                         .next()
-                    {
-                        Some(next) => {
-                            crate::logging::info(&format!(
-                                "{} account '{}' unavailable ({}), routing new request to '{}'",
-                                Self::provider_label(target),
-                                label,
-                                reason,
-                                next
-                            ));
-                            self.startup_notices
+                        {
+                            Some(next) => {
+                                crate::logging::info(&format!(
+                                    "{} account '{}' unavailable ({}), routing new request to '{}'",
+                                    Self::provider_label(target),
+                                    label,
+                                    reason,
+                                    next
+                                ));
+                                self.startup_notices
                                 .write()
                                 .unwrap_or_else(|p| p.into_inner())
                                 .push(format!(
@@ -124,14 +176,17 @@ impl MultiProvider {
                                     label,
                                     next
                                 ));
-                            next
+                                next
+                            }
+                            None => label.clone(),
                         }
-                        None => label,
                     }
+                    _ => label.clone(),
+                };
+                if !follows_default || selected != label {
+                    replacement.set_oauth_account(Some(&selected))?;
                 }
-                _ => label,
-            };
-            replacement.set_oauth_account(Some(&label))?;
+            }
         }
         replacement.set_credential_mode(CredentialMode::OAuth)?;
         let slot = match target {
@@ -237,9 +292,37 @@ impl MultiProvider {
             ActiveProvider::OpenAI => self.openai_provider(),
             _ => None,
         }?;
-        (runtime.credential_mode() == CredentialMode::OAuth)
-            .then(|| runtime.oauth_account_label())
-            .flatten()
+        if runtime.credential_mode() != CredentialMode::OAuth {
+            return None;
+        }
+        if runtime.oauth_account_scope() == jcode_provider_core::AccountScope::Default {
+            return match default_subscription_label(target) {
+                Ok(label) => label,
+                Err(error) => {
+                    crate::logging::debug(&format!(
+                        "Cannot identify the default subscription: {error:#}"
+                    ));
+                    None
+                }
+            };
+        }
+        runtime.oauth_account_label()
+    }
+
+    pub(super) fn request_account_for_provider(&self, target: ActiveProvider) -> Option<String> {
+        if !self.provider_uses_oauth_accounts(target) {
+            return None;
+        }
+        self.selected_account_for_provider(target).or_else(|| {
+            let runtime = match target {
+                ActiveProvider::Claude => self.anthropic_provider(),
+                ActiveProvider::OpenAI => self.openai_provider(),
+                _ => None,
+            }?;
+            (runtime.oauth_account_scope() != jcode_provider_core::AccountScope::Default)
+                .then(|| active_account_label_for_provider(target))
+                .flatten()
+        })
     }
 }
 
@@ -286,7 +369,13 @@ impl MultiProvider {
         active: ActiveProvider,
         current_model: &str,
     ) -> String {
-        if let Some(label) = self.selected_account_for_provider(active) {
+        let follows_default =
+            jcode_provider_core::AccountProviderKind::from_key(Self::provider_key(active))
+                .and_then(|kind| self.account_runtime(kind))
+                .is_some_and(|runtime| {
+                    runtime.oauth_account_scope() == jcode_provider_core::AccountScope::Default
+                });
+        if !follows_default && let Some(label) = self.selected_account_for_provider(active) {
             let method = if active == ActiveProvider::Claude {
                 "claude-oauth"
             } else {
@@ -344,5 +433,35 @@ impl MultiProvider {
             }
         };
         format!("{prefix}:{current_model}")
+    }
+}
+
+fn default_subscription_label(target: ActiveProvider) -> Result<Option<String>> {
+    match target {
+        ActiveProvider::Claude => {
+            let credentials = crate::auth::claude::load_default_credentials()?;
+            Ok(crate::auth::claude::list_accounts()?
+                .into_iter()
+                .find(|account| {
+                    (!credentials.access_token.is_empty()
+                        && account.access == credentials.access_token)
+                        || (!credentials.refresh_token.is_empty()
+                            && account.refresh == credentials.refresh_token)
+                })
+                .map(|account| account.label))
+        }
+        ActiveProvider::OpenAI => {
+            let credentials = crate::auth::codex::load_default_oauth_credentials()?;
+            Ok(crate::auth::codex::list_accounts()?
+                .into_iter()
+                .find(|account| {
+                    (!credentials.access_token.is_empty()
+                        && account.access_token == credentials.access_token)
+                        || (!credentials.refresh_token.is_empty()
+                            && account.refresh_token == credentials.refresh_token)
+                })
+                .map(|account| account.label))
+        }
+        _ => Ok(None),
     }
 }

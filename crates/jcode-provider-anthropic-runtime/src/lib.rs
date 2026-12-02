@@ -1372,6 +1372,18 @@ impl Provider for AnthropicProvider {
             .clone()
     }
 
+    fn restore_account_pin(
+        &self,
+        kind: jcode_provider_core::AccountProviderKind,
+        pin: &jcode_provider_core::AccountPin,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            kind == jcode_provider_core::AccountProviderKind::Claude,
+            "Account provider is not configured"
+        );
+        self.restore_account_binding(pin)
+    }
+
     fn set_oauth_account_pin(&self, pin: &jcode_provider_core::AccountPin) -> Result<()> {
         self.bind_account_pin(Some(pin.clone()))
     }

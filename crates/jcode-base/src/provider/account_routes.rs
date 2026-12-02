@@ -75,7 +75,62 @@ pub fn restore_account_pin_route(session: &mut Session) -> Result<()> {
     Ok(())
 }
 
+/// Retain inactive-family identity without changing the active route or validating unused grants.
+pub fn retain_session_account_pins(
+    provider: &dyn Provider,
+    session: &Session,
+    except: Option<jcode_provider_core::AccountProviderKind>,
+) {
+    for (family, pin) in &session.account_pins {
+        let Some(kind) = jcode_provider_core::AccountProviderKind::from_key(family) else {
+            continue;
+        };
+        if Some(kind) == except {
+            continue;
+        }
+        if let Err(error) = provider.restore_account_pin(kind, pin) {
+            crate::logging::debug(&format!(
+                "{} account restoration deferred until its runtime is available: {error:#}",
+                kind.key()
+            ));
+        }
+    }
+}
+
+/// Remove only this window's pin; API and inactive-family conversations stay intact.
+pub fn unpin_account(
+    provider: &dyn Provider,
+    session: &mut Session,
+    kind: jcode_provider_core::AccountProviderKind,
+) -> Result<bool> {
+    let active_oauth = kind.matches_provider(provider.name())
+        && provider.active_resolved_credential()
+            == Some(jcode_provider_core::ResolvedCredential::Oauth);
+    provider.set_account_pin(kind, None)?;
+    session.account_pins.remove(kind.key());
+    let method = match kind {
+        jcode_provider_core::AccountProviderKind::Claude => "claude-oauth",
+        jcode_provider_core::AccountProviderKind::OpenAi => "openai-oauth",
+    };
+    if active_oauth
+        && let Some(old) = session.route_api_method.clone()
+        && old.starts_with(&format!("{method}@"))
+    {
+        session.route_api_method = Some(method.into());
+        if session.provider_key.as_deref() == Some(old.as_str()) {
+            session.provider_key = Some(method.into());
+        }
+        if let Some(model) = session.model.as_mut()
+            && let Some(suffix) = model.strip_prefix(&format!("{old}:"))
+        {
+            *model = format!("{method}:{suffix}");
+        }
+    }
+    Ok(active_oauth)
+}
+
 pub fn apply_restored_account_pin(provider: &dyn Provider, session: &mut Session) -> Result<()> {
+    retain_session_account_pins(provider, session, None);
     let Some(method) = session.route_api_method.as_deref() else {
         return Ok(());
     };
