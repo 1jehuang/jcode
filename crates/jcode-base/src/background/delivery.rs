@@ -154,14 +154,19 @@ impl BackgroundTaskManager {
         } else {
             None
         };
-        self.held_deliveries
+        let released = self
+            .held_deliveries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(task_id);
+            .remove(task_id)
+            .is_some();
+        if ((released && !deliver && status.status != BackgroundTaskStatus::Running)
+            || output.is_some())
+            && let Some(task) = tasks.get(task_id)
+        {
+            task.delivery_flags.send_replace((false, false));
+        }
         if let Some(output) = output {
-            if let Some(task) = tasks.get(task_id) {
-                task.delivery_flags.send_replace((false, false));
-            }
             self.publish_completion(&status, true, output);
         }
         Some(status)

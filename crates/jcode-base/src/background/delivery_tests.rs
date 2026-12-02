@@ -441,3 +441,77 @@ fn reload_and_abandoned_hold_share_one_completion_delivery() -> Result<()> {
             Ok::<_, anyhow::Error>(())
         })
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn foreground_delivery_before_output_read_prevents_reload_redelivery() -> Result<()> {
+    use std::{ffi::CString, io::Write, os::unix::ffi::OsStrExt};
+    let dir = tempfile::tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(dir.path().into());
+    let (finish, ready) = tokio::sync::oneshot::channel();
+    let info = manager
+        .spawn_with_notify(
+            "held-output",
+            None,
+            "held-output",
+            true,
+            true,
+            |path| async move {
+                ready.await?;
+                let path = CString::new(path.as_os_str().as_bytes())?;
+                if unsafe { libc::mkfifo(path.as_ptr(), 0o600) } != 0 {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+                Ok(TaskResult::completed(Some(0)))
+            },
+        )
+        .await;
+    assert!(manager.hold_delivery(&info.task_id, "held-output").await);
+    finish.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if manager
+                .status(&info.task_id)
+                .await
+                .is_some_and(|s| s.status == BackgroundTaskStatus::Completed)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    let path = info.output_file.clone();
+    let mut writer =
+        tokio::task::spawn_blocking(move || std::fs::OpenOptions::new().write(true).open(path))
+            .await??;
+    // The original completion reader keeps its open FIFO; the foreground wait gets the completed file.
+    tokio::fs::rename(
+        &info.output_file,
+        info.output_file.with_extension("held-fifo"),
+    )
+    .await?;
+    tokio::fs::write(&info.output_file, "foreground result").await?;
+    let result = manager
+        .wait(&info.task_id, std::time::Duration::from_secs(3), false)
+        .await
+        .ok_or_else(|| anyhow!("foreground wait lost its result"))?;
+    assert_eq!(result.task.status, BackgroundTaskStatus::Completed);
+    assert!(
+        manager.is_live_task(&info.task_id),
+        "the completion reader must still own its task"
+    );
+    manager
+        .release_delivery(&info.task_id, false)
+        .await
+        .unwrap();
+    manager.abort_live_tasks_for_reload().await;
+    writer.write_all(b"foreground result")?;
+    drop(writer);
+    let pending = manager.take_reload_pending_completions("held-output").await;
+    assert!(
+        pending.iter().all(|event| !event.wake),
+        "reload redelivered a result already returned by foreground wait"
+    );
+    Ok(())
+}
