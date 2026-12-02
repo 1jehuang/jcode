@@ -3,6 +3,29 @@
 use super::*;
 
 impl Agent {
+    /// ACP owns conversation state and tool execution. Only forward the latest
+    /// visible user input, never harness reminders or a synthesized inference prompt.
+    pub(in crate::agent) fn native_agent_messages(&self) -> Vec<Message> {
+        let latest = self
+            .session
+            .visible_conversation_messages()
+            .into_iter()
+            .last()
+            .filter(|message| message.role == Role::User);
+        match latest {
+            Some(message) => vec![message.to_message()],
+            None => Vec::new(),
+        }
+    }
+
+    pub(in crate::agent) fn bind_provider_workspace(&self) {
+        if let Some(dir) = self.working_dir() {
+            self.provider.set_working_dir(std::path::Path::new(dir));
+        } else if let Ok(dir) = std::env::current_dir() {
+            self.provider.set_working_dir(&dir);
+        }
+    }
+
     pub(super) async fn prepare_stream_request(
         &mut self,
         event_tx: &crate::stream_batching::BatchingSender,
@@ -11,6 +34,17 @@ impl Agent {
         crate::prompt::SplitSystemPrompt,
         Vec<Message>,
     ) {
+        self.bind_provider_workspace();
+        if self.provider.owns_agent_loop() {
+            return (
+                Vec::new(),
+                crate::prompt::SplitSystemPrompt {
+                    static_part: String::new(),
+                    dynamic_part: String::new(),
+                },
+                self.native_agent_messages(),
+            );
+        }
         // Start provider transport setup before deriving and potentially
         // compacting the request history. This is the first point where the
         // stable request settings are available.

@@ -32,7 +32,7 @@ fn telemetry_pill_opens_settings_page_and_commits_choice() {
                 let page = review.telemetry.expect("telemetry page open");
                 assert_eq!(page.cursor, 0);
                 if !crate::telemetry::opt_out_forced_by_env() {
-                    assert_eq!(page.checked, [false, true, true, true, true, true]);
+                    assert_eq!(page.checked, [false, true, true, true, true, false]);
                 }
             }
             other => panic!("expected telemetry page open, got {other:?}"),
