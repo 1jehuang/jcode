@@ -287,6 +287,133 @@ pub(super) fn prepare_return_session(
     Ok(sess)
 }
 
+pub(super) fn run_credentials(
+    provider: &str,
+    account: &str,
+    export: bool,
+    expected_pin: Option<&str>,
+) -> Result<()> {
+    let provider = provider.parse::<TransferProvider>()?;
+    let home = storage::jcode_dir()?;
+    if export {
+        let payload = match expected_pin {
+            Some(pin) => {
+                let pin = serde_json::from_str(pin).context("invalid expected account pin")?;
+                let payload = crate::auth::account_pins::export_cloud_pin(provider, &pin)?;
+                anyhow::ensure!(
+                    pin.record_id.is_some(),
+                    "cloud export requires a saved account record"
+                );
+                payload.with_label(account)?
+            }
+            None => transfer::export_cloud_account_at(&home, provider, Some(account))?,
+        };
+        std::io::stdout().write_all(payload.as_bytes())?;
+        std::io::stdout().flush()?;
+    } else {
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .take((transfer::MAX_TRANSFER_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        transfer::import_cloud_handoff_at(&home, provider, account, &bytes)?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+struct TransferredAccount {
+    #[serde(flatten)]
+    account: CloudAccount,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    record_id: Option<String>,
+}
+
+pub(super) fn record_transferred_accounts(
+    sess: &session::Session,
+    accounts: &[CloudAccount],
+) -> Result<()> {
+    let records = accounts
+        .iter()
+        .map(|account| TransferredAccount {
+            account: account.clone(),
+            record_id: sess
+                .account_pins
+                .get(account.provider.as_str())
+                .filter(|pin| pin.label == account.label)
+                .and_then(|pin| pin.record_id.clone()),
+        })
+        .collect::<Vec<_>>();
+    storage::write_json_secret(&transferred_accounts_path(&sess.id)?, &records)
+}
+
+/// Rewrite only the exported copy; live cloud labels and defaults stay local.
+pub(super) fn return_pin_proofs(
+    sess: &mut session::Session,
+) -> Result<(Vec<CloudAccount>, Vec<CloudAuthBaseline>)> {
+    let path = transferred_accounts_path(&sess.id)?;
+    let records: Vec<TransferredAccount> = if path.exists() {
+        read_json(&path)?
+    } else {
+        Vec::new()
+    };
+    let active = oauth_selection(sess)?.and_then(|(provider, label)| label.map(|_| provider));
+    let mut proofs = account_pin_proofs(sess)?;
+    for proof in &mut proofs {
+        let family = proof.account.provider.as_str();
+        let pin = sess
+            .account_pins
+            .get(family)
+            .context("returned account proof lost its pin")?;
+        let mut matches = records.iter().filter(|record| {
+            record.account.provider == proof.account.provider
+                && record
+                    .record_id
+                    .as_ref()
+                    .zip(pin.record_id.as_ref())
+                    .is_some_and(|(saved, current)| saved == current)
+        });
+        if let Some(record) = matches.next() {
+            anyhow::ensure!(
+                matches.next().is_none(),
+                "ambiguous transferred account record"
+            );
+            if proof.account != record.account {
+                let payload = account_pins::export_cloud_pin(proof.account.provider, pin)?
+                    .with_label(&record.account.label)?;
+                proof.fingerprint = credential_fingerprint(&payload);
+                proof.account = record.account.clone();
+            }
+            sess.account_pins
+                .get_mut(family)
+                .context("returned account pin disappeared")?
+                .label = record.account.label.clone();
+        } else {
+            anyhow::ensure!(
+                !records
+                    .iter()
+                    .any(|record| record.account == proof.account && record.record_id.is_some()),
+                "the transferred cloud account was replaced; its source credential was not changed"
+            );
+        }
+    }
+    if let Some(provider) = active
+        && let Some(pin) = sess.account_pins.get(provider.as_str())
+    {
+        let route = format!("{}-oauth@{}", provider.as_str(), pin.label);
+        if let Some(model) = &sess.model
+            && model.starts_with(&format!("{}-oauth@", provider.as_str()))
+            && let Some((_, id)) = model.split_once(':')
+        {
+            sess.model = Some(format!("{route}:{id}"));
+        }
+        sess.route_api_method = Some(route);
+    }
+    Ok((
+        records.into_iter().map(|record| record.account).collect(),
+        proofs,
+    ))
+}
+
 #[cfg(test)]
 #[path = "cloud_account_pins_tests.rs"]
 mod tests;

@@ -39,8 +39,8 @@ mod cloud_pins;
 use crate::auth::transfer::{self, CloudCredentialTransfer, TransferProvider};
 use crate::{session, storage};
 use cloud_pins::{
-    account_pin_proofs, capture_credentials, prepare_return_session, rebind_account_pins,
-    send_credentials, session_credentials, set_pin_proofs,
+    capture_credentials, prepare_return_session, rebind_account_pins, record_transferred_accounts,
+    return_pin_proofs, run_credentials, send_credentials, session_credentials, set_pin_proofs,
 };
 
 mod transport;
@@ -289,43 +289,6 @@ fn cloud_accounts() -> Result<Vec<CloudAccount>> {
 
 fn transferred_accounts_path(session_id: &str) -> Result<PathBuf> {
     Ok(baseline_path(session_id)?.with_extension("accounts.json"))
-}
-
-fn run_credentials(
-    provider: &str,
-    account: &str,
-    export: bool,
-    expected_pin: Option<&str>,
-) -> Result<()> {
-    let provider = provider.parse::<TransferProvider>()?;
-    let home = storage::jcode_dir()?;
-    if export {
-        let payload = match expected_pin {
-            Some(pin) => {
-                let pin = serde_json::from_str(pin).context("invalid expected account pin")?;
-                let payload = crate::auth::account_pins::export_cloud_pin(provider, &pin)?;
-                anyhow::ensure!(
-                    pin.record_id.is_some(),
-                    "cloud export requires a saved account record"
-                );
-                anyhow::ensure!(
-                    payload.label() == account,
-                    "pinned cloud account was renamed"
-                );
-                payload
-            }
-            None => transfer::export_cloud_account_at(&home, provider, Some(account))?,
-        };
-        std::io::stdout().write_all(payload.as_bytes())?;
-        std::io::stdout().flush()?;
-    } else {
-        let mut bytes = Vec::new();
-        std::io::stdin()
-            .take((transfer::MAX_TRANSFER_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        transfer::import_cloud_handoff_at(&home, provider, account, &bytes)?;
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1178,10 +1141,7 @@ pub(crate) fn run_activate(session_id: &str, epoch: u64) -> Result<()> {
             bail!("staged OAuth account does not match the session route");
         }
     }
-    storage::write_json_secret(
-        &transferred_accounts_path(session_id)?,
-        &manifest.auth_accounts,
-    )?;
+    record_transferred_accounts(&sess, &manifest.auth_accounts)?;
     install_session(&sess, &dir)?;
     storage::write_session_lease(&storage::SessionLease {
         session_id: session_id.to_string(),
@@ -1257,7 +1217,7 @@ fn export_return_archive(
         ..lease.clone()
     })?;
     let result = (|| -> Result<Vec<u8>> {
-        let sess = session::Session::load(session_id).context("load cloud return session")?;
+        let mut sess = session::Session::load(session_id).context("load cloud return session")?;
         let staging = tempfile::Builder::new()
             .prefix("jcode-cloud-export-")
             .tempdir()?;
@@ -1294,7 +1254,8 @@ fn export_return_archive(
             }
             None => None,
         };
-        let manifest = MoveManifest {
+        let (auth_accounts, auth_pin_proofs) = return_pin_proofs(&mut sess)?;
+        let mut manifest = MoveManifest {
             format_version: FORMAT_VERSION,
             session_id: session_id.to_string(),
             epoch,
@@ -1312,12 +1273,10 @@ fn export_return_archive(
                     provider: credentials.provider(),
                     label: credentials.label().to_string(),
                 }),
-            auth_pin_proofs: account_pin_proofs(&sess)?,
-            auth_accounts: match transferred_accounts_path(session_id)? {
-                path if path.exists() => read_json(&path)?,
-                _ => Vec::new(),
-            },
+            auth_pin_proofs: Vec::new(),
+            auth_accounts,
         };
+        set_pin_proofs(&mut manifest, auth_pin_proofs);
         std::fs::write(stage.join("session.json"), serde_json::to_vec(&sess)?)?;
         std::fs::write(
             stage.join("manifest.json"),
