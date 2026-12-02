@@ -13,7 +13,23 @@ async fn restored_resume_drains_completion_after_its_persistence_lock_releases()
     restored_resume_with_history_backpressure(true, true).await
 }
 
-struct ResumeCompletionProvider;
+#[tokio::test]
+async fn completion_during_restored_history_keeps_receiving_client_identity() -> Result<()> {
+    restored_resume_with_history_backpressure(false, true).await
+}
+
+fn resume_client_env() -> Vec<(String, String)> {
+    vec![
+        ("TMUX".into(), "receiving-client-pane".into()),
+        ("DISPLAY".into(), "receiving-client-display".into()),
+        ("YARAN_SESSION_ID".into(), "receiving-client-session".into()),
+    ]
+}
+
+#[derive(Clone, Default)]
+struct ResumeCompletionProvider {
+    identities: Arc<std::sync::Mutex<Vec<HashMap<String, String>>>>,
+}
 
 #[async_trait]
 impl Provider for ResumeCompletionProvider {
@@ -24,6 +40,20 @@ impl Provider for ResumeCompletionProvider {
         _: &str,
         _: Option<&str>,
     ) -> Result<EventStream> {
+        let mut command = std::process::Command::new("unused-test-command");
+        crate::hooks::apply_current_client_terminal_env(&mut command);
+        self.identities.lock().unwrap().push(
+            command
+                .get_envs()
+                .filter_map(|(key, value)| {
+                    let key = key.to_str()?;
+                    if !["TMUX", "DISPLAY", "YARAN_SESSION_ID"].contains(&key) {
+                        return None;
+                    }
+                    Some((key.to_owned(), value?.to_string_lossy().into_owned()))
+                })
+                .collect(),
+        );
         Ok(Box::pin(tokio_stream::iter([
             Ok(crate::message::StreamEvent::TextDelta(
                 "completion handled".into(),
@@ -37,7 +67,7 @@ impl Provider for ResumeCompletionProvider {
         "resume-completion-test"
     }
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(Self)
+        Arc::new(self.clone())
     }
 }
 
@@ -58,8 +88,10 @@ async fn restored_resume_with_history_backpressure(
     );
     persisted.save()?;
 
+    let completion_provider = ResumeCompletionProvider::default();
+    let early_completion = queued_completion && !recovery_turn;
     let provider: Arc<dyn Provider> = if queued_completion {
-        Arc::new(ResumeCompletionProvider)
+        Arc::new(completion_provider.clone())
     } else {
         Arc::new(MockProvider)
     };
@@ -89,7 +121,7 @@ async fn restored_resume_with_history_backpressure(
             last_seen: now,
             is_processing: false,
             current_tool_name: None,
-            terminal_env: Vec::new(),
+            terminal_env: resume_client_env(),
             disconnect_tx: mpsc::unbounded_channel().0,
         },
     )])));
@@ -168,43 +200,46 @@ async fn restored_resume_with_history_backpressure(
         let event_counter = Arc::clone(&event_counter);
         let swarm_event_tx = swarm_event_tx.clone();
         async move {
-            handle_resume_session(
-                46,
-                target_session_id.to_string(),
-                None,
-                None,
-                false,
-                None,
-                false,
-                &mut client_selfdev,
-                &mut client_session_id,
-                "conn_restore",
-                &agent,
-                &provider,
-                &mut registry,
-                &sessions,
-                &shutdown_signals,
-                &soft_interrupt_queues,
-                &client_connections,
-                &client_debug_state,
-                &swarm_members,
-                &swarms_by_id,
-                &file_touch,
-                &channel_subscriptions,
-                &channel_subscriptions_by_session,
-                &swarm_plans,
-                &swarm_coordinators,
-                &client_count,
-                &writer,
-                "test-server",
-                "🌿",
-                &client_event_tx,
-                &mcp_pool,
-                &event_history,
-                &event_counter,
-                &swarm_event_tx,
-                false,
-                false,
+            crate::hooks::with_client_terminal_env(
+                resume_client_env(),
+                handle_resume_session(
+                    46,
+                    target_session_id.to_string(),
+                    None,
+                    None,
+                    false,
+                    None,
+                    false,
+                    &mut client_selfdev,
+                    &mut client_session_id,
+                    "conn_restore",
+                    &agent,
+                    &provider,
+                    &mut registry,
+                    &sessions,
+                    &shutdown_signals,
+                    &soft_interrupt_queues,
+                    &client_connections,
+                    &client_debug_state,
+                    &swarm_members,
+                    &swarms_by_id,
+                    &file_touch,
+                    &channel_subscriptions,
+                    &channel_subscriptions_by_session,
+                    &swarm_plans,
+                    &swarm_coordinators,
+                    &client_count,
+                    &writer,
+                    "test-server",
+                    "🌿",
+                    &client_event_tx,
+                    &mcp_pool,
+                    &event_history,
+                    &event_counter,
+                    &swarm_event_tx,
+                    false,
+                    false,
+                ),
             )
             .await
         }
@@ -256,14 +291,54 @@ async fn restored_resume_with_history_backpressure(
         None
     };
     let queued = if queued_completion {
-        let queue = recovery_guard.as_ref().unwrap().soft_interrupt_queue();
-        assert!(crate::server::state::enqueue_soft_interrupt(
-            &queue,
-            "completion during restored history replay".into(),
-            Vec::new(),
-            false,
-            jcode_agent_runtime::SoftInterruptSource::BackgroundTask,
-        ));
+        let queue = if let Some(guard) = recovery_guard.as_ref() {
+            guard.soft_interrupt_queue()
+        } else {
+            restored_agent.lock().await.soft_interrupt_queue()
+        };
+        if early_completion {
+            crate::server::background_tasks::dispatch_background_task_completion(
+                &crate::bus::BackgroundTaskCompleted {
+                    task_id: "early-history-completion".into(),
+                    tool_name: "bash".into(),
+                    display_name: None,
+                    session_id: target_session_id.into(),
+                    status: crate::bus::BackgroundTaskStatus::Completed,
+                    exit_code: Some(0),
+                    output_preview: "completion during restored history replay".into(),
+                    output_file: "unused.output".into(),
+                    duration_secs: 1.0,
+                    notify: false,
+                    wake: true,
+                },
+                &sessions,
+                &soft_interrupt_queues,
+                &swarm_members,
+                &swarms_by_id,
+                &event_history,
+                &event_counter,
+                &swarm_event_tx,
+            )
+            .await;
+            wait_for_completion(&mut client_event_rx).await;
+            assert!(
+                !resume_task.is_finished(),
+                "completion must run before History releases"
+            );
+            assert_eq!(
+                *completion_provider.identities.lock().unwrap(),
+                vec![resume_client_env().into_iter().collect()],
+                "the early wake must use the receiving client's saved snapshot"
+            );
+        } else {
+            assert!(crate::server::state::enqueue_soft_interrupt(
+                &queue,
+                "completion during restored history replay".into(),
+                Vec::new(),
+                false,
+                jcode_agent_runtime::SoftInterruptSource::BackgroundTask,
+            ));
+        }
         Some(queue)
     } else {
         None
@@ -294,24 +369,9 @@ async fn restored_resume_with_history_backpressure(
         "restore resume should not emit error events: {events:?}"
     );
     if let Some(queue) = queued {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                match client_event_rx.recv().await.unwrap() {
-                    ServerEvent::Done { id: 0 } => break,
-                    ServerEvent::TurnEvent { event, .. }
-                        if matches!(*event, ServerEvent::Done { id: 0 }) =>
-                    {
-                        break;
-                    }
-                    ServerEvent::Error { message, .. } => {
-                        panic!("completion wake failed: {message}")
-                    }
-                    _ => {}
-                }
-            }
-        })
-        .await
-        .expect("restored persistence must drain its late completion without another request");
+        if !early_completion {
+            wait_for_completion(&mut client_event_rx).await;
+        }
         let agent = restored_agent.lock().await;
         assert_eq!(agent.messages().iter().flat_map(|message| message.content.iter())
             .filter(|block| matches!(block, ContentBlock::Text { text, .. } if text.contains("completion during restored history replay"))).count(), 1);
@@ -320,4 +380,25 @@ async fn restored_resume_with_history_backpressure(
 
     restore_runtime_dir(prev_runtime);
     Ok(())
+}
+
+async fn wait_for_completion(client_event_rx: &mut mpsc::UnboundedReceiver<ServerEvent>) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match client_event_rx.recv().await.unwrap() {
+                ServerEvent::Done { id: 0 } => break,
+                ServerEvent::TurnEvent { event, .. }
+                    if matches!(*event, ServerEvent::Done { id: 0 }) =>
+                {
+                    break;
+                }
+                ServerEvent::Error { message, .. } => {
+                    panic!("completion wake failed: {message}")
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("completion must drain without another client request");
 }

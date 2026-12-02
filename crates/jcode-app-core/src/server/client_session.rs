@@ -1628,6 +1628,9 @@ pub(super) async fn handle_resume_session(
     // every observer's runtime beneath its still-old session ID.
     let source_agent = agent;
     let restored_registry = Registry::new(Arc::clone(provider)).await;
+    if let Some(client_env) = crate::hooks::current_client_terminal_env() {
+        restored_registry.set_client_terminal_env(client_env);
+    }
     let mut detached = Agent::new(provider.fork(), restored_registry.clone());
     if let Ok(source) = source_agent.try_lock() {
         detached.set_debug(source.is_debug());
