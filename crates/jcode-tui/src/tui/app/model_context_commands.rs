@@ -403,10 +403,10 @@ impl App {
                 self.provider.name(),
                 self.session.provider_key.as_deref(),
             );
-        if let Some((method, label)) =
-            crate::provider::account_routes::observed_oauth_account_route(self.provider.as_ref())
-        {
-            self.session.route_api_method = Some(format!("{method}@{label}"));
+        if let Some(route) = crate::provider::account_routes::selected_native_credential_route(
+            self.provider.as_ref(),
+        ) {
+            self.session.route_api_method = Some(route);
         } else if self
             .session
             .route_api_method

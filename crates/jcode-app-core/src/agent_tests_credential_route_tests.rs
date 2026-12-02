@@ -314,14 +314,17 @@ fn identity_pin_agent_preserves_api_billing_and_clears_stale_generic_oauth() {
     agent.set_model("gpt-future-identity").unwrap();
     assert_eq!(
         agent.session.route_api_method.as_deref(),
-        Some("openai-api")
+        Some("openai-api-key")
     );
     agent.ensure_session_lease().unwrap();
     assert_eq!(agent.session.account_pins["openai"], pin);
     for stale in ["openai-oauth", "openai-oauth@removed"] {
         agent.session.route_api_method = Some(stale.into());
         agent.set_model("gpt-future-identity").unwrap();
-        assert!(agent.session.route_api_method.is_none());
+        assert_eq!(
+            agent.session.route_api_method.as_deref(),
+            Some("openai-api-key")
+        );
     }
     agent.session.route_api_method = Some("openai-oauth".into());
     agent.sync_bound_account_route();

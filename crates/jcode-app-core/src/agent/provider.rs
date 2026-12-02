@@ -17,6 +17,24 @@ impl Agent {
         Arc::clone(&self.provider)
     }
 
+    pub(crate) fn inherit_account_pins(
+        &mut self,
+        pins: &std::collections::BTreeMap<String, jcode_provider_core::AccountPin>,
+    ) -> Result<()> {
+        for kind in jcode_provider_core::AccountProviderKind::ALL {
+            if !pins.contains_key(kind.key()) && self.provider.account_pin(kind).is_some() {
+                self.provider.set_account_pin(kind, None)?;
+            }
+        }
+        self.session.account_pins = pins.clone();
+        crate::provider::account_routes::retain_session_account_pins(
+            self.provider.as_ref(),
+            &self.session,
+            None,
+        );
+        Ok(())
+    }
+
     pub fn available_models(&self) -> Vec<&'static str> {
         self.provider.available_models()
     }
@@ -420,10 +438,10 @@ impl Agent {
                 self.provider.name(),
                 self.session.provider_key.as_deref(),
             );
-        if let Some((method, label)) =
-            crate::provider::account_routes::observed_oauth_account_route(self.provider.as_ref())
-        {
-            self.session.route_api_method = Some(format!("{method}@{label}"));
+        if let Some(route) = crate::provider::account_routes::selected_native_credential_route(
+            self.provider.as_ref(),
+        ) {
+            self.session.route_api_method = Some(route);
         } else if self
             .session
             .route_api_method

@@ -33,6 +33,26 @@ fn snapshot() -> AccountWindowSnapshot {
         ]),
     }
 }
+
+#[test]
+fn remote_account_metadata_refreshes_on_existing_usage_and_idle_events() {
+    let _home = TestHome::new();
+    let mut app = crate::tui::app::tests::create_test_app();
+    app.is_remote = true;
+    app.remote_session_id = Some("host-window".into());
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        let peer = remote.take_dummy_peer().unwrap();
+        let (reader, _writer) = peer.into_split();
+        let mut reader = tokio::io::BufReader::new(reader);
+        for event in [ServerEvent::AccountUsage { id: 1, anthropic: vec![], openai: vec![] }, ServerEvent::Done { id: 2 }] {
+            app.handle_server_event(event, &mut remote);
+            let mut line = String::new();
+            tokio::time::timeout(std::time::Duration::from_secs(1), reader.read_line(&mut line)).await.unwrap().unwrap();
+            assert!(matches!(serde_json::from_str::<Request>(&line).unwrap(), Request::RuntimeCommand { command, args, .. } if command=="ssh_account" && args==["window"]));
+        }
+    });
+}
 #[test]
 fn remote_window_metadata_is_host_only_guarded_and_never_a_turn_terminal() {
     let _home = TestHome::new();
@@ -62,6 +82,9 @@ fn remote_window_metadata_is_host_only_guarded_and_never_a_turn_terminal() {
         app.is_processing = true;
         app.current_message_id = Some(777);
         app.input = "keep draft".into();
+        app.idle_hibernation.frame = Some(ratatui::buffer::Buffer::empty(
+            ratatui::layout::Rect::new(0, 0, 40, 4),
+        ));
         app.inline_interactive_state = Some(crate::tui::InlineInteractiveState {
             kind: crate::tui::PickerKind::Account,
             entries: ["host-current", "host-default"]
@@ -173,6 +196,10 @@ fn remote_window_metadata_is_host_only_guarded_and_never_a_turn_terminal() {
             assert!(app.is_processing);
             assert_eq!(app.current_message_id, Some(777));
             assert_eq!(app.input, "keep draft");
+            assert!(
+                app.idle_hibernation.frame.is_some(),
+                "account metadata must not wake idle UI"
+            );
             if matches!(control, "valid" | "superseded") {
                 let state = app.window_account_state(Kind::OpenAi).unwrap();
                 assert_eq!(state.default_label.as_deref(), Some("host-default"));

@@ -291,7 +291,7 @@ pub(super) async fn handle_set_model(
     agent: &Arc<Mutex<Agent>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
-    let captured = captured_routes::capture_model(&model);
+    let captured = captured_routes::capture_model(&model, None);
     if let Ok(mut agent_guard) = agent.try_lock() {
         apply_set_model(id, model, captured, &mut agent_guard, client_event_tx);
     } else {

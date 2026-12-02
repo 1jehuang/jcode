@@ -65,6 +65,11 @@ fn staged_completed_login_follows_default_or_approved_source_without_mutating_ol
             jcode_provider_core::AccountScope::Default
         );
         assert!(staged.oauth_account_pin().is_none());
+        assert_eq!(
+            jcode_base::provider::account_routes::selected_native_credential_route(staged.as_ref())
+                .as_deref(),
+            Some("claude-oauth")
+        );
         assert_eq!(provider.oauth_account_pin(), old_pin);
         assert_eq!(
             auth::claude::get_active_account_override(),

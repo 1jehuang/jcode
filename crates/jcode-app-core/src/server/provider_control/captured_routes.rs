@@ -26,6 +26,7 @@ pub(in crate::server) fn capture_account(
 
 pub(in crate::server) fn capture_model(
     model: &str,
+    inherited: Option<&std::collections::BTreeMap<String, AccountPin>>,
 ) -> anyhow::Result<Option<(RouteSelection, AccountPin)>> {
     let Some((method, model)) = model.trim().split_once(':') else {
         return Ok(None);
@@ -52,8 +53,11 @@ pub(in crate::server) fn capture_model(
         .into(),
         detail: String::new(),
     };
-    let pin = capture_account(&selection)?
-        .ok_or_else(|| anyhow::anyhow!("Invalid saved account selector"))?;
+    let pin = match inherited.and_then(|pins| pins.get(kind.key())) {
+        Some(pin) if pin.label == label => pin.clone(),
+        _ => capture_account(&selection)?
+            .ok_or_else(|| anyhow::anyhow!("Invalid saved account selector"))?,
+    };
     Ok(Some((selection, pin)))
 }
 

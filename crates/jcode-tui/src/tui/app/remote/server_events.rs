@@ -156,6 +156,33 @@ fn handle_server_event_inner(
     event: ServerEvent,
     remote: &mut impl RemoteEventState,
 ) -> bool {
+    if let ServerEvent::RuntimeCommandResult {
+        id, command, data, ..
+    } = &event
+        && command == "ssh_account"
+        && data["operation"] == "window"
+    {
+        let owned = remote.is_window_accounts_request(*id);
+        remote.finish_runtime_command(*id);
+        return owned && app.apply_window_accounts(*id, Some(data));
+    }
+    let window_accounts_request = match &event {
+        ServerEvent::RuntimeCommandResult { id, .. } | ServerEvent::Error { id, .. }
+            if remote.is_window_accounts_request(*id) =>
+        {
+            Some(*id)
+        }
+        _ => None,
+    };
+    if let Some(id) = window_accounts_request {
+        remote.finish_runtime_command(id);
+        let data = match &event {
+            ServerEvent::RuntimeCommandResult { data, .. } => Some(data),
+            _ => None,
+        };
+        return app.apply_window_accounts(id, data);
+    }
+
     // Pure presence/catalog/telemetry traffic must not defeat a 30-minute idle
     // period. Every other event may mutate the transcript or start active work.
     if !matches!(
@@ -196,33 +223,6 @@ fn handle_server_event_inner(
             "Reset result is unchanged, but the daemon usage cache could not be refreshed: {message}. Reconnect to refresh daemon state."
         )));
         return true;
-    }
-
-    if let ServerEvent::RuntimeCommandResult {
-        id, command, data, ..
-    } = &event
-        && command == "ssh_account"
-        && data["operation"] == "window"
-    {
-        let owned = remote.is_window_accounts_request(*id);
-        remote.finish_runtime_command(*id);
-        return owned && app.apply_window_accounts(*id, Some(data));
-    }
-    let window_accounts_request = match &event {
-        ServerEvent::RuntimeCommandResult { id, .. } | ServerEvent::Error { id, .. }
-            if remote.is_window_accounts_request(*id) =>
-        {
-            Some(*id)
-        }
-        _ => None,
-    };
-    if let Some(id) = window_accounts_request {
-        remote.finish_runtime_command(id);
-        let data = match &event {
-            ServerEvent::RuntimeCommandResult { data, .. } => Some(data),
-            _ => None,
-        };
-        return app.apply_window_accounts(id, data);
     }
 
     // Control failures use the shared Error wire shape, but must not end an

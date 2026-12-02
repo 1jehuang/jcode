@@ -8,7 +8,7 @@ pub struct AccountWindowState {
     pub default_label: Option<String>,
 }
 
-/// Host metadata only: no credential, email, or conversation content.
+/// Host account metadata, without credential tokens or conversation content.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AccountWindowSnapshot {
     pub session_id: String,
@@ -132,6 +132,24 @@ pub fn observed_oauth_account_route(provider: &dyn Provider) -> Option<(&'static
         _ => return None,
     };
     Some((method, provider.oauth_account_label()?))
+}
+
+/// A default follower retains explicit billing without acquiring an account pin.
+pub fn selected_native_credential_route(provider: &dyn Provider) -> Option<String> {
+    use jcode_provider_core::{AccountProviderKind as Kind, CredentialMode};
+    if let Some((method, label)) = observed_oauth_account_route(provider) {
+        return Some(format!("{method}@{label}"));
+    }
+    let kind = Kind::from_key(provider.name())?;
+    Some(match provider.credential_mode() {
+        CredentialMode::OAuth => format!("{}-oauth", kind.key()),
+        CredentialMode::ApiKey => match kind {
+            Kind::Claude => "anthropic-api-key",
+            Kind::OpenAi => "openai-api-key",
+        }
+        .into(),
+        CredentialMode::Auto => return None,
+    })
 }
 
 /// Capture identity only after an explicit route selection has succeeded.

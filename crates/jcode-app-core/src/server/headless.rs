@@ -49,6 +49,7 @@ pub(super) async fn create_headless_session(
     provider_key_override: Option<String>,
     route_api_method_override: Option<String>,
     effort_override: Option<String>,
+    account_pins: Option<std::collections::BTreeMap<String, jcode_provider_core::AccountPin>>,
     mcp_pool: Option<Arc<crate::mcp::SharedMcpPool>>,
     report_back_to_session_id: Option<String>,
     memory_scope: HeadlessMemoryScope,
@@ -68,6 +69,33 @@ pub(super) async fn create_headless_session(
         None
     };
 
+    let model_request = model_override.as_deref().map(|model| {
+        crate::provider::MultiProvider::model_switch_request_for_session_route(
+            model,
+            provider_key_override.as_deref(),
+            route_api_method_override.as_deref(),
+        )
+    });
+    let captured = model_request
+        .as_deref()
+        .map(|model| {
+            super::provider_control::captured_routes::capture_model(model, account_pins.as_ref())
+        })
+        .transpose()?
+        .flatten();
+    let protected_account = captured.is_some()
+        || model_request.as_deref().is_some_and(|request| {
+            request
+                .split_once(':')
+                .and_then(|(method, _)| {
+                    crate::provider::account_routes::oauth_account_family(method)
+                })
+                .is_some_and(|kind| {
+                    account_pins
+                        .as_ref()
+                        .is_some_and(|pins| pins.contains_key(kind.key()))
+                })
+        });
     let provider = provider_template.fork();
     let registry = Registry::new(provider.clone()).await;
 
@@ -97,6 +125,9 @@ pub(super) async fn create_headless_session(
         working_dir_string.as_deref(),
         report_back_to_session_id.clone(),
     );
+    if let Some(pins) = &account_pins {
+        new_agent.inherit_account_pins(pins)?;
+    }
     new_agent.set_memory_enabled(memory_enabled);
     // Inline swarm mode renders a live gallery of worker viewports in the
     // coordinator TUI; enable the per-agent output tap so this worker streams a
@@ -117,18 +148,22 @@ pub(super) async fn create_headless_session(
         // route (e.g. claude-api vs claude-oauth, or an openai-compatible
         // profile) so the spawned headless agent reconstructs the exact
         // provider/auth the coordinator was using instead of a config default.
-        let model_request = crate::provider::MultiProvider::model_switch_request_for_session_route(
-            &model,
-            provider_key_override.as_deref(),
-            route_api_method_override.as_deref(),
-        );
+        let model_request = model_request.expect("model override built a switch request");
         // A worker that silently runs a model other than the requested one burns
         // the wrong quota and produces results the caller attributes to the wrong
         // model, with only a log line to explain it (#512, #514, #519). So check
         // the *outcome*, not whether `set_model` returned Ok: a provider that
         // cannot switch is fine as long as it already serves the requested model,
         // and a switch that "succeeds" onto a different model is not.
-        let mut switch_error = new_agent.set_model(&model_request).err();
+        let mut switch_error = super::provider_control::captured_routes::apply_model(
+            &mut new_agent,
+            &model_request,
+            captured,
+        )
+        .err();
+        if protected_account && let Some(error) = &switch_error {
+            anyhow::bail!("Cannot spawn session on its saved account: {error:#}");
+        }
         // The inherited route can name a credential this process no longer
         // has (the coordinator's session predates a credential-type change).
         // Keep the requested model on the credential that does exist instead
