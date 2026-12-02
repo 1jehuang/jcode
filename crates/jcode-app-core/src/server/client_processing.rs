@@ -775,6 +775,7 @@ pub(super) fn queue_soft_interrupt(
     let queued =
         session_control.queue_soft_interrupt_with_id(content, images, urgent, source, client_id);
     let event = if queued {
+        crate::wait_registry::notify_user_input(&session_control.session_id);
         ServerEvent::Ack { id }
     } else {
         ServerEvent::Error {
