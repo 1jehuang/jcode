@@ -39,8 +39,12 @@ impl OpenAIProvider {
             );
         }
 
-        let access_token =
-            openai_access_token(self.refresh_account_label(), &self.credentials).await?;
+        let access_token = openai_access_token(
+            self.credential_mode_snapshot(),
+            self.refresh_account_label(),
+            &self.credentials,
+        )
+        .await?;
         let creds = self.credentials.read().await;
         anyhow::ensure!(
             access_token == creds.access_token,

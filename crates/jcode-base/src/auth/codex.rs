@@ -295,16 +295,17 @@ pub fn upsert_account(mut account: OpenAiAccount) -> Result<String> {
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
     let mut auth = load_auth_file()?;
-    if account.record_id.is_none() {
-        account.record_id = auth
-            .openai_accounts
-            .iter()
-            .find(|stored| {
-                !account.refresh_token.is_empty() && stored.refresh_token == account.refresh_token
-            })
-            .and_then(|stored| stored.record_id.clone())
-            .or_else(|| Some(uuid::Uuid::new_v4().to_string()));
-    }
+    account.record_id = auth
+        .openai_accounts
+        .iter()
+        .find(|stored| {
+            stored.label == account.label
+                && ((account.record_id.is_some() && stored.record_id == account.record_id)
+                    || (!account.refresh_token.is_empty()
+                        && stored.refresh_token == account.refresh_token))
+        })
+        .and_then(|stored| stored.record_id.clone())
+        .or_else(|| Some(uuid::Uuid::new_v4().to_string()));
     let label = crate::auth::account_store::upsert_account(
         ACCOUNT_LABEL_PREFIX,
         &mut auth.openai_accounts,

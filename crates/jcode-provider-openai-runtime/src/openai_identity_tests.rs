@@ -37,9 +37,13 @@ async fn workspace_identity_pin_keeps_its_bearer_and_header_after_relabel_and_ro
         session.oauth_account_label().as_deref(),
         Some("openai-panda")
     );
-    let bearer = openai_access_token(session.oauth_account_pin(), &session.credentials)
-        .await
-        .unwrap();
+    let bearer = openai_access_token(
+        session.credential_mode_snapshot(),
+        session.oauth_account_pin(),
+        &session.credentials,
+    )
+    .await
+    .unwrap();
     let credentials = session.credentials.read().await;
     let request = crate::openai_stream_runtime::response_http_request(
         &Client::new(),
@@ -69,9 +73,13 @@ async fn workspace_identity_pin_keeps_its_bearer_and_header_after_relabel_and_ro
     codex::remove_account("openai-panda").unwrap();
     save("openai-panda", "replacement", "other-workspace");
     assert!(
-        openai_access_token(session.oauth_account_pin(), &session.credentials)
-            .await
-            .is_err()
+        openai_access_token(
+            session.credential_mode_snapshot(),
+            session.oauth_account_pin(),
+            &session.credentials
+        )
+        .await
+        .is_err()
     );
     let _key = EnvGuard::set("OPENAI_API_KEY", "fixture-platform-key");
     session
@@ -117,9 +125,13 @@ async fn unknown_identity_binding_survives_token_rotation_and_rejects_reused_lab
     assert_eq!(token(&session).await, "rotated-unknown");
     save(&label, "unrelated-login", "other-workspace");
     assert!(
-        openai_access_token(session.oauth_account_pin(), &session.credentials)
-            .await
-            .is_err()
+        openai_access_token(
+            session.credential_mode_snapshot(),
+            session.oauth_account_pin(),
+            &session.credentials
+        )
+        .await
+        .is_err()
     );
 }
 

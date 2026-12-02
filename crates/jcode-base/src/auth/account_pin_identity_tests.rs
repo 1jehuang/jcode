@@ -307,3 +307,62 @@ fn claude_record_refresh_rename_and_recordless_email_pins_keep_their_lineage() {
     );
     assert_eq!(resolve_claude(&pin).unwrap(), "claude-panda");
 }
+
+#[test]
+fn new_openai_rows_do_not_copy_another_rows_record_id() {
+    let _home = TestHome::new();
+    let first = openai_account("first", "shared-workspace");
+    let pin = openai_pin(&first).unwrap();
+    let mut account = codex::load_auth_file().unwrap().openai_accounts.remove(0);
+    account.record_id = None;
+    account.access_token = "same-login-new-access".into();
+    codex::upsert_account(account.clone()).unwrap();
+    assert_eq!(openai_pin(&first).unwrap().record_id, pin.record_id);
+    for copied_id in [false, true] {
+        let mut duplicate = account.clone();
+        duplicate.label = format!("new-row-{copied_id}");
+        duplicate.record_id = copied_id.then(|| pin.record_id.clone()).flatten();
+        let second = codex::upsert_account(duplicate).unwrap();
+        let second_pin = openai_pin(&second).unwrap();
+        assert_ne!(second_pin.record_id, pin.record_id);
+        assert_eq!(resolve_openai(&pin).unwrap(), first);
+        assert_eq!(resolve_openai(&second_pin).unwrap(), second);
+        let mut copied_back = account.clone();
+        copied_back.label = second.clone();
+        copied_back.record_id = pin.record_id.clone();
+        codex::upsert_account(copied_back).unwrap();
+        assert_eq!(openai_pin(&second).unwrap().record_id, second_pin.record_id);
+        assert_eq!(resolve_openai(&pin).unwrap(), first);
+    }
+}
+
+#[test]
+fn new_claude_rows_do_not_copy_another_rows_record_id() {
+    let _home = TestHome::new();
+    let first = claude::upsert_account(claude_account("first", "shared-refresh")).unwrap();
+    let pin = claude_pin(&first).unwrap();
+    let mut account = claude::load_auth_file()
+        .unwrap()
+        .anthropic_accounts
+        .remove(0);
+    account.record_id = None;
+    account.access = "same-login-new-access".into();
+    claude::upsert_account(account.clone()).unwrap();
+    assert_eq!(claude_pin(&first).unwrap().record_id, pin.record_id);
+    for copied_id in [false, true] {
+        let mut duplicate = account.clone();
+        duplicate.label = format!("new-row-{copied_id}");
+        duplicate.record_id = copied_id.then(|| pin.record_id.clone()).flatten();
+        let second = claude::upsert_account(duplicate).unwrap();
+        let second_pin = claude_pin(&second).unwrap();
+        assert_ne!(second_pin.record_id, pin.record_id);
+        assert_eq!(resolve_claude(&pin).unwrap(), first);
+        assert_eq!(resolve_claude(&second_pin).unwrap(), second);
+        let mut copied_back = account.clone();
+        copied_back.label = second.clone();
+        copied_back.record_id = pin.record_id.clone();
+        claude::upsert_account(copied_back).unwrap();
+        assert_eq!(claude_pin(&second).unwrap().record_id, second_pin.record_id);
+        assert_eq!(resolve_claude(&pin).unwrap(), first);
+    }
+}

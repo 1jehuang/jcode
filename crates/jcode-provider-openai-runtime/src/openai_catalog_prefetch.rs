@@ -22,8 +22,12 @@ impl OpenAIProvider {
             )
         };
         let catalog = if is_chatgpt_mode {
-            let access_token =
-                openai_access_token(self.refresh_account_label(), &self.credentials).await?;
+            let access_token = openai_access_token(
+                self.credential_mode_snapshot(),
+                self.refresh_account_label(),
+                &self.credentials,
+            )
+            .await?;
             match jcode_base::provider::fetch_openai_model_catalog(&access_token).await {
                 Ok(catalog) => catalog,
                 // The server can reject a token that still looks fresh by its
@@ -45,6 +49,7 @@ impl OpenAIProvider {
                     );
                     let refreshed =
                         super::super::openai_stream_runtime::force_refresh_openai_token(
+                            self.credential_mode_snapshot(),
                             &self.credentials,
                             &refresh_token,
                             account_label.clone(),
