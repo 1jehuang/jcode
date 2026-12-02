@@ -1,6 +1,7 @@
 use super::*;
 
 #[cfg(test)]
+#[path = "reload/tests.rs"]
 mod tests;
 
 impl BackgroundTaskManager {
@@ -42,6 +43,8 @@ impl BackgroundTaskManager {
                 )),
             }
 
+            // An aborted async owner may still have a blocking publication in flight.
+            let status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
             let (notify_flag, wake_flag) = *task.delivery_flags.borrow();
             let prior_status = self.read_status_file(&task.status_path).await;
             // If the task won the race and finished naturally, keep its real
@@ -86,8 +89,12 @@ impl BackgroundTaskManager {
                 &mut final_status,
                 terminal_event_record(BackgroundTaskStatus::Failed, None, Some(&error)),
             );
-            self.write_status_file(&task.status_path, &final_status)
-                .await;
+            Self::write_status_file(
+                &task.status_path,
+                &final_status,
+                Some(Arc::clone(&status_guard)),
+            )
+            .await;
             if notify_flag || wake_flag {
                 pending_completions.push(BackgroundTaskCompleted {
                     task_id: final_status.task_id.clone(),
