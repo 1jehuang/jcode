@@ -1,5 +1,3 @@
-use super::*;
-
 /// Keep remote diagnostics literal so Markdown cannot fold their newlines.
 pub(super) fn cloud_failure_details(stderr: &str) -> String {
     stderr

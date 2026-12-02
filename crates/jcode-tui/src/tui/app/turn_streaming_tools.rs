@@ -4,7 +4,7 @@ use super::*;
 /// the most recently started call, preserving the legacy sequential behavior.
 #[derive(Default)]
 pub(super) struct PendingStreamingTools {
-    calls: Vec<(ToolCall, String)>,
+    pub(super) calls: Vec<(ToolCall, String)>,
 }
 
 impl PendingStreamingTools {
