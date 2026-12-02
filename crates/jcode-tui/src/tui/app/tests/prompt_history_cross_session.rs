@@ -341,3 +341,51 @@ fn history_search_attachment_cancel_and_unmatched_enter_restore_complete_draft()
         );
     }
 }
+
+#[test]
+fn history_search_reload_preserves_original_attachment_draft() {
+    with_temp_jcode_home(|| {
+        for query in ["", "saved", "zzzz-no-match"] {
+            let mut app = create_test_app();
+            app.persisted_prompt_history = Some(vec!["saved prompt with literal [image 1]".into()]);
+            app.input = "draft 🦀 [image 1] ".into();
+            app.cursor_pos = app.input.len();
+            super::input_images::attach_image(&mut app, "image/png".into(), "aGVsbG8=".into());
+            super::input::handle_text_paste(&mut app, "one\ntwo\nthree\nfour\nfive\nsix".into());
+            app.cursor_pos = "draft 🦀".len();
+            let original = app.input_draft_snapshot();
+            app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL)
+                .unwrap();
+            for ch in query.chars() {
+                app.handle_key(KeyCode::Char(ch), KeyModifiers::NONE)
+                    .unwrap();
+            }
+            assert!(app.pending_images.is_empty());
+            assert!(app.pasted_contents.is_empty());
+            app.save_input_for_reload("history-search-original-draft");
+            assert!(app.prompt_history_search.is_some());
+            app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+            assert_eq!(
+                app.input_draft_snapshot(),
+                original,
+                "saving must preserve the search draft"
+            );
+            let restored = App::restore_input_for_reload("history-search-original-draft").unwrap();
+            let mut next = create_test_app();
+            next.apply_restored_reload_input(restored);
+            assert_eq!(
+                next.input_draft_snapshot(),
+                original,
+                "reload lost the original Ctrl+R draft or attachment bindings for query {query:?}"
+            );
+            let mut expected = create_test_app();
+            expected.restore_input_draft(original.clone());
+            let prepared = super::input::take_prepared_input(&mut next);
+            let expected = super::input::take_prepared_input(&mut expected);
+            assert_eq!(prepared.raw_input, expected.raw_input);
+            assert_eq!(prepared.images, expected.images);
+            assert_eq!(prepared.pasted_contents, expected.pasted_contents);
+            assert_eq!(prepared.routing_input(), expected.routing_input());
+        }
+    });
+}

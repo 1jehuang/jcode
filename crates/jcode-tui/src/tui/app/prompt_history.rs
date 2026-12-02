@@ -37,7 +37,7 @@ pub(crate) struct PromptHistorySearchState {
     /// shown for an empty query).
     pub(crate) matches: Vec<String>,
     /// Complete composer draft restored on cancel or Enter without a match.
-    original_draft: super::input_images::InputUndoSnapshot,
+    pub(super) original_draft: super::input_images::InputUndoSnapshot,
 }
 
 pub(crate) fn history_file_path() -> Option<PathBuf> {
