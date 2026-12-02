@@ -672,10 +672,11 @@ impl Provider for ClaudeCodeProvider {
         let messages = messages.to_vec();
         let tools = tools.to_vec();
         let resume = resume_session_id.map(str::to_string);
-        tokio::spawn(async move {
+        // The turn may start the child, which must get the requesting client's lane env.
+        tokio::spawn(jcode_base::hooks::inherit_client_terminal_env(async move {
             this.run_turn(messages, tools, cwd, resume, append_system_prompt, tx)
                 .await;
-        });
+        }));
         Ok(Box::pin(ReceiverStream::new(rx)))
     }
 

@@ -30,7 +30,8 @@ argv = sys.argv[1:]
 log_path = os.environ.get("FAKE_CLAUDE_LOG")
 if log_path:
     with open(log_path, "a") as f:
-        f.write(json.dumps({"argv": argv, "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"), "cwd": os.getcwd()}) + "\n")
+        f.write(json.dumps({"argv": argv, "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"), "cwd": os.getcwd(),
+                            "lane": {k: os.environ.get(k) for k in ("AM_ME", "YARAN_HOME")}}) + "\n")
 
 if "-p" in argv:
     # One-shot mode (`complete_simple`): prompt on stdin, JSON result on stdout.
