@@ -1,0 +1,927 @@
+//! Authenticated multi-tenant HTTP gateway for Serverless Jcode.
+//!
+//! Verifies `X-Jcode-Tenant-Grant` on every request, constructs a scoped
+//! [`TenantContext`] + [`TenantStore`], and serves strictly tenant-isolated
+//! session state (`/v1/sessions/<id>`) plus `/health`.
+
+use crate::auth_proxy::{GRANT_HEADER, TenantGrantSigner};
+use crate::{SecretString, TenantContext, TenantId};
+use anyhow::Result;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+
+mod metrics;
+mod turns;
+pub use metrics::{
+    ConnectedClientSnapshot, GatewayStatusSnapshot, HostResources, MemoryProfile, ReloadHandler,
+    ReloadRequest, TurnCheckpoint, TurnSnapshot, VaultTenantSummary, WorkerSnapshot,
+};
+use metrics::{GatewayMetrics, now_unix_s};
+use turns::handle_live_turn;
+
+pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
+pub const WORKDIR_HEADER: &str = "x-jcode-workdir";
+pub const ADMIN_TOKEN_HEADER: &str = "x-jcode-admin-token";
+pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+const MAX_HEADER_LINES: usize = 64;
+const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_TURNS_PER_MINUTE: usize = 60;
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+pub const CAPABILITIES_HEADER: &str = "x-jcode-capabilities";
+
+pub const CAP_TURNS_V1: &str = "turns.v1";
+pub const CAP_EXEC_WORKER_V1: &str = "exec_worker.v1";
+pub const CAP_OUTPUT_CHUNK_V1: &str = "output_chunk.v1";
+pub const CAP_PROBE_ENV_V1: &str = "probe_env.v1";
+pub const CAP_RUN_HOOK_V1: &str = "run_hook.v1";
+
+pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
+    CAP_TURNS_V1,
+    CAP_EXEC_WORKER_V1,
+    CAP_OUTPUT_CHUNK_V1,
+    CAP_PROBE_ENV_V1,
+    CAP_RUN_HOOK_V1,
+];
+
+/// Verify that a client advertising `X-Jcode-Capabilities` supports all
+/// `required` capabilities. Clients that do not send the header are treated as
+/// unspecified (legacy/curl) so basic tooling keeps working.
+pub fn check_capabilities(
+    header: Option<&str>,
+    required: &[&str],
+) -> std::result::Result<(), Vec<String>> {
+    let Some(raw) = header else {
+        return Ok(());
+    };
+    let offered: HashSet<&str> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let missing: Vec<String> = required
+        .iter()
+        .filter(|req| !offered.contains(**req))
+        .map(|s| (*s).to_string())
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(missing)
+    }
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct TurnRequest {
+    pub prompt: String,
+    #[serde(default = "default_provider")]
+    pub provider: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct TurnResult {
+    pub response: String,
+}
+
+pub type TurnExecutor = Arc<
+    dyn Fn(
+            TenantContext,
+            String,
+            TurnRequest,
+        ) -> Pin<Box<dyn Future<Output = Result<TurnResult>> + Send>>
+        + Send
+        + Sync,
+>;
+
+pub type WorkerAttachHandler = Arc<
+    dyn Fn(
+            TenantContext,
+            String,
+            TcpStream,
+            Option<String>,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
+
+pub type AccountVerifier =
+    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<TenantId>> + Send>> + Send + Sync>;
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct AuthExchangeRequest {
+    pub account_token: String,
+    #[serde(default = "default_provider")]
+    pub provider: String,
+    /// Optional BYOK provider credentials imported from the user's local/cloud auth
+    /// into the out-of-process AuthProxy vault. Never persisted in the gateway.
+    #[serde(default)]
+    pub credentials: HashMap<String, String>,
+}
+
+#[derive(Clone, Default)]
+pub struct GatewayHandlers {
+    pub turn_executor: Option<TurnExecutor>,
+    pub worker_attach: Option<WorkerAttachHandler>,
+    /// Verifies a Jcode account token and returns the canonical `TenantId` for `POST /v1/auth/exchange`.
+    pub account_verifier: Option<AccountVerifier>,
+    /// Triggered by authenticated `POST /v1/admin/reload` (e.g. from a GitHub Release webhook).
+    pub reload_handler: Option<ReloadHandler>,
+    /// When set, `GET /v1/admin/status` and `POST /v1/admin/reload` require `X-Jcode-Admin-Token` matching this secret.
+    pub admin_token: Option<SecretString>,
+    /// Optional override for per-tenant turns/minute rate limit (defaults to 60).
+    pub max_turns_per_minute: Option<usize>,
+}
+
+/// Scan `storage_root` for any `sessions/*.checkpoint.json` files left `in_flight`
+/// from an interrupted reload or crash.
+pub fn scan_inflight_checkpoints(storage_root: &std::path::Path) -> Vec<TurnCheckpoint> {
+    let mut found = Vec::new();
+    let tenants_dir = storage_root.join("tenants");
+    let Ok(tenants) = std::fs::read_dir(&tenants_dir) else {
+        return found;
+    };
+    for entry in tenants.flatten() {
+        let sessions_dir = entry.path().join("sessions");
+        let Ok(files) = std::fs::read_dir(&sessions_dir) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let name = file.file_name();
+            if !name.to_string_lossy().ends_with(".checkpoint.json") {
+                continue;
+            }
+            if let Ok(raw) = std::fs::read(file.path())
+                && let Ok(cp) = serde_json::from_slice::<TurnCheckpoint>(&raw)
+                && cp.in_flight
+            {
+                found.push(cp);
+            }
+        }
+    }
+    found
+}
+
+pub struct ServerlessGateway {
+    addr: SocketAddr,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl ServerlessGateway {
+    pub async fn start(
+        bind_addr: SocketAddr,
+        storage_root: PathBuf,
+        proxy_endpoint: String,
+        signer: TenantGrantSigner,
+    ) -> Result<Self> {
+        Self::start_with_handlers(
+            bind_addr,
+            storage_root,
+            proxy_endpoint,
+            signer,
+            GatewayHandlers::default(),
+        )
+        .await
+    }
+
+    pub async fn start_with_handlers(
+        bind_addr: SocketAddr,
+        storage_root: PathBuf,
+        proxy_endpoint: String,
+        signer: TenantGrantSigner,
+        handlers: GatewayHandlers,
+    ) -> Result<Self> {
+        let listener = TcpListener::bind(bind_addr).await?;
+        let addr = listener.local_addr()?;
+        let recovered = scan_inflight_checkpoints(&storage_root);
+        let mut initial_metrics = GatewayMetrics::new(proxy_endpoint.clone(), storage_root.clone());
+        initial_metrics.resumed_on_boot = recovered.len();
+        let metrics = Arc::new(StdMutex::new(initial_metrics));
+
+        // Like local Jcode reload, automatically resume any in-flight turns left
+        // behind by the previous binary generation.
+        if !recovered.is_empty()
+            && let Some(executor) = handlers.turn_executor.clone()
+        {
+            let storage_root_bg = storage_root.clone();
+            let proxy_endpoint_bg = proxy_endpoint.clone();
+            let signer_bg = signer.clone();
+            tokio::spawn(async move {
+                for cp in recovered {
+                    let tid = match TenantId::remote(&cp.tenant_id) {
+                        Ok(tid) => tid,
+                        Err(error) => {
+                            eprintln!("gateway checkpoint tenant invalid: {error:#}");
+                            continue;
+                        }
+                    };
+                    let grant = signer_bg.issue(&tid, &cp.provider, 300);
+                    let ctx = match TenantContext::remote(
+                        tid,
+                        &storage_root_bg,
+                        proxy_endpoint_bg.clone(),
+                        grant,
+                    ) {
+                        Ok(ctx) => ctx,
+                        Err(error) => {
+                            eprintln!("gateway checkpoint store unavailable: {error:#}");
+                            continue;
+                        }
+                    };
+                    if let Err(error) = turns::resume_checkpoint(ctx, cp, &executor).await {
+                        eprintln!("gateway checkpoint recovery failed: {error:#}");
+                    }
+                }
+            });
+        }
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let storage_root = storage_root.clone();
+                let proxy_endpoint = proxy_endpoint.clone();
+                let signer = signer.clone();
+                let handlers = handlers.clone();
+                let metrics = Arc::clone(&metrics);
+                tokio::spawn(async move {
+                    if let Err(error) = handle_request(
+                        stream,
+                        storage_root,
+                        proxy_endpoint,
+                        signer,
+                        handlers,
+                        metrics,
+                    )
+                    .await
+                    {
+                        eprintln!("gateway request failed: {error:#}");
+                    }
+                });
+            }
+        });
+        Ok(Self { addr, task })
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+}
+
+impl Drop for ServerlessGateway {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn respond(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) -> Result<()> {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(body).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
+fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+async fn handle_request(
+    mut stream: TcpStream,
+    storage_root: PathBuf,
+    proxy_endpoint: String,
+    signer: TenantGrantSigner,
+    handlers: GatewayHandlers,
+    metrics: Arc<StdMutex<GatewayMetrics>>,
+) -> Result<()> {
+    let mut reader = BufReader::new(&mut stream);
+    let mut request_line = String::new();
+    let Ok(Ok(n)) =
+        tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_line(&mut request_line)).await
+    else {
+        return Ok(());
+    };
+    if n == 0 {
+        return Ok(());
+    }
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("");
+
+    let mut grant_token: Option<String> = None;
+    let mut admin_token_hdr: Option<String> = None;
+    let mut upgrade_proto: Option<String> = None;
+    let mut workdir_header: Option<String> = None;
+    let mut capabilities_header: Option<String> = None;
+    let mut content_length: usize = 0;
+    let mut header_count: usize = 0;
+    loop {
+        let mut line = String::new();
+        let Ok(Ok(n)) =
+            tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_line(&mut line)).await
+        else {
+            drop(reader);
+            return respond(
+                &mut stream,
+                "408 Request Timeout",
+                "text/plain",
+                b"request timeout",
+            )
+            .await;
+        };
+        if n == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        header_count += 1;
+        if header_count > MAX_HEADER_LINES {
+            drop(reader);
+            return respond(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                "text/plain",
+                b"too many headers",
+            )
+            .await;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            if key == GRANT_HEADER {
+                grant_token = Some(val.to_string());
+            } else if key == ADMIN_TOKEN_HEADER {
+                admin_token_hdr = Some(val.to_string());
+            } else if key == "upgrade" {
+                upgrade_proto = Some(val.to_string());
+            } else if key == WORKDIR_HEADER {
+                workdir_header = Some(val.to_string());
+            } else if key == CAPABILITIES_HEADER {
+                capabilities_header = Some(val.to_string());
+            } else if key == "content-length" {
+                content_length = val.parse().unwrap_or(0);
+            }
+        }
+    }
+    if content_length > MAX_BODY_BYTES {
+        drop(reader);
+        return respond(
+            &mut stream,
+            "413 Payload Too Large",
+            "text/plain",
+            b"payload exceeds 1 MiB limit",
+        )
+        .await;
+    }
+    let mut body = vec![0u8; content_length];
+    if content_length > 0 {
+        let Ok(Ok(_)) =
+            tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_exact(&mut body)).await
+        else {
+            drop(reader);
+            return respond(
+                &mut stream,
+                "408 Request Timeout",
+                "text/plain",
+                b"body read timeout",
+            )
+            .await;
+        };
+    }
+    drop(reader);
+
+    if method == "GET" && path == "/health" {
+        let body = serde_json::json!({
+            "ok": true,
+            "capabilities": SERVER_SUPPORTED_CAPABILITIES,
+        })
+        .to_string();
+        return respond(&mut stream, "200 OK", "application/json", body.as_bytes()).await;
+    }
+
+    if method == "GET" && path == "/v1/admin/status" {
+        if let Some(expected) = &handlers.admin_token {
+            match admin_token_hdr {
+                None => {
+                    return respond(
+                        &mut stream,
+                        "401 Unauthorized",
+                        "text/plain",
+                        b"missing admin token",
+                    )
+                    .await;
+                }
+                Some(ref provided) if !ct_eq(provided.as_bytes(), expected.expose().as_bytes()) => {
+                    return respond(
+                        &mut stream,
+                        "403 Forbidden",
+                        "text/plain",
+                        b"invalid admin token",
+                    )
+                    .await;
+                }
+                Some(_) => {}
+            }
+        }
+        let mut snap = metrics.lock().unwrap_or_else(|e| e.into_inner()).snapshot();
+        let proxy_addr = proxy_endpoint
+            .strip_prefix("http://")
+            .unwrap_or(proxy_endpoint.as_str());
+        if let Ok(Ok(mut proxy_sock)) =
+            tokio::time::timeout(Duration::from_millis(500), TcpStream::connect(proxy_addr)).await
+        {
+            let req = format!(
+                "GET /v1/vault/summary HTTP/1.1\r\nHost: {proxy_addr}\r\nConnection: close\r\n\r\n"
+            );
+            if proxy_sock.write_all(req.as_bytes()).await.is_ok()
+                && proxy_sock.flush().await.is_ok()
+            {
+                let mut raw = String::new();
+                if tokio::time::timeout(
+                    Duration::from_millis(500),
+                    proxy_sock.read_to_string(&mut raw),
+                )
+                .await
+                .is_ok()
+                    && raw.starts_with("HTTP/1.1 200")
+                    && let Some((_, body_str)) = raw.split_once("\r\n\r\n")
+                    && let Ok(v) = serde_json::from_str::<serde_json::Value>(body_str)
+                    && let Ok(tenants) =
+                        serde_json::from_value::<Vec<VaultTenantSummary>>(v["tenants"].clone())
+                {
+                    snap.vault = tenants;
+                }
+            }
+        }
+        let json = serde_json::to_vec(&snap)?;
+        return respond(&mut stream, "200 OK", "application/json", &json).await;
+    }
+
+    if method == "POST" && path == "/v1/admin/reload" {
+        if let Some(expected) = &handlers.admin_token {
+            match admin_token_hdr {
+                None => {
+                    return respond(
+                        &mut stream,
+                        "401 Unauthorized",
+                        "text/plain",
+                        b"missing admin token",
+                    )
+                    .await;
+                }
+                Some(ref provided) if !ct_eq(provided.as_bytes(), expected.expose().as_bytes()) => {
+                    return respond(
+                        &mut stream,
+                        "403 Forbidden",
+                        "text/plain",
+                        b"invalid admin token",
+                    )
+                    .await;
+                }
+                Some(_) => {}
+            }
+        }
+        let req: ReloadRequest = if body.is_empty() {
+            ReloadRequest {
+                release_tag: None,
+                download_url: None,
+            }
+        } else {
+            let Ok(parsed) = serde_json::from_slice(&body) else {
+                return respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    b"invalid reload json",
+                )
+                .await;
+            };
+            parsed
+        };
+        let Some(handler) = handlers.reload_handler else {
+            return respond(
+                &mut stream,
+                "501 Not Implemented",
+                "text/plain",
+                b"reload handler not configured",
+            )
+            .await;
+        };
+        match handler(req).await {
+            Ok(detail) => {
+                let out = serde_json::json!({ "reloading": true, "detail": detail }).to_string();
+                return respond(
+                    &mut stream,
+                    "202 Accepted",
+                    "application/json",
+                    out.as_bytes(),
+                )
+                .await;
+            }
+            Err(err) => {
+                let msg = format!("reload failed: {err}");
+                return respond(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    "text/plain",
+                    msg.as_bytes(),
+                )
+                .await;
+            }
+        }
+    }
+
+    if method == "POST" && path == "/v1/auth/exchange" {
+        let Some(verifier) = handlers.account_verifier else {
+            return respond(
+                &mut stream,
+                "501 Not Implemented",
+                "text/plain",
+                b"account verifier not configured",
+            )
+            .await;
+        };
+        let Ok(req) = serde_json::from_slice::<AuthExchangeRequest>(&body) else {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid exchange json",
+            )
+            .await;
+        };
+        let Ok(tenant_id) = verifier(req.account_token).await else {
+            metrics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .auth_rejections += 1;
+            return respond(
+                &mut stream,
+                "401 Unauthorized",
+                "text/plain",
+                b"invalid account token",
+            )
+            .await;
+        };
+        const GRANT_TTL_SECS: u64 = 3600;
+        let grant = signer.issue(&tenant_id, &req.provider, GRANT_TTL_SECS);
+        let mut imported_providers = 0usize;
+        let mut stored_providers: Vec<String> = Vec::new();
+        let proxy_addr = proxy_endpoint
+            .strip_prefix("http://")
+            .unwrap_or(proxy_endpoint.as_str());
+        if !req.credentials.is_empty() {
+            let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
+                return respond(
+                    &mut stream,
+                    "502 Bad Gateway",
+                    "text/plain",
+                    b"auth proxy unreachable",
+                )
+                .await;
+            };
+            let cred_json = serde_json::to_string(&req.credentials)?;
+            let http_req = format!(
+                "POST /v1/vault/import HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                GRANT_HEADER,
+                grant.expose(),
+                cred_json.len(),
+                cred_json
+            );
+            proxy_sock.write_all(http_req.as_bytes()).await?;
+            proxy_sock.flush().await?;
+            let mut raw = String::new();
+            proxy_sock.read_to_string(&mut raw).await?;
+            if !raw.starts_with("HTTP/1.1 200") {
+                return respond(
+                    &mut stream,
+                    "502 Bad Gateway",
+                    "text/plain",
+                    b"vault import failed",
+                )
+                .await;
+            }
+            if let Some((_, body_str)) = raw.split_once("\r\n\r\n")
+                && let Ok(v) = serde_json::from_str::<serde_json::Value>(body_str)
+                && let Some(arr) = v["providers"].as_array()
+            {
+                stored_providers = arr
+                    .iter()
+                    .filter_map(|p| p.as_str().map(String::from))
+                    .collect();
+            }
+            imported_providers = req.credentials.len();
+        } else if let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await {
+            let http_req = format!(
+                "GET /v1/vault/providers HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\nConnection: close\r\n\r\n",
+                GRANT_HEADER,
+                grant.expose()
+            );
+            if proxy_sock.write_all(http_req.as_bytes()).await.is_ok()
+                && proxy_sock.flush().await.is_ok()
+            {
+                let mut raw = String::new();
+                if proxy_sock.read_to_string(&mut raw).await.is_ok()
+                    && raw.starts_with("HTTP/1.1 200")
+                    && let Some((_, body_str)) = raw.split_once("\r\n\r\n")
+                    && let Ok(v) = serde_json::from_str::<serde_json::Value>(body_str)
+                    && let Some(arr) = v["providers"].as_array()
+                {
+                    stored_providers = arr
+                        .iter()
+                        .filter_map(|p| p.as_str().map(String::from))
+                        .collect();
+                }
+            }
+        }
+        metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tenants_seen
+            .insert(tenant_id.as_key().to_string());
+        let out = serde_json::json!({
+            "tenant_id": tenant_id.as_key(),
+            "provider": req.provider,
+            "grant": grant.expose(),
+            "expires_in": GRANT_TTL_SECS,
+            "imported_providers": imported_providers,
+            "stored_providers": stored_providers,
+        })
+        .to_string();
+        return respond(&mut stream, "200 OK", "application/json", out.as_bytes()).await;
+    }
+
+    let Some(token) = grant_token else {
+        metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .auth_rejections += 1;
+        return respond(
+            &mut stream,
+            "401 Unauthorized",
+            "text/plain",
+            b"missing tenant grant",
+        )
+        .await;
+    };
+    let Ok((tenant_key, _provider)) = signer.verify(&token) else {
+        metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .auth_rejections += 1;
+        return respond(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain",
+            b"invalid tenant grant",
+        )
+        .await;
+    };
+    let Ok(tenant_id) = TenantId::remote(tenant_key) else {
+        return respond(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain",
+            b"invalid tenant id",
+        )
+        .await;
+    };
+    metrics
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .tenants_seen
+        .insert(tenant_id.as_key().to_string());
+    let Ok(ctx) = TenantContext::remote(
+        tenant_id,
+        &storage_root,
+        proxy_endpoint,
+        SecretString::new(token),
+    ) else {
+        return respond(
+            &mut stream,
+            "500 Internal Server Error",
+            "text/plain",
+            b"store error",
+        )
+        .await;
+    };
+
+    if let Some(rest) = path.strip_prefix("/v1/sessions/") {
+        if let Some(session_id) = rest.strip_suffix("/worker") {
+            if method != "POST" {
+                return respond(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "text/plain",
+                    b"method not allowed",
+                )
+                .await;
+            }
+            if !valid_session_id(session_id) {
+                return respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    b"invalid session id",
+                )
+                .await;
+            }
+            if let Err(missing) =
+                check_capabilities(capabilities_header.as_deref(), &[CAP_EXEC_WORKER_V1])
+            {
+                let err_body = serde_json::json!({
+                    "error": "missing_capabilities",
+                    "missing": missing,
+                    "required": [CAP_EXEC_WORKER_V1],
+                })
+                .to_string();
+                return respond(
+                    &mut stream,
+                    "426 Upgrade Required",
+                    "application/json",
+                    err_body.as_bytes(),
+                )
+                .await;
+            }
+            if upgrade_proto.as_deref() != Some(WORKER_UPGRADE_PROTOCOL) {
+                return respond(
+                    &mut stream,
+                    "426 Upgrade Required",
+                    "text/plain",
+                    b"expected Upgrade: jcode-exec-worker",
+                )
+                .await;
+            }
+            let Some(attach) = handlers.worker_attach else {
+                return respond(
+                    &mut stream,
+                    "501 Not Implemented",
+                    "text/plain",
+                    b"worker attach handler not configured",
+                )
+                .await;
+            };
+            let switch_resp = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {WORKER_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\n"
+            );
+            stream.write_all(switch_resp.as_bytes()).await?;
+            stream.flush().await?;
+            {
+                let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+                m.total_worker_connections += 1;
+                m.active_workers.retain(|w| {
+                    !(w.tenant_id == ctx.tenant_id.as_key() && w.session_id == session_id)
+                });
+                m.active_workers.push(WorkerSnapshot {
+                    tenant_id: ctx.tenant_id.as_key().to_string(),
+                    session_id: session_id.to_string(),
+                    workdir: workdir_header.clone(),
+                    connected_at_unix_s: now_unix_s(),
+                });
+            }
+            attach(ctx, session_id.to_string(), stream, workdir_header).await;
+            return Ok(());
+        }
+        if let Some(session_id) = rest.strip_suffix("/turn") {
+            if method != "POST" {
+                return respond(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "text/plain",
+                    b"method not allowed",
+                )
+                .await;
+            }
+            if !valid_session_id(session_id) {
+                return respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    b"invalid session id",
+                )
+                .await;
+            }
+            if let Err(missing) =
+                check_capabilities(capabilities_header.as_deref(), &[CAP_TURNS_V1])
+            {
+                let err_body = serde_json::json!({
+                    "error": "missing_capabilities",
+                    "missing": missing,
+                    "required": [CAP_TURNS_V1],
+                })
+                .to_string();
+                return respond(
+                    &mut stream,
+                    "426 Upgrade Required",
+                    "application/json",
+                    err_body.as_bytes(),
+                )
+                .await;
+            }
+            let max_rpm = handlers
+                .max_turns_per_minute
+                .unwrap_or(MAX_TURNS_PER_MINUTE);
+            let allowed = metrics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .check_rate_limit(ctx.tenant_id.as_key(), max_rpm);
+            if !allowed {
+                return respond(
+                    &mut stream,
+                    "429 Too Many Requests",
+                    "text/plain",
+                    b"tenant rate limit exceeded",
+                )
+                .await;
+            }
+            return handle_live_turn(
+                &mut stream,
+                &ctx,
+                session_id,
+                &body,
+                handlers.turn_executor,
+                metrics,
+            )
+            .await;
+        }
+        let session_id = rest;
+        if !valid_session_id(session_id) {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid session id",
+            )
+            .await;
+        }
+        let rel = format!("sessions/{session_id}.json");
+        match method {
+            "PUT" => match ctx.store.write_scoped(&rel, &body) {
+                Ok(_) => {
+                    return respond(
+                        &mut stream,
+                        "200 OK",
+                        "application/json",
+                        br#"{"saved":true}"#,
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    return respond(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        "text/plain",
+                        b"write failed",
+                    )
+                    .await;
+                }
+            },
+            "GET" => match ctx.store.read_scoped(&rel) {
+                Ok(data) => return respond(&mut stream, "200 OK", "application/json", &data).await,
+                Err(_) => {
+                    return respond(&mut stream, "404 Not Found", "text/plain", b"not found").await;
+                }
+            },
+            _ => {
+                return respond(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "text/plain",
+                    b"method not allowed",
+                )
+                .await;
+            }
+        }
+    }
+
+    respond(&mut stream, "404 Not Found", "text/plain", b"not found").await
+}
+
+fn default_provider() -> String {
+    "anthropic".to_string()
+}
+
+#[cfg(test)]
+mod tests;
