@@ -1,4 +1,5 @@
 use super::BackgroundTaskManager;
+use crate::bus::{BackgroundTaskCompleted, Bus, BusEvent};
 use anyhow::Result;
 
 impl BackgroundTaskManager {
@@ -6,6 +7,15 @@ impl BackgroundTaskManager {
         path: &std::path::Path,
         status: &super::TaskStatusFile,
         status_guard: Option<std::sync::Arc<tokio::sync::OwnedMutexGuard<()>>>,
+    ) {
+        Self::write_status_file_with_completion(path, status, status_guard, None).await;
+    }
+
+    pub(super) async fn write_status_file_with_completion(
+        path: &std::path::Path,
+        status: &super::TaskStatusFile,
+        status_guard: Option<std::sync::Arc<tokio::sync::OwnedMutexGuard<()>>>,
+        completion: Option<BackgroundTaskCompleted>,
     ) {
         let path = path.to_path_buf();
         let status = status.clone();
@@ -17,6 +27,10 @@ impl BackgroundTaskManager {
                     "Cannot persist background task status {}: {error}",
                     path.display()
                 ));
+            }
+            // Commit and notify in one owned job, even if the request is cancelled.
+            if let Some(completion) = completion {
+                Bus::global().publish(BusEvent::BackgroundTaskCompleted(completion));
             }
         })
         .await
