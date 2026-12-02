@@ -14,6 +14,7 @@
   ],
   "fixes": [
     "Restored ACP sessions retain their model identity and recover more reliably across reconnects",
+    "Antigravity authentication failures show the ACP error and a sign-in command instead of a generic connection error",
     "Background reload handoffs retain recoverable state when persistence fails and report failures instead of silently losing them",
     "Partial direct-build artifacts remain draft-only until the complete multi-platform release passes its publication checks",
     "Updated dependencies to address published cookie parsing and cryptographic implementation vulnerabilities"
