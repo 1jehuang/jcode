@@ -24,6 +24,35 @@ pub fn session_ids() -> Vec<String> {
         .collect()
 }
 
+static USER_INPUT: LazyLock<tokio::sync::watch::Sender<(String, u64)>> =
+    LazyLock::new(|| tokio::sync::watch::channel((String::new(), 0)).0);
+
+/// Wakes foreground waits in `session_id` because the user sent a message.
+/// A blocking wait must not hold user input hostage until it times out.
+pub fn notify_user_input(session_id: &str) {
+    USER_INPUT.send_modify(|(sid, generation)| {
+        *sid = session_id.to_owned();
+        *generation = generation.wrapping_add(1);
+    });
+}
+
+/// Resolves when the user sends a message to `session_id` after this call.
+pub fn user_input_arrived(session_id: &str) -> impl std::future::Future<Output = ()> + use<> {
+    let mut rx = USER_INPUT.subscribe();
+    rx.mark_unchanged();
+    let session_id = session_id.to_owned();
+    async move {
+        loop {
+            if rx.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+            if rx.borrow_and_update().0 == session_id {
+                return;
+            }
+        }
+    }
+}
+
 fn notify_change() {
     CHANGES.send_modify(|generation| *generation = generation.wrapping_add(1));
 }
@@ -101,6 +130,22 @@ mod tests {
         drop(guard);
         changes.changed().await.unwrap();
         assert_eq!(current("wait_registry_notifications"), None);
+    }
+
+    #[tokio::test]
+    async fn user_input_wakes_only_matching_session() {
+        let wait = user_input_arrived("wait_registry_user_input");
+        tokio::pin!(wait);
+        notify_user_input("wait_registry_other_session");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut wait)
+                .await
+                .is_err()
+        );
+        notify_user_input("wait_registry_user_input");
+        tokio::time::timeout(std::time::Duration::from_secs(1), wait)
+            .await
+            .expect("user input should wake the wait");
     }
 
     #[test]
