@@ -298,9 +298,99 @@ fn shared_terminal_process_routes_to_last_focused_client() {
         pid: std::process::id(),
         title: Some("🌐 jcode/citadel Owl".to_string()),
         _app_id: Some("kitty".to_string()),
+        focus_timestamp: None,
     };
     assert_eq!(
         super::resolve_session_for_window(&window),
         Some("session_tiger_2".to_string())
+    );
+}
+
+#[test]
+fn cache_title_key_ignores_live_metrics_but_keeps_tab_title() {
+    assert_eq!(
+        super::cache_title_key(Some("🌐 Fix bug · last ~18s")),
+        super::cache_title_key(Some("🌐 Fix bug · last ~45s"))
+    );
+    assert_ne!(
+        super::cache_title_key(Some("🌐 Fix bug · last ~18s")),
+        super::cache_title_key(Some("🦊 Other tab · last ~18s"))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn focused_cli_window_invalidates_cache_when_last_focused_changes() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _no_socket = EnvVarGuard::set("NIRI_SOCKET", temp.path().join("no-niri.sock"));
+
+    // Spawn a child process standing in for a shared single-instance kitty
+    // (must have a distinct PID from this test process because `window_is_desktop`
+    // filters out `std::process::id()`), with two child processes inside it.
+    let pids_file = temp.path().join("child_pids");
+    let parent = ChildGuard(
+        std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import subprocess, sys, time\n\
+                 a = subprocess.Popen(['sleep', '5'])\n\
+                 b = subprocess.Popen(['sleep', '5'])\n\
+                 open(sys.argv[1], 'w').write(f'{a.pid} {b.pid}\\n')\n\
+                 time.sleep(5)\n",
+                pids_file.to_str().unwrap(),
+            ])
+            .spawn()
+            .expect("spawn shared terminal helper"),
+    );
+    let mut child_pids = None;
+    for _ in 0..50 {
+        if let Ok(text) = std::fs::read_to_string(&pids_file) {
+            let parsed: Vec<u32> = text
+                .split_whitespace()
+                .filter_map(|part| part.parse().ok())
+                .collect();
+            if parsed.len() == 2 {
+                child_pids = Some((parsed[0], parsed[1]));
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let (pid_a, pid_b) = child_pids.expect("helper wrote two child PIDs");
+
+    let registry = temp.path().join("client_sessions");
+    std::fs::create_dir_all(&registry).expect("create registry");
+    let active = temp.path().join("active_pids");
+    std::fs::create_dir_all(&active).expect("create active_pids");
+    for (pid, session) in [(pid_a, "session_owl_10"), (pid_b, "session_tiger_20")] {
+        std::fs::write(registry.join(pid.to_string()), session).expect("register");
+        std::fs::write(active.join(session), pid.to_string()).expect("active");
+    }
+
+    let last_path = temp.path().join("last_focused_client_session");
+    std::fs::write(&last_path, "session_owl_10").expect("last focused owl");
+
+    let bin_dir = temp.path().join("bin");
+    install_fake_niri(&bin_dir, parent.pid(), "🌐 Shared kitty");
+    let prev_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut path = OsString::from(bin_dir.as_os_str());
+    path.push(":");
+    path.push(prev_path);
+    let _path = EnvVarGuard::set("PATH", path);
+
+    assert_eq!(
+        super::focused_cli_session().expect("resolve owl"),
+        Some("session_owl_10".to_string())
+    );
+
+    // Simulate switching to another tab in the same kitty window (same window id & pid):
+    // updating last_focused_client_session (and bumping mtime) must invalidate the cache.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&last_path, "session_tiger_20").expect("last focused tiger");
+    assert_eq!(
+        super::focused_cli_session().expect("resolve tiger"),
+        Some("session_tiger_20".to_string())
     );
 }
