@@ -17,6 +17,7 @@
     "Antigravity login authenticates the official CLI directly, and authentication failures show the ACP error and a clear sign-in command",
     "Background reload handoffs retain recoverable state when persistence fails and report failures instead of silently losing them",
     "Partial direct-build artifacts remain draft-only until the complete multi-platform release passes its publication checks",
-    "Updated dependencies to address published cookie parsing and cryptographic implementation vulnerabilities"
+    "Updated dependencies to address published cookie parsing and cryptographic implementation vulnerabilities",
+    "Disabled or banned account errors trigger account failover even when the provider omits an HTTP status code"
   ]
 }
