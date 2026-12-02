@@ -535,7 +535,14 @@ fn reload_disconnect_skips_final_extraction_but_normal_disconnect_retains_it() {
         .unwrap();
     runtime.block_on(async {
         let mut ids = Vec::new();
-        for reloading in ["before", "during", "normal", "ready"] {
+        for (reloading, owner_pid) in [
+            ("before", std::process::id()),
+            ("during", std::process::id()),
+            ("normal", std::process::id()),
+            ("ready", std::process::id()),
+            ("before", u32::MAX),
+            ("during", u32::MAX),
+        ] {
             let fixture = Fixture::new(true).await;
             {
                 let mut agent = fixture.agent.lock().await;
@@ -559,6 +566,9 @@ fn reload_disconnect_skips_final_extraction_but_normal_disconnect_retains_it() {
                     },
                     None,
                 );
+                let mut marker = crate::server::ReloadState::load().expect("reload fixture marker");
+                marker.pid = owner_pid;
+                marker.write();
             } else {
                 crate::server::clear_reload_marker();
             }
@@ -584,6 +594,9 @@ fn reload_disconnect_skips_final_extraction_but_normal_disconnect_retains_it() {
                     crate::server::ReloadPhase::Starting,
                     None,
                 );
+                let mut marker = crate::server::ReloadState::load().expect("reload fixture marker");
+                marker.pid = owner_pid;
+                marker.write();
                 drop(agent);
                 cleanup.await;
             } else {
@@ -627,6 +640,12 @@ fn reload_disconnect_skips_final_extraction_but_normal_disconnect_retains_it() {
                 .any(|entry| entry["detail"]["target_session"] == ids[3]),
             "ordinary disconnect after SocketReady still triggers final extraction"
         );
+        for id in &ids[4..] {
+            assert!(
+                entries.iter().any(|entry| entry["detail"]["target_session"] == *id),
+                "another server's Starting marker must not suppress extraction, including after the Agent lock"
+            );
+        }
     });
 }
 

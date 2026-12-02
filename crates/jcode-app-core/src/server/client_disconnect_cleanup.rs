@@ -22,6 +22,7 @@ fn reload_in_progress() -> bool {
     matches!(
         crate::server::recent_reload_state(RELOAD_DISCONNECT_MARKER_MAX_AGE),
         Some(state) if state.phase == crate::server::ReloadPhase::Starting
+            && state.pid == std::process::id()
     )
 }
 pub(super) const IDLE_RECONNECT_GRACE: Duration = Duration::from_secs(30);
