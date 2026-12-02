@@ -77,19 +77,34 @@ fn reload_preserves_completion_queued_before_owner_cancellation() -> Result<()> 
         .max_blocking_threads(1)
         .build()?
         .block_on(async {
-            for terminal in [BackgroundTaskStatus::Completed, BackgroundTaskStatus::Failed] {
+            for terminal in [
+                BackgroundTaskStatus::Completed,
+                BackgroundTaskStatus::Failed
+            ] {
                 let dir = tempfile::tempdir()?;
-                let manager = std::sync::Arc::new(BackgroundTaskManager::with_output_dir(dir.path().into()));
+                let manager =
+                    std::sync::Arc::new(BackgroundTaskManager::with_output_dir(dir.path().into()));
                 let mut events = Bus::global().subscribe();
-                let info = manager.spawn_with_notify(
-                    "reload-publication-test", None, "queued-completion", true, true,
-                    |_| std::future::pending(),
-                ).await;
+                let info = manager
+                    .spawn_with_notify(
+                        "reload-publication-test",
+                        None,
+                        "queued-completion",
+                        true,
+                        true,
+                        |_| std::future::pending(),
+                    )
+                    .await;
                 std::fs::write(&info.output_file, "real completion output")?;
                 let mut final_status = manager.status(&info.task_id).await.unwrap();
                 final_status.status = terminal.clone();
-                final_status.exit_code = Some(if terminal == BackgroundTaskStatus::Completed { 0 } else { 23 });
-                final_status.error = (terminal == BackgroundTaskStatus::Failed).then(|| "real failure".into());
+                final_status.exit_code = Some(if terminal == BackgroundTaskStatus::Completed {
+                    0
+                } else {
+                    23
+                });
+                final_status.error =
+                    (terminal == BackgroundTaskStatus::Failed).then(|| "real failure".into());
                 final_status.completed_at = Some(chrono::Utc::now().to_rfc3339());
                 final_status.duration_secs = Some(1.25);
 
@@ -105,9 +120,13 @@ fn reload_preserves_completion_queued_before_owner_cancellation() -> Result<()> 
                 let owner_path = info.status_file.clone();
                 let owner_status = final_status.clone();
                 let owner = tokio::spawn(async move {
-                    let guard = std::sync::Arc::new(owner_manager.progress_updates.clone().lock_owned().await);
+                    let guard = std::sync::Arc::new(
+                        owner_manager.progress_updates.clone().lock_owned().await
+                    );
                     let publication = BackgroundTaskManager::write_status_file(
-                        &owner_path, &owner_status, Some(guard),
+                        &owner_path,
+                        &owner_status,
+                        Some(guard),
                     );
                     tokio::pin!(publication);
                     assert!(futures::poll!(&mut publication).is_pending());
@@ -116,7 +135,13 @@ fn reload_preserves_completion_queued_before_owner_cancellation() -> Result<()> 
                     panic!("reload should abort this completion owner before delivery");
                 });
                 let old = std::mem::replace(
-                    &mut manager.tasks.write().await.get_mut(&info.task_id).unwrap().handle,
+                    &mut manager
+                        .tasks
+                        .write()
+                        .await
+                        .get_mut(&info.task_id)
+                        .unwrap()
+                        .handle,
                     owner,
                 );
                 old.abort();
@@ -129,17 +154,30 @@ fn reload_preserves_completion_queued_before_owner_cancellation() -> Result<()> 
                 release.send(())?;
                 blocker.await??;
                 assert_eq!(reload.await, 0, "keep the real terminal result");
-                let pending = manager.take_reload_pending_completions("queued-completion").await;
-                assert_eq!(pending.len(), 1, "reload lost an undelivered terminal result");
+                let pending = manager
+                    .take_reload_pending_completions("queued-completion")
+                    .await;
+                assert_eq!(
+                    pending.len(),
+                    1,
+                    "reload lost an undelivered terminal result"
+                );
                 assert_eq!(pending[0].task_id, info.task_id);
                 assert_eq!(pending[0].status, terminal);
                 assert_eq!(pending[0].exit_code, final_status.exit_code);
                 assert_eq!(pending[0].duration_secs, 1.25);
                 assert_eq!(pending[0].output_preview, "real completion output");
                 assert!(pending[0].notify && pending[0].wake);
-                assert!(manager.take_reload_pending_completions("queued-completion").await.is_empty());
+                assert!(
+                    manager
+                        .take_reload_pending_completions("queued-completion")
+                        .await
+                        .is_empty()
+                );
                 while let Ok(event) = events.try_recv() {
-                    assert!(!matches!(event, BusEvent::BackgroundTaskCompleted(c) if c.task_id == info.task_id));
+                    assert!(
+                        !matches!(event, BusEvent::BackgroundTaskCompleted(c) if c.task_id == info.task_id)
+                    );
                 }
             }
             Ok::<_, anyhow::Error>(())
