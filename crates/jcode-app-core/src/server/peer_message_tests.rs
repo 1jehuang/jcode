@@ -452,6 +452,10 @@ done
         .to_string(),
     )
     .unwrap();
+    let review = crate::mcp::project_mcp_review(project.path())
+        .unwrap()
+        .expect("review exact channel fixture snapshot");
+    crate::mcp::trust_project_mcp(&review).unwrap();
     let sessions = Arc::new(super::super::session_manager::SessionManager::new());
     let queues = Arc::new(RwLock::new(HashMap::new()));
     let members = Arc::new(RwLock::new(HashMap::new()));

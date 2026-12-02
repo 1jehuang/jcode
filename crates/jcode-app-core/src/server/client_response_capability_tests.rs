@@ -169,6 +169,10 @@ fn write_mcp_config(project: &std::path::Path, marker: &str) {
         json!({"mcpServers":{marker:{"command":"must-not-run","disabled":true}}}).to_string(),
     )
     .unwrap();
+    let review = crate::mcp::project_mcp_review(project)
+        .unwrap()
+        .expect("review each exact marker snapshot");
+    crate::mcp::trust_project_mcp(&review).unwrap();
 }
 
 async fn mcp_servers(registry: &Registry, session_id: &str, directory: &std::path::Path) -> String {
