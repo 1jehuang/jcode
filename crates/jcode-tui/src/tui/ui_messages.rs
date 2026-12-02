@@ -3,6 +3,16 @@ mod todo_payload_cache;
 use todo_payload_cache::cached_todo_payload;
 pub(crate) use todo_payload_cache::todo_payload_counts;
 
+#[path = "ui_messages_overnight_progress.rs"]
+mod overnight_progress;
+use overnight_progress::{
+    format_overnight_task_counts, push_wrapped_kv_line, render_overnight_progress_line,
+};
+
+#[path = "ui_messages_todo_summary.rs"]
+mod todo_summary;
+use todo_summary::{render_finished_todo_summary, todo_card_goal_for_group, todo_card_line};
+
 #[path = "ui_messages/gmail_drafts.rs"]
 mod gmail_drafts;
 use gmail_drafts::*;
@@ -11,7 +21,7 @@ mod tool_rendering;
 pub(crate) use tool_rendering::render_tool_message;
 
 #[path = "ui_messages/todo_completion.rs"]
-mod todo_completion;
+pub(crate) mod todo_completion;
 #[path = "ui_todo_stages.rs"]
 mod todo_stages;
 pub(crate) use todo_stages::TodoCardAgent;
@@ -37,14 +47,8 @@ const MAX_DISCOVERY_DETAIL_LINES: usize = 2;
 const MAX_DISCOVERY_SETUP_LINES: usize = 3;
 
 fn prefer_width_stable_system_glyphs() -> bool {
-    std::env::var("TERM_PROGRAM")
-        .ok()
-        .map(|value| value.eq_ignore_ascii_case("kitty"))
-        .unwrap_or(false)
-        || std::env::var("TERM")
-            .ok()
-            .map(|value| value.to_ascii_lowercase().contains("kitty"))
-            .unwrap_or(false)
+    std::env::var("TERM_PROGRAM").is_ok_and(|value| value.eq_ignore_ascii_case("kitty"))
+        || std::env::var("TERM").is_ok_and(|value| value.to_ascii_lowercase().contains("kitty"))
 }
 
 fn width_stable_system_title<'a>(normal: &'a str, stable: &'a str) -> &'a str {
@@ -1336,6 +1340,16 @@ fn render_todos_message_with_cap(
                     base_indent,
                     inner_width,
                 ));
+                if goals.len() > 1
+                    && let Some(goal) = goal
+                {
+                    push_todo_outcome_states(
+                        &mut lines,
+                        std::slice::from_ref(goal),
+                        base_indent,
+                        inner_width,
+                    );
+                }
                 push_todo_goal_details(&mut lines, goal, base_indent, inner_width, compact_details);
                 push_todo_item_lines(
                     &mut lines,
@@ -1397,109 +1411,6 @@ fn render_todos_message_with_cap(
         left_pad_lines_for_centered_mode(&mut lines, width);
     }
     lines
-}
-
-/// Compact finished work by existing subgroup/lane, without inventing a new
-/// plan title or repeating item text. Stage-spanning lanes share one strip.
-fn render_finished_todo_summary(
-    todos: &[crate::todo::TodoItem],
-    base_indent: &str,
-    inner_width: usize,
-    ungrouped_label: Option<&str>,
-) -> Vec<Line<'static>> {
-    let mut groups: Vec<(Option<String>, Vec<&crate::todo::TodoItem>)> = Vec::new();
-    for todo in todos {
-        let group = todo
-            .group
-            .as_deref()
-            .map(|group| group.split_whitespace().collect::<Vec<_>>().join(" "))
-            .filter(|group| !group.is_empty());
-        if let Some((_, items)) = groups.iter_mut().find(|(key, _)| *key == group) {
-            items.push(todo);
-        } else {
-            groups.push((group, vec![todo]));
-        }
-    }
-    if groups.is_empty() {
-        groups.push((None, Vec::new()));
-    }
-    let has_groups = groups.iter().any(|(key, _)| key.is_some());
-    groups.sort_by_key(|(key, _)| key.is_none());
-    let fallback = if has_groups {
-        Some("other")
-    } else {
-        ungrouped_label
-    };
-    // Share a display-cell column, not a character count. Leave room for the
-    // completion mark and visible status dots even on narrow terminals.
-    let label_column = groups
-        .iter()
-        .filter_map(|(group, _)| group.as_deref().or(fallback))
-        .map(UnicodeWidthStr::width)
-        .max()
-        .unwrap_or(0)
-        .min(inner_width.saturating_sub(5));
-    groups
-        .into_iter()
-        .map(|(group, items)| {
-            let label = group.as_deref().or(fallback);
-            let mut spans = Vec::new();
-            if let Some(label) = label {
-                let cancelled =
-                    !items.is_empty() && items.iter().all(|item| item.status == "cancelled");
-                spans.push(Span::styled(
-                    if cancelled { "○ " } else { "✓ " },
-                    Style::default().fg(if cancelled {
-                        todo_meta_color()
-                    } else {
-                        todo_score_color()
-                    }),
-                ));
-                let label = super::truncate_line_with_ellipsis_to_width(
-                    &Line::from(Span::styled(
-                        label.to_string(),
-                        Style::default().fg(todo_group_color()).bold(),
-                    )),
-                    label_column,
-                );
-                let label_width = label.width();
-                spans.extend(label.spans);
-                if !items.is_empty() && inner_width >= 5 {
-                    spans.push(Span::raw(" ".repeat(label_column - label_width + 2)));
-                }
-            }
-            let used: usize = spans.iter().map(|span| span.content.width()).sum();
-            push_todo_status_pips(&mut spans, items, inner_width.saturating_sub(used));
-            todo_card_line(spans, base_indent, inner_width)
-        })
-        .collect()
-}
-
-fn todo_card_line(
-    spans: Vec<Span<'static>>,
-    base_indent: &str,
-    inner_width: usize,
-) -> Line<'static> {
-    let mut prefixed = vec![Span::raw(base_indent.to_string())];
-    prefixed.extend(spans);
-    super::truncate_line_with_ellipsis_to_width(
-        &Line::from(prefixed),
-        inner_width.saturating_add(base_indent.width()),
-    )
-}
-
-fn todo_card_goal_for_group<'a>(
-    goals: &'a [crate::todo::TodoGoal],
-    group: Option<&str>,
-) -> Option<&'a crate::todo::TodoGoal> {
-    let key = group.map(str::trim).filter(|value| !value.is_empty());
-    goals.iter().find(|goal| {
-        goal.group
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            == key
-    })
 }
 
 fn todo_goal_score_segments(goal: &crate::todo::TodoGoal) -> Vec<Vec<Span<'static>>> {
@@ -2059,8 +1970,14 @@ fn render_todo_goal_updates(
                     base_indent,
                     inner_width,
                 ),
-                crate::todo::TodoGoalField::DeliveryState => push_todo_score_update(
+                crate::todo::TodoGoalField::DeliveryState => push_colored_todo_score_update(
                     &mut lines,
+                    update
+                        .after
+                        .as_ref()
+                        .and_then(|goal| goal.delivery_state)
+                        .map(delivery_color)
+                        .unwrap_or_else(todo_meta_color),
                     "Delivery",
                     update
                         .before
@@ -2075,6 +1992,7 @@ fn render_todo_goal_updates(
                     base_indent,
                     inner_width,
                 ),
+                crate::todo::TodoGoalField::VerificationState => continue,
                 crate::todo::TodoGoalField::Autonomy => push_todo_score_update(
                     &mut lines,
                     "Autonomy",
@@ -2137,6 +2055,26 @@ fn push_todo_score_update(
     base_indent: &str,
     inner_width: usize,
 ) {
+    push_colored_todo_score_update(
+        lines,
+        todo_score_color(),
+        label,
+        before,
+        after,
+        base_indent,
+        inner_width,
+    );
+}
+
+fn push_colored_todo_score_update(
+    lines: &mut Vec<Line<'static>>,
+    after_color: Color,
+    label: &str,
+    before: Option<String>,
+    after: Option<String>,
+    base_indent: &str,
+    inner_width: usize,
+) {
     let mut spans = vec![
         Span::raw("  "),
         Span::styled(
@@ -2148,11 +2086,9 @@ fn push_todo_score_update(
         (Some(before), Some(after)) => {
             spans.push(Span::styled(before, Style::default().fg(todo_meta_color())));
             spans.push(Span::styled(" → ", Style::default().fg(todo_label_color())));
-            spans.push(Span::styled(after, Style::default().fg(todo_score_color())));
+            spans.push(Span::styled(after, Style::default().fg(after_color)));
         }
-        (None, Some(after)) => {
-            spans.push(Span::styled(after, Style::default().fg(todo_score_color())))
-        }
+        (None, Some(after)) => spans.push(Span::styled(after, Style::default().fg(after_color))),
         (_, None) => spans.push(Span::styled(
             "cleared",
             Style::default().fg(todo_meta_color()),
@@ -2420,92 +2356,6 @@ fn compact_run_id(run_id: &str) -> String {
         let prefix: String = run_id.chars().take(18).collect();
         format!("{}…", prefix)
     }
-}
-
-fn render_overnight_progress_line(
-    card: &crate::overnight::OvernightProgressCard,
-    inner_width: usize,
-    filled_style: Style,
-    empty_style: Style,
-    label_style: Style,
-    text_style: Style,
-) -> Line<'static> {
-    let percent = card.progress_percent.clamp(0.0, 100.0);
-    let label = format!("{:>3}%", percent.round() as u32);
-    let summary = format!("{} / {}", card.elapsed_label, card.target_duration_label);
-    let separator = " · ";
-    let fixed_width = 1 + label.width() + separator.width();
-    let bar_width = if inner_width >= 56 {
-        18
-    } else if inner_width >= 40 {
-        14
-    } else if inner_width >= 28 {
-        10
-    } else {
-        6
-    }
-    .min(inner_width.saturating_sub(fixed_width).max(1));
-    let filled = ((percent / 100.0) * bar_width as f32).round() as usize;
-    let filled = filled.min(bar_width);
-    let empty = bar_width.saturating_sub(filled);
-    let line = Line::from(vec![
-        Span::styled("█".repeat(filled), filled_style),
-        Span::styled("░".repeat(empty), empty_style),
-        Span::styled(" ", label_style),
-        Span::styled(label, label_style),
-        Span::styled(separator, label_style),
-        Span::styled(summary, text_style),
-    ]);
-    super::truncate_line_with_ellipsis_to_width(&line, inner_width)
-}
-
-fn push_wrapped_kv_line(
-    content: &mut Vec<Line<'static>>,
-    label: &str,
-    value: &str,
-    inner_width: usize,
-    label_style: Style,
-    value_style: Style,
-) {
-    let prefix = format!("{}: ", label);
-    let prefix_width = prefix.width();
-    let available = inner_width.saturating_sub(prefix_width).max(1);
-    let chunks = split_by_display_width(value.trim(), available);
-    if chunks.is_empty() {
-        return;
-    }
-    for (idx, chunk) in chunks.into_iter().enumerate() {
-        if idx == 0 {
-            content.push(super::truncate_line_with_ellipsis_to_width(
-                &Line::from(vec![
-                    Span::styled(prefix.clone(), label_style),
-                    Span::styled(chunk, value_style),
-                ]),
-                inner_width,
-            ));
-        } else {
-            content.push(super::truncate_line_with_ellipsis_to_width(
-                &Line::from(vec![
-                    Span::styled(" ".repeat(prefix_width), label_style),
-                    Span::styled(chunk, value_style),
-                ]),
-                inner_width,
-            ));
-        }
-    }
-}
-
-fn format_overnight_task_counts(card: &crate::overnight::OvernightProgressCard) -> String {
-    let counts = &card.task_summary.counts;
-    format!(
-        "{} complete, {} active, {} blocked, {} deferred · {} total, {} validated",
-        counts.completed,
-        counts.active,
-        counts.blocked,
-        counts.deferred,
-        card.task_summary.total,
-        card.task_summary.validated
-    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3931,6 +3781,29 @@ fn swarm_notification_token_count(content: &str) -> usize {
     crate::util::estimate_tokens(body.trim())
 }
 
+fn style_swarm_await_token(token: &str) -> Style {
+    let trimmed = token.trim();
+    if trimmed == "timed out" || trimmed.ends_with(" timed out") || trimmed.ends_with(" blocked") {
+        Style::default().fg(todo_warning_color())
+    } else if trimmed.ends_with(" failed") || trimmed.ends_with(" cancelled") {
+        Style::default().fg(todo_failure_color())
+    } else if trimmed.ends_with(" completed") || trimmed.ends_with(" ready") {
+        Style::default().fg(todo_score_color())
+    } else if let Some((done, total)) = trimmed
+        .strip_suffix(" matched")
+        .and_then(|counts| counts.split_once('/'))
+        .and_then(|(done, total)| Some((done.parse::<usize>().ok()?, total.parse::<usize>().ok()?)))
+    {
+        if total > 0 && done == total {
+            Style::default().fg(todo_score_color())
+        } else {
+            Style::default().fg(todo_meta_color())
+        }
+    } else {
+        Style::default().fg(todo_meta_color())
+    }
+}
+
 fn render_compact_swarm_await(
     title: &str,
     content: &str,
@@ -3949,10 +3822,24 @@ fn render_compact_swarm_await(
     } else {
         content
     };
-    let line = Line::from(vec![
-        Span::styled("🐝 Swarm await · ", Style::default().fg(rgb(255, 200, 100))),
-        Span::styled(content, Style::default().fg(rgb(225, 225, 235))),
-    ]);
+    let sep_style = Style::default().fg(dim_color());
+    let mut spans = vec![
+        Span::styled("🐝 ", Style::default().fg(todo_warning_color())),
+        Span::styled("Swarm await", Style::default().fg(todo_label_color())),
+    ];
+    for segment in content.split(" · ") {
+        spans.push(Span::styled(" · ", sep_style));
+        for (idx, part) in segment.split(", ").enumerate() {
+            if idx > 0 {
+                spans.push(Span::styled(", ", sep_style));
+            }
+            spans.push(Span::styled(
+                part.to_string(),
+                style_swarm_await_token(part),
+            ));
+        }
+    }
+    let line = Line::from(spans);
     let mut lines = vec![super::truncate_line_with_ellipsis_to_width(
         &line,
         width as usize,

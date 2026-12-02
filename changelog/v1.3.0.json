@@ -1,0 +1,19 @@
+{
+  "version": "1.3.0",
+  "date": "2026-12-01",
+  "title": "Serverless HTTPS TUI & BYOK Vault, plus multi-platform release",
+  "highlights": [
+    "Serverless mode (`jcode --serverless`) now connects over HTTPS (`/v1/auth/exchange`) without SSH, supports BYOK OAuth import, and runs the full Jcode TUI.",
+    "Added a live BYOK Vault tab and dashboard header showing runtime version, last-updated age, explicit session counts, and per-component RAM breakdown in the serverless TUI.",
+    "Added event-driven release reload (`/v1/admin/reload`) with checkpoint-resume on boot for serverless runtimes."
+  ],
+  "improvements": [
+    "Direct self-dev releases now also publish hosted Linux ARM64 (`aarch64`) binaries.",
+    "Wired live Jcode account verification (`api.jcode.sh/v1/me`) into the agent gateway and pointed default serverless endpoints at `https://runtime.jcode.sh`."
+  ],
+  "fixes": [
+    "Account router UI now refreshes immediately after banked usage resets.",
+    "Cleared stale `cannot_complete` goal state when resuming or adding new work.",
+    "Stripped `selfdev`, `desktop_selfdev`, and `debug_socket` tools from the serverless tool registry."
+  ]
+}

@@ -75,7 +75,7 @@ pub(super) async fn run(
                     last_audio = Instant::now();
                     let next = epoch.load(Ordering::SeqCst);
                     if next != generation {
-                        generation = next; segmenter = Segmenter::default(); live = None;
+                        generation = next; segmenter.reset_utterance(); live = None;
                         for (handle,token,_) in jobs.drain(..) { token.store(true,Ordering::SeqCst); handle.abort(); }
                         // Drain stale capture buffers and allow loudspeaker decay after TTS.
                         resume_at = Instant::now() + Duration::from_millis(500);
@@ -87,7 +87,10 @@ pub(super) async fn run(
                     level.store(amplitude.to_bits(),Ordering::Relaxed);
                     {
                         let mut output = events.lock().unwrap_or_else(|e| e.into_inner());
-                        output.quiet.observe(Instant::now(), amplitude >= 0.018 || segmenter.active);
+                        output.quiet.observe(
+                            Instant::now(),
+                            segmenter.is_voiced(amplitude) || segmenter.active,
+                        );
                     }
                     for seg in segmenter.push_stream(&chunk) {
                         match seg {
@@ -310,7 +313,7 @@ pub(super) async fn run(
             }
             capture?;
         }
-        // Do not join partial speech across a device restart.
-        segmenter = Segmenter::default();
+        // Do not join partial speech across a device restart, but keep the learned noise floor.
+        segmenter.reset_utterance();
     }
 }
