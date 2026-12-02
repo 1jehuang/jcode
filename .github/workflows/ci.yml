@@ -321,6 +321,12 @@ jobs:
           cargo test --locked --target ${{ matrix.target }} -p jcode-base --lib browser_session -- --nocapture
           cargo test --locked --target ${{ matrix.target }} -p jcode-app-core --lib browser_session -- --nocapture
 
+      - name: Run fragmented terminal input regressions
+        shell: bash
+        run: |
+          cargo test --locked --target ${{ matrix.target }} -p crossterm --features event-stream --lib --test fragmented_input
+          cargo test --locked --target ${{ matrix.target }} -p crossterm --features event-stream,use-dev-tty --lib --test fragmented_input
+
       - name: Run automatic model discovery regressions (Linux only)
         if: runner.os == 'Linux'
         shell: bash
