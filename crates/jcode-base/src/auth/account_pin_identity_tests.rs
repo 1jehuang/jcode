@@ -366,3 +366,58 @@ fn new_claude_rows_do_not_copy_another_rows_record_id() {
         assert_eq!(resolve_claude(&pin).unwrap(), first);
     }
 }
+
+#[test]
+fn saved_account_choice_follows_rename_but_refuses_replacement_or_other_workspace() {
+    use jcode_provider_core::AccountProviderKind as Kind;
+    let _home = TestHome::new();
+    let claude = claude::upsert_account(claude_account("choice-claude", "choice-refresh")).unwrap();
+    let openai = openai_account("choice-openai", "choice-workspace");
+    for (kind, label) in [(Kind::Claude, claude), (Kind::OpenAi, openai)] {
+        let pin = match kind {
+            Kind::Claude => claude_pin(&label),
+            Kind::OpenAi => openai_pin(&label),
+        }
+        .unwrap();
+        let renamed = rename_saved_account(kind.key(), &label, "renamed-choice").unwrap();
+        assert_ne!(pin.label, renamed.label);
+        assert!(same_saved_account(kind, &pin, &renamed).unwrap());
+        assert!(
+            same_saved_account(
+                if kind == Kind::Claude {
+                    Kind::OpenAi
+                } else {
+                    Kind::Claude
+                },
+                &pin,
+                &renamed
+            )
+            .is_err()
+        );
+        match kind {
+            Kind::Claude => {
+                claude::remove_account(&renamed.label).unwrap();
+                let replacement = claude::upsert_account(claude_account(
+                    "replacement-choice",
+                    "replacement-refresh",
+                ))
+                .unwrap();
+                if replacement != renamed.label {
+                    claude::rename_account(&replacement, &renamed.label).unwrap();
+                }
+                assert_ne!(claude_pin(&renamed.label).unwrap().record_id, pin.record_id);
+            }
+            Kind::OpenAi => {
+                let mut store = codex::load_auth_file().unwrap();
+                store
+                    .openai_accounts
+                    .iter_mut()
+                    .find(|account| account.label == renamed.label)
+                    .unwrap()
+                    .account_id = Some("changed-workspace".into());
+                codex::save_auth_file(&store).unwrap();
+            }
+        }
+        assert!(same_saved_account(kind, &pin, &renamed).is_err());
+    }
+}

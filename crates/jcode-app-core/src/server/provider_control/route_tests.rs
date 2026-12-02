@@ -351,3 +351,6 @@ async fn deferred_manual_choice_is_enrolled_before_an_unpolled_task_can_be_overt
 
 #[path = "default_login_route_tests.rs"]
 mod default_login;
+
+#[path = "renamed_login_route_tests.rs"]
+mod renamed_login;
