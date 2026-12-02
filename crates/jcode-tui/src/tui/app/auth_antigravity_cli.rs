@@ -133,10 +133,10 @@ fn finish(
     drop(stdin);
     let status = child.wait();
     let mut err = String::new();
-    if let Some(mut e) = stderr {
-        if let Err(e) = e.read_to_string(&mut err) {
-            crate::logging::info(&format!("agy login stderr read failed: {e}"));
-        }
+    if let Some(mut stderr) = stderr
+        && let Err(error) = stderr.read_to_string(&mut err)
+    {
+        crate::logging::info(&format!("agy login stderr read failed: {error}"));
     }
     let out: Vec<String> = out_rx.try_iter().collect();
     let detail = out
