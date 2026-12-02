@@ -863,11 +863,12 @@ impl OpenAIProvider {
             jcode_base::provider::cached_openai_reasoning_efforts_for_scope(&catalog_scope)
                 .unwrap_or_default();
 
+        let credentials = openai_credentials::CachedCredentials::from(credentials);
         let provider = Self {
             client: jcode_provider_core::shared_http_client(),
-            credentials: Arc::new(RwLock::new(credentials.into())),
+            oauth_account: Arc::clone(&credentials.binding),
+            credentials: Arc::new(RwLock::new(credentials)),
             credential_mode: Arc::new(RwLock::new(credential_mode)),
-            oauth_account: Arc::new(StdRwLock::new(jcode_provider_core::AccountScope::Legacy)),
             model: Arc::new(RwLock::new(model)),
             prompt_cache_key,
             cache_session_id: StdRwLock::new(Self::new_cache_session_id()),

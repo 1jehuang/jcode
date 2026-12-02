@@ -1154,12 +1154,12 @@ impl Provider for OpenAIProvider {
                 id_token: None,
                 account_id: None,
                 expires_at: None,
-            }.into());
+            }.into()).with_binding(self.oauth_account_scope());
         Arc::new(OpenAIProvider {
             client: self.client.clone(),
+            oauth_account: Arc::clone(&credentials.binding),
             credentials: Arc::new(RwLock::new(credentials)),
             credential_mode: Arc::new(RwLock::new(mode)),
-            oauth_account: Arc::new(StdRwLock::new(self.oauth_account_scope())),
             model: Arc::new(RwLock::new(model)),
             prompt_cache_key: self.prompt_cache_key.clone(),
             cache_session_id: StdRwLock::new(

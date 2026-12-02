@@ -5,6 +5,7 @@ pub(super) struct CachedCredentials {
     current: CodexCredentials,
     // External Codex grants rotate without rewriting their source file.
     source: Option<CodexCredentials>,
+    pub(super) binding: Arc<StdRwLock<jcode_provider_core::AccountScope>>,
 }
 
 impl From<CodexCredentials> for CachedCredentials {
@@ -12,7 +13,29 @@ impl From<CodexCredentials> for CachedCredentials {
         Self {
             current,
             source: None,
+            binding: Arc::new(StdRwLock::new(jcode_provider_core::AccountScope::Legacy)),
         }
+    }
+}
+
+impl CachedCredentials {
+    pub(super) fn with_binding(mut self, pin: jcode_provider_core::AccountScope) -> Self {
+        self.binding = Arc::new(StdRwLock::new(pin));
+        self
+    }
+
+    fn current_binding(&self) -> Result<jcode_provider_core::AccountScope> {
+        let pin = self
+            .binding
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if OpenAIProvider::is_chatgpt_mode(self)
+            && let Some(pin) = pin.pin()
+        {
+            jcode_base::auth::account_pins::load_openai(pin)?;
+        }
+        Ok(pin)
     }
 }
 
@@ -70,7 +93,8 @@ pub(super) fn adopt_stored(cached: &mut CachedCredentials, stored: CodexCredenti
             .or_else(|| cached.account_id.clone());
         cached.source = Some(stored);
     } else {
-        *cached = stored.into();
+        cached.current = stored;
+        cached.source = None;
     }
 }
 
@@ -186,7 +210,8 @@ pub(super) async fn refresh_and_commit_openai_tokens(
     refresh: impl std::future::Future<Output = Result<oauth::OAuthTokens>> + Send + 'static,
 ) -> Result<String> {
     let expected = credentials.read().await.clone();
-    if expected.refresh_token != expected_refresh {
+    let selected = expected.current_binding()?;
+    if selected != account_label || expected.refresh_token != expected_refresh {
         return Ok(expected.access_token.clone());
     }
     let credentials = Arc::clone(credentials);
@@ -194,11 +219,14 @@ pub(super) async fn refresh_and_commit_openai_tokens(
     oauth::run_refresh_transaction(async move {
         let result = refresh.await;
         let mut cached = credentials.write().await;
-        // A newer explicit selection owns this cache before the old mode can reload it.
-        if !same_login(&cached, &expected) && !cached.access_token.is_empty() {
+        // Validate the live binding before returning a newer cache or reloading the old mode.
+        let selected = cached.current_binding()?;
+        if (selected != account_label || !same_login(&cached, &expected))
+            && !cached.access_token.is_empty()
+        {
             return Ok(cached.access_token.clone());
         }
-        sync_locked(credential_mode, &account_label, &mut cached)?;
+        sync_locked(credential_mode, &selected, &mut cached)?;
         if !same_login(&cached, &expected) && !cached.access_token.is_empty() {
             return Ok(cached.access_token.clone());
         }
@@ -217,7 +245,8 @@ pub(super) async fn refresh_and_commit_openai_tokens(
             Ok(stored) if same_login(&stored, &current) => None,
             _ => Some(source),
         };
-        *cached = CachedCredentials { current, source };
+        cached.current = current;
+        cached.source = source;
         Ok(cached.access_token.clone())
     })
     .await
