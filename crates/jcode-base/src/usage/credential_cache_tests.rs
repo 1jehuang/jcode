@@ -51,6 +51,7 @@ impl Drop for Home {
 
 pub(super) fn account(label: &str, token: &str) -> auth::claude::AnthropicAccount {
     auth::claude::AnthropicAccount {
+        record_id: None,
         label: label.into(),
         access: token.into(),
         refresh: format!("refresh-{token}"),
