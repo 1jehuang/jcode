@@ -196,9 +196,13 @@ async fn run_unix(args: Args) -> Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut quit = signal(SignalKind::quit())?;
     let result = tokio::select! {
-        result = super::tui_launch::run_tui_client(
-            args.resume.clone(), None, None, false, true, Some(working_dir.clone()), args.agent_profile_name.clone(), false, false,
-        ) => result,
+        result = super::tui_launch::run_tui_client(super::tui_launch::TuiLaunchOptions {
+            resume_session: args.resume.clone(),
+            fresh_spawn: true,
+            remote_working_dir: Some(working_dir.clone()),
+            agent_profile_name: args.agent_profile_name.clone(),
+            ..Default::default()
+        }) => result,
         _ = hup.recv() => Ok(()),
         _ = term.recv() => Ok(()),
         _ = interrupt.recv() => Ok(()),

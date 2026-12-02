@@ -342,6 +342,30 @@
           "usage": "build"
         },
         {
+          "evidence": "upstream merge 2026-12-02 direct workflow invocation",
+          "kind": "static",
+          "target": "scripts/install_justrust_hosted_ci.sh",
+          "usage": "build"
+        },
+        {
+          "evidence": "upstream merge 2026-12-02 direct workflow invocation",
+          "kind": "static",
+          "target": "scripts/justrust_ci_run.sh",
+          "usage": "build"
+        },
+        {
+          "evidence": "upstream merge 2026-12-02 direct workflow invocation",
+          "kind": "static",
+          "target": "tests/test_justrust_ci_run.py",
+          "usage": "build"
+        },
+        {
+          "evidence": "upstream merge 2026-12-02 direct workflow invocation",
+          "kind": "static",
+          "target": "tests/test_publish_linux_release_direct.py",
+          "usage": "build"
+        },
+        {
           "evidence": "root full workflow review and explicit direct invocation header",
           "kind": "static",
           "target": "tests/test_package_preview_linux_hosted.py",

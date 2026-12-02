@@ -33,6 +33,7 @@
 //! ├── crates/jcode-app-core/src/server/connection_metadata.rs
 //! ├── crates/jcode-app-core/src/server/debug.rs
 //! ├── crates/jcode-app-core/src/server/live_turn.rs
+//! ├── crates/jcode-app-core/src/server/model_catalog_retry.rs
 //! ├── crates/jcode-app-core/src/server/provider_control.rs
 //! ├── crates/jcode-app-core/src/server/request_watchdog.rs
 //! ├── crates/jcode-app-core/src/server/runtime_commands.rs
@@ -45,6 +46,7 @@
 //! ├── crates/jcode-app-core/src/server/session_connections.rs
 //! ├── crates/jcode-app-core/src/server/session_metadata.rs
 //! ├── crates/jcode-app-core/src/server/state.rs
+//! ├── crates/jcode-app-core/src/server/transport_events.rs
 //! ├── crates/jcode-app-core/src/server/usage_limit_resume.rs
 //! ├── crates/jcode-app-core/src/stream_batching.rs
 //! ├── crates/jcode-app-core/src/tool/mod.rs
@@ -171,21 +173,9 @@ mod checkpoint;
 mod subscribe_context;
 use subscribe_context::*;
 
-fn event_for_transport(
-    mut event: ServerEvent,
-    supports_turn_identity: bool,
-) -> Option<ServerEvent> {
-    if supports_turn_identity {
-        return Some(event);
-    }
-    loop {
-        event = match event {
-            ServerEvent::TurnEvent { event, .. } => *event,
-            ServerEvent::TurnStarted { .. } | ServerEvent::TurnState { .. } => return None,
-            event => return Some(event),
-        };
-    }
-}
+#[path = "transport_events.rs"]
+mod transport_events;
+use transport_events::event_for_transport;
 
 struct ProcessingMessage {
     jarvis_voice: bool,
@@ -808,8 +798,12 @@ pub(super) async fn handle_client(
             bus_event = bus_rx.recv(), if client_subscribed => {
                 match bus_event {
                     Ok(BusEvent::ModelUsageUpdated(route)) => {
-                        if model_usage_updates_enabled {
-                            let _ = client_event_tx.send(ServerEvent::ModelUsageUpdated { route: *route });
+                        if model_usage_updates_enabled
+                            && client_event_tx
+                                .send(ServerEvent::ModelUsageUpdated { route: *route })
+                                .is_err()
+                        {
+                            crate::logging::debug("Client disconnected before model usage update");
                         }
                     }
                     Ok(BusEvent::ModelsUpdated) => {
@@ -2164,6 +2158,16 @@ server_resumes: false,
                 if let Some(snapshot) = try_available_models_snapshot(&agent).await {
                     last_available_models_snapshot = Some(snapshot);
                 }
+                let resumed_id = client_session_id.clone();
+                tokio::spawn(async move {
+                    let pending = crate::background::global()
+                        .take_reload_pending_completions(&resumed_id)
+                        .await;
+                    for completed in pending {
+                        crate::bus::Bus::global()
+                            .publish(crate::bus::BusEvent::BackgroundTaskCompleted(completed));
+                    }
+                });
             }
 
             Request::ResumeAllSessions { id } => {
@@ -3871,29 +3875,9 @@ server_resumes: false,
     connection_result
 }
 
-/// A single coalesced refresh, with bounded polling while a turn holds the agent.
-/// Keep retrying until idle rather than losing the last catalog update of a turn.
-#[derive(Default)]
-struct ModelCatalogRetry {
-    deadline: Option<tokio::time::Instant>,
-    attempts: u32,
-}
-
-impl ModelCatalogRetry {
-    fn queue(&mut self) {
-        self.deadline.get_or_insert_with(tokio::time::Instant::now);
-    }
-
-    fn busy(&mut self) {
-        let millis = 100u64 << self.attempts.min(4);
-        self.attempts = self.attempts.saturating_add(1);
-        self.deadline = Some(tokio::time::Instant::now() + Duration::from_millis(millis));
-    }
-
-    fn complete(&mut self) {
-        *self = Self::default();
-    }
-}
+#[path = "model_catalog_retry.rs"]
+mod model_catalog_retry;
+use model_catalog_retry::ModelCatalogRetry;
 
 #[cfg(test)]
 #[path = "client_lifecycle_catalog_retry_tests.rs"]

@@ -532,7 +532,16 @@ fn parse_todo_input(input: Value) -> Result<TodoInput> {
     names::normalize_public_input(&mut input, &[])?;
     flatten_phases(&mut input)?;
     normalize_item_pauses(&mut input)?;
-    let params: TodoInput = serde_json::from_value(normalize_todo_input(input))?;
+    let input = normalize_todo_input(input);
+    // Validate submissions here, not on TodoGoal, which also reads legacy storage.
+    if let Some(goals) = input.get("goals").and_then(Value::as_array) {
+        for (index, goal) in goals.iter().enumerate() {
+            if goal.get("delivery_state").is_none_or(Value::is_null) {
+                bail!("goals[{index}].delivery_state is required and must not be null");
+            }
+        }
+    }
+    let params: TodoInput = serde_json::from_value(input)?;
     if let Some(todos) = &params.todos {
         let mut ids = std::collections::HashSet::new();
         for todo in todos {
@@ -716,185 +725,11 @@ fn flatten_phases(input: &mut Value) -> Result<()> {
 mod todo_telemetry;
 use todo_telemetry::*;
 
-/// Merge incoming goal assessments with the stored ones.
-///
-/// Incoming goals win per group key; stored goals for groups the write does
-/// not mention are retained (a todo update should not silently discard goal
-/// assessments). Score histories are tool-maintained: whatever the model sends
-/// for them is discarded in favor of the stored trail plus this write's
-/// observation.
-fn merge_goals(stored: &[TodoGoal], incoming: Option<Vec<TodoGoal>>) -> Vec<TodoGoal> {
-    let Some(incoming) = incoming else {
-        return stored.to_vec();
-    };
-    let mut merged: Vec<TodoGoal> = Vec::new();
-    for mut goal in incoming {
-        goal.group = goal_group_key(goal.group.as_deref());
-        let previous = stored
-            .iter()
-            .find(|prev| goal_group_key(prev.group.as_deref()) == goal.group);
-        goal.closed_feedback_loop_history = previous
-            .map(|prev| prev.closed_feedback_loop_history.clone())
-            .unwrap_or_default();
-        goal.feedback_loop_relevance_history = previous
-            .map(|prev| prev.feedback_loop_relevance_history.clone())
-            .unwrap_or_default();
-        goal.feedback_loop_coverage_history = previous
-            .map(|prev| prev.feedback_loop_coverage_history.clone())
-            .unwrap_or_default();
-        goal.feedback_loop_traceability_history = previous
-            .map(|prev| prev.feedback_loop_traceability_history.clone())
-            .unwrap_or_default();
-        goal.delivery_state_history = previous
-            .map(|prev| prev.delivery_state_history.clone())
-            .unwrap_or_default();
-        // Field-level merge, matching `merge_plan`: a write that revises one
-        // assessment must not silently erase the others. Without this the
-        // turn-end digest would read a stale `None` and re-raise a point the
-        // agent had already resolved.
-        if let Some(prev) = previous {
-            if goal.closed_feedback_loop.is_none() {
-                goal.closed_feedback_loop = prev.closed_feedback_loop;
-            }
-            if goal.delivery_state.is_none() {
-                goal.delivery_state = prev.delivery_state;
-            }
-            if goal.feedback_loop_relevance.is_none() {
-                goal.feedback_loop_relevance = prev.feedback_loop_relevance;
-            }
-            if goal.feedback_loop_coverage.is_none() {
-                goal.feedback_loop_coverage = prev.feedback_loop_coverage;
-            }
-            if goal.feedback_loop_traceability.is_none() {
-                goal.feedback_loop_traceability = prev.feedback_loop_traceability;
-            }
-            if goal.difficulty.is_none() {
-                goal.difficulty = prev.difficulty;
-            }
-            if goal.autonomy.is_none() {
-                goal.autonomy = prev.autonomy;
-            }
-            if goal.iteration_maturity.is_none() {
-                goal.iteration_maturity = prev.iteration_maturity;
-            }
-            if goal.feedback_loop.is_none() {
-                goal.feedback_loop = prev.feedback_loop.clone();
-            }
-            if goal.stopping_evidence.is_none() {
-                goal.stopping_evidence = prev.stopping_evidence.clone();
-            }
-            if goal.cannot_complete.is_none() {
-                goal.cannot_complete = prev.cannot_complete.clone();
-            }
-        }
-        // An empty reason is the documented way to resume a goal.
-        goal.cannot_complete = goal
-            .cannot_complete
-            .take()
-            .map(|reason| reason.trim().to_string())
-            .filter(|reason| !reason.is_empty());
-        record_score_observation(
-            &mut goal.closed_feedback_loop_history,
-            goal.closed_feedback_loop,
-        );
-        record_score_observation(
-            &mut goal.feedback_loop_relevance_history,
-            goal.feedback_loop_relevance,
-        );
-        record_score_observation(
-            &mut goal.feedback_loop_coverage_history,
-            goal.feedback_loop_coverage,
-        );
-        record_score_observation(
-            &mut goal.feedback_loop_traceability_history,
-            goal.feedback_loop_traceability,
-        );
-        record_score_observation(&mut goal.delivery_state_history, goal.delivery_state);
-        if let Some(slot) = merged
-            .iter_mut()
-            .find(|existing| existing.group == goal.group)
-        {
-            *slot = goal;
-        } else {
-            merged.push(goal);
-        }
-    }
-    for prev in stored {
-        let key = goal_group_key(prev.group.as_deref());
-        if !merged.iter().any(|goal| goal.group == key) {
-            merged.push(prev.clone());
-        }
-    }
-    merged
-}
-
-/// Drop retained goals whose todo group no longer exists in `todos`.
-///
-/// `merge_goals` deliberately keeps goals a write does not mention, so a
-/// goals-only or partial update cannot erase assessments. But when the agent
-/// moves on to a new task and replaces the todo list wholesale, goals from the
-/// finished task have no todos left to describe and were shown indefinitely in
-/// the todos panel (issue #695). Goals whose group still has a todo, and the
-/// ungrouped goal for a flat list, are always kept.
-fn prune_orphaned_goals(goals: Vec<TodoGoal>, todos: &[TodoItem]) -> Vec<TodoGoal> {
-    if todos.is_empty() {
-        return goals;
-    }
-    let live_groups: std::collections::HashSet<Option<String>> = todos
-        .iter()
-        .map(|todo| goal_group_key(todo.group.as_deref()))
-        .collect();
-    goals
-        .into_iter()
-        .filter(|goal| live_groups.contains(&goal_group_key(goal.group.as_deref())))
-        .collect()
-}
-
-/// Explain a goal assessment that this write sent but `prune_orphaned_goals`
-/// discards because no todo carries its group any more.
-///
-/// Without this the write returned normally, the assessment vanished, and the
-/// agent kept resending it (field report: goals-only updates for a finished
-/// group were "silently dropped").
-fn ignored_goal_groups_note(incoming: &[TodoGoal], todos: &[TodoItem]) -> Option<String> {
-    if todos.is_empty() {
-        return None;
-    }
-    let live_groups: std::collections::HashSet<Option<String>> = todos
-        .iter()
-        .map(|todo| goal_group_key(todo.group.as_deref()))
-        .collect();
-    let mut ignored: Vec<String> = Vec::new();
-    for goal in incoming {
-        let key = goal_group_key(goal.group.as_deref());
-        if live_groups.contains(&key) {
-            continue;
-        }
-        let label = match key {
-            Some(group) => format!("\"{group}\""),
-            None => "(ungrouped)".to_string(),
-        };
-        if !ignored.contains(&label) {
-            ignored.push(label);
-        }
-    }
-    if ignored.is_empty() {
-        return None;
-    }
-    let mut live: Vec<String> = live_groups
-        .into_iter()
-        .map(|group| match group {
-            Some(group) => format!("\"{group}\""),
-            None => "(ungrouped)".to_string(),
-        })
-        .collect();
-    live.sort();
-    Some(format!(
-        "Note: goal assessment ignored for {}: no todo is in that group, so it was not saved. Current groups: {}.",
-        ignored.join(", "),
-        live.join(", ")
-    ))
-}
+#[path = "todo_goals.rs"]
+mod todo_goals;
+use todo_goals::{
+    clear_resumed_goal_cannot_complete, ignored_goal_groups_note, merge_goals, prune_orphaned_goals,
+};
 
 fn changed_goal_fields(before: Option<&TodoGoal>, after: Option<&TodoGoal>) -> Vec<TodoGoalField> {
     let mut fields = Vec::new();
@@ -925,6 +760,11 @@ fn changed_goal_fields(before: Option<&TodoGoal>, after: Option<&TodoGoal>) -> V
     }
     if before.and_then(|goal| goal.delivery_state) != after.and_then(|goal| goal.delivery_state) {
         fields.push(TodoGoalField::DeliveryState);
+    }
+    if before.and_then(|goal| goal.verification_state)
+        != after.and_then(|goal| goal.verification_state)
+    {
+        fields.push(TodoGoalField::VerificationState);
     }
     if before.and_then(|goal| goal.autonomy) != after.and_then(|goal| goal.autonomy) {
         fields.push(TodoGoalField::Autonomy);
@@ -1294,7 +1134,7 @@ impl Tool for TodoTool {
                         },
                         "understands_user_intent": {
                             "type": "string",
-                            "enum": ["uncertain", "partial", "clear", "complete"]
+                            "enum": ["uncertain", "partial", "clear"]
                         }
                     }
                 },
@@ -1303,7 +1143,7 @@ impl Tool for TodoTool {
                     "description": "Assess honestly by group; omitted groups are retained.",
                     "items": {
                         "type": "object",
-                        "required": ["closed_feedback_loop", "feedback_loop", "feedback_loop_relevance", "feedback_loop_coverage", "feedback_loop_traceability"],
+                        "required": ["closed_feedback_loop", "feedback_loop", "feedback_loop_relevance", "feedback_loop_coverage", "feedback_loop_traceability", "delivery_state"],
                         "properties": {
                             "group": {
                                 "type": "string",
@@ -1334,7 +1174,12 @@ impl Tool for TodoTool {
                             },
                             "delivery_state": {
                                 "type": "string",
-                                "enum": ["change_made", "integrated", "workflow_validated", "outcome_delivered"]
+                                "enum": ["undelivered", "partially_delivered", "delivered"],
+                                "description": "Requested outcome delivered to the user, not internal progress or tests."
+                            },
+                            "verification_state": {
+                                "type": "string",
+                                "enum": ["unchecked", "checked_in_isolation", "checked_end_to_end"]
                             },
                             "difficulty": {
                                 "type": "string",
@@ -1492,9 +1337,19 @@ impl Tool for TodoTool {
             (|| {
                 let stored_goals = load_goals(&ctx.session_id).unwrap_or_default();
                 let stored_plan = load_plan(&ctx.session_id).unwrap_or_default();
+                let incoming_goals = params.goals;
                 let ignored_goals =
-                    ignored_goal_groups_note(params.goals.as_deref().unwrap_or_default(), &todos);
-                let goals = prune_orphaned_goals(merge_goals(&stored_goals, params.goals), &todos);
+                    ignored_goal_groups_note(incoming_goals.as_deref().unwrap_or_default(), &todos);
+                let mut goals = prune_orphaned_goals(
+                    merge_goals(&stored_goals, incoming_goals.clone()),
+                    &todos,
+                );
+                clear_resumed_goal_cannot_complete(
+                    &mut goals,
+                    incoming_goals.as_deref(),
+                    &previous,
+                    &todos,
+                );
                 let plan = merge_plan(&stored_plan, params.plan);
                 let (observations, mut nudges) =
                     record_reframe_observations(&plan, &goals, &todos, &previous);

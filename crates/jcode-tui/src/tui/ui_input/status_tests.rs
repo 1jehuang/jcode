@@ -890,8 +890,8 @@ fn voice_waveform_is_newest_on_the_right_and_padded() {
     let preview = voice_preview(true, vec![0.0, 0.0, 1.0]);
     let text = line_text(&voice_waveform_line(&preview, 40));
     assert!(text.contains('·'), "short history pads on the left: {text}");
-    let wave_end = text.trim_end_matches(|c: char| !"▁▂▃▄▅▆▇█".contains(c));
-    assert!(wave_end.ends_with('█'), "{text}");
+    let wave_end = text.trim_end_matches(|c: char| !('\u{2800}'..='\u{28ff}').contains(&c));
+    assert!(wave_end.ends_with('⣸'), "{text}");
 }
 
 #[test]
@@ -957,5 +957,38 @@ fn overscroll_omits_duplicate_trailing_effort_suffix_but_keeps_swarm() {
         swarm_rendered.contains("Gemini 4 Neon Low")
             && swarm_rendered.contains(crate::tui::app::effort_display_label("swarm")),
         "expected swarm effort label to remain visible, got: {swarm_rendered}"
+    );
+}
+
+#[test]
+fn format_last_response_age_only_shows_at_least_one_minute() {
+    use super::status_rendering::format_last_response_age;
+    use std::time::Duration;
+
+    assert_eq!(format_last_response_age(Duration::from_secs(0)), None);
+    assert_eq!(format_last_response_age(Duration::from_secs(59)), None);
+    assert_eq!(
+        format_last_response_age(Duration::from_secs(60)).as_deref(),
+        Some("1 min ago")
+    );
+    assert_eq!(
+        format_last_response_age(Duration::from_secs(35 * 60 + 42)).as_deref(),
+        Some("35 min ago")
+    );
+    assert_eq!(
+        format_last_response_age(Duration::from_secs(3600)).as_deref(),
+        Some("1h ago")
+    );
+    assert_eq!(
+        format_last_response_age(Duration::from_secs(3600 + 15 * 60)).as_deref(),
+        Some("1h 15m ago")
+    );
+    assert_eq!(
+        format_last_response_age(Duration::from_secs(86_400)).as_deref(),
+        Some("1d ago")
+    );
+    assert_eq!(
+        format_last_response_age(Duration::from_secs(2 * 86_400 + 3 * 3600)).as_deref(),
+        Some("2d 3h ago")
     );
 }

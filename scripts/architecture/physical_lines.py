@@ -22,7 +22,7 @@ LANGUAGES = {
 DATA_SUFFIXES = {
     '.md', '.json', '.toml', '.yml', '.yaml', '.txt', '.lock', '.png', '.mp4',
     '.svg', '.jsonl', '.gitkeep', '.gitignore', '.service', '.timer', '.tsv',
-    '.sse', '.patch', '.icns', '.gif', '.gitattributes', '.ico', '.pdf',
+    '.sse', '.patch', '.icns', '.gif', '.gitattributes', '.ico', '.pdf', '.desktop',
 }
 
 

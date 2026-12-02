@@ -5,7 +5,9 @@ fn cloud_overview_reflows_when_git_loading_finishes_in_short_viewport() {
     use super::super::info_widget_layout::calculate_placements_anchored;
     let now = std::time::SystemTime::now();
     let mut data = InfoWidgetData {
-        session_name: Some("meadow duckling".into()),
+        // A real runtime detail keeps this regression's initial seven-row
+        // Overview. Session identity is owned by the status line, not the HUD.
+        upstream_provider: Some("fixture-upstream".into()),
         usage_info: Some(UsageInfo {
             provider: UsageProvider::CostBased,
             available: true,

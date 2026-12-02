@@ -175,6 +175,7 @@ async fn reset(agent: &Agent, args: &[String]) -> Result<String> {
                     .await
                     .map(|o| o.message()),
             };
+            super::account_usage::refresh_in_background();
             match result {
                 Ok(message) => {
                     review.pending = None;

@@ -325,6 +325,7 @@ mod listable_tests {
             "anthropic/claude-opus-4.8",
             "deepseek-chat",
             "deepseek-v4-flash-vision-exp",
+            "deepseek/deepseek-v4-flash-vision-exp",
             "a6api:deepseek-future-vision-preview",
             "kimi-k2",
         ] {

@@ -103,6 +103,7 @@ A blocked command must not silently execute against the laptop.
 | `/overnight` | Runtime | Daemon-owned coordinator, status, log, review and cancellation scoped to the attached session. |
 | `/tasks` | UI + Runtime | Lists the attached session's background shells and spawned agents from server events. Output tails and runtimes come from task files on the laptop, so they are empty over SSH. Stopping goes to the daemon. |
 | `/context`, `/skills`, `/info` | Runtime | Server-owned context, skills and session data. Remote skill invocation also remains available. |
+| `/id` | Client UI | Show and copy the attached session ID plus cached server/client identity and version metadata. Uses the displaying client's clipboard, with no host filesystem access. |
 | `/version`, `/changelog` | UI | Client build/changelog information. Version display labels cached server version separately. |
 | `/reset`, `/usage` | Runtime | Fetch host provider usage and review host-account-pinned quota resets. Reset consumption requires an explicit reviewed confirmation and never uses laptop credentials. |
 | `/subscribe`, `/hosted` | UI | Hosted-model information only. Login continues through the dedicated remote login bridge. |

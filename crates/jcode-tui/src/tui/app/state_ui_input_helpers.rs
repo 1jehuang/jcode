@@ -19,6 +19,7 @@
 //! ├── crates/jcode-tui/src/tui/app/onboarding_flow.rs
 //! ├── crates/jcode-tui/src/tui/app/slash_command_parser.rs
 //! ├── crates/jcode-tui/src/tui/app/state_ui_input_helpers_onboarding.rs
+//! ├── crates/jcode-tui/src/tui/app/state_ui_input_helpers_onboarding_state.rs
 //! ├── crates/jcode-tui/src/tui/app/state_ui_input_undo.rs
 //! ├── crates/jcode-tui/src/tui/fuzzy.rs
 //! └── crates/jcode-tui/src/tui/mod.rs
@@ -27,6 +28,9 @@
 //! ├── crates/jcode-tui/src/tui/app/completion_autocomplete.rs
 //! ├── crates/jcode-tui/src/tui/app/completion_navigation.rs
 //! └── crates/jcode-tui/src/tui/app/tests/completion_contract_boundaries.rs
+#[path = "state_ui_input_helpers_onboarding_state.rs"]
+mod onboarding_state;
+
 use super::*;
 #[path = "completion_arguments_accounts.rs"]
 mod completion_arguments_accounts;
@@ -264,23 +268,6 @@ impl App {
             return false;
         }
         !self.suggestion_prompts().is_empty()
-    }
-
-    /// Whether the guided onboarding flow is in a phase that should take over
-    /// the welcome screen body (login, OpenAI-login prompt, or continue prompt).
-    /// The transcript-pick phase uses the session-picker overlay instead, and
-    /// the suggestions phase is the default welcome body.
-    fn onboarding_flow_drives_welcome(&self) -> bool {
-        use crate::tui::app::onboarding_flow::OnboardingPhase;
-        if self.pending_login.is_some() || self.pending_account_input.is_some() {
-            return false;
-        }
-        matches!(
-            self.onboarding_phase(),
-            Some(OnboardingPhase::Login { .. })
-                | Some(OnboardingPhase::LoginOpenAi { .. })
-                | Some(OnboardingPhase::ContinuePrompt { .. })
-        )
     }
 
     /// Get suggestion prompts for new users on the initial empty screen.

@@ -294,6 +294,9 @@ pub fn parse_keybinding(raw: &str) -> Option<KeyBinding> {
 }
 
 fn normalize_key(code: KeyCode, modifiers: KeyModifiers) -> (KeyCode, KeyModifiers) {
+    if code == KeyCode::Null {
+        return (KeyCode::Char(' '), modifiers | KeyModifiers::CONTROL);
+    }
     if code == KeyCode::BackTab {
         return (KeyCode::Tab, modifiers | KeyModifiers::SHIFT);
     }

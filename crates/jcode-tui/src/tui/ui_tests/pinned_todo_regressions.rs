@@ -180,6 +180,48 @@ fn justrust_status_is_below_todos_and_never_wraps() {
 }
 
 #[test]
+fn sync_wait_ratio_renders_below_todos_and_never_wraps() {
+    with_pinned_todos_config(|| {
+        let mut state = TestState {
+            pinned_todos_payload: Some(
+                serde_json::json!({
+                    "todos": [{"name": "Pinned regression task", "status": "in_progress"}]
+                })
+                .to_string(),
+            ),
+            sync_wait_ratio_row: Some(crate::tui::sync_wait_ratio::SyncWaitRow {
+                label: "⚠ sync wait 74%".into(),
+                detail: " (2m 15s wait / 48s think+edit)".into(),
+                severity: crate::tui::sync_wait_ratio::Severity::Warning,
+            }),
+            ..Default::default()
+        };
+
+        for width in [20u16, 36, 80, 120] {
+            let (lines, _) = viewport::pinned_todo_band_lines(&state, width, 24);
+            let last = lines.last().expect("sync wait row");
+            assert!(
+                last.width() <= width as usize,
+                "width={width} rendered_width={}",
+                last.width()
+            );
+            let text: String = last.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(text.contains("sync wait"), "width={width} text={text:?}");
+        }
+
+        state.pinned_todos_payload = None;
+        let (lines, _) = viewport::pinned_todo_band_lines(&state, 100, 24);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].spans[1].style.fg, Some(Color::Yellow));
+
+        state.sync_wait_ratio_row.as_mut().unwrap().severity =
+            crate::tui::sync_wait_ratio::Severity::High;
+        let (lines, _) = viewport::pinned_todo_band_lines(&state, 100, 24);
+        assert_eq!(lines[0].spans[1].style.fg, Some(Color::Red));
+    });
+}
+
+#[test]
 fn pinned_todos_do_not_duplicate_passive_swarm_gallery_at_any_width() {
     with_pinned_todos_config(|| {
         let member = crate::protocol::SwarmMemberStatus {

@@ -39,8 +39,14 @@ impl AcpRuntime {
             return Ok(());
         };
         let params = &message.params;
-        let parsed = required_session_id(params)
-            .and_then(|source| Ok((source, cwd_from_params(params)?, acp_mcp_servers(params)?)));
+        let parsed = required_session_id(params).and_then(|source| {
+            validate_session_fork_params(params)?;
+            Ok((
+                source,
+                optional_absolute_cwd(params)?,
+                acp_mcp_servers(params)?,
+            ))
+        });
         let (source_id, cwd, mcp_servers) = match parsed {
             Ok(parsed) => parsed,
             Err(error) => {
@@ -48,6 +54,11 @@ impl AcpRuntime {
                     .write_error_value(id, JSONRPC_INVALID_PARAMS, error)
                     .await;
             }
+        };
+        // An omitted `cwd` keeps the source's saved working directory.
+        let cwd = match cwd {
+            Some(cwd) => cwd,
+            None => self.saved_working_dir(&source_id).await,
         };
         let session = match self.fork_session(&source_id, cwd, mcp_servers).await {
             Ok(session) => Arc::new(session),
@@ -98,12 +109,41 @@ impl AcpRuntime {
         };
         let new_session_id = split_session(&source).await?;
         let session = self
-            .attach_existing_session(new_session_id, cwd, false, mcp_servers)
+            .attach_existing_session(new_session_id.clone(), cwd, false, mcp_servers)
             .await?;
+        // The client addresses the copy by the id it gets back; a different
+        // attached session would answer for a conversation that is not the fork.
+        anyhow::ensure!(
+            session.session_id == new_session_id,
+            "fork attached as '{}', expected '{new_session_id}'",
+            session.session_id
+        );
         // Like session/new and load: the copy asks this client before gated calls.
         let planning = permission::enable_tool_approval(&session).await;
         session.ui_state.lock().await.planning_mode = planning;
         Ok(session)
+    }
+}
+
+impl AcpRuntime {
+    /// Working directory of `source_id`: the attached session's, else the saved
+    /// one, else this process's.
+    async fn saved_working_dir(&self, source_id: &str) -> PathBuf {
+        let attached = self.sessions.lock().await.get(source_id).cloned();
+        if let Some(dir) = attached.and_then(|session| session.working_dir.clone()) {
+            return dir;
+        }
+        let source_id = source_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            crate::session::Session::load_startup_stub(&source_id)
+                .ok()
+                .and_then(|saved| saved.working_dir)
+        })
+        .await
+        .ok()
+        .flatten()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
     }
 }
 

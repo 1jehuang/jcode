@@ -421,6 +421,12 @@ impl App {
             session.parent_id.clone(),
             false,
         );
+
+        let initial_last_response_at = session
+            .messages
+            .iter()
+            .any(|m| m.role == crate::message::Role::Assistant)
+            .then(|| std::time::SystemTime::from(session.updated_at));
         let mut app = Self {
             provider,
             registry,
@@ -468,6 +474,7 @@ impl App {
             context_info: crate::prompt::ContextInfo::default(),
             context_revision: 0,
             last_stream_activity: None,
+            last_response_at: initial_last_response_at,
             last_user_interaction: None,
             stream_message_ended: false,
             deferred_stream_done_id: None,
@@ -594,6 +601,7 @@ impl App {
             startup_display_snapshot: None,
             advertised_history_base: None,
             model_catalog_after_history: false,
+            pending_initial_model_spec: None,
             remote_reasoning_effort: None,
             remote_reasoning_effort_before_request: None,
             remote_service_tier: None,
@@ -710,6 +718,7 @@ impl App {
             todo_completion_report: Default::default(),
             pinned_todos_payload: None,
             justrust_status: Default::default(),
+            sync_wait_ratio: Default::default(),
             pinned_todos_rendered_hash: 0,
             pinned_todos_checked_at: None,
             pinned_todos_expanded: false,
@@ -800,6 +809,7 @@ impl App {
             interleave_message: None,
             interleave_images: Vec::new(),
             pending_soft_interrupts: Vec::new(),
+            pending_soft_interrupt_images: Vec::new(),
             pending_soft_interrupt_requests: Vec::new(),
             sent_soft_interrupts: Vec::new(),
             soft_interrupt_recovery: None,
@@ -963,6 +973,11 @@ impl App {
             false,
         );
 
+        let initial_last_response_at = session
+            .messages
+            .iter()
+            .any(|m| m.role == crate::message::Role::Assistant)
+            .then(|| std::time::SystemTime::from(session.updated_at));
         let mut app = Self {
             provider,
             registry,
@@ -1010,6 +1025,7 @@ impl App {
             context_info,
             context_revision: 0,
             last_stream_activity: None,
+            last_response_at: initial_last_response_at,
             last_user_interaction: None,
             stream_message_ended: false,
             deferred_stream_done_id: None,
@@ -1136,6 +1152,7 @@ impl App {
             startup_display_snapshot: None,
             advertised_history_base: None,
             model_catalog_after_history: false,
+            pending_initial_model_spec: None,
             remote_reasoning_effort: None,
             remote_reasoning_effort_before_request: None,
             remote_service_tier: None,
@@ -1252,6 +1269,7 @@ impl App {
             todo_completion_report: Default::default(),
             pinned_todos_payload: None,
             justrust_status: Default::default(),
+            sync_wait_ratio: Default::default(),
             pinned_todos_rendered_hash: 0,
             pinned_todos_checked_at: None,
             pinned_todos_expanded: false,
@@ -1342,6 +1360,7 @@ impl App {
             interleave_message: None,
             interleave_images: Vec::new(),
             pending_soft_interrupts: Vec::new(),
+            pending_soft_interrupt_images: Vec::new(),
             pending_soft_interrupt_requests: Vec::new(),
             sent_soft_interrupts: Vec::new(),
             soft_interrupt_recovery: None,
@@ -1607,9 +1626,14 @@ impl App {
         let render_ms = render_start.elapsed().as_millis();
 
         let image_ms = 0;
-        self.set_side_panel_snapshot(
-            crate::side_panel::snapshot_for_session(session_id).unwrap_or_default(),
-        );
+        let side_panel = match crate::side_panel::snapshot_for_session(session_id) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                crate::logging::debug(&format!("Could not restore startup side panel: {error}"));
+                Default::default()
+            }
+        };
+        self.set_side_panel_snapshot(side_panel);
         self.invalidate_rewind_ui();
         if self.remote_session_id.as_deref() != Some(session_id) {
             self.remote_available_service_tiers = None;
@@ -1669,6 +1693,16 @@ impl App {
         self.server_spawning = true;
         self.remote_startup_phase = Some(super::RemoteStartupPhase::StartingServer);
         self.remote_startup_phase_started = Some(Instant::now());
+    }
+
+    /// Stage a CLI-requested model spec (`--provider`/`--model`) to apply once
+    /// after connecting to an already-running shared server.
+    pub fn set_initial_model_spec(&mut self, model_spec: String) {
+        self.pending_initial_model_spec = Some(model_spec);
+    }
+
+    pub(in crate::tui::app) fn take_pending_initial_model_spec(&mut self) -> Option<String> {
+        self.pending_initial_model_spec.take()
     }
 }
 

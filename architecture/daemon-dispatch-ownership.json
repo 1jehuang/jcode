@@ -15,6 +15,8 @@
         {"target":"crates/jcode-app-core/src/server/client_event_control.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path client_event_control.rs mod client_event_control"},
         {"target":"crates/jcode-app-core/src/server/client_processing.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path client_processing.rs mod client_processing"},
         {"target":"crates/jcode-app-core/src/server/connection_metadata.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path connection_metadata.rs mod connection_metadata"},
+        {"target":"crates/jcode-app-core/src/server/transport_events.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path transport_events.rs mod transport_events"},
+        {"target":"crates/jcode-app-core/src/server/model_catalog_retry.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path model_catalog_retry.rs mod model_catalog_retry"},
         {"target":"crates/jcode-app-core/src/server/client_lifecycle_tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) path client_lifecycle_tests.rs"},
         {"target":"crates/jcode-app-core/src/server/client_lifecycle_catalog_retry_tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) path client_lifecycle_catalog_retry_tests.rs"},
         {"target":"crates/jcode-app-core/src/server/client_lifecycle_metadata_tests.rs","kind":"conditional","usage":"test","evidence":"cfg(test) path client_lifecycle_metadata_tests.rs"},

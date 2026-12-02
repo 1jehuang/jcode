@@ -38,7 +38,6 @@
 //! ├── crates/jcode-app-core/src/tool/memory.rs
 //! ├── crates/jcode-app-core/src/tool/name_policy.rs
 //! ├── crates/jcode-app-core/src/tool/name_suggestions.rs
-//! ├── crates/jcode-app-core/src/tool/open.rs
 //! ├── crates/jcode-app-core/src/tool/panel.rs
 //! ├── crates/jcode-app-core/src/tool/patch.rs
 //! ├── crates/jcode-app-core/src/tool/plugin_mcp_refresh.rs
@@ -140,7 +139,6 @@ pub use jcode_docs::{BundledDocs, bundled_docs, register_bundled_docs};
 pub mod mcp;
 mod memory;
 mod name_suggestions;
-mod open;
 mod panel;
 mod patch;
 mod read;
@@ -492,7 +490,6 @@ impl Registry {
             Self::insert_tool_timed(&mut m, &mut timings, "lsp", lsp::LspTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "bash", bash::BashTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "browser", browser::BrowserTool::new);
-            Self::insert_tool_timed(&mut m, &mut timings, "open", open::OpenTool::new);
             Self::insert_tool_timed(
                 &mut m,
                 &mut timings,
@@ -936,7 +933,7 @@ impl Registry {
         // Re-read current restrictions after every awaited transformer and gate.
         // No await is permitted between this admission and dispatch.
         self.admit_session_action(resolved_name, &input, &ctx, is_custom, true)?;
-        let result = if !is_custom && remote_exec::routes(resolved_name) {
+        let result = if !is_custom && remote_exec::routes(resolved_name, &ctx.session_id) {
             remote_exec::execute(resolved_name, input.clone(), &ctx).await
         } else {
             tool.execute(input.clone(), ctx.clone()).await

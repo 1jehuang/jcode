@@ -11,6 +11,26 @@ pub(super) fn cwd_from_params(params: &Value) -> std::result::Result<PathBuf, St
     Ok(cwd)
 }
 
+/// A fork may omit `cwd` to keep the saved working directory, but a value it does
+/// send must be absolute: the copy is opened by another surface.
+pub(super) fn optional_absolute_cwd(
+    params: &Value,
+) -> std::result::Result<Option<PathBuf>, String> {
+    let Some(cwd) = params
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|cwd| !cwd.is_empty())
+    else {
+        return Ok(None);
+    };
+    let cwd = PathBuf::from(cwd);
+    if !cwd.is_absolute() {
+        return Err(format!("ACP cwd must be absolute: {}", cwd.display()));
+    }
+    Ok(Some(cwd))
+}
+
 pub(super) fn required_session_id(params: &Value) -> std::result::Result<String, String> {
     params
         .get("sessionId")
@@ -114,6 +134,19 @@ fn name_value_pairs(value: Option<&Value>, field: &str) -> std::result::Result<V
         map.insert(name.to_string(), Value::String(value.to_string()));
     }
     Ok(Value::Object(map))
+}
+
+/// A fork accepts the same options as `session/load`. Its `mcpServers` run for
+/// the copy (see `acp_mcp_servers`), but Jcode has no session cursors yet:
+/// reject one rather than silently forking the whole session.
+pub(super) fn validate_session_fork_params(params: &Value) -> std::result::Result<(), String> {
+    if params
+        .get("cursorId")
+        .is_some_and(|cursor_id| !cursor_id.is_null())
+    {
+        return Err("ACP session cursors are not supported".to_string());
+    }
+    Ok(())
 }
 
 /// Read an explicit skill selection from ACP prompt metadata. Accepts

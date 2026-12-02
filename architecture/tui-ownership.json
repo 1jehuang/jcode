@@ -7,7 +7,7 @@
 {"target":"crates/jcode-tui/src/tui/app/completion_models.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path mod completion_models"},
 {"target":"crates/jcode-tui/src/tui/app/completion_autocomplete.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path mod completion_autocomplete"},
 {"target":"crates/jcode-tui/src/tui/app/completion_navigation.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path mod completion_navigation"},
-{"target":"crates/jcode-tui/src/tui/app/state_ui_input_helpers_onboarding.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path mod onboarding"},
+{"target":"crates/jcode-tui/src/tui/app/state_ui_input_helpers_onboarding.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path mod onboarding"},{"target":"crates/jcode-tui/src/tui/app/state_ui_input_helpers_onboarding_state.rs","kind":"declaration","relation":"module-declaration","usage":"runtime","evidence":"path state_ui_input_helpers_onboarding_state.rs mod onboarding_state"},
 {"target":"crates/jcode-tui/src/tui/app/state_ui_input_undo.rs","kind":"include","usage":"runtime","evidence":"include state_ui_input_undo"},
 {"target":"crates/jcode-tui/src/tui/app/command_registry_tests.rs","kind":"conditional","usage":"test","evidence":"cfg test path module"},
 {"target":"crates/jcode-tui/src/tui/app/slash_command_parser.rs","kind":"static","usage":"runtime","evidence":"active_token_before_cursor"},

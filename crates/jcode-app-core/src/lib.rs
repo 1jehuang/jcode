@@ -22,6 +22,8 @@
 //! ├── crates/jcode-app-core/src/screen_context.rs
 //! ├── crates/jcode-app-core/src/server.rs
 //! ├── crates/jcode-app-core/src/server_spawn.rs
+//! ├── crates/jcode-app-core/src/serverless_client.rs
+//! ├── crates/jcode-app-core/src/serverless_runtime.rs
 //! ├── crates/jcode-app-core/src/session_accounts.rs
 //! ├── crates/jcode-app-core/src/session_commands/mod.rs
 //! ├── crates/jcode-app-core/src/session_effort.rs
@@ -38,6 +40,7 @@
 //! ├── crates/jcode-app-core/src/update.rs
 //! ├── crates/jcode-app-core/src/wait_registry.rs
 //! ├── crates/jcode-base/src/lib.rs
+//! ├── crates/jcode-serverless/src/lib.rs
 //! └── external: std [runtime]
 //! Inbound consuming file tree:
 //! crates/jcode-app-core/src/lib.rs
@@ -66,6 +69,9 @@
 // Foundational layer: re-export every `jcode-base` module so `crate::<module>`
 // paths resolve here exactly as they did before the split.
 pub use jcode_base::*;
+pub use jcode_serverless as serverless;
+pub mod serverless_client;
+pub mod serverless_runtime;
 
 // Upper layer (server / tool / agent and supporting leaves).
 pub mod agent;

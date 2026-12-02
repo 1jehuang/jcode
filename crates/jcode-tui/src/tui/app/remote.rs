@@ -1,6 +1,10 @@
 #![cfg_attr(test, allow(clippy::items_after_test_module))]
 
 pub(super) use server_event_handlers::handle_disconnect;
+#[path = "remote_scroll_delta.rs"]
+mod scroll_delta;
+// Keyboard deltas stay in input_dispatch (fork layout); only the mouse helper comes from here.
+use scroll_delta::mouse_scroll_delta;
 
 use super::{
     App, DisplayMessage, MAX_TURN_HOLD_SECS, PendingReloadReconnectStatus, ProcessingStatus,
@@ -270,6 +274,7 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
     needs_redraw |= app.refresh_completed_todo_report(false);
     needs_redraw |= app.refresh_pinned_todos_if_needed();
     needs_redraw |= app.refresh_justrust_status();
+    needs_redraw |= app.sync_wait_ratio.sample(&app.status);
     needs_redraw |= app.prune_irrelevant_background_tasks();
     needs_redraw |= app.refresh_side_panel_linked_content_if_due();
     needs_redraw |= app.poll_model_picker_load();
@@ -861,16 +866,6 @@ async fn apply_terminal_event<B: Backend>(
     Ok(needs_redraw)
 }
 
-fn mouse_scroll_delta(mouse: &MouseEvent) -> Option<i32> {
-    match mouse.kind {
-        MouseEventKind::ScrollUp => Some(-1),
-        MouseEventKind::ScrollDown => Some(1),
-        MouseEventKind::ScrollLeft => Some(-1),
-        MouseEventKind::ScrollRight => Some(1),
-        _ => None,
-    }
-}
-
 async fn dispatch_compacted_history_load(app: &mut App, remote: &mut RemoteConnection) -> bool {
     let Some(visible_messages) = app.take_pending_compacted_history_load() else {
         return false;
@@ -911,6 +906,7 @@ pub(super) async fn handle_bus_event(
     match bus_event {
         Ok(BusEvent::UsageReport(results)) => {
             app.handle_usage_report(results);
+            let _ = remote.request_account_usage_now(false).await;
             true
         }
         Ok(BusEvent::ClipboardPasteCompleted(result)) => {
@@ -1207,8 +1203,7 @@ pub(super) async fn handle_remote_event<B: Backend>(
             handle_disconnect(app, state, Some(reason));
             Ok((RemoteEventOutcome::Reconnect, true))
         }
-        RemoteRead::Event(ServerEvent::Reloading { new_socket }) => {
-            let _ = new_socket;
+        RemoteRead::Event(ServerEvent::Reloading { new_socket: _ }) => {
             state.server_reload_in_progress = true;
             state.reload_recovery_attempted = false;
             state.last_disconnect_reason = Some("server reload in progress".to_string());
@@ -1239,17 +1234,15 @@ pub(super) async fn handle_remote_event<B: Backend>(
             Ok((RemoteEventOutcome::Continue, command.trim() == "hibernate"))
         }
         RemoteRead::Event(ServerEvent::Transcript { text, mode }) => {
-            let mut needs_redraw = false;
             if let Err(error) = apply_remote_transcript_event(app, remote, text, mode).await {
                 app.push_display_message(DisplayMessage::error(format!(
                     "Failed to apply transcript: {}",
                     error
                 )));
                 app.set_status_notice("Transcript failed");
-                needs_redraw = true;
             }
             process_remote_followups(app, remote).await;
-            Ok((RemoteEventOutcome::Continue, needs_redraw))
+            Ok((RemoteEventOutcome::Continue, true))
         }
         RemoteRead::Event(server_event) => {
             if ssh_sessions::handle_event(app, remote, &server_event).await? {
@@ -1895,6 +1888,10 @@ fn handle_disconnected_key_internal(
     }
 
     if input::handle_navigation_shortcuts(app, code, modifiers) {
+        return Ok(());
+    }
+
+    if input::handle_ctrl_alt_word_navigation(app, code, modifiers) {
         return Ok(());
     }
 

@@ -1,3 +1,9 @@
+#[path = "inline_interactive_catalog_validation.rs"]
+mod catalog_validation;
+#[cfg(test)]
+use catalog_validation::remote_catalog_api_method_is_safe;
+use catalog_validation::remote_model_catalog_snapshot_is_safe;
+
 #[path = "inline_interactive/cache_signature.rs"]
 mod cache_signature;
 use super::*;
@@ -717,69 +723,6 @@ fn remote_model_catalog_cache_path() -> Option<std::path::PathBuf> {
 
 fn remote_model_catalog_cache_origin() -> String {
     crate::server::socket_path().to_string_lossy().into_owned()
-}
-
-fn remote_catalog_text_is_safe(value: &str, max_bytes: usize, allow_empty: bool) -> bool {
-    value.len() <= max_bytes
-        && (allow_empty || !value.trim().is_empty())
-        && !value.chars().any(char::is_control)
-}
-
-fn remote_catalog_api_method_is_safe(api_method: &str) -> bool {
-    use crate::provider::ModelRouteApiMethod as Method;
-    match Method::parse(api_method) {
-        Method::Other(_) | Method::Current => false,
-        Method::OpenAiCompatible {
-            profile_id: Some(profile_id),
-        } => {
-            profile_id.len() <= 128
-                && profile_id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-        }
-        _ => true,
-    }
-}
-
-fn remote_model_catalog_snapshot_is_safe(
-    snapshot: &jcode_provider_core::ModelCatalogSnapshot,
-) -> bool {
-    if snapshot.available_models.len() > REMOTE_MODEL_CATALOG_MAX_ROUTES
-        || snapshot.model_routes.len() > REMOTE_MODEL_CATALOG_MAX_ROUTES
-    {
-        return false;
-    }
-    if snapshot.provider_name.as_deref().is_some_and(|value| {
-        !remote_catalog_text_is_safe(value, REMOTE_MODEL_CATALOG_MAX_PROVIDER_BYTES, false)
-    }) || snapshot.provider_model.as_deref().is_some_and(|value| {
-        !remote_catalog_text_is_safe(value, REMOTE_MODEL_CATALOG_MAX_MODEL_BYTES, false)
-    }) {
-        return false;
-    }
-    if snapshot.available_models.iter().any(|model| {
-        !remote_catalog_text_is_safe(model, REMOTE_MODEL_CATALOG_MAX_MODEL_BYTES, false)
-    }) {
-        return false;
-    }
-    snapshot.model_routes.iter().all(|route| {
-        remote_catalog_text_is_safe(&route.model, REMOTE_MODEL_CATALOG_MAX_MODEL_BYTES, false)
-            && remote_catalog_text_is_safe(
-                &route.provider,
-                REMOTE_MODEL_CATALOG_MAX_PROVIDER_BYTES,
-                false,
-            )
-            && remote_catalog_text_is_safe(
-                &route.api_method,
-                REMOTE_MODEL_CATALOG_MAX_PROVIDER_BYTES,
-                false,
-            )
-            && remote_catalog_text_is_safe(
-                &route.detail,
-                REMOTE_MODEL_CATALOG_MAX_DETAIL_BYTES,
-                true,
-            )
-            && remote_catalog_api_method_is_safe(&route.api_method)
-    })
 }
 
 fn remote_model_catalog_cache_is_fresh(cache: &RemoteModelCatalogCache, now: u64) -> bool {
@@ -3283,6 +3226,32 @@ impl App {
         }
     }
 
+    /// Start the provider's login when an unavailable `/model` route only
+    /// lacks credentials. Returns false when it is unavailable for another reason.
+    fn start_login_for_logged_out_model_route(
+        &mut self,
+        model_name: &str,
+        route: &PickerOption,
+    ) -> bool {
+        if !crate::tui::app::model_context::route_detail_needs_login(&route.detail) {
+            return false;
+        }
+        let Some(descriptor) =
+            crate::provider_catalog::resolve_login_provider_loose(&route.provider)
+        else {
+            return false;
+        };
+        // Close the picker so the login flow and explanation are visible.
+        self.inline_interactive_state = None;
+        self.push_display_message(DisplayMessage::system(format!(
+            "{} is not logged in, so {} can't be used yet. Starting {} login…",
+            route.provider, model_name, descriptor.display_name
+        )));
+        self.set_status_notice(format!("{} not logged in · starting login", route.provider));
+        self.start_login_provider(descriptor);
+        true
+    }
+
     /// Switch to the picked model row, applying `effort` (the level chosen
     /// in the reasoning step) with it. Local sessions set it on the provider,
     /// remote ones stage it so the dispatcher forwards it after the switch.
@@ -3299,6 +3268,9 @@ impl App {
             .map(|effort| format!(" ({})", reasoning_effort_picker_label(effort)))
             .unwrap_or_default();
         if !route.available {
+            if self.start_login_for_logged_out_model_route(&entry.name, route) {
+                return;
+            }
             self.push_display_message(DisplayMessage::error(
                 crate::tui::app::model_context::unavailable_model_route_message(
                     &entry.name,
@@ -4181,6 +4153,9 @@ impl App {
                         route.detail.clone()
                     };
                     if matches!(entry.action, PickerAction::Model) {
+                        if self.start_login_for_logged_out_model_route(&entry.name, route) {
+                            return Ok(());
+                        }
                         self.set_status_notice(format!(
                             "{} unavailable: {} · choose another model or route",
                             entry.name, detail
