@@ -355,6 +355,11 @@ impl MultiProvider {
         if !self.provider_uses_oauth_accounts(provider) {
             return Ok(false);
         }
+        if self.follows_default_account(provider)
+            && self.request_account_for_provider(provider).is_none()
+        {
+            return Ok(false);
+        }
         let config = crate::config::Config::load().provider;
         let enabled = match provider {
             ActiveProvider::OpenAI => config.openai_auto_banked_reset,
@@ -512,7 +517,12 @@ impl MultiProvider {
         let active = self.active_provider();
         // Saved account requests remain session-local. Only configured pool
         // members may propose another exact account after a startup failure.
-        if let Some(bound_label) = self.selected_account_for_provider(active) {
+        let request_account = if self.follows_default_account(active) {
+            self.request_account_for_provider(active)
+        } else {
+            self.selected_account_for_provider(active)
+        };
+        if let Some(bound_label) = request_account {
             let key = Self::provider_key(active);
             let exists = match active {
                 ActiveProvider::OpenAI => crate::auth::codex::list_accounts()?
@@ -646,7 +656,11 @@ impl MultiProvider {
                 continue;
             }
 
-            let cached_unavailability = provider_unavailability_detail_for_account(key);
+            let cooldown_scope = self.default_credential_cooldown_scope(candidate)?;
+            let cached_unavailability = models::provider_unavailability_detail_for_account_label(
+                key,
+                cooldown_scope.as_deref(),
+            );
             if let Some(reason) = cached_unavailability
                 .clone()
                 .or_else(|| self.provider_precheck_unavailable_reason(candidate))
@@ -666,7 +680,11 @@ impl MultiProvider {
                 }
                 notes.push(note);
                 if cached_unavailability.is_none() {
-                    record_provider_unavailable_for_account(key, &reason);
+                    models::record_provider_unavailable_for_account_label(
+                        key,
+                        cooldown_scope.as_deref(),
+                        &reason,
+                    );
                 }
                 if candidate == active
                     && let Some(stream) = self
@@ -687,7 +705,11 @@ impl MultiProvider {
 
             match attempt {
                 Ok(stream) => {
-                    models::clear_provider_unavailability_after_request(key, None, attempt_started);
+                    models::clear_provider_unavailability_after_request(
+                        key,
+                        cooldown_scope.as_deref(),
+                        attempt_started,
+                    );
                     self.record_provider_activity(candidate);
                     if candidate != active {
                         self.set_active_provider(candidate);
@@ -714,7 +736,8 @@ impl MultiProvider {
                         return Err(err);
                     }
                     let summary = Self::summarize_error(&err);
-                    let display_summary = if self.provider_uses_oauth_accounts(candidate) {
+                    let display_summary = if self.request_account_for_provider(candidate).is_some()
+                    {
                         maybe_annotate_limit_summary(candidate, summary.clone())
                     } else {
                         summary.clone()
@@ -731,7 +754,11 @@ impl MultiProvider {
                     notes.push(format!("{}: {}", label, display_summary));
                     if decision.should_failover() {
                         if decision.should_mark_provider_unavailable() {
-                            record_provider_unavailable_for_account(key, &summary);
+                            models::record_provider_unavailable_for_account_label(
+                                key,
+                                cooldown_scope.as_deref(),
+                                &summary,
+                            );
                         }
                         if candidate == active
                             && decision.should_mark_provider_unavailable()
@@ -775,39 +802,23 @@ impl MultiProvider {
     fn activity_source_key(&self, provider: ActiveProvider) -> String {
         match provider {
             ActiveProvider::Claude => {
-                let uses_api_key = self
-                    .anthropic_provider()
-                    .map(|anthropic| match anthropic.credential_mode() {
-                        anthropic::AnthropicCredentialMode::ApiKey => true,
-                        anthropic::AnthropicCredentialMode::OAuth => false,
-                        anthropic::AnthropicCredentialMode::Auto => {
-                            crate::auth::claude::load_credentials().is_err()
-                        }
-                    })
-                    .unwrap_or(false);
+                let uses_api_key = !self.provider_uses_oauth_accounts(provider);
                 if uses_api_key {
                     "claude:api-key".to_string()
                 } else {
-                    let label = crate::auth::claude::active_account_label()
+                    let label = self
+                        .request_account_for_provider(provider)
                         .unwrap_or_else(|| "default".to_string());
                     format!("claude:oauth:{}", label)
                 }
             }
             ActiveProvider::OpenAI => {
-                let uses_api_key = self
-                    .openai_provider()
-                    .map(|openai| match openai.credential_mode() {
-                        openai::OpenAICredentialMode::ApiKey => true,
-                        openai::OpenAICredentialMode::OAuth => false,
-                        openai::OpenAICredentialMode::Auto => {
-                            crate::auth::codex::load_oauth_credentials().is_err()
-                        }
-                    })
-                    .unwrap_or(false);
+                let uses_api_key = !self.provider_uses_oauth_accounts(provider);
                 if uses_api_key {
                     "openai:api-key".to_string()
                 } else {
-                    let label = crate::auth::codex::active_account_label()
+                    let label = self
+                        .request_account_for_provider(provider)
                         .unwrap_or_else(|| "default".to_string());
                     format!("openai:oauth:{}", label)
                 }

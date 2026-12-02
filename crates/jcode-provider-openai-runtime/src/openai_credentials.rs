@@ -263,6 +263,21 @@ pub(super) async fn refresh_and_commit_openai_tokens(
 }
 
 impl OpenAIProvider {
+    pub(super) fn cached_default_source_is_current(&self, cached: &CachedCredentials) -> bool {
+        if self.oauth_account_scope() != jcode_provider_core::AccountScope::Default {
+            return true;
+        }
+        match self.load_selected_credentials(self.credential_mode_snapshot()) {
+            Ok(selected) => stored_matches_source(cached, &selected),
+            Err(error) => {
+                jcode_base::logging::debug(&format!(
+                    "OpenAI serving identity unavailable: {error:#}"
+                ));
+                false
+            }
+        }
+    }
+
     pub(super) async fn sync_credentials(&self) -> Result<()> {
         let credential_mode = self.credential_mode_snapshot();
         sync(

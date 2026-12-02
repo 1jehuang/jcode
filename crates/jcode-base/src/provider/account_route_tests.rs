@@ -474,6 +474,14 @@ fn shared_auto_default_stays_a_follower_when_it_selects_subscription_billing() {
     );
     assert!(provider.oauth_account_pin().is_none());
     assert_eq!(
+        provider.oauth_account_scope(),
+        jcode_provider_core::AccountScope::Default
+    );
+    assert!(
+        observed_oauth_account_route(&provider).is_none(),
+        "following a default must not persist a qualified account route"
+    );
+    assert_eq!(
         provider.request_account_for_provider(crate::provider::ActiveProvider::OpenAI),
         Some(second.clone())
     );
@@ -489,4 +497,125 @@ fn shared_auto_default_stays_a_follower_when_it_selects_subscription_billing() {
         crate::auth::codex::default_account_label().unwrap(),
         Some(second)
     );
+}
+
+#[derive(Clone)]
+struct ExternalDefaultRequest {
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    fail: bool,
+}
+#[async_trait::async_trait]
+impl Provider for ExternalDefaultRequest {
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+    async fn complete(
+        &self,
+        _: &[crate::message::Message],
+        _: &[crate::message::ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<crate::provider::EventStream> {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        if self.fail {
+            anyhow::bail!("429 external grant rate limit");
+        }
+        Ok(Box::pin(futures::stream::empty()))
+    }
+    fn name(&self) -> &str {
+        "Claude"
+    }
+    fn model(&self) -> String {
+        "claude-sonnet-4-6".into()
+    }
+    fn credential_mode(&self) -> jcode_provider_core::CredentialMode {
+        jcode_provider_core::CredentialMode::OAuth
+    }
+    fn oauth_account_scope(&self) -> jcode_provider_core::AccountScope {
+        jcode_provider_core::AccountScope::Default
+    }
+    fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        Some(jcode_provider_core::ResolvedCredential::Oauth)
+    }
+}
+
+#[tokio::test]
+async fn external_default_request_neither_reads_nor_poisons_a_saved_accounts_cooldown() {
+    let _home = crate::auth::account_pins::default_tests::Home::new();
+    let saved = crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+        record_id: None,
+        label: "saved".into(),
+        access: "saved-cooldown-control".into(),
+        refresh: "saved-cooldown-control-refresh".into(),
+        expires: i64::MAX,
+        email: None,
+        subscription_type: Some("max".into()),
+        scopes: vec!["user:inference".into()],
+    })
+    .unwrap();
+    crate::auth::claude::set_active_account(&saved).unwrap();
+    let path = std::path::PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap())
+        .join(".credentials.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::json!({"claudeAiOauth": {
+        "accessToken": "external-cooldown-control", "refreshToken": "external-cooldown-control-refresh",
+        "expiresAt": chrono::Utc::now().timestamp_millis()+3_600_000, "scopes": ["user:inference"]
+    }}).to_string()).unwrap();
+    crate::config::Config::allow_external_auth_source_for_path(
+        crate::auth::claude::CLAUDE_CODE_AUTH_SOURCE_ID,
+        &path,
+    )
+    .unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let provider = crate::provider::MultiProvider::new_fast();
+    provider.set_active_provider(crate::provider::ActiveProvider::Claude);
+    *provider.anthropic.write().unwrap() = Some(Arc::new(ExternalDefaultRequest {
+        calls: calls.clone(),
+        fail: false,
+    }));
+    crate::provider::models::record_provider_unavailable_for_account_label(
+        "claude",
+        Some(&saved),
+        "saved grant cooldown",
+    );
+    assert!(
+        provider.complete(&[], &[], "offline", None).await.is_ok(),
+        "an approved external grant inherited the saved default's cooldown"
+    );
+    assert_eq!(calls.load(Ordering::Acquire), 1);
+    assert!(
+        crate::provider::models::provider_unavailability_detail_for_account_label(
+            "claude",
+            Some(&saved)
+        )
+        .unwrap()
+        .contains("saved grant cooldown")
+    );
+    crate::provider::models::clear_claude_provider_unavailability_for_account_label(Some(&saved));
+    *provider.anthropic.write().unwrap() = Some(Arc::new(ExternalDefaultRequest {
+        calls: calls.clone(),
+        fail: true,
+    }));
+    assert!(provider.complete(&[], &[], "offline", None).await.is_err());
+    assert_eq!(calls.load(Ordering::Acquire), 2);
+    assert!(
+        crate::provider::models::provider_unavailability_detail_for_account_label(
+            "claude",
+            Some(&saved)
+        )
+        .is_none(),
+        "external failure poisoned a saved login"
+    );
+    let scope = provider
+        .default_credential_cooldown_scope(crate::provider::ActiveProvider::Claude)
+        .unwrap()
+        .unwrap();
+    assert!(
+        crate::provider::models::provider_unavailability_detail_for_account_label(
+            "claude",
+            Some(&scope)
+        )
+        .is_some()
+    );
+    crate::provider::models::clear_claude_provider_unavailability_for_account_label(Some(&scope));
 }

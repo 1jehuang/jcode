@@ -104,6 +104,9 @@ impl Provider for OpenAIProvider {
         if !Self::is_chatgpt_mode(&credentials) || self.is_browser_only() {
             return None;
         }
+        if !self.cached_default_source_is_current(&credentials) {
+            return None;
+        }
         let accounts = jcode_base::auth::codex::list_accounts().ok()?;
         jcode_base::auth::codex::account_label_for_credentials(&accounts, &credentials)
     }
@@ -119,6 +122,9 @@ impl Provider for OpenAIProvider {
             }
         };
         if !Self::is_chatgpt_mode(&credentials) || self.is_browser_only() {
+            return None;
+        }
+        if !self.cached_default_source_is_current(&credentials) {
             return None;
         }
         let accounts = match jcode_base::auth::codex::list_accounts() {

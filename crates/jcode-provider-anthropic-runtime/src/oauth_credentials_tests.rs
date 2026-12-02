@@ -579,51 +579,72 @@ mod identity;
 
 #[tokio::test]
 async fn window_default_ignores_legacy_override_and_preserves_pinned_windows() {
-    use jcode_provider_core::AccountScope;
-    let _env = TestEnv::new();
-    let first = save("first", "first-token");
-    let second = save("second", "second-token");
-    auth::claude::set_active_account(&first).unwrap();
-    let legacy = offline_provider();
-    let follower = offline_provider();
-    follower.set_oauth_account(None).unwrap();
-    let pinned = offline_provider();
-    pinned.set_oauth_account(Some(&first)).unwrap();
-    assert_eq!(
-        follower.get_oauth_access_token().await.unwrap().0,
-        "first-token"
-    );
-    auth::claude::set_default_account(&second).unwrap();
-    assert_eq!(
-        auth::claude::get_active_account_override(),
-        Some(first.clone())
-    );
-    assert_eq!(
-        legacy.get_oauth_access_token().await.unwrap().0,
-        "first-token"
-    );
-    assert_eq!(
-        pinned.get_oauth_access_token().await.unwrap().0,
-        "first-token"
-    );
-    assert_eq!(
-        follower.get_oauth_access_token().await.unwrap().0,
-        "second-token"
-    );
-    assert_eq!(follower.fork().oauth_account_scope(), AccountScope::Default);
-    pinned.set_oauth_account(None).unwrap();
-    assert_eq!(
-        pinned.get_oauth_access_token().await.unwrap().0,
-        "second-token"
-    );
-    auth::claude::remove_account(&first).unwrap();
-    // Another process removes the row without clearing this process's override.
-    auth::claude::set_active_account_override(Some(first.clone()));
-    assert!(legacy.get_oauth_access_token().await.is_err());
-    assert_eq!(
-        follower.get_oauth_access_token().await.unwrap().0,
-        "second-token"
-    );
+    for strict in [false, true] {
+        use jcode_provider_core::AccountScope;
+        let _env = TestEnv::new();
+        let first = save("first", "first-token");
+        let second = save("second", "second-token");
+        auth::claude::set_active_account(&first).unwrap();
+        let legacy = offline_provider();
+        let follower = offline_provider();
+        follower.set_oauth_account(None).unwrap();
+        if strict {
+            follower
+                .set_credential_mode(AnthropicCredentialMode::OAuth)
+                .unwrap();
+        }
+        let pinned = offline_provider();
+        pinned.set_oauth_account(Some(&first)).unwrap();
+        assert_eq!(
+            follower.get_oauth_access_token().await.unwrap().0,
+            "first-token"
+        );
+        auth::claude::set_default_account(&second).unwrap();
+        assert!(follower.active_oauth_account_email().is_none());
+        assert!(
+            follower.serving_oauth_account_label().is_none(),
+            "stale source must not identify the new default"
+        );
+        assert_eq!(
+            auth::claude::get_active_account_override(),
+            Some(first.clone())
+        );
+        assert_eq!(
+            legacy.get_oauth_access_token().await.unwrap().0,
+            "first-token"
+        );
+        assert_eq!(
+            pinned.get_oauth_access_token().await.unwrap().0,
+            "first-token"
+        );
+        assert_eq!(
+            follower.get_oauth_access_token().await.unwrap().0,
+            "second-token"
+        );
+        assert_eq!(follower.serving_oauth_account_label(), Some(second.clone()));
+        assert_eq!(
+            follower.active_oauth_account_email().as_deref(),
+            if strict {
+                Some("second-token@example.invalid")
+            } else {
+                None
+            }
+        );
+        assert_eq!(follower.fork().oauth_account_scope(), AccountScope::Default);
+        pinned.set_oauth_account(None).unwrap();
+        assert_eq!(
+            pinned.get_oauth_access_token().await.unwrap().0,
+            "second-token"
+        );
+        auth::claude::remove_account(&first).unwrap();
+        // Another process removes the row without clearing this process's override.
+        auth::claude::set_active_account_override(Some(first.clone()));
+        assert!(legacy.get_oauth_access_token().await.is_err());
+        assert_eq!(
+            follower.get_oauth_access_token().await.unwrap().0,
+            "second-token"
+        );
+    }
 }
 
 #[tokio::test]
@@ -841,5 +862,65 @@ async fn default_external_refresh_joins_its_saved_grant_instead_of_another_defau
         auth::claude::default_account_label().unwrap(),
         Some(default)
     );
+    assert_eq!(
+        provider.serving_oauth_account_label(),
+        Some(external.clone())
+    );
+    assert!(provider.oauth_account_pin().is_none());
     assert_ne!(auth::claude::active_account_label(), Some(external));
+}
+
+#[tokio::test]
+async fn default_serving_identity_follows_a_rotated_external_grant_only_while_source_matches() {
+    let env = TestEnv::new();
+    let default = save("default", "source-proof-default");
+    let path = env.sandbox.root().join("claude-config/.credentials.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::json!({"claudeAiOauth": {
+        "accessToken": "source-proof-external", "refreshToken": "source-proof-external-refresh",
+        "expiresAt": chrono::Utc::now().timestamp_millis()+3_600_000, "scopes": ["user:inference"]
+    }}).to_string()).unwrap();
+    jcode_base::config::Config::allow_external_auth_source_for_path(
+        auth::claude::CLAUDE_CODE_AUTH_SOURCE_ID,
+        &path,
+    )
+    .unwrap();
+    let provider = offline_provider();
+    provider.set_oauth_account(None).unwrap();
+    provider
+        .set_credential_mode(AnthropicCredentialMode::OAuth)
+        .unwrap();
+    assert_eq!(
+        provider.get_oauth_access_token().await.unwrap().0,
+        "source-proof-external"
+    );
+    let rotated = save("rotated", "source-proof-rotated");
+    commit_claude_refresh(
+        &provider.credentials,
+        &jcode_provider_core::AccountScope::Default,
+        (
+            "source-proof-external".into(),
+            "source-proof-external-refresh".into(),
+        ),
+        response("source-proof-rotated"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(provider.serving_oauth_account_label(), Some(rotated));
+    assert_eq!(
+        provider.get_oauth_access_token().await.unwrap().0,
+        "source-proof-rotated"
+    );
+    assert!(provider.oauth_account_pin().is_none());
+    jcode_base::config::Config::revoke_external_auth_source_for_path(
+        auth::claude::CLAUDE_CODE_AUTH_SOURCE_ID,
+        &path,
+    )
+    .unwrap();
+    assert!(provider.serving_oauth_account_label().is_none());
+    assert_eq!(
+        provider.get_oauth_access_token().await.unwrap().0,
+        "source-proof-default"
+    );
+    assert_eq!(provider.serving_oauth_account_label(), Some(default));
 }

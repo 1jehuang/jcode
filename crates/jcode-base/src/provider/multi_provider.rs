@@ -120,6 +120,9 @@ impl MultiProvider {
     ) -> Option<ProviderFailoverPrompt> {
         let from_provider = Self::provider_key(from);
         let from_label = self.request_account_for_provider(from);
+        if self.provider_uses_oauth_accounts(from) && from_label.is_none() {
+            return None;
+        }
         let source_key = match from {
             ActiveProvider::OpenAI if from_label.is_none() => "openai-api".to_owned(),
             ActiveProvider::Claude if from_label.is_none() => "anthropic-api".to_owned(),

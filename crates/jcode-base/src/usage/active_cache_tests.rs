@@ -295,3 +295,31 @@ fn aggregate_publication_rechecks_identity_after_waiting_for_the_active_cache() 
         assert_eq!(get_sync().seven_day, 0.2);
     });
 }
+
+#[test]
+fn actual_usage_refresh_follows_its_credential_instead_of_the_saved_default() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = Home::new();
+    runtime().block_on(async {
+        let (default, source) = seed("usage-refresh-default-control", "usage-refresh-source-control");
+        let mut credentials = auth::claude::load_credentials_for_account(&source).unwrap();
+        auth::claude::update_account_tokens(&source, &credentials.access_token, "usage-refreshed-source-refresh", i64::MAX).unwrap();
+        credentials.expires_at = chrono::Utc::now().timestamp_millis()+120_000;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/usage", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 8192];
+            let size = socket.read(&mut bytes).await.unwrap();
+            let request = String::from_utf8_lossy(&bytes[..size]).to_string();
+            let body = r#"{"five_hour":{"utilization":10},"seven_day":{"utilization":20}}"#;
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            request
+        });
+        let (_, usage) = fetch_usage(credentials, Some(default.clone()), &url).await;
+        assert_eq!(usage.unwrap().seven_day, 0.2);
+        let request = server.await.unwrap();
+        assert!(request.contains("Bearer usage-refresh-source-control"), "usage request borrowed the saved default's bearer");
+        assert_eq!(auth::claude::default_account_label().unwrap(), Some(default));
+    });
+}

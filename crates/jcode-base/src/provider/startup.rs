@@ -823,6 +823,13 @@ impl MultiProvider {
             return false;
         }
 
+        if self.follows_default_account(ActiveProvider::Claude) {
+            return crate::auth::claude::load_default_credentials().is_ok_and(|credentials| {
+                crate::usage::claude_usage_exhausted_for_access_token_sync(
+                    &credentials.access_token,
+                )
+            });
+        }
         crate::usage::active_claude_usage_exhausted_sync()
     }
 }

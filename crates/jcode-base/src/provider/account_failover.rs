@@ -19,9 +19,15 @@ impl super::MultiProvider {
         match runtime.credential_mode() {
             super::CredentialMode::OAuth => true,
             super::CredentialMode::ApiKey => false,
-            super::CredentialMode::Auto => match provider {
-                ActiveProvider::Claude => crate::auth::claude::load_credentials().is_ok(),
-                ActiveProvider::OpenAI => crate::auth::codex::load_oauth_credentials().is_ok(),
+            super::CredentialMode::Auto => match (provider, runtime.oauth_account_scope()) {
+                (ActiveProvider::Claude, jcode_provider_core::AccountScope::Default) => {
+                    crate::auth::claude::load_default_credentials().is_ok()
+                }
+                (ActiveProvider::OpenAI, jcode_provider_core::AccountScope::Default) => {
+                    crate::auth::codex::load_default_oauth_credentials().is_ok()
+                }
+                (ActiveProvider::Claude, _) => crate::auth::claude::load_credentials().is_ok(),
+                (ActiveProvider::OpenAI, _) => crate::auth::codex::load_oauth_credentials().is_ok(),
                 _ => false,
             },
         }

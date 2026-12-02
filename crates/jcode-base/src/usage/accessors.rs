@@ -74,13 +74,10 @@ async fn fetch_usage(
             return Ok(data);
         }
         let now = chrono::Utc::now().timestamp_millis();
-        let refresh_label = active_label
-            .clone()
-            .unwrap_or_else(auth::claude::primary_account_label);
         let access_token = if creds.expires_at < now + 300_000 && !creds.refresh_token.is_empty() {
-            match auth::oauth::refresh_claude_tokens_for_account(
+            match auth::oauth::refresh_claude_tokens_for_source(
+                &creds.access_token,
                 &creds.refresh_token,
-                &refresh_label,
             )
             .await
             {

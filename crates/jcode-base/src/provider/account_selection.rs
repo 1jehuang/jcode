@@ -295,7 +295,55 @@ impl MultiProvider {
         if runtime.credential_mode() != CredentialMode::OAuth {
             return None;
         }
-        if runtime.oauth_account_scope() == jcode_provider_core::AccountScope::Default {
+        runtime.oauth_account_label()
+    }
+
+    pub(super) fn follows_default_account(&self, target: ActiveProvider) -> bool {
+        jcode_provider_core::AccountProviderKind::from_key(Self::provider_key(target))
+            .and_then(|kind| self.account_runtime(kind))
+            .is_some_and(|runtime| {
+                runtime.oauth_account_scope() == jcode_provider_core::AccountScope::Default
+            })
+    }
+
+    pub(super) fn default_credential_cooldown_scope(
+        &self,
+        target: ActiveProvider,
+    ) -> Result<Option<String>> {
+        if !self.follows_default_account(target) || !self.provider_uses_oauth_accounts(target) {
+            return Ok(None);
+        }
+        let access = match target {
+            ActiveProvider::Claude => crate::auth::claude::load_default_credentials()?.access_token,
+            ActiveProvider::OpenAI => {
+                crate::auth::codex::load_default_oauth_credentials()?.access_token
+            }
+            _ => return Ok(None),
+        };
+        anyhow::ensure!(
+            !access.is_empty(),
+            "Default subscription credential is empty"
+        );
+        use sha2::{Digest, Sha256};
+        Ok(Some(format!(
+            "external::{:x}",
+            Sha256::digest(access.as_bytes())
+        )))
+    }
+
+    pub(super) fn request_account_for_provider(&self, target: ActiveProvider) -> Option<String> {
+        if !self.provider_uses_oauth_accounts(target) {
+            return None;
+        }
+        if self.follows_default_account(target) {
+            let runtime = match target {
+                ActiveProvider::Claude => self.anthropic_provider(),
+                ActiveProvider::OpenAI => self.openai_provider(),
+                _ => None,
+            }?;
+            if let Some(label) = runtime.serving_oauth_account_label() {
+                return Some(label);
+            }
             return match default_subscription_label(target) {
                 Ok(label) => label,
                 Err(error) => {
@@ -306,23 +354,8 @@ impl MultiProvider {
                 }
             };
         }
-        runtime.oauth_account_label()
-    }
-
-    pub(super) fn request_account_for_provider(&self, target: ActiveProvider) -> Option<String> {
-        if !self.provider_uses_oauth_accounts(target) {
-            return None;
-        }
-        self.selected_account_for_provider(target).or_else(|| {
-            let runtime = match target {
-                ActiveProvider::Claude => self.anthropic_provider(),
-                ActiveProvider::OpenAI => self.openai_provider(),
-                _ => None,
-            }?;
-            (runtime.oauth_account_scope() != jcode_provider_core::AccountScope::Default)
-                .then(|| active_account_label_for_provider(target))
-                .flatten()
-        })
+        self.selected_account_for_provider(target)
+            .or_else(|| active_account_label_for_provider(target))
     }
 }
 
@@ -369,12 +402,7 @@ impl MultiProvider {
         active: ActiveProvider,
         current_model: &str,
     ) -> String {
-        let follows_default =
-            jcode_provider_core::AccountProviderKind::from_key(Self::provider_key(active))
-                .and_then(|kind| self.account_runtime(kind))
-                .is_some_and(|runtime| {
-                    runtime.oauth_account_scope() == jcode_provider_core::AccountScope::Default
-                });
+        let follows_default = self.follows_default_account(active);
         if !follows_default && let Some(label) = self.selected_account_for_provider(active) {
             let method = if active == ActiveProvider::Claude {
                 "claude-oauth"

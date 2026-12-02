@@ -603,6 +603,8 @@ async fn window_default_and_unpin_follow_saved_default_without_moving_legacy_or_
     let _env = TestEnv::new();
     let first = save("first", "first-token", "first-workspace");
     let second = save("second", "second-token", "second-workspace");
+    codex::update_account_profile(&first, Some("first@example.invalid".into())).unwrap();
+    codex::update_account_profile(&second, Some("second@example.invalid".into())).unwrap();
     codex::set_active_account(&first).unwrap();
     let legacy = provider();
     let follower = provider();
@@ -613,15 +615,29 @@ async fn window_default_and_unpin_follow_saved_default_without_moving_legacy_or_
     let pinned = provider();
     pinned.set_oauth_account(Some(&first)).unwrap();
     assert_eq!(token(&follower).await, "first-token");
+    assert_eq!(
+        follower.active_oauth_account_email().as_deref(),
+        Some("first@example.invalid")
+    );
     codex::set_default_account(&second).unwrap();
+    assert!(follower.active_oauth_account_email().is_none());
+    assert!(
+        follower.serving_oauth_account_label().is_none(),
+        "cached identity must not outlive its default source"
+    );
     assert_eq!(codex::get_active_account_override(), Some(first.clone()));
     assert_eq!(token(&legacy).await, "first-token");
     assert_eq!(token(&pinned).await, "first-token");
     assert_eq!(token(&follower).await, "second-token");
     assert_eq!(
+        follower.active_oauth_account_email().as_deref(),
+        Some("second@example.invalid")
+    );
+    assert_eq!(
         follower.credentials.read().await.account_id.as_deref(),
         Some("second-workspace")
     );
+    assert_eq!(follower.serving_oauth_account_label(), Some(second.clone()));
     assert_eq!(follower.fork().oauth_account_scope(), AccountScope::Default);
     pinned.set_oauth_account(None).unwrap();
     assert_eq!(token(&pinned).await, "second-token");

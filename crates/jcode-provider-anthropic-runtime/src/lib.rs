@@ -1388,6 +1388,44 @@ impl Provider for AnthropicProvider {
         self.bind_account_pin(Some(pin.clone()))
     }
 
+    fn serving_oauth_account_label(&self) -> Option<String> {
+        if let Some(label) = self.oauth_account_label() {
+            return Some(label);
+        }
+        if self.oauth_account_scope() != jcode_provider_core::AccountScope::Default
+            || self.credential_mode_snapshot() == AnthropicCredentialMode::ApiKey
+        {
+            return None;
+        }
+        let cached = match self.credentials.try_read() {
+            Ok(cached) => cached,
+            Err(error) => {
+                jcode_base::logging::debug(&format!("Claude serving identity deferred: {error}"));
+                return None;
+            }
+        };
+        let cached = cached.as_ref()?;
+        if !self.cached_default_source_is_current(cached) {
+            return None;
+        }
+        let accounts = match auth::claude::list_accounts() {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                jcode_base::logging::debug(&format!(
+                    "Claude serving account lookup failed: {error:#}"
+                ));
+                return None;
+            }
+        };
+        accounts
+            .into_iter()
+            .find(|account| {
+                (!cached.access_token.is_empty() && account.access == cached.access_token)
+                    || (!cached.refresh_token.is_empty() && account.refresh == cached.refresh_token)
+            })
+            .map(|account| account.label)
+    }
+
     fn active_oauth_account_email(&self) -> Option<String> {
         if self.active_resolved_credential() != Some(jcode_provider_core::ResolvedCredential::Oauth)
         {
@@ -1422,6 +1460,9 @@ impl Provider for AnthropicProvider {
                 .find(|account| account.label == label)
                 .and_then(|account| account.email);
         };
+        if !self.cached_default_source_is_current(cached) {
+            return None;
+        }
         accounts.into_iter().find_map(|account| {
             let matches = (!cached.access_token.is_empty()
                 && account.access == cached.access_token)

@@ -1,5 +1,20 @@
 use super::*;
 impl AnthropicProvider {
+    pub(super) fn cached_default_source_is_current(&self, cached: &CachedCredentials) -> bool {
+        if self.oauth_account_scope() != jcode_provider_core::AccountScope::Default {
+            return true;
+        }
+        match self.load_oauth_credentials() {
+            Ok(source) => cached.source == (source.access_token, source.refresh_token),
+            Err(error) => {
+                jcode_base::logging::debug(&format!(
+                    "Claude serving identity unavailable: {error:#}"
+                ));
+                false
+            }
+        }
+    }
+
     pub(super) fn load_oauth_credentials(&self) -> Result<auth::claude::ClaudeCredentials> {
         oauth_credentials::load_scoped_claude_credentials(&self.oauth_account_scope())
             .map(|(credentials, _)| credentials)
