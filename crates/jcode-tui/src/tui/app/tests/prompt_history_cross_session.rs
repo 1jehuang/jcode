@@ -294,3 +294,69 @@ fn prompt_history_fresh_suffix_stays_newest_after_hidden_journal_entries() {
         assert_eq!(app.input, "hidden newer");
     }
 }
+
+#[test]
+fn history_search_attachment_accept_does_not_send_original_draft_payloads() {
+    let mut app = create_test_app();
+    let saved = "saved prompt with literal [image 1] and [pasted 6 lines]";
+    app.persisted_prompt_history = Some(vec![saved.into()]);
+    app.input = "draft 🦀 [image 1] ".into();
+    app.cursor_pos = app.input.len();
+    super::input_images::attach_image(&mut app, "image/png".into(), "aGVsbG8=".into());
+    super::input::handle_text_paste(&mut app, "one\ntwo\nthree\nfour\nfive\nsix".into());
+    assert_eq!(app.pending_images.len(), 1);
+    assert_eq!(app.pasted_contents.len(), 1);
+    app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL)
+        .unwrap();
+    for key in "saved".chars() {
+        app.handle_key(KeyCode::Char(key), KeyModifiers::empty())
+            .unwrap();
+    }
+    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+        .unwrap();
+    let prepared = super::input::take_prepared_input(&mut app);
+    assert!(
+        prepared.images.is_empty(),
+        "recalled prompt must not inherit draft images"
+    );
+    assert!(
+        prepared.pasted_contents.is_empty(),
+        "recalled prompt must not inherit draft paste bindings"
+    );
+    assert_eq!(prepared.raw_input, saved);
+    assert_eq!(prepared.routing_input(), saved);
+}
+
+#[test]
+fn history_search_attachment_cancel_and_unmatched_enter_restore_complete_draft() {
+    for (key, modifiers, query) in [
+        (KeyCode::Esc, KeyModifiers::empty(), "saved"),
+        (KeyCode::Char('g'), KeyModifiers::CONTROL, "saved"),
+        (KeyCode::Char('c'), KeyModifiers::CONTROL, "saved"),
+        (KeyCode::Char('d'), KeyModifiers::CONTROL, "saved"),
+        (KeyCode::Enter, KeyModifiers::empty(), "zzzz-no-match"),
+        (KeyCode::Enter, KeyModifiers::empty(), ""),
+    ] {
+        let mut app = create_test_app();
+        app.persisted_prompt_history = Some(vec!["saved prompt".into()]);
+        app.input = "draft 🦀 [image 1] ".into();
+        app.cursor_pos = app.input.len();
+        super::input_images::attach_image(&mut app, "image/png".into(), "aGVsbG8=".into());
+        super::input::handle_text_paste(&mut app, "one\ntwo\nthree\nfour\nfive\nsix".into());
+        app.cursor_pos = "draft 🦀".len();
+        let original = app.input_draft_snapshot();
+        app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL)
+            .unwrap();
+        for c in query.chars() {
+            app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
+                .unwrap();
+        }
+        app.handle_key(key, modifiers).unwrap();
+        assert!(app.prompt_history_search.is_none());
+        assert_eq!(
+            app.input_draft_snapshot(),
+            original,
+            "cancel key {key:?}, query {query}"
+        );
+    }
+}

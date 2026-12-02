@@ -35,11 +35,8 @@ pub(crate) struct PromptHistorySearchState {
     /// Empty until the user types a query (readline-style: no results are
     /// shown for an empty query).
     pub(crate) matches: Vec<String>,
-    /// Input-line draft captured when the search opened, restored on cancel
-    /// (Esc) or when the query stops matching anything.
-    pub(crate) original_input: String,
-    /// Cursor position matching `original_input`.
-    pub(crate) original_cursor: usize,
+    /// Complete composer draft restored on cancel or Enter without a match.
+    original_draft: super::input_images::InputUndoSnapshot,
 }
 
 /// Ownership is separate from the transcript because SessionId can arrive
@@ -733,11 +730,12 @@ impl App {
     /// Esc can restore it after the live preview overwrites the input.
     pub(super) fn open_prompt_history_search(&mut self) {
         self.capture_visible_prompt_history();
+        let original_draft = self.take_input_draft();
         self.prompt_history_search = Some(PromptHistorySearchState {
-            original_input: self.input.clone(),
-            original_cursor: self.cursor_pos,
+            original_draft,
             ..PromptHistorySearchState::default()
         });
+        self.apply_prompt_history_search_preview();
     }
 
     fn refresh_prompt_history_search_matches(&mut self) {
@@ -783,8 +781,8 @@ impl App {
                 self.cursor_pos = self.input.len();
             }
             None => {
-                self.input = state.original_input.clone();
-                self.cursor_pos = state.original_cursor;
+                self.input = state.original_draft.0.clone();
+                self.cursor_pos = state.original_draft.1;
             }
         }
     }
@@ -793,8 +791,7 @@ impl App {
     /// active when it opened.
     pub(super) fn cancel_prompt_history_search(&mut self) {
         if let Some(state) = self.prompt_history_search.take() {
-            self.input = state.original_input;
-            self.cursor_pos = state.original_cursor;
+            self.restore_input_draft(state.original_draft);
         }
     }
 
@@ -818,12 +815,14 @@ impl App {
                     .prompt_history_search
                     .as_ref()
                     .and_then(|state| state.matches.get(state.selected).cloned());
-                self.prompt_history_search = None;
                 if let Some(prompt) = selected {
+                    self.prompt_history_search = None;
                     self.input = prompt;
                     self.cursor_pos = self.input.len();
                     self.reset_tab_completion();
                     self.sync_model_picker_preview_from_input();
+                } else {
+                    self.cancel_prompt_history_search();
                 }
             }
             // Up (or Ctrl+R again, readline-style) steps to an older match.
