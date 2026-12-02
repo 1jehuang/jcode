@@ -617,6 +617,7 @@ impl BackgroundTaskManager {
             started_at,
             started_at_rfc3339,
             delivery_flags: delivery_flags_tx,
+            output_linked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             handle,
         };
 
@@ -749,14 +750,14 @@ impl BackgroundTaskManager {
                 ),
             };
 
-            if let Err(error) = fs::write(&output_path_clone, &output_text).await {
-                crate::logging::warn(&format!(
-                    "Cannot save adopted task output {}: {error}",
-                    output_path_clone.display()
-                ));
-            }
-
             let status_guard = Arc::new(status_updates.clone().lock_owned().await);
+            let output_text = Arc::new(output_text);
+            Self::write_output_file(
+                &output_path_clone,
+                Arc::clone(&output_text),
+                Arc::clone(&status_guard),
+            )
+            .await;
             let (notify_flag, wake_flag) = *delivery_flags_rx.borrow();
             let prior_status = tokio::fs::read_to_string(&status_path_clone)
                 .await
@@ -815,7 +816,7 @@ impl BackgroundTaskManager {
             let output_preview = if output_text.len() > 500 {
                 format!("{}...", crate::util::truncate_str(&output_text, 500))
             } else {
-                output_text
+                output_text.as_ref().clone()
             };
 
             Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
@@ -848,6 +849,7 @@ impl BackgroundTaskManager {
             started_at,
             started_at_rfc3339: initial_status.started_at.clone(),
             delivery_flags: delivery_flags_tx,
+            output_linked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             handle: wrapper_handle,
         };
 
@@ -1400,3 +1402,6 @@ mod cleanup;
 
 #[path = "background/reload.rs"]
 mod reload;
+
+#[path = "background/live_output.rs"]
+mod live_output;

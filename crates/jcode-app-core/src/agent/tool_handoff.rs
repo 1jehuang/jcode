@@ -164,3 +164,7 @@ pub(super) fn incomplete_turn_stop(stop_reason: Option<&str>) -> Option<ServerEv
         None
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "handoff_live_output_tests.rs"]
+mod live_output_tests;

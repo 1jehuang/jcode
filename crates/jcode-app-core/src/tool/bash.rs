@@ -1115,6 +1115,14 @@ impl BashTool {
         let shutdown_signal = ctx.graceful_shutdown_signal.clone();
         let progress_output = info.output_file.clone();
         super::handoff::on_backgrounded(move |task_id| async move {
+            if let Err(error) = crate::background::global()
+                .attach_running_output(&task_id, &progress_output)
+                .await
+            {
+                crate::logging::warn(&format!(
+                    "Cannot attach live shell output to {task_id}: {error}"
+                ));
+            }
             spawn_detached_progress_follower(task_id, progress_output);
         });
 

@@ -41,7 +41,27 @@ impl BackgroundTaskManager {
                         .is_some_and(|name| {
                             name.starts_with(".jcode-status-") && name.ends_with(".tmp")
                         });
-                if modified >= cutoff || writer_temp && modified >= writer_cutoff {
+                // Hard links inherit old output mtimes; their name records publication time.
+                let fresh_output_temp = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        if name.ends_with(".tmp")
+                            && let Some(rest) = name.strip_prefix(".jcode-output-")
+                            && let Some((timestamp, _)) = rest.split_once('-')
+                            && let Ok(timestamp) = timestamp.parse::<u64>()
+                            && let Some(created) = std::time::UNIX_EPOCH
+                                .checked_add(std::time::Duration::from_secs(timestamp))
+                        {
+                            created >= writer_cutoff && created <= now
+                        } else {
+                            false
+                        }
+                    });
+                if modified >= cutoff
+                    || writer_temp && modified >= writer_cutoff
+                    || fresh_output_temp
+                {
                     continue;
                 }
 
