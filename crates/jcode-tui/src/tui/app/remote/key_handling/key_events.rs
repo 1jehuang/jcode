@@ -399,7 +399,7 @@ pub(super) async fn handle_remote_key_internal(
                 if app.cursor_pos < end {
                     app.remember_input_undo_state();
                 }
-                app.input.drain(app.cursor_pos..end);
+                app.remove_input_range(app.cursor_pos, end);
                 return Ok(());
             }
             KeyCode::Backspace | KeyCode::Delete | KeyCode::Char('\u{7f}') => {

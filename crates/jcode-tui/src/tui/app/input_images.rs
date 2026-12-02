@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 impl super::input::PreparedInput {
     pub(super) fn expanded_raw_input(&self) -> String {
-        let text = self.image_markers.without_owned_markers(&self.raw_input);
-        super::input::expand_paste_placeholders_with(&self.pasted_contents, &text)
+        self.image_markers
+            .expand_pastes_without_owned_markers(&self.raw_input, &self.pasted_contents)
     }
 
     pub(super) fn routing_input(&self) -> &str {
@@ -22,11 +22,10 @@ pub(super) fn take_prepared_input(app: &mut App) -> super::input::PreparedInput 
             super::input::expand_paste_placeholders_with(&app.pasted_contents, &app.input);
     }
     app.ensure_input_image_markers();
-    let transport_text = app.input_without_owned_image_markers();
+    let expanded = app.expanded_input_without_owned_image_markers();
     let image_markers = std::mem::take(&mut app.input_image_markers);
     let raw_input = std::mem::take(&mut app.input);
     app.record_prompt_history(&raw_input);
-    let expanded = super::input::expand_paste_placeholders(app, &transport_text);
     let routing_input = Some(routing_input);
     let pasted_contents = std::mem::take(&mut app.pasted_contents);
     let images = app.take_pending_image_payloads();
@@ -71,6 +70,27 @@ fn owned_marker_matches(text: Option<&str>, number: usize) -> bool {
 }
 
 impl InputImageMarkers {
+    // Resolve both kinds against the original draft: stripping an image can
+    // otherwise join literal fragments into a lookalike paste label.
+    fn expand_pastes_without_owned_markers(&self, input: &str, pastes: &[String]) -> String {
+        let mut edits: Vec<_> = super::input::paste_placeholder_spans(pastes, input)
+            .into_iter()
+            .map(|(start, end, index)| (start, end, pastes[index].as_str()))
+            .collect();
+        if self.text == input {
+            edits.extend(self.spans.iter().map(|&(start, end, _)| (start, end, "")));
+        }
+        edits.sort_unstable_by_key(|&(start, _, _)| std::cmp::Reverse(start));
+        let mut text = input.to_string();
+        for (start, end, replacement) in edits {
+            if text.get(start..end).is_some() {
+                text.replace_range(start..end, replacement);
+            }
+        }
+        text
+    }
+
+    #[cfg(test)]
     fn without_owned_markers(&self, input: &str) -> String {
         let mut text = input.to_string();
         if self.text == text {
@@ -254,6 +274,7 @@ impl App {
         self.cursor_pos = start;
         self.remove_input_range(start, end);
         super::input::expand_paste_for_edit(self);
+        super::input::expand_paste_for_literal_insert(self, text);
         let at = self.cursor_pos;
         self.input.insert_str(at, text);
         self.input_images_inserted(at, text.len(), None);
@@ -271,11 +292,37 @@ impl App {
                 end = end.max(marker_end);
             }
         }
+        let spans = super::input::paste_placeholder_spans(&self.pasted_contents, &self.input);
         let mut retained = vec![false; self.pasted_contents.len()];
-        for (at, label_end, index) in
-            super::input::paste_placeholder_spans(&self.pasted_contents, &self.input)
-        {
+        for &(at, label_end, index) in &spans {
             retained[index] = at >= end || label_end <= start;
+        }
+        let surviving: Vec<_> = spans
+            .into_iter()
+            .filter(|&(_, _, index)| retained[index])
+            .collect();
+        if !surviving.is_empty() {
+            let mut proposed = self.input.clone();
+            proposed.replace_range(start..end, "");
+            let shifted = |at| if at >= end { at - (end - start) } else { at };
+            let collision = surviving.iter().any(|&(at, label_end, _)| {
+                proposed[shifted(at)..]
+                    .match_indices(&self.input[at..label_end])
+                    .any(|(offset, _)| {
+                        !surviving
+                            .iter()
+                            .any(|&(owner, _, _)| shifted(owner) == shifted(at) + offset)
+                    })
+            });
+            if collision {
+                for &(at, label_end, index) in &surviving {
+                    if end >= label_end {
+                        end = end - (label_end - at) + self.pasted_contents[index].len();
+                    }
+                }
+                super::input::expand_paste_spans(self, &surviving, start);
+                start = self.cursor_pos;
+            }
         }
         let mut index = 0;
         self.pasted_contents.retain(|_| {
@@ -367,8 +414,14 @@ impl App {
 
     /// Transport text does not carry owned markers. On content-only restores,
     /// fresh owned spans can therefore be added without claiming any literal.
+    #[cfg(test)]
     pub(super) fn input_without_owned_image_markers(&self) -> String {
         self.input_image_markers.without_owned_markers(&self.input)
+    }
+
+    pub(super) fn expanded_input_without_owned_image_markers(&self) -> String {
+        self.input_image_markers
+            .expand_pastes_without_owned_markers(&self.input, &self.pasted_contents)
     }
 
     pub(super) fn remember_input_undo_state(&mut self) {
