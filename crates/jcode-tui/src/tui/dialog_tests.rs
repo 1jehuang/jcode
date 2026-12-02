@@ -21,7 +21,7 @@ fn snapshot(shells: Vec<ShellTask>) -> TasksSnapshot {
     }
 }
 
-fn screen(dialog: &Dialog, width: u16, height: u16) -> String {
+pub(crate) fn screen(dialog: &Dialog, width: u16, height: u16) -> String {
     let mut terminal =
         ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
     terminal

@@ -127,6 +127,25 @@ pub(super) type InputUndoSnapshot = (
     Arc<Vec<String>>,
 );
 
+/// Recovered payloads have no span metadata. Prefix fresh owned markers so an
+/// image prompt starting with a slash or bang remains a prompt on resubmission.
+pub(super) fn draft_for_payload(text: String, images: Vec<(String, String)>) -> InputUndoSnapshot {
+    let mut visible = String::new();
+    let mut markers = InputImageMarkers::default();
+    for number in 1..=images.len() {
+        let start = visible.len();
+        if number > 1 {
+            visible.push(' ');
+        }
+        visible.push_str(&format!("[image {number}]"));
+        markers.spans.push((start, visible.len(), number));
+    }
+    visible.push_str(&text);
+    markers.text.clone_from(&visible);
+    let cursor = visible.len();
+    (visible, cursor, Arc::new(images), markers, Arc::default())
+}
+
 impl App {
     pub(super) fn take_pending_image_payloads(&mut self) -> Vec<(String, String)> {
         self.input_image_markers = Default::default();

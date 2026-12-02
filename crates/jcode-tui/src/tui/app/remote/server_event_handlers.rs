@@ -139,6 +139,7 @@ pub(super) fn handle_session_id(
     }
     app.jarvis_session_changed(&session_id);
     if app.remote_session_id.as_deref() != Some(session_id.as_str()) {
+        app.invalidate_rewind_ui();
         app.remote_available_service_tiers = None;
     }
     remote.set_session_id(session_id.clone());

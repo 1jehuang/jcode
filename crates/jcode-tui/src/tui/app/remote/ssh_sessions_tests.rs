@@ -383,7 +383,13 @@ fn assert_child_wait_keeps_clear_draft(command: &str, test_name: &str) {
                 }
                 // Restored drafts may own image bytes before a marker is rendered.
                 app.pending_images = vec![("image/png".into(), "fixture-image".into())];
-                app.history_draft = Some(("history draft".into(), 4));
+                app.history_draft = Some((
+                    "history draft".into(),
+                    4,
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                ));
                 app.input_typing_undo = Some((Instant::now(), app.cursor_pos));
                 if queued {
                     app.queued_commands.push("/clear".into());
@@ -447,7 +453,7 @@ fn assert_child_wait_keeps_clear_draft(command: &str, test_name: &str) {
                 assert!(matches!(read_request(&mut reader).await,
                     Request::ResumeSession { session_id, .. } if session_id == "ssh-clear-child"));
                 app.undo_input_change();
-                assert_eq!((app.input.clone(), app.cursor_pos), undo);
+                assert_eq!(app.input_draft_snapshot(), undo);
                 handle_event(&mut app, &mut remote, &history("ssh-clear-child"))
                     .await
                     .unwrap();

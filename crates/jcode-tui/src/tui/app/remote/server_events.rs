@@ -1580,6 +1580,16 @@ fn handle_server_event_inner(
             if !app.prompt_history_switch_accepts(&session_id, Some(id)) {
                 return false;
             }
+            let checkpoint_history =
+                app.rewind_ui
+                    .restore_request
+                    .as_ref()
+                    .is_some_and(|(request, session, mode)| {
+                        *request == id && session == &session_id && mode.restores_conversation()
+                    });
+            if app.checkpoint_conversation_restore_pending(&session_id) && !checkpoint_history {
+                return false;
+            }
             if let Some(base_count) = messages_base_count {
                 // Delta History: the server verified our advertised prefix and
                 // sent only the messages after it. Rebuild the full list so the
@@ -1753,6 +1763,7 @@ fn handle_server_event_inner(
             }
             let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
             if session_changed {
+                app.invalidate_rewind_ui();
                 // Drop the previous session's snapshot and polling deadlines.
                 // Otherwise attach can inherit a 1s local / 2s SSH todo delay.
                 // A resume sends its authoritative todo snapshot before the
@@ -2032,7 +2043,8 @@ fn handle_server_event_inner(
                 }
             }
 
-            let should_apply_history_payload = session_changed || !remote.has_loaded_history();
+            let should_apply_history_payload =
+                session_changed || !remote.has_loaded_history() || checkpoint_history;
             if should_apply_history_payload {
                 let activity = if app.remote_turn_fence.scoped() {
                     app.remote_turn_fence.active.as_ref().map(|_| {
@@ -2070,6 +2082,9 @@ fn handle_server_event_inner(
             }
             history_laps.push(("pre_bootstrap_log", history_lap.elapsed().as_millis()));
             if should_apply_history_payload {
+                if app.conversation_rewind_history_pending(&session_id) {
+                    app.clear_rewind_continuation_state();
+                }
                 crate::logging::info(&format!(
                     "[TIMING] remote bootstrap: history after {}ms (session={}, resumed={}, messages={}, mcp_servers={}, model={})",
                     app.app_started.elapsed().as_millis(),
@@ -2096,6 +2111,7 @@ fn handle_server_event_inner(
                     && messages.is_empty()
                     && !session_changed
                     && !app.display_messages().is_empty()
+                    && !app.conversation_rewind_history_pending(&session_id)
                 {
                     crate::logging::info(
                         "Preserving locally restored display history for metadata-only History bootstrap",
@@ -2105,6 +2121,7 @@ fn handle_server_event_inner(
                     let last_applied =
                         last_applied_history_fingerprint(&app.remote_client_instance_id);
                     if !crate::tui::is_ssh_remote()
+                        && !app.conversation_rewind_history_pending(&session_id)
                         && should_skip_identical_history_payload(
                             session_changed,
                             app.display_messages().is_empty(),
@@ -2171,7 +2188,7 @@ fn handle_server_event_inner(
                             // chunks. The server rejects rewinds while a turn
                             // is processing, so streaming state present at this
                             // point is stale by construction.
-                            if app.pending_remote_rewind_notice.is_some()
+                            if app.conversation_rewind_history_pending(&session_id)
                                 || crate::tui::is_ssh_remote()
                             {
                                 app.stream_buffer.clear();
@@ -2209,24 +2226,10 @@ fn handle_server_event_inner(
                 restore_pending_startup_prompt_echo(app);
                 app.note_runtime_memory_event_force("history_loaded", "remote_history_applied");
                 crate::process_memory::release_retained_heap("client_history_loaded");
-                if let Some(notice) = app.pending_remote_rewind_notice.take() {
-                    let content = if notice.undo {
-                        "✓ Undid rewind. Restored the messages removed by the last rewind."
-                            .to_string()
-                    } else {
-                        format!(
-                            "✓ Rewound to message {}. Removed {} message{}. Undo anytime with /rewind undo.",
-                            notice.message_index.unwrap_or_default(),
-                            notice.changed_messages,
-                            if notice.changed_messages == 1 {
-                                ""
-                            } else {
-                                "s"
-                            }
-                        )
-                    };
-                    app.push_display_message(DisplayMessage::system(content));
+                if checkpoint_history {
+                    app.rewind_ui.restore_history_received = true;
                 }
+                app.finish_legacy_rewind_notice();
             } else {
                 crate::logging::info(
                     "Ignoring duplicate History event for active session after local state was restored",

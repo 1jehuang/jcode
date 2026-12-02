@@ -284,7 +284,7 @@ impl App {
                 }
                 None
             }
-            action @ DialogKey::StopTask(_) => Some(action),
+            action @ (DialogKey::StopTask(_) | DialogKey::Rewind(..)) => Some(action),
         }
     }
 
@@ -296,7 +296,16 @@ impl App {
         if self.dialog.is_none() {
             return false;
         }
-        if let Some(DialogKey::StopTask(target)) = self.dialog_key(code, modifiers) {
+        let action = self.dialog_key(code, modifiers);
+        if let Some(DialogKey::Rewind(id, mode)) = action {
+            if self.is_remote {
+                self.rewind_dialog_error("Reconnect before restoring a checkpoint".into());
+            } else {
+                self.rewind_ui.local_restore = Some((id, mode));
+            }
+            return true;
+        }
+        if let Some(DialogKey::StopTask(target)) = action {
             if self.is_remote {
                 self.task_status("Reconnect to the server before stopping a task".into());
                 return true;
@@ -344,7 +353,12 @@ impl App {
         if self.dialog.is_none() {
             return false;
         }
-        if let Some(DialogKey::StopTask(target)) = self.dialog_key(code, modifiers) {
+        let action = self.dialog_key(code, modifiers);
+        if let Some(DialogKey::Rewind(id, mode)) = action {
+            super::rewind::restore_remote(self, remote, id, mode).await;
+            return true;
+        }
+        if let Some(DialogKey::StopTask(target)) = action {
             if self.tasks_ui.pending_stop.is_some() {
                 self.task_status("Wait for the current stop request".into());
                 return true;

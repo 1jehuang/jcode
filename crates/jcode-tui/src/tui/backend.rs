@@ -12,6 +12,8 @@ use poll_policy::{
 };
 
 mod debug_events;
+#[path = "backend_rewind.rs"]
+mod rewind;
 #[path = "backend_screen.rs"]
 mod screen;
 mod sessions;
@@ -192,6 +194,7 @@ pub struct RemoteConnection {
     /// The connected server accepts `Request::ClientFocus`. Learned from its
     /// Pong, so an older server is never sent a request it would reject.
     server_accepts_focus: bool,
+    server_accepts_rewind: bool,
     /// Last (focused, hidden) state reported to this server, if any.
     reported_focus: Option<(bool, bool)>,
     last_account_usage_poll: Option<Instant>,
@@ -372,6 +375,7 @@ impl RemoteConnection {
             protocol_bytes_scanned: 0,
             has_loaded_history: false,
             server_accepts_focus: false,
+            server_accepts_rewind: false,
             reported_focus: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,
@@ -802,6 +806,9 @@ impl RemoteConnection {
     /// Record the capability list from a Pong. Stream keepalive Pongs carry
     /// none and must not clear what the server already advertised.
     pub fn note_server_capabilities(&mut self, capabilities: &[String]) {
+        self.server_accepts_rewind |= capabilities
+            .iter()
+            .any(|value| value == "rewind_checkpoints");
         if capabilities
             .iter()
             .any(|capability| capability == crate::protocol::CLIENT_FOCUS_CAPABILITY)
@@ -891,32 +898,6 @@ impl RemoteConnection {
         };
         self.next_request_id += 1;
         self.send_request(request).await?;
-        Ok(id)
-    }
-
-    /// Ask the server to truncate the active session to a 1-based message index.
-    pub async fn rewind(&mut self, message_index: usize) -> Result<u64> {
-        let id = self.next_request_id;
-        let request = Request::Rewind { id, message_index };
-        self.next_request_id += 1;
-
-        // The server responds by sending a fresh History payload for the same
-        // session. Allow that payload to replace the current display state even
-        // though this connection has already completed its initial bootstrap.
-        self.has_loaded_history = false;
-        self.send_request(request).await?;
-        Ok(id)
-    }
-
-    /// Ask the server to undo the most recent rewind for the active session.
-    pub async fn rewind_undo(&mut self) -> Result<u64> {
-        let id = self.next_request_id;
-        self.next_request_id += 1;
-
-        // The server responds by sending a fresh History payload for the same
-        // session. Allow that payload to replace the current display state.
-        self.has_loaded_history = false;
-        self.send_request(Request::RewindUndo { id }).await?;
         Ok(id)
     }
 
@@ -1363,6 +1344,7 @@ impl RemoteConnection {
             protocol_bytes_scanned: 0,
             has_loaded_history: false,
             server_accepts_focus: false,
+            server_accepts_rewind: false,
             reported_focus: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,

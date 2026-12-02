@@ -301,6 +301,7 @@ use paste_guard::load_dropped_image;
 pub(crate) use paste_guard::tiny_png_bytes_for_test;
 
 pub(super) fn handle_paste(app: &mut App, text: String) {
+    app.rewind_ui.last_empty_escape = None;
     if app.dialog.is_some() {
         app.close_dialog();
     }
@@ -3097,6 +3098,9 @@ impl App {
     }
 
     pub(super) fn handle_key_press_event(&mut self, event: KeyEvent) -> Result<()> {
+        if event.code == KeyCode::Esc && event.kind == crossterm::event::KeyEventKind::Repeat {
+            return Ok(());
+        }
         self.wake_idle_hibernation();
         // Pick up config.toml keybinding edits before this key is matched.
         // The idle tick refreshes too, but it can run as slowly as the 5s
@@ -3700,8 +3704,8 @@ impl App {
         let command = expand_paste_placeholders(self, &self.input)
             .trim()
             .to_string();
-        if command.split_whitespace().next() == Some("/tasks") && !self.pending_images.is_empty() {
-            self.set_status_notice("Send or stash attached images before opening tasks");
+        if crate::tui::dialog::is_command(&command) && !self.pending_images.is_empty() {
+            self.set_status_notice("Send or stash attached images before opening the dialog");
             return;
         }
         if !super::commands_cloud::check_cloud_handoff_input(self, &command) {
@@ -3739,6 +3743,7 @@ impl App {
 
         self.ensure_input_image_markers();
         let mut input = self.expanded_input_without_owned_image_markers();
+        let original_prompt = input.clone();
         let raw_input = std::mem::take(&mut self.input);
         // Persist to cross-session prompt history (no-op for slash/shell
         // commands, secret-intercept inputs, and oversized pastes).
@@ -3912,6 +3917,10 @@ impl App {
             return;
         }
 
+        let rewind_checkpoint_id = self.capture_local_rewind_checkpoint(
+            &original_prompt,
+            crate::session::is_authentic_user_input(&input, !self.pending_images.is_empty()),
+        );
         self.push_display_message(DisplayMessage {
             role: "user".to_string(),
             content: input.clone(),
@@ -3961,6 +3970,7 @@ impl App {
             });
             self.session.add_message(Role::User, blocks);
         }
+        self.bind_local_rewind_checkpoint(rewind_checkpoint_id);
         let reminder = merge_turn_reminders(
             mission_turn_reminder(&self.session.id),
             self.take_cloud_recovery_reminder(),
@@ -4049,15 +4059,7 @@ impl App {
                 merge_turn_reminders(turn_reminder, self.take_cloud_recovery_reminder());
 
             if has_combined {
-                let combined = crate::prompt::with_swarm_user_message_reminder(
-                    &combined,
-                    self.provider.reasoning_effort().as_deref(),
-                );
-                let message =
-                    Message::user_with_images(&combined, std::mem::take(&mut self.queued_images));
-                self.session
-                    .add_message(Role::User, message.content.to_vec());
-                self.add_provider_message(message);
+                self.append_queued_user_payload(&combined);
             }
             self.append_turn_system_reminder(turn_reminder);
             self.session_save_pending = true;

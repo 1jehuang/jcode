@@ -1892,3 +1892,11 @@ mod additional_materialized_provider_messages_share_payload_and_detach_on_edit;
 mod tasks_dialog_ui;
 #[path = "tests_turn_finalization.rs"]
 mod turn_finalization;
+
+#[path = "tests/rewind_checkpoint.rs"]
+mod rewind_checkpoint;
+#[path = "tests/rewind_recovery.rs"]
+mod rewind_recovery;
+
+#[path = "tests/rewind_boundaries.rs"]
+mod rewind_boundaries;

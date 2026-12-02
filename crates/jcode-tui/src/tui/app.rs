@@ -130,6 +130,7 @@ mod voice_input;
 pub(crate) use state_ui_input_helpers::{registered_command_entries, registered_command_names};
 mod binary_watch;
 mod justrust_status;
+mod rewind;
 mod state_ui_history_marker;
 mod state_ui_maintenance;
 mod state_ui_messages;
@@ -210,8 +211,6 @@ struct TurnReasoningTrace {
 #[derive(Debug, Clone)]
 struct LocalRewindUndoSnapshot {
     messages: Vec<StoredMessage>,
-    provider_session_id: Option<String>,
-    session_provider_session_id: Option<String>,
     visible_message_count: usize,
 }
 
@@ -1529,6 +1528,7 @@ pub struct App {
     swarm_navigation: swarm_navigation::SwarmNavigation,
     dialog: Option<crate::tui::dialog::Dialog>,
     tasks_ui: tasks_dialog::TasksUiState,
+    rewind_ui: rewind::RewindUiState,
     // Whether the inline swarm panel has keyboard focus (navigable list + detail).
     swarm_panel_focused: bool,
     // Whether the focused swarm panel owns the main transcript viewport.

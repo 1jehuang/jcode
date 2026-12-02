@@ -92,7 +92,7 @@ A blocked command must not silently execute against the laptop.
 | `/cancel` | UI + Wire | Client cancellation flag is consumed by the remote follow-up loop. |
 | `/clear` | Wire + UI | Clear server conversation and discard client rendering/queued state. |
 | `/cls`, `/clear-view` | UI | Clear the rendered view without dropping remote context. |
-| `/rewind` | Wire + UI | History display is client snapshot, rewind N and undo target the daemon. |
+| `/rewind` | Wire + UI | Advertised checkpoint support opens the host-backed selector with immutable targets and restore modes. Older hosts retain client history display; `/rewind N` and `/rewind undo` target the daemon. |
 | `/poke`, `/improve`, `/refactor` | Runtime | Persisted daemon-owned follow-up policy and workflow state. Status/stop controls do not require waiting for an active turn to complete. |
 | `/plan` | Prompt | Plan instruction sent to the VM. Can interrupt an active turn. |
 | `/compact` | Wire | Compaction and session compaction-mode changes happen on the daemon. |

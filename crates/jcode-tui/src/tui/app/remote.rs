@@ -1269,6 +1269,7 @@ pub(super) fn handle_disconnect(
 ) {
     app.reset_swarm_navigation_connection();
     app.reset_tasks_connection();
+    app.invalidate_rewind_ui();
     // The daemon may have applied the switch, but the acknowledgement was
     // lost. Never wait on an old connection's request ID or blindly resend.
     if app.pending_automatic_failover_request_id.is_some() {
@@ -1856,8 +1857,8 @@ async fn parse_and_inject_key(
 }
 
 fn handle_disconnected_local_command(app: &mut App, trimmed: &str) -> bool {
-    if trimmed.split_whitespace().next() == Some("/tasks") && !app.pending_images.is_empty() {
-        app.set_status_notice("Send or stash attached images before opening tasks");
+    if crate::tui::dialog::is_command(trimmed) && !app.pending_images.is_empty() {
+        app.set_status_notice("Send or stash attached images before opening the dialog");
         return true;
     }
     let handled = super::commands_dispatch::dispatch_local_command(app, trimmed);

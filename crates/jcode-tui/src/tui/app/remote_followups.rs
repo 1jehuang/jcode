@@ -6,6 +6,9 @@ pub(in super::super) async fn process_remote_followups(
     app: &mut App,
     remote: &mut RemoteConnection,
 ) {
+    if app.rewind_ui.restore_request.is_some() {
+        return;
+    }
     if app
         .remote_queue_retry_not_before
         .is_some_and(|deadline| Instant::now() < deadline)

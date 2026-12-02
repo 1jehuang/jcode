@@ -5,6 +5,9 @@ pub(in crate::tui::app) async fn handle_remote_key_event(
     event: KeyEvent,
     remote: &mut RemoteConnection,
 ) -> Result<()> {
+    if event.code == KeyCode::Esc && event.kind == crossterm::event::KeyEventKind::Repeat {
+        return Ok(());
+    }
     handle_remote_key_internal(
         app,
         event.code,
@@ -23,6 +26,7 @@ pub(super) async fn handle_remote_key_internal(
     text_input: Option<String>,
 ) -> Result<()> {
     app.wake_idle_hibernation();
+    let previous_empty_escape = app.rewind_ui.last_empty_escape.take();
     let mut code = code;
     let mut modifiers = modifiers;
     ctrl_bracket_fallback_to_esc(&mut code, &mut modifiers);
@@ -832,6 +836,15 @@ pub(super) async fn handle_remote_key_internal(
                     app.set_status_notice("Interrupting... Auto-poke paused");
                 } else {
                     app.set_status_notice("Interrupting...");
+                }
+            } else if modifiers.is_empty()
+                && app.inline_view_state.is_none()
+                && app.rewind_empty_escape(previous_empty_escape, Instant::now())
+            {
+                if remote.supports_rewind_checkpoints() {
+                    app_mod::rewind::open_remote(app, remote).await;
+                } else {
+                    show_remote_rewind_history(app);
                 }
             } else {
                 app.follow_chat_bottom();

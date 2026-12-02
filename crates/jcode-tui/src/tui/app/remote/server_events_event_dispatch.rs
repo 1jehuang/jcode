@@ -113,6 +113,9 @@ pub(in crate::tui::app) fn handle_server_event(
         }
         event => (event, None),
     };
+    if identity.is_none() && crate::tui::app::rewind::handle_checkpoint_event(app, &event, remote) {
+        return true;
+    }
     if identity.is_none() && app.handle_task_stop_event(&event) {
         return true;
     }

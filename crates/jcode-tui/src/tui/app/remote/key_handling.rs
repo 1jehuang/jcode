@@ -198,6 +198,11 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
     remote: &mut RemoteConnection,
     prepared: input::PreparedInput,
 ) -> Result<()> {
+    if app.rewind_ui.restore_request.is_some() {
+        super::input_dispatch::restore_prepared_remote_input(app, prepared);
+        app.set_status_notice("Wait for the checkpoint restore result");
+        return Ok(());
+    }
     {
         if !prepared.images.is_empty()
             && matches!(
@@ -308,9 +313,9 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             app.should_quit = true;
             return Ok(());
         }
-        if trimmed.split_whitespace().next() == Some("/tasks") && !prepared.images.is_empty() {
+        if crate::tui::dialog::is_command(trimmed) && !prepared.images.is_empty() {
             super::input_dispatch::restore_prepared_remote_input(app, prepared);
-            app.set_status_notice("Send or stash attached images before opening tasks");
+            app.set_status_notice("Send or stash attached images before opening the dialog");
             return Ok(());
         }
         if app.handle_tasks_command(trimmed) {

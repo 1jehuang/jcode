@@ -826,6 +826,11 @@ impl App {
                 break;
             }
 
+            if self.rewind_ui.local_restore.is_some() {
+                self.process_local_rewind().await;
+                needs_redraw = true;
+            }
+
             // Process pending turn OR wait for input/redraw
             if self.pending_turn {
                 self.pending_turn = false;

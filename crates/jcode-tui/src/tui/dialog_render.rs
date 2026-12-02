@@ -54,12 +54,23 @@ impl Dialog {
                 Style::default().fg(warning_color()),
             )));
         }
-        let budget = height.saturating_sub(lines.len() + footer);
+        if height >= 6 && view.searchable {
+            lines.push(Line::from(format!(
+                "Search: {}",
+                tasks::single_line(&view.filter)
+            )));
+        }
+        let note_count = view
+            .notes
+            .len()
+            .min(height.saturating_sub(lines.len() + footer + 2));
+        let budget = height.saturating_sub(lines.len() + footer + note_count);
         if !view.items.is_empty() {
             let mut rows = Vec::new();
             let mut group = None;
             let mut selected_row = 0;
-            for (index, item) in view.items.iter().enumerate() {
+            for (index, item_index) in view.visible().into_iter().enumerate() {
+                let item = &view.items[item_index];
                 if budget >= 3 && item.group.as_ref() != group {
                     group = item.group.as_ref();
                     if let Some(group) = group {
@@ -77,7 +88,12 @@ impl Dialog {
                 } else {
                     Style::default()
                 };
-                let mut spans = vec![Span::styled(if selected { "› " } else { "  " }, style)];
+                let prefix = if view.numbered {
+                    format!("{}{}. ", if selected { "› " } else { "  " }, index + 1)
+                } else {
+                    if selected { "› " } else { "  " }.to_string()
+                };
+                let mut spans = vec![Span::styled(prefix, style)];
                 if let Some(tone) = item.icon {
                     spans.push(Span::styled(
                         format!("{} ", tone.glyph()),
@@ -144,6 +160,12 @@ impl Dialog {
             };
             lines.extend(body.into_iter().skip(start).take(budget));
         }
+        lines.extend(
+            view.notes
+                .iter()
+                .take(note_count)
+                .map(|note| Line::from(Span::styled(tasks::single_line(note), dim))),
+        );
         if footer > 0 {
             while lines.len() < height - 1 {
                 lines.push(Line::from(""));
@@ -152,6 +174,8 @@ impl Dialog {
                 Route::Tasks => "↑/↓ select · Enter details · x stop · Esc close",
                 Route::TaskShell(_) => "x stop · Esc back",
                 Route::TaskAgent(_) => "Enter open agent · x stop · Esc back",
+                Route::RewindList => "↑/↓ select · type to search · Enter choose · Esc close",
+                Route::RewindModes(_) => "↑/↓ select · Enter restore · Esc back",
             };
             lines.push(Line::from(Span::styled(
                 hint,

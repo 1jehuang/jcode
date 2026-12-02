@@ -9,6 +9,7 @@ impl App {
         modifiers: KeyModifiers,
         text_input: Option<String>,
     ) -> Result<()> {
+        let previous_empty_escape = self.rewind_ui.last_empty_escape.take();
         let mut code = code;
         let mut modifiers = modifiers;
         ctrl_bracket_fallback_to_esc(&mut code, &mut modifiers);
@@ -35,15 +36,15 @@ impl App {
             return Ok(());
         }
 
+        if self.handle_dialog_key_offline(code, modifiers) {
+            return Ok(());
+        }
+
         if handle_modal_key(self, code, modifiers)? {
             return Ok(());
         }
 
         if self.handle_onboarding_continue_prompt_key(code) {
-            return Ok(());
-        }
-
-        if self.handle_dialog_key_offline(code, modifiers) {
             return Ok(());
         }
 
@@ -208,6 +209,15 @@ impl App {
         // inserting a surprise character.
         self.note_unrecognized_hotkey(code, modifiers, false);
 
+        if code == KeyCode::Esc
+            && modifiers.is_empty()
+            && self.inline_interactive_state.is_none()
+            && self.inline_view_state.is_none()
+            && self.rewind_empty_escape(previous_empty_escape, std::time::Instant::now())
+        {
+            self.open_rewind_dialog_local();
+            return Ok(());
+        }
         if handle_basic_key(self, code) {
             return Ok(());
         }

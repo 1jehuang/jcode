@@ -204,6 +204,8 @@ impl Dialog {
         let mut dialog = Self {
             stack: Vec::new(),
             tasks: Some(snapshot),
+            rewind: None,
+            pending_rewind: false,
             status: None,
         };
         dialog.stack.push(dialog.tasks_list_view());
@@ -242,6 +244,7 @@ impl Dialog {
         let target = match &view.route {
             Route::TaskShell(id) => TaskTarget::Shell(id.clone()),
             Route::TaskAgent(id) => TaskTarget::Agent(id.clone()),
+            Route::RewindList | Route::RewindModes(_) => return None,
             Route::Tasks => match view
                 .items
                 .get(view.selected)
@@ -303,6 +306,7 @@ impl Dialog {
             icon: Some(shell_tone(shell.status)),
             label: single_line(&shell.label),
             meta: vec![elapsed(shell.runtime_secs)],
+            search_text: String::new(),
             action: Some(ItemAction::Open(Route::TaskShell(shell.task_id.clone()))),
         };
         let agent_item = |group: &str, agent: &SwarmMemberStatus| Item {
@@ -310,6 +314,7 @@ impl Dialog {
             icon: Some(agent_tone(&agent.status)),
             label: single_line(&agent_label(agent)),
             meta: vec![elapsed(agent.runtime.elapsed_secs)],
+            search_text: String::new(),
             action: Some(ItemAction::Open(Route::TaskAgent(agent.session_id.clone()))),
         };
         // Newest first within each section.
