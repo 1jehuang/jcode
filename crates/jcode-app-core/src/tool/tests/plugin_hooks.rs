@@ -164,3 +164,163 @@ async fn read_payload(path: &std::path::Path) -> Value {
         }
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn plugin_lifecycle_starts_only_after_a_real_session_is_chosen() {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let project = root.join("project");
+    let home = root.join("home");
+    let market = root.join("market");
+    let plugin = market.join("lifecycle");
+    for path in [
+        &project,
+        &market.join(".claude-plugin"),
+        &plugin.join(".claude-plugin"),
+        &plugin.join("hooks"),
+    ] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    std::fs::write(
+        market.join(".claude-plugin/marketplace.json"),
+        r#"{"name":"lifecycle-test","plugins":[{"name":"lifecycle","source":"./lifecycle"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join(".claude-plugin/plugin.json"),
+        r#"{"name":"lifecycle"}"#,
+    )
+    .unwrap();
+    let command = r#"case "$JCODE_HOOK_SOURCE" in
+      barrier-*)
+        touch "$CLAUDE_PLUGIN_ROOT/started-$JCODE_HOOK_SOURCE-$JCODE_HOOK_SESSION_ID"
+        while [ ! -f "$CLAUDE_PLUGIN_ROOT/$JCODE_HOOK_SOURCE-release" ] && [ -d "$CLAUDE_PLUGIN_ROOT" ]; do sleep 0.01; done
+        touch "$CLAUDE_PLUGIN_ROOT/done-$JCODE_HOOK_SOURCE-$JCODE_HOOK_SESSION_ID" ;;
+      *) file=$(mktemp "$CLAUDE_PLUGIN_ROOT/event.XXXXXX"); cat > "$file" ;;
+    esac"#;
+    std::fs::write(
+        plugin.join("hooks/hooks.json"),
+        serde_json::json!({"hooks":{
+            "SessionStart":[{"hooks":[{"type":"command","command":command}]}],
+            "SessionEnd":[{"hooks":[{"type":"command","command":command}]}]
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let _home = TestHomeGuard::new(&home);
+    let manager = jcode_base::plugin::PluginManager::new(home, project.clone());
+    manager.add_marketplace(market.to_str().unwrap()).unwrap();
+    let installed = manager
+        .install("lifecycle", jcode_base::plugin::PluginScope::Project)
+        .unwrap();
+    crate::config::invalidate_config_cache();
+
+    async fn drain(root: &std::path::Path, project: &std::path::Path, round: u8) {
+        let source = format!("barrier-{round}");
+        // Occupy both fixed observer workers: all earlier lifecycle jobs have finished.
+        for worker in 0..2 {
+            crate::hooks::dispatch_observer(
+                crate::hooks::HookEvent::new("session_start")
+                    .session_id(worker.to_string())
+                    .cwd(project.to_str().unwrap())
+                    .field("SOURCE", &source),
+            );
+        }
+        async fn wait(root: &std::path::Path, source: &str, phase: &str) {
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                while !(0..2).all(|worker| root.join(format!("{phase}-{source}-{worker}")).exists())
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("both plugin observer workers reach the lifecycle barrier");
+        }
+        wait(root, &source, "started").await;
+        std::fs::write(root.join(format!("{source}-release")), "").unwrap();
+        wait(root, &source, "done").await;
+    }
+    fn events(root: &std::path::Path) -> Vec<(String, String, String)> {
+        let mut events = std::fs::read_dir(root)
+            .unwrap()
+            .filter_map(|entry| {
+                let path = entry.unwrap().path();
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("event.")
+                    .then(|| {
+                        let event: Value =
+                            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                        (
+                            event["session_id"].as_str().unwrap().to_owned(),
+                            event["hook_event_name"].as_str().unwrap().to_owned(),
+                            event["source"].as_str().unwrap().to_owned(),
+                        )
+                    })
+            })
+            .collect::<Vec<_>>();
+        events.sort();
+        events
+    }
+
+    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let mut viewer = crate::agent::Agent::new_provisional_with_initial_working_dir(
+        provider.clone(),
+        registry.clone(),
+        project.to_str(),
+    );
+    viewer.mark_closed();
+    let mut committed = crate::agent::Agent::new_provisional_with_initial_working_dir(
+        provider.clone(),
+        registry.clone(),
+        project.to_str(),
+    );
+    drain(&installed.root, &project, 0).await;
+    assert!(
+        events(&installed.root).is_empty(),
+        "temporary connection agents must not run plugin lifecycle commands"
+    );
+
+    let created_id = committed.session_id().to_owned();
+    committed.activate_concurrency_tracking();
+    committed.activate_concurrency_tracking();
+    committed.mark_closed();
+    let mut normal = crate::agent::Agent::new_with_initial_working_dir(
+        provider.clone(),
+        registry.clone(),
+        project.to_str(),
+    );
+    let normal_id = normal.session_id().to_owned();
+    normal.mark_closed();
+    let mut saved = crate::session::Session::create(None, None);
+    saved.working_dir = Some(project.to_str().unwrap().to_owned());
+    saved.save().unwrap();
+    let mut resumed = crate::agent::Agent::new_provisional_with_initial_working_dir(
+        provider,
+        registry,
+        project.to_str(),
+    );
+    resumed.restore_session(&saved.id).unwrap();
+    resumed.activate_concurrency_tracking();
+    resumed.mark_closed();
+    drain(&installed.root, &project, 1).await;
+    let mut expected = Vec::new();
+    for (id, source) in [
+        (created_id, "create"),
+        (normal_id, "create"),
+        (saved.id.clone(), "resume"),
+    ] {
+        expected.push((id.clone(), "SessionStart".to_owned(), source.to_owned()));
+        expected.push((id, "SessionEnd".to_owned(), "close".to_owned()));
+    }
+    expected.sort();
+    assert_eq!(
+        events(&installed.root),
+        expected,
+        "commit, create and restore each run exactly one real lifecycle"
+    );
+}

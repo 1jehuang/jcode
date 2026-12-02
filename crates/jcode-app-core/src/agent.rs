@@ -507,8 +507,8 @@ impl Agent {
         mark("compaction", &mut lap);
         agent.log_env_snapshot("create");
         mark("env_snapshot", &mut lap);
-        agent.fire_session_lifecycle_hook("session_start", "create");
         if track_concurrency {
+            agent.fire_session_lifecycle_hook("session_start", "create");
             agent.activate_concurrency_tracking();
         }
         mark("hooks_concurrency", &mut lap);
@@ -1165,6 +1165,7 @@ impl Agent {
         if self.telemetry_session_deferred {
             self.telemetry_session_deferred = false;
             self.begin_telemetry_session();
+            self.fire_session_lifecycle_hook("session_start", "create");
         }
         if self.session.ensure_initial_session_context_message() {
             self.seed_compaction_from_session();
