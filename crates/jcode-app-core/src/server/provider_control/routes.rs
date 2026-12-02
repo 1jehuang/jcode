@@ -11,10 +11,22 @@ fn verify_origin(
                 &verification.previous_provider
             )
             && match &verification.previous_account_scope {
-                Some(scope) =>
-                    jcode_provider_core::AccountScope::from_pin(
-                        agent.provider_handle().oauth_account_pin(),
-                    ) == *scope,
+                Some(scope) => {
+                    use jcode_provider_core::AccountScope;
+                    let provider = agent.provider_handle();
+                    let current = AccountScope::from_pin(provider.oauth_account_pin());
+                    match (scope, &current) {
+                        (AccountScope::Pinned(previous), AccountScope::Pinned(current)) => {
+                            let kind =
+                                jcode_provider_core::AccountProviderKind::from_key(provider.name())
+                                    .ok_or_else(|| {
+                                        anyhow::anyhow!("Unknown saved account provider")
+                                    })?;
+                            crate::auth::account_pins::same_saved_account(kind, previous, current)?
+                        }
+                        _ => *scope == current,
+                    }
+                }
                 None =>
                     agent.provider_handle().serving_oauth_account_label()
                         == verification.previous_serving_account_label,

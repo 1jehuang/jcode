@@ -123,6 +123,22 @@ pub fn normalize_openai_pin(pin: &AccountPin) -> Result<AccountPin> {
     openai_pin(&resolve_openai(pin)?)
 }
 
+/// Compare the selected saved records under one store lock, following display-label changes.
+pub fn same_saved_account(
+    kind: jcode_provider_core::AccountProviderKind,
+    previous: &AccountPin,
+    current: &AccountPin,
+) -> Result<bool> {
+    let (store, normalize): (&str, fn(&AccountPin) -> Result<AccountPin>) = match kind {
+        jcode_provider_core::AccountProviderKind::Claude => ("auth.json", normalize_claude_pin),
+        jcode_provider_core::AccountProviderKind::OpenAi => {
+            ("openai-auth.json", normalize_openai_pin)
+        }
+    };
+    let _lock = super::account_store::lock_store(&crate::storage::jcode_dir()?, store)?;
+    Ok(normalize(previous)? == normalize(current)?)
+}
+
 pub fn load_claude(pin: &AccountPin) -> Result<(claude::ClaudeCredentials, String)> {
     let _lock = super::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
     let label = resolve_claude(pin)?;
