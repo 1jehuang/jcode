@@ -30,7 +30,6 @@ pub(crate) const RARELY_USED_TOOLS: &[&str] = &[
     "jcode_docs",
     "maintainer_feedback",
     "memory",
-    "open",
     "panel",
     "schedule",
     "session_search",

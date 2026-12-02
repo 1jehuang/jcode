@@ -534,6 +534,8 @@ fn test_input_double_click_selects_word_with_info_widget_drawn() {
     let mut app = create_test_app();
     app.onboarding_flow = None;
     app.onboarding_preview_mode = false;
+    // Model/context live in the footer; the widget needs a real runtime fact.
+    app.upstream_provider = Some("fixture-upstream".to_string());
     app.push_display_message(DisplayMessage::user("existing conversation"));
     app.input = "hello big world".to_string();
     app.cursor_pos = app.input.len();

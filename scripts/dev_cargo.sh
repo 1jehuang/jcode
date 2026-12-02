@@ -1004,6 +1004,31 @@ run_local_cargo() {
     return "$status"
   fi
 
+  if [[ "${JUSTRUST_REMOTE:-}" == "force" ]]; then
+    local attempt=1
+    local max_attempts=2
+    local err_file
+    err_file=$(mktemp "${TMPDIR:-/tmp}/jcode-dev-cargo-remote.XXXXXX")
+    while true; do
+      local status=0
+      cargo "${cargo_argv[@]}" 2> >(tee "$err_file" >&2) || status=$?
+      if [[ "$status" -eq 0 ]]; then
+        rm -f "$err_file"
+        return 0
+      fi
+      if [[ "$attempt" -lt "$max_attempts" ]] && grep -qE \
+        'did not acknowledge the sync|another connection changed the source mirror|Resolving timed out|cannot open an ssh session|connection to the remote machine was lost|rsync: connection unexpectedly closed' \
+        "$err_file" 2>/dev/null; then
+        log "transient hosted justrust error; retrying once (attempt $((attempt + 1))/$max_attempts)..."
+        attempt=$((attempt + 1))
+        sleep 2
+        continue
+      fi
+      rm -f "$err_file"
+      return "$status"
+    done
+  fi
+
   cargo "${cargo_argv[@]}"
 }
 
