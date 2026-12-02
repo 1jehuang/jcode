@@ -101,7 +101,9 @@ impl PendingLogin {
             Self::ClaudeAccount { .. } => Some(("claude".to_string(), "oauth".to_string())),
             Self::OpenAiAccount { .. } => Some(("openai".to_string(), "oauth".to_string())),
             Self::Gemini { .. } => Some(("gemini".to_string(), "oauth".to_string())),
-            Self::Antigravity { .. } | Self::AntigravityCli { .. } => Some(("antigravity".to_string(), "oauth".to_string())),
+            Self::Antigravity { .. } | Self::AntigravityCli { .. } => {
+                Some(("antigravity".to_string(), "oauth".to_string()))
+            }
             Self::AutoApiKey | Self::ApiKeyChooseProvider { .. } => {
                 Some(("api-key".to_string(), "api_key".to_string()))
             }
