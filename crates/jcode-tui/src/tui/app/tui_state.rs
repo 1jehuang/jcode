@@ -681,7 +681,8 @@ impl crate::tui::TuiState for App {
             }
             PendingLogin::OpenAiAccount { .. }
             | PendingLogin::Gemini { .. }
-            | PendingLogin::Antigravity { .. } => {
+            | PendingLogin::Antigravity { .. }
+            | PendingLogin::AntigravityCli { .. } => {
                 Some("Login only: paste callback URL · not sent to AI · /cancel")
             }
             _ => Some("Login only: authentication input · not sent to AI · /cancel"),
