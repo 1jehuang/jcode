@@ -127,17 +127,17 @@ async fn scoped_and_legacy_socket_subscribers_receive_compatible_turn_streams() 
 
 #[tokio::test]
 async fn scoped_cancel_socket_immediately_dispatches_next_prompt() {
-    sdk_socket_cancel_workflow(false, true, true, true, false, false).await;
+    sdk_socket_cancel_workflow(false, true, true, true, false, false, false).await;
 }
 
 #[tokio::test]
 async fn idle_soft_interrupt_without_client_id_is_picked_up_before_cancel() {
-    sdk_socket_cancel_workflow(false, true, true, true, true, false).await;
+    sdk_socket_cancel_workflow(false, true, true, true, true, false, false).await;
 }
 
 #[tokio::test]
 async fn catalog_failure_preserves_remote_socket_owner_and_next_turn() {
-    sdk_socket_cancel_workflow(false, true, true, false, false, true).await;
+    sdk_socket_cancel_workflow(false, true, true, false, false, true, false).await;
 }
 
 async fn sdk_socket_workflow(response_only: bool, terminal_race: bool, identity_capability: bool) {
@@ -145,6 +145,7 @@ async fn sdk_socket_workflow(response_only: bool, terminal_race: bool, identity_
         response_only,
         terminal_race,
         identity_capability,
+        false,
         false,
         false,
         false,
@@ -159,9 +160,39 @@ async fn sdk_socket_cancel_workflow(
     cancel_first: bool,
     idle_soft_interrupt: bool,
     catalog_failure: bool,
+    startup_hook: bool,
 ) {
     let _lock = crate::storage::lock_test_env();
     let home = IsolatedReloadRecoveryEnv::new();
+    let startup_record = if startup_hook {
+        let root = home._home.path();
+        let market = root.join("market");
+        let plugin = market.join("identity");
+        std::fs::create_dir_all(market.join(".claude-plugin")).unwrap();
+        std::fs::create_dir_all(plugin.join(".claude-plugin")).unwrap();
+        std::fs::create_dir_all(plugin.join("hooks")).unwrap();
+        std::fs::write(
+            market.join(".claude-plugin/marketplace.json"),
+            r#"{"name":"startup-test","plugins":[{"name":"identity","source":"./identity"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            plugin.join(".claude-plugin/plugin.json"),
+            r#"{"name":"identity"}"#,
+        )
+        .unwrap();
+        std::fs::write(plugin.join("hooks/hooks.json"), serde_json::json!({"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":r#"printf '%s|%s|%s' "${TMUX-}" "${DISPLAY-}" "${YARAN_SESSION_ID-}" > "$CLAUDE_PLUGIN_ROOT/startup-env""#}]}]}}).to_string()).unwrap();
+        let manager =
+            jcode_base::plugin::PluginManager::new(root.to_path_buf(), root.to_path_buf());
+        manager.add_marketplace(market.to_str().unwrap()).unwrap();
+        let installed = manager
+            .install("identity", jcode_base::plugin::PluginScope::Project)
+            .unwrap();
+        crate::config::invalidate_config_cache();
+        Some(installed.root.join("startup-env"))
+    } else {
+        None
+    };
     let terminal_provider = TerminalSocketProvider::default();
     let provider_template: Arc<dyn Provider> = if terminal_race {
         Arc::new(terminal_provider.clone())
@@ -256,15 +287,41 @@ async fn sdk_socket_cancel_workflow(
         .expect("daemon event timeout")
     }
     use serde_json::json;
-    send(
-        &mut client_writer,
-        json!({"type":"subscribe","id":1,"working_dir":home._home.path(),"supports_turn_identity":identity_capability}),
-    )
-    .await;
+    let mut subscribe = json!({"type":"subscribe","id":1,"working_dir":home._home.path(),"supports_turn_identity":identity_capability});
+    if startup_hook {
+        subscribe["terminal_env"] = json!([
+            ["TMUX", "fixture-mux"],
+            ["DISPLAY", "fixture-display"],
+            ["YARAN_SESSION_ID", "fixture-agent"]
+        ]);
+    }
+    send(&mut client_writer, subscribe).await;
     until(&mut client_reader, |e| {
         matches!(e, ServerEvent::Done { id: 1 })
     })
     .await;
+    if let Some(record) = startup_record {
+        let observed = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Ok(value) = tokio::fs::read_to_string(&record).await
+                    && !value.is_empty()
+                {
+                    break value;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        drop(client_writer);
+        server_task.abort();
+        let _ = server_task.await;
+        assert_eq!(
+            observed.unwrap(),
+            "fixture-mux|fixture-display|fixture-agent",
+            "startup hook lost its subscribing client's identity"
+        );
+        return;
+    }
     send(&mut client_writer, json!({"type":"get_history","id":99})).await;
     let saw_bootstrap = std::cell::Cell::new(false);
     until(&mut client_reader, |e| {
@@ -923,4 +980,10 @@ async fn sdk_socket_cancel_workflow(
         .unwrap()
         .unwrap()
         .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn new_subscribe_startup_hook_uses_the_client_terminal_identity() {
+    sdk_socket_cancel_workflow(false, false, false, false, false, false, true).await;
 }
