@@ -39,7 +39,6 @@ pub use jcode_docs::{BundledDocs, bundled_docs, register_bundled_docs};
 pub mod mcp;
 mod memory;
 mod name_suggestions;
-mod open;
 mod panel;
 mod patch;
 mod read;
@@ -813,7 +812,7 @@ impl Registry {
         let started_at = std::time::Instant::now();
         // Hooks, policy, telemetry and the context guard stay in the runtime.
         // Only the workspace side effect moves to the execution environment.
-        let result = if !is_custom && remote_exec::routes(resolved_name) {
+        let result = if !is_custom && remote_exec::routes(resolved_name, &ctx.session_id) {
             remote_exec::execute(resolved_name, input.clone(), &ctx).await
         } else {
             tool.execute(input.clone(), ctx.clone()).await
