@@ -19,7 +19,7 @@ pub mod service_tier;
 pub mod transport;
 pub mod ws_deflate;
 
-pub use account_pin::AccountPin;
+pub use account_pin::{AccountPin, AccountProviderKind, AccountScope};
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
 pub use model_id::grok_build_model_spec;
 use model_id::openrouter_catalog_model_id;
@@ -222,6 +222,30 @@ pub trait Provider: Send + Sync {
     /// Identity captured when this runtime was bound, retained across forks.
     fn oauth_account_pin(&self) -> Option<AccountPin> {
         None
+    }
+
+    fn oauth_account_scope(&self) -> AccountScope {
+        self.oauth_account_pin()
+            .map(AccountScope::Pinned)
+            .unwrap_or_default()
+    }
+
+    fn account_pin(&self, kind: AccountProviderKind) -> Option<AccountPin> {
+        kind.matches_provider(self.name())
+            .then(|| self.oauth_account_pin())
+            .flatten()
+    }
+
+    /// Change this family's pin without switching the active provider or billing route.
+    fn set_account_pin(&self, kind: AccountProviderKind, pin: Option<AccountPin>) -> Result<()> {
+        anyhow::ensure!(
+            kind.matches_provider(self.name()),
+            "Account provider is not configured"
+        );
+        match pin {
+            Some(pin) => self.set_oauth_account_pin(&pin),
+            None => self.set_oauth_account(None),
+        }
     }
 
     fn set_oauth_account_pin(&self, pin: &AccountPin) -> Result<()> {

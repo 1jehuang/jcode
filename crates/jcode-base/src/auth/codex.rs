@@ -251,7 +251,26 @@ pub fn active_account_label() -> Option<String> {
     )
 }
 
+pub fn default_account_label() -> Result<Option<String>> {
+    let auth = load_auth_file()?;
+    Ok(crate::auth::account_store::active_account_label(
+        None,
+        auth.active_openai_account,
+        &auth.openai_accounts,
+        |account| account.label.as_str(),
+    ))
+}
+
 pub fn set_active_account(label: &str) -> Result<()> {
+    let _store_lock =
+        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
+    set_default_account(label)?;
+    set_active_account_override(Some(label.to_string()));
+    Ok(())
+}
+
+/// Change the stored default without changing this process's existing selection.
+pub fn set_default_account(label: &str) -> Result<()> {
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
     let mut auth = load_auth_file()?;
@@ -262,9 +281,7 @@ pub fn set_active_account(label: &str) -> Result<()> {
         "No OpenAI account with label '{}' found",
         |account| account.label.as_str(),
     )?;
-    save_auth_file(&auth)?;
-    set_active_account_override(Some(label.to_string()));
-    Ok(())
+    save_auth_file(&auth)
 }
 
 /// Rename a saved login without replacing its identity, credentials or selection.
@@ -417,7 +434,15 @@ pub fn update_account_profile(label: &str, email: Option<String>) -> Result<()> 
 }
 
 pub fn load_credentials() -> Result<CodexCredentials> {
-    if let Ok(creds) = load_oauth_credentials_internal(false) {
+    load_credentials_with_override(true)
+}
+
+pub fn load_default_credentials() -> Result<CodexCredentials> {
+    load_credentials_with_override(false)
+}
+
+fn load_credentials_with_override(use_runtime_override: bool) -> Result<CodexCredentials> {
+    if let Ok(creds) = load_oauth_credentials_internal(false, use_runtime_override) {
         return Ok(creds);
     }
 
@@ -425,7 +450,7 @@ pub fn load_credentials() -> Result<CodexCredentials> {
         return Ok(creds);
     }
 
-    if let Ok(creds) = load_oauth_credentials_internal(true) {
+    if let Ok(creds) = load_oauth_credentials_internal(true, use_runtime_override) {
         return Ok(creds);
     }
 
@@ -450,15 +475,22 @@ pub fn account_identity(account: &OpenAiAccount) -> Option<String> {
 }
 
 pub fn load_oauth_credentials() -> Result<CodexCredentials> {
-    load_oauth_credentials_internal(true)
+    load_oauth_credentials_internal(true, true)
 }
 
-fn load_oauth_credentials_internal(return_expired: bool) -> Result<CodexCredentials> {
+pub fn load_default_oauth_credentials() -> Result<CodexCredentials> {
+    load_oauth_credentials_internal(true, false)
+}
+
+fn load_oauth_credentials_internal(
+    return_expired: bool,
+    use_runtime_override: bool,
+) -> Result<CodexCredentials> {
     let now_ms = chrono::Utc::now().timestamp_millis();
     let mut expired_candidates: Vec<(&str, CodexCredentials)> = Vec::new();
     let legacy_allowed = legacy_auth_allowed();
 
-    if let Ok(creds) = load_jcode_credentials() {
+    if let Ok(creds) = load_jcode_credentials(use_runtime_override) {
         if creds
             .expires_at
             .map(|expires_at| expires_at > now_ms)
@@ -553,13 +585,15 @@ pub fn upsert_account_from_tokens(
     upsert_account(account_from_credentials(label, &creds, email))
 }
 
-fn load_jcode_credentials() -> Result<CodexCredentials> {
+fn load_jcode_credentials(use_runtime_override: bool) -> Result<CodexCredentials> {
     let auth = load_auth_file()?;
     if auth.openai_accounts.is_empty() {
         anyhow::bail!("No OpenAI accounts configured in jcode auth file")
     }
 
-    let active_label = get_active_account_override()
+    let active_label = use_runtime_override
+        .then(get_active_account_override)
+        .flatten()
         .or(auth.active_openai_account)
         .unwrap_or_else(primary_account_label);
 

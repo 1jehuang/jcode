@@ -426,8 +426,27 @@ pub fn active_account_label() -> Option<String> {
     )
 }
 
+pub fn default_account_label() -> Result<Option<String>> {
+    let auth = load_auth_file()?;
+    Ok(crate::auth::account_store::active_account_label(
+        None,
+        auth.active_anthropic_account,
+        &auth.anthropic_accounts,
+        |account| account.label.as_str(),
+    ))
+}
+
 /// Persist the active account choice to disk (and set the runtime override).
 pub fn set_active_account(label: &str) -> Result<()> {
+    let _store_lock =
+        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
+    set_default_account(label)?;
+    set_active_account_override(Some(label.to_string()));
+    Ok(())
+}
+
+/// Change the stored default without changing this process's existing selection.
+pub fn set_default_account(label: &str) -> Result<()> {
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
     let mut auth = load_auth_file()?;
@@ -438,9 +457,7 @@ pub fn set_active_account(label: &str) -> Result<()> {
         "No account with label '{}' found",
         |account| account.label.as_str(),
     )?;
-    save_auth_file(&auth)?;
-    set_active_account_override(Some(label.to_string()));
-    Ok(())
+    save_auth_file(&auth)
 }
 
 /// Rename a saved login without replacing its identity, credentials or selection.
@@ -678,18 +695,24 @@ pub fn account_identity(account: &AnthropicAccount) -> Option<String> {
 /// Load credentials for the active Anthropic account.
 /// Falls through Claude Code -> jcode accounts -> OpenCode, preferring non-expired tokens.
 pub fn load_credentials() -> Result<ClaudeCredentials> {
-    load_credentials_with_candidate(None)
+    load_credentials_with_candidate(None, true)
+}
+
+/// Resolve the shared default while retaining approved external-source precedence.
+pub fn load_default_credentials() -> Result<ClaudeCredentials> {
+    load_credentials_with_candidate(None, false)
 }
 
 /// Validate source precedence without importing or trusting a native snapshot.
 pub fn load_credentials_with_staged_native(
     credentials: &ClaudeCredentials,
 ) -> Result<ClaudeCredentials> {
-    load_credentials_with_candidate(Some(credentials))
+    load_credentials_with_candidate(Some(credentials), true)
 }
 
 fn load_credentials_with_candidate(
     staged_native: Option<&ClaudeCredentials>,
+    use_runtime_override: bool,
 ) -> Result<ClaudeCredentials> {
     let now_ms = chrono::Utc::now().timestamp_millis();
 
@@ -732,7 +755,7 @@ fn load_credentials_with_candidate(
 
     let jcode_credentials = match staged_native {
         Some(credentials) => Ok(credentials.clone()),
-        None => load_jcode_credentials(),
+        None => load_jcode_credentials(use_runtime_override),
     };
     if let Ok(creds) = jcode_credentials {
         if creds.expires_at > now_ms {
@@ -801,13 +824,15 @@ pub fn load_credentials_for_account(label: &str) -> Result<ClaudeCredentials> {
 }
 
 /// Load credentials from the active jcode account (multi-account aware).
-fn load_jcode_credentials() -> Result<ClaudeCredentials> {
+fn load_jcode_credentials(use_runtime_override: bool) -> Result<ClaudeCredentials> {
     let auth = load_auth_file()?;
     if auth.anthropic_accounts.is_empty() {
         anyhow::bail!("No anthropic accounts configured in jcode auth.json");
     }
 
-    let active_label = get_active_account_override()
+    let active_label = use_runtime_override
+        .then(get_active_account_override)
+        .flatten()
         .or(auth.active_anthropic_account)
         .unwrap_or_else(primary_account_label);
 

@@ -254,3 +254,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "account_rename_tests.rs"]
 mod rename_tests;
+
+#[cfg(test)]
+#[path = "account_default_tests.rs"]
+mod default_tests;
