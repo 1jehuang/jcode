@@ -43,6 +43,8 @@ fn resume_intent_session(id: &str, working_dir: &str, age: i64) -> session_picke
 fn resume_selection_intent_survives_actual_cached_to_fresh_callback() {
     for interaction in [
         "untouched",
+        "empty_up",
+        "empty_down",
         "boundary",
         "return",
         "typed",
@@ -65,13 +67,20 @@ fn resume_selection_intent_survives_actual_cached_to_fresh_callback() {
             app.pending_session_picker_load = Some(PendingSessionPickerLoad { receiver: rx });
             tx.send(session_picker::SessionListUpdate::Cached((
                 Vec::new(),
-                vec![first.clone(), second.clone()],
+                if interaction.starts_with("empty_") {
+                    Vec::new()
+                } else {
+                    vec![first.clone(), second.clone()]
+                },
             )))
             .unwrap();
             assert!(app.poll_session_picker_load());
             match interaction {
-                "boundary" => {
+                "boundary" | "empty_up" => {
                     app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+                }
+                "empty_down" => {
+                    app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
                 }
                 "return" => {
                     app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
@@ -133,7 +142,12 @@ fn resume_selection_intent_survives_actual_cached_to_fresh_callback() {
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
-            let expected = if interaction == "untouched" {
+            let automatic = interaction == "untouched" || interaction.starts_with("empty_");
+            if automatic {
+                // A scoped single-row result cannot navigate into another project.
+                app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+            }
+            let expected = if automatic {
                 "fresh_project"
             } else {
                 "outside_first"
