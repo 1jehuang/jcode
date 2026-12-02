@@ -190,6 +190,9 @@ impl App {
             "subscribe" | "hosted" => {
                 "/hosted\nUse Jcode hosted models without a subscription: choose a monthly spending limit, receive milestone warnings without throttling, and pay in progressively larger tranches. Sign in once with /login jcode.\n\n/hosted status\nShow usage and your current spending limit.\n\n/subscribe\nCompatibility alias for /hosted."
             }
+            "id" => {
+                "/id\nShow server name, client/session name, session ID, and version details, and copy them to your clipboard."
+            }
             "version" => "/version\nShow jcode version/build details.",
             "changelog" => "/changelog\nShow recent changes embedded in this build.",
             "quit" => "/quit\nExit jcode.",

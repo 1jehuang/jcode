@@ -789,10 +789,7 @@ fn test_tui_cerebras_paste_key_lifecycle_has_no_degraded_success_messages() {
         .content
         .clone();
     assert!(prompt.contains("Cerebras API Key"), "{prompt}");
-    assert!(
-        prompt.contains("Default model: gpt-oss-120b"),
-        "{prompt}"
-    );
+    assert!(prompt.contains("Default model: gpt-oss-120b"), "{prompt}");
     assert!(prompt.contains("Paste your API key below"), "{prompt}");
 
     let pending = app
@@ -2172,16 +2169,16 @@ fn test_login_preview_enter_after_navigation_starts_selected_login() {
     // Navigate deliberately to the offline API-key flow by semantic action,
     // rather than assuming a fixed number of saved-account/add-account rows.
     let picker = app.inline_interactive_state.as_ref().unwrap();
-        let target = picker
-            .filtered
-            .iter()
-            .position(|&index| {
-                matches!(
-                    &picker.entries[index].action,
-                    crate::tui::PickerAction::AutoApiKey
-                )
-            })
-            .expect("Paste an API key login should be listed in starter view");
+    let target = picker
+        .filtered
+        .iter()
+        .position(|&index| {
+            matches!(
+                &picker.entries[index].action,
+                crate::tui::PickerAction::AutoApiKey
+            )
+        })
+        .expect("Paste an API key login should be listed in starter view");
     for _ in 0..target {
         app.handle_key(KeyCode::Down, KeyModifiers::empty())
             .unwrap();
@@ -2262,7 +2259,10 @@ fn test_login_picker_starts_collapsed_with_more_providers_and_expands_on_enter()
         "GitHub Copilot should be collapsed under More providers"
     );
     assert!(
-        !picker.filtered.iter().any(|&i| picker.entries[i].name == "Z.AI"),
+        !picker
+            .filtered
+            .iter()
+            .any(|&i| picker.entries[i].name == "Z.AI"),
         "non-starter unconfigured provider should be collapsed by default"
     );
 
@@ -2313,10 +2313,10 @@ fn test_login_picker_starts_collapsed_with_more_providers_and_expands_on_enter()
         "expanded login picker should reveal hidden providers like Z.AI"
     );
     assert!(
-        !picker.entries.iter().any(|e| matches!(
-            e.action,
-            crate::tui::PickerAction::ExpandLoginProviders
-        )),
+        !picker
+            .entries
+            .iter()
+            .any(|e| matches!(e.action, crate::tui::PickerAction::ExpandLoginProviders)),
         "ExpandLoginProviders row should be removed once expanded"
     );
 }
@@ -2731,10 +2731,8 @@ fn test_finish_turn_auto_poke_queues_confidence_summary_when_todos_done() {
                     priority: "high".to_string(),
                     blocked_by: Vec::new(),
                     assigned_to: None,
-                    confidence: Some(crate::todo::ConfidenceState::from_legacy_score(70)),
-                    completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(
-                        80,
-                    )),
+                    confidence: Some(crate::todo::ConfidenceState::Plausible),
+                    completion_confidence: Some(crate::todo::ConfidenceState::Plausible),
                     confidence_history: Vec::new(),
                     waiting_reason: None,
                     requires_user_auth: None,
@@ -2752,10 +2750,8 @@ fn test_finish_turn_auto_poke_queues_confidence_summary_when_todos_done() {
                     priority: "medium".to_string(),
                     blocked_by: Vec::new(),
                     assigned_to: None,
-                    confidence: Some(crate::todo::ConfidenceState::from_legacy_score(90)),
-                    completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(
-                        95,
-                    )),
+                    confidence: Some(crate::todo::ConfidenceState::Plausible),
+                    completion_confidence: Some(crate::todo::ConfidenceState::Plausible),
                     confidence_history: Vec::new(),
                     waiting_reason: None,
                     requires_user_auth: None,
@@ -2768,7 +2764,7 @@ fn test_finish_turn_auto_poke_queues_confidence_summary_when_todos_done() {
         crate::todo::save_goals(
             &app.session.id,
             &[crate::todo::TodoGoal {
-                delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+                delivery_state: Some(crate::todo::DeliveryState::Delivered),
                 autonomy: Some(crate::todo::Autonomy::NecessaryFollowthrough),
                 iteration_maturity: Some(crate::todo::IterationMaturity::OutcomeReached),
                 closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Closed),
@@ -2822,7 +2818,7 @@ fn test_finish_turn_auto_poke_queues_confidence_summary_when_todos_done() {
         // todo tool, the next completion check requests one clean final answer.
         let mut validated = crate::todo::load_todos(&app.session.id).expect("load todos");
         for todo in &mut validated {
-            todo.completion_confidence = Some(crate::todo::ConfidenceState::from_legacy_score(100));
+            todo.completion_confidence = Some(crate::todo::ConfidenceState::Verified);
             todo.confidence_history = match todo.id.as_str() {
                 "todo-1" => vec![
                     crate::todo::ConfidenceState::Speculative,
@@ -2871,19 +2867,22 @@ fn test_todo_completion_gate_detects_abrupt_confidence_increase() {
     let summary = super::commands::todo_confidence_summary(&[crate::todo::TodoItem {
         status: "completed".to_string(),
         priority: "high".to_string(),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(0)),
-        completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
+        confidence: Some(crate::todo::ConfidenceState::Speculative),
+        completion_confidence: Some(crate::todo::ConfidenceState::Verified),
         waiting_reason: None,
         requires_user_auth: None,
         waiting_on: Vec::new(),
         confidence_history: vec![
-            crate::todo::ConfidenceState::from_legacy_score(0),
-            crate::todo::ConfidenceState::from_legacy_score(100),
+            crate::todo::ConfidenceState::Speculative,
+            crate::todo::ConfidenceState::Verified,
         ],
         ..Default::default()
     }]);
 
-    assert_eq!(summary.completion_average, Some(100));
+    assert_eq!(
+        summary.completion_average,
+        Some(crate::todo::ConfidenceState::Verified)
+    );
     assert!(!summary.completion_confidence_needs_validation);
     assert!(summary.confidence_spike_detected);
     assert!(summary.needs_more_work);
@@ -2894,8 +2893,8 @@ fn test_todo_completion_gate_allows_evidence_backed_confidence_steps() {
     let summary = super::commands::todo_confidence_summary(&[crate::todo::TodoItem {
         status: "completed".to_string(),
         priority: "high".to_string(),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
-        completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
+        confidence: Some(crate::todo::ConfidenceState::Verified),
+        completion_confidence: Some(crate::todo::ConfidenceState::Verified),
         waiting_reason: None,
         requires_user_auth: None,
         waiting_on: Vec::new(),
@@ -2908,7 +2907,10 @@ fn test_todo_completion_gate_allows_evidence_backed_confidence_steps() {
         ..Default::default()
     }]);
 
-    assert_eq!(summary.completion_average, Some(100));
+    assert_eq!(
+        summary.completion_average,
+        Some(crate::todo::ConfidenceState::Verified)
+    );
     assert!(!summary.completion_confidence_needs_validation);
     assert!(!summary.confidence_spike_detected);
     assert!(!summary.needs_more_work);
@@ -2926,14 +2928,14 @@ fn test_finish_turn_challenges_confidence_spike_once() {
                 content: "Validate provider result".to_string(),
                 status: "completed".to_string(),
                 priority: "high".to_string(),
-                confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
-                completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
+                confidence: Some(crate::todo::ConfidenceState::Verified),
+                completion_confidence: Some(crate::todo::ConfidenceState::Verified),
                 waiting_reason: None,
                 requires_user_auth: None,
                 waiting_on: Vec::new(),
                 confidence_history: vec![
                     crate::todo::ConfidenceState::Speculative,
-                    crate::todo::ConfidenceState::from_legacy_score(100),
+                    crate::todo::ConfidenceState::Verified,
                 ],
                 ..Default::default()
             }],
@@ -2943,7 +2945,7 @@ fn test_finish_turn_challenges_confidence_spike_once() {
         crate::todo::save_goals(
             &app.session.id,
             &[crate::todo::TodoGoal {
-                delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+                delivery_state: Some(crate::todo::DeliveryState::Delivered),
                 autonomy: Some(crate::todo::Autonomy::NecessaryFollowthrough),
                 iteration_maturity: Some(crate::todo::IterationMaturity::OutcomeReached),
                 feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
@@ -3038,8 +3040,8 @@ fn test_finish_turn_without_auto_poke_does_not_queue_confidence_summary() {
                 priority: "high".to_string(),
                 blocked_by: Vec::new(),
                 assigned_to: None,
-                confidence: Some(crate::todo::ConfidenceState::from_legacy_score(90)),
-                completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(90)),
+                confidence: Some(crate::todo::ConfidenceState::Plausible),
+                completion_confidence: Some(crate::todo::ConfidenceState::Plausible),
                 confidence_history: Vec::new(),
                 waiting_reason: None,
                 requires_user_auth: None,
@@ -3062,133 +3064,13 @@ fn test_finish_turn_without_auto_poke_does_not_queue_confidence_summary() {
     });
 }
 
-#[test]
-fn test_finish_turn_auto_poke_preserves_visible_turn_started() {
-    with_temp_jcode_home(|| {
-        let mut app = create_test_app();
-        crate::todo::save_todos(
-            &app.session.id,
-            &[crate::todo::TodoItem {
-                lane_after: None,
-                lane_owner: None,
-                stage: None,
-                details: None,
-                group: None,
-                id: "todo-1".to_string(),
-                content: "Keep going".to_string(),
-                status: "in_progress".to_string(),
-                priority: "high".to_string(),
-                blocked_by: Vec::new(),
-                assigned_to: None,
-                confidence: None,
-                completion_confidence: None,
-                confidence_history: Vec::new(),
-                waiting_reason: None,
-                requires_user_auth: None,
-                waiting_on: Vec::new(),
-            }],
-        )
-        .expect("save todos");
-
-        let started = Instant::now() - Duration::from_secs(45);
-        app.auto_poke_incomplete_todos = true;
-        app.is_processing = true;
-        app.visible_turn_started = Some(started);
-
-        super::local::finish_turn(&mut app);
-
-        assert_eq!(app.visible_turn_started, Some(started));
-        assert!(app.pending_queued_dispatch);
-    });
-}
-
 include!("overnight_commands.rs");
-
-#[test]
-fn test_finish_turn_does_not_challenge_moderate_or_unrecorded_confidence_jumps() {
-    use crate::todo::ConfidenceState;
-    with_temp_jcode_home(|| {
-        for (planning, completion, history) in [
-            (
-                ConfidenceState::Plausible,
-                ConfidenceState::Verified,
-                vec![ConfidenceState::Plausible, ConfidenceState::Verified],
-            ),
-            (
-                ConfidenceState::Speculative,
-                ConfidenceState::Validated,
-                vec![ConfidenceState::Speculative, ConfidenceState::Validated],
-            ),
-            // Legacy planning/completion disagreement is not a recorded jump.
-            (
-                ConfidenceState::Speculative,
-                ConfidenceState::Verified,
-                vec![],
-            ),
-            (
-                ConfidenceState::Speculative,
-                ConfidenceState::Verified,
-                vec![ConfidenceState::Verified],
-            ),
-            // Stale history must end at the current completion confidence.
-            (
-                ConfidenceState::Speculative,
-                ConfidenceState::Validated,
-                vec![ConfidenceState::Speculative, ConfidenceState::Verified],
-            ),
-        ] {
-            let mut app = create_test_app();
-            app.is_remote = false;
-            app.auto_poke_incomplete_todos = true;
-            app.auto_poke_default_on = false;
-            crate::todo::save_todos(
-                &app.session.id,
-                &[crate::todo::TodoItem {
-                    id: "validated-result".into(),
-                    content: "Validate the requested result".into(),
-                    status: "completed".into(),
-                    confidence: Some(planning),
-                    completion_confidence: Some(completion),
-                    waiting_reason: None,
-                    requires_user_auth: None,
-                    waiting_on: Vec::new(),
-                    confidence_history: history,
-                    ..Default::default()
-                }],
-            )
-            .unwrap();
-            // Missing goal metadata is not unfinished ownership work either.
-            crate::todo::save_goals(&app.session.id, &[]).unwrap();
-            for id in 42..44 {
-                app.is_processing = true;
-                super::local::finish_turn(&mut app);
-                assert!(!app.todo_confidence_spike_challenged);
-                if id == 42 {
-                    assert_eq!(
-                        app.queued_messages,
-                        vec![crate::todo::TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE.to_string()]
-                    );
-                    assert!(app.pending_queued_dispatch);
-                } else {
-                    assert!(app.queued_messages.is_empty());
-                    assert!(!app.pending_queued_dispatch);
-                }
-                app.queued_messages.clear();
-                app.pending_queued_dispatch = false;
-            }
-            assert!(!app.auto_poke_incomplete_todos);
-            assert!(app.hidden_queued_system_messages.is_empty());
-            assert!(
-                !app.display_messages()
-                    .iter()
-                    .any(|message| message.content.contains("Double-checking confidence jumps"))
-            );
-        }
-    });
-}
 
 #[path = "state_model_poke_03/prompt_history_keys.rs"]
 mod prompt_history_keys;
 
 #[path = "state_model_poke_03_additional_tests.rs"]
 mod additional_test_open_work_rearms_auto_poke_after_completion_gate_breaker;
+
+#[path = "state_model_poke_03_turn_completion.rs"]
+mod turn_completion;

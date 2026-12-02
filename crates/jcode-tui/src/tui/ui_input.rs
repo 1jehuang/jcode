@@ -1,3 +1,7 @@
+#[path = "ui_input_suggestion_geometry.rs"]
+mod suggestion_geometry;
+use suggestion_geometry::{command_suggestion_window_start, command_suggestions_overlay_rect};
+
 #[path = "ui_input/command_suggestions.rs"]
 mod command_suggestions;
 use command_suggestions::*;
@@ -6,6 +10,7 @@ mod status_rendering;
 pub(super) use status_rendering::build_notification_spans;
 pub(super) use status_rendering::draw_input;
 pub(super) use status_rendering::draw_status;
+pub(super) use status_rendering::last_response_age_for_footer;
 
 use super::inline_interactive_ui::format_elapsed;
 use super::selection_highlight::highlight_line_selection;
@@ -66,53 +71,6 @@ fn shell_mode_hint(mode: ComposerMode) -> Option<&'static str> {
 
 fn normalize_repaint_sensitive_notice_text(text: &str) -> String {
     text.replace("⚠️", "⚠")
-}
-
-/// Where the command-suggestion popover should render, given the input chunk.
-///
-/// Suggestions are an overlay: they never participate in the vertical layout,
-/// so opening the palette never moves the transcript, the status line, or the
-/// pinned footer. Preferred position is directly below the input (over blank
-/// rows / the pinned footer); when the input sits at the bottom of the screen
-/// the popover flips above the input, covering the last transcript rows
-/// instead of reflowing them.
-fn command_suggestions_overlay_rect(
-    input_area: Rect,
-    line_count: u16,
-    frame_area: Rect,
-) -> Option<Rect> {
-    if line_count == 0 || input_area.width == 0 {
-        return None;
-    }
-    let below_start = input_area.y.saturating_add(input_area.height);
-    let space_below = frame_area.bottom().saturating_sub(below_start);
-    if space_below >= line_count {
-        return Some(Rect::new(
-            input_area.x,
-            below_start,
-            input_area.width,
-            line_count,
-        ));
-    }
-    let space_above = input_area.y.saturating_sub(frame_area.y);
-    let above_rows = line_count.min(space_above);
-    if above_rows >= line_count.min(space_below.max(1)) && above_rows > 0 {
-        return Some(Rect::new(
-            input_area.x,
-            input_area.y - above_rows,
-            input_area.width,
-            above_rows,
-        ));
-    }
-    if space_below > 0 {
-        return Some(Rect::new(
-            input_area.x,
-            below_start,
-            input_area.width,
-            space_below,
-        ));
-    }
-    None
 }
 
 /// Whether the command palette is active for the current composer state.
@@ -1225,6 +1183,19 @@ fn overscroll_fact_spans(
         let Some(machine) = &facts.machine else {
             return Vec::new();
         };
+        let is_serverless = machine.to_ascii_lowercase().starts_with("serverless");
+        if is_serverless {
+            let icon = Style::default().fg(rgb(142, 134, 178));
+            let label = Style::default().fg(rgb(162, 154, 194));
+            let mut spans = vec![Span::styled("☁ ", icon)];
+            if levels.machine == 0 {
+                spans.push(Span::styled(overscroll_truncate_label(machine, 24), label));
+                if facts.dir.is_some() {
+                    spans.push(Span::styled("  ", muted));
+                }
+            }
+            return spans;
+        }
         let cloud = Style::default().fg(rgb(170, 200, 255));
         let mut spans = vec![Span::styled("☁ ", cloud)];
         if levels.machine == 0 {
