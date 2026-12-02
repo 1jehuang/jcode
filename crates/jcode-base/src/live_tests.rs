@@ -1739,7 +1739,7 @@ fn provider_has_credential(provider_id: &str) -> bool {
         "gemini" | "google" => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
         // Antigravity authenticates only via cached Google OAuth tokens, not an
         // env var; report a credential when those tokens are present on disk.
-        "antigravity" => return crate::auth::antigravity::has_cached_auth(),
+        "antigravity" => return crate::auth::antigravity::official_cli_available(),
         _ => &[],
     };
     env_candidates.iter().any(|key| {

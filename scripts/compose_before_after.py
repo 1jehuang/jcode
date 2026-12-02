@@ -9,22 +9,40 @@ new jcode binaries, and produces a crisp dark-themed comparison card.
 from __future__ import annotations
 
 import argparse
+import io
 import json
+import math
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
+import unicodedata
 
 try:
     from PIL import Image, ImageChops, ImageDraw, ImageFont
 except ImportError as error:  # pragma: no cover - Pillow is installed in CI/dev
     raise SystemExit(f"Pillow is required for compose_before_after.py: {error}") from error
 
+try:
+    import cairo
+    import gi
+
+    gi.require_version("Pango", "1.0")
+    gi.require_version("PangoCairo", "1.0")
+    from gi.repository import Pango, PangoCairo
+
+    HAS_PANGOCAIRO = True
+except Exception:  # pragma: no cover - fallback to Pillow when PangoCairo is absent
+    HAS_PANGOCAIRO = False
+
 
 BG_COLOR = (15, 17, 23)
 CARD_BG = (22, 26, 35)
 CARD_BORDER = (45, 52, 68)
 TITLE_COLOR = (238, 241, 248)
-TEXT_COLOR = (220, 226, 238)
+TEXT_COLOR = (205, 214, 244)
 BEFORE_BADGE_BG = (68, 34, 38)
 BEFORE_BADGE_FG = (248, 150, 150)
 AFTER_BADGE_BG = (26, 62, 46)
@@ -72,6 +90,8 @@ def sanitize_cells_frame(data: dict) -> dict:
         "rows": clean_rows,
     }
 FONT_CANDIDATES = (
+    "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Light.ttf",
+    "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Light.ttf",
     "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Regular.ttf",
     "/usr/share/fonts/TTF/JetBrainsMonoNLNerdFont-Regular.ttf",
     "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
@@ -134,13 +154,396 @@ def crop_cells_rows(data: dict, spec: str | None) -> dict:
     }
 
 
+def load_kitty_config() -> dict:
+    """Read font/color settings from ~/.config/kitty/kitty.conf when available."""
+    conf: dict = {
+        "font_family": "JetBrainsMono Nerd Font Light",
+        "font_size": 11.0,
+        "background": (0, 0, 0),
+        "foreground": TEXT_COLOR,
+    }
+    kitty_conf = Path.home() / ".config" / "kitty" / "kitty.conf"
+    if not kitty_conf.is_file():
+        return conf
+    try:
+        lines = kitty_conf.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return conf
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        key, val = parts[0], parts[1].strip()
+        if key == "font_family" and val:
+            conf["font_family"] = val
+        elif key == "font_size":
+            try:
+                size = float(val)
+                if 6.0 <= size <= 72.0:
+                    conf["font_size"] = size
+            except ValueError:
+                pass
+        elif key in ("background", "foreground") and re.fullmatch(r"#[0-9a-fA-F]{6}", val):
+            conf[key] = (int(val[1:3], 16), int(val[3:5], 16), int(val[5:7], 16))
+    return conf
+
+
+def _glyph_visual_cells(cluster: str) -> int:
+    if not cluster:
+        return 1
+    ch = cluster[0]
+    cp = ord(ch)
+    if unicodedata.east_asian_width(ch) in ("W", "F"):
+        return 2
+    if 0x1F300 <= cp <= 0x1FAFF:
+        return 2
+    return 1
+
+
+def _iter_cell_clusters(text: str):
+    """Split a `client:cells` run into per-cell clusters (1 cell slot per base char)."""
+    i = 0
+    n = len(text)
+    while i < n:
+        cluster = text[i]
+        i += 1
+        while i < n and (
+            unicodedata.combining(text[i]) or text[i] in ("\ufe0e", "\ufe0f", "\u200d")
+        ):
+            cluster += text[i]
+            if text[i] == "\u200d" and i + 1 < n:
+                i += 1
+                cluster += text[i]
+            i += 1
+        yield cluster
+
+
+def _render_cells_frame_pangocairo(
+    data: dict,
+    *,
+    dpi: float = 192.0,
+    pad_x: int = 16,
+    pad_y: int = 14,
+) -> Image.Image:
+    """Render a `client:cells` frame via PangoCairo (FreeType + Fontconfig + HarfBuzz).
+
+    Matches kitty's real Linux font stack, fontconfig emoji/Nerd Font fallback,
+    metrics, and crisp vector box drawing completely headlessly.
+    """
+    kitty = load_kitty_config()
+    width_cells = max(1, int(data.get("width", 80)))
+    height_cells = max(1, int(data.get("height", 24)))
+    rows = data.get("rows") or []
+
+    font_family = kitty["font_family"]
+    font_pt = float(kitty["font_size"])
+    default_bg = kitty["background"]
+    default_fg = kitty["foreground"]
+
+    fo = cairo.FontOptions()
+    fo.set_antialias(cairo.ANTIALIAS_GRAY)
+    fo.set_hint_style(cairo.HINT_STYLE_SLIGHT)
+    fo.set_hint_metrics(cairo.HINT_METRICS_ON)
+
+    probe_surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 16, 16)
+    probe_ctx = cairo.Context(probe_surf)
+    probe_pctx = PangoCairo.create_context(probe_ctx)
+    PangoCairo.context_set_resolution(probe_pctx, dpi)
+    PangoCairo.context_set_font_options(probe_pctx, fo)
+
+    base_desc = Pango.FontDescription.from_string(f"{font_family} {font_pt}")
+    bold_desc = base_desc.copy()
+    bold_desc.set_weight(Pango.Weight.BOLD)
+    italic_desc = base_desc.copy()
+    italic_desc.set_style(Pango.Style.ITALIC)
+
+    probe_layout = Pango.Layout.new(probe_pctx)
+    probe_layout.set_font_description(base_desc)
+    probe_layout.set_text("MMMMMMMMMM", -1)
+    _, logical = probe_layout.get_pixel_extents()
+    cell_w = max(8, round(logical.width / 10.0))
+    cell_h = max(12, logical.height)
+    baseline = round(probe_layout.get_baseline() / Pango.SCALE)
+
+    img_w = width_cells * cell_w + pad_x * 2
+    img_h = height_cells * cell_h + pad_y * 2
+
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, img_w, img_h)
+    ctx = cairo.Context(surf)
+    ctx.set_source_rgb(*(c / 255.0 for c in default_bg))
+    ctx.paint()
+
+    pctx = PangoCairo.create_context(ctx)
+    PangoCairo.context_set_resolution(pctx, dpi)
+    PangoCairo.context_set_font_options(pctx, fo)
+
+    box_chars = set("─│╭╮╰╯┌┐└┘├┤┬┴┼▰▱")
+
+    def draw_box_char(ch: str, x: float, y: float, w: float, h: float, rgb: tuple[float, float, float]) -> None:
+        ctx.save()
+        ctx.set_source_rgb(*rgb)
+        lw = max(1.5, round(w * 0.10, 1))
+        ctx.set_line_width(lw)
+        ctx.set_line_cap(cairo.LINE_CAP_SQUARE)
+        mx = x + w / 2.0
+        my = y + h / 2.0
+        r = min(w, h) * 0.35
+        if ch == "─":
+            ctx.move_to(x, my)
+            ctx.line_to(x + w, my)
+            ctx.stroke()
+        elif ch == "│":
+            ctx.move_to(mx, y)
+            ctx.line_to(mx, y + h)
+            ctx.stroke()
+        elif ch == "╭":
+            ctx.move_to(x + w, my)
+            ctx.arc_negative(mx + r, my + r, r, -math.pi / 2.0, math.pi)
+            ctx.line_to(mx, y + h)
+            ctx.stroke()
+        elif ch == "╮":
+            ctx.move_to(x, my)
+            ctx.arc(mx - r, my + r, r, -math.pi / 2.0, 0.0)
+            ctx.line_to(mx, y + h)
+            ctx.stroke()
+        elif ch == "╰":
+            ctx.move_to(mx, y)
+            ctx.arc_negative(mx + r, my - r, r, math.pi, math.pi / 2.0)
+            ctx.line_to(x + w, my)
+            ctx.stroke()
+        elif ch == "╯":
+            ctx.move_to(mx, y)
+            ctx.arc(mx - r, my - r, r, 0.0, math.pi / 2.0)
+            ctx.line_to(x, my)
+            ctx.stroke()
+        elif ch == "┌":
+            ctx.move_to(mx, y + h)
+            ctx.line_to(mx, my)
+            ctx.line_to(x + w, my)
+            ctx.stroke()
+        elif ch == "┐":
+            ctx.move_to(x, my)
+            ctx.line_to(mx, my)
+            ctx.line_to(mx, y + h)
+            ctx.stroke()
+        elif ch == "└":
+            ctx.move_to(mx, y)
+            ctx.line_to(mx, my)
+            ctx.line_to(x + w, my)
+            ctx.stroke()
+        elif ch == "┘":
+            ctx.move_to(x, my)
+            ctx.line_to(mx, my)
+            ctx.line_to(mx, y)
+            ctx.stroke()
+        elif ch == "├":
+            ctx.move_to(mx, y)
+            ctx.line_to(mx, y + h)
+            ctx.stroke()
+            ctx.move_to(mx, my)
+            ctx.line_to(x + w, my)
+            ctx.stroke()
+        elif ch == "┤":
+            ctx.move_to(mx, y)
+            ctx.line_to(mx, y + h)
+            ctx.stroke()
+            ctx.move_to(x, my)
+            ctx.line_to(mx, my)
+            ctx.stroke()
+        elif ch == "┬":
+            ctx.move_to(x, my)
+            ctx.line_to(x + w, my)
+            ctx.stroke()
+            ctx.move_to(mx, my)
+            ctx.line_to(mx, y + h)
+            ctx.stroke()
+        elif ch == "┴":
+            ctx.move_to(x, my)
+            ctx.line_to(x + w, my)
+            ctx.stroke()
+            ctx.move_to(mx, y)
+            ctx.line_to(mx, my)
+            ctx.stroke()
+        elif ch == "┼":
+            ctx.move_to(x, my)
+            ctx.line_to(x + w, my)
+            ctx.stroke()
+            ctx.move_to(mx, y)
+            ctx.line_to(mx, y + h)
+            ctx.stroke()
+        elif ch in ("▰", "▱"):
+            inset_y = h * 0.26
+            slant = w * 0.22
+            pts = [
+                (x + slant + 1, y + inset_y),
+                (x + w - 1, y + inset_y),
+                (x + w - slant - 1, y + h - inset_y),
+                (x + 1, y + h - inset_y),
+            ]
+            ctx.move_to(*pts[0])
+            for pt in pts[1:]:
+                ctx.line_to(*pt)
+            ctx.close_path()
+            if ch == "▰":
+                ctx.fill()
+            else:
+                ctx.set_line_width(max(1.2, w * 0.08))
+                ctx.stroke()
+        ctx.restore()
+
+    parsed_rows = []
+    for row_idx, row in enumerate(rows[:height_cells]):
+        y = pad_y + row_idx * cell_h
+        col = 0
+        parsed_row = []
+        for run in row:
+            if not isinstance(run, list) or len(run) < 4:
+                continue
+            text, fg_raw, bg_raw, flags = run[0], run[1], run[2], int(run[3])
+            fg = tuple(fg_raw) if fg_raw is not None else default_fg
+            bg = tuple(bg_raw) if bg_raw is not None else default_bg
+            if flags & 16:  # REVERSED
+                fg, bg = bg, fg
+            if flags & 4:  # DIM
+                fg = tuple((c * 58 + b * 42) // 100 for c, b in zip(fg, bg))
+            clusters = list(_iter_cell_clusters(text))
+            run_cols = len(clusters)
+            if bg != default_bg and run_cols > 0:
+                ctx.set_source_rgb(*(c / 255.0 for c in bg))
+                ctx.rectangle(pad_x + col * cell_w, y, run_cols * cell_w, cell_h)
+                ctx.fill()
+            parsed_row.append((col, clusters, fg, flags))
+            col += run_cols
+        parsed_rows.append(parsed_row)
+
+    layout = Pango.Layout.new(pctx)
+    for row_idx, parsed_row in enumerate(parsed_rows):
+        y = pad_y + row_idx * cell_h
+        for col, clusters, fg, flags in parsed_row:
+            rgb = tuple(c / 255.0 for c in fg)
+            desc = bold_desc if (flags & 1) else (italic_desc if (flags & 2) else base_desc)
+            layout.set_font_description(desc)
+            c_col = col
+            buf: list[str] = []
+            buf_col = c_col
+
+            def flush() -> None:
+                if not buf:
+                    return
+                s = "".join(buf)
+                if s.strip():
+                    ctx.set_source_rgb(*rgb)
+                    layout.set_text(s, -1)
+                    ctx.move_to(pad_x + buf_col * cell_w, y)
+                    PangoCairo.show_layout(ctx, layout)
+                buf.clear()
+
+            for cl in clusters:
+                if len(cl) == 1 and 32 <= ord(cl) < 127:
+                    if not buf:
+                        buf_col = c_col
+                    buf.append(cl)
+                    c_col += 1
+                else:
+                    flush()
+                    if cl in box_chars:
+                        draw_box_char(cl, pad_x + c_col * cell_w, y, cell_w, cell_h, rgb)
+                    elif cl.strip() and ord(cl[0]) >= 32 and ord(cl[0]) != 0x10EEEE:
+                        ctx.set_source_rgb(*rgb)
+                        layout.set_text(cl, -1)
+                        _, log = layout.get_pixel_extents()
+                        vis_cells = _glyph_visual_cells(cl)
+                        avail_w = vis_cells * cell_w
+                        ctx.save()
+                        if log.width > avail_w * 1.15 and log.width > 0:
+                            scale = avail_w / float(log.width)
+                            ctx.translate(
+                                pad_x + c_col * cell_w,
+                                y + (cell_h - log.height * scale) / 2.0,
+                            )
+                            ctx.scale(scale, scale)
+                        else:
+                            gl_base = layout.get_baseline() / Pango.SCALE
+                            dy = baseline - gl_base
+                            dx = max(0.0, (avail_w - log.width) / 2.0) if vis_cells > 1 else 0.0
+                            ctx.translate(pad_x + c_col * cell_w + dx, y + dy)
+                        ctx.move_to(0, 0)
+                        PangoCairo.show_layout(ctx, layout)
+                        ctx.restore()
+                    c_col += 1
+            flush()
+            if (flags & 8) and c_col > col:  # UNDERLINED
+                ctx.set_source_rgb(*rgb)
+                ctx.set_line_width(max(1.5, cell_h * 0.06))
+                ctx.move_to(pad_x + col * cell_w, y + cell_h - 3)
+                ctx.line_to(pad_x + c_col * cell_w, y + cell_h - 3)
+                ctx.stroke()
+
+    png_buf = io.BytesIO()
+    surf.write_to_png(png_buf)
+    png_buf.seek(0)
+    return Image.open(png_buf).convert("RGB")
+
+
+def _find_headless_kitty_script() -> Path | None:
+    """Locate our forked kitty's headless EGL renderer if installed."""
+    candidates: list[Path] = []
+    env_path = os.environ.get("JCODE_KITTY_HEADLESS_SCRIPT")
+    if env_path:
+        candidates.append(Path(env_path))
+    candidates.append(Path.home() / "kitty" / "headless_render.py")
+    for script in candidates:
+        if script.is_file() and (script.parent / "kitty" / "opengl.so").is_file():
+            return script
+    return None
+
+
+def _render_cells_frame_kitty_headless(data: dict) -> Image.Image | None:
+    """Render via our forked kitty's real offscreen EGL/OpenGL pipeline."""
+    script = _find_headless_kitty_script()
+    if script is None:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        cells_path = Path(tmp) / "cells.json"
+        out_path = Path(tmp) / "out.png"
+        cells_path.write_text(json.dumps(data), encoding="utf-8")
+        res = subprocess.run(
+            [sys.executable, str(script), "--cells", str(cells_path), "--output", str(out_path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode != 0 or not out_path.is_file():
+            return None
+        with Image.open(out_path) as img:
+            return img.convert("RGB")
+
+
 def render_cells_frame(
     data: dict,
     *,
-    font_size: int = 26,
-    padding: int = 24,
+    font_size: int = 22,
+    padding: int = 20,
 ) -> Image.Image:
     """Render a jcode `client:cells` JSON frame with exact RGB colors and styles."""
+    kitty_img = _render_cells_frame_kitty_headless(data)
+    if kitty_img is not None:
+        return kitty_img
+    if HAS_PANGOCAIRO:
+        return _render_cells_frame_pangocairo(data)
+    return _render_cells_frame_pillow(data, font_size=font_size, padding=padding)
+
+
+def _render_cells_frame_pillow(
+    data: dict,
+    *,
+    font_size: int = 22,
+    padding: int = 20,
+) -> Image.Image:
+    """Fallback Pillow renderer when PangoCairo is unavailable."""
     width_cells = max(1, int(data.get("width", 80)))
     height_cells = max(1, int(data.get("height", 24)))
     rows = data.get("rows") or []
@@ -160,6 +563,8 @@ def render_cells_frame(
             except OSError:
                 continue
     for candidate in (
+        "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-LightItalic.ttf",
+        "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-LightItalic.ttf",
         "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Italic.ttf",
         "/usr/share/fonts/TTF/JetBrainsMonoNLNerdFont-Italic.ttf",
     ):
@@ -171,7 +576,7 @@ def render_cells_frame(
                 continue
 
     cell_w = max(8, int(round(font.getlength("M"))))
-    cell_h = max(font_size + 3, int(round(font_size * 1.18)))
+    cell_h = max(font_size + 4, int(round(font_size * 1.32)))
 
     img_w = width_cells * cell_w + padding * 2
     img_h = height_cells * cell_h + padding * 2
@@ -322,14 +727,15 @@ def compose_before_after(
     after = after_img.convert("RGB")
 
     # Preserve identical 1:1 scale when heights differ by padding the shorter
-    # panel vertically (top-aligned) instead of distorting font sizes.
+    # panel vertically with CARD_BG (not terminal black) so it never looks like
+    # trailing empty terminal rows below the overscroll status line.
     target_h = max(before.height, after.height)
     if before.height != target_h:
-        padded = Image.new("RGB", (before.width, target_h), before.getpixel((0, 0)))
+        padded = Image.new("RGB", (before.width, target_h), CARD_BG)
         padded.paste(before, (0, 0))
         before = padded
     if after.height != target_h:
-        padded = Image.new("RGB", (after.width, target_h), after.getpixel((0, 0)))
+        padded = Image.new("RGB", (after.width, target_h), CARD_BG)
         padded.paste(after, (0, 0))
         after = padded
 

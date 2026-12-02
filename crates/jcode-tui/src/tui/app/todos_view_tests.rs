@@ -233,12 +233,18 @@ fn todos_view_markdown_is_bounded_and_keeps_group_context() {
             feedback_loop: Some("run the frame benchmark and compare p95 frame time".to_string()),
             feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
             feedback_loop_coverage: Some(crate::todo::FeedbackLoopCoverage::MainPaths),
-            delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+            delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
+            verification_state: Some(crate::todo::VerificationState::CheckedEndToEnd),
             ..Default::default()
         }],
     );
 
     assert!(markdown.contains("_(optimize rendering)_"), "{markdown}");
+    assert!(
+        markdown.contains("Delivery partially_delivered")
+            && !markdown.contains("checked_end_to_end"),
+        "{markdown}"
+    );
     assert!(!markdown.contains("Feedback loop:"), "{markdown}");
     assert!(markdown.contains("_… and 4 more._"), "{markdown}");
     assert_eq!(markdown.matches("- [").count(), 8, "{markdown}");
@@ -277,6 +283,20 @@ fn todos_view_hash_changes_when_goals_change() {
     }];
     let after = hash_todos_payload(Some("session_test"), &todos, &plan(), &goals);
     assert_ne!(before, after);
+}
+
+#[test]
+fn todos_view_hash_changes_when_only_verification_changes() {
+    let mut goal = crate::todo::TodoGoal {
+        delivery_state: Some(crate::todo::DeliveryState::Delivered),
+        ..Default::default()
+    };
+    let hash = |goal: &crate::todo::TodoGoal| {
+        hash_todos_payload(None, &[], &plan(), std::slice::from_ref(goal))
+    };
+    let before = hash(&goal);
+    goal.verification_state = Some(crate::todo::VerificationState::CheckedInIsolation);
+    assert_ne!(before, hash(&goal));
 }
 
 #[test]
