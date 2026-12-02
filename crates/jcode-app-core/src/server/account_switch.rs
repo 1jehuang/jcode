@@ -174,23 +174,10 @@ pub(in crate::server) fn automatic_failover_source_is_pool_member(agent: &Agent)
     };
     let key = match (name, provider.active_resolved_credential()) {
         ("claude" | "openai", Some(jcode_provider_core::ResolvedCredential::Oauth)) => {
-            let label = if let Some(pin) = provider.oauth_account_pin() {
-                let resolved = if name == "openai" {
-                    crate::auth::account_pins::resolve_openai(&pin)
-                } else {
-                    crate::auth::account_pins::resolve_claude(&pin)
-                };
-                match resolved {
-                    Ok(label) => Some(label),
-                    Err(error) => {
-                        crate::logging::debug(&format!(
-                            "Auto-switch source identity is unavailable: {error:#}"
-                        ));
-                        None
-                    }
-                }
-            } else {
-                provider.serving_oauth_account_label().or_else(|| {
+            let label = match crate::provider::account_routes::resolve_serving_oauth_account(
+                provider.as_ref(),
+            ) {
+                Ok(label) => label.or_else(|| {
                     // A default follower may be using an approved external grant.
                     if provider.oauth_account_scope() != jcode_provider_core::AccountScope::Legacy {
                         return None;
@@ -200,7 +187,13 @@ pub(in crate::server) fn automatic_failover_source_is_pool_member(agent: &Agent)
                     } else {
                         crate::auth::claude::active_account_label()
                     }
-                })
+                }),
+                Err(error) => {
+                    crate::logging::debug(&format!(
+                        "Auto-switch source identity is unavailable: {error:#}"
+                    ));
+                    None
+                }
             };
             let Some(label) = label else {
                 return false;

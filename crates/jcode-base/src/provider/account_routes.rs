@@ -1,6 +1,24 @@
 use crate::{provider::Provider, session::Session};
 use anyhow::{Context, Result};
 
+/// A retained identity must still resolve before its label can authorize a switch.
+pub fn resolve_serving_oauth_account(provider: &dyn Provider) -> Result<Option<String>> {
+    let Some(pin) = provider.oauth_account_pin() else {
+        return Ok(provider.serving_oauth_account_label());
+    };
+    let kind = jcode_provider_core::AccountProviderKind::from_key(provider.name())
+        .context("Saved account provider is unknown")?;
+    match kind {
+        jcode_provider_core::AccountProviderKind::Claude => {
+            crate::auth::account_pins::resolve_claude(&pin)
+        }
+        jcode_provider_core::AccountProviderKind::OpenAi => {
+            crate::auth::account_pins::resolve_openai(&pin)
+        }
+    }
+    .map(Some)
+}
+
 /// A retained pin alone does not mean this request uses subscription billing.
 pub fn observed_oauth_account_route(provider: &dyn Provider) -> Option<(&'static str, String)> {
     if provider.active_resolved_credential() != Some(jcode_provider_core::ResolvedCredential::Oauth)

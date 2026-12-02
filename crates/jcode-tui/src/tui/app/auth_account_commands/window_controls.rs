@@ -29,13 +29,15 @@ impl App {
         Ok(())
     }
 
-    pub(in crate::tui::app) fn account_selection_changed(&self) {
+    pub(in crate::tui::app) fn account_selection_changed(&mut self) {
         let mut generation = self
             .account_controls
             .generation
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         *generation = generation.wrapping_add(1);
+        drop(generation);
+        self.cancel_pending_provider_failover("Model or account selection changed");
     }
 
     pub(in crate::tui::app) fn remember_account_unpin(&mut self, id: u64, family: &str) {
@@ -161,6 +163,7 @@ pub(super) fn unpin_account(app: &mut App, provider: &str) {
     match result {
         Ok(active_oauth) => {
             if active_oauth {
+                app.cancel_pending_provider_failover("Account selection changed");
                 app.provider_session_id = None;
                 app.session.provider_session_id = None;
                 app.upstream_provider = None;

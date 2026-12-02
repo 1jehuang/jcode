@@ -53,7 +53,10 @@ impl App {
         let credential = self.provider.active_resolved_credential();
         let source_key = match (provider, credential) {
             ("claude" | "openai", Some(jcode_provider_core::ResolvedCredential::Oauth)) => {
-                let label = self.provider.oauth_account_label().ok_or_else(|| {
+                let label = crate::provider::account_routes::resolve_serving_oauth_account(
+                    self.provider.as_ref(),
+                )?
+                .ok_or_else(|| {
                     anyhow::anyhow!(
                         "Source account identity is unknown. Use /model to switch manually."
                     )
@@ -825,6 +828,7 @@ impl App {
             provider.set_route_selection(&offer.selection)
         }) {
             Ok(()) => {
+                self.cancel_pending_provider_failover("Model or account selection changed");
                 let spec = offer.selection.routed_model_spec();
                 self.provider_session_id = None;
                 self.session.provider_session_id = None;
