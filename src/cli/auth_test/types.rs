@@ -106,17 +106,10 @@ impl AuthTestTarget {
                     .display()
                     .to_string(),
             ]),
-            Self::Antigravity => Ok(vec![
-                crate::auth::antigravity::tokens_path()?
-                    .display()
-                    .to_string(),
-                crate::storage::user_home_path(".local/share/opencode/auth.json")?
-                    .display()
-                    .to_string(),
-                crate::storage::user_home_path(".pi/agent/auth.json")?
-                    .display()
-                    .to_string(),
-            ]),
+            Self::Antigravity => Ok(crate::auth::antigravity::official_cli_path()
+                .into_iter()
+                .map(|path| path.display().to_string())
+                .collect()),
             Self::Google => Ok(vec![
                 crate::auth::google::credentials_path()?
                     .display()

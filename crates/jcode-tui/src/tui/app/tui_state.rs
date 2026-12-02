@@ -1,3 +1,7 @@
+#[path = "tui_state_snapshot_policy.rs"]
+mod snapshot_policy;
+use snapshot_policy::{reusable_context_snapshot, startup_usage_slot_pending};
+
 use super::*;
 #[path = "tui_state_widget_usage.rs"]
 mod widget_usage;
@@ -9,43 +13,7 @@ use std::time::Duration;
 
 const CONTEXT_SNAPSHOT_TTL: Duration = Duration::from_millis(250);
 
-/// Remote transcript and prompt inputs are versioned by server-event handling.
-/// Expiring an unchanged remote snapshot only rescans the same history and
-/// serializes every tool input again. Local state retains the short TTL since
-/// provider/compaction inputs can change outside display-message revisions.
-fn reusable_context_snapshot<'a>(
-    app: &App,
-    age: Duration,
-    cached: &'a CachedContextSnapshot,
-    session_key: &str,
-    message_count: usize,
-    compaction: (usize, usize, bool),
-) -> Option<&'a crate::tui::ContextSnapshot> {
-    ((app.is_remote || age < CONTEXT_SNAPSHOT_TTL)
-        && cached.session_key == session_key
-        && cached.is_remote == app.is_remote
-        && cached.display_messages_version == app.display_messages_version
-        && cached.context_revision == app.context_revision
-        && cached.message_count == message_count
-        && (
-            cached.compaction_count,
-            cached.compaction_summary_chars,
-            cached.is_compacting,
-        ) == compaction)
-        .then_some(&cached.snapshot)
-}
-
 const REMOTE_STARTUP_HEADER_DEBOUNCE: Duration = Duration::from_millis(400);
-
-fn startup_usage_slot_pending(
-    is_remote: bool,
-    runtime_pending: bool,
-    usage_received: bool,
-) -> bool {
-    // Cached account rows can arrive before History binds this session to an
-    // account. Keep the sidebar slot until both pieces are authoritative.
-    is_remote && (runtime_pending || !usage_received)
-}
 
 /// How long a routine `LoadingSession` phase may keep showing the known model
 /// hint before the header falls back to the "loading session…" label. History
@@ -687,6 +655,10 @@ impl crate::tui::TuiState for App {
         self.justrust_status.row()
     }
 
+    fn sync_wait_ratio_row(&self) -> Option<&crate::tui::sync_wait_ratio::SyncWaitRow> {
+        self.sync_wait_ratio.row()
+    }
+
     fn background_task_rows(&self) -> &[crate::tui::BackgroundTaskRow] {
         self.background_task_rows_ref()
     }
@@ -709,7 +681,8 @@ impl crate::tui::TuiState for App {
             }
             PendingLogin::OpenAiAccount { .. }
             | PendingLogin::Gemini { .. }
-            | PendingLogin::Antigravity { .. } => {
+            | PendingLogin::Antigravity { .. }
+            | PendingLogin::AntigravityCli { .. } => {
                 Some("Login only: paste callback URL · not sent to AI · /cancel")
             }
             _ => Some("Login only: authentication input · not sent to AI · /cancel"),
@@ -944,6 +917,11 @@ impl crate::tui::TuiState for App {
         }
 
         Some(self.app_started.elapsed())
+    }
+
+    fn time_since_last_response(&self) -> Option<std::time::Duration> {
+        self.last_response_at
+            .and_then(|ts| std::time::SystemTime::now().duration_since(ts).ok())
     }
 
     fn client_focused(&self) -> bool {
@@ -2504,7 +2482,15 @@ fn open_swarm_agent_window_with_launcher(
 ) -> anyhow::Result<bool> {
     let exe = super::launch_client_executable();
     let cwd = crate::session::Session::load_startup_stub(session_id)
-        .ok()
+        .map_or_else(
+            |error| {
+                crate::logging::debug(&format!(
+                    "Could not load agent window working directory: {error}"
+                ));
+                None
+            },
+            Some,
+        )
         .and_then(|session| session.working_dir)
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_dir())
