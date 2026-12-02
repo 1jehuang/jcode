@@ -703,10 +703,15 @@ fn shift_tab_returns_to_search_without_changing_the_query() {
 
 #[test]
 fn rendered_search_tail_and_cursor_fit_narrow_unicode_rows() {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
     for query in [
         format!("{}tailZ", "long search ".repeat(12)),
         format!("{}e\u{301}👩‍💻", "界".repeat(60)),
+        format!("{}界", "界".repeat(60)),
+        format!("{}e\u{301}", "界".repeat(60)),
     ] {
+        let tail = query.graphemes(true).next_back().unwrap();
         for width in 1..=64 {
             let mut picker = type_to_search_picker();
             picker.search_query = query.clone();
@@ -720,16 +725,11 @@ fn rendered_search_tail_and_cursor_fit_narrow_unicode_rows() {
                 .map(|x| buffer[(x, panel.y)].symbol())
                 .collect();
             assert!(row.contains('▎'), "cursor hidden: {width}: {row:?}");
-            if panel.width >= 4 {
-                assert!(
-                    row.contains(if query.ends_with('Z') {
-                        "Z"
-                    } else {
-                        "👩‍💻"
-                    }),
-                    "tail hidden: {width}: {row:?}"
-                );
-                assert!(row.contains('…'), "missing truncation: {row:?}");
+            if usize::from(panel.width) >= tail.width() + 1 {
+                assert!(row.contains(tail), "tail hidden: {width}: {row:?}");
+                if usize::from(panel.width) > tail.width() + 1 {
+                    assert!(row.contains('…'), "missing truncation: {row:?}");
+                }
             }
         }
     }

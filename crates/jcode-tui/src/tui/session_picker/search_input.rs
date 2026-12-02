@@ -296,7 +296,12 @@ impl SessionPicker {
         } else {
             let clipped = query_width > query_budget;
             let query = if clipped {
-                let mut remaining = query_budget.saturating_sub(1);
+                let ellipsis = if tail_width == query_budget {
+                    ""
+                } else {
+                    "…"
+                };
+                let mut remaining = query_budget.saturating_sub(ellipsis.width());
                 let mut start = self.search_query.len();
                 for (index, grapheme) in self.search_query.grapheme_indices(true).rev() {
                     if grapheme.width() > remaining {
@@ -308,7 +313,7 @@ impl SessionPicker {
                 std::borrow::Cow::Owned(if query_budget == 0 {
                     String::new()
                 } else {
-                    format!("…{}", &self.search_query[start..])
+                    format!("{ellipsis}{}", &self.search_query[start..])
                 })
             } else {
                 std::borrow::Cow::Borrowed(self.search_query.as_str())
