@@ -117,31 +117,51 @@ impl BackgroundTaskManager {
     /// it to the model now, for a waiter that ends without returning it. A
     /// requested stop during the hold stays passive.
     pub async fn release_delivery(&self, task_id: &str, deliver: bool) -> Option<TaskStatusFile> {
-        let (status, suppressed) = {
-            let _status_guard = self.progress_updates.lock().await;
-            let status = self.read_status_file(&self.status_path_for(task_id)).await;
-            let suppressed = self
-                .held_deliveries
+        // Keep the delivery claim across I/O; cancellation must leave it retryable.
+        let _status_guard = self.progress_updates.lock().await;
+        let tasks = self.tasks.read().await;
+        let status = self.read_status_file(&self.status_path_for(task_id)).await;
+        let suppressed = self
+            .held_deliveries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(task_id)
+            .cloned()
+            .flatten();
+        let status = match status {
+            Some(status) if status.status != BackgroundTaskStatus::Running => Some(status),
+            status => suppressed.clone().or(status),
+        };
+        let Some(status) = status else {
+            self.held_deliveries
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(task_id)
-                .flatten();
-            let status = match status {
-                Some(status) if status.status != BackgroundTaskStatus::Running => status,
-                status => suppressed.clone().or(status)?,
-            };
-            (status, suppressed.is_some())
+                .remove(task_id);
+            return None;
         };
-        if deliver && suppressed && status.wake {
-            let output = match fs::read_to_string(self.output_path_for(&status.task_id)).await {
-                Ok(output) => output,
-                Err(error) => {
-                    crate::logging::debug(&format!(
-                        "Cannot read released background output: {error}"
-                    ));
-                    String::new()
-                }
-            };
+        let output = if deliver && suppressed.is_some() && status.wake {
+            Some(
+                match fs::read_to_string(self.output_path_for(&status.task_id)).await {
+                    Ok(output) => output,
+                    Err(error) => {
+                        crate::logging::debug(&format!(
+                            "Cannot read released background output: {error}"
+                        ));
+                        String::new()
+                    }
+                },
+            )
+        } else {
+            None
+        };
+        self.held_deliveries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(task_id);
+        if let Some(output) = output {
+            if let Some(task) = tasks.get(task_id) {
+                task.delivery_flags.send_replace((false, false));
+            }
             self.publish_completion(&status, true, output);
         }
         Some(status)

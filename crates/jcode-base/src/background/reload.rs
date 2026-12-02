@@ -20,7 +20,15 @@ impl BackgroundTaskManager {
     pub async fn abort_live_tasks_for_reload(&self) -> usize {
         let tasks: Vec<RunningTask> = {
             let mut map = self.tasks.write().await;
-            map.drain().map(|(_, task)| task).collect()
+            let tasks: Vec<_> = map.drain().map(|(_, task)| task).collect();
+            let mut held = self
+                .held_deliveries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for task in &tasks {
+                held.remove(&task.task_id);
+            }
+            tasks
         };
         let mut finalized = 0;
         let mut pending_completions = Vec::new();
@@ -47,63 +55,82 @@ impl BackgroundTaskManager {
             let status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
             let (notify_flag, wake_flag) = *task.delivery_flags.borrow();
             let prior_status = self.read_status_file(&task.status_path).await;
-            // If the task won the race and finished naturally, keep its real
-            // terminal status instead of stamping it as interrupted.
-            if prior_status
+            let was_running = prior_status
                 .as_ref()
-                .is_some_and(|status| status.status != BackgroundTaskStatus::Running)
-            {
-                continue;
-            }
+                .is_none_or(|status| status.status == BackgroundTaskStatus::Running);
             let error = "Interrupted by server reload: the owning server process was replaced before the task finished".to_string();
-            let mut final_status = TaskStatusFile {
-                task_id: task.task_id,
-                tool_name: task.tool_name,
-                display_name: prior_status
-                    .as_ref()
-                    .and_then(|status| status.display_name.clone())
-                    .or(task.display_name),
-                session_id: task.session_id,
-                status: BackgroundTaskStatus::Failed,
-                exit_code: None,
-                error: Some(error.clone()),
-                started_at: task.started_at_rfc3339,
-                completed_at: Some(chrono::Utc::now().to_rfc3339()),
-                duration_secs: Some(task.started_at.elapsed().as_secs_f64()),
-                pid: None,
-                owner_pid: Some(std::process::id()),
-                owner_instance: Some(model::process_instance_token().to_string()),
-                detached: false,
-                notify: notify_flag,
-                wake: wake_flag,
-                progress: prior_status
-                    .as_ref()
-                    .and_then(|status| status.progress.clone()),
-                event_history: match prior_status {
-                    Some(status) => status.event_history,
-                    None => Vec::new(),
+            let mut final_status = match prior_status {
+                Some(status) if status.status != BackgroundTaskStatus::Running => status,
+                prior_status => TaskStatusFile {
+                    task_id: task.task_id,
+                    tool_name: task.tool_name,
+                    display_name: prior_status
+                        .as_ref()
+                        .and_then(|status| status.display_name.clone())
+                        .or(task.display_name),
+                    session_id: task.session_id,
+                    status: BackgroundTaskStatus::Failed,
+                    exit_code: None,
+                    error: Some(error.clone()),
+                    started_at: task.started_at_rfc3339,
+                    completed_at: Some(chrono::Utc::now().to_rfc3339()),
+                    duration_secs: Some(task.started_at.elapsed().as_secs_f64()),
+                    pid: None,
+                    owner_pid: Some(std::process::id()),
+                    owner_instance: Some(model::process_instance_token().to_string()),
+                    detached: false,
+                    notify: notify_flag,
+                    wake: wake_flag,
+                    progress: prior_status
+                        .as_ref()
+                        .and_then(|status| status.progress.clone()),
+                    event_history: match prior_status {
+                        Some(status) => status.event_history,
+                        None => Vec::new(),
+                    },
+                    stall_wake_seconds: None,
                 },
-                stall_wake_seconds: None,
             };
-            push_task_event(
-                &mut final_status,
-                terminal_event_record(BackgroundTaskStatus::Failed, None, Some(&error)),
-            );
-            Self::write_status_file(
-                &task.status_path,
-                &final_status,
-                Some(Arc::clone(&status_guard)),
-            )
-            .await;
+            if was_running {
+                push_task_event(
+                    &mut final_status,
+                    terminal_event_record(BackgroundTaskStatus::Failed, None, Some(&error)),
+                );
+                Self::write_status_file(
+                    &task.status_path,
+                    &final_status,
+                    Some(Arc::clone(&status_guard)),
+                )
+                .await;
+                finalized += 1;
+            }
             if notify_flag || wake_flag {
+                let output_preview = if was_running {
+                    error.clone()
+                } else {
+                    match fs::read_to_string(self.output_path_for(&final_status.task_id)).await {
+                        Ok(output) if output.len() > 500 => {
+                            format!("{}...", crate::util::truncate_str(&output, 500))
+                        }
+                        Ok(output) => output,
+                        Err(error) => {
+                            crate::logging::debug(&format!(
+                                "Cannot read reload completion output: {error}"
+                            ));
+                            final_status.error.clone().unwrap_or_else(|| {
+                                format!("Cannot read reload completion output: {error}")
+                            })
+                        }
+                    }
+                };
                 pending_completions.push(BackgroundTaskCompleted {
                     task_id: final_status.task_id.clone(),
                     tool_name: final_status.tool_name.clone(),
                     display_name: final_status.display_name.clone(),
                     session_id: final_status.session_id.clone(),
-                    status: BackgroundTaskStatus::Failed,
-                    exit_code: None,
-                    output_preview: error.clone(),
+                    status: final_status.status.clone(),
+                    exit_code: final_status.exit_code,
+                    output_preview,
                     output_file: self
                         .output_dir
                         .join(format!("{}.output", final_status.task_id)),
@@ -112,7 +139,6 @@ impl BackgroundTaskManager {
                     wake: wake_flag,
                 });
             }
-            finalized += 1;
         }
 
         if !pending_completions.is_empty() {

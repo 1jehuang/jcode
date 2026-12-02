@@ -363,3 +363,81 @@ fn reconciliation_preserves_a_terminal_status_written_after_its_initial_snapshot
             Ok(())
         })
 }
+
+#[test]
+fn reload_and_abandoned_hold_share_one_completion_delivery() -> Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()?
+        .block_on(async {
+            for release_first in [false, true] {
+                let dir = tempfile::tempdir()?;
+                let manager = Arc::new(BackgroundTaskManager::with_output_dir(dir.path().into()));
+                let mut events = Bus::global().subscribe();
+                let info = manager.spawn_with_notify(
+                    "held-reload-test", None, "held-reload", true, true,
+                    |_| std::future::pending(),
+                ).await;
+                assert!(manager.hold_delivery(&info.task_id, "held-reload").await);
+                let mut status = manager.status(&info.task_id).await.unwrap();
+                status.status = BackgroundTaskStatus::Completed;
+                status.exit_code = Some(0);
+                status.completed_at = Some(chrono::Utc::now().to_rfc3339());
+                std::fs::write(&info.output_file, "held real result")?;
+                let (release, blocked) = std::sync::mpsc::channel();
+                let (entered, started) = tokio::sync::oneshot::channel();
+                let blocker = tokio::task::spawn_blocking(move || {
+                    entered.send(()).unwrap();
+                    blocked.recv_timeout(Duration::from_secs(5))
+                });
+                started.await?;
+                let (queued, waiting) = tokio::sync::oneshot::channel();
+                let owner_manager = Arc::clone(&manager);
+                let path = info.status_file.clone();
+                let owner = tokio::spawn(async move {
+                    let guard = Arc::new(owner_manager.progress_updates.clone().lock_owned().await);
+                    assert!(!held_wake(&owner_manager.held_deliveries, &status, true));
+                    let publication = BackgroundTaskManager::write_status_file(&path, &status, Some(guard));
+                    tokio::pin!(publication);
+                    assert!(futures::poll!(&mut publication).is_pending());
+                    queued.send(()).unwrap();
+                    publication.await;
+                    std::future::pending::<()>().await;
+                    Ok(TaskResult::completed(Some(0)))
+                });
+                let old = std::mem::replace(&mut manager.tasks.write().await.get_mut(&info.task_id).unwrap().handle, owner);
+                old.abort();
+                let _ = old.await;
+                waiting.await?;
+                if release_first {
+                    release.send(())?;
+                    blocker.await??;
+                    drop(manager.progress_updates.lock().await);
+                    manager.release_delivery(&info.task_id, true).await.unwrap();
+                    assert_eq!(manager.abort_live_tasks_for_reload().await, 0);
+                } else {
+                    let reload = manager.abort_live_tasks_for_reload();
+                    tokio::pin!(reload);
+                    assert!(futures::poll!(&mut reload).is_pending());
+                    tokio::task::yield_now().await;
+                    release.send(())?;
+                    blocker.await??;
+                    assert_eq!(reload.await, 0);
+                }
+                manager.release_delivery(&info.task_id, true).await.unwrap();
+                let pending = manager.take_reload_pending_completions("held-reload").await;
+                let mut wakes = 0;
+                while let Ok(event) = events.try_recv() {
+                    if matches!(event, BusEvent::BackgroundTaskCompleted(c) if c.task_id == info.task_id && c.wake) {
+                        wakes += 1;
+                    }
+                }
+                assert_eq!(pending.len() + wakes, 1, "duplicate delivery, release_first={release_first}");
+                assert_eq!(pending.len(), usize::from(!release_first));
+                let status = manager.status(&info.task_id).await.unwrap();
+                assert!(status.notify && status.wake, "persisted preferences must remain intact");
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+}

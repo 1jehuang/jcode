@@ -466,14 +466,6 @@ impl BackgroundTaskManager {
             event_history: Vec::new(),
             stall_wake_seconds: None,
         };
-        Self::write_status_file(&status_path, &initial_status, None).await;
-        Self::publish_task_started_activity(
-            &task_id,
-            tool_name,
-            display_name.as_deref(),
-            session_id,
-            notify,
-        );
 
         let output_path_clone = output_path.clone();
         let status_path_clone = status_path.clone();
@@ -487,10 +479,29 @@ impl BackgroundTaskManager {
         let status_updates = Arc::clone(&self.progress_updates);
         let held_deliveries = Arc::clone(&self.held_deliveries);
         let tasks_for_prune = Arc::clone(&self.tasks);
-        let (registered_tx, registered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (initialized_tx, initialized_rx) = tokio::sync::oneshot::channel::<()>();
+        let initial_guard = Arc::new(status_updates.clone().lock_owned().await);
+        let mut tasks = self.tasks.write().await;
 
         // Spawn the background task
         let handle = tokio::spawn(runtime_activity.scope(async move {
+            // Registration is already owned before its first cancellable write.
+            Self::write_status_file(
+                &status_path_clone,
+                &initial_status,
+                Some(Arc::clone(&initial_guard)),
+            )
+            .await;
+            drop(initial_guard);
+            Self::publish_task_started_activity(
+                &task_id_clone,
+                &tool_name_owned,
+                display_name_owned.as_deref(),
+                &session_id_owned,
+                notify,
+            );
+            let _ = initialized_tx.send(());
+
             let result = execute_fn(output_path_clone.clone()).await;
 
             let duration_secs = started_at.elapsed().as_secs_f64();
@@ -555,21 +566,7 @@ impl BackgroundTaskManager {
             )
             .await;
 
-            // Drop this task from the live map now that its terminal status is
-            // persisted. Order matters: pruning only after the status-file
-            // write keeps "in the live map while the status file says Running"
-            // equivalent to "a task future is actually executing", which the
-            // run_plan duplicate-driver guard and self-dev build reconciliation
-            // rely on. Awaiting registration first means a task that finishes
-            // instantly cannot race the insert below and leave a permanent
-            // phantom entry in the map.
             drop(status_guard);
-            if let Err(error) = registered_rx.await {
-                crate::logging::debug(&format!(
-                    "Background task registration ended before completion: {error}"
-                ));
-            }
-            tasks_for_prune.write().await.remove(&task_id_clone);
 
             // Read output preview for notification
             let output_preview = tokio::fs::read_to_string(&output_path_clone)
@@ -584,19 +581,23 @@ impl BackgroundTaskManager {
                 .unwrap_or_default();
 
             // Publish completion event to the bus
-            Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
-                task_id: task_id_clone,
-                tool_name: tool_name_owned,
-                display_name: display_name_owned,
-                session_id: session_id_owned,
-                status,
-                exit_code,
-                output_preview,
-                output_file: output_path_clone,
-                duration_secs,
-                notify: notify_flag,
-                wake: published_wake,
-            }));
+            // Keep the live-map claim through synchronous completion delivery.
+            let mut tasks = tasks_for_prune.write().await;
+            if tasks.remove(&task_id_clone).is_some() {
+                Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
+                    task_id: task_id_clone,
+                    tool_name: tool_name_owned,
+                    display_name: display_name_owned,
+                    session_id: session_id_owned,
+                    status,
+                    exit_code,
+                    output_preview,
+                    output_file: output_path_clone,
+                    duration_secs,
+                    notify: notify_flag,
+                    wake: published_wake,
+                }));
+            }
 
             result
         }));
@@ -614,12 +615,14 @@ impl BackgroundTaskManager {
             handle,
         };
 
-        self.tasks
-            .write()
-            .await
-            .insert(task_id.clone(), running_task);
-        let _ = registered_tx.send(());
+        tasks.insert(task_id.clone(), running_task);
+        drop(tasks);
         self.arm_elapsed_review(tool_name, &task_id);
+        if let Err(error) = initialized_rx.await {
+            crate::logging::debug(&format!(
+                "Background task stopped during initialization: {error}"
+            ));
+        }
 
         BackgroundTaskInfo {
             task_id,
@@ -697,14 +700,6 @@ impl BackgroundTaskManager {
             event_history: Vec::new(),
             stall_wake_seconds: None,
         };
-        Self::write_status_file(&status_path, &initial_status, None).await;
-        Self::publish_task_started_activity(
-            &task_id,
-            tool_name,
-            display_name.as_deref(),
-            session_id,
-            notify,
-        );
 
         let output_path_clone = output_path.clone();
         let status_path_clone = status_path.clone();
@@ -713,13 +708,33 @@ impl BackgroundTaskManager {
         let session_id_owned = session_id.to_string();
         let started_at = Instant::now();
         let started_at_rfc3339 = initial_status.started_at.clone();
+        let started_at_rfc3339_for_task = started_at_rfc3339.clone();
         let display_name_owned = initial_status.display_name.clone();
         let (delivery_flags_tx, delivery_flags_rx) = watch::channel((notify, wake));
         let status_updates = Arc::clone(&self.progress_updates);
         let held_deliveries = Arc::clone(&self.held_deliveries);
         let tasks_for_prune = Arc::clone(&self.tasks);
-        let (registered_tx, registered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (initialized_tx, initialized_rx) = tokio::sync::oneshot::channel::<()>();
+        let initial_guard = Arc::new(status_updates.clone().lock_owned().await);
+        let mut tasks = self.tasks.write().await;
         let wrapper_handle = tokio::spawn(runtime_activity.scope(async move {
+            // Registration is already owned before its first cancellable write.
+            Self::write_status_file(
+                &status_path_clone,
+                &initial_status,
+                Some(Arc::clone(&initial_guard)),
+            )
+            .await;
+            drop(initial_guard);
+            Self::publish_task_started_activity(
+                &task_id_clone,
+                &tool_name_owned,
+                display_name_owned.as_deref(),
+                &session_id_owned,
+                notify,
+            );
+            let _ = initialized_tx.send(());
+
             let tool_result = (&mut handle.0).await;
             let duration_secs = started_at.elapsed().as_secs_f64();
 
@@ -772,7 +787,7 @@ impl BackgroundTaskManager {
                 status: status.clone(),
                 exit_code,
                 error: error.clone(),
-                started_at: started_at_rfc3339,
+                started_at: started_at_rfc3339_for_task,
                 completed_at: Some(chrono::Utc::now().to_rfc3339()),
                 duration_secs: Some(duration_secs),
                 pid: None,
@@ -797,16 +812,7 @@ impl BackgroundTaskManager {
             )
             .await;
 
-            // Prune the live-map entry only after the terminal status file is
-            // persisted (and after registration below, so instant completions
-            // cannot race the insert and leave a phantom entry).
             drop(status_guard);
-            if let Err(error) = registered_rx.await {
-                crate::logging::debug(&format!(
-                    "Background task registration ended before completion: {error}"
-                ));
-            }
-            tasks_for_prune.write().await.remove(&task_id_clone);
 
             let output_preview = if output_text.len() > 500 {
                 format!("{}...", crate::util::truncate_str(&output_text, 500))
@@ -814,19 +820,23 @@ impl BackgroundTaskManager {
                 output_text
             };
 
-            Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
-                task_id: task_id_clone,
-                tool_name: tool_name_owned,
-                display_name: display_name_owned,
-                session_id: session_id_owned,
-                status: status.clone(),
-                exit_code,
-                output_preview,
-                output_file: output_path_clone,
-                duration_secs,
-                notify: notify_flag,
-                wake: published_wake,
-            }));
+            // Keep the live-map claim through synchronous completion delivery.
+            let mut tasks = tasks_for_prune.write().await;
+            if tasks.remove(&task_id_clone).is_some() {
+                Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
+                    task_id: task_id_clone,
+                    tool_name: tool_name_owned,
+                    display_name: display_name_owned,
+                    session_id: session_id_owned,
+                    status: status.clone(),
+                    exit_code,
+                    output_preview,
+                    output_file: output_path_clone,
+                    duration_secs,
+                    notify: notify_flag,
+                    wake: published_wake,
+                }));
+            }
 
             Ok(TaskResult {
                 exit_code,
@@ -842,17 +852,19 @@ impl BackgroundTaskManager {
             session_id: session_id.to_string(),
             status_path: status_path.clone(),
             started_at,
-            started_at_rfc3339: initial_status.started_at.clone(),
+            started_at_rfc3339,
             delivery_flags: delivery_flags_tx,
             handle: wrapper_handle,
         };
 
-        self.tasks
-            .write()
-            .await
-            .insert(task_id.clone(), running_task);
-        let _ = registered_tx.send(());
+        tasks.insert(task_id.clone(), running_task);
+        drop(tasks);
         self.arm_elapsed_review(tool_name, &task_id);
+        if let Err(error) = initialized_rx.await {
+            crate::logging::debug(&format!(
+                "Background task stopped during initialization: {error}"
+            ));
+        }
 
         BackgroundTaskInfo {
             task_id,
