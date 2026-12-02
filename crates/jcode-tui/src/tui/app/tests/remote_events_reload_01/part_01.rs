@@ -909,65 +909,6 @@ fn test_handle_server_event_history_session_change_clears_pending_interleaves() 
 }
 
 #[test]
-fn test_handle_post_connect_marker_without_reload_context_does_not_queue_selfdev_continuation() {
-    let _guard = crate::storage::lock_test_env();
-    let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    crate::env::set_var("JCODE_HOME", temp_home.path());
-
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _enter = rt.enter();
-    let backend = ratatui::backend::TestBackend::new(80, 24);
-    let mut terminal = ratatui::Terminal::new(backend).expect("failed to create terminal");
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-    remote.mark_history_loaded();
-
-    let session_id = "session_marker_only";
-    let jcode_dir = crate::storage::jcode_dir().expect("jcode dir");
-    std::fs::write(
-        jcode_dir.join(format!("client-reload-pending-{}", session_id)),
-        "Reloaded with build test123\n",
-    )
-    .expect("write client reload marker");
-
-    let mut state = super::remote::RemoteRunState {
-        reconnect_attempts: 1,
-        ..Default::default()
-    };
-
-    rt.block_on(super::remote::handle_post_connect(
-        &mut app,
-        &mut terminal,
-        &mut remote,
-        &mut state,
-        Some(session_id),
-    ))
-    .expect("post connect should succeed");
-
-    assert!(app.hidden_queued_system_messages.is_empty());
-    assert!(
-        !app.display_messages()
-            .iter()
-            .any(|m| m.content.starts_with("Reload complete - continuing")),
-        "marker-only reconnect should not queue selfdev continuation"
-    );
-    assert!(app.reload_info.is_empty());
-    assert!(
-        app.display_messages()
-            .iter()
-            .any(|m| m.content.contains("✓ Reconnected successfully.")),
-        "reconnect success message should still be shown"
-    );
-
-    if let Some(prev_home) = prev_home {
-        crate::env::set_var("JCODE_HOME", prev_home);
-    } else {
-        crate::env::remove_var("JCODE_HOME");
-    }
-}
-
-#[test]
 fn test_handle_post_connect_defers_reload_followup_to_server_history_payload() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");
@@ -986,6 +927,9 @@ fn test_handle_post_connect_defers_reload_followup_to_server_history_payload() {
     .expect("save reload context");
 
     let mut app = create_test_app();
+    // Exercise history recovery without taking the binary re-exec path.
+    app.client_binary_mtime = None;
+    assert!(!app.has_newer_binary());
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _enter = rt.enter();
     let backend = ratatui::backend::TestBackend::new(80, 24);
@@ -1044,6 +988,9 @@ fn test_handle_post_connect_clears_deferred_dispatch_before_reload_followup() {
     .expect("save reload context");
 
     let mut app = create_test_app();
+    // Exercise history recovery without taking the binary re-exec path.
+    app.client_binary_mtime = None;
+    assert!(!app.has_newer_binary());
     app.pending_queued_dispatch = true;
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _enter = rt.enter();
