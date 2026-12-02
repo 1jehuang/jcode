@@ -1,0 +1,17 @@
+[package]
+name = "jcode-serverless-tui"
+version = "0.1.0"
+edition = "2024"
+description = "Terminal operator dashboard for Jcode Serverless Runtime (matching jr-ops-tui and jcode TUI style)"
+
+[[bin]]
+name = "jcode-serverless-tui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+crossterm = "0.28"
+jcode-serverless = { path = "../jcode-serverless" }
+ratatui = "0.29"
+serde_json = "1"
+unicode-width = "0.2"

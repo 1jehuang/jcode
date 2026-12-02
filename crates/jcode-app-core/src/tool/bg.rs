@@ -13,6 +13,10 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+#[path = "bg_delivery.rs"]
+mod delivery;
+use delivery::{DeliveryHold, finish_wait_result};
+
 #[cfg(test)]
 #[path = "bg_delivery_tests.rs"]
 mod delivery_tests;
@@ -168,58 +172,6 @@ fn status_label(status: &BackgroundTaskStatus) -> &'static str {
         BackgroundTaskStatus::Superseded => "superseded",
         BackgroundTaskStatus::Failed => "failed",
     }
-}
-
-struct DeliveryHold(Option<String>);
-
-impl DeliveryHold {
-    fn completion(&self) -> Option<background::TaskStatusFile> {
-        background::global().held_completion(self.0.as_deref()?)
-    }
-
-    async fn release(mut self) -> Option<background::TaskStatusFile> {
-        let task_id = self.0.as_deref()?;
-        let status = background::global().release_delivery(task_id, false).await;
-        self.0.take();
-        status
-    }
-}
-
-impl Drop for DeliveryHold {
-    fn drop(&mut self) {
-        if let Some(task_id) = self.0.take()
-            && let Ok(runtime) = tokio::runtime::Handle::try_current()
-        {
-            runtime.spawn(async move {
-                background::global().release_delivery(&task_id, true).await;
-            });
-        }
-    }
-}
-
-fn finish_wait_result(
-    mut wait_result: Option<background::BackgroundTaskWaitResult>,
-    completion: Option<background::TaskStatusFile>,
-) -> Option<background::BackgroundTaskWaitResult> {
-    if let Some(completion) = completion
-        && is_terminal(&completion.status)
-        && wait_result
-            .as_ref()
-            .is_none_or(|result| !is_terminal(&result.task.status))
-    {
-        // It finished after the wait returned (or the wait lost
-        // it): its completion went out without waking the model,
-        // so this reply delivers it.
-        let result = wait_result.get_or_insert(background::BackgroundTaskWaitResult {
-            reason: background::BackgroundTaskWaitReason::Finished,
-            task: completion.clone(),
-            progress_event: None,
-            event_record: None,
-        });
-        result.reason = background::BackgroundTaskWaitReason::Finished;
-        result.task = completion;
-    }
-    wait_result
 }
 
 fn is_terminal(status: &BackgroundTaskStatus) -> bool {
@@ -717,6 +669,29 @@ impl Tool for BgTool {
                 })?;
                 let (rendered, truncated) = output_preview(&output, tail);
                 let status = manager.status(&task_id).await;
+                let rendered = if let Some(ref info) = status
+                    && info.status != crate::bus::BackgroundTaskStatus::Running
+                {
+                    let mut header = format!(
+                        "[task {} · status: {}",
+                        task_id,
+                        format!("{:?}", info.status).to_lowercase()
+                    );
+                    if let Some(code) = info.exit_code {
+                        header.push_str(&format!(" · exit: {}", code));
+                    }
+                    if let Some(ref err) = info.error {
+                        header.push_str(&format!(" · error: {}", err));
+                    }
+                    header.push(']');
+                    if rendered.is_empty() {
+                        header
+                    } else {
+                        format!("{header}\n\n{rendered}")
+                    }
+                } else {
+                    rendered
+                };
                 Ok(ToolOutput::new(rendered)
                     .with_title(format!("bg {} {}", action, task_id))
                     .with_metadata(json!({
