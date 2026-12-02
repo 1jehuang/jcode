@@ -67,6 +67,7 @@ impl Dialog {
                 view.body
                     .iter()
                     .chain(&view.notes)
+                    .skip(view.body_scroll)
                     .take(room)
                     .map(|s| Line::from(s.clone())),
             );
@@ -174,6 +175,9 @@ impl Dialog {
                 Route::Tasks => "↑/↓ select · Enter details · x stop · Esc close",
                 Route::TaskShell(_) => "x stop · Esc back",
                 Route::TaskAgent(_) => "Enter open agent · x stop · Esc back",
+                Route::Plugin(ref tab) if tab == "errors" => {
+                    "←/→ tabs · ↑/↓ scroll · Enter refresh · Esc close"
+                }
                 Route::Plugin(_) => "←/→ tabs · type to filter · Enter open · Esc close",
                 Route::PluginAddMarketplace => "Type source · Enter add · Esc back",
                 _ => "↑/↓ select · Enter choose · Esc back",

@@ -140,3 +140,57 @@ fn plugin_dialog_all_routes_fit_tiny_unicode_terminals() {
         }
     }
 }
+
+#[test]
+fn plugin_dialog_errors_scroll_to_later_diagnostics_in_short_frames() {
+    use ratatui::{Terminal, backend::TestBackend};
+    for height in [4, 8, 12] {
+        let mut dialog = populated();
+        dialog.plugin.as_mut().unwrap().snapshot.errors = (0..20)
+            .map(|i| format!("diagnostic {i:02} missing dependency"))
+            .collect();
+        dialog.stack = vec![dialog.build(&Route::Plugin("errors".into()))];
+        for (key, expected) in [
+            (KeyCode::End, "diagnostic 19"),
+            (KeyCode::Home, "diagnostic 00"),
+            (KeyCode::PageDown, "diagnostic 10"),
+            (KeyCode::Up, "diagnostic 09"),
+            (KeyCode::Down, "diagnostic 10"),
+            (KeyCode::PageUp, "diagnostic 00"),
+        ] {
+            dialog.handle_key(key, KeyModifiers::NONE);
+            let mut terminal = Terminal::new(TestBackend::new(70, height)).unwrap();
+            terminal
+                .draw(|frame| dialog.render(frame, frame.area()))
+                .unwrap();
+            let text: String = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(text.contains(expected), "{key:?} at {height} rows: {text}");
+        }
+        dialog.handle_key(KeyCode::End, KeyModifiers::NONE);
+        let (tx, rx) = mpsc::channel();
+        let state = dialog.plugin.as_mut().unwrap();
+        let mut next = state.snapshot.clone();
+        next.errors = vec!["replacement diagnostic".into()];
+        state.pending = Some(rx);
+        tx.send(next).unwrap();
+        assert!(dialog.refresh_plugin());
+        let mut terminal = Terminal::new(TestBackend::new(70, height)).unwrap();
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area()))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("replacement diagnostic"), "{text}");
+    }
+}

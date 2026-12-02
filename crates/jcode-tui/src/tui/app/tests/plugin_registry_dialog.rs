@@ -84,8 +84,8 @@ fn plugin_registry_dialog_actual_input_stays_responsive_and_keeps_transaction_af
 
 #[test]
 fn plugin_registry_dialog_browse_is_inert_and_actual_frame_is_interactive() {
-    let _render = crate::tui::ui::render_state_test_lock();
     fixture(|_, _, project| {
+        let _render = crate::tui::ui::render_state_test_lock();
         let mut app = create_test_app();
         app.is_remote = false;
         app.onboarding_startup_checked = true;
@@ -126,9 +126,9 @@ fn plugin_registry_dialog_actual_local_and_remote_intake_preserves_images() {
             .enable_all()
             .build()
             .unwrap();
-        for remote_mode in [false, true] {
+        for mode in 0..3 {
             let mut app = create_test_app();
-            app.is_remote = remote_mode;
+            app.is_remote = mode != 0;
             app.onboarding_startup_checked = true;
             app.session.working_dir = Some(project.to_string_lossy().into());
             app.input = "/plugin installed".into();
@@ -136,13 +136,22 @@ fn plugin_registry_dialog_actual_local_and_remote_intake_preserves_images() {
             app.pending_images = vec![("image/png".into(), "private-image".into())];
             let images = app.pending_images.clone();
             let draft = app.input.clone();
-            if remote_mode {
+            if mode == 1 {
                 runtime.block_on(async {
                     let mut remote = crate::tui::backend::RemoteConnection::dummy();
                     remote.mark_history_loaded();
                     app.handle_remote_key(KeyCode::Enter, KeyModifiers::NONE, &mut remote)
                         .await
                         .unwrap();
+                });
+            } else if mode == 2 {
+                runtime.block_on(async {
+                    super::super::remote::handle_disconnected_key(
+                        &mut app,
+                        KeyCode::Enter,
+                        KeyModifiers::NONE,
+                    )
+                    .unwrap();
                 });
             } else {
                 app.submit_input();
@@ -250,5 +259,54 @@ fn plugin_registry_dialog_keyboard_toggle_keeps_the_selected_installation_scope(
                 .unwrap()
                 .enabled
         );
+    });
+}
+
+#[test]
+fn plugin_registry_dialog_actual_paste_populates_only_marketplace_source() {
+    fixture(|market, manager, project| {
+        let _render = crate::tui::ui::render_state_test_lock();
+        let source = market.with_file_name("market with spaces 界");
+        std::fs::rename(market, &source).unwrap();
+        let mut app = create_test_app();
+        app.is_remote = false;
+        app.onboarding_startup_checked = true;
+        app.session.working_dir = Some(project.to_string_lossy().into());
+        assert!(app.handle_plugin_command("/plugin marketplaces"));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !app.refresh_tasks_dialog() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        app.handle_key(KeyCode::End, KeyModifiers::NONE).unwrap();
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        app.input = "preserved composer".into();
+        app.cursor_pos = app.input.len();
+        for invalid in ["first\nsecond", "\u{1b}[2Jsource"] {
+            app.handle_paste(invalid.into());
+            assert!(app.dialog.is_some());
+            assert_eq!(app.input, "preserved composer");
+            assert!(manager.list_marketplaces().unwrap().is_empty());
+        }
+        app.handle_paste(format!("{}\r\n", source.display()));
+        assert!(app.dialog.is_some(), "pasting source closed its entry page");
+        assert_eq!(app.input, "preserved composer");
+        assert!(manager.list_marketplaces().unwrap().is_empty());
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(240, 24)).unwrap();
+        let screen = render_and_snap(&app, &mut terminal);
+        assert!(screen.contains("Add marketplace"), "{screen}");
+        assert!(screen.contains(source.to_str().unwrap()), "{screen}");
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !app.refresh_tasks_dialog() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(manager.list_marketplaces().unwrap()[0].name, "fixture");
+        assert_eq!(app.input, "preserved composer");
+        app.handle_paste(" chat text".into());
+        assert!(app.dialog.is_none());
+        assert_eq!(app.input, "preserved composer chat text");
     });
 }

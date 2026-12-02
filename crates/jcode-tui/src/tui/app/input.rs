@@ -298,7 +298,10 @@ use paste_guard::load_dropped_image;
 pub(crate) use paste_guard::tiny_png_bytes_for_test;
 
 pub(super) fn handle_paste(app: &mut App, text: String) {
-    if app.dialog.is_some() {
+    if let Some(dialog) = app.dialog.as_mut() {
+        if dialog.paste_plugin_source(&text) {
+            return;
+        }
         app.close_dialog();
     }
     if app.append_ssh_login_input(&text) {

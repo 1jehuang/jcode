@@ -200,6 +200,25 @@ fn operation(label: &str, args: Vec<String>, busy: bool, confirm: bool) -> Item 
 }
 
 impl Dialog {
+    pub(crate) fn paste_plugin_source(&mut self, text: &str) -> bool {
+        let Some(view) = self
+            .stack
+            .last_mut()
+            .filter(|view| view.route == Route::PluginAddMarketplace)
+        else {
+            return false;
+        };
+        let source = text.trim_end_matches(['\r', '\n']);
+        if source.chars().any(char::is_control) {
+            self.status =
+                Some("Paste a single marketplace source without control characters".into());
+            return true;
+        }
+        view.filter.push_str(source);
+        self.status = None;
+        true
+    }
+
     pub(super) fn handle_plugin_key(&mut self, code: KeyCode) -> bool {
         let Some(view) = self.stack.last() else {
             return false;
@@ -359,6 +378,7 @@ impl Dialog {
                 view.searchable = true;
                 match tab.as_str() {
                     "errors" => {
+                        view.searchable = false;
                         view.body.extend(state.errors.iter().cloned());
                         if state.errors.is_empty() && !state.busy {
                             view.body.push("No plugin registry errors reported.".into());

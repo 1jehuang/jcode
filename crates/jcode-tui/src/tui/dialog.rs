@@ -83,6 +83,7 @@ struct View {
     selected: usize,
     boxed: Option<(String, Vec<String>, String)>,
     body: Vec<String>,
+    body_scroll: usize,
     notes: Vec<String>,
     searchable: bool,
     filter: String,
@@ -101,6 +102,7 @@ impl View {
             selected: 0,
             boxed: None,
             body: Vec::new(),
+            body_scroll: 0,
             notes: Vec::new(),
             searchable: false,
             filter: String::new(),
@@ -171,6 +173,21 @@ impl Dialog {
         let Some(view) = self.stack.last_mut() else {
             return DialogKey::Close;
         };
+        if matches!(&view.route, Route::Plugin(tab) if tab == "errors") {
+            let next = match code {
+                KeyCode::Up | KeyCode::BackTab => Some(view.body_scroll.saturating_sub(1)),
+                KeyCode::Down | KeyCode::Tab => Some(view.body_scroll.saturating_add(1)),
+                KeyCode::PageUp => Some(view.body_scroll.saturating_sub(10)),
+                KeyCode::PageDown => Some(view.body_scroll.saturating_add(10)),
+                KeyCode::Home => Some(0),
+                KeyCode::End => Some(view.body.len()),
+                _ => None,
+            };
+            if let Some(next) = next {
+                view.body_scroll = next.min(view.body.len().saturating_sub(1));
+                return DialogKey::Handled;
+            }
+        }
         let visible = view.visible();
         let count = visible.len();
         match code {
@@ -226,6 +243,7 @@ impl Dialog {
                 break;
             }
             fresh.filter = view.filter.clone();
+            fresh.body_scroll = view.body_scroll.min(fresh.body.len().saturating_sub(1));
             let followed = view
                 .visible()
                 .get(view.selected)

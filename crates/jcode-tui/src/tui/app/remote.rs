@@ -1861,8 +1861,8 @@ async fn parse_and_inject_key(
 }
 
 fn handle_disconnected_local_command(app: &mut App, trimmed: &str) -> bool {
-    if trimmed.split_whitespace().next() == Some("/tasks") && !app.pending_images.is_empty() {
-        app.set_status_notice("Send or stash attached images before opening tasks");
+    if crate::tui::dialog::is_command(trimmed) && !app.pending_images.is_empty() {
+        app.set_status_notice("Send or stash attached images before opening the dialog");
         return true;
     }
     let handled = super::commands_dispatch::dispatch_local_command(app, trimmed);
