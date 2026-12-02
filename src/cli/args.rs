@@ -8,6 +8,7 @@ mod cloud_ephemeral;
 mod cloud_runtime;
 mod google;
 mod mcp;
+pub(crate) mod plugin;
 pub(crate) use cloud_ephemeral::CloudEphemeralCommand;
 pub(crate) use cloud_runtime::CloudRuntimeCommand;
 #[allow(unused_imports)]
@@ -165,6 +166,9 @@ pub(crate) struct Args {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum Command {
+    /// Install and manage Claude plugin catalogs and scoped installations.
+    Plugin(plugin::PluginArgs),
+
     /// List configured MCP servers or manage remote-server OAuth credentials
     Mcp {
         #[command(subcommand)]
