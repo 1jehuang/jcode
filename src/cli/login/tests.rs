@@ -813,6 +813,24 @@ fn obtain_api_key_prefers_flag_then_env_var() {
     assert!(obtain_api_key(&options, "Test").is_err());
 }
 
+#[tokio::test]
+async fn antigravity_scriptable_login_is_explicitly_unsupported() {
+    let provider = crate::provider_catalog::resolve_login_provider("antigravity").unwrap();
+    let options = LoginOptions::default();
+    let begin = start_scriptable_login(provider, None, &options)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(begin.contains("does not support --print-auth-url"));
+    assert!(begin.contains("agy acp --login"));
+    let complete = complete_scriptable_login(provider, None, &options, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(complete.contains("does not support scriptable"));
+    assert!(complete.contains("agy acp --login"));
+}
+
 #[test]
 fn every_api_key_provider_accepts_api_key_flag_and_oauth_ones_do_not() {
     for id in [

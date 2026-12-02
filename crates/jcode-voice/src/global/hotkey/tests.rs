@@ -137,6 +137,67 @@ fn newest_focus_and_stable_lease() {
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]
+fn confirm_active_at_reclaims_focus_after_brief_peer_visit_without_going_inactive() {
+    let dir = temp();
+    let mut companion = Registration::new(dir.clone()).unwrap();
+    let mut desktop = Registration::new(dir.clone()).unwrap();
+
+    // Companion starts active on a CLI window.
+    companion.update(Some(true), true).unwrap();
+    assert!(companion.capture(now().unwrap()).unwrap().is_some());
+
+    // Desktop briefly gains focus, then user switches back to CLI faster than
+    // companion's poll interval so companion never observed inactive=false.
+    desktop.update(Some(true), true).unwrap();
+    desktop.update(Some(false), true).unwrap();
+    assert!(
+        companion.capture(now().unwrap()).unwrap().is_none(),
+        "stale companion focus loses to desktop before confirmation"
+    );
+
+    // Companion polls Niri, records pre-query timestamp, sees CLI focused with a
+    // new compositor focus token, and confirms active focus.
+    let observed_at = now().unwrap();
+    companion
+        .confirm_active_at(observed_at, true, true)
+        .unwrap();
+    assert!(
+        companion.capture(now().unwrap()).unwrap().is_some(),
+        "companion reclaims priority without needing a separate focus-away cycle"
+    );
+    assert!(desktop.capture(now().unwrap()).unwrap().is_none());
+
+    drop(companion);
+    drop(desktop);
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn confirm_active_at_does_not_steal_focus_from_peer_activated_after_query() {
+    let dir = temp();
+    let mut companion = Registration::new(dir.clone()).unwrap();
+    let mut desktop = Registration::new(dir.clone()).unwrap();
+
+    companion.update(Some(true), true).unwrap();
+    // Companion records pre-query timestamp, then Desktop gains focus *after*
+    // that timestamp while the Niri query was in flight.
+    let observed_at = now().unwrap();
+    std::thread::sleep(Duration::from_millis(2));
+    desktop.update(Some(true), true).unwrap();
+
+    companion
+        .confirm_active_at(observed_at, true, true)
+        .unwrap();
+    assert!(
+        desktop.capture(now().unwrap()).unwrap().is_some(),
+        "peer activated after observed_at must keep priority"
+    );
+    assert!(companion.capture(now().unwrap()).unwrap().is_none());
+
+    drop(companion);
+    drop(desktop);
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
 fn stale_and_unready_registrations_are_excluded() {
     let dir = temp();
     let mut a = Registration::new(dir.clone()).unwrap();
