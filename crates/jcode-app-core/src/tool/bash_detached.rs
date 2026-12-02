@@ -5,7 +5,7 @@ pub(super) fn build_detached_shell_wrapper(command: &str) -> StdCommand {
     let mut cmd = StdCommand::new("bash");
     cmd.arg("-lc")
         .arg(
-            r#"eval "$JCODE_RELOAD_DETACH_COMMAND"; status=$?; printf '\n--- Command finished with exit code: %s ---\n' "$status"; exit "$status""#,
+            r#"(eval "$JCODE_RELOAD_DETACH_COMMAND"); status=$?; printf '\n--- Command finished with exit code: %s ---\n' "$status"; exit "$status""#,
         )
         .env("JCODE_RELOAD_DETACH_COMMAND", command)
         .envs(NON_INTERACTIVE_ENV.iter().copied())
