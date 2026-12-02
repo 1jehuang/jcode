@@ -50,9 +50,12 @@ fn reload_interrupted_non_wait_tool_remains_error() {
     assert!(message.contains("interrupted by server reload"));
 }
 
+#[cfg(unix)]
 use crate::message::{ContentBlock, Role, StreamEvent};
+#[cfg(unix)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(unix)]
 #[test]
 fn mpsc_reload_keeps_native_shell_aliases_alive() {
     let _lock = crate::storage::lock_test_env();
@@ -125,11 +128,13 @@ fn mpsc_reload_keeps_native_shell_aliases_alive() {
     });
 }
 
+#[cfg(unix)]
 struct ReloadHome {
     _directory: tempfile::TempDir,
     previous: Option<std::ffi::OsString>,
 }
 
+#[cfg(unix)]
 impl ReloadHome {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
@@ -148,6 +153,7 @@ impl ReloadHome {
     }
 }
 
+#[cfg(unix)]
 impl Drop for ReloadHome {
     fn drop(&mut self) {
         match self.previous.take() {
@@ -158,6 +164,7 @@ impl Drop for ReloadHome {
     }
 }
 
+#[cfg(unix)]
 #[derive(Clone)]
 struct ReloadShellProvider {
     name: &'static str,
@@ -165,6 +172,7 @@ struct ReloadShellProvider {
     calls: Arc<AtomicUsize>,
 }
 
+#[cfg(unix)]
 #[async_trait::async_trait]
 impl crate::provider::Provider for ReloadShellProvider {
     async fn complete(
