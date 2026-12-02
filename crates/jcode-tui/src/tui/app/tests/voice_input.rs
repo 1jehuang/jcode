@@ -193,3 +193,91 @@ fn korean_jamo_voice_chord_is_normalized_before_voice_interception() {
     ));
     assert_eq!(plain.code, KeyCode::Char('ㅠ'), "plain Korean typing is untouched");
 }
+
+#[test]
+fn voice_key_matches_legacy_null_ctrl_space() {
+    let mut app = create_test_app();
+    let null_key = crossterm::event::KeyEvent::new(KeyCode::Null, KeyModifiers::NONE);
+    assert!(
+        app.handle_voice_key_event(&null_key),
+        "legacy NUL encoding of Ctrl+Space should trigger built-in voice input"
+    );
+}
+
+#[test]
+fn server_voice_activity_requests_redraw_and_allows_unfocused_repaint() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    app.set_client_focused(false);
+    assert!(!app.unfocused_redraw_warranted());
+
+    let redraw = app.handle_server_event(
+        crate::protocol::ServerEvent::VoiceActivity {
+            activity: crate::protocol::VoiceActivity::Recording {
+                elapsed_ms: 100,
+                levels: vec![0.2],
+                live: "testing".to_string(),
+            },
+        },
+        &mut remote,
+    );
+    assert!(redraw, "VoiceActivity must schedule a TUI redraw");
+    assert!(
+        app.unfocused_redraw_warranted(),
+        "live companion voice waveform must be allowed to repaint"
+    );
+
+    let redraw_idle = app.handle_server_event(
+        crate::protocol::ServerEvent::VoiceActivity {
+            activity: crate::protocol::VoiceActivity::Idle,
+        },
+        &mut remote,
+    );
+    assert!(redraw_idle, "clearing VoiceActivity must schedule a redraw");
+}
+
+#[test]
+fn unfocused_session_id_does_not_clobber_last_focused_session() {
+    let _guard = crate::storage::lock_test_env();
+    let prev = std::env::var_os("JCODE_HOME");
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    crate::env::set_var("JCODE_HOME", temp.path());
+
+    let active_dir = temp.path().join("active_pids");
+    std::fs::create_dir_all(&active_dir).expect("create active_pids");
+    std::fs::write(active_dir.join("session_foreground_1"), "111").expect("active fg");
+    std::fs::write(active_dir.join("session_background_2"), "222").expect("active bg");
+    crate::client_focus::remember_last_focused_session("session_foreground_1").expect("fg focus");
+
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    app.is_remote = true;
+    app.set_client_focused(false);
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    app.handle_server_event(
+        crate::protocol::ServerEvent::SessionId {
+            session_id: "session_background_2".to_string(),
+        },
+        &mut remote,
+    );
+
+    assert_eq!(
+        crate::client_focus::last_focused_session().expect("read last focused"),
+        Some("session_foreground_1".to_string()),
+        "unfocused client receiving SessionId must not overwrite last_focused_session"
+    );
+    assert_eq!(
+        crate::client_focus::registered_client_session(std::process::id()),
+        Some("session_background_2".to_string()),
+        "unfocused client should still register its own PID session marker"
+    );
+
+    if let Some(prev) = prev {
+        crate::env::set_var("JCODE_HOME", prev);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+}

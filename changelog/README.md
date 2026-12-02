@@ -26,6 +26,9 @@ consumed by jcode.sh and the GitHub release body.
   "highlights": [
     "One-sentence, user-facing description of the most important change."
   ],
+  "visual_ui": [
+    "Visual and interface changes, such as clearer status indicators."
+  ],
   "improvements": [
     "Smaller user-visible improvements."
   ],
@@ -56,7 +59,13 @@ consumed by jcode.sh and the GitHub release body.
 - One sentence per item. No trailing periods needed, but be consistent within
   an entry.
 - `highlights` is for the 1-3 changes a user would actually notice or care
-  about. Everything else goes in `improvements` or `fixes`. Omit empty arrays.
+  about. Other visual/interface changes go in `visual_ui`, and remaining changes
+  go in `improvements` or `fixes`. Omit empty arrays.
+- `visual_ui` is optional and contains user-visible visual or interface changes.
+  It renders as a dedicated **Visual & UI** section after **Highlights** and
+  before **Improvements**. Like the other sections, it is an array of strings.
+  Older entries without it render unchanged. Avoid repeating an item across
+  sections.
 - `title` is optional. Use it only when a release has an obvious theme.
 - Keep the full commit log as the source of truth; the changelog is a
   user-facing layer over it, never a replacement.
