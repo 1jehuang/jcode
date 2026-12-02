@@ -1,6 +1,6 @@
 use crate::id::{extract_session_name, new_id, new_memorable_session_id_avoiding};
 mod startup_snapshot;
-use startup_snapshot::{RemoteStartupSessionSnapshot, SessionStartupStub};
+use startup_snapshot::SessionStartupStub;
 
 use crate::message::{ContentBlock, Message, Role};
 pub use crate::storage::{
@@ -30,6 +30,7 @@ mod model;
 mod parallel_messages;
 mod persistence;
 pub mod prewarm;
+mod reload_handoff;
 mod render;
 mod storage_paths;
 pub use crash::{
@@ -57,6 +58,9 @@ pub use render::{
 };
 pub use storage_paths::session_journal_path_from_snapshot;
 pub(crate) mod resume_cache;
+pub use reload_handoff::{
+    has_reload_handoff, prune_expired_reload_handoffs, remove_reload_handoff, save_reload_handoff,
+};
 #[cfg(test)]
 pub(crate) use storage_paths::session_path_in_dir;
 use storage_paths::{estimate_json_bytes, persist_vector_mode_label};
@@ -1657,6 +1661,9 @@ request in this new forked session, using the inherited conversation only as con
 mod redaction;
 #[cfg(test)]
 use redaction::redact_json_value;
+
+mod remote_startup_snapshot;
+use remote_startup_snapshot::RemoteStartupSessionSnapshot;
 
 #[cfg(test)]
 #[path = "session_tests/mod.rs"]

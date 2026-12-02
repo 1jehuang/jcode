@@ -37,6 +37,7 @@ pub(super) fn ssh_presentation_command(input: &str) -> bool {
             | "/color"
             | "/cls"
             | "/clear-view"
+            | "/id"
             | "/version"
             | "/changelog"
             | "/hotkeys"
@@ -72,7 +73,7 @@ pub(super) fn handle_ssh_presentation_command(app: &mut App, input: &str) -> boo
         app.clear_view_keep_context();
         return true;
     }
-    if matches!(input, "/version" | "/changelog") {
+    if matches!(input, "/id" | "/version" | "/changelog") {
         return super::state_ui::handle_info_command(app, input);
     }
     if matches!(
