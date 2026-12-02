@@ -6,7 +6,7 @@ fn model_and_context_data() -> InfoWidgetData {
     InfoWidgetData {
         model: Some("GLM-5.3".to_string()),
         provider_name: Some("e2e-mock".to_string()),
-        connection_type: Some("websocket".to_string()),
+        upstream_provider: Some("test-upstream".to_string()),
         usage_info: Some(crate::tui::info_widget::UsageInfo {
             provider: crate::tui::info_widget::UsageProvider::Anthropic,
             five_hour: 0.2,
