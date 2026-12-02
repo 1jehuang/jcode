@@ -361,6 +361,27 @@ fn output_preview(output: &str, tail: Option<usize>) -> (String, bool) {
     }
 }
 
+const USER_INPUT_WAIT_NOTE: &str = "Wait ended early because the user sent a message. The task is still running in the background. Respond to the user first, then wait again if still needed.";
+
+async fn user_input_wait_output(
+    manager: &background::BackgroundTaskManager,
+    task_id: &str,
+) -> ToolOutput {
+    let task = manager.status(task_id).await;
+    let mut output = format!("{USER_INPUT_WAIT_NOTE}\n\n");
+    if let Some(task) = &task {
+        output.push_str(&format_task_details(task));
+    }
+    ToolOutput::new(output)
+        .with_title(format!("bg wait {}", task_id))
+        .with_metadata(json!({
+            "task_id": task_id,
+            "wait_reason": "user_message",
+            "timed_out": false,
+            "status": task.as_ref().map(|task| status_label(&task.status)),
+        }))
+}
+
 fn wait_reason_label(reason: background::BackgroundTaskWaitReason) -> &'static str {
     match reason {
         background::BackgroundTaskWaitReason::AlreadyFinished => "already_finished",
@@ -807,7 +828,8 @@ impl Tool for BgTool {
                     } else {
                         "any"
                     };
-                    let (reason, tasks) = wait_many_polling(
+                    let user_input = crate::wait_registry::user_input_arrived(&ctx.session_id);
+                    let polled = wait_many_polling(
                         manager,
                         &ctx.session_id,
                         &task_ids,
@@ -816,10 +838,25 @@ impl Tool for BgTool {
                             .return_on_progress
                             .unwrap_or_else(default_wait_return_on_progress),
                         mode,
-                    )
-                    .await?;
+                    );
+                    let (reason, tasks) = tokio::select! {
+                        result = polled => result?,
+                        _ = user_input, if capped_wait > 0 => {
+                            let mut tasks = Vec::new();
+                            for task_id in &task_ids {
+                                if let Some(task) = manager.status(task_id).await {
+                                    tasks.push(task);
+                                }
+                            }
+                            ("user_message".to_string(), tasks)
+                        }
+                    };
                     let mut output =
                         format!("Multi-task wait returned: {}\nMode: {}\n\n", reason, mode);
+                    if reason == "user_message" {
+                        output.push_str(USER_INPUT_WAIT_NOTE);
+                        output.push_str("\n\n");
+                    }
                     for task in &tasks {
                         output.push_str(&format!(
                             "- {} · {} · {}\n",
@@ -862,15 +899,24 @@ impl Tool for BgTool {
                     (blocking && manager.hold_delivery(&task_id, &ctx.session_id).await)
                         .then(|| task_id.clone()),
                 );
-                let mut wait_result = manager
-                    .wait(
+                let user_input = crate::wait_registry::user_input_arrived(&ctx.session_id);
+                let mut wait_result = tokio::select! {
+                    result = manager.wait(
                         &task_id,
                         wait_duration,
                         params
                             .return_on_progress
                             .unwrap_or_else(default_wait_return_on_progress),
-                    )
-                    .await;
+                    ) => result,
+                    _ = user_input, if blocking => {
+                        drop(wait_guard);
+                        // The task keeps running; its completion must still reach the model.
+                        if let Some(held) = hold.release() {
+                            manager.release_delivery(&held, true).await;
+                        }
+                        return Ok(user_input_wait_output(manager, &task_id).await);
+                    }
+                };
                 drop(wait_guard);
                 if let Some(held) = hold.release()
                     && let Some(released) = manager.release_delivery(&held, false).await
