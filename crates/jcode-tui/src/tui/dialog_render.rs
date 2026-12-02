@@ -159,7 +159,12 @@ impl Dialog {
             if body.is_empty() {
                 body.push(Line::from(Span::styled(view.empty.clone(), dim)));
             }
-            lines.extend(body.into_iter().take(budget));
+            let start = if view.boxed.is_some() {
+                body.len().saturating_sub(budget)
+            } else {
+                0
+            };
+            lines.extend(body.into_iter().skip(start).take(budget));
         }
         if footer > 0 {
             while lines.len() < height - 1 {
