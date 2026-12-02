@@ -23,12 +23,15 @@ fn background_status_keeps_all_running_intents_after_launch_returns() {
         background_row("Already done", Completed),
         background_row("Old failure", Failed),
     ];
-    let text = status_with_background_tasks(Line::from("thinking…"), &tasks, 120, true).to_string();
-    assert_eq!(text, "thinking… · bg 2: Run tests · Build app");
-    let idle = status_with_background_tasks(Line::from("idle tip"), &tasks, 120, false).to_string();
-    assert_eq!(idle, "bg 2: Run tests · Build app");
+    let text = status_with_background_tasks(Line::from("thinking…"), &tasks, &[], false, 120, true)
+        .to_string();
+    assert_eq!(text, "thinking… · ↓ 2 shells: Run tests · Build app");
+    let idle = status_with_background_tasks(Line::from("idle tip"), &tasks, &[], false, 120, false)
+        .to_string();
+    assert_eq!(idle, "↓ 2 shells: Run tests · Build app");
     assert_eq!(
-        status_with_background_tasks(Line::from("thinking…"), &tasks[2..], 120, true).to_string(),
+        status_with_background_tasks(Line::from("thinking…"), &tasks[2..], &[], false, 120, true)
+            .to_string(),
         "thinking…"
     );
 }
@@ -44,6 +47,8 @@ fn background_status_fits_unicode_cells_and_keeps_background_visible() {
             let line = status_with_background_tasks(
                 Line::from("foreground 界 intent ".repeat(10)),
                 &tasks,
+                &[],
+                false,
                 width,
                 processing,
             );
@@ -51,7 +56,7 @@ fn background_status_fits_unicode_cells_and_keeps_background_visible() {
             let text = line.to_string();
             assert!(!text.contains('\n') && !text.contains('\t'), "{text}");
             if width >= 24 {
-                assert!(text.contains("bg 1:"), "width={width}: {text}");
+                assert!(text.contains("1 shell"), "width={width}: {text}");
             }
         }
     }

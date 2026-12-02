@@ -9,6 +9,11 @@ pub(in crate::tui::app) fn handle_server_event(
 ) -> bool {
     // Local capability registration is control traffic, even when a turn is
     // active. Process its acknowledgment before the scoped-turn terminal fence.
+    if let ServerEvent::Error { id, .. } = &event
+        && app.fail_prompt_history_switch(*id)
+    {
+        remote.mark_history_loaded();
+    }
     if let ServerEvent::Ack { id } = &event
         && remote.finish_local_tools_request(*id, true)
     {
@@ -108,6 +113,9 @@ pub(in crate::tui::app) fn handle_server_event(
         }
         event => (event, None),
     };
+    if identity.is_none() && app.handle_task_stop_event(&event) {
+        return true;
+    }
     if identity.is_none()
         && app.remote_turn_fence.scoped()
         && matches!(
