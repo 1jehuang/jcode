@@ -1464,8 +1464,18 @@ pub async fn init_provider_for_run(
     choice: &ProviderChoice,
     model: Option<&str>,
     allow_login_bootstrap: bool,
+    pins: &std::collections::BTreeMap<String, crate::provider::AccountPin>,
 ) -> Result<Arc<dyn provider::Provider>> {
-    init_provider_with_model_policy(choice, model, false, allow_login_bootstrap, false, true).await
+    init_provider_with_model_policy(
+        choice,
+        model,
+        false,
+        allow_login_bootstrap,
+        false,
+        true,
+        pins,
+    )
+    .await
 }
 
 /// A daemon must expose account and sign-in APIs before credentials exist.
@@ -1514,6 +1524,7 @@ async fn init_provider_with_options(
         allow_login_bootstrap,
         allow_deferred_auth,
         false,
+        &std::collections::BTreeMap::new(),
     )
     .await
 }

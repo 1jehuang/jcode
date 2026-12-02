@@ -90,6 +90,31 @@ pub fn normalize(requested: &BTreeMap<String, AccountPin>) -> Result<BTreeMap<St
     Ok(selected)
 }
 
+/// Capture a qualified model's account before startup can wait or labels can change.
+pub fn capture_model(model: &str, pins: &BTreeMap<String, AccountPin>) -> Result<String> {
+    let Some((prefix, model_id)) = model.split_once(':') else {
+        return Ok(model.to_owned());
+    };
+    let Some(kind) = crate::provider::account_routes::oauth_account_family(prefix) else {
+        return Ok(model.to_owned());
+    };
+    let Some(pin) = pins.get(kind.key()) else {
+        return Ok(model.to_owned());
+    };
+    let Some(label) = jcode_provider_core::oauth_account_label(prefix) else {
+        return Ok(model.to_owned());
+    };
+    let qualified = match kind {
+        Kind::Claude => account_pins::claude_pin(label)?,
+        Kind::OpenAi => account_pins::openai_pin(label)?,
+    };
+    anyhow::ensure!(
+        qualified == *pin || (pin.record_id.is_some() && qualified.record_id == pin.record_id),
+        "The model's saved account conflicts with --account"
+    );
+    Ok(format!("{}-oauth:{model_id}", kind.key()))
+}
+
 #[cfg(test)]
 #[path = "account_selector_tests.rs"]
 mod tests;

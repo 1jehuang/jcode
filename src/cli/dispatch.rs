@@ -43,6 +43,25 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         // Do not run local resume lookup, provider bootstrap, or self-dev setup.
         return super::ssh::run(args).await;
     }
+    let startup_pins = if let Some(Command::Run { accounts, .. }) = &args.command {
+        anyhow::ensure!(
+            accounts.is_empty() || !args.serverless,
+            "run --account selects local saved accounts and cannot be used with --serverless"
+        );
+        anyhow::ensure!(
+            accounts.is_empty() || args.resume.as_deref() != Some(""),
+            "run --account requires a concrete --resume session ID, not the session picker"
+        );
+        let pins = auth::account_selectors::resolve(accounts)?;
+        args.model = args
+            .model
+            .as_deref()
+            .map(|model| auth::account_selectors::capture_model(model, &pins))
+            .transpose()?;
+        pins
+    } else {
+        std::collections::BTreeMap::new()
+    };
     // Import is a narrow stdin-only credential operation. Do not trigger config
     // migrations, provider discovery, or unrelated credential imports first.
     if let Some(Command::Auth(AuthCommand::Import { json, .. })) = &args.command {
@@ -350,6 +369,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             message,
             json,
             ndjson,
+            ..
         }) => {
             register_on_demand_server_spawner_for_run(
                 args.provider,
@@ -363,6 +383,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 &message,
                 json,
                 ndjson,
+                &startup_pins,
             )
             .await?;
         }

@@ -23,6 +23,12 @@ impl Provider for StartupProvider {
     fn model(&self) -> String {
         self.inner.model()
     }
+    fn set_model(&self, model: &str) -> Result<()> {
+        anyhow::ensure!(self.api, "native startup must use the captured route");
+        *self.inner.model.lock().unwrap() =
+            model.split_once(':').map_or(model, |(_, bare)| bare).into();
+        Ok(())
+    }
     fn credential_mode(&self) -> jcode_provider_core::CredentialMode {
         if self.api {
             jcode_provider_core::CredentialMode::ApiKey
@@ -67,7 +73,10 @@ impl Provider for StartupProvider {
         assert!(!self.api, "startup must retain explicit API billing");
         let kind =
             crate::provider::account_routes::oauth_account_family(&selection.api_method).unwrap();
-        self.set_account_pin(kind, Some(pin.clone()))
+        self.set_account_pin(kind, Some(pin.clone()))?;
+        *self.inner.family.lock().unwrap() = kind;
+        *self.inner.model.lock().unwrap() = selection.model.clone();
+        Ok(())
     }
     fn fork(&self) -> Arc<dyn Provider> {
         panic!("startup must preserve the live provider and API conversation")
@@ -112,7 +121,7 @@ fn startup_choices_merge_both_families_and_preserve_api_but_reset_changed_oauth(
                 (other.key().into(), saved_pin(other, &inactive)),
             ]
             .into();
-            agent.apply_startup_account_pins(&pins).unwrap();
+            agent.apply_startup_account_pins(&pins, None).unwrap();
             assert_eq!(agent.session.account_pins, pins);
             assert_eq!(provider.account_pin(kind), Some(pins[kind.key()].clone()));
             assert_eq!(provider.account_pin(other), Some(pins[other.key()].clone()));
@@ -133,7 +142,7 @@ fn startup_choices_merge_both_families_and_preserve_api_but_reset_changed_oauth(
             let generation = agent.provider_model_selection_generation();
             agent.provider_session_id = Some("retry-keeps-conversation".into());
             agent.session.provider_session_id = agent.provider_session_id.clone();
-            agent.apply_startup_account_pins(&pins).unwrap();
+            agent.apply_startup_account_pins(&pins, None).unwrap();
             assert_eq!(agent.provider_model_selection_generation(), generation);
             assert_eq!(
                 agent.provider_session_id.as_deref(),
@@ -165,7 +174,7 @@ fn invalid_second_startup_account_leaves_active_account_and_session_unchanged() 
         ("openai".into(), pin),
     ]
     .into();
-    assert!(agent.apply_startup_account_pins(&pins).is_err());
+    assert!(agent.apply_startup_account_pins(&pins, None).is_err());
     assert_eq!(
         provider
             .selections
@@ -198,7 +207,7 @@ fn inactive_startup_choice_keeps_an_unavailable_api_pin_and_conversation() {
     crate::auth::codex::remove_account(&old).unwrap();
     let generation = agent.provider_model_selection_generation();
     let requested = [("claude".into(), saved_pin(Kind::Claude, &inactive))].into();
-    agent.apply_startup_account_pins(&requested).unwrap();
+    agent.apply_startup_account_pins(&requested, None).unwrap();
     assert_eq!(agent.session.account_pins["openai"], old_pin);
     assert_eq!(provider.account_pin(Kind::OpenAi), Some(old_pin));
     assert_eq!(agent.session.account_pins["claude"], requested["claude"]);
@@ -218,4 +227,90 @@ fn inactive_startup_choice_keeps_an_unavailable_api_pin_and_conversation() {
         jcode_provider_core::CredentialMode::ApiKey
     );
     assert!(agent.user_selected_provider_model_after(generation));
+}
+
+#[test]
+fn startup_resume_replaces_removed_grant_with_captured_renamed_identity_and_model() {
+    for kind in Kind::ALL {
+        let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let _env = AccountTestEnv::new(sandbox.root());
+        let old = save_window_account(kind, "resume-old", "old-grant");
+        let next = save_window_account(kind, "resume-next", "next-grant");
+        let mut original = Agent::new(provider(kind, false), Registry::empty());
+        original
+            .apply_startup_account_pins(&[(kind.key().into(), saved_pin(kind, &old))].into(), None)
+            .unwrap();
+        original
+            .session
+            .add_message(Role::User, Message::user("retained transcript").content);
+        original.session.save().unwrap();
+        let id = original.session_id().to_owned();
+        original.mark_closed();
+        let pins = [(kind.key().into(), saved_pin(kind, &next))].into();
+        let renamed = match kind {
+            Kind::Claude => {
+                crate::auth::claude::rename_account(&next, "renamed-next").unwrap();
+                crate::auth::claude::remove_account(&old).unwrap();
+                "renamed-next"
+            }
+            Kind::OpenAi => {
+                crate::auth::codex::rename_account(&next, "renamed-next").unwrap();
+                crate::auth::codex::remove_account(&old).unwrap();
+                "renamed-next"
+            }
+        };
+        save_window_account(kind, &next, "replacement-grant");
+        let provider = provider(kind, false);
+        let mut resumed = Agent::new(provider.clone(), Registry::empty());
+        resumed.restore_session(&id).unwrap();
+        resumed
+            .apply_startup_account_pins(
+                &pins,
+                Some(&format!("{}-oauth:future-startup-model", kind.key())),
+            )
+            .unwrap();
+        assert_eq!(provider.model(), "future-startup-model");
+        assert_eq!(provider.oauth_account_pin(), Some(saved_pin(kind, renamed)));
+        assert_eq!(
+            resumed.session.account_pins[kind.key()],
+            saved_pin(kind, renamed)
+        );
+        assert!(
+            resumed
+                .session
+                .messages
+                .iter()
+                .any(|message| message.content.iter().any(|block| matches!(block, ContentBlock::Text { text, .. } if text.contains("retained transcript"))))
+        );
+        let saved = Session::load(&id).unwrap();
+        assert_eq!(saved.account_pins[kind.key()], saved_pin(kind, renamed));
+        assert_eq!(saved.model.as_deref(), Some("future-startup-model"));
+        resumed.mark_closed();
+    }
+}
+
+#[test]
+fn startup_refuses_to_continue_when_captured_pins_cannot_be_saved() {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let _env = AccountTestEnv::new(sandbox.root());
+    let label = save_window_account(Kind::Claude, "save-failure", "grant");
+    let mut agent = Agent::new(provider(Kind::Claude, false), Registry::empty());
+    let path = crate::session::session_path(agent.session_id()).unwrap();
+    if path.is_file() {
+        std::fs::remove_file(&path).unwrap();
+    }
+    std::fs::create_dir_all(&path).unwrap();
+    let error = agent
+        .apply_startup_account_pins(
+            &[("claude".into(), saved_pin(Kind::Claude, &label))].into(),
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Cannot save startup account selection")
+    );
+    std::fs::remove_dir(&path).unwrap();
+    agent.mark_closed();
 }

@@ -1493,7 +1493,8 @@ impl Provider for AnthropicProvider {
             .profile_models
             .as_ref()
             .is_some_and(|models| models.iter().any(|configured| configured == model))
-            && !jcode_base::provider::known_anthropic_model_ids()
+            && !self
+                .selectable_model_ids(self.credential_mode_snapshot())
                 .iter()
                 .any(|known| known == model)
         {
@@ -1526,7 +1527,7 @@ impl Provider for AnthropicProvider {
     fn available_models_for_switching(&self) -> Vec<String> {
         // Include both routes for model resolution. The picker reads each
         // route's scoped snapshot and never copies these IDs across routes.
-        jcode_base::provider::known_anthropic_model_ids()
+        self.selectable_model_ids(self.credential_mode_snapshot())
     }
 
     fn available_models_display(&self) -> Vec<String> {

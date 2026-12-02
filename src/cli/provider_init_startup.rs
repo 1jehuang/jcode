@@ -7,6 +7,7 @@ pub(super) async fn init_provider_with_model_policy(
     allow_login_bootstrap: bool,
     allow_deferred_auth: bool,
     strict_model: bool,
+    requested: &std::collections::BTreeMap<String, crate::provider::AccountPin>,
 ) -> Result<Arc<dyn provider::Provider>> {
     // Provider construction resolves concrete runtimes through the base
     // crate's external-runtime registry (composition-root pattern). The
@@ -17,7 +18,19 @@ pub(super) async fn init_provider_with_model_policy(
     // OpenRouter/OpenAI-compatible factory) and their model-picker routes.
     crate::cli::startup::register_external_provider_runtimes();
 
-    let model = model.or_else(|| env_model_for_choice(choice));
+    let pins = auth::account_selectors::normalize(requested)?;
+    let captured_model = model
+        .or_else(|| env_model_for_choice(choice))
+        .map(|model| auth::account_selectors::capture_model(model, &pins))
+        .transpose()?;
+    let model = captured_model.as_deref();
+    let multi = |prefer_openai| -> Result<provider::MultiProvider> {
+        if pins.is_empty() {
+            Ok(provider::MultiProvider::with_preference_fast(prefer_openai))
+        } else {
+            provider::MultiProvider::with_startup_account_pins(prefer_openai, &pins)
+        }
+    };
 
     if let Ok(profile_name) = std::env::var("JCODE_PROVIDER_PROFILE_NAME")
         && !profile_name.trim().is_empty()
@@ -49,31 +62,35 @@ pub(super) async fn init_provider_with_model_policy(
         }
         ProviderChoice::Claude => {
             disable_subscription_runtime_mode();
-            ensure_claude_auth_allowed_for_explicit_choice()?;
+            if !pins.contains_key("claude") {
+                ensure_claude_auth_allowed_for_explicit_choice()?;
+            }
             init_notice("Using Claude as the initial provider (use /model to switch)");
             select_initial_model_provider("claude");
-            Arc::new(provider::MultiProvider::with_preference_fast(false))
+            Arc::new(multi(false)?)
         }
         ProviderChoice::AnthropicApi => {
             disable_subscription_runtime_mode();
             ensure_external_api_key_auth_allowed_for_explicit_choice("ANTHROPIC_API_KEY")?;
             init_notice("Using Anthropic API key as the initial provider (use /model to switch)");
             select_initial_model_provider("claude");
-            Arc::new(provider::MultiProvider::with_preference_fast(false))
+            Arc::new(multi(false)?)
         }
         ProviderChoice::Openai => {
             disable_subscription_runtime_mode();
-            ensure_openai_auth_allowed_for_explicit_choice()?;
+            if !pins.contains_key("openai") {
+                ensure_openai_auth_allowed_for_explicit_choice()?;
+            }
             init_notice("Using OpenAI as the initial provider (use /model to switch)");
             select_initial_model_provider("openai");
-            Arc::new(provider::MultiProvider::with_preference_fast(true))
+            Arc::new(multi(true)?)
         }
         ProviderChoice::OpenaiApi => {
             disable_subscription_runtime_mode();
             ensure_external_api_key_auth_allowed_for_explicit_choice("OPENAI_API_KEY")?;
             init_notice("Using OpenAI API key as the initial provider (use /model to switch)");
             select_initial_model_provider("openai");
-            Arc::new(provider::MultiProvider::with_preference_fast(true))
+            Arc::new(multi(true)?)
         }
         ProviderChoice::Cursor => {
             disable_subscription_runtime_mode();
@@ -88,7 +105,7 @@ pub(super) async fn init_provider_with_model_policy(
             ensure_copilot_auth_allowed_for_explicit_choice()?;
             init_notice("Using GitHub Copilot API as the initial provider (use /model to switch)");
             select_initial_model_provider("copilot");
-            Arc::new(provider::MultiProvider::new_fast())
+            Arc::new(multi(false)?)
         }
         ProviderChoice::Gemini => {
             disable_subscription_runtime_mode();
@@ -119,25 +136,25 @@ pub(super) async fn init_provider_with_model_policy(
             ensure_external_api_key_auth_allowed_for_explicit_choice("OPENROUTER_API_KEY")?;
             init_notice("Using OpenRouter as the initial provider (use /model to switch)");
             select_initial_model_provider("openrouter");
-            Arc::new(provider::MultiProvider::new_fast())
+            Arc::new(multi(false)?)
         }
         ProviderChoice::Bedrock => {
             disable_subscription_runtime_mode();
             init_notice("Using AWS Bedrock as the initial provider (use /model to switch)");
             select_initial_model_provider("bedrock");
-            Arc::new(provider::MultiProvider::new_fast())
+            Arc::new(multi(false)?)
         }
         ProviderChoice::Azure => {
             disable_subscription_runtime_mode();
             let model = crate::provider::activation::apply_azure_openai_runtime()?;
             init_notice("Using Azure OpenAI as the initial provider (use /model to switch)");
-            let multi = provider::MultiProvider::new_fast();
-            if let Some(model) = model {
-                if let Err(error) = multi.set_model(&model) {
-                    crate::logging::warn(&format!(
-                        "Could not select the default Azure model: {error}"
-                    ));
-                }
+            let multi = multi(false)?;
+            if let Some(model) = model
+                && let Err(error) = multi.set_model(&model)
+            {
+                crate::logging::warn(&format!(
+                    "Could not select the default Azure model: {error}"
+                ));
             }
             Arc::new(multi)
         }
@@ -202,7 +219,14 @@ pub(super) async fn init_provider_with_model_policy(
                 "Gmail credentials can be configured with `jcode login google`; the gmail tool is enabled by default in the full tool profile.",
             );
             clear_initial_model_provider();
-            Arc::new(provider::MultiProvider::new_fast())
+            Arc::new(multi(false)?)
+        }
+        ProviderChoice::Auto if !pins.is_empty() => {
+            disable_subscription_runtime_mode_preserving_active_provider_profile();
+            clear_initial_model_provider();
+            let provider = multi(false)?;
+            crate::env::set_var("JCODE_ACTIVE_PROVIDER", provider.name().to_lowercase());
+            Arc::new(provider)
         }
         ProviderChoice::Auto => {
             disable_subscription_runtime_mode_preserving_active_provider_profile();
@@ -398,7 +422,15 @@ pub(super) async fn init_provider_with_model_policy(
     }
 
     if let Some(model_name) = model {
-        if let Err(e) = provider.set_model(model_name) {
+        let selected = match provider::account_routes::startup_model_route(
+            provider.as_ref(),
+            model_name,
+            &pins,
+        )? {
+            Some((route, pin)) => provider.set_account_route(&route, &pin),
+            None => provider.set_model(model_name),
+        };
+        if let Err(e) = selected {
             if strict_model {
                 anyhow::bail!("Failed to select model '{model_name}': {e}");
             }
@@ -411,5 +443,10 @@ pub(super) async fn init_provider_with_model_policy(
         }
     }
 
+    if let Some(kind) = crate::provider::AccountProviderKind::from_key(provider.name())
+        && let Some(pin) = pins.get(kind.key())
+    {
+        provider.set_account_pin(kind, Some(pin.clone()))?;
+    }
     Ok(provider)
 }

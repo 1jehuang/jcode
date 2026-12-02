@@ -39,26 +39,64 @@ impl Agent {
     pub fn apply_startup_account_pins(
         &mut self,
         requested: &std::collections::BTreeMap<String, jcode_provider_core::AccountPin>,
+        model: Option<&str>,
     ) -> Result<()> {
         use jcode_provider_core::AccountProviderKind as Kind;
-        let selected = crate::auth::account_selectors::normalize(requested)?;
+        let mut selected = crate::auth::account_selectors::normalize(requested)?;
         if selected.is_empty() {
             return Ok(());
         }
-        let active = Kind::from_key(self.provider.name());
-        let current = self.provider.oauth_account_pin();
+        let previous_model = self.provider.model();
+        let previous_api =
+            self.provider.credential_mode() == jcode_provider_core::CredentialMode::ApiKey;
+        let previous_pins: std::collections::BTreeMap<_, _> = Kind::ALL
+            .into_iter()
+            .map(|kind| (kind.key(), self.provider.account_pin(kind)))
+            .collect();
+        let mut route = if let Some(model) = model {
+            let model = crate::auth::account_selectors::capture_model(model, &selected)?;
+            match crate::provider::account_routes::startup_model_route(
+                self.provider.as_ref(),
+                &model,
+                &selected,
+            )? {
+                Some((route, pin)) => {
+                    selected.insert(route.provider_label.clone(), pin);
+                    Some(route)
+                }
+                None => {
+                    self.set_model(&model)?;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let active = route
+            .as_ref()
+            .and_then(|route| {
+                crate::provider::account_routes::oauth_account_family(&route.api_method)
+            })
+            .or_else(|| Kind::from_key(self.provider.name()));
         let chosen = active.and_then(|kind| selected.get(kind.key()));
         let same = chosen.is_none_or(|pin| {
-            current.as_ref().is_some_and(|current| {
-                current == pin || (pin.record_id.is_some() && current.record_id == pin.record_id)
-            })
+            active
+                .and_then(|kind| previous_pins[kind.key()].as_ref())
+                .is_some_and(|current| {
+                    current == pin
+                        || (pin.record_id.is_some() && current.record_id == pin.record_id)
+                })
         });
-        let api = self.provider.credential_mode() == jcode_provider_core::CredentialMode::ApiKey;
-        let route = chosen.filter(|_| !api).and_then(|pin| {
-            let kind = active?;
+        let api = route.is_none()
+            && self.provider.credential_mode() == jcode_provider_core::CredentialMode::ApiKey;
+        if route.is_none()
+            && model.is_none()
+            && !api
+            && let (Some(kind), Some(pin)) = (active, chosen)
+        {
             let method = format!("{}-oauth@{}", kind.key(), pin.label);
-            (!same || self.session.route_api_method.as_deref() != Some(method.as_str())).then(
-                || crate::provider::RouteSelection {
+            if !same || self.session.route_api_method.as_deref() != Some(method.as_str()) {
+                route = Some(crate::provider::RouteSelection {
                     model: self.provider.model(),
                     api_method: method,
                     runtime_key: match kind {
@@ -67,13 +105,15 @@ impl Agent {
                     },
                     provider_label: self.provider.name().into(),
                     detail: String::new(),
-                },
-            )
-        });
+                });
+            }
+        }
         if let (Some(route), Some(pin)) = (&route, chosen) {
             self.provider.set_account_route(route, pin)?;
-        } else if !same && let Some(kind) = active {
-            self.provider.set_account_pin(kind, chosen.cloned())?;
+        } else if let (Some(kind), Some(pin)) = (active, chosen)
+            && self.provider.account_pin(kind).as_ref() != Some(pin)
+        {
+            self.provider.set_account_pin(kind, Some(pin.clone()))?;
         }
         let mut merged = self.session.account_pins.clone();
         merged.extend(selected);
@@ -85,7 +125,9 @@ impl Agent {
             &self.session,
             active,
         );
-        if !same && !api {
+        if (!same && !api)
+            || (route.is_some() && (previous_api || previous_model != self.provider.model()))
+        {
             self.reset_provider_session();
         }
         if let Some(route) = &route {
@@ -100,9 +142,10 @@ impl Agent {
                     self.provider.model(),
                 ));
             self.refresh_compaction_budget();
-            self.persist_session_best_effort("startup account selection");
         }
-        Ok(())
+        self.session
+            .save_prepared()
+            .map_err(|error| anyhow::anyhow!("Cannot save startup account selection: {error:#}"))
     }
 
     pub fn available_models(&self) -> Vec<&'static str> {

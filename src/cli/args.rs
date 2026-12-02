@@ -207,6 +207,10 @@ pub(crate) enum Command {
 
     /// Run a single message and exit
     Run {
+        /// Pin this run to a saved Claude or OpenAI label or email. Repeat once per provider.
+        #[arg(long = "account", id = "run_accounts", value_name = "LABEL_OR_EMAIL")]
+        accounts: Vec<String>,
+
         /// Emit a machine-readable JSON result instead of streaming text
         #[arg(long, conflicts_with = "ndjson")]
         json: bool,

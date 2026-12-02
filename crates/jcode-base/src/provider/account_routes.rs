@@ -1,6 +1,67 @@
 use crate::{provider::Provider, session::Session};
 use anyhow::{Context, Result};
 
+/// Select a native startup model with captured identity, never a label lookup after a wait.
+pub fn startup_model_route(
+    provider: &dyn Provider,
+    model: &str,
+    pins: &std::collections::BTreeMap<String, jcode_provider_core::AccountPin>,
+) -> Result<Option<(super::RouteSelection, jcode_provider_core::AccountPin)>> {
+    use jcode_provider_core::{AccountProviderKind as Kind, AuthMode, CredentialMode};
+    let model = model.trim();
+    let explicit = super::explicit_model_provider_prefix(model);
+    let (kind, model_id, mode) = if let Some((target, prefix, bare)) = explicit {
+        let Some(native) = jcode_provider_core::DualAuthProvider::from_active_provider(target)
+        else {
+            return Ok(None);
+        };
+        let kind = Kind::from_key(native.bare_model_prefix()).context("Unknown native provider")?;
+        let mode = jcode_provider_core::AuthRoute::parse_explicit_credential_prefix(prefix)
+            .map(|route| route.mode);
+        (Some(kind), bare, mode)
+    } else if model.contains(':') || model.contains('@') {
+        return Ok(None);
+    } else {
+        (
+            match super::models::provider_for_model(model) {
+                Some(family) => Kind::from_key(family),
+                None => Kind::from_key(provider.name()),
+            },
+            model,
+            None,
+        )
+    };
+    let Some(kind) = kind else { return Ok(None) };
+    let Some(pin) = pins.get(kind.key()) else {
+        return Ok(None);
+    };
+    if mode == Some(AuthMode::ApiKey)
+        || (mode.is_none()
+            && kind.matches_provider(provider.name())
+            && provider.credential_mode() == CredentialMode::ApiKey)
+    {
+        return Ok(None);
+    }
+    anyhow::ensure!(!model_id.trim().is_empty(), "Model cannot be empty");
+    let pin = match kind {
+        Kind::Claude => crate::auth::account_pins::normalize_claude_pin(pin)?,
+        Kind::OpenAi => crate::auth::account_pins::normalize_openai_pin(pin)?,
+    };
+    Ok(Some((
+        super::RouteSelection {
+            model: model_id.into(),
+            api_method: format!("{}-oauth@{}", kind.key(), pin.label),
+            runtime_key: match kind {
+                Kind::Claude => jcode_provider_core::RuntimeKey::ClaudeOAuth,
+                Kind::OpenAi => jcode_provider_core::RuntimeKey::OpenAIOAuth,
+            },
+            provider_label: kind.key().into(),
+            detail: String::new(),
+        },
+        pin,
+    )))
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AccountWindowState {
     pub pin: Option<jcode_provider_core::AccountPin>,

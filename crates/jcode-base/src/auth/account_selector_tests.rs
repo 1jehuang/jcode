@@ -118,3 +118,49 @@ fn selector_store_errors_are_not_treated_as_no_matching_accounts() {
     let error = resolve(&[selected]).unwrap_err();
     assert!(format!("{error:#}").contains("Cannot read saved OpenAI accounts"));
 }
+
+#[test]
+fn qualified_model_capture_rejects_conflicting_flags_and_retains_identity_across_rename() {
+    let _home = Home::new();
+    for kind in Kind::ALL {
+        let (selected, other) = match kind {
+            Kind::Claude => (
+                claude_account("model-selected", "selected@example.test"),
+                claude_account("model-other", "other@example.test"),
+            ),
+            Kind::OpenAi => (
+                openai_account("model-selected", "selected"),
+                openai_account("model-other", "other"),
+            ),
+        };
+        let pins = resolve(&[selected.clone()]).unwrap();
+        let captured = capture_model(
+            &format!("{}-oauth@{selected}:future-model", kind.key()),
+            &pins,
+        )
+        .unwrap();
+        assert_eq!(captured, format!("{}-oauth:future-model", kind.key()));
+        assert!(
+            capture_model(&format!("{}-oauth@{other}:future-model", kind.key()), &pins).is_err()
+        );
+        match kind {
+            Kind::Claude => {
+                claude::rename_account(&selected, "model-renamed").unwrap();
+                claude_account(&selected, "replacement@example.test");
+            }
+            Kind::OpenAi => {
+                codex::rename_account(&selected, "model-renamed").unwrap();
+                openai_account(&selected, "replacement");
+            }
+        }
+        assert_eq!(normalize(&pins).unwrap()[kind.key()].label, "model-renamed");
+        assert!(!captured.contains('@'));
+        assert!(
+            capture_model(
+                &format!("{}-oauth@{selected}:future-model", kind.key()),
+                &pins
+            )
+            .is_err()
+        );
+    }
+}
