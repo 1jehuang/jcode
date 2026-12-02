@@ -781,8 +781,7 @@ impl McpManagementTool {
                 )
             })?;
         validate_remote_url(url)?;
-        // A configured server name selects that server's own credentials. A raw
-        // URL addresses the shared entry older versions stored under it.
+        // A configured server uses its own credentials; a raw URL, the legacy shared entry.
         let target = match params.server.as_deref().filter(|_| configured.is_some()) {
             Some(name) => crate::mcp::oauth::Target::server(name, url),
             None => crate::mcp::oauth::Target::url(url),
