@@ -83,9 +83,15 @@ impl TelemetryCategory {
     }
 
     fn account_opt_in_marker() -> Option<std::path::PathBuf> {
-        storage::jcode_dir()
-            .ok()
-            .map(|d| d.join("telemetry_share_accounts_v1"))
+        match storage::jcode_dir() {
+            Ok(dir) => Some(dir.join("telemetry_share_accounts_v1")),
+            Err(error) => {
+                logging::debug(&format!(
+                    "cannot resolve account telemetry consent marker: {error}"
+                ));
+                None
+            }
+        }
     }
 
     fn opt_out_marker(self) -> Option<std::path::PathBuf> {
