@@ -162,3 +162,97 @@ pub(super) async fn spawn_account_switch_refresh(
         );
     });
 }
+
+pub(in crate::server) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
+    let provider = agent.provider_handle();
+    let name = provider.name().to_ascii_lowercase();
+    let name = match name.as_str() {
+        "anthropic" | "claude" => "claude",
+        "openai" => "openai",
+        "copilot" | "gemini" | "cursor" | "antigravity" | "bedrock" | "openrouter" => name.as_str(),
+        _ => return false,
+    };
+    let key = match (name, provider.active_resolved_credential()) {
+        ("claude" | "openai", Some(jcode_provider_core::ResolvedCredential::Oauth)) => {
+            let label = if let Some(pin) = provider.oauth_account_pin() {
+                let resolved = if name == "openai" {
+                    crate::auth::account_pins::resolve_openai(&pin)
+                } else {
+                    crate::auth::account_pins::resolve_claude(&pin)
+                };
+                match resolved {
+                    Ok(label) => Some(label),
+                    Err(error) => {
+                        crate::logging::debug(&format!(
+                            "Auto-switch source identity is unavailable: {error:#}"
+                        ));
+                        None
+                    }
+                }
+            } else {
+                provider.serving_oauth_account_label().or_else(|| {
+                    // A default follower may be using an approved external grant.
+                    if provider.oauth_account_scope() != jcode_provider_core::AccountScope::Legacy {
+                        return None;
+                    }
+                    if name == "openai" {
+                        crate::auth::codex::active_account_label()
+                    } else {
+                        crate::auth::claude::active_account_label()
+                    }
+                })
+            };
+            let Some(label) = label else {
+                return false;
+            };
+            let exists = if name == "openai" {
+                crate::auth::codex::list_accounts()
+                    .unwrap_or_else(|error| {
+                        crate::logging::warn(&format!(
+                            "Failed to inspect OpenAI accounts for pool routing: {error}"
+                        ));
+                        Vec::new()
+                    })
+                    .iter()
+                    .any(|account| account.label == label)
+            } else {
+                crate::auth::claude::list_accounts()
+                    .unwrap_or_else(|error| {
+                        crate::logging::warn(&format!(
+                            "Failed to inspect Claude accounts for pool routing: {error}"
+                        ));
+                        Vec::new()
+                    })
+                    .iter()
+                    .any(|account| account.label == label)
+            };
+            if !exists {
+                return false;
+            }
+            crate::auth::account_pool::account_key(name, Some(&label))
+        }
+        ("claude", Some(jcode_provider_core::ResolvedCredential::ApiKey)) => {
+            "anthropic-api".to_string()
+        }
+        ("openai", Some(jcode_provider_core::ResolvedCredential::ApiKey)) => {
+            "openai-api".to_string()
+        }
+        ("claude" | "openai", _) => return false,
+        _ => name.to_string(),
+    };
+    let api_key = key.ends_with("-api")
+        || provider.active_resolved_credential()
+            == Some(jcode_provider_core::ResolvedCredential::ApiKey)
+        || crate::provider_catalog::login_providers()
+            .iter()
+            .any(|login| {
+                login.id == key
+                    && login.auth_kind == crate::provider_catalog::LoginProviderAuthKind::ApiKey
+            });
+    let pool = crate::auth::account_pool::AccountPool::load();
+    !pool.excluded.contains(&key)
+        && pool.is_member(
+            &key,
+            crate::auth::account_pool::default_member(&key, api_key),
+        )
+}

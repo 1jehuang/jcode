@@ -285,80 +285,6 @@ fn apply_set_model(
     send_model_changed_result(id, result, current, agent, client_event_tx);
 }
 
-pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
-    let provider = agent.provider_handle();
-    let name = provider.name().to_ascii_lowercase();
-    let name = match name.as_str() {
-        "anthropic" | "claude" => "claude",
-        "openai" => "openai",
-        "copilot" | "gemini" | "cursor" | "antigravity" | "bedrock" | "openrouter" => name.as_str(),
-        _ => return false,
-    };
-    let key = match (name, provider.active_resolved_credential()) {
-        ("claude" | "openai", Some(jcode_provider_core::ResolvedCredential::Oauth)) => {
-            // Unpinned sessions run on the global active login, which is
-            // exactly the account the router just proposed leaving.
-            let Some(label) = provider.oauth_account_label().or_else(|| {
-                if name == "openai" {
-                    crate::auth::codex::active_account_label()
-                } else {
-                    crate::auth::claude::active_account_label()
-                }
-            }) else {
-                return false;
-            };
-            let exists = if name == "openai" {
-                crate::auth::codex::list_accounts()
-                    .unwrap_or_else(|error| {
-                        crate::logging::warn(&format!(
-                            "Failed to inspect OpenAI accounts for pool routing: {error}"
-                        ));
-                        Vec::new()
-                    })
-                    .iter()
-                    .any(|account| account.label == label)
-            } else {
-                crate::auth::claude::list_accounts()
-                    .unwrap_or_else(|error| {
-                        crate::logging::warn(&format!(
-                            "Failed to inspect Claude accounts for pool routing: {error}"
-                        ));
-                        Vec::new()
-                    })
-                    .iter()
-                    .any(|account| account.label == label)
-            };
-            if !exists {
-                return false;
-            }
-            crate::auth::account_pool::account_key(name, Some(&label))
-        }
-        ("claude", Some(jcode_provider_core::ResolvedCredential::ApiKey)) => {
-            "anthropic-api".to_string()
-        }
-        ("openai", Some(jcode_provider_core::ResolvedCredential::ApiKey)) => {
-            "openai-api".to_string()
-        }
-        ("claude" | "openai", _) => return false,
-        _ => name.to_string(),
-    };
-    let api_key = key.ends_with("-api")
-        || provider.active_resolved_credential()
-            == Some(jcode_provider_core::ResolvedCredential::ApiKey)
-        || crate::provider_catalog::login_providers()
-            .iter()
-            .any(|login| {
-                login.id == key
-                    && login.auth_kind == crate::provider_catalog::LoginProviderAuthKind::ApiKey
-            });
-    let pool = crate::auth::account_pool::AccountPool::load();
-    !pool.excluded.contains(&key)
-        && pool.is_member(
-            &key,
-            crate::auth::account_pool::default_member(&key, api_key),
-        )
-}
-
 pub(super) async fn handle_set_model(
     id: u64,
     model: String,
@@ -1166,6 +1092,7 @@ pub(super) async fn handle_invalidate_anthropic_usage(
 
 #[path = "account_switch.rs"]
 mod account_switch;
+pub(super) use account_switch::automatic_failover_source_is_pool_member;
 use account_switch::spawn_account_switch_refresh;
 #[cfg(test)]
 use account_switch::{account_switch_selection, apply_account_switch};

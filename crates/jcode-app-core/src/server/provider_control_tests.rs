@@ -1184,3 +1184,6 @@ async fn notify_auth_changed_switches_only_current_session_model() {
 
 #[path = "provider_control_tests/model_catalog.rs"]
 mod model_catalog;
+
+#[path = "provider_control_tests/captured_identity.rs"]
+mod captured_identity;
