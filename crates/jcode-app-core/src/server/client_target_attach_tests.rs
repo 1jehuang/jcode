@@ -274,3 +274,67 @@ async fn target_subscribe_preserves_explicit_directory_and_its_validation() {
     .unwrap();
     assert!(initial_subscribe_working_dir(&request).is_err());
 }
+
+#[tokio::test]
+async fn target_subscribe_reattaches_unpersisted_empty_session_after_server_reload() {
+    let _lock = crate::storage::lock_test_env();
+    let _home = Home::new();
+
+    let mut agent = Agent::new(Arc::new(NoRequests), Registry::empty());
+    let session_id = agent.session_id().to_string();
+    agent.set_working_dir("/workspace/jcode-desktop");
+    assert!(!crate::session::session_exists(&session_id));
+
+    let pre_reload_sessions = Arc::new(crate::server::session_manager::SessionManager::new());
+    pre_reload_sessions
+        .write_for_test()
+        .await
+        .insert(session_id.clone(), Arc::new(Mutex::new(agent)));
+
+    let saved = super::super::reload::persist_unpersisted_live_sessions(
+        "reload-empty-session-test",
+        &pre_reload_sessions,
+    )
+    .await;
+    assert_eq!(saved, 1);
+    assert!(
+        !crate::session::session_exists(&session_id),
+        "reload handoff must not pollute sessions/ with empty files"
+    );
+    assert!(crate::session::has_reload_handoff(&session_id));
+
+    // Simulate the fresh daemon process after exec: sessions map is empty.
+    let post_reload_sessions = Arc::new(crate::server::session_manager::SessionManager::new());
+    let mut request = subscribe(&session_id);
+    resolve_target_subscribe_working_dir(
+        &mut request,
+        &post_reload_sessions,
+        &Arc::new(RwLock::new(HashMap::new())),
+    )
+    .await
+    .expect("reattaching empty session after reload must succeed");
+    assert_eq!(
+        initial_subscribe_working_dir(&request).unwrap(),
+        "/workspace/jcode-desktop"
+    );
+
+    let mut restored = Agent::new(Arc::new(NoRequests), Registry::empty());
+    let previous_status = restored
+        .restore_session_deferring_save(&session_id, Some("/workspace/jcode-desktop"))
+        .expect("restore from reload handoff");
+    assert_eq!(restored.session_id(), session_id);
+    assert_eq!(restored.working_dir(), Some("/workspace/jcode-desktop"));
+    assert!(
+        !super::super::client_session::restored_session_was_interrupted(
+            &session_id,
+            &previous_status,
+            &restored,
+        ),
+        "empty session with only hidden session context must not be marked interrupted"
+    );
+    restored.persist_restored_session();
+    assert!(
+        !crate::session::session_exists(&session_id),
+        "reattaching empty session must stay memory-only until a real message is added"
+    );
+}
