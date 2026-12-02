@@ -590,6 +590,11 @@ fn restore_with_commit(
             // Persist the live metadata in the transaction too, so recovery and
             // subsequent conflict checks know what the legacy restore retained.
             after.metadata = actual.metadata.clone();
+            ensure!(
+                after.metadata.is_some(),
+                "Original access metadata is unavailable for {}",
+                path.display()
+            );
         }
         changes.push(Change {
             path: path.clone(),

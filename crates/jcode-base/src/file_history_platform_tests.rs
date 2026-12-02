@@ -178,30 +178,32 @@ fn macos_edit_and_rewind_preserve_the_file_acl() {
 #[test]
 fn legacy_deleted_file_without_access_metadata_is_not_recreated() {
     let _env = crate::storage::lock_test_env();
-    let (_home, work) = fixture();
-    let path = fs::canonicalize(work.path()).unwrap().join("private");
-    fs::write(&path, b"private before").unwrap();
-    let cp = checkpoint("missing-access", 0, "change private file").unwrap();
-    mutate("missing-access", &path, None).unwrap();
-    let dir = directory("missing-access").unwrap();
-    let mut history = load(&dir).unwrap();
-    history.checkpoints[0]
-        .before
-        .get_mut(&path)
-        .unwrap()
-        .metadata = None;
-    save(&dir, &history).unwrap();
-    let error = restore("missing-access", &cp.id).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("Original access metadata is unavailable"),
-        "{error:#}"
-    );
-    assert!(
-        !path.exists(),
-        "unknown access rules must not expose restored contents"
-    );
+    for missing_mode in [false, true] {
+        let (_home, work) = fixture();
+        let path = fs::canonicalize(work.path()).unwrap().join("private");
+        fs::write(&path, b"private before").unwrap();
+        let cp = checkpoint("missing-access", 0, "change private file").unwrap();
+        mutate("missing-access", &path, None).unwrap();
+        let dir = directory("missing-access").unwrap();
+        let mut history = load(&dir).unwrap();
+        let original = history.checkpoints[0].before.get_mut(&path).unwrap();
+        original.metadata = None;
+        if missing_mode {
+            original.mode = None;
+        }
+        save(&dir, &history).unwrap();
+        let error = restore("missing-access", &cp.id).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Original access metadata is unavailable"),
+            "missing_mode={missing_mode}: {error:#}"
+        );
+        assert!(
+            !path.exists(),
+            "unknown access rules must not expose restored contents"
+        );
+    }
 }
 
 #[tokio::test]
