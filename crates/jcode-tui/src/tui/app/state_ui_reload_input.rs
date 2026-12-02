@@ -4,6 +4,25 @@ use super::*;
 
 impl App {
     pub(in super::super) fn save_input_for_reload(&self, session_id: &str) {
+        let (input, cursor, images, markers, pastes) =
+            if let Some(search) = &self.prompt_history_search {
+                let (text, cursor, images, markers, pastes) = &search.original_draft;
+                (
+                    text.as_str(),
+                    *cursor,
+                    images.as_slice(),
+                    markers,
+                    pastes.as_slice(),
+                )
+            } else {
+                (
+                    self.input.as_str(),
+                    self.cursor_pos,
+                    self.pending_images.as_slice(),
+                    &self.input_image_markers,
+                    self.pasted_contents.as_slice(),
+                )
+            };
         let resume_prompt = self.rate_limit_pending_message.as_ref().filter(|pending| {
             !pending.auto_retry
                 && !pending.is_system
@@ -20,8 +39,8 @@ impl App {
                 && self.rate_limit_reset.is_none()
                 && (!pending.content.trim().is_empty() || pending.system_reminder.is_some())
         });
-        if self.input.is_empty()
-            && self.pending_images.is_empty()
+        if input.is_empty()
+            && images.is_empty()
             && self.queued_messages.is_empty()
             && self.queued_commands.is_empty()
             && self.hidden_queued_system_messages.is_empty()
@@ -126,14 +145,14 @@ impl App {
                 .map(|(_, content)| content.clone())
                 .collect::<Vec<_>>();
             let data = serde_json::json!({
-                "cursor": resume_input.map(|input| input.len()).unwrap_or(self.cursor_pos),
-                "input": resume_input.unwrap_or(self.input.as_str()),
-                "pending_images": resume_images.unwrap_or(self.pending_images.as_slice()).iter().map(|(media_type, data)| serde_json::json!({
+                "cursor": resume_input.map(|input| input.len()).unwrap_or(cursor),
+                "input": resume_input.unwrap_or(input),
+                "pending_images": resume_images.unwrap_or(images).iter().map(|(media_type, data)| serde_json::json!({
                     "media_type": media_type,
                     "data": data,
                 })).collect::<Vec<_>>(),
-                "pasted_contents": if let Some(draft) = resume_draft { draft.pasted_contents.clone() } else if resume_prompt.is_some() { Vec::new() } else { self.pasted_contents.clone() },
-                "image_markers": if let Some(draft) = resume_draft { draft.image_markers.clone() } else if resume_prompt.is_some() { super::input_images::InputImageMarkers::default() } else { self.input_image_markers.clone() },
+                "pasted_contents": if let Some(draft) = resume_draft { draft.pasted_contents.clone() } else if resume_prompt.is_some() { Vec::new() } else { pastes.to_vec() },
+                "image_markers": if let Some(draft) = resume_draft { draft.image_markers.clone() } else if resume_prompt.is_some() { super::input_images::InputImageMarkers::default() } else { markers.clone() },
                 "submit_on_restore": resume_prompt.is_some(),
                 "queued_messages": queued_messages,
                 "queued_images": inflight_continuation.into_iter().flat_map(|p| p.images.iter()).chain(self.queued_images.iter()).collect::<Vec<_>>(),
