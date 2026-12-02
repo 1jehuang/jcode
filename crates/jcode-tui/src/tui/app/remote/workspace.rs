@@ -104,7 +104,7 @@ pub(super) async fn handle_workspace_command(
             app.set_status_notice("Workspace add queued");
         } else {
             begin_remote_split_launch(app, "Workspace");
-            remote.split().await?;
+            remote.split(None).await?;
         }
         return Ok(true);
     }

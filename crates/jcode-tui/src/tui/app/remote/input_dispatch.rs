@@ -426,7 +426,7 @@ pub(in crate::tui::app) async fn route_prepared_input_to_new_remote_session(
     app.pending_split_request = false;
     if app.is_processing {
         app.set_status_notice("Prompt launching in new session");
-        if let Err(error) = remote.split().await {
+        if let Err(error) = remote.split(None).await {
             let pending = app
                 .pending_split_prompt
                 .take()
@@ -447,7 +447,7 @@ pub(in crate::tui::app) async fn route_prepared_input_to_new_remote_session(
     }
 
     begin_remote_split_launch(app, "Prompt");
-    if let Err(error) = remote.split().await {
+    if let Err(error) = remote.split(None).await {
         finish_remote_split_launch(app);
         let pending = app
             .pending_split_prompt

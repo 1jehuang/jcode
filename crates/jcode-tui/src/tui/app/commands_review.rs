@@ -901,13 +901,12 @@ pub(super) fn queue_review_spawn_remote(
     label: &str,
     parent_session_id: String,
     startup_message: String,
-    model_override: Option<String>,
-    provider_key_override: Option<String>,
 ) {
     app.pending_split_parent_session_id = Some(parent_session_id);
     app.pending_split_startup_message = Some(startup_message);
-    app.pending_split_model_override = model_override;
-    app.pending_split_provider_key_override = provider_key_override;
+    // The daemon selects the model and credentials for this role.
+    app.pending_split_model_override = None;
+    app.pending_split_provider_key_override = None;
     app.pending_split_label = Some(label.to_string());
     app.pending_split_started_at = Some(Instant::now());
     app.pending_split_request = true;
@@ -928,8 +927,6 @@ pub(super) fn queue_autojudge_remote(app: &mut App) {
         "Autojudge",
         parent_session_id.clone(),
         build_autojudge_startup_message(&parent_session_id),
-        current_autojudge_model_override(app),
-        None,
     );
 }
 

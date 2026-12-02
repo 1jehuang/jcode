@@ -882,15 +882,13 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
                 "Autoreview",
                 parent_session_id.clone(),
                 app_mod::commands::build_autoreview_startup_message(&parent_session_id),
-                app_mod::commands::current_autoreview_model_override(app),
-                None,
             );
             if app.is_processing {
                 app.set_status_notice("Autoreview queued");
             } else {
                 app.pending_split_request = false;
                 begin_remote_split_launch(app, "Autoreview");
-                if let Err(error) = remote.split().await {
+                if let Err(error) = remote.split(Some("autoreview")).await {
                     finish_remote_split_launch(app);
                     app.pending_split_startup_message = None;
                     app.pending_split_parent_session_id = None;
@@ -939,15 +937,13 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
                 "Autojudge",
                 parent_session_id.clone(),
                 app_mod::commands::build_autojudge_startup_message(&parent_session_id),
-                app_mod::commands::current_autojudge_model_override(app),
-                None,
             );
             if app.is_processing {
                 app.set_status_notice("Autojudge queued");
             } else {
                 app.pending_split_request = false;
                 begin_remote_split_launch(app, "Autojudge");
-                if let Err(error) = remote.split().await {
+                if let Err(error) = remote.split(Some("autojudge")).await {
                     finish_remote_split_launch(app);
                     app.pending_split_startup_message = None;
                     app.pending_split_parent_session_id = None;
@@ -966,23 +962,19 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
         }
 
         if trimmed == "/review" {
-            let (model_override, provider_key_override) =
-                app_mod::commands::current_review_model_override(app);
             let parent_session_id = app_mod::commands::current_feedback_target_session_id(app);
             app_mod::commands::queue_review_spawn_remote(
                 app,
                 "Review",
                 parent_session_id.clone(),
                 app_mod::commands::build_review_startup_message(&parent_session_id),
-                model_override,
-                provider_key_override,
             );
             if app.is_processing {
                 app.set_status_notice("Review queued");
             } else {
                 app.pending_split_request = false;
                 begin_remote_split_launch(app, "Review");
-                if let Err(error) = remote.split().await {
+                if let Err(error) = remote.split(Some("review")).await {
                     finish_remote_split_launch(app);
                     app.pending_split_startup_message = None;
                     app.pending_split_parent_session_id = None;
@@ -1001,23 +993,19 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
         }
 
         if trimmed == "/judge" {
-            let (model_override, provider_key_override) =
-                app_mod::commands::current_judge_model_override(app);
             let parent_session_id = app_mod::commands::current_feedback_target_session_id(app);
             app_mod::commands::queue_review_spawn_remote(
                 app,
                 "Judge",
                 parent_session_id.clone(),
                 app_mod::commands::build_judge_startup_message(&parent_session_id),
-                model_override,
-                provider_key_override,
             );
             if app.is_processing {
                 app.set_status_notice("Judge queued");
             } else {
                 app.pending_split_request = false;
                 begin_remote_split_launch(app, "Judge");
-                if let Err(error) = remote.split().await {
+                if let Err(error) = remote.split(Some("judge")).await {
                     finish_remote_split_launch(app);
                     app.pending_split_startup_message = None;
                     app.pending_split_parent_session_id = None;
@@ -1151,7 +1139,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
 
         if trimmed == "/fork" || trimmed == "/split" {
             app.push_display_message(DisplayMessage::system("Forking session...".to_string()));
-            remote.split().await?;
+            remote.split(None).await?;
             return Ok(());
         }
 
