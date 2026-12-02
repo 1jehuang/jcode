@@ -33,6 +33,10 @@ impl Provider for VerifiedRuntime {
     fn oauth_account_label(&self) -> Option<String> {
         self.0.oauth_account_label()
     }
+    fn oauth_account_pin(&self) -> Option<jcode_provider_core::AccountPin> {
+        self.oauth_account_label()
+            .map(|label| jcode_provider_core::AccountPin::new(label, None))
+    }
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self(StubExternalRuntime::anthropic()))
     }
@@ -43,7 +47,7 @@ impl Provider for VerifiedRuntime {
     ) -> Result<()> {
         let credentials = match self.oauth_account_label() {
             Some(label) => auth::claude::load_credentials_for_account(&label)?,
-            None => auth::claude::load_credentials()?,
+            None => auth::claude::load_default_credentials()?,
         };
         anyhow::ensure!(
             auth::claude_cli_completion::fingerprint(&credentials) == fingerprint,
@@ -113,7 +117,23 @@ fn verified_claude_routes_commit_only_matching_grants_and_default_route_clears_o
         let mut default = route.clone();
         default.api_method = "claude-oauth".into();
         provider.set_route_selection(&default).unwrap();
+        assert_eq!(provider.oauth_account_label(), Some(labels[1].clone()));
+        let previous_fingerprint = auth::claude_cli_completion::fingerprint(
+            &auth::claude::load_credentials_for_account(&labels[0]).unwrap(),
+        );
+        let held = provider.anthropic_provider().unwrap();
+        assert!(
+            provider
+                .set_route_selection_verified(&default, "wrong-grant")
+                .is_err()
+        );
+        assert!(Arc::ptr_eq(&provider.anthropic_provider().unwrap(), &held));
+        provider
+            .set_route_selection_verified(&default, &previous_fingerprint)
+            .unwrap();
         assert_eq!(provider.oauth_account_label(), None);
+        assert!(provider.oauth_account_pin().is_none());
+        assert_eq!(held.oauth_account_label(), Some(labels[1].clone()));
         assert_eq!(
             provider.anthropic_provider().unwrap().credential_mode(),
             CredentialMode::OAuth

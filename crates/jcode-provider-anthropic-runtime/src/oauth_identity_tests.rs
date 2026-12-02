@@ -1,5 +1,98 @@
 use super::*;
 
+#[test]
+fn staged_completed_login_follows_default_or_approved_source_without_mutating_old_pin() {
+    for external in [false, true] {
+        let env = TestEnv::new();
+        let previous = save("verify-old", "verify-old-token");
+        let selected = save("verify-new", "verify-new-token");
+        auth::claude::set_active_account(&previous).unwrap();
+        let provider = offline_provider();
+        provider.set_oauth_account(Some(&previous)).unwrap();
+        provider
+            .set_credential_mode(AnthropicCredentialMode::OAuth)
+            .unwrap();
+        let old_pin = provider.oauth_account_pin();
+        auth::claude::set_default_account(&selected).unwrap();
+        let path = env.sandbox.root().join("claude-config/.credentials.json");
+        if external {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                &path,
+                serde_json::json!({"claudeAiOauth": {
+                    "accessToken": "verify-external", "refreshToken": "verify-external-refresh",
+                    "expiresAt": i64::MAX, "scopes": ["user:inference"]
+                }})
+                .to_string(),
+            )
+            .unwrap();
+            jcode_base::config::Config::allow_external_auth_source_for_path(
+                auth::claude::CLAUDE_CODE_AUTH_SOURCE_ID,
+                &path,
+            )
+            .unwrap();
+        }
+        let source = auth::claude::load_default_credentials().unwrap();
+        assert_eq!(
+            source.access_token,
+            if external {
+                "verify-external"
+            } else {
+                "verify-new-token"
+            }
+        );
+        let fingerprint = auth::claude_cli_completion::fingerprint(&source);
+        let route = jcode_provider_core::RouteSelection {
+            model: "claude-sonnet-4-6".into(),
+            runtime_key: jcode_provider_core::RuntimeKey::ClaudeOAuth,
+            api_method: "claude-oauth".into(),
+            provider_label: "Claude".into(),
+            detail: String::new(),
+        };
+        assert!(
+            provider
+                .set_route_selection_verified(&route, &fingerprint)
+                .is_err()
+        );
+        let staged = provider.fork();
+        staged.set_oauth_account(None).unwrap();
+        staged
+            .set_route_selection_verified(&route, &fingerprint)
+            .unwrap();
+        assert_eq!(staged.model(), route.model);
+        assert_eq!(
+            staged.oauth_account_scope(),
+            jcode_provider_core::AccountScope::Default
+        );
+        assert!(staged.oauth_account_pin().is_none());
+        assert_eq!(provider.oauth_account_pin(), old_pin);
+        assert_eq!(
+            auth::claude::get_active_account_override(),
+            Some(previous.clone())
+        );
+        assert_eq!(
+            auth::claude::default_account_label().unwrap(),
+            Some(selected)
+        );
+        if external {
+            jcode_base::config::Config::revoke_external_auth_source_for_path(
+                auth::claude::CLAUDE_CODE_AUTH_SOURCE_ID,
+                &path,
+            )
+            .unwrap();
+        } else {
+            auth::claude::set_default_account(&previous).unwrap();
+        }
+        assert!(
+            staged
+                .set_route_selection_verified(&route, &fingerprint)
+                .is_err()
+        );
+        assert_eq!(staged.model(), route.model);
+        assert_eq!(provider.oauth_account_pin(), old_pin);
+    }
+}
+
 #[tokio::test]
 async fn identity_pin_survives_unknown_profile_refresh_relabel_and_fork() {
     let _env = TestEnv::new();
