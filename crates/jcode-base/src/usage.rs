@@ -310,7 +310,7 @@ where
     F: FnMut(ProviderUsageProgress) + Send,
 {
     accessors::current_anthropic_usage_key();
-    let anthropic_generation = credential_keys::anthropic_usage_generation();
+    let mut anthropic_generation = credential_keys::anthropic_usage_generation();
     let cache = PROVIDER_USAGE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
     let openai_generation = openai_usage_generation();
 
@@ -355,7 +355,7 @@ where
     }
 
     let mut tasks = tokio::task::JoinSet::<Option<ProviderUsage>>::new();
-    let (total, anthropic_key) =
+    let (mut total, mut anthropic_key) =
         enqueue_with_stable_anthropic_key(|| enqueue_provider_usage_tasks(&mut tasks));
 
     if total == 0 {
@@ -380,35 +380,62 @@ where
     }
 
     let mut completed = 0usize;
-    while let Some(joined) = tasks.join_next().await {
-        completed += 1;
+    for attempt in 0..2 {
+        while let Some(joined) = tasks.join_next().await {
+            completed += 1;
+            accessors::current_anthropic_usage_key();
+            let current = anthropic_generation == credential_keys::anthropic_usage_generation();
+            if !current {
+                results.retain(|report| !is_anthropic_oauth_report(report));
+            }
+            if let Ok(Some(report)) = joined
+                && (current || !is_anthropic_oauth_report(&report))
+            {
+                upsert_provider_usage(&mut results, report);
+            }
+
+            on_update(ProviderUsageProgress {
+                results: results.clone(),
+                completed,
+                total,
+                done: false,
+                from_cache: false,
+            });
+        }
+        sync_cached_usage_from_reports(
+            &results,
+            anthropic_key.as_deref(),
+            anthropic_generation,
+            openai_generation,
+        )
+        .await;
         accessors::current_anthropic_usage_key();
-        let current = anthropic_generation == credential_keys::anthropic_usage_generation();
-        if !current {
-            results.retain(|report| !is_anthropic_oauth_report(report));
+        let current = credential_keys::anthropic_usage_generation();
+        if anthropic_generation == current {
+            break;
         }
-        if let Ok(Some(report)) = joined
-            && (current || !is_anthropic_oauth_report(&report))
-        {
-            upsert_provider_usage(&mut results, report);
+        results.retain(|report| !is_anthropic_oauth_report(report));
+        if attempt == 1 {
+            upsert_provider_usage(
+                &mut results,
+                ProviderUsage {
+                    provider_name: "Anthropic".into(),
+                    error: Some(
+                        "Claude credentials changed again while fetching usage; retry /usage."
+                            .into(),
+                    ),
+                    ..Default::default()
+                },
+            );
+            break;
         }
-
-        on_update(ProviderUsageProgress {
-            results: results.clone(),
-            completed,
-            total,
-            done: false,
-            from_cache: false,
-        });
+        // A verified rotation changes token identity too; retry only Claude, once.
+        anthropic_generation = current;
+        let (added, key) =
+            enqueue_with_stable_anthropic_key(|| enqueue_anthropic_usage_tasks(&mut tasks));
+        total += added;
+        anthropic_key = key;
     }
-
-    sync_cached_usage_from_reports(
-        &results,
-        anthropic_key.as_deref(),
-        anthropic_generation,
-        openai_generation,
-    )
-    .await;
 
     if let Ok(mut map) = cache.lock()
         && openai_generation == openai_usage_generation()

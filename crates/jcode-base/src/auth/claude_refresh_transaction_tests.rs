@@ -464,3 +464,6 @@ fn verified_refresh_retains_quota_and_longest_polling_deadline_without_overwriti
     assert_eq!(entry["retry_not_before_ms"].as_i64(), Some(deadline));
     assert!((entry["last_good"]["five_hour"].as_f64().unwrap() - 0.2).abs() < 0.000001);
 }
+
+#[path = "claude_usage_rotation_tests.rs"]
+mod usage_rotation;
