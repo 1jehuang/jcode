@@ -387,3 +387,80 @@ async fn claude_refresh_cas_all_generic_external_sources_observe_approval_and_to
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[test]
+fn verified_refresh_retains_quota_and_longest_polling_deadline_without_overwriting_newer_data() {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let _global = EnvGuard::set(
+        "JCODE_GLOBAL_HOME",
+        Some(sandbox.root().join("global").as_os_str()),
+    );
+    let mut original = login("claude-otter", "quota-cas-original-refresh");
+    original.access = "quota-cas-original-access".into();
+    original.expires = i64::MAX;
+    let label = claude::upsert_account(original.clone()).unwrap();
+    let mut tokens = rotated();
+    tokens.access_token = "quota-cas-rotated-access".into();
+    tokens.refresh_token = "quota-cas-rotated-refresh".into();
+    tokens.expires_at = i64::MAX;
+    let headers = |ratio: &str| {
+        let reset = (chrono::Utc::now() + chrono::Duration::days(1))
+            .timestamp()
+            .to_string();
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (name, value) in [
+            ("anthropic-ratelimit-unified-5h-utilization", ratio),
+            ("anthropic-ratelimit-unified-7d-utilization", ratio),
+            ("anthropic-ratelimit-unified-5h-reset", reset.as_str()),
+            ("anthropic-ratelimit-unified-7d-reset", reset.as_str()),
+        ] {
+            headers.insert(name, value.parse().unwrap());
+        }
+        headers
+    };
+    crate::usage::record_anthropic_response_limits(&original.access, Some(&label), &headers("0.8"));
+    let path = sandbox.root().join("anthropic_usage_cache.json");
+    let mut stored: serde_json::Value = crate::storage::read_json(&path).unwrap();
+    let old_key = stored.as_object().unwrap().keys().next().unwrap().clone();
+    let deadline = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    stored[&old_key]["retry_not_before_ms"] = serde_json::json!(deadline);
+    crate::storage::write_json_secret(&path, &stored).unwrap();
+    crate::usage::record_anthropic_response_limits(&original.access, Some(&label), &headers("0.8"));
+    // Another process already observed newer quota with the rotated credential.
+    crate::usage::record_anthropic_response_limits(
+        &tokens.access_token,
+        Some(&label),
+        &headers("0.2"),
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime
+        .block_on(refresh_claude_tokens_with(
+            &original.refresh,
+            &label,
+            async { Ok(tokens.clone()) },
+        ))
+        .unwrap();
+    let snapshot = crate::usage::cached_account_usage_snapshot(
+        crate::usage::MultiAccountProviderKind::Anthropic,
+        &label,
+    )
+    .unwrap();
+    assert_eq!(snapshot.five_hour_ratio, Some(0.2));
+    let data = runtime
+        .block_on(crate::usage::fetch_usage_for_access_token(
+            &tokens.access_token,
+        ))
+        .unwrap();
+    assert!(
+        data.refresh_after.unwrap()
+            > std::time::Instant::now() + std::time::Duration::from_secs(3500)
+    );
+    let stored: serde_json::Value = crate::storage::read_json(&path).unwrap();
+    assert!(!stored.as_object().unwrap().contains_key(&old_key));
+    let entry = stored.as_object().unwrap().values().next().unwrap();
+    assert_eq!(entry["retry_not_before_ms"].as_i64(), Some(deadline));
+    assert!((entry["last_good"]["five_hour"].as_f64().unwrap() - 0.2).abs() < 0.000001);
+}

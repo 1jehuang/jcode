@@ -105,6 +105,9 @@ pub(in crate::auth) use refresh_cas::{capture_refresh_account, commit_captured_r
 /// Set the runtime override for the active account label.
 /// This allows `/account switch <label>` to take effect without rewriting the file.
 pub fn set_active_account_override(label: Option<String>) {
+    if get_active_account_override() != label {
+        crate::usage::observe_anthropic_usage_key(None);
+    }
     crate::auth::account_store::set_runtime_active_override(ACCOUNT_LABEL_PREFIX, label);
 }
 
@@ -317,12 +320,14 @@ pub fn load_auth_file() -> Result<JcodeAuthFile> {
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
     let path = jcode_path()?;
     if !path.exists() {
+        crate::usage::update_anthropic_usage_credentials(std::iter::empty(), None);
         return Ok(JcodeAuthFile::default());
     }
 
     crate::storage::harden_secret_file_permissions(&path);
 
     let mut auth: JcodeAuthFile = crate::storage::read_json(&path)
+        .inspect_err(|_| crate::usage::update_anthropic_usage_credentials(std::iter::empty(), None))
         .with_context(|| format!("Could not read jcode credentials from {:?}", path))?;
 
     if auth.anthropic_accounts.is_empty()
@@ -350,6 +355,17 @@ pub fn load_auth_file() -> Result<JcodeAuthFile> {
         save_auth_file(&auth)?;
     }
 
+    crate::usage::update_anthropic_usage_credentials(
+        auth.anthropic_accounts
+            .iter()
+            .map(|account| (account.label.as_str(), account.access.as_str())),
+        crate::auth::account_store::active_account_label(
+            get_active_account_override(),
+            auth.active_anthropic_account.clone(),
+            &auth.anthropic_accounts,
+            |account| account.label.as_str(),
+        ),
+    );
     Ok(auth)
 }
 
@@ -366,6 +382,18 @@ pub fn save_auth_file(auth: &JcodeAuthFile) -> Result<()> {
     };
 
     crate::storage::write_json_secret(&auth_path, &clean)?;
+    crate::usage::update_anthropic_usage_credentials(
+        clean
+            .anthropic_accounts
+            .iter()
+            .map(|account| (account.label.as_str(), account.access.as_str())),
+        crate::auth::account_store::active_account_label(
+            get_active_account_override(),
+            clean.active_anthropic_account.clone(),
+            &clean.anthropic_accounts,
+            |account| account.label.as_str(),
+        ),
+    );
     Ok(())
 }
 

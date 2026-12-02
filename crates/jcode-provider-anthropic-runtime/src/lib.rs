@@ -498,8 +498,7 @@ pub struct AnthropicProvider {
 
 impl AnthropicProvider {
     fn is_usage_exhausted() -> bool {
-        let usage = jcode_base::usage::get_sync();
-        usage.five_hour >= 0.99 && usage.seven_day >= 0.99
+        jcode_base::usage::active_claude_usage_exhausted_sync()
     }
 
     fn best_available_opus_model(exclude: &str) -> Option<String> {

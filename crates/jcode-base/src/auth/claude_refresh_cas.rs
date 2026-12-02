@@ -128,6 +128,7 @@ pub(super) fn commit_refresh_account(
         "Claude refresh login is ambiguous; refreshed tokens were not saved"
     );
     let label = account.label.clone();
+    let previous_access = account.access.clone();
     account.access = tokens.access_token.clone();
     account.refresh = tokens.refresh_token.clone();
     account.expires = tokens.expires_at;
@@ -135,6 +136,10 @@ pub(super) fn commit_refresh_account(
         account.scopes = tokens.scopes.clone();
     }
     save_auth_file(&auth)?;
+    crate::usage::carry_anthropic_usage_across_token_refresh(
+        &previous_access,
+        &tokens.access_token,
+    );
     crate::usage::invalidate_anthropic_usage_auth_failure(&label);
     Ok(())
 }
