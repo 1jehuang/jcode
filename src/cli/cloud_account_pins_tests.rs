@@ -115,7 +115,7 @@ fn cloud_fork_activation_rebinds_both_claimless_accounts_after_private_transfer(
         );
         child.inherit_provider_route(&parent);
         child.migration_epoch = 1;
-        child.save().unwrap();
+        child.save_prepared().unwrap();
         let manifest = manifest(&child, account_pin_proofs(&child).unwrap());
         select_home(&destination);
         import(&payloads);
@@ -325,7 +325,7 @@ fn inactive_missing_pin_does_not_block_api_return_export_or_rebinding() {
     assert!(account_pin_proofs(&sess).is_ok());
     rebind_account_pins(&mut sess, &[]).unwrap();
     assert_eq!(sess.account_pins, retained);
-    sess.save().unwrap();
+    sess.save_prepared().unwrap();
     storage::write_session_lease(&storage::SessionLease {
         session_id: sess.id.clone(),
         epoch: 1,
@@ -345,7 +345,7 @@ fn return_fixture(root: &Path, bad_proof: bool) -> (session::Session, Target, Pa
     let source = root.join("source");
     select_home(&source);
     let (mut local, departure) = source_accounts();
-    local.save().unwrap();
+    local.save_prepared().unwrap();
     let initial = account_pin_proofs(&local).unwrap();
     storage::write_json_secret(&baseline_path(&local.id).unwrap(), &initial).unwrap();
     storage::write_session_lease(&storage::SessionLease {

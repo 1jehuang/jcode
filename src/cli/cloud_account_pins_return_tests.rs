@@ -72,7 +72,7 @@ fn cloud_return_tracks_renamed_accounts_by_departure_record_identity() {
             )
             .unwrap();
             cloud.migration_epoch = 1;
-            cloud.save().unwrap();
+            cloud.save_prepared().unwrap();
             storage::write_session_lease(&storage::SessionLease {
                 session_id: cloud.id.clone(),
                 epoch: 1,
@@ -241,7 +241,7 @@ fn return_after_cloud_account_replacement(keep_local: bool) {
             cloud.route_api_method = Some(format!("{family}-oauth@{}", old.label));
             cloud.model = Some(format!("{family}-oauth@{}:fixture-model", old.label));
             cloud.migration_epoch = 1;
-            cloud.save().unwrap();
+            cloud.save_prepared().unwrap();
             storage::write_session_lease(&storage::SessionLease {
                 session_id: cloud.id.clone(),
                 epoch: 1,
