@@ -9,6 +9,9 @@ pub(super) async fn refresh_claude_pin_tokens_with(
     let source = crate::auth::claude_cli_completion::validation_source()?;
     if let Some(source) = &source {
         source.reload()?;
+        if source.saved_pin().is_some() {
+            source.bind_saved(pin)?;
+        }
     }
     let (label, expected) = claude_auth::capture_refresh_pin(pin, refresh_token)?;
     let tokens = request.await?;
