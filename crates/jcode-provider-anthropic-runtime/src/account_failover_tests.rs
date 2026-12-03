@@ -390,7 +390,12 @@ fn http_retry_decision_with_policy(
                 .set_model("openai-api:gpt-5.4")
                 .expect("construct configured exhaustion target runtime");
         }
-        router.set_model("claude:claude-sonnet-4-6").unwrap();
+        router
+            .set_model(&format!(
+                "claude-oauth@{}:claude-sonnet-4-6",
+                account_labels[0]
+            ))
+            .unwrap();
         if router_case.is_some_and(|case| case.exhaust_alternate) {
             assert!(
                 router.model_routes().iter().any(|route| route.available
