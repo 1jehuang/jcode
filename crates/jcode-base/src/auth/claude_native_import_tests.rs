@@ -136,6 +136,7 @@ fn native_snapshot_label_allocation_skips_live_labels_and_preserves_runtime_choi
         anthropic_accounts: vec![saved(&one), saved(&three), saved(&chosen)],
         active_anthropic_account: Some(chosen.clone()),
         anthropic: None,
+        ..Default::default()
     })
     .unwrap();
     set_active_account_override(Some(chosen.clone()));

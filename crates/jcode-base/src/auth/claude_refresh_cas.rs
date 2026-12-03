@@ -69,6 +69,24 @@ pub(super) fn commit_external_refresh(
     refresh_token: &str,
     tokens: &crate::auth::oauth::OAuthTokens,
 ) -> Result<()> {
+    commit_external_refresh_with_source(label, refresh_token, tokens, None)
+}
+
+pub(in crate::auth) fn commit_validation_external_refresh(
+    label: &str,
+    refresh_token: &str,
+    tokens: &crate::auth::oauth::OAuthTokens,
+    source: &ExternalClaudeRefreshSource,
+) -> Result<()> {
+    commit_external_refresh_with_source(label, refresh_token, tokens, Some(source))
+}
+
+fn commit_external_refresh_with_source(
+    label: &str,
+    refresh_token: &str,
+    tokens: &crate::auth::oauth::OAuthTokens,
+    source: Option<&ExternalClaudeRefreshSource>,
+) -> Result<()> {
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
     let mut auth = load_auth_file()?;
@@ -99,7 +117,10 @@ pub(super) fn commit_external_refresh(
         |account| account.label.as_str(),
         |account, label| account.label = label,
     );
-    save_auth_file(&auth)?;
+    if let Some(source) = source {
+        source.attach_new_saved(&mut auth, tokens)?;
+    }
+    write_auth_file(&auth)?;
     crate::usage::invalidate_anthropic_usage_auth_failure(&saved_label);
     Ok(())
 }
@@ -111,19 +132,38 @@ pub(super) fn commit_refresh_account(
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
     let mut auth = load_auth_file()?;
+    let (label, _previous_access) = apply_refresh_account(&mut auth, expected, tokens)?;
+    write_auth_file(&auth)?;
+    crate::usage::invalidate_anthropic_usage_auth_failure(&label);
+    Ok(())
+}
+
+pub(super) fn known_email(account: &AnthropicAccount) -> Option<String> {
+    account
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|email| !email.is_empty())
+        .map(str::to_ascii_lowercase)
+}
+
+pub(super) fn conflicting_email(current: &AnthropicAccount, expected: &AnthropicAccount) -> bool {
+    known_email(current)
+        .zip(known_email(expected))
+        .is_some_and(|(current, original)| current != original)
+}
+
+pub(super) fn apply_refresh_account(
+    auth: &mut JcodeAuthFile,
+    expected: &AnthropicAccount,
+    tokens: &crate::auth::oauth::OAuthTokens,
+) -> Result<(String, String)> {
+    anyhow::ensure!(
+        !tokens.access_token.is_empty() && !tokens.refresh_token.is_empty(),
+        "Claude refresh returned empty credentials"
+    );
     let mut matches = auth.anthropic_accounts.iter_mut().filter(|account| {
-        let known_email = |account: &AnthropicAccount| {
-            account
-                .email
-                .as_deref()
-                .map(str::trim)
-                .filter(|email| !email.is_empty())
-                .map(str::to_ascii_lowercase)
-        };
-        let conflicting_email = known_email(account)
-            .zip(known_email(expected))
-            .is_some_and(|(current, original)| current != original);
-        account.refresh == expected.refresh && !conflicting_email
+        account.refresh == expected.refresh && !conflicting_email(account, expected)
     });
     let account = matches.next().ok_or_else(|| {
         anyhow::anyhow!(
@@ -135,13 +175,13 @@ pub(super) fn commit_refresh_account(
         "Claude refresh login is ambiguous; refreshed tokens were not saved"
     );
     let label = account.label.clone();
+    let previous_access = account.access.clone();
     account.access = tokens.access_token.clone();
     account.refresh = tokens.refresh_token.clone();
     account.expires = tokens.expires_at;
     if !tokens.scopes.is_empty() {
         account.scopes = tokens.scopes.clone();
     }
-    save_auth_file(&auth)?;
-    crate::usage::invalidate_anthropic_usage_auth_failure(&label);
-    Ok(())
+    grant_lineage::advance(auth, &expected.refresh, &tokens.refresh_token);
+    Ok((label, previous_access))
 }

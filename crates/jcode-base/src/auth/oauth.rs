@@ -1,5 +1,5 @@
 use crate::auth::claude as claude_auth;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -814,10 +814,17 @@ async fn request_claude_token_refresh(refresh_token: &str) -> Result<OAuthTokens
 
 /// Refresh the currently selected Claude login without changing its credential source.
 pub async fn refresh_claude_tokens(refresh_token: &str) -> Result<OAuthTokens> {
-    claude_refresh_cas::refresh_selected_with(refresh_token, |token| async move {
-        request_claude_token_refresh(&token).await
-    })
+    let refresh_token = refresh_token.to_owned();
+    tokio::spawn(
+        crate::auth::claude_cli_completion::inherit_validation_refreshes(async move {
+            claude_refresh_cas::refresh_selected_with(&refresh_token, |token| async move {
+                request_claude_token_refresh(&token).await
+            })
+            .await
+        }),
+    )
     .await
+    .context("Claude refresh worker failed")?
 }
 
 /// Refresh only the saved account or approved external source captured at load time.
@@ -827,7 +834,9 @@ pub async fn refresh_claude_tokens_from_source(
 ) -> Result<OAuthTokens> {
     match source {
         claude_auth::ClaudeRefreshSource::External(source) => {
-            claude_refresh_cas::refresh_external_with(refresh_token, source, |token| async move {
+            let source = source.clone();
+            let refresh_token = refresh_token.to_owned();
+            refresh_claude_external_owned_with(refresh_token, source, |token| async move {
                 request_claude_token_refresh(&token).await
             })
             .await
@@ -836,6 +845,24 @@ pub async fn refresh_claude_tokens_from_source(
             refresh_claude_tokens_for_account(refresh_token, label).await
         }
     }
+}
+
+async fn refresh_claude_external_owned_with<F, Fut>(
+    refresh: String,
+    source: claude_auth::ExternalClaudeRefreshSource,
+    request: F,
+) -> Result<OAuthTokens>
+where
+    F: FnOnce(String) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<OAuthTokens>> + Send + 'static,
+{
+    tokio::spawn(
+        crate::auth::claude_cli_completion::inherit_validation_refreshes(async move {
+            claude_refresh_cas::refresh_external_with(&refresh, &source, request).await
+        }),
+    )
+    .await
+    .context("Claude refresh worker failed")?
 }
 
 /// Stored Claude tokens for `label`, expressed as [`OAuthTokens`].
@@ -868,12 +895,20 @@ pub async fn refresh_claude_tokens_for_account(
     refresh_token: &str,
     label: &str,
 ) -> Result<OAuthTokens> {
-    claude_refresh_cas::refresh_claude_tokens_for_account_with(
-        refresh_token,
-        label,
-        |token| async move { request_claude_token_refresh(&token).await },
+    let refresh_token = refresh_token.to_owned();
+    let label = label.to_owned();
+    tokio::spawn(
+        crate::auth::claude_cli_completion::inherit_validation_refreshes(async move {
+            claude_refresh_cas::refresh_claude_tokens_for_account_with(
+                &refresh_token,
+                &label,
+                |token| async move { request_claude_token_refresh(&token).await },
+            )
+            .await
+        }),
     )
     .await
+    .context("Claude refresh worker failed")?
 }
 
 /// Save OpenAI tokens to auth file

@@ -621,3 +621,9 @@ async fn external_source_witness_survives_member_reordering_without_crossing_cre
         }
     }
 }
+
+#[path = "claude_shared_grant_tests.rs"]
+mod shared_grant;
+
+#[path = "claude_cli_grant_tests.rs"]
+mod cli_grant;

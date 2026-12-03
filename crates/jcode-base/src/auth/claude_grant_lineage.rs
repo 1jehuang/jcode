@@ -1,0 +1,419 @@
+//! Private source-to-grant links committed atomically with saved Claude tokens.
+use super::*;
+use std::collections::BTreeMap;
+
+const FIELD: &str = "grant_lineage";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Lineage {
+    home: String,
+    pub(super) links: BTreeMap<String, Option<Binding>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Binding {
+    refresh: String,
+    flight: String,
+    email: Option<String>,
+}
+
+pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Lineage>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let result: Option<Lineage> = serde_json::from_value(value)
+        .map_err(|_| serde::de::Error::custom("Invalid private Claude grant lineage"))?;
+    let hash = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if let Some(lineage) = &result
+        && (!hash(&lineage.home)
+            || lineage.links.iter().any(|(key, value)| {
+                !hash(key)
+                    || value.as_ref().is_some_and(|b| {
+                        !hash(&b.refresh)
+                            || !hash(&b.flight)
+                            || b.email.as_deref().is_some_and(|e| !hash(e))
+                    })
+            }))
+    {
+        return Err(serde::de::Error::custom(
+            "Invalid private Claude grant lineage",
+        ));
+    }
+    Ok(result)
+}
+
+fn home_key(home: &std::path::Path) -> Result<String> {
+    Ok(external_refresh::fingerprint(&[std::fs::canonicalize(
+        home,
+    )?
+    .as_os_str()
+    .as_encoded_bytes()]))
+}
+
+pub(super) fn localize(auth: &mut JcodeAuthFile, home: &std::path::Path) -> Result<()> {
+    let home = home_key(home)?;
+    if auth.grant_lineage.as_ref().is_some_and(|l| l.home != home) {
+        auth.grant_lineage = None;
+    }
+    Ok(())
+}
+
+fn refresh_key(refresh: &str) -> String {
+    external_refresh::fingerprint(&[refresh.as_bytes()])
+}
+
+fn email_key(account: &AnthropicAccount) -> Option<String> {
+    refresh_cas::known_email(account)
+        .map(|email| external_refresh::fingerprint(&[email.as_bytes()]))
+}
+
+fn matches_binding(binding: &Binding, account: &AnthropicAccount) -> bool {
+    !account.refresh.is_empty()
+        && refresh_key(&account.refresh) == binding.refresh
+        && !binding
+            .email
+            .as_ref()
+            .zip(email_key(account).as_ref())
+            .is_some_and(|(a, b)| a != b)
+}
+
+pub(super) fn reconcile(auth: &mut JcodeAuthFile) {
+    if let Some(lineage) = &mut auth.grant_lineage {
+        for value in lineage.links.values_mut() {
+            if let Some(binding) = value {
+                let mut accounts = auth
+                    .anthropic_accounts
+                    .iter()
+                    .filter(|a| matches_binding(binding, a));
+                let first = accounts.next();
+                if first.is_none() || accounts.next().is_some() {
+                    *value = None;
+                } else if binding.email.is_none() {
+                    binding.email = first.and_then(email_key);
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn invalidate(auth: &mut JcodeAuthFile, refresh: &str) {
+    if let Some(lineage) = &mut auth.grant_lineage {
+        let key = refresh_key(refresh);
+        for value in lineage.links.values_mut() {
+            if value.as_ref().is_some_and(|b| b.refresh == key) {
+                *value = None;
+            }
+        }
+    }
+}
+
+pub(super) fn advance(auth: &mut JcodeAuthFile, old: &str, new: &str) {
+    if let Some(lineage) = &mut auth.grant_lineage {
+        let old = refresh_key(old);
+        for binding in lineage.links.values_mut().flatten() {
+            if binding.refresh == old {
+                binding.refresh = refresh_key(new);
+            }
+        }
+    }
+}
+
+pub(super) fn credentials(account: &AnthropicAccount) -> ClaudeCredentials {
+    ClaudeCredentials {
+        access_token: account.access.clone(),
+        refresh_token: account.refresh.clone(),
+        expires_at: account.expires,
+        scopes: account.scopes.clone(),
+        subscription_type: account.subscription_type.clone(),
+    }
+}
+
+fn unique<'a>(
+    accounts: impl Iterator<Item = &'a AnthropicAccount>,
+) -> Result<Option<AnthropicAccount>> {
+    let mut accounts = accounts;
+    let first = accounts.next().cloned();
+    anyhow::ensure!(
+        accounts.next().is_none(),
+        "Claude shared grant is ambiguous"
+    );
+    Ok(first)
+}
+
+pub(super) fn source_account(
+    auth: &JcodeAuthFile,
+    key: &str,
+    original: &ClaudeCredentials,
+    selected: &ClaudeCredentials,
+) -> Result<Option<AnthropicAccount>> {
+    if let Some(value) = auth.grant_lineage.as_ref().and_then(|l| l.links.get(key)) {
+        let binding = value
+            .as_ref()
+            .context("Claude source grant was replaced or removed")?;
+        return Ok(Some(
+            unique(
+                auth.anthropic_accounts
+                    .iter()
+                    .filter(|a| matches_binding(binding, a)),
+            )?
+            .context("Claude source grant was replaced or removed")?,
+        ));
+    }
+    let holds = |creds: &ClaudeCredentials, a: &AnthropicAccount| {
+        (!a.access.is_empty() && a.access == creds.access_token)
+            || (!a.refresh.is_empty() && a.refresh == creds.refresh_token)
+    };
+    unique(
+        auth.anthropic_accounts
+            .iter()
+            .filter(|a| holds(original, a) || holds(selected, a)),
+    )
+}
+
+pub(super) fn source_flight(key: &str) -> Result<Option<String>> {
+    let auth = load_auth_file()?;
+    auth.grant_lineage
+        .as_ref()
+        .and_then(|l| l.links.get(key))
+        .map(|value| {
+            value
+                .as_ref()
+                .map(|b| b.flight.clone())
+                .context("Claude source grant was replaced or removed")
+        })
+        .transpose()
+}
+
+#[derive(Clone)]
+pub(in crate::auth) struct SavedRefresh {
+    pub(super) expected: AnthropicAccount,
+    pub(in crate::auth) flight: String,
+    links: Vec<String>,
+}
+
+impl SavedRefresh {
+    pub(super) fn has_links(&self) -> bool {
+        !self.links.is_empty()
+    }
+
+    pub(super) fn reload_source(
+        &self,
+        key: &str,
+        original: &ClaudeCredentials,
+    ) -> Result<AnthropicAccount> {
+        if self.has_links() {
+            return self.reload();
+        }
+        let auth = load_auth_file()?;
+        let account = source_account(&auth, key, original, &credentials(&self.expected))?
+            .context("Claude source grant changed")?;
+        anyhow::ensure!(
+            !refresh_cas::conflicting_email(&account, &self.expected),
+            "Claude source grant changed"
+        );
+        Ok(account)
+    }
+    pub(super) fn capture(auth: &JcodeAuthFile, expected: AnthropicAccount) -> Result<Self> {
+        anyhow::ensure!(
+            !expected.refresh.is_empty(),
+            "No saved Claude refresh token"
+        );
+        let mut links = Vec::new();
+        let mut flight = None;
+        if let Some(lineage) = &auth.grant_lineage {
+            for (key, binding) in &lineage.links {
+                if let Some(binding) = binding
+                    && matches_binding(binding, &expected)
+                {
+                    anyhow::ensure!(
+                        flight.as_ref().is_none_or(|f| f == &binding.flight),
+                        "Claude shared grant flights are ambiguous"
+                    );
+                    flight = Some(binding.flight.clone());
+                    links.push(key.clone());
+                }
+            }
+        }
+        let flight = match flight {
+            Some(f) => f,
+            None => external_refresh::grant_key(&expected.refresh)?,
+        };
+        Ok(Self {
+            expected,
+            flight,
+            links,
+        })
+    }
+
+    pub(in crate::auth) fn reload(&self) -> Result<AnthropicAccount> {
+        let auth = load_auth_file()?;
+        let mut target = None;
+        for key in &self.links {
+            let binding = auth
+                .grant_lineage
+                .as_ref()
+                .and_then(|l| l.links.get(key))
+                .and_then(Option::as_ref)
+                .context("Claude source grant was replaced or removed")?;
+            anyhow::ensure!(binding.flight == self.flight, "Claude source grant changed");
+            anyhow::ensure!(
+                target.as_ref().is_none_or(|t| t == &binding.refresh),
+                "Claude shared grant is ambiguous"
+            );
+            target = Some(binding.refresh.clone());
+        }
+        let target = target.unwrap_or_else(|| refresh_key(&self.expected.refresh));
+        unique(auth.anthropic_accounts.iter().filter(|a| {
+            !a.refresh.is_empty()
+                && refresh_key(&a.refresh) == target
+                && !refresh_cas::conflicting_email(a, &self.expected)
+        }))?
+        .context("Claude saved grant changed")
+    }
+
+    pub(in crate::auth) fn preflight(&self) -> Result<AnthropicAccount> {
+        let _lock =
+            crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
+        let current = self.reload()?;
+        write_auth_file(&load_auth_file()?)?;
+        Ok(current)
+    }
+
+    pub(in crate::auth) fn commit(
+        &self,
+        expected: &AnthropicAccount,
+        tokens: &crate::auth::oauth::OAuthTokens,
+        source: Option<&ExternalClaudeRefreshSource>,
+    ) -> Result<()> {
+        let _lock =
+            crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
+        self.reload()?;
+        if let Some(source) = source {
+            source.reload()?;
+        }
+        commit_captured_refresh(&expected.label, Some(expected), &expected.refresh, tokens)
+    }
+}
+
+pub(super) fn attach_source(
+    auth: &mut JcodeAuthFile,
+    key: &str,
+    account: &AnthropicAccount,
+    flight: &str,
+) -> Result<()> {
+    let home = crate::storage::jcode_dir()?;
+    let prior = SavedRefresh::capture(auth, account.clone())?;
+    let lineage = auth.grant_lineage.get_or_insert(Lineage {
+        home: home_key(&home)?,
+        links: BTreeMap::new(),
+    });
+    lineage.links.entry(key.into()).or_insert_with(|| {
+        Some(Binding {
+            refresh: refresh_key(&account.refresh),
+            flight: if prior.links.is_empty() {
+                flight.into()
+            } else {
+                prior.flight
+            },
+            email: email_key(account),
+        })
+    });
+    Ok(())
+}
+
+pub(super) fn bind_source(
+    key: &str,
+    original: &ClaudeCredentials,
+    selected: &ClaudeCredentials,
+    flight: &str,
+    successor: Option<(&ClaudeCredentials, &crate::auth::oauth::OAuthTokens)>,
+) -> Result<SavedRefresh> {
+    let home = crate::storage::jcode_dir()?;
+    let _lock = crate::auth::account_store::lock_store(&home, "auth.json")?;
+    let mut auth = load_auth_file()?;
+    let account =
+        source_account(&auth, key, original, selected)?.context("Claude saved grant changed")?;
+    attach_source(&mut auth, key, &account, flight)?;
+    // Older versions may have published a proven successor only in the private overlay.
+    let recovered = if let Some((expected, tokens)) = successor {
+        anyhow::ensure!(
+            account.refresh == expected.refresh_token,
+            "Claude saved grant changed during external refresh"
+        );
+        Some(refresh_cas::apply_refresh_account(
+            &mut auth, &account, tokens,
+        )?)
+    } else if account.refresh == original.refresh_token
+        && selected.refresh_token != original.refresh_token
+    {
+        let tokens = crate::auth::oauth::OAuthTokens {
+            access_token: selected.access_token.clone(),
+            refresh_token: selected.refresh_token.clone(),
+            expires_at: selected.expires_at,
+            id_token: None,
+            scopes: selected.scopes.clone(),
+        };
+        Some(refresh_cas::apply_refresh_account(
+            &mut auth, &account, &tokens,
+        )?)
+    } else {
+        None
+    };
+    write_auth_file(&auth)?;
+    let account =
+        source_account(&auth, key, original, selected)?.context("Claude saved grant changed")?;
+    if let Some((label, _previous)) = recovered {
+        crate::usage::invalidate_anthropic_usage_auth_failure(&label);
+    }
+    SavedRefresh::capture(&auth, account)
+}
+
+pub(in crate::auth) fn prepare_saved_refresh(label: &str) -> Result<SavedRefresh> {
+    let _lock = crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
+    let account = load_auth_file()?
+        .anthropic_accounts
+        .into_iter()
+        .find(|a| a.label == label)
+        .context("Claude saved account is unavailable")?;
+    capture_refresh_account(label, &account.refresh)?;
+    external_refresh::prepare_matching_sources(&account)?;
+    let auth = load_auth_file()?;
+    let current = auth
+        .anthropic_accounts
+        .iter()
+        .find(|a| a.label == label)
+        .cloned()
+        .context("Claude saved grant changed")?;
+    SavedRefresh::capture(&auth, current)
+}
+
+pub(in crate::auth) fn transfer_lineage(
+    home: &std::path::Path,
+    store: &mut serde_json::Value,
+    old: &str,
+    new: &str,
+    verified: bool,
+) -> Result<()> {
+    if store.get(FIELD).is_none() {
+        return Ok(());
+    };
+    let mut auth: JcodeAuthFile = serde_json::from_value(store.clone())
+        .map_err(|_| anyhow::anyhow!("Invalid private Claude grant lineage"))?;
+    localize(&mut auth, home)?;
+    if verified {
+        advance(&mut auth, old, new);
+    } else {
+        invalidate(&mut auth, old);
+    }
+    reconcile(&mut auth);
+    store
+        .as_object_mut()
+        .context("Invalid Claude store")?
+        .remove(FIELD);
+    if let Some(lineage) = auth.grant_lineage {
+        store[FIELD] = serde_json::to_value(lineage)?;
+    }
+    Ok(())
+}
