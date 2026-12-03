@@ -3,6 +3,37 @@
 use super::*;
 
 impl AnthropicProvider {
+    pub(super) fn selectable_model_ids(&self, mode: AnthropicCredentialMode) -> Vec<String> {
+        let mut models = match &self.profile_models {
+            Some(models) => models.clone(),
+            None => Vec::new(),
+        };
+        for oauth in [false, true] {
+            if matches!(
+                (mode, oauth),
+                (AnthropicCredentialMode::ApiKey, true) | (AnthropicCredentialMode::OAuth, false)
+            ) {
+                continue;
+            }
+            let configured = if oauth {
+                self.load_oauth_credentials().is_ok()
+            } else {
+                self.direct_api_key().is_ok()
+            };
+            if configured {
+                models.extend(jcode_base::provider::known_anthropic_model_ids_for_scope(
+                    &self.catalog_scope_for_route(oauth),
+                ));
+            }
+        }
+        if models.is_empty() {
+            models.extend(AVAILABLE_MODELS.iter().map(|model| (*model).to_owned()));
+        }
+        models.sort();
+        models.dedup();
+        models
+    }
+
     /// Fetch the live Anthropic model catalog using the resolved credential.
     ///
     /// Mirrors [`Provider::prefetch_models`] but returns the model ids to the
@@ -50,7 +81,7 @@ impl AnthropicProvider {
                 continue;
             }
             let configured = if oauth {
-                auth::claude::load_credentials().is_ok()
+                self.load_oauth_credentials().is_ok()
             } else {
                 self.direct_api_key().is_ok()
             };
@@ -95,7 +126,7 @@ impl AnthropicProvider {
                 Err(err) if is_oauth_catalog_auth_error(&err.to_string()) => {
                     let token = force_refresh_oauth_token(
                         Arc::clone(&self.credentials),
-                        &self.oauth_refresh_label(),
+                        &self.oauth_account_scope(),
                     )
                     .await?;
                     jcode_base::provider::fetch_anthropic_model_catalog_oauth(&token).await?

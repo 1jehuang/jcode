@@ -40,6 +40,7 @@ pub(super) struct CoordinatorSpawnIdentity {
     pub provider_key: Option<String>,
     pub route_api_method: Option<String>,
     pub is_canary: bool,
+    pub account_pins: std::collections::BTreeMap<String, jcode_provider_core::AccountPin>,
 }
 
 /// The resolved model + auth route a spawned swarm agent should be created
@@ -72,6 +73,7 @@ pub(super) async fn resolve_coordinator_spawn_identity(
             provider_key: agent_guard.session_provider_key(),
             route_api_method: agent_guard.session_route_api_method(),
             is_canary: agent_guard.is_canary(),
+            account_pins: agent_guard.session_for_split().account_pins.clone(),
         };
     }
 
@@ -84,6 +86,7 @@ pub(super) async fn resolve_coordinator_spawn_identity(
                 provider_key: session.provider_key.clone(),
                 route_api_method: session.route_api_method.clone(),
                 is_canary: session.is_canary,
+                account_pins: session.account_pins.clone(),
             };
             crate::logging::info(&format!(
                 "Swarm spawn: coordinator {} agent busy/unavailable, inheriting identity from persisted session (model={:?} provider_key={:?} route={:?} canary={})",
@@ -222,4 +225,50 @@ pub(super) fn resolve_swarm_spawn_selection(
         Some(model) => selection_for_concrete_model(model, coordinator),
         None => inherit_coordinator_selection(coordinator),
     }
+}
+
+pub(super) fn create_visible_spawn_session(
+    working_dir: Option<&str>,
+    model_override: Option<&str>,
+    provider_key_override: Option<&str>,
+    route_api_method_override: Option<&str>,
+    effort_override: Option<&str>,
+    account_pins: &std::collections::BTreeMap<String, jcode_provider_core::AccountPin>,
+    selfdev_requested: bool,
+) -> anyhow::Result<(String, PathBuf)> {
+    let cwd = working_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+
+    let mut session = Session::create(None, None);
+    session.working_dir = Some(cwd.display().to_string());
+    if let Some(model) = model_override {
+        session.model = Some(model.to_string());
+    }
+    if let Some(provider_key) = provider_key_override {
+        session.provider_key = Some(provider_key.to_string());
+    }
+    if let Some(route_api_method) = route_api_method_override
+        .map(str::trim)
+        .filter(|route| !route.is_empty())
+    {
+        session.route_api_method = Some(route_api_method.to_string());
+    }
+    if let Some(effort) = effort_override.map(str::trim).filter(|e| !e.is_empty()) {
+        // Persisted effort is restored (and validated against the resolved
+        // provider/model) by `restore_reasoning_effort_from_session` when the
+        // headed client attaches to this session.
+        session.reasoning_effort = Some(effort.to_string());
+    }
+    session.account_pins = account_pins.clone();
+    crate::provider::account_routes::restore_account_pin_route(&mut session)?;
+    if selfdev_requested {
+        session.set_canary("self-dev");
+    }
+    // The headed client attaches in a separate process and must find the
+    // prepared model/provider/effort on disk, so bypass the untouched-session
+    // save gate from 783c979a0.
+    session.save_prepared()?;
+
+    Ok((session.id.clone(), cwd))
 }

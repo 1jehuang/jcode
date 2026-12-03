@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -238,7 +239,14 @@ class JcodeClaudeHarborAgent(BaseAgent):
         for lib in OPENSSL_RUNTIME_LIBS:
             await environment.upload_file(lib, f"{IN_CONTAINER_LIB_DIR}/{lib.name}")
         if self._claude_auth is not None:
-            await environment.upload_file(self._claude_auth, f"{IN_CONTAINER_HOME}/auth.json")
+            # Source witnesses authorize this local home, never a transported copy.
+            auth = json.loads(self._claude_auth.read_text())
+            auth.pop("_claude_source_bindings", None)
+            with tempfile.TemporaryDirectory(prefix="jcode-harbor-auth-") as temporary:
+                public_auth = Path(temporary) / "auth.json"
+                public_auth.write_text(json.dumps(auth))
+                public_auth.chmod(0o600)
+                await environment.upload_file(public_auth, f"{IN_CONTAINER_HOME}/auth.json")
             await environment.exec(f"chmod 600 {IN_CONTAINER_HOME}/auth.json", timeout_sec=30)
         await environment.upload_file(CA_BUNDLE, IN_CONTAINER_CA_BUNDLE)
         version_result = await environment.exec(

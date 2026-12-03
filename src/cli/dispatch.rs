@@ -43,6 +43,25 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         // Do not run local resume lookup, provider bootstrap, or self-dev setup.
         return super::ssh::run(args).await;
     }
+    let startup_pins = if let Some(Command::Run { accounts, .. }) = &args.command {
+        anyhow::ensure!(
+            accounts.is_empty() || !args.serverless,
+            "run --account selects local saved accounts and cannot be used with --serverless"
+        );
+        anyhow::ensure!(
+            accounts.is_empty() || args.resume.as_deref() != Some(""),
+            "run --account requires a concrete --resume session ID, not the session picker"
+        );
+        let pins = auth::account_selectors::resolve(accounts)?;
+        args.model = args
+            .model
+            .as_deref()
+            .map(|model| auth::account_selectors::capture_model(model, &pins))
+            .transpose()?;
+        pins
+    } else {
+        std::collections::BTreeMap::new()
+    };
     // Import is a narrow stdin-only credential operation. Do not trigger config
     // migrations, provider discovery, or unrelated credential imports first.
     if let Some(Command::Auth(AuthCommand::Import { json, .. })) = &args.command {
@@ -350,6 +369,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             message,
             json,
             ndjson,
+            ..
         }) => {
             register_on_demand_server_spawner_for_run(
                 args.provider,
@@ -363,53 +383,12 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 &message,
                 json,
                 ndjson,
+                &startup_pins,
             )
             .await?;
         }
-        Some(Command::Login {
-            provider: login_provider,
-            account,
-            no_browser,
-            print_auth_url,
-            callback_url,
-            auth_code,
-            json,
-            complete,
-            flow_id,
-            cancel,
-            no_validate,
-            device_code,
-            google,
-            api_base,
-            api_key,
-            api_key_env,
-            region,
-        }) => {
-            let mut options = login::LoginOptions {
-                no_browser,
-                print_auth_url,
-                callback_url,
-                auth_code,
-                json,
-                complete,
-                flow_id,
-                cancel,
-                no_validate,
-                device_code,
-                openai_compatible_api_base: api_base,
-                openai_compatible_api_key: api_key,
-                openai_compatible_api_key_env: api_key_env,
-                openai_compatible_default_model: args.model.clone(),
-                region,
-                ..Default::default()
-            };
-            google.apply(&mut options)?;
-            login::run_login(
-                &login_provider.unwrap_or(args.provider),
-                account.as_deref(),
-                options,
-            )
-            .await?;
+        Some(command @ Command::Login { .. }) => {
+            login::run_login_command(command, args.provider, args.model.clone()).await?;
         }
         Some(Command::Account { action }) => match action {
             super::args::AccountCommand::Login { no_browser } => {
@@ -450,7 +429,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         }
         Some(Command::Telemetry(action)) => super::telemetry::run(action)?,
         Some(Command::SelfDev { build }) => {
-            selfdev::run_self_dev(build, args.resume).await?;
+            selfdev::run_self_dev(build, args).await?;
         }
         Some(Command::Debug {
             command,

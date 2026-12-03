@@ -1,9 +1,10 @@
 use super::*;
 
 pub(crate) async fn stream_response(
+    credential_mode: OpenAICredentialMode,
     client: Client,
-    credentials: Arc<RwLock<CodexCredentials>>,
-    account_label: Option<String>,
+    credentials: Arc<RwLock<CachedCredentials>>,
+    account_label: jcode_provider_core::AccountScope,
     request: &Value,
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
@@ -32,7 +33,8 @@ pub(crate) async fn stream_response(
     if tx.is_closed() {
         return Ok(());
     }
-    let access_token = openai_access_token(account_label.clone(), &credentials).await?;
+    let access_token =
+        openai_access_token(credential_mode, account_label.clone(), &credentials).await?;
     if tx.is_closed() {
         return Ok(());
     }
@@ -178,8 +180,13 @@ pub(crate) async fn stream_response(
                 )));
             }
 
-            match force_refresh_openai_token(&credentials, &refresh_token, account_label.clone())
-                .await
+            match force_refresh_openai_token(
+                credential_mode,
+                &credentials,
+                &refresh_token,
+                account_label.clone(),
+            )
+            .await
             {
                 Ok(_) => {
                     jcode_base::logging::info(

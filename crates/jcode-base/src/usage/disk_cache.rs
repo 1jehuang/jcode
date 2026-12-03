@@ -256,14 +256,14 @@ pub(super) fn fresh(key: &str) -> Option<UsageData> {
 }
 
 /// Cold-start routing can reuse a dated last-good quota even after the polling
-/// deadline expired. Never import token scopes or error-only zero placeholders.
+/// deadline expired. The caller verifies the exact saved credential fingerprint.
 /// The caller runs outside rendering and only fills missing in-memory entries.
 pub(super) fn saved_account_last_good() -> HashMap<String, UsageData> {
     load()
         .into_iter()
         .filter_map(|(key, entry)| {
-            let label = key.strip_prefix("label:")?;
-            if label.trim().is_empty() || label == "default" {
+            let digest = key.strip_prefix("token:sha256:")?;
+            if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return None;
             }
             let good = entry.last_good.as_ref()?;
@@ -474,6 +474,35 @@ pub fn import_last_good(bytes: &[u8]) {
     let _ = crate::storage::write_json_secret(&path, &map);
 }
 
+/// Retain the same login's shared polling policy after a verified token rotation.
+pub(super) fn rename(from: &str, to: &str) {
+    let Some(path) = path() else {
+        return;
+    };
+    let _lock = match map_lock(&path) {
+        Ok(lock) => lock,
+        Err(error) => {
+            crate::logging::debug(&format!("Cannot migrate Claude usage cache: {error}"));
+            return;
+        }
+    };
+    let mut map = load();
+    let Some(entry) = map.remove(from) else {
+        return;
+    };
+    if let Some(current) = map.get_mut(to) {
+        current.retry_not_before_ms = deadline(current).into_iter().chain(deadline(&entry)).max();
+        current.adaptive_interval_secs = current
+            .adaptive_interval_secs
+            .max(entry.adaptive_interval_secs);
+    } else {
+        map.insert(to.to_owned(), entry);
+    }
+    if let Err(error) = crate::storage::write_json_secret(&path, &map) {
+        crate::logging::debug(&format!("Cannot save rotated Claude usage cache: {error}"));
+    }
+}
+
 /// Forget persisted data for a login after a limit reset.
 pub(super) fn invalidate(matches: impl Fn(&str) -> bool) {
     let Some(path) = path() else { return };
@@ -672,29 +701,34 @@ mod tests {
     #[test]
     fn routing_hydration_only_imports_recent_saved_last_good_samples() {
         with_home(|| {
+            let key = |token: &str| super::super::anthropic_usage_cache_key(token, None);
             let mut good = sample();
             good.seven_day = 1.0;
             good.seven_day_resets_at = Some("2999-01-01T00:00:00Z".into());
             for key in [
-                "label:routing-dated",
-                "label:routing-old",
+                key("routing-dated").as_str(),
+                key("routing-old").as_str(),
                 "label:default",
                 "label:",
                 "token:external",
             ] {
                 store_success(key, &good);
             }
-            update("label:routing-dated", |entry| {
+            update(key("routing-dated").as_str(), |entry| {
                 entry.last_good.as_mut().unwrap().fetched_unix_ms -= 3_600_000;
             });
-            update("label:routing-old", |entry| {
+            update(key("routing-old").as_str(), |entry| {
                 entry.last_good.as_mut().unwrap().fetched_unix_ms -= 86_401_000;
             });
-            store_error_with_hint("label:routing-dated", "Usage API error (429)", Some("7200"));
+            store_error_with_hint(
+                key("routing-dated").as_str(),
+                "Usage API error (429)",
+                Some("7200"),
+            );
             store_error("label:routing-error-only", "Usage API error (401)");
             let imported = saved_account_last_good();
             assert_eq!(imported.len(), 1);
-            let usage = &imported["label:routing-dated"];
+            let usage = &imported[key("routing-dated").as_str()];
             assert_eq!(usage.seven_day, 1.0);
             assert!(usage.last_success_at.unwrap().elapsed() >= Duration::from_secs(3600));
             assert!(usage.last_error.as_deref().unwrap().contains("429"));
