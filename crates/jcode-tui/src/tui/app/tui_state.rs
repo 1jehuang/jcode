@@ -896,6 +896,14 @@ impl crate::tui::TuiState for App {
         self.active_skill.clone()
     }
 
+    fn status_line_rows(&self) -> &[ratatui::text::Line<'static>] {
+        self.status_line.rows()
+    }
+
+    fn status_line_pending(&self) -> bool {
+        self.status_line.pending()
+    }
+
     fn subagent_status(&self) -> Option<String> {
         self.subagent_status.clone()
     }

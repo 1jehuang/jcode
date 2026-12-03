@@ -304,6 +304,20 @@ prompt_entry_animation = true
 #   "created":  when the session was created
 # resume_time = "message"
 
+# Status line command (default: unset, off). Its stdout is shown as extra rows
+# directly under the input line; ANSI SGR colors are kept. The command gets the
+# session as JSON on stdin, in the shape of Claude Code's statusLine input (see
+# docs/STATUS_LINE.md), and runs in the session working directory with COLUMNS
+# and LINES set. It reruns after turns, tool results, session, model and
+# terminal size changes, and when this setting changes; set
+# status_line_refresh_ms to also rerun it on a timer (minimum 1000). Parsed
+# like [hooks] commands: backslash escapes, so write Windows paths with forward
+# slashes or in single quotes. Timeout, failure or empty output shows nothing.
+# status_line_command = "~/bin/jcode-statusline"
+# status_line_timeout_ms = 1000
+# status_line_refresh_ms = 5000
+# status_line_max_rows = 2
+
 # Disable specific animation variants by name.
 # Examples: ["donut"] or ["donut", "orbit_rings"]
 # Legacy aliases such as "three_rings" and "gyroscope" are still accepted.

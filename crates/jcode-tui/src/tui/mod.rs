@@ -79,6 +79,7 @@ mod remote_diff;
 pub mod screenshot;
 pub(crate) mod session_facts;
 pub mod session_picker;
+mod status_line_command;
 mod stream_buffer;
 mod terminal_events;
 pub mod terminal_setup;
@@ -913,6 +914,14 @@ pub trait TuiState {
         None
     }
     fn active_skill(&self) -> Option<String>;
+    /// Rows printed by `[display] status_line_command`, drawn under the input.
+    fn status_line_rows(&self) -> &[ratatui::text::Line<'static>] {
+        &[]
+    }
+    /// A status line run is debouncing or in flight.
+    fn status_line_pending(&self) -> bool {
+        false
+    }
     fn subagent_status(&self) -> Option<String>;
     /// Progress of a currently-running batch tool call.
     fn batch_progress(&self) -> Option<crate::bus::BatchProgress>;
