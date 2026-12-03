@@ -149,17 +149,25 @@ mod tests {
         use std::io::{Read, Write};
         let _lock = jcode_base::storage::lock_test_env();
         let home = tempfile::tempdir().unwrap();
-        struct Restore(Option<std::ffi::OsString>);
+        struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
         impl Drop for Restore {
             fn drop(&mut self) {
-                match self.0.take() {
-                    Some(value) => jcode_base::env::set_var("JCODE_HOME", value),
-                    None => jcode_base::env::remove_var("JCODE_HOME"),
+                for (key, value) in self.0.drain(..) {
+                    match value {
+                        Some(value) => jcode_base::env::set_var(key, value),
+                        None => jcode_base::env::remove_var(key),
+                    }
                 }
             }
         }
-        let _restore = Restore(std::env::var_os("JCODE_HOME"));
+        let _restore = Restore(
+            ["JCODE_HOME", "JCODE_GLOBAL_HOME"]
+                .into_iter()
+                .map(|key| (key, std::env::var_os(key)))
+                .collect(),
+        );
         jcode_base::env::set_var("JCODE_HOME", home.path());
+        jcode_base::env::set_var("JCODE_GLOBAL_HOME", home.path().join("global"));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -170,6 +178,13 @@ mod tests {
             (Some("incomplete"), false, false),
             (Some("quota-limited"), false, true),
         ] {
+            let token = format!("fixture-token-{}", label.unwrap_or("api"));
+            if let Some(label) = label {
+                let mut saved = auth::claude::JcodeAuthFile::default();
+                saved.anthropic_accounts = vec![account(label, &token)];
+                saved.active_anthropic_account = Some(label.into());
+                auth::claude::save_auth_file(&saved).unwrap();
+            }
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let endpoint = format!("http://{}/messages", listener.local_addr().unwrap());
             let server = std::thread::spawn(move || {
@@ -246,7 +261,7 @@ mod tests {
                 let original_request = serde_json::to_value(&request).unwrap();
                 let result = stream_response(
                     Client::builder().no_proxy().build().unwrap(),
-                    "token".into(),
+                    token,
                     label.is_some(),
                     &request,
                     tx,

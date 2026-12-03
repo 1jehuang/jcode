@@ -249,6 +249,89 @@ pub fn load_anthropic_oauth_tokens() -> Option<ExternalOAuthTokens> {
     load_oauth_tokens_for_candidates(&["anthropic", "claude"])
 }
 
+pub(in crate::auth) fn load_anthropic_oauth_tokens_with_source<T>(
+    mut resolve: impl FnMut(ExternalOAuthTokens, ExternalAuthSource) -> Result<(T, i64)>,
+) -> Result<Option<T>> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let mut expired = None;
+    for (tokens, source) in oauth_candidates(&["anthropic", "claude"]) {
+        // Keep the original source witness while comparing its retained successor.
+        let (candidate, expires_at) = resolve(tokens, source)?;
+        if expires_at > now_ms {
+            return Ok(Some(candidate));
+        }
+        if expired.is_none() {
+            expired = Some(candidate);
+        }
+    }
+    Ok(expired)
+}
+
+pub(in crate::auth) fn load_anthropic_oauth_tokens_from_source(
+    source: ExternalAuthSource,
+) -> Option<ExternalOAuthTokens> {
+    if !source_allowed(source) {
+        return None;
+    }
+    let Ok(auth) = load_auth_map(source) else {
+        return None;
+    };
+    ["anthropic", "claude"].iter().find_map(|key| {
+        auth.get(*key)
+            .and_then(|entry| extract_oauth_tokens(source, entry))
+    })
+}
+
+pub(in crate::auth) fn has_approved_anthropic_refresh_token(refresh_token: &str) -> bool {
+    SOURCES.into_iter().any(|source| {
+        find_approved_anthropic_oauth_tokens(source, |tokens| tokens.refresh_token == refresh_token)
+            .is_some()
+    })
+}
+
+pub(in crate::auth) fn find_approved_anthropic_oauth_tokens(
+    source: ExternalAuthSource,
+    matches: impl Fn(&ExternalOAuthTokens) -> bool,
+) -> Option<ExternalOAuthTokens> {
+    if !source_allowed(source) {
+        return None;
+    }
+    let Ok(auth) = load_auth_value(source) else {
+        return None;
+    };
+    let holds = |entry: &Value| extract_oauth_tokens(source, entry).filter(&matches);
+    if source == ExternalAuthSource::OpenClaw
+        && let Some(profiles) = auth.get("profiles").and_then(Value::as_object)
+    {
+        return profiles.iter().find_map(|(id, entry)| {
+            let provider = entry
+                .get("provider")
+                .and_then(Value::as_str)
+                .or_else(|| id.split(':').next());
+            if matches!(provider, Some("anthropic" | "claude")) {
+                holds(entry)
+            } else {
+                None
+            }
+        });
+    }
+    ["anthropic", "claude"].iter().find_map(|key| {
+        if source == ExternalAuthSource::Hermes {
+            auth.get("credential_pool")
+                .and_then(|pool| pool.get(*key))
+                .and_then(Value::as_array)
+                .and_then(|entries| entries.iter().find_map(holds))
+                .or_else(|| {
+                    auth.get("providers")
+                        .and_then(|providers| providers.get(*key))
+                        .and_then(holds)
+                })
+        } else {
+            auth.get(*key).and_then(holds)
+        }
+    })
+}
+
 pub fn source_has_anthropic_oauth(source: ExternalAuthSource) -> bool {
     source_contains_oauth_provider(source, &["anthropic", "claude"]).unwrap_or(false)
 }
@@ -291,32 +374,48 @@ pub fn source_allowed(source: ExternalAuthSource) -> bool {
 }
 
 fn load_oauth_tokens_for_candidates(provider_keys: &[&str]) -> Option<ExternalOAuthTokens> {
+    load_oauth_tokens_and_source_for_candidates(provider_keys).map(|(tokens, _)| tokens)
+}
+
+fn load_oauth_tokens_and_source_for_candidates(
+    provider_keys: &[&str],
+) -> Option<(ExternalOAuthTokens, ExternalAuthSource)> {
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let mut expired: Option<ExternalOAuthTokens> = None;
+    let mut expired = None;
 
-    for source in SOURCES {
-        if !source_allowed(source) {
-            continue;
+    for (tokens, source) in oauth_candidates(provider_keys) {
+        if tokens.expires_at > now_ms {
+            return Some((tokens, source));
         }
-
-        let Ok(auth_map) = load_auth_map(source) else {
-            continue;
-        };
-        for key in provider_keys {
-            if let Some(entry) = auth_map.get(*key)
-                && let Some(tokens) = extract_oauth_tokens(source, entry)
-            {
-                if tokens.expires_at > now_ms {
-                    return Some(tokens);
-                }
-                if expired.is_none() {
-                    expired = Some(tokens);
-                }
-            }
+        if expired.is_none() {
+            expired = Some((tokens, source));
         }
     }
 
     expired
+}
+
+fn oauth_candidates<'a>(
+    provider_keys: &'a [&'a str],
+) -> impl Iterator<Item = (ExternalOAuthTokens, ExternalAuthSource)> + 'a {
+    SOURCES
+        .into_iter()
+        .filter_map(|source| {
+            if !source_allowed(source) {
+                return None;
+            }
+            let Ok(auth) = load_auth_map(source) else {
+                return None;
+            };
+            Some((source, auth))
+        })
+        .flat_map(move |(source, auth)| {
+            provider_keys.iter().filter_map(move |key| {
+                auth.get(*key)
+                    .and_then(|entry| extract_oauth_tokens(source, entry))
+                    .map(|tokens| (tokens, source))
+            })
+        })
 }
 
 fn preferred_unconsented_oauth_source_for_candidates(
@@ -387,12 +486,15 @@ fn load_api_key_from_source(source: ExternalAuthSource, env_key: &str) -> Option
     None
 }
 
-fn load_auth_map(source: ExternalAuthSource) -> Result<HashMap<String, Value>> {
+fn load_auth_value(source: ExternalAuthSource) -> Result<Value> {
     let path = crate::storage::validate_external_auth_file(&source.path()?)?;
     let raw = std::fs::read_to_string(&path)
         .with_context(|| format!("Failed to read {}", path.display()))?;
-    let value: Value = serde_json::from_str(&raw)
-        .with_context(|| format!("Failed to parse {}", path.display()))?;
+    serde_json::from_str(&raw).with_context(|| format!("Failed to parse {}", path.display()))
+}
+
+fn load_auth_map(source: ExternalAuthSource) -> Result<HashMap<String, Value>> {
+    let value = load_auth_value(source)?;
     match source {
         ExternalAuthSource::OpenCode | ExternalAuthSource::Pi => {
             // Flat `provider -> credential` maps.
