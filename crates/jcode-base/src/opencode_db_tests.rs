@@ -5,6 +5,69 @@ fn fixture_path(dir: &tempfile::TempDir) -> PathBuf {
 }
 
 #[test]
+fn opencode_db_bounded_preview_filters_damage_before_limits() {
+    for large in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fixture_path(&dir);
+        let db = fixture::standard(&path);
+        for n in 0..45 {
+            let id = format!("preview_{n:02}");
+            let text = if large {
+                format!("healthy-{n:02} {}", "界".repeat(10_000))
+            } else {
+                format!("healthy-{n:02} λ")
+            };
+            db.message("ses_main", &id, "user", 1000 + n).text(
+                "ses_main",
+                &id,
+                &format!("part_{n:02}"),
+                &text,
+            );
+        }
+        for n in 0..41 {
+            let id = format!("broken_{n:02}");
+            db.message("ses_main", &id, "user", 10_000 + n);
+            db.0.execute("UPDATE message SET data = '{' WHERE id = ?1", [&id])
+                .unwrap();
+        }
+        db.text("ses_main", "preview_44", "aaa_broken", "unused");
+        db.0.execute("UPDATE part SET data = '{' WHERE id = 'aaa_broken'", [])
+            .unwrap();
+        db.text(
+            "ses_old",
+            "preview_44",
+            "aaa_foreign",
+            &"FOREIGN ".repeat(6000),
+        );
+        drop(db);
+        let before = std::fs::read(&path).unwrap();
+        let preview = load_preview_messages(&path, "ses_main")
+            .expect("damaged newer rows must not hide the healthy preview tail");
+        assert_eq!(preview.last().unwrap().id, "preview_44");
+        assert!(preview.iter().all(|message| {
+            message.text.starts_with("healthy-")
+                && !message.text.contains("FOREIGN")
+                && message.text.len() <= 16 * 1024
+        }));
+        assert!(
+            preview
+                .iter()
+                .map(|message| message.text.len())
+                .sum::<usize>()
+                <= 128 * 1024
+        );
+        if large {
+            assert!(!preview.is_empty() && preview.len() < 40);
+        } else {
+            assert_eq!(preview.len(), 40);
+            assert_eq!(preview[0].id, "preview_05");
+            assert_eq!(preview.last().unwrap().text, "healthy-44 λ");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
 fn opencode_db_metadata_fallback_skips_invalid_json() {
     let dir = tempfile::tempdir().unwrap();
     let path = fixture_path(&dir);
@@ -482,7 +545,12 @@ fn opencode_stream_is_session_scoped_filters_synthetic_and_stops_early() {
     )
     .unwrap();
     assert_eq!(kinds, ["text", "reasoning", "tool"]);
+    // Malformed parts are recoverable; retain the failure control with an unreadable schema.
+    f.0.execute("ALTER TABLE part RENAME COLUMN id TO unreadable_id", [])
+        .unwrap();
     assert!(load_preview_messages(&path, "one").is_err());
+    f.0.execute("ALTER TABLE part RENAME COLUMN unreadable_id TO id", [])
+        .unwrap();
     f.0.execute("DELETE FROM part WHERE id='g_malformed'", [])
         .unwrap();
     let preview = load_preview_messages(&path, "one").unwrap();

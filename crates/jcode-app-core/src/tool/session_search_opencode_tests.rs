@@ -651,7 +651,11 @@ fn unreadable_sqlite_metadata_does_not_hide_a_valid_legacy_copy() {
             9000,
             None,
         );
-        db.0.execute("UPDATE session SET model = '{'", []).unwrap();
+        db.0.execute(
+            "ALTER TABLE session RENAME COLUMN model TO unreadable_model",
+            [],
+        )
+        .unwrap();
         drop(db);
         write_opencode_public_metadata(
             home,
