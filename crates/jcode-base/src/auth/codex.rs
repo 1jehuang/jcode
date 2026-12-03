@@ -299,7 +299,9 @@ pub fn rename_account(old_label: &str, new_label: &str) -> Result<()> {
         |account| &account.label,
         |account, label| account.label = label,
     )?;
-    save_auth_file(&auth)?;
+    super::account_pool::rename_account(ACCOUNT_LABEL_PREFIX, old_label, new_label, || {
+        save_auth_file(&auth)
+    })?;
     crate::auth::account_store::rename_runtime_active_override(
         ACCOUNT_LABEL_PREFIX,
         old_label,
