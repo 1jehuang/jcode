@@ -8,6 +8,8 @@ use crate::tui::TuiState;
 use crate::usage::{PendingAnthropicLimitReset, PendingOpenAiUsageReset};
 use tokio::sync::oneshot;
 
+pub(super) type SubscriptionRoute = (jcode_provider_core::ActiveProvider, String);
+
 const USAGE: &str = "Usage: /reset usage limits <openai|claude> [confirm|cancel]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,7 +134,8 @@ pub(super) struct ResetState<P = Pending> {
     cancelled: bool,
     redeem_account: Option<String>,
     pub(super) refresh_usage: bool,
-    pub(super) limit_wait: Option<(std::time::Instant, i64)>,
+    /// The hold's reset, when it began (Unix ms), and the login it waits for.
+    pub(super) limit_wait: Option<(std::time::Instant, i64, SubscriptionRoute)>,
     /// A request rejection outranks a usage endpoint still reporting headroom.
     pub(super) openai_quota_rejected: bool,
     quota_refresh: Option<oneshot::Receiver<()>>,
@@ -249,30 +252,79 @@ async fn redeem(pending: &Pending) -> anyhow::Result<String> {
 }
 
 impl App {
+    /// The OAuth subscription login whose usage limit a held turn can wait out.
+    pub(super) fn subscription_usage_route(&self) -> Option<SubscriptionRoute> {
+        use jcode_provider_core::ActiveProvider;
+        if self.remote_resolved_credential != Some(jcode_provider_core::ResolvedCredential::Oauth) {
+            return None;
+        }
+        let provider = self
+            .remote_provider_name
+            .as_deref()
+            .and_then(jcode_provider_core::parse_provider_hint)
+            .filter(|p| matches!(p, ActiveProvider::OpenAI | ActiveProvider::Claude))?;
+        Some((provider, self.remote_provider_oauth_account_label.clone()?))
+    }
+
+    /// Applies a daemon usage report and releases any hold its recoveries satisfy.
+    pub(super) fn apply_account_usage(&mut self, usage: crate::protocol::ServerEvent) -> bool {
+        if let crate::protocol::ServerEvent::AccountUsage {
+            anthropic,
+            openai,
+            recoveries,
+            ..
+        } = usage
+        {
+            crate::usage::set_remote_account_usage(anthropic, openai);
+            for recovery in &recoveries {
+                self.resume_after_usage_recovery(recovery);
+            }
+            crate::tui::ui::prepare::invalidate_header_prep_cache();
+        }
+        true
+    }
+
+    /// Splits a definitive usage exhaustion: a subscription login's is held
+    /// until its reset (returned route), any other is final (`true`).
+    pub(super) fn classify_usage_exhaustion(
+        &self,
+        message: &str,
+    ) -> (bool, Option<SubscriptionRoute>) {
+        if !jcode_provider_core::is_definitive_usage_exhaustion(message) {
+            return (false, None);
+        }
+        let route = self.subscription_usage_route();
+        (route.is_none(), route)
+    }
+
+    /// Watch for an early reset of the login the new hold is waiting for.
+    pub(super) fn watch_usage_recovery(&mut self, route: Option<SubscriptionRoute>) {
+        let since = chrono::Utc::now().timestamp_millis();
+        self.usage_reset.limit_wait = self
+            .rate_limit_reset
+            .zip(route)
+            .map(|(reset, route)| (reset, since, route));
+    }
+
     pub(super) fn resume_after_usage_recovery(
         &mut self,
         recovery: &crate::protocol::AccountUsageRecovery,
     ) -> bool {
-        let Some((reset, since)) = self.usage_reset.limit_wait else {
+        let Some((reset, since, held)) = &self.usage_reset.limit_wait else {
             return false;
         };
-        if self.rate_limit_reset != Some(reset)
-            || recovery.checked_at_unix_ms <= since
+        // Only the held login's recovery counts, and only while it is still selected.
+        if self.rate_limit_reset != Some(*reset)
+            || recovery.checked_at_unix_ms <= *since
+            || jcode_provider_core::parse_provider_hint(&recovery.provider) != Some(held.0)
+            || recovery.account_label != held.1
+            || self.subscription_usage_route().as_ref() != Some(held)
             || self.is_processing
             || self.rate_limit_pending_message.is_none()
             || matches!(
                 self.status,
                 super::ProcessingStatus::WaitingForNetwork { .. }
             )
-            || self.remote_resolved_credential
-                != Some(jcode_provider_core::ResolvedCredential::Oauth)
-            || self.remote_provider_oauth_account_label.as_deref()
-                != Some(recovery.account_label.as_str())
-            || self
-                .remote_provider_name
-                .as_deref()
-                .and_then(jcode_provider_core::parse_provider_hint)
-                != jcode_provider_core::parse_provider_hint(&recovery.provider)
         {
             return false;
         }
@@ -547,6 +599,7 @@ mod tests {
             let since = app
                 .usage_reset
                 .limit_wait
+                .as_ref()
                 .expect("watch for early resets")
                 .1;
             let event = |label: &str, at| ServerEvent::AccountUsage {
@@ -560,6 +613,12 @@ mod tests {
                 }],
             };
             app.handle_server_event(event("other-account", since + 1), &mut remote);
+            // Switching logins keeps the hold but must not let the new login release it.
+            app.remote_provider_oauth_account_label = Some("other-account".into());
+            app.handle_server_event(event("other-account", since + 1), &mut remote);
+            app.handle_server_event(event("held-account", since + 1), &mut remote);
+            assert_eq!(app.rate_limit_reset, Some(reset));
+            app.remote_provider_oauth_account_label = Some("held-account".into());
             app.handle_server_event(event("held-account", since), &mut remote);
             assert_eq!(app.rate_limit_reset, Some(reset));
             app.handle_server_event(event("held-account", since + 1), &mut remote);

@@ -127,7 +127,8 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
     if app
         .usage_reset
         .limit_wait
-        .is_some_and(|(reset, _)| app.rate_limit_reset != Some(reset))
+        .as_ref()
+        .is_some_and(|(reset, ..)| app.rate_limit_reset != Some(*reset))
     {
         app.usage_reset.limit_wait = None;
     }
