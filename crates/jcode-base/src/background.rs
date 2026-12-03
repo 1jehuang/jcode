@@ -23,6 +23,7 @@ mod elapsed_review;
 mod model;
 #[path = "background/stall_watchdog.rs"]
 mod stall_watchdog;
+mod status_writer;
 
 pub use model::{
     BackgroundCleanupResult, BackgroundTaskEventKind, BackgroundTaskEventRecord,
@@ -146,8 +147,19 @@ impl BackgroundTaskManager {
     }
 
     async fn write_status_file(&self, path: &std::path::Path, status: &TaskStatusFile) {
-        if let Ok(json) = serde_json::to_string_pretty(status) {
-            let _ = fs::write(path, json).await;
+        let path = path.to_path_buf();
+        let status = status.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            if let Err(error) = Self::persist_status_file(&path, &status) {
+                crate::logging::warn(&format!(
+                    "Cannot persist background task status {}: {error}",
+                    path.display()
+                ));
+            }
+        })
+        .await
+        {
+            crate::logging::warn(&format!("Background status writer failed: {error}"));
         }
     }
 
