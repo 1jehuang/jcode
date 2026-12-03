@@ -1,8 +1,7 @@
-use super::openai_helpers::{classify_openai_limits, usage_percent_to_ratio};
-use super::{
-    AccountUsageSnapshot, ModelScopedUsageWindow, OpenAIUsageData, ProviderUsage, UsageData,
-    UsageLimit,
-};
+use super::openai_helpers::classify_openai_limits;
+#[cfg(test)]
+use super::openai_helpers::usage_percent_to_ratio;
+use super::{AccountUsageSnapshot, OpenAIUsageData, ProviderUsage, UsageData, UsageLimit};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -36,13 +35,21 @@ pub(super) fn openai_usage_cache() -> &'static std::sync::Mutex<HashMap<String, 
 /// initialization, never from a quota accessor or renderer. Live process state
 /// wins over disk, including newer probes and explicit quota resets.
 pub(crate) fn hydrate_persisted_account_usage() {
+    let accounts = match crate::auth::claude::list_accounts() {
+        Ok(accounts) => accounts,
+        Err(error) => {
+            crate::logging::debug(&format!("Cannot bind persisted Claude quotas: {error}"));
+            return;
+        }
+    };
     let persisted = super::disk_cache::saved_account_last_good();
-    if persisted.is_empty() {
-        return;
-    }
     if let Ok(mut cache) = anthropic_usage_cache().lock() {
         for (key, usage) in persisted {
-            if anthropic_known_exhausted(&usage) {
+            if accounts
+                .iter()
+                .any(|account| anthropic_usage_cache_key(&account.access, None) == key)
+                && anthropic_known_exhausted(&usage)
+            {
                 cache.entry(key).or_insert(usage);
             }
         }
@@ -77,6 +84,7 @@ pub fn cached_account_usage_status_snapshot(
     match provider {
         super::MultiAccountProviderKind::Anthropic => {
             let map = ANTHROPIC_USAGE_CACHE.get()?.try_lock().ok()?;
+            let key = super::credential_keys::current_key_for_label(label)?;
             let data = map.get(&key)?;
             if data.is_stale() {
                 return None;
@@ -121,7 +129,10 @@ pub fn account_known_exhausted(provider: super::MultiAccountProviderKind, label:
         super::MultiAccountProviderKind::Anthropic => ANTHROPIC_USAGE_CACHE
             .get()
             .and_then(|cache| cache.try_lock().ok())
-            .and_then(|map| map.get(&key).map(anthropic_known_exhausted))
+            .and_then(|map| {
+                let key = super::credential_keys::current_key_for_label(label)?;
+                map.get(&key).map(anthropic_known_exhausted)
+            })
             .unwrap_or(false),
         super::MultiAccountProviderKind::OpenAI => OPENAI_ACCOUNT_USAGE_CACHE
             .get()
@@ -176,26 +187,21 @@ mod account_snapshot_tests {
     #[test]
     fn persisted_routing_hydration_honors_resets_and_never_replaces_live_usage() {
         let _guard = crate::storage::lock_test_env();
-        let dir = tempfile::tempdir().unwrap();
-        struct Restore(Option<std::ffi::OsString>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                match self.0.take() {
-                    Some(value) => crate::env::set_var("JCODE_HOME", value),
-                    None => crate::env::remove_var("JCODE_HOME"),
-                }
-            }
-        }
-        let _restore = Restore(std::env::var_os("JCODE_HOME"));
-        crate::env::set_var("JCODE_HOME", dir.path());
+        let _home = super::super::credential_cache_tests::Home::new();
+        let key = |label: &str| anthropic_usage_cache_key(&format!("quota-{label}"), None);
         for (label, reset) in [
             ("hydrate-future", "2999-01-01T00:00:00Z"),
             ("hydrate-reset", "2020-01-01T00:00:00Z"),
             ("hydrate-invalid", "invalid"),
             ("hydrate-live", "2999-01-01T00:00:00Z"),
         ] {
+            crate::auth::claude::upsert_account(super::super::credential_cache_tests::account(
+                label,
+                &format!("quota-{label}"),
+            ))
+            .unwrap();
             super::super::disk_cache::store_success(
-                &format!("label:{label}"),
+                &key(label),
                 &UsageData {
                     seven_day: 1.0,
                     seven_day_resets_at: Some(reset.into()),
@@ -208,20 +214,20 @@ mod account_snapshot_tests {
             fetched_at: Some(Instant::now()),
             ..Default::default()
         };
-        store_anthropic_usage("label:hydrate-live".into(), live.clone());
+        store_anthropic_usage(key("hydrate-live"), live.clone());
         hydrate_persisted_account_usage();
         let mut cache = anthropic_usage_cache().lock().unwrap();
-        assert!(anthropic_known_exhausted(&cache["label:hydrate-future"]));
-        assert!(!cache.contains_key("label:hydrate-reset"));
-        assert!(!cache.contains_key("label:hydrate-invalid"));
-        assert_eq!(cache["label:hydrate-live"].seven_day, live.seven_day);
+        assert!(anthropic_known_exhausted(&cache[&key("hydrate-future")]));
+        assert!(!cache.contains_key(&key("hydrate-reset")));
+        assert!(!cache.contains_key(&key("hydrate-invalid")));
+        assert_eq!(cache[&key("hydrate-live")].seven_day, live.seven_day);
         for label in [
             "hydrate-future",
             "hydrate-reset",
             "hydrate-invalid",
             "hydrate-live",
         ] {
-            cache.remove(&format!("label:{label}"));
+            cache.remove(&key(label));
         }
     }
 
@@ -290,25 +296,16 @@ mod account_snapshot_tests {
     #[test]
     fn anthropic_keys_share_saved_identity_without_exposing_token_prefixes() {
         let token = "shared-prefix-20chars-account-a";
-        let accounts = [("saved-a", token)];
-        let key =
-            |label| anthropic_usage_cache_key_with_accounts(token, label, accounts.into_iter());
-        assert_eq!(key(Some("saved-a")), "label:saved-a");
-        assert_eq!(key(None), key(Some("saved-a")));
-        assert_eq!(key(Some("default")), key(None));
-        let unknown = anthropic_usage_cache_key_with_accounts(token, None, std::iter::empty());
-        let other = anthropic_usage_cache_key_with_accounts(
-            "shared-prefix-20chars-account-b",
-            None,
-            std::iter::empty(),
+        let key = anthropic_usage_cache_key(token, Some("saved-a"));
+        assert_eq!(key, anthropic_usage_cache_key(token, None));
+        assert_eq!(key, anthropic_usage_cache_key(token, Some("renamed")));
+        assert_ne!(
+            key,
+            anthropic_usage_cache_key("shared-prefix-20chars-account-b", None)
         );
-        assert_ne!(unknown, other);
-        assert!(unknown.starts_with("token:sha256:"));
-        assert!(!unknown.contains("shared-prefix"));
-        assert_eq!(
-            unknown,
-            anthropic_usage_cache_key_with_accounts(token, Some("default"), std::iter::empty())
-        );
+        assert_ne!(key, anthropic_usage_cache_key(&format!(" {token}"), None));
+        assert!(key.starts_with("token:sha256:"));
+        assert!(!key.contains("shared-prefix"));
     }
 
     #[test]
@@ -340,8 +337,13 @@ mod account_snapshot_tests {
 
     #[test]
     fn cached_account_snapshot_is_scoped_fresh_and_nonblocking() {
+        let _env = crate::storage::lock_test_env();
+        super::super::update_anthropic_usage_credentials(
+            [("router-cache-only-test", "router-fixture")].into_iter(),
+            None,
+        );
         let label = "router-cache-only-test";
-        let key = format!("label:{label}");
+        let key = anthropic_usage_cache_key("router-fixture", Some(label));
         let provider = MultiAccountProviderKind::Anthropic;
         let data = UsageData {
             five_hour: 0.42,
@@ -395,6 +397,27 @@ mod account_snapshot_tests {
 
     #[test]
     fn pool_prefers_fresh_quota_within_priority_tier() {
+        const WORKER: &str = "JCODE_TEST_COLD_POOL_QUOTA_ORDERING";
+        if std::env::var_os(WORKER).is_none() {
+            // Remote usage mode is one-way, so local-cache assertions need their own process.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "usage::cache::account_snapshot_tests::pool_prefers_fresh_quota_within_priority_tier", "--nocapture"])
+                .env(WORKER, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let _env = crate::storage::lock_test_env();
+        super::super::update_anthropic_usage_credentials(
+            [("quota-order-healthy", "pool-fixture")].into_iter(),
+            None,
+        );
         use crate::auth::account_pool::AccountPool;
         let unknown = "claude:quota-order-unknown".to_string();
         let healthy = "claude:quota-order-healthy".to_string();
@@ -404,7 +427,7 @@ mod account_snapshot_tests {
         pool.set_priority(&unknown, 0);
         pool.set_priority(&healthy, 0);
         pool.set_priority(&lower, 1);
-        let key = "label:quota-order-healthy".to_string();
+        let key = anthropic_usage_cache_key("pool-fixture", Some("quota-order-healthy"));
         let data = UsageData {
             five_hour: 0.2,
             fetched_at: Some(Instant::now()),
@@ -487,80 +510,26 @@ pub(super) fn invalidate_openai_usage_after_reset(access_token: &str, account_la
 }
 
 /// Forget one Claude login's quota after a session-limit reset so the next
-/// check fetches fresh limits. `None` clears token-keyed (unlabelled) entries.
+/// check fetches fresh limits. `None` resolves the current default credential.
 pub(super) fn invalidate_anthropic_usage_after_reset(account_label: Option<&str>) {
-    let label = account_label
-        .map(str::trim)
-        .filter(|label| !label.is_empty());
-    if let Ok(mut map) = anthropic_usage_cache().lock() {
-        match label {
-            Some(label) => {
-                map.remove(&format!("label:{label}"));
-            }
-            None => {
-                map.retain(|key, _| !key.starts_with("token:") && key != "label:default");
-            }
+    let key = match account_label {
+        Some(label) => super::credential_keys::current_key_for_label(label),
+        None => super::accessors::current_anthropic_usage_key(),
+    };
+    if let Some(key) = key {
+        if let Ok(mut map) = anthropic_usage_cache().lock() {
+            map.remove(&key);
         }
-    }
-    // Never hold the memory mutex while waiting for the on-disk transaction.
-    // Fetch completion writes disk first, then memory.
-    match label {
-        Some(label) => {
-            let key = format!("label:{label}");
-            super::disk_cache::invalidate(|candidate| candidate == key);
-        }
-        None => {
-            super::disk_cache::invalidate(|key| key.starts_with("token:") || key == "label:default")
-        }
+        super::disk_cache::invalidate(|candidate| candidate == key);
     }
     if let Some(cache) = super::PROVIDER_USAGE_CACHE.get()
         && let Ok(mut map) = cache.lock()
     {
-        // As for OpenAI: a partially cleared aggregate would skip the refetch.
         map.clear();
     }
 }
 
-pub(super) fn anthropic_usage_cache_key(access_token: &str, account_label: Option<&str>) -> String {
-    let accounts = crate::auth::claude::list_accounts().unwrap_or_default();
-    anthropic_usage_cache_key_with_accounts(
-        access_token,
-        account_label,
-        accounts
-            .iter()
-            .map(|a| (a.label.as_str(), a.access.as_str())),
-    )
-}
-
-fn anthropic_usage_cache_key_with_accounts<'a>(
-    access_token: &str,
-    account_label: Option<&str>,
-    accounts: impl Iterator<Item = (&'a str, &'a str)>,
-) -> String {
-    // Routing passes a token while account polling passes a label. Resolve the
-    // exact full token so both paths share freshness and, critically, backoff.
-    if !access_token.is_empty()
-        && let Some((label, _)) = accounts
-            .into_iter()
-            .find(|(_, token)| *token == access_token)
-    {
-        return format!("label:{label}");
-    }
-    if let Some(label) = account_label
-        .map(str::trim)
-        .filter(|label| !label.is_empty() && *label != "default")
-    {
-        return format!("label:{}", label);
-    }
-
-    // Unknown/external credentials have no stable saved label. Never persist
-    // credential prefixes, and never merge tokens that share the same prefix.
-    use sha2::{Digest, Sha256};
-    format!(
-        "token:sha256:{}",
-        hex::encode(Sha256::digest(access_token.as_bytes()))
-    )
-}
+pub(super) use super::credential_keys::anthropic_usage_cache_key;
 
 pub(super) fn openai_usage_cache_key(access_token: &str, account_label: Option<&str>) -> String {
     if let Some(label) = account_label
@@ -753,6 +722,7 @@ pub(super) fn provider_report_from_usage_data(
     }
 }
 
+#[cfg(test)]
 pub(super) fn usage_data_from_provider_report(report: &ProviderUsage) -> UsageData {
     if let Some(error) = &report.error {
         return UsageData {
@@ -782,7 +752,7 @@ pub(super) fn usage_data_from_provider_report(report: &ProviderUsage) -> UsageDa
             if model_name == "Opus" {
                 return None;
             }
-            Some(ModelScopedUsageWindow {
+            Some(super::ModelScopedUsageWindow {
                 model_name: model_name.to_string(),
                 utilization: usage_percent_to_ratio(limit.usage_percent),
                 resets_at: limit.resets_at.clone(),

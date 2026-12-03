@@ -6,6 +6,7 @@ use std::process::Command;
 
 use crate::{build, logging, session, startup_profile};
 
+use super::args::Args;
 use super::output;
 use super::provider_init::ProviderChoice;
 
@@ -98,7 +99,7 @@ async fn wait_for_reloading_server() -> bool {
     }
 }
 
-pub async fn run_self_dev(should_build: bool, resume_session: Option<String>) -> Result<()> {
+pub(crate) async fn run_self_dev(should_build: bool, mut args: Args) -> Result<()> {
     startup_profile::mark("run_self_dev_enter");
     crate::env::set_var(CLIENT_SELFDEV_ENV, "1");
 
@@ -106,8 +107,8 @@ pub async fn run_self_dev(should_build: bool, resume_session: Option<String>) ->
     crate::env::set_var("JCODE_REPO_DIR", &repo_dir);
 
     startup_profile::mark("selfdev_session_create");
-    let is_resume = resume_session.is_some();
-    let session_id = if let Some(id) = resume_session {
+    let is_resume = args.resume.is_some();
+    let session_id = if let Some(id) = args.resume.take() {
         if let Ok(mut session) = session::Session::load(&id)
             && !session.is_canary
         {
@@ -119,6 +120,7 @@ pub async fn run_self_dev(should_build: bool, resume_session: Option<String>) ->
         let mut session =
             session::Session::create(None, Some("Self-development session".to_string()));
         session.set_canary("self-dev");
+        session.save_prepared()?;
         session.id.clone()
     };
 
@@ -220,7 +222,9 @@ pub async fn run_self_dev(should_build: bool, resume_session: Option<String>) ->
     }
 
     if !server_running {
-        super::dispatch::maybe_prompt_server_bootstrap_login(&ProviderChoice::Auto).await?;
+        if args.startup_accounts.is_empty() {
+            super::dispatch::maybe_prompt_server_bootstrap_login(&ProviderChoice::Auto).await?;
+        }
         super::dispatch::spawn_server(&ProviderChoice::Auto, None, None).await?;
     }
 
@@ -233,6 +237,7 @@ pub async fn run_self_dev(should_build: bool, resume_session: Option<String>) ->
     super::tui_launch::run_tui_client(super::tui_launch::TuiLaunchOptions {
         resume_session: Some(session_id),
         server_spawning: !server_running,
+        startup_accounts: args.startup_accounts.clone(),
         ..Default::default()
     })
     .await

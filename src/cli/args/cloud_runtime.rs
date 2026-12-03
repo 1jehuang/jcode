@@ -1,4 +1,4 @@
-use clap::Subcommand;
+use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 /// Managed runtime policy is host-wide, not session-specific.
@@ -118,4 +118,30 @@ mod tests {
         assert!(Args::try_parse_from(["jcode", "cloud", "runtime", "pin", "v0.99.1"]).is_err());
         assert!(Args::try_parse_from(["jcode", "cloud", "runtime", "stable", "--yes"]).is_ok());
     }
+}
+
+#[derive(Parser, Debug, Clone, Default)]
+pub(crate) struct CloudMoveTarget {
+    /// SSH host alias for the cloud machine. Defaults to $JCODE_CLOUD_HOST,
+    /// else your subscription's managed Jcode Cloud machine (`jcode-cloud`).
+    #[arg(long)]
+    pub(crate) host: Option<String>,
+    /// Remote jcode binary (name or path). Defaults to `jcode`.
+    #[arg(long)]
+    pub(crate) remote_binary: Option<String>,
+    /// Local command used in place of `ssh <host>` (for tests and custom
+    /// transports). Receives the remote shell command as its final argument.
+    /// Also read from $JCODE_CLOUD_TRANSPORT.
+    #[arg(long, hide = true)]
+    pub(crate) transport: Option<String>,
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy)]
+pub(crate) enum CloudMachineAction {
+    Status,
+    Wake,
+    Stop,
+    /// Internal: prepare local managed SSH credentials without contacting cloud.
+    #[value(hide = true)]
+    PrepareSsh,
 }

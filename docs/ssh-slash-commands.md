@@ -130,11 +130,22 @@ A blocked command must not silently execute against the laptop.
 | `/auth` | Runtime | Credential readiness on the VM, without returning secrets. Not a live provider request. |
 | `/logout` | Runtime | Requires `/logout <provider> confirm`. Unconfirmed requests only explain the cleanup scope. Does not revoke external credentials, and live provider instances may retain in-memory credentials until reconnect. |
 | `/login` | Remote login | Dedicated SSH login flow. Never use the laptop provider login picker as fallback. |
-| `/account`, `/accounts` | Remote account flow | Host inventory/switches, doctor/settings/defaults and account removal use daemon APIs. Removal requires a review before confirmation. Named logins use the SSH bridge. Never enumerate laptop account storage. |
+| `/account`, `/accounts` | Remote account flow | Host inventory/switches, renames, doctor/settings/defaults and account removal use daemon APIs. Removal requires a review before confirmation. Named logins use the SSH bridge. Never enumerate laptop account storage. |
 | `/cache` | Runtime | VM provider usage and Anthropic TTL setting. No cache eviction/prewarming or precise expiry guarantee. |
 | `/debug-visual`, `/screenshot-mode`, `/screenshot`, `/record` | Client UI | Debug and capture the displaying terminal using the existing local capture facilities. Capture files intentionally stay on the client. |
 | `/continue`, `/resumeall`, `/resume-all` | Wire | Resume interrupted daemon sessions using `ResumeAllSessions`, not laptop session enumeration. |
 | `/z`, `/zz`, `/zzz`, `/zstatus` | Runtime | VM Copilot premium mode. Preserves normal/toggle-one/toggle-zero/status semantics without laptop config writes. |
+
+Rename a saved Claude or OpenAI account with
+`/account openai rename old label => New Account` (use `claude` for Claude).
+For names containing the delimiter, use JSON strings:
+`/account openai rename ["Old => Name", "New => Name"]`.
+Names cannot contain `:` or `@`, control characters, or exceed 256 bytes.
+Rename preserves the login, saved default and session binding. In SSH and other
+remote sessions it runs on the runtime host; laptop credential files are untouched.
+A window holding an old process-local label may need an explicit account
+selection after a rename in another process; it will not silently choose another
+login or start API billing. Explicit API routes keep their billing choice.
 
 ## Explicit remaining limitations
 

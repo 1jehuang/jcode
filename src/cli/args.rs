@@ -9,7 +9,7 @@ mod cloud_runtime;
 mod google;
 mod mcp;
 pub(crate) use cloud_ephemeral::CloudEphemeralCommand;
-pub(crate) use cloud_runtime::CloudRuntimeCommand;
+pub(crate) use cloud_runtime::{CloudMachineAction, CloudMoveTarget, CloudRuntimeCommand};
 #[allow(unused_imports)]
 pub(crate) use google::{GoogleAccessTierArg, GoogleLoginArgs};
 pub(crate) use mcp::McpCommand;
@@ -37,6 +37,14 @@ pub(crate) struct Args {
     /// Initial provider to use (jcode, claude, openai, openai-api, openrouter, azure, opencode, opencode-go, zai, 302ai, baseten, conifer, cortecs, comtegra, deepseek, fpt, firmware, huggingface, moonshotai, nebius, scaleway, stackit, groq, mistral, perplexity, togetherai, deepinfra, xai, grok-build, nvidia-nim, lmstudio, ollama, chutes, cerebras, alibaba-coding-plan, openai-compatible, cursor, copilot, gemini, antigravity, google, or auto-detect). Interactive sessions can switch providers with /model.
     #[arg(short, long, default_value = "auto", global = true)]
     pub(crate) provider: ProviderChoice,
+
+    /// Pin this window to a saved Claude/OpenAI account; repeat once per provider
+    #[arg(
+        long = "account",
+        id = "startup_accounts",
+        value_name = "LABEL_OR_EMAIL"
+    )]
+    pub(crate) startup_accounts: Vec<String>,
 
     /// Working directory for the local client process
     #[arg(short = 'C', long, global = true)]
@@ -207,6 +215,10 @@ pub(crate) enum Command {
 
     /// Run a single message and exit
     Run {
+        /// Pin this run to a saved Claude or OpenAI label or email. Repeat once per provider.
+        #[arg(long = "account", id = "run_accounts", value_name = "LABEL_OR_EMAIL")]
+        accounts: Vec<String>,
+
         /// Emit a machine-readable JSON result instead of streaming text
         #[arg(long, conflicts_with = "ndjson")]
         json: bool,
@@ -236,6 +248,16 @@ pub(crate) enum Command {
         /// Do not open a local browser. Show a login QR for another device (useful over SSH).
         #[arg(long, alias = "headless")]
         no_browser: bool,
+
+        /// Sign in with the installed Claude Code CLI and approve credential reuse.
+        /// Used by default for interactive Claude login when the CLI is installed.
+        #[arg(long, conflicts_with_all = ["no_browser", "account", "oauth"])]
+        claude_code: bool,
+        #[arg(long, hide = true, requires = "claude_code")]
+        claude_code_completion: Option<std::path::PathBuf>,
+        /// Use Jcode's OAuth browser flow for Claude.
+        #[arg(long)]
+        oauth: bool,
 
         /// Print a script-friendly auth URL and persist temporary login state for later completion.
         #[arg(long, conflicts_with_all = ["callback_url", "auth_code"])]
@@ -1090,13 +1112,16 @@ pub(crate) enum CloudCommand {
     /// Internal: transfer one named OAuth account over the private SSH channel.
     #[command(hide = true)]
     Credentials {
-        #[arg(long = "provider", id = "cloud_credential_provider")]
-        provider: String,
+        #[arg(from_global)]
+        provider: ProviderChoice,
         #[arg(long = "account", id = "cloud_credential_account")]
         account: String,
         /// Export to stdout instead of importing from stdin.
         #[arg(long)]
         export: bool,
+        /// Require the source account captured by the returning session.
+        #[arg(long, requires = "export")]
+        expected_pin: Option<String>,
     },
 
     /// Internal: import the account router's API keys, provider token stores
@@ -1151,32 +1176,6 @@ pub(crate) enum CloudCommand {
     },
 }
 
-#[derive(clap::ValueEnum, Debug, Clone, Copy)]
-pub(crate) enum CloudMachineAction {
-    Status,
-    Wake,
-    Stop,
-    /// Internal: prepare local managed SSH credentials without contacting cloud.
-    #[value(hide = true)]
-    PrepareSsh,
-}
-
-#[derive(Parser, Debug, Clone, Default)]
-pub(crate) struct CloudMoveTarget {
-    /// SSH host alias for the cloud machine. Defaults to $JCODE_CLOUD_HOST,
-    /// else your subscription's managed Jcode Cloud machine (`jcode-cloud`).
-    #[arg(long)]
-    pub(crate) host: Option<String>,
-    /// Remote jcode binary (name or path). Defaults to `jcode`.
-    #[arg(long)]
-    pub(crate) remote_binary: Option<String>,
-    /// Local command used in place of `ssh <host>` (for tests and custom
-    /// transports). Receives the remote shell command as its final argument.
-    /// Also read from $JCODE_CLOUD_TRANSPORT.
-    #[arg(long, hide = true)]
-    pub(crate) transport: Option<String>,
-}
-
 mod cloud_sessions;
 pub(crate) use cloud_sessions::*;
 
@@ -1193,3 +1192,7 @@ pub(crate) use management::ProviderCommand;
 pub(crate) use management::SessionCommand;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "args/claude_login_tests.rs"]
+mod claude_login_tests;

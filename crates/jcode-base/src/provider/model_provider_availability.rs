@@ -169,6 +169,11 @@ pub fn clear_all_model_unavailability_for_account() {
     crate::provider::bump_catalog_generation();
 }
 
+pub fn clear_all_model_unavailability_for_saved_account(label: &str) {
+    let scope = super::model_catalog_state::openai_account_scope_from_label(Some(label.to_owned()));
+    OPENAI_MODEL_CATALOG_SERVICE.clear_runtime_model_unavailable_scope(&scope);
+}
+
 /// Clear all runtime provider unavailability markers.
 pub fn clear_all_provider_unavailability_for_account() {
     let scope = current_openai_account_scope();

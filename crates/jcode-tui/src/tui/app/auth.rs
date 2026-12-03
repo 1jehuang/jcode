@@ -1,8 +1,15 @@
+#[path = "auth_claude_cli_route.rs"]
+mod claude_cli_route;
+#[path = "auth_claude_cli_wait.rs"]
+mod claude_cli_wait;
+#[path = "auth_claude_login.rs"]
+mod claude_login;
 #[path = "auth_subscription_status.rs"]
 mod subscription_status;
 
 #[path = "auth_account_commands.rs"]
 mod auth_account_commands;
+pub(super) use auth_account_commands::WindowAccountControls;
 #[path = "auth_account_picker.rs"]
 mod auth_account_picker;
 #[path = "auth/auth_muse.rs"]
@@ -535,16 +542,13 @@ impl App {
     }
 
     pub(super) fn begin_pending_login(&mut self, pending: PendingLogin) {
+        if let Some(previous) = self.pending_login.take() {
+            self.cancel_claude_cli_selection(&previous);
+        }
         if let Some((provider, method)) = pending.telemetry_context() {
             crate::telemetry::record_auth_started(&provider, &method);
         }
         self.pending_login = Some(pending);
-    }
-
-    pub(super) fn start_claude_login(&mut self) {
-        let label = crate::auth::claude::login_target_label(None)
-            .unwrap_or_else(|_| crate::auth::claude::primary_account_label());
-        self.start_claude_login_for_account(&label);
     }
 
     pub(super) fn start_jcode_login(&mut self) {
@@ -804,151 +808,6 @@ impl App {
         });
     }
 
-    pub(super) fn start_claude_login_for_account(&mut self, label: &str) {
-        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-        use sha2::{Digest, Sha256};
-
-        let verifier: String = {
-            use rand::Rng;
-            const CHARSET: &[u8] =
-                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-            let mut rng = rand::rng();
-            (0..64)
-                .map(|_| {
-                    let idx = rng.random_range(0..CHARSET.len());
-                    CHARSET[idx] as char
-                })
-                .collect()
-        };
-
-        let mut hasher = Sha256::new();
-        hasher.update(verifier.as_bytes());
-        let hash = hasher.finalize();
-        let challenge = URL_SAFE_NO_PAD.encode(hash);
-
-        // Try a loopback callback first so the user never has to copy/paste the
-        // authorization code (mirrors the OpenAI/Gemini flows). Claude uses the
-        // PKCE verifier as the OAuth `state`, so we wait for that on the
-        // listener. If binding fails we fall back to manual paste with the
-        // hosted redirect page.
-        let callback_listener = crate::auth::oauth::bind_callback_listener(0).ok();
-        let callback_port = callback_listener
-            .as_ref()
-            .and_then(|l| l.local_addr().ok())
-            .map(|addr| addr.port());
-        let callback_available = callback_listener.is_some() && callback_port.is_some();
-
-        let (auth_url, redirect_uri) = match callback_port {
-            Some(port) if callback_available => {
-                let redirect_uri = format!("http://localhost:{}/callback", port);
-                let auth_url =
-                    crate::auth::oauth::claude_auth_url(&redirect_uri, &challenge, &verifier);
-                (auth_url, redirect_uri)
-            }
-            _ => {
-                let redirect_uri = crate::auth::oauth::claude::REDIRECT_URI.to_string();
-                let auth_url =
-                    crate::auth::oauth::claude_auth_url(&redirect_uri, &challenge, &verifier);
-                (auth_url, redirect_uri)
-            }
-        };
-        let qr_section = jcode_terminal_prompt::qr::markdown_section_for_tui(
-            &auth_url,
-            "Scan this on another device if this machine has no browser:",
-        )
-        .map(|section| format!("\n\n{section}"))
-        .unwrap_or_default();
-
-        let browser_opened = Self::open_auth_browser(&auth_url);
-        let preflight = Self::record_oauth_preflight(
-            "claude",
-            browser_opened,
-            callback_port.map(|p| format!("localhost:{}", p)).as_deref(),
-            Some(callback_available),
-        );
-
-        // Spawn the loopback waiter. On success it publishes LoginCompleted just
-        // like the manual paste path, so onboarding and account UI react
-        // identically.
-        if let (Some(listener), true) = (callback_listener, callback_available) {
-            let verifier_clone = verifier.clone();
-            let label_clone = label.to_string();
-            let redirect_clone = redirect_uri.clone();
-            tokio::spawn(async move {
-                match Self::claude_login_callback(
-                    verifier_clone,
-                    label_clone,
-                    redirect_clone,
-                    listener,
-                )
-                .await
-                {
-                    Ok(msg) => {
-                        crate::logging::info(&format!("Claude login: {}", msg));
-                        Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
-                            provider: "claude".to_string(),
-                            success: true,
-                            message: msg,
-                        }));
-                    }
-                    Err(e) => {
-                        crate::logging::info(&format!(
-                            "Claude automatic callback did not complete: {}",
-                            e
-                        ));
-                    }
-                }
-            });
-        }
-
-        let callback_line = if callback_available {
-            "Waiting for the browser callback... (this completes automatically)\n".to_string()
-        } else {
-            "After logging in, copy the callback URL or authorization code and paste it here.\n"
-                .to_string()
-        };
-        let details = format!(
-            "{}{}{}{}",
-            if preflight.is_empty() {
-                String::new()
-            } else {
-                format!("{preflight}\n")
-            },
-            callback_line,
-            if preflight.is_empty() {
-                String::new()
-            } else {
-                "Manual-safe fallback is already active here.\n".to_string()
-            },
-            qr_section.trim_start_matches('\n')
-        );
-
-        self.show_oauth_login_progress(
-            auth_progress::CLAUDE_LOGIN_TITLE,
-            "Claude",
-            Some(label),
-            &auth_url,
-            browser_opened,
-            callback_available,
-            "Paste callback URL or code here if needed",
-            &details,
-        );
-        if callback_available {
-            self.set_status_notice(format!("Login [{}]: waiting...", label));
-        } else {
-            self.set_status_notice(format!("Login [{}]: paste code...", label));
-        }
-        self.begin_pending_login(PendingLogin::ClaudeAccount {
-            verifier,
-            label: label.to_string(),
-            redirect_uri: if callback_available {
-                Some(redirect_uri)
-            } else {
-                None
-            },
-        });
-    }
-
     async fn claude_login_callback(
         verifier: String,
         label: String,
@@ -988,7 +847,9 @@ impl App {
             }
         };
         let model_request = selection.routed_model_spec();
-        if let Err(error) = self.provider.set_route_selection(&selection) {
+        if let Err(error) = self.apply_window_account_selection(&selection.api_method, |provider| {
+            provider.set_route_selection(&selection)
+        }) {
             self.push_display_message(DisplayMessage::error(format!(
                 "Failed to switch {} account: {}",
                 selection.provider_label, error
@@ -998,22 +859,12 @@ impl App {
         // Reset upstream conversation state and persist the qualified account
         // route, not just the process-wide saved-login preference.
         self.finalize_model_switch(&model_request);
-        let saved = if provider_id == "claude" {
-            crate::auth::claude::set_active_account(label)
-        } else {
-            crate::auth::codex::set_active_account(label)
-        };
-        if let Err(error) = saved {
-            self.push_display_message(DisplayMessage::error(format!(
-                "Selected {} account {} for this session, but could not save the active login: {}",
-                selection.provider_label, label, error
-            )));
-        } else {
-            self.push_display_message(DisplayMessage::system(format!(
-                "Switched to {} account {}.",
-                selection.provider_label, label
-            )));
-        }
+        self.onboarding_auto_model_selection_active
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.push_display_message(DisplayMessage::system(format!(
+            "Selected {} account {} for this window.",
+            selection.provider_label, label
+        )));
         crate::auth::AuthStatus::invalidate_cache();
         let provider = self.provider.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -2174,6 +2025,7 @@ impl App {
                 self.pending_login = Some(pending);
                 return;
             }
+            self.cancel_claude_cli_selection(&pending);
             // Signal the Muse subscription background task (if any) and drop
             // its credential slot: no late progress, error, or approval event
             // is accepted afterwards, and nothing is ever persisted.
@@ -2209,13 +2061,22 @@ impl App {
             return;
         }
 
+        if trimmed.is_empty() && matches!(pending, PendingLogin::ClaudeMethodChoice) {
+            if crate::auth::claude::prefer_claude_code_cli_login() {
+                self.start_claude_code_cli_login();
+            } else {
+                self.start_jcode_claude_login();
+            }
+            return;
+        }
+
         if trimmed.is_empty()
             && !matches!(
                 &pending,
                 PendingLogin::ApiKeyProfile {
                     api_key_optional: true,
                     ..
-                }
+                } | PendingLogin::ClaudeCli { .. }
             )
         {
             let help = match &pending {
@@ -2252,6 +2113,24 @@ impl App {
         }
 
         match pending {
+            PendingLogin::ClaudeMethodChoice => match trimmed.to_ascii_lowercase().as_str() {
+                "1" | "jcode" | "oauth" => self.start_jcode_claude_login(),
+                "2" | "cli" | "claude-code" => self.start_claude_code_cli_login(),
+                _ => {
+                    self.push_display_message(DisplayMessage::system(
+                        "Choose 1 for Jcode OAuth or 2 for Claude Code CLI, or /cancel.",
+                    ));
+                    self.pending_login = Some(PendingLogin::ClaudeMethodChoice);
+                }
+            },
+            pending @ PendingLogin::ClaudeCli { .. } => {
+                if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("done") {
+                    self.handle_claude_cli_input(pending);
+                } else {
+                    self.pending_login = Some(pending);
+                    self.set_status_notice("Complete sign-in in the terminal, then press Enter here; /cancel stops waiting");
+                }
+            }
             PendingLogin::Exchanging { provider } => {
                 self.set_status_notice("Login only: exchanging credentials, input not sent to AI");
                 self.pending_login = Some(PendingLogin::Exchanging { provider });
@@ -3060,167 +2939,6 @@ impl App {
         !has_explicit_default && !runtime_provider_explicit
     }
 
-    fn trigger_provider_auth_changed(
-        &mut self,
-        provider_hint: Option<&str>,
-        prefer_strongest: bool,
-        select_local_model: bool,
-    ) {
-        crate::logging::auth_event(
-            "auth_changed_triggered",
-            self.provider.name(),
-            &[("surface", "tui")],
-        );
-        crate::bus::Bus::global().publish(crate::bus::BusEvent::UiActivity(
-            crate::bus::UiActivity::auth(
-                Some(self.session.id.clone()),
-                "",
-                Some("Auth: refreshing model routes..."),
-            ),
-        ));
-        // Remote mode forwards the auth change to the server immediately after
-        // this handler returns. Refreshing the client-side provider as well used
-        // to duplicate every catalog network request and could race the first
-        // onboarding prompt with a second model switch.
-        if self.is_remote {
-            return;
-        }
-        let provider = Arc::clone(&self.provider);
-        let provider_hint = provider_hint.map(str::to_string);
-        let session_id = self.session.id.clone();
-        let auto_selection_active = Arc::clone(&self.onboarding_auto_model_selection_active);
-        let auto_selection_baseline = Arc::clone(&self.onboarding_auto_model_selection_baseline);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                let activation = crate::auth::lifecycle::activate_auth_change(
-                    &crate::auth::lifecycle::AuthActivationRequest::new(provider_hint, None),
-                );
-                provider.on_auth_changed();
-                if select_local_model && activation.provider_id.is_some() {
-                    let model_before_catalog_wait = provider.model();
-                    // Select from hot/local routes once. Live catalogs publish
-                    // ModelsUpdated and are handled by the UI without holding the
-                    // login flow in a polling loop.
-                    'select_local: {
-                        let routes = provider.model_routes();
-                        let selection = if prefer_strongest {
-                            if !auto_selection_active.load(std::sync::atomic::Ordering::Acquire)
-                                || provider.model() != model_before_catalog_wait
-                            {
-                                break 'select_local;
-                            }
-                            let Some(route) =
-                                crate::auth::lifecycle::globally_preferred_default_route(&routes)
-                            else {
-                                break 'select_local;
-                            };
-                            let exact_route = crate::provider::RouteSelection::from_model_route(&route);
-                            let default_selection =
-                                crate::provider::MultiProvider::default_model_selection_from_route(
-                                    &route.model,
-                                    &route.api_method,
-                                    &route.provider,
-                                );
-                            Some((
-                                route.model,
-                                exact_route.routed_model_spec(),
-                                default_selection.provider_key,
-                                Some(exact_route),
-                            ))
-                        } else {
-                            let current_model = provider.model();
-                            crate::auth::lifecycle::provider_model_to_select_after_auth_with_configured_default(
-                                &activation,
-                                crate::config::config().provider.default_model.as_deref(),
-                                Some(&current_model),
-                                &routes,
-                            )
-                            .map(|model| {
-                                let model_request =
-                                    activation.model_switch_request(provider.name(), &model);
-                                let provider_key = crate::provider::MultiProvider::session_provider_key_for_model_request(
-                                    &model_request,
-                                    provider.name(),
-                                );
-                                (model, model_request, provider_key, None)
-                            })
-                        };
-                        let Some((model, model_request, provider_key, exact_route)) = selection else {
-                            break 'select_local;
-                        };
-                        if prefer_strongest
-                            && (!auto_selection_active
-                                .load(std::sync::atomic::Ordering::Acquire)
-                                || provider.model() != model_before_catalog_wait)
-                        {
-                            break 'select_local;
-                        }
-                        let applied = exact_route.as_ref().map_or_else(
-                            || provider.set_model(&model_request),
-                            |selection| provider.set_route_selection(selection),
-                        );
-                        if applied.is_ok() {
-                            *auto_selection_baseline
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                                Some(provider.model());
-                            crate::bus::Bus::global().publish_models_updated();
-                            crate::bus::Bus::global().publish(
-                                crate::bus::BusEvent::ProviderModelActivated {
-                                    session_id: session_id.clone(),
-                                    model: model.clone(),
-                                    provider_key,
-                                    message: format!(
-                                        "Login ready. Switched to the strongest available default model: {model}."
-                                    ),
-                                    open_picker: false,
-                                },
-                            );
-                        }
-                    }
-                }
-                // Hot provider initialization is complete even if live catalog
-                // prefetches are still running. Wake the picker now so it can use
-                // the newly available routes instead of the pre-login snapshot.
-                crate::bus::Bus::global().publish(crate::bus::BusEvent::AuthCatalogRefreshReady);
-            });
-        } else {
-            let activation = crate::auth::lifecycle::activate_auth_change(
-                &crate::auth::lifecycle::AuthActivationRequest::new(provider_hint, None),
-            );
-            provider.on_auth_changed();
-            if select_local_model && activation.provider_id.is_some() {
-                let routes = provider.model_routes();
-                if prefer_strongest {
-                    if let Some(route) =
-                        crate::auth::lifecycle::globally_preferred_default_route(&routes)
-                    {
-                        let selection = crate::provider::RouteSelection::from_model_route(&route);
-                        let model_request = selection.routed_model_spec();
-                        if provider.set_route_selection(&selection).is_ok() {
-                            self.finalize_model_switch(&model_request);
-                        }
-                    }
-                } else {
-                    let current_model = provider.model();
-                    if let Some(model) = crate::auth::lifecycle::provider_model_to_select_after_auth_with_configured_default(
-                        &activation,
-                        crate::config::config().provider.default_model.as_deref(),
-                        Some(&current_model),
-                        &routes,
-                    ) {
-                        let model_request =
-                            activation.model_switch_request(provider.name(), &model);
-                        if provider.set_model(&model_request).is_ok() {
-                            self.finalize_model_switch(&model_request);
-                        }
-                    }
-                }
-            }
-            self.finish_auth_catalog_refresh();
-        }
-    }
-
     /// Adopt a better route delivered by a background catalog refresh, but
     /// never override a model the user selected after onboarding began.
     pub(super) fn maybe_apply_event_driven_onboarding_model(&mut self) {
@@ -3541,7 +3259,10 @@ impl App {
             .and_then(|s| s.split_whitespace().next())
     }
 
-    pub(super) fn handle_login_completed(&mut self, login: LoginCompleted) {
+    pub(super) fn handle_login_completed(&mut self, mut login: LoginCompleted) {
+        if !self.accept_claude_cli_completion(&mut login) {
+            return;
+        }
         if login.provider == "copilot_code" {
             if jcode_tui_messages::parse_collapsible_swarm_content(&login.message).is_some() {
                 self.upsert_login_progress_card(
@@ -3971,3 +3692,10 @@ fn antigravity_input_requires_state_validation(input: &str, expected_state: Opti
 #[cfg(test)]
 #[path = "auth_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "auth_window_account_tests.rs"]
+mod window_account_tests;
+
+#[path = "auth_window_selection.rs"]
+mod window_selection;

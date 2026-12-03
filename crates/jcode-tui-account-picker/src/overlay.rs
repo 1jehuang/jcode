@@ -554,8 +554,10 @@ impl AccountPicker {
                     Style::default()
                 };
                 let (icon, icon_color) = action_icon(item);
-                let title = compact_item_title(item);
-                let meta_width = list_inner.width.saturating_sub(16) as usize;
+                let fixed_width = Line::from(format!("  {icon}  - ")).width();
+                let available = (list_inner.width as usize).saturating_sub(fixed_width);
+                let title = truncate_with_ellipsis(&compact_item_title(item), available.min(22));
+                let meta_width = available.saturating_sub(Line::from(title.as_str()).width());
                 let meta = truncate_with_ellipsis(&item.subtitle, meta_width);
                 lines.push(Line::from(vec![
                     Span::styled(
@@ -563,17 +565,14 @@ impl AccountPicker {
                         row_style.fg(Color::White),
                     ),
                     Span::styled(format!("{} ", icon), row_style.fg(icon_color).bold()),
-                    Span::styled(
-                        truncate_with_ellipsis(&title, 22),
-                        row_style.fg(Color::White),
-                    ),
+                    Span::styled(title, row_style.fg(Color::White)),
                     Span::styled(" - ", row_style.fg(MUTED_DARK)),
                     Span::styled(meta, row_style.fg(MUTED)),
                 ]));
             }
         }
 
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), list_inner);
+        frame.render_widget(Paragraph::new(lines), list_inner);
     }
 
     fn render_detail_pane(&self, frame: &mut Frame, area: Rect) {

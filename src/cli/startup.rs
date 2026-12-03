@@ -237,7 +237,11 @@ pub fn register_external_provider_runtimes() {
     );
     crate::provider::external::register_external_provider(
         crate::provider::external::ANTHROPIC_RUNTIME,
-        || std::sync::Arc::new(jcode_provider_anthropic_runtime::AnthropicProvider::new()),
+        || {
+            std::sync::Arc::new(
+                jcode_provider_anthropic_runtime::AnthropicProvider::new_for_session(),
+            )
+        },
     );
     // OpenRouter serves several identities (aggregator, pinned API-key
     // runtime, direct OpenAI-compatible profiles, named config profiles)

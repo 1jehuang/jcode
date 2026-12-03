@@ -377,24 +377,6 @@ fn test_provider_usage_percent_helpers_clamp_invalid_low_values() {
 }
 
 #[test]
-fn test_active_anthropic_usage_report_prefers_marked_account() {
-    let results = vec![
-        ProviderUsage {
-            provider_name: "Anthropic - work".to_string(),
-            ..Default::default()
-        },
-        ProviderUsage {
-            provider_name: "Anthropic - personal ✦".to_string(),
-            ..Default::default()
-        },
-    ];
-
-    let active = active_anthropic_usage_report(&results)
-        .expect("expected active anthropic report to be selected");
-    assert_eq!(active.provider_name, "Anthropic - personal ✦");
-}
-
-#[test]
 fn test_usage_data_from_provider_report_maps_limits_and_extra_usage() {
     let report = ProviderUsage {
         provider_name: "Anthropic (Claude)".to_string(),

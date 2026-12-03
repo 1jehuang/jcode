@@ -69,6 +69,13 @@ impl MultiProvider {
     }
 
     pub(super) fn new_with_auth_status(auth_status: auth::AuthStatus) -> Self {
+        Self::new_with_startup_pins(auth_status, &std::collections::BTreeMap::new())
+    }
+
+    fn new_with_startup_pins(
+        auth_status: auth::AuthStatus,
+        pins: &std::collections::BTreeMap<String, jcode_provider_core::AccountPin>,
+    ) -> Self {
         let provider_init_start = std::time::Instant::now();
         // A restarted/reexec'd daemon has no usage RAM yet. Restore dated,
         // account-scoped last-good limits before choosing or binding a route.
@@ -105,9 +112,11 @@ impl MultiProvider {
         }
 
         let creds_start = std::time::Instant::now();
-        let has_claude_creds =
-            auth::claude::load_credentials().is_ok() || anthropic::has_anthropic_api_key();
-        let has_openai_creds = auth::codex::load_credentials().is_ok();
+        let has_claude_creds = pins.contains_key("claude")
+            || auth::claude::load_credentials().is_ok()
+            || anthropic::has_anthropic_api_key();
+        let has_openai_creds =
+            pins.contains_key("openai") || auth::codex::load_credentials().is_ok();
         let has_copilot_api = provider_state.auth_status().copilot_has_api_token;
         let has_antigravity_creds = auth::antigravity::official_cli_available();
         let has_gemini_creds = auth::gemini::load_tokens().is_ok() || auth::gemini::has_api_key();
@@ -128,7 +137,7 @@ impl MultiProvider {
 
         let anthropic = if has_claude_creds {
             let provider =
-                external::instantiate_expected_external_provider(external::ANTHROPIC_RUNTIME);
+                Self::startup_account_runtime(external::ANTHROPIC_RUNTIME, pins.get("claude"));
             let active_profile_is_anthropic = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
                 .ok()
                 .and_then(|name| cfg.providers.get(&name))
@@ -147,7 +156,7 @@ impl MultiProvider {
         };
 
         let openai = if has_openai_creds {
-            external::instantiate_expected_external_provider(external::OPENAI_RUNTIME)
+            Self::startup_account_runtime(external::OPENAI_RUNTIME, pins.get("openai"))
         } else {
             None
         };
@@ -346,12 +355,22 @@ impl MultiProvider {
             }
         }
 
+        for (family, pin) in pins {
+            if let Some(kind) = jcode_provider_core::AccountProviderKind::from_key(family)
+                && result.account_pin(kind).as_ref() != Some(pin)
+                && let Err(error) = result.bind_family_account(kind, Some(pin.clone()))
+            {
+                crate::logging::warn(&format!(
+                    "Could not bind startup {family} account: {error:#}"
+                ));
+            }
+        }
         result.spawn_anthropic_catalog_refresh_if_needed();
         crate::auth::oauth::prefetch_missing_claude_subscription_metadata();
         let runtimes_ms = runtimes_start.elapsed().as_millis();
         let route_start = std::time::Instant::now();
         result.spawn_openai_catalog_refresh_if_needed();
-        if !preserve_config_default {
+        if !preserve_config_default && pins.is_empty() {
             result.select_fresh_session_pool_route();
         }
         let route_ms = route_start.elapsed().as_millis();
@@ -672,6 +691,53 @@ impl MultiProvider {
         });
     }
 
+    fn startup_account_runtime(
+        key: &str,
+        pin: Option<&jcode_provider_core::AccountPin>,
+    ) -> Option<Arc<dyn Provider>> {
+        let runtime = external::instantiate_expected_external_provider(key)?;
+        if let Some(pin) = pin
+            && let Err(error) = runtime.set_oauth_account_pin(pin)
+        {
+            crate::logging::warn(&format!(
+                "Could not initialize startup {key} account: {error:#}"
+            ));
+            return None;
+        }
+        Some(runtime)
+    }
+
+    /// Construct native slots from captured identities even when a stored default is unavailable.
+    pub fn with_startup_account_pins(
+        prefer_openai: bool,
+        requested: &std::collections::BTreeMap<String, jcode_provider_core::AccountPin>,
+    ) -> Result<Self> {
+        let pins = auth::account_selectors::normalize(requested)?;
+        let provider = Self::new_with_startup_pins(auth::AuthStatus::check_fast(), &pins);
+        for (family, pin) in &pins {
+            let kind = jcode_provider_core::AccountProviderKind::from_key(family)
+                .ok_or_else(|| anyhow!("Unknown startup account provider"))?;
+            anyhow::ensure!(
+                provider
+                    .account_pin(kind)
+                    .as_ref()
+                    .is_some_and(|actual| actual == pin
+                        || (pin.record_id.is_some() && actual.record_id == pin.record_id)),
+                "The requested {family} account could not be initialized"
+            );
+            if let Some(runtime) = provider.account_runtime(kind) {
+                provider.spawn_post_auth_model_refresh(runtime, kind.key());
+            }
+        }
+        if provider.initial_provider.is_none()
+            && prefer_openai
+            && provider.openai_provider().is_some()
+        {
+            *provider.active.write().unwrap_or_else(|p| p.into_inner()) = ActiveProvider::OpenAI;
+        }
+        Ok(provider)
+    }
+
     /// Create a new MultiProvider, detecting available credentials
     pub fn new() -> Self {
         Self::new_with_auth_status(auth::AuthStatus::check())
@@ -823,7 +889,13 @@ impl MultiProvider {
             return false;
         }
 
-        let usage = crate::usage::get_sync();
-        usage.five_hour >= 0.99 && usage.seven_day >= 0.99
+        if self.follows_default_account(ActiveProvider::Claude) {
+            return crate::auth::claude::load_default_credentials().is_ok_and(|credentials| {
+                crate::usage::claude_usage_exhausted_for_access_token_sync(
+                    &credentials.access_token,
+                )
+            });
+        }
+        crate::usage::active_claude_usage_exhausted_sync()
     }
 }

@@ -39,10 +39,12 @@ fn optional_env(key: &str) -> Option<String> {
 pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     arm_debug_client_parent_death_signal();
     if args.ssh.is_some() {
+        super::startup_accounts::validate(&args)?;
         // A remote session ID and working directory belong to the remote host.
         // Do not run local resume lookup, provider bootstrap, or self-dev setup.
         return super::ssh::run(args).await;
     }
+    let startup_pins = super::startup_accounts::prepare(&mut args)?;
     // Import is a narrow stdin-only credential operation. Do not trigger config
     // migrations, provider discovery, or unrelated credential imports first.
     if let Some(Command::Auth(AuthCommand::Import { json, .. })) = &args.command {
@@ -62,7 +64,11 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     if args.resume.as_deref() == Some("") {
         return tui_launch::list_sessions();
     }
-    resolve_resume_arg(&mut args)?;
+    if args.startup_accounts.is_empty()
+        || matches!(args.command, Some(Command::Run { .. } | Command::Repl))
+    {
+        resolve_resume_arg(&mut args)?;
+    }
 
     // One-time config migration: users whose config.toml still carries the old
     // baked-in `swarm_spawn_mode = "visible"` default get flipped to the
@@ -172,7 +178,12 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             .await?;
         }
         Some(Command::Connect) => {
-            tui_launch::run_client().await?;
+            let model = client_initial_model_spec(
+                &args.provider,
+                args.model.as_deref(),
+                args.provider_profile.as_deref(),
+            );
+            tui_launch::run_client(args.startup_accounts, model, args.resume).await?;
         }
         #[cfg(unix)]
         Some(Command::ApiBridge { api_socket, stdio }) => {
@@ -350,6 +361,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             message,
             json,
             ndjson,
+            ..
         }) => {
             register_on_demand_server_spawner_for_run(
                 args.provider,
@@ -363,53 +375,12 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 &message,
                 json,
                 ndjson,
+                &startup_pins,
             )
             .await?;
         }
-        Some(Command::Login {
-            provider: login_provider,
-            account,
-            no_browser,
-            print_auth_url,
-            callback_url,
-            auth_code,
-            json,
-            complete,
-            flow_id,
-            cancel,
-            no_validate,
-            device_code,
-            google,
-            api_base,
-            api_key,
-            api_key_env,
-            region,
-        }) => {
-            let mut options = login::LoginOptions {
-                no_browser,
-                print_auth_url,
-                callback_url,
-                auth_code,
-                json,
-                complete,
-                flow_id,
-                cancel,
-                no_validate,
-                device_code,
-                openai_compatible_api_base: api_base,
-                openai_compatible_api_key: api_key,
-                openai_compatible_api_key_env: api_key_env,
-                openai_compatible_default_model: args.model.clone(),
-                region,
-                ..Default::default()
-            };
-            google.apply(&mut options)?;
-            login::run_login(
-                &login_provider.unwrap_or(args.provider),
-                account.as_deref(),
-                options,
-            )
-            .await?;
+        Some(command @ Command::Login { .. }) => {
+            login::run_login_command(command, args.provider, args.model.clone()).await?;
         }
         Some(Command::Account { action }) => match action {
             super::args::AccountCommand::Login { no_browser } => {
@@ -421,10 +392,22 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         },
         Some(Command::Mobile { action }) => account::run_mobile(action).await?,
         Some(Command::Repl) => {
-            let (provider, registry) =
+            let (provider, registry) = if startup_pins.is_empty() {
                 provider_init::init_provider_and_registry(&args.provider, args.model.as_deref())
-                    .await?;
+                    .await?
+            } else {
+                let provider = provider_init::init_provider_for_run(
+                    &args.provider,
+                    args.model.as_deref(),
+                    true,
+                    &startup_pins,
+                )
+                .await?;
+                let registry = crate::tool::Registry::new(provider.clone()).await;
+                (provider, registry)
+            };
             let mut agent = agent::Agent::new(provider, registry);
+            prepare_repl_session(&mut agent, &args, &startup_pins)?;
             agent.repl().await?;
         }
         Some(Command::Update {
@@ -450,7 +433,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         }
         Some(Command::Telemetry(action)) => super::telemetry::run(action)?,
         Some(Command::SelfDev { build }) => {
-            selfdev::run_self_dev(build, args.resume).await?;
+            selfdev::run_self_dev(build, args).await?;
         }
         Some(Command::Debug {
             command,
@@ -1013,7 +996,9 @@ async fn run_default_command(args: Args) -> Result<()> {
             ));
         }
 
-        maybe_prompt_server_bootstrap_login(&args.provider).await?;
+        if args.startup_accounts.is_empty() {
+            maybe_prompt_server_bootstrap_login(&args.provider).await?;
+        }
         spawn_server(
             &args.provider,
             args.model.as_deref(),
@@ -1035,9 +1020,40 @@ async fn run_default_command(args: Args) -> Result<()> {
         onboarding_sim: args.onboarding_sim,
         update_sim: args.update_sim,
         initial_model_spec,
+        startup_accounts: args.startup_accounts,
     })
     .await?;
 
+    Ok(())
+}
+
+fn prepare_repl_session(
+    agent: &mut agent::Agent,
+    args: &Args,
+    startup_pins: &std::collections::BTreeMap<String, provider::AccountPin>,
+) -> Result<()> {
+    // Restore can replace billing, so retain the explicit CLI route before loading the session.
+    let initial_model = agent.provider_handle().model();
+    let model = client_initial_model_spec(
+        &args.provider,
+        args.model.as_deref().or((!matches!(
+            args.provider,
+            ProviderChoice::Auto | ProviderChoice::Google
+        ))
+        .then_some(initial_model.as_str())),
+        args.provider_profile.as_deref(),
+    );
+    let restored = args
+        .resume
+        .as_deref()
+        .filter(|_| !startup_pins.is_empty())
+        .map_or(Ok(()), |session| agent.restore_session(session).map(|_| ()));
+    if let Err(error) =
+        restored.and_then(|()| agent.apply_startup_account_pins(startup_pins, model.as_deref()))
+    {
+        agent.mark_closed();
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -1053,7 +1069,7 @@ fn client_initial_model_spec(
     if let Some(profile) = provider_profile.map(str::trim).filter(|p| !p.is_empty()) {
         return Some(format!("{profile}:{model}"));
     }
-    if *provider != ProviderChoice::Auto {
+    if !matches!(provider, ProviderChoice::Auto | ProviderChoice::Google) {
         return Some(format!("{}:{model}", provider.as_arg_value()));
     }
     Some(model.to_string())
