@@ -147,12 +147,32 @@ async fn complete_rejects_empty_history_without_launching_agent() {
     );
 }
 
+/// Creates an executable test script without this process ever holding a
+/// write handle to it. Another test thread can fork while such a handle is
+/// open; the child keeps it until exec, and exec of the script then fails
+/// with ETXTBSY even after the write finished or was renamed into place.
+#[cfg(unix)]
+pub(crate) fn publish_test_executable(path: &std::path::Path, source: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let source_path = path.with_extension("source");
+    std::fs::write(&source_path, source).unwrap();
+    // `cp` holds the only write handle to `path`, in its own process.
+    let status = std::process::Command::new("cp")
+        .arg(&source_path)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "cp failed: {status}");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
 #[cfg(unix)]
 fn synthetic_agent(config: bool) -> (tempfile::TempDir, AntigravityProvider) {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("agy-synthetic");
-    std::fs::write(&script, r##"#!/usr/bin/env python3
+    publish_test_executable(
+        &script,
+        r##"#!/usr/bin/env python3
 import json, os, pathlib, sys, time
 root = pathlib.Path(__file__).parent
 with (root/'launches').open('a') as f: f.write(str(os.getpid())+'\n')
@@ -191,8 +211,8 @@ for line in sys.stdin:
     elif method != 'session/set_model':
         raise AssertionError(method)
     send({'jsonrpc':'2.0','id':req['id'],'result':result})
-"##).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+"##,
+    );
     std::fs::write(dir.path().join("model"), "future-2099").unwrap();
     if config {
         std::fs::write(dir.path().join("config"), "").unwrap();
