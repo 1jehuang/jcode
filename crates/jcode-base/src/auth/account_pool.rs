@@ -30,6 +30,10 @@ pub struct AccountPool {
     pub priorities: BTreeMap<String, u32>,
 }
 
+#[cfg(test)]
+#[path = "account_pool_rename_tests.rs"]
+mod rename_tests;
+
 /// Locally known plan only. Never probes the network or exposes token material.
 pub fn subscription_label(key: &str) -> Option<String> {
     let (provider, label) = key.split_once(':')?;
@@ -332,6 +336,51 @@ pub fn default_member(key: &str, api_key: bool) -> bool {
 
 fn path() -> Result<PathBuf> {
     Ok(crate::storage::jcode_dir()?.join(FILE_NAME))
+}
+
+pub(crate) fn rename_account(
+    provider: &str,
+    old_label: &str,
+    new_label: &str,
+    save_credentials: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let _lock = super::account_store::lock_store(&crate::storage::jcode_dir()?, FILE_NAME)?;
+    let path = path()?;
+    if old_label == new_label || !path.try_exists()? {
+        return save_credentials();
+    }
+    // A rename must not treat corrupt settings as default membership.
+    let original: AccountPool = crate::storage::read_json(&path)?;
+    let mut renamed = original.clone();
+    let old = account_key(provider, Some(old_label));
+    let new = account_key(provider, Some(new_label));
+    for keys in [&mut renamed.members, &mut renamed.excluded] {
+        keys.retain(|key| key != &new);
+        for key in keys {
+            if key == &old {
+                *key = new.clone();
+            }
+        }
+    }
+    renamed.priorities.remove(&new);
+    if let Some(priority) = renamed.priorities.remove(&old) {
+        renamed.priorities.insert(new.clone(), priority);
+    }
+    // Keep both keys until credentials commit, so interruption cannot enroll an excluded login.
+    let mut staged = original;
+    for keys in [&mut staged.members, &mut staged.excluded] {
+        keys.retain(|key| key != &new);
+        if let Some(index) = keys.iter().position(|key| key == &old) {
+            keys.insert(index, new.clone());
+        }
+    }
+    staged.priorities.remove(&new);
+    if let Some(priority) = staged.priorities.get(&old).copied() {
+        staged.priorities.insert(new, priority);
+    }
+    staged.save()?;
+    save_credentials()?;
+    renamed.save()
 }
 
 impl AccountPool {
