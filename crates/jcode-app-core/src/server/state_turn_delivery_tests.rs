@@ -133,13 +133,16 @@ fn wrapped(text: String) -> ServerEvent {
             runtime_generation: "turn-delivery-runtime".into(),
             turn_id: 42,
         },
+        usage_recovery: None,
         event: Box::new(ServerEvent::TextDelta { text }),
     }
 }
 
 fn payload(event: &ServerEvent) -> &str {
     match event {
-        ServerEvent::TurnEvent { identity, event } => {
+        ServerEvent::TurnEvent {
+            identity, event, ..
+        } => {
             assert_eq!(identity.turn_id, 42);
             assert_eq!(identity.runtime_generation, "turn-delivery-runtime");
             match event.as_ref() {
@@ -424,6 +427,7 @@ async fn turn_channel_fallback_and_attached_delivery_move_live_and_drained_paylo
             ServerEvent::TurnEvent {
                 identity: actual,
                 event,
+                ..
             } => {
                 assert_eq!(actual, identity);
                 assert!(
@@ -442,6 +446,14 @@ async fn turn_channel_fallback_and_attached_delivery_move_live_and_drained_paylo
             pointers.push(text.as_ptr());
             sender.send(ServerEvent::TextDelta { text }).unwrap();
         }
+        let fence = crate::usage::usage_recovery_cursor();
+        sender
+            .send(ServerEvent::Error {
+                id: 98,
+                message: "usage_limit_reached".into(),
+                retry_after_secs: Some(3600),
+            })
+            .unwrap();
         sender.send(ServerEvent::Done { id: 99 }).unwrap();
         drop(lease);
         assert!(
@@ -460,6 +472,7 @@ async fn turn_channel_fallback_and_attached_delivery_move_live_and_drained_paylo
                 ServerEvent::TurnEvent {
                     identity: actual,
                     event,
+                    ..
                 } => {
                     assert_eq!(actual, identity);
                     match *event {
@@ -473,8 +486,19 @@ async fn turn_channel_fallback_and_attached_delivery_move_live_and_drained_paylo
                 other => panic!("unexpected drained event {other:?}"),
             }
         }
+        let ServerEvent::TurnEvent {
+            event,
+            usage_recovery: Some(cursor),
+            ..
+        } = output.try_recv().unwrap()
+        else {
+            panic!("quota errors need a daemon fence");
+        };
+        assert!(matches!(*event, ServerEvent::Error { id: 98, .. }));
+        assert_eq!(cursor.daemon, fence.daemon);
+        assert!(cursor.sequence >= fence.sequence);
         assert!(
-            matches!(output.try_recv().unwrap(), ServerEvent::TurnEvent { event, .. } if matches!(*event, ServerEvent::Done { id: 99 }))
+            matches!(output.try_recv().unwrap(), ServerEvent::TurnEvent { event, usage_recovery: None, .. } if matches!(*event, ServerEvent::Done { id: 99 }))
         );
         assert!(output.try_recv().is_err());
         assert!(sender.send(ServerEvent::Done { id: 100 }).is_err());

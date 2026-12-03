@@ -134,9 +134,8 @@ impl Agent {
             ("openai" | "claude", _, _) => return,
             (single, _, _) => (single, None),
         };
-        if crate::provider::provider_unavailability_detail_for_account_label(key, label).is_none() {
-            crate::provider::record_provider_unavailable_for_account_label(key, label, error);
-        }
+        // Every rejection fences probes, even while a prior cooldown is active.
+        crate::provider::record_provider_unavailable_for_account_label(key, label, error);
     }
 
     pub(super) fn record_model_turn_usage(&mut self, turn_id: &str) {

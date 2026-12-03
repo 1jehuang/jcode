@@ -220,7 +220,7 @@ pub(super) async fn fetch_openai_usage_for_account(
         return provider_report_from_openai_usage_data(display_name, &cached);
     }
 
-    let probe_started = Instant::now();
+    let probe_started = super::recovery::begin_probe();
     let client = crate::provider::shared_http_client();
     let request = || {
         let mut builder = client

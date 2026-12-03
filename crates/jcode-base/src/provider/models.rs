@@ -253,7 +253,6 @@ pub fn format_account_model_availability_detail(
 
 #[path = "models/model_catalog_state.rs"]
 mod model_catalog_state;
-pub(crate) use model_catalog_state::normalize_model_id;
 pub(crate) use model_catalog_state::openai_route_context_limit_resolver;
 pub use model_catalog_state::{
     anthropic_catalog_scope_for_route, cached_anthropic_model_ids,
@@ -274,7 +273,7 @@ pub use model_catalog_state::{
 use model_catalog_state::{
     anthropic_static_model_ids, configured_openai_api_key_catalog_scope,
     current_anthropic_catalog_scope, current_openai_account_scope,
-    current_provider_runtime_scope_key, openai_static_model_ids, provider_runtime_scope_key,
+    current_provider_runtime_scope_key, openai_static_model_ids,
 };
 #[cfg(test)]
 use model_catalog_state::{
@@ -282,6 +281,7 @@ use model_catalog_state::{
     model_ids_with_context_aliases, observed_at_unix_secs, persist_scoped_model_catalog,
     save_persisted_model_catalog_store, system_time_from_unix_secs,
 };
+pub(crate) use model_catalog_state::{normalize_model_id, provider_runtime_scope_key};
 /// Test-only: clear the process-global in-memory model catalogs. The catalog
 /// services are statics shared by every test in the process; a test that
 /// hydrates a scope (directly or via `persist_*` + `cached_*`) otherwise leaks

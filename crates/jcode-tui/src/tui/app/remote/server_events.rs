@@ -159,6 +159,7 @@ fn handle_server_event_inner(
     app: &mut App,
     event: ServerEvent,
     remote: &mut impl RemoteEventState,
+    usage_recovery: Option<crate::protocol::UsageRecoveryCursor>,
 ) -> bool {
     // Pure presence/catalog/telemetry traffic must not defeat a 30-minute idle
     // period. Every other event may mutate the transcript or start active work.
@@ -1198,9 +1199,8 @@ fn handle_server_event_inner(
                         .map(|secs| Duration::from_secs(secs.min(MAX_TURN_HOLD_SECS)))
                         .or_else(|| parse_rate_limit_error(&message))
                 };
-            // A stale reset or a limit that never clears must not resend the
-            // same turn forever. Rate-limit holds share the per-turn retry
-            // budget, which begin_remote_send carries across resends.
+            // Rate-limit holds share the per-turn retry budget, which
+            // begin_remote_send carries across resends.
             let rate_limit_retry_exhausted = reset_duration.is_some()
                 && app
                     .rate_limit_pending_message
@@ -1214,7 +1214,7 @@ fn handle_server_event_inner(
                 })
             {
                 app.rate_limit_reset = Some(Instant::now() + reset_duration);
-                app.watch_usage_recovery(subscription_route);
+                app.watch_usage_recovery(subscription_route, usage_recovery);
                 let (rate_limit_line, nudged) =
                     app.rate_limit_notice_with_nudge(reset_duration.as_secs());
                 app.push_display_message(DisplayMessage::system(rate_limit_line));

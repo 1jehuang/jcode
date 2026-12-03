@@ -26,7 +26,8 @@ mod openai_reset;
 pub(crate) use openai_reset::auto_reset_weekly_usage;
 mod provider_fetch;
 mod recovery;
-pub use recovery::confirmed_available_accounts;
+pub(crate) use recovery::record_denial as record_usage_denial;
+pub use recovery::{confirmed_available_accounts, usage_recovery_cursor};
 mod remote_accounts;
 mod startup_snapshot;
 pub use accessors::*;
@@ -124,7 +125,7 @@ async fn fetch_anthropic_usage_data_uncached(
     url: &str,
 ) -> Result<UsageData> {
     let mut request_log = flight::RequestLog::new(&cache_key);
-    let probe_started = Instant::now();
+    let probe_started = recovery::begin_probe();
     let client = crate::provider::shared_http_client();
     let response = crate::provider::anthropic::apply_oauth_attribution_headers(
         client

@@ -134,8 +134,12 @@ pub(super) struct ResetState<P = Pending> {
     cancelled: bool,
     redeem_account: Option<String>,
     pub(super) refresh_usage: bool,
-    /// The hold's reset, when it began (Unix ms), and the login it waits for.
-    pub(super) limit_wait: Option<(std::time::Instant, i64, SubscriptionRoute)>,
+    /// The hold's reset, daemon causal fence, and the login it waits for.
+    pub(super) limit_wait: Option<(
+        std::time::Instant,
+        crate::protocol::UsageRecoveryCursor,
+        SubscriptionRoute,
+    )>,
     /// A request rejection outranks a usage endpoint still reporting headroom.
     pub(super) openai_quota_rejected: bool,
     quota_refresh: Option<oneshot::Receiver<()>>,
@@ -298,12 +302,16 @@ impl App {
     }
 
     /// Watch for an early reset of the login the new hold is waiting for.
-    pub(super) fn watch_usage_recovery(&mut self, route: Option<SubscriptionRoute>) {
-        let since = chrono::Utc::now().timestamp_millis();
+    pub(super) fn watch_usage_recovery(
+        &mut self,
+        route: Option<SubscriptionRoute>,
+        cursor: Option<crate::protocol::UsageRecoveryCursor>,
+    ) {
         self.usage_reset.limit_wait = self
             .rate_limit_reset
+            .zip(cursor)
             .zip(route)
-            .map(|(reset, route)| (reset, since, route));
+            .map(|((reset, cursor), route)| (reset, cursor, route));
     }
 
     pub(super) fn resume_after_usage_recovery(
@@ -313,9 +321,13 @@ impl App {
         let Some((reset, since, held)) = &self.usage_reset.limit_wait else {
             return false;
         };
+        let Some(cursor) = &recovery.cursor else {
+            return false;
+        };
         // Only the held login's recovery counts, and only while it is still selected.
         if self.rate_limit_reset != Some(*reset)
-            || recovery.checked_at_unix_ms <= *since
+            || cursor.daemon != since.daemon
+            || cursor.sequence <= since.sequence
             || jcode_provider_core::parse_provider_hint(&recovery.provider) != Some(held.0)
             || recovery.account_label != held.1
             || self.subscription_usage_route().as_ref() != Some(held)
@@ -586,11 +598,28 @@ mod tests {
                 retry_at: None,
             });
             let mut remote = crate::tui::backend::RemoteConnection::dummy();
+            let identity = crate::protocol::TurnIdentity {
+                runtime_generation: "test-turn".into(),
+                turn_id: 1,
+            };
             app.handle_server_event(
-                ServerEvent::Error {
-                    id: 12,
-                    message: "usage_limit_reached; resets in 1h".into(),
-                    retry_after_secs: Some(3600),
+                ServerEvent::TurnStarted {
+                    identity: identity.clone(),
+                },
+                &mut remote,
+            );
+            app.handle_server_event(
+                ServerEvent::TurnEvent {
+                    identity,
+                    usage_recovery: Some(crate::protocol::UsageRecoveryCursor {
+                        daemon: "test-daemon".into(),
+                        sequence: 10,
+                    }),
+                    event: Box::new(ServerEvent::Error {
+                        id: 12,
+                        message: "usage_limit_reached; resets in 1h".into(),
+                        retry_after_secs: Some(3600),
+                    }),
                 },
                 &mut remote,
             );
@@ -601,7 +630,8 @@ mod tests {
                 .limit_wait
                 .as_ref()
                 .expect("watch for early resets")
-                .1;
+                .1
+                .sequence;
             let event = |label: &str, at| ServerEvent::AccountUsage {
                 id: 0,
                 anthropic: vec![],
@@ -609,7 +639,11 @@ mod tests {
                 recoveries: vec![AccountUsageRecovery {
                     provider: provider.into(),
                     account_label: label.into(),
-                    checked_at_unix_ms: at,
+                    checked_at_unix_ms: i64::MIN,
+                    cursor: Some(crate::protocol::UsageRecoveryCursor {
+                        daemon: "test-daemon".into(),
+                        sequence: at,
+                    }),
                 }],
             };
             app.handle_server_event(event("other-account", since + 1), &mut remote);
@@ -619,6 +653,17 @@ mod tests {
             app.handle_server_event(event("held-account", since + 1), &mut remote);
             assert_eq!(app.rate_limit_reset, Some(reset));
             app.remote_provider_oauth_account_label = Some("held-account".into());
+            let legacy = serde_json::from_value(serde_json::json!({
+                "type": "account_usage", "id": 0, "anthropic": [], "openai": [],
+                "recoveries": [{ "provider": provider, "account_label": "held-account", "checked_at_unix_ms": i64::MAX }]
+            })).unwrap();
+            app.handle_server_event(legacy, &mut remote);
+            let mut restarted = event("held-account", u64::MAX);
+            if let ServerEvent::AccountUsage { recoveries, .. } = &mut restarted {
+                recoveries[0].cursor.as_mut().unwrap().daemon = "another-daemon".into();
+            }
+            app.handle_server_event(restarted, &mut remote);
+            assert_eq!(app.rate_limit_reset, Some(reset));
             app.handle_server_event(event("held-account", since), &mut remote);
             assert_eq!(app.rate_limit_reset, Some(reset));
             app.handle_server_event(event("held-account", since + 1), &mut remote);

@@ -533,6 +533,8 @@ pub(super) async fn cancel_processing_message(
     let scoped = |event| match &identity {
         Some(identity) => ServerEvent::TurnEvent {
             identity: identity.clone(),
+            usage_recovery: matches!(&event, ServerEvent::Error { .. })
+                .then(crate::usage::usage_recovery_cursor),
             event: Box::new(event),
         },
         None => event,

@@ -46,6 +46,7 @@ pub(super) fn record_provider_unavailable_for_key(key: String, reason: &str) {
     }
 
     if let Ok(mut unavailable) = ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.write() {
+        crate::usage::record_usage_denial(&key);
         unavailable.insert(
             key,
             RuntimeProviderUnavailability {
