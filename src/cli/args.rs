@@ -159,8 +159,8 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) disable_base_tools: bool,
 
-    /// MCP tool exposure mode: auto, eager, or deferred.
-    #[arg(long, global = true, value_parser = ["auto", "eager", "deferred"])]
+    /// MCP tool exposure mode: auto, eager, deferred, or on-demand.
+    #[arg(long, global = true, value_parser = ["auto", "eager", "deferred", "on-demand"])]
     pub(crate) mcp_tools: Option<String>,
 
     /// Token estimate at which --mcp-tools=auto switches to deferred exposure.
