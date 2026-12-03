@@ -264,7 +264,7 @@ fn dispatch_command_sequence(
 }
 
 fn dispatch_single_local_command(app: &mut App, trimmed: &str) -> bool {
-    if app.handle_tasks_command(trimmed) || app.handle_plugin_command(trimmed) {
+    if app.handle_dialog_command(trimmed) {
         return true;
     }
     if handle_ssh_unsupported_command(app, trimmed) {

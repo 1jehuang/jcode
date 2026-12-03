@@ -113,8 +113,13 @@ pub(in crate::tui::app) fn handle_server_event(
         }
         event => (event, None),
     };
-    if identity.is_none() && app.handle_task_stop_event(&event) {
+    if identity.is_none() && (app.handle_mcp_event(&event) || app.handle_task_stop_event(&event)) {
         return true;
+    }
+    if identity.is_some()
+        && matches!(&event,ServerEvent::RuntimeCommandResult {command,..} if command == "mcp")
+    {
+        return false;
     }
     if identity.is_none()
         && app.remote_turn_fence.scoped()

@@ -270,6 +270,7 @@ impl Dialog {
             plugin: Some(plugin),
             status: None,
             tasks: None,
+            mcp: None,
         };
         dialog.stack.push(dialog.plugin_view(&Route::Plugin(tab)));
         dialog
@@ -296,6 +297,7 @@ impl Dialog {
                 self.stack.truncate(1);
                 self.rebuild();
             }
+            Some(ItemAction::Mcp(args)) => self.queue_mcp_action(args),
             None => {}
         }
     }

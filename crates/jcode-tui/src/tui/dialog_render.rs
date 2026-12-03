@@ -54,7 +54,7 @@ impl Dialog {
                 Style::default().fg(warning_color()),
             )));
         }
-        if self.plugin.is_some() {
+        if self.plugin.is_some() || self.mcp.is_some() {
             let room = height.saturating_sub(lines.len() + footer + 1);
             lines.extend(
                 view.info
@@ -69,7 +69,13 @@ impl Dialog {
                     .chain(&view.notes)
                     .skip(view.body_scroll)
                     .take(room)
-                    .map(|s| Line::from(s.clone())),
+                    .map(|s| {
+                        Line::from(if self.mcp.is_some() {
+                            mcp::pan(s, view.body_column)
+                        } else {
+                            s.clone()
+                        })
+                    }),
             );
             if view.searchable && lines.len() + footer + 1 < height {
                 lines.push(Line::from(format!("Filter: {}", view.filter)));
@@ -180,6 +186,12 @@ impl Dialog {
                 }
                 Route::Plugin(_) => "←/→ tabs · type to filter · Enter open · Esc close",
                 Route::PluginAddMarketplace => "Type source · Enter add · Esc back",
+                Route::Mcp | Route::McpTools(_) => "Type to filter · ↑/↓ select · Enter · Esc back",
+                Route::McpServer(_)
+                | Route::McpTool(..)
+                | Route::McpReview(..)
+                | Route::McpClearAuth(..)
+                | Route::McpAuth => "↑/↓ scroll · ←/→ pan · Tab actions · Enter · Esc back",
                 _ => "↑/↓ select · Enter choose · Esc back",
             };
             lines.push(Line::from(Span::styled(

@@ -5,11 +5,12 @@ use crate::tui::backend::RemoteConnection;
 use crate::tui::dialog::{Dialog, DialogKey, ShellTask, TAIL_LINES, TaskTarget, TasksSnapshot};
 
 #[derive(Default)]
-pub(super) struct TasksUiState {
+pub(super) struct DialogUiState {
     pill_selected: bool,
     mouse_captured: bool,
     pending_stop: Option<u64>,
     local_stop: Option<std::sync::mpsc::Receiver<Result<bool, String>>>,
+    pub(super) mcp: super::mcp_dialog::McpUiState,
 }
 
 fn plain_task_id(id: &str) -> bool {
@@ -104,6 +105,12 @@ fn shell_snapshot(
 }
 
 impl App {
+    pub(super) fn handle_dialog_command(&mut self, input: &str) -> bool {
+        self.handle_tasks_command(input)
+            || self.handle_plugin_command(input)
+            || self.handle_mcp_command(input)
+    }
+
     pub(super) fn handle_tasks_command(&mut self, input: &str) -> bool {
         if input.split_whitespace().next() != Some("/tasks") {
             return false;
@@ -170,6 +177,7 @@ impl App {
     }
 
     pub(super) fn reset_tasks_connection(&mut self) {
+        self.reset_mcp_connection();
         if self.tasks_ui.pending_stop.take().is_some() {
             self.task_status(
                 "Connection lost before stop confirmation; check the task after reconnecting"
@@ -179,7 +187,8 @@ impl App {
     }
 
     pub(super) fn refresh_tasks_dialog(&mut self) -> bool {
-        let mut changed = self.dialog.as_mut().is_some_and(Dialog::refresh_plugin);
+        let mut changed =
+            self.poll_mcp_local() | self.dialog.as_mut().is_some_and(Dialog::refresh_plugin);
         if let Some(receiver) = self.tasks_ui.local_stop.as_ref() {
             let result = match receiver.try_recv() {
                 Ok(result) => Some(result),
@@ -267,7 +276,10 @@ impl App {
 
     fn dialog_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Option<DialogKey> {
         match self.dialog.as_mut()?.handle_key(code, modifiers) {
-            DialogKey::Handled => None,
+            DialogKey::Handled => {
+                self.capture_mcp_action();
+                None
+            }
             DialogKey::Close => {
                 self.close_dialog();
                 None

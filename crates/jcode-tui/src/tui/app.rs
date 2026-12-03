@@ -44,8 +44,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, atomic::AtomicBool, mpsc};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
@@ -96,6 +95,7 @@ mod jarvis;
 mod jarvis_listen;
 mod jarvis_status;
 mod local;
+mod mcp_dialog;
 mod misc_ui;
 mod model_context;
 mod navigation;
@@ -1530,7 +1530,7 @@ pub struct App {
     swarm_panel_selected: usize,
     swarm_navigation: swarm_navigation::SwarmNavigation,
     dialog: Option<crate::tui::dialog::Dialog>,
-    tasks_ui: tasks_dialog::TasksUiState,
+    tasks_ui: tasks_dialog::DialogUiState,
     // Whether the inline swarm panel has keyboard focus (navigable list + detail).
     swarm_panel_focused: bool,
     // Whether the focused swarm panel owns the main transcript viewport.

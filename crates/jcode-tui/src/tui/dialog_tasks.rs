@@ -205,6 +205,7 @@ impl Dialog {
             stack: Vec::new(),
             tasks: Some(snapshot),
             plugin: None,
+            mcp: None,
             status: None,
         };
         dialog.stack.push(dialog.tasks_list_view());

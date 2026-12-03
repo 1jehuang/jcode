@@ -3,6 +3,7 @@ use crate::tui::plugin_command::PluginCommand;
 
 fn populated() -> Dialog {
     let mut dialog = Dialog {
+        mcp: None,
         stack: Vec::new(),
         tasks: None,
         status: None,

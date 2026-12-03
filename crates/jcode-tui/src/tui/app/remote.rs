@@ -107,7 +107,7 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
             "Could not clear expired cloud resource tools: {error}"
         ));
     }
-    let tasks_redraw = app.refresh_tasks_dialog();
+    let tasks_redraw = app.refresh_tasks_dialog() | app.dispatch_mcp_control(remote).await;
     app.expire_presumed_focus();
     crate::tui::window_visibility::poll(app.client_focused(), app.is_processing);
     app.refresh_terminal_title_metrics();

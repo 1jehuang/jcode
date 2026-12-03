@@ -46,6 +46,10 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/models", "Alias for /model"),
     RegisteredCommand::public("/tasks", "Browse background shells and managed agents"),
     RegisteredCommand::public(
+        "/mcp",
+        "Inspect this session's MCP servers and human controls",
+    ),
+    RegisteredCommand::public(
         "/provider-test-coverage",
         "Show live-test evidence for the current provider/model",
     ),

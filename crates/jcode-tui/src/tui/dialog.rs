@@ -4,6 +4,8 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use jcode_tui_style::theme::{accent_color, dim_color, error_color, success_color, warning_color};
 use ratatui::prelude::*;
 
+#[path = "dialog_mcp.rs"]
+mod mcp;
 #[path = "dialog_plugin.rs"]
 mod plugin;
 #[path = "dialog_render.rs"]
@@ -14,7 +16,10 @@ pub use tasks::{ShellTask, TAIL_LINES, TaskTarget, TasksSnapshot, read_output_ta
 pub(crate) use tasks::{open_task_file, single_line};
 
 pub(crate) fn is_command(input: &str) -> bool {
-    matches!(input.split_whitespace().next(), Some("/tasks" | "/plugin"))
+    matches!(
+        input.split_whitespace().next(),
+        Some("/tasks" | "/plugin" | "/mcp")
+    )
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -26,6 +31,13 @@ enum Route {
     PluginDetail(String, String, String),
     PluginConfirm(Vec<String>),
     PluginAddMarketplace,
+    Mcp,
+    McpServer(String),
+    McpTools(String),
+    McpTool(String, String),
+    McpReview(String, String, bool),
+    McpClearAuth(String, String),
+    McpAuth,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +45,7 @@ enum ItemAction {
     Open(Route),
     Back,
     Plugin(Vec<String>),
+    Mcp(Vec<String>),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -84,6 +97,7 @@ struct View {
     boxed: Option<(String, Vec<String>, String)>,
     body: Vec<String>,
     body_scroll: usize,
+    body_column: usize,
     notes: Vec<String>,
     searchable: bool,
     filter: String,
@@ -103,6 +117,7 @@ impl View {
             boxed: None,
             body: Vec::new(),
             body_scroll: 0,
+            body_column: 0,
             notes: Vec::new(),
             searchable: false,
             filter: String::new(),
@@ -140,6 +155,7 @@ pub struct Dialog {
     stack: Vec<View>,
     tasks: Option<TasksSnapshot>,
     plugin: Option<plugin::PluginState>,
+    mcp: Option<mcp::McpState>,
     status: Option<String>,
 }
 
@@ -153,7 +169,7 @@ impl Dialog {
         if matches!(code, KeyCode::Char('c' | 'd')) && modifiers == KeyModifiers::CONTROL {
             return DialogKey::Close;
         }
-        let typing = self.plugin.is_some()
+        let typing = (self.plugin.is_some() || self.mcp.is_some())
             && modifiers == KeyModifiers::SHIFT
             && matches!(code, KeyCode::Char(_));
         if !modifiers.is_empty()
@@ -173,6 +189,9 @@ impl Dialog {
         let Some(view) = self.stack.last_mut() else {
             return DialogKey::Close;
         };
+        if self.mcp.is_some() && mcp::handle_body_key(view, code) {
+            return DialogKey::Handled;
+        }
         if matches!(&view.route, Route::Plugin(tab) if tab == "errors") {
             let next = match code {
                 KeyCode::Up | KeyCode::BackTab => Some(view.body_scroll.saturating_sub(1)),
@@ -244,6 +263,11 @@ impl Dialog {
             }
             fresh.filter = view.filter.clone();
             fresh.body_scroll = view.body_scroll.min(fresh.body.len().saturating_sub(1));
+            fresh.body_column = if fresh.body == view.body {
+                view.body_column
+            } else {
+                0
+            };
             let followed = view
                 .visible()
                 .get(view.selected)
@@ -266,6 +290,7 @@ impl Dialog {
             Route::Tasks => self.tasks_list_view(),
             Route::TaskShell(id) => self.task_shell_view(id),
             Route::TaskAgent(id) => self.task_agent_view(id),
+            route if self.mcp.is_some() => self.mcp_view(route),
             route => self.plugin_view(route),
         }
     }
