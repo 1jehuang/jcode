@@ -426,6 +426,9 @@ fn opencode_sqlite_search_loads_only_matching_histories() {
             f.0.execute("UPDATE part SET data = ?1 WHERE id = ?2", [data, id])
                 .unwrap();
         }
+        f.0.execute_batch("UPDATE session SET model = NULL WHERE id = 'ses_00'; UPDATE message SET data = '{' WHERE id = 'msg_00';")
+            .unwrap();
+        f.text("ses_11", "msg_07", "prt_foreign", "OTHER_SESSION_SECRET");
         // Only a tool part matches: must not load without include_tools.
         f.part(
             "ses_03",
@@ -439,6 +442,7 @@ fn opencode_sqlite_search_loads_only_matching_histories() {
         OPENCODE_DB_LOADS.with(|loads| loads.set(0));
         let results = run_search(home, "unique-needle", &options);
         assert!(results.iter().any(|r| r.session_id == "opencode:ses_07"));
+        assert!(results.iter().all(|r| !r.snippet.contains("OTHER_SESSION")));
         assert_eq!(OPENCODE_DB_LOADS.with(|loads| loads.get()), 1);
 
         OPENCODE_DB_LOADS.with(|loads| loads.set(0));
@@ -447,7 +451,8 @@ fn opencode_sqlite_search_loads_only_matching_histories() {
 
         options.include_tools = true;
         OPENCODE_DB_LOADS.with(|loads| loads.set(0));
-        run_search(home, "unique-needle", &options);
+        let results = run_search(home, "unique-needle", &options);
+        assert!(results.iter().all(|r| !r.snippet.contains("OTHER_SESSION")));
         assert_eq!(OPENCODE_DB_LOADS.with(|loads| loads.get()), 2);
     });
 }
@@ -658,7 +663,11 @@ fn unreadable_sqlite_metadata_does_not_hide_a_valid_legacy_copy() {
             9000,
             None,
         );
-        db.0.execute("UPDATE session SET model = '{'", []).unwrap();
+        db.0.execute(
+            "ALTER TABLE session RENAME COLUMN model TO unreadable_model",
+            [],
+        )
+        .unwrap();
         drop(db);
         write_opencode_public_metadata(
             home,
