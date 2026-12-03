@@ -1,0 +1,6 @@
+{
+  "changelog_sha256": "d05f6b977d54f944628d9e459f6aefca948a088ec7bb4bd31c2e8fabc828882a",
+  "messages": [
+    "# jcode v1.4.1: Windows mouse fix and steadier Anthropic connections\n\n### Highlights\n- Mouse movement on some Windows terminals no longer floods the prompt with raw escape text\n\n### Visual & UI\n- Post-response turn steps replace the vague finalizing status, and running tools stay visible during long executions\n\n### Improvements\n- Opt-in on-demand MCP tool exposure keeps large MCP toolsets out of the prompt until needed\n- Anthropic HTTP/1 fallback retries are compressed when eligible in auto mode\n\n### Fixes\n- Anthropic requests retry over HTTP/1.1 after pre-header HTTP/2 keepalive failures\n- Buffered request bodies are no longer mistaken for a fast uplink\n- Resume picker search results stay visible while the session list refreshes\n\nDownload: <https://github.com/1jehuang/jcode/releases/tag/v1.4.1>"
+  ]
+}
