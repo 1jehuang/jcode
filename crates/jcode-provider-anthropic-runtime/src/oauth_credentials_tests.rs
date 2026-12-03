@@ -845,7 +845,13 @@ async fn default_external_refresh_joins_its_saved_grant_instead_of_another_defau
         .set_credential_mode(AnthropicCredentialMode::OAuth)
         .unwrap();
     assert_eq!(
-        provider.get_oauth_access_token().await.unwrap().0,
+        provider
+            .get_oauth_access_token_with_refresh(|_, _| async {
+                anyhow::bail!("fixture must not contact a provider")
+            })
+            .await
+            .unwrap()
+            .0,
         "external-login"
     );
     assert_eq!(
@@ -891,7 +897,13 @@ async fn default_serving_identity_follows_a_rotated_external_grant_only_while_so
         .set_credential_mode(AnthropicCredentialMode::OAuth)
         .unwrap();
     assert_eq!(
-        provider.get_oauth_access_token().await.unwrap().0,
+        provider
+            .get_oauth_access_token_with_refresh(|_, _| async {
+                anyhow::bail!("fixture must not contact a provider")
+            })
+            .await
+            .unwrap()
+            .0,
         "source-proof-external"
     );
     let rotated = save("rotated", "source-proof-rotated");
@@ -908,7 +920,13 @@ async fn default_serving_identity_follows_a_rotated_external_grant_only_while_so
     .unwrap();
     assert_eq!(provider.serving_oauth_account_label(), Some(rotated));
     assert_eq!(
-        provider.get_oauth_access_token().await.unwrap().0,
+        provider
+            .get_oauth_access_token_with_refresh(|_, _| async {
+                anyhow::bail!("fixture must not contact a provider")
+            })
+            .await
+            .unwrap()
+            .0,
         "source-proof-rotated"
     );
     assert!(provider.oauth_account_pin().is_none());
@@ -919,7 +937,13 @@ async fn default_serving_identity_follows_a_rotated_external_grant_only_while_so
     .unwrap();
     assert!(provider.serving_oauth_account_label().is_none());
     assert_eq!(
-        provider.get_oauth_access_token().await.unwrap().0,
+        provider
+            .get_oauth_access_token_with_refresh(|_, _| async {
+                anyhow::bail!("fixture must not contact a provider")
+            })
+            .await
+            .unwrap()
+            .0,
         "source-proof-default"
     );
     assert_eq!(provider.serving_oauth_account_label(), Some(default));

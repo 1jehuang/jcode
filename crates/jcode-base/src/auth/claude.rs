@@ -124,6 +124,7 @@ pub(in crate::auth) use refresh_cas::{
 #[path = "claude_external_refresh.rs"]
 mod external_refresh;
 pub use external_refresh::ExternalClaudeRefreshSource;
+pub(in crate::auth) use external_refresh::prepare_saved_refresh;
 #[path = "claude_credential_source.rs"]
 mod credential_source;
 use credential_source::load_credentials_with_candidate;

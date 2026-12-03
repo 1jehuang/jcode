@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "claude_shared_grant_tests.rs"]
+mod shared_grant;
+
 #[tokio::test]
 async fn cancelled_external_waiter_keeps_the_owned_flight_through_publication() {
     let fixture = ExternalFixture::new();
