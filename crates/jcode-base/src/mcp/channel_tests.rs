@@ -67,6 +67,102 @@ fn manager(
     manager
 }
 
+fn relative_configuration(root: &std::path::Path, channel: bool) -> McpConfig {
+    std::os::unix::fs::symlink("/bin/sh", root.join("server")).unwrap();
+    let mut config = configuration(root, channel);
+    config.servers.get_mut("peers").unwrap().command = "./server".into();
+    config
+}
+
+#[tokio::test]
+async fn ordinary_shared_relative_command_keeps_pool_cwd_on_every_startup_path() {
+    for path in ["all", "server", "session", "explicit-session"] {
+        let root = tempfile::tempdir().unwrap();
+        let config = relative_configuration(root.path(), false);
+        let server = &config.servers["peers"];
+        let pool = SharedMcpPool::new_for_dir(config.clone(), Some(root.path().to_owned()));
+        match path {
+            "all" => {
+                let (connected, failures) = pool.connect_all().await;
+                assert!(failures.is_empty(), "{path}: {failures:?}");
+                assert_eq!(connected, 1);
+            }
+            "server" => pool.connect_server("peers", server).await.unwrap(),
+            _ => {
+                let cwd = (path == "explicit-session").then_some(root.path());
+                assert!(matches!(
+                    pool.connect_session("peers", server, "first", cwd)
+                        .await
+                        .unwrap(),
+                    super::super::pool::SessionConnection::Shared(true)
+                ));
+            }
+        }
+        assert!(
+            pool.acquire_handle("peers", server, None).await.is_some(),
+            "{path}: pooled launch identity must use its configuration directory"
+        );
+        assert!(matches!(
+            pool.connect_session("peers", server, "second", None)
+                .await
+                .unwrap(),
+            super::super::pool::SessionConnection::Shared(false)
+        ));
+        let starts = std::fs::read_to_string(root.path().join("starts")).unwrap();
+        assert_eq!(starts.lines().count(), 1, "{path}: one shared child");
+        assert_eq!(
+            starts.lines().next().unwrap().rsplit('|').next().unwrap(),
+            root.path().to_str().unwrap(),
+            "{path}: actual child cwd"
+        );
+        pool.disconnect_all().await;
+    }
+}
+
+#[tokio::test]
+async fn relative_channel_sessions_keep_their_own_cwd_and_owner() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let config = relative_configuration(first.path(), true);
+    std::os::unix::fs::symlink("/bin/sh", second.path().join("server")).unwrap();
+    let pool = Arc::new(SharedMcpPool::new_for_dir(
+        config.clone(),
+        Some(first.path().to_owned()),
+    ));
+    let a = manager(config.clone(), Arc::clone(&pool), "cwd-a", first.path());
+    let b = manager(config, Arc::clone(&pool), "cwd-b", second.path());
+    let mut events = Bus::global().subscribe();
+    let (a_result, b_result) = tokio::join!(a.connect_all(), b.connect_all());
+    assert!(a_result.unwrap().1.is_empty());
+    assert!(b_result.unwrap().1.is_empty());
+    assert_no_notifications(&mut events, first.path());
+    a.activate_channel("peers").await;
+    b.activate_channel("peers").await;
+    let mut owners = [
+        next(&mut events, first.path()).await.session_id,
+        next(&mut events, first.path()).await.session_id,
+    ];
+    owners.sort();
+    assert_eq!(owners, ["cwd-a", "cwd-b"]);
+    let starts = std::fs::read_to_string(first.path().join("starts")).unwrap();
+    assert_eq!(starts.lines().count(), 2, "one child per session, no probe");
+    for (owner, cwd) in [("cwd-a", first.path()), ("cwd-b", second.path())] {
+        assert!(
+            starts
+                .lines()
+                .any(|line| line.starts_with(&format!("{owner}|"))
+                    && line.ends_with(&format!("|{}", cwd.display()))),
+            "wrong session cwd: {starts}"
+        );
+    }
+    assert!(pool.get_handle("peers").await.is_none());
+    assert!(a.owned_clients.read().await.contains_key("peers"));
+    assert!(b.owned_clients.read().await.contains_key("peers"));
+    a.disconnect_all().await;
+    b.disconnect_all().await;
+    pool.disconnect_all().await;
+}
+
 fn fixture_id(root: &std::path::Path) -> String {
     root.file_name().unwrap().to_string_lossy().into_owned()
 }

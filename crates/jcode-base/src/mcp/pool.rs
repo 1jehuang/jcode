@@ -571,12 +571,15 @@ impl SharedMcpPool {
                     name: name.clone(),
                     notify: Some(Arc::clone(&notify)),
                 };
-                let (owner, cwd) = match session {
-                    Some((owner, cwd)) => (Some(owner), cwd),
-                    None => (None, None),
-                };
-                let result =
-                    McpClient::connect_for_session(name.clone(), &config, cwd, owner).await;
+                // Cross-directory stdio sessions are owned before reaching this pool.
+                let owner = session.map(|(owner, _)| owner);
+                let result = McpClient::connect_for_session(
+                    name.clone(),
+                    &config,
+                    self.config_dir.as_deref(),
+                    owner,
+                )
+                .await;
                 let channel = match &result {
                     Ok(client) => client.handle().is_channel_server(),
                     Err(error) => error.is::<super::client::ChannelConnectionFailure>(),
