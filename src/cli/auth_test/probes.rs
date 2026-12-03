@@ -94,11 +94,11 @@ fn probe_generic_provider_auth(
 }
 
 async fn probe_claude_auth(report: &mut AuthTestProviderReport) {
-    if let Some(creds) = push_result_step(
+    if let Some((creds, source)) = push_result_step(
         report,
         "credential_probe",
-        crate::auth::claude::load_credentials(),
-        |creds| {
+        crate::auth::claude::load_credentials_with_source(),
+        |(creds, _)| {
             format!(
                 "Loaded Claude credentials (expires_at={}).",
                 creds.expires_at
@@ -116,7 +116,7 @@ async fn probe_claude_auth(report: &mut AuthTestProviderReport) {
         push_result_step(
             report,
             "refresh_probe",
-            crate::auth::oauth::refresh_claude_tokens(&creds.refresh_token).await,
+            crate::auth::oauth::refresh_claude_tokens_from_source(&creds.refresh_token, &source).await,
             |tokens| {
                 format!(
                     "Claude token refresh succeeded (new_expires_at={}).",

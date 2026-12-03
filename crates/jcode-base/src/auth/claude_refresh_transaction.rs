@@ -6,6 +6,14 @@ pub(super) async fn refresh_claude_tokens_with(
     request: impl std::future::Future<Output = Result<OAuthTokens>>,
 ) -> Result<OAuthTokens> {
     let expected = claude_auth::capture_refresh_account(label, refresh_token)?;
+    let previous_scopes = if let Some(account) = &expected {
+        account.scopes.clone()
+    } else {
+        match crate::auth::claude_cli_completion::validation_credentials()? {
+            Some(credentials) => credentials.scopes,
+            None => Vec::new(),
+        }
+    };
     let source = if expected.is_none() {
         crate::auth::claude_cli_completion::validation_credentials()?;
         crate::auth::claude_cli_completion::validation_source()
@@ -17,6 +25,7 @@ pub(super) async fn refresh_claude_tokens_with(
     } else {
         request.await?
     };
+    let tokens = inherit_scopes(tokens, &previous_scopes);
     if let Some(source) = &source {
         claude_auth::commit_validation_external_refresh(label, refresh_token, &tokens, source)?;
     } else {
@@ -33,6 +42,7 @@ where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<OAuthTokens>>,
 {
+    let validation_label = crate::auth::claude_cli_completion::validation_refresh_label()?;
     let (selected, source) = claude_auth::load_credentials_with_source()?;
     anyhow::ensure!(
         !refresh_token.is_empty() && selected.refresh_token == refresh_token,
@@ -41,6 +51,13 @@ where
     match source {
         claude_auth::ClaudeRefreshSource::External(source) => {
             refresh_external_with(refresh_token, &source, request).await
+        }
+        claude_auth::ClaudeRefreshSource::Saved(saved) => {
+            if let Some(label) = validation_label {
+                refresh_claude_tokens_for_account_with(refresh_token, &label, request).await
+            } else {
+                refresh_saved_with(refresh_token, saved, None, request).await
+            }
         }
         claude_auth::ClaudeRefreshSource::Account(label) => {
             refresh_claude_tokens_for_account_with(refresh_token, &label, request).await
@@ -139,6 +156,7 @@ where
                         }
                         anyhow::anyhow!(message)
                     })?;
+                    let tokens = inherit_scopes(tokens, &current.scopes);
                     source.commit(&current, &tokens)?;
                     crate::auth::claude_cli_completion::follow_validation_refresh(
                         &current.refresh_token,
@@ -173,7 +191,7 @@ where
     }
 }
 
-async fn refresh_saved_with<F, Fut>(
+pub(super) async fn refresh_saved_with<F, Fut>(
     observed: &str,
     saved: claude_auth::SavedRefresh,
     source: Option<&claude_auth::ExternalClaudeRefreshSource>,
@@ -233,6 +251,7 @@ where
                     }
                     anyhow::anyhow!(message)
                 })?;
+                let tokens = inherit_scopes(tokens, &current.scopes);
                 if let Some(source) = source {
                     source.reload()?;
                 }
@@ -245,6 +264,27 @@ where
         },
     )
     .await
+}
+
+/// Stored Claude tokens for `label`, expressed as [`OAuthTokens`].
+fn stored_claude_tokens(label: &str) -> Option<OAuthTokens> {
+    let accounts = match claude_auth::list_accounts() {
+        Ok(accounts) => accounts,
+        Err(error) => {
+            crate::logging::debug(&format!("Cannot reload stored Claude accounts: {error}"));
+            return None;
+        }
+    };
+    let account = accounts
+        .into_iter()
+        .find(|account| account.label == label)?;
+    Some(OAuthTokens {
+        access_token: account.access,
+        refresh_token: account.refresh,
+        expires_at: account.expires,
+        id_token: None,
+        scopes: account.scopes,
+    })
 }
 
 pub(super) async fn refresh_claude_tokens_for_account_with<F>(
@@ -326,6 +366,13 @@ where
     crate::auth::refresh_state::record_refresh_outcome("claude", refresh_token, &result);
 
     result
+}
+
+fn inherit_scopes(mut tokens: OAuthTokens, previous: &[String]) -> OAuthTokens {
+    if tokens.scopes.is_empty() {
+        tokens.scopes = previous.to_vec();
+    }
+    tokens
 }
 
 #[cfg(test)]

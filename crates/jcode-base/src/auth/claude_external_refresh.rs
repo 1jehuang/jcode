@@ -315,9 +315,13 @@ impl ExternalClaudeRefreshSource {
 }
 
 pub(super) fn grant_key(refresh: &str) -> Result<String> {
+    grant_key_at(&crate::storage::jcode_dir()?, refresh)
+}
+
+pub(super) fn grant_key_at(home: &std::path::Path, refresh: &str) -> Result<String> {
     anyhow::ensure!(!refresh.is_empty(), "No Claude refresh token");
     Ok(fingerprint(&[
-        path()?.as_os_str().as_encoded_bytes(),
+        home.join(FILE).as_os_str().as_encoded_bytes(),
         b"claude-grant",
         refresh.as_bytes(),
     ]))
@@ -338,11 +342,15 @@ fn overlay_successor(
                 && !tokens.refresh_token.is_empty(),
             "Invalid external Claude grant lineage"
         );
+        let same_grant = current.refresh_token == tokens.refresh_token;
         current.access_token = tokens.access_token.clone();
         current.refresh_token = tokens.refresh_token.clone();
         current.expires_at = tokens.expires_at;
         if !tokens.scopes.is_empty() {
             current.scopes = tokens.scopes.clone();
+        }
+        if same_grant {
+            break;
         }
     }
     Ok(current)

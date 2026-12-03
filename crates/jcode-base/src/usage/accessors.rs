@@ -13,8 +13,31 @@ pub(super) async fn get_usage() -> Arc<RwLock<UsageData>> {
 
 /// Fetch usage data from the API
 async fn fetch_usage() -> Result<UsageData> {
-    let creds = auth::claude::load_credentials().context("Failed to load Claude credentials")?;
+    let (creds, source) = auth::claude::load_credentials_with_source()
+        .context("Failed to load Claude credentials")?;
+    fetch_usage_with_credentials(
+        creds,
+        source,
+        |token, source| async move {
+            auth::oauth::refresh_claude_tokens_from_source(&token, &source).await
+        },
+        fetch_anthropic_usage_data,
+    )
+    .await
+}
 
+pub(super) async fn fetch_usage_with_credentials<R, RF, P, PF>(
+    creds: auth::claude::ClaudeCredentials,
+    source: auth::claude::ClaudeRefreshSource,
+    refresh: R,
+    probe: P,
+) -> Result<UsageData>
+where
+    R: FnOnce(String, auth::claude::ClaudeRefreshSource) -> RF,
+    RF: std::future::Future<Output = Result<auth::oauth::OAuthTokens>>,
+    P: FnOnce(String, String) -> PF,
+    PF: std::future::Future<Output = Result<UsageData>>,
+{
     let now = chrono::Utc::now().timestamp_millis();
     let active_label = auth::claude::active_account_label();
     let initial_key = anthropic_usage_cache_key(&creds.access_token, active_label.as_deref());
@@ -22,7 +45,7 @@ async fn fetch_usage() -> Result<UsageData> {
         return Ok(data);
     }
     let access_token = if creds.expires_at < now + 300_000 && !creds.refresh_token.is_empty() {
-        match auth::oauth::refresh_claude_tokens(&creds.refresh_token).await {
+        match refresh(creds.refresh_token, source).await {
             Ok(refreshed) => refreshed.access_token,
             Err(error) if creds.expires_at < now => {
                 return Err(anthropic_response::credential_error(error));
@@ -38,7 +61,7 @@ async fn fetch_usage() -> Result<UsageData> {
     };
 
     let cache_key = anthropic_usage_cache_key(&access_token, active_label.as_deref());
-    fetch_anthropic_usage_data(access_token, cache_key).await
+    probe(access_token, cache_key).await
 }
 
 async fn refresh_usage(usage: Arc<RwLock<UsageData>>) {

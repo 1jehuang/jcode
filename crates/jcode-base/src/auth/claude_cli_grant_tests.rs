@@ -140,9 +140,9 @@ async fn unsaved_proof_promotes_after_native_import_and_owned_worker_keeps_valid
     let active = claude::active_account_label();
     let label = claude::import_native_credentials_into_account_from(original.clone()).unwrap();
     let proof = claude_cli_completion::with_validation_refreshes(original.clone(), async {
-        crate::auth::oauth::refresh_claude_external_owned_with(
+        crate::auth::oauth::refresh_claude_source_owned_with(
             original.refresh_token.clone(),
-            source.clone(),
+            claude::ClaudeRefreshSource::External(source.clone()),
             |token| async move {
                 assert_eq!(token, "external-source-refresh");
                 Ok(fresh_rotation())
@@ -252,4 +252,81 @@ async fn owned_validation_worker_keeps_its_original_source_after_same_pair_path_
     .await
     .unwrap();
     assert_eq!(proof.refresh_token, original.refresh_token);
+}
+
+#[tokio::test]
+async fn captured_and_default_saved_dispatch_admit_the_validation_grant_first() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    for captured in [true, false] {
+        let fixture = ExternalFixture::new();
+        let before = claude::load_auth_file().unwrap();
+        let auth_before = auth_bytes();
+        let override_before = claude::get_active_account_override();
+        let (_, source) = claude::list_accounts_with_refresh_sources()
+            .unwrap()
+            .remove(0);
+        assert_eq!(auth_bytes(), auth_before);
+        if !captured {
+            let mut raw: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&fixture.external).unwrap()).unwrap();
+            raw["claudeAiOauth"]["expiresAt"] = serde_json::json!(1);
+            std::fs::write(&fixture.external, raw.to_string()).unwrap();
+        }
+        let original = claude::load_claude_code_credentials().unwrap();
+        let called = Arc::new(AtomicBool::new(false));
+        let requested = Arc::clone(&called);
+        let observed = if captured {
+            original.refresh_token.clone()
+        } else {
+            before.anthropic_accounts[0].refresh.clone()
+        };
+        let proof = claude_cli_completion::with_validation_refreshes(original.clone(), async {
+            let request = move |token: String| async move {
+                requested.store(true, Ordering::SeqCst);
+                assert_eq!(token, "external-source-refresh");
+                Ok(fresh_rotation())
+            };
+            let tokens = if captured {
+                crate::auth::oauth::refresh_claude_source_owned_with(
+                    observed,
+                    source.clone(),
+                    request,
+                )
+                .await?
+            } else {
+                refresh_selected_with(&observed, request).await?
+            };
+            assert_eq!(tokens.access_token, "rotated-access");
+            assert_eq!(tokens.refresh_token, "rotated-refresh");
+            assert_eq!(tokens.scopes, original.scopes);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(called.load(Ordering::SeqCst));
+        assert_eq!(proof.refresh_token, "rotated-refresh");
+        let after = claude::load_auth_file().unwrap();
+        assert_eq!(
+            serde_json::to_value(&after.anthropic_accounts[0]).unwrap(),
+            serde_json::to_value(&before.anthropic_accounts[0]).unwrap()
+        );
+        assert!(after.anthropic_accounts.iter().any(|a| a.label != "work"
+            && a.access == "rotated-access"
+            && a.refresh == "rotated-refresh"));
+        assert_eq!(
+            after.active_anthropic_account,
+            before.active_anthropic_account
+        );
+        assert_eq!(claude::get_active_account_override(), override_before);
+        let claude::ClaudeRefreshSource::Saved(saved) = source else {
+            panic!("expected captured saved proof")
+        };
+        assert_eq!(
+            saved.reload().unwrap().refresh,
+            before.anthropic_accounts[0].refresh
+        );
+    }
 }

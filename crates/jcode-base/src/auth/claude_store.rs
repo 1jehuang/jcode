@@ -73,3 +73,58 @@ pub(super) fn write_auth_file(auth: &JcodeAuthFile) -> Result<()> {
     crate::storage::write_json_secret(&auth_path, &clean)?;
     Ok(())
 }
+
+fn captured_account_source(
+    auth: &JcodeAuthFile,
+    account: &AnthropicAccount,
+) -> Result<ClaudeRefreshSource> {
+    if account.refresh.is_empty() {
+        return Ok(ClaudeRefreshSource::Account(account.label.clone()));
+    }
+    Ok(ClaudeRefreshSource::Saved(SavedRefresh::capture(
+        auth,
+        account.clone(),
+    )?))
+}
+
+pub(crate) fn list_accounts_with_refresh_sources()
+-> Result<Vec<(AnthropicAccount, ClaudeRefreshSource)>> {
+    let auth = load_auth_file()?;
+    auth.anthropic_accounts
+        .iter()
+        .map(|account| Ok((account.clone(), captured_account_source(&auth, account)?)))
+        .collect()
+}
+
+/// Load credentials from the active jcode account (multi-account aware).
+pub(super) fn load_jcode_credentials() -> Result<(ClaudeCredentials, ClaudeRefreshSource)> {
+    let auth = load_auth_file()?;
+    if auth.anthropic_accounts.is_empty() {
+        anyhow::bail!("No anthropic accounts configured in jcode auth.json");
+    }
+
+    let active_label = get_active_account_override()
+        .or(auth.active_anthropic_account.clone())
+        .unwrap_or_else(primary_account_label);
+
+    let account = auth
+        .anthropic_accounts
+        .iter()
+        .find(|a| a.label == active_label)
+        .or_else(|| auth.anthropic_accounts.first())
+        .context("No anthropic accounts in jcode auth.json")?;
+
+    Ok((
+        ClaudeCredentials {
+            access_token: account.access.clone(),
+            refresh_token: account.refresh.clone(),
+            expires_at: account.expires,
+            scopes: account.scopes.clone(),
+            subscription_type: account
+                .subscription_type
+                .clone()
+                .or_else(|| Some("max".to_string())),
+        },
+        captured_account_source(&auth, account)?,
+    ))
+}

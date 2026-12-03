@@ -21,24 +21,47 @@ pub(super) fn usage_percent_from_remaining_limit(remaining: f64, limit: f64) -> 
 
 pub(super) async fn fetch_anthropic_usage_for_token(
     display_name: String,
-    access_token: String,
-    refresh_token: String,
+    creds: auth::claude::ClaudeCredentials,
     account_scope: Option<String>,
-    expires_at: i64,
+    refresh_source: auth::claude::ClaudeRefreshSource,
 ) -> ProviderUsage {
+    fetch_anthropic_usage_with(
+        display_name,
+        creds,
+        account_scope,
+        refresh_source,
+        |token, source| async move {
+            auth::oauth::refresh_claude_tokens_from_source(&token, &source).await
+        },
+        fetch_anthropic_usage_data,
+    )
+    .await
+}
+
+pub(super) async fn fetch_anthropic_usage_with<R, RF, P, PF>(
+    display_name: String,
+    creds: auth::claude::ClaudeCredentials,
+    account_scope: Option<String>,
+    refresh_source: auth::claude::ClaudeRefreshSource,
+    refresh: R,
+    probe: P,
+) -> ProviderUsage
+where
+    R: FnOnce(String, auth::claude::ClaudeRefreshSource) -> RF,
+    RF: std::future::Future<Output = Result<auth::oauth::OAuthTokens>>,
+    P: FnOnce(String, String) -> PF,
+    PF: std::future::Future<Output = Result<UsageData>>,
+{
+    let access_token = creds.access_token;
+    let refresh_token = creds.refresh_token;
+    let expires_at = creds.expires_at;
     let account_label = account_scope.as_deref().unwrap_or("default");
     let initial_key = anthropic_usage_cache_key(&access_token, Some(account_label));
     let cached = cached_or_shared_anthropic_usage(&initial_key);
     let now_ms = chrono::Utc::now().timestamp_millis();
     let access_token =
         if cached.is_none() && expires_at < now_ms + 300_000 && !refresh_token.is_empty() {
-            let refreshed = match account_scope.as_deref() {
-                Some(label) => {
-                    crate::auth::oauth::refresh_claude_tokens_for_account(&refresh_token, label)
-                        .await
-                }
-                None => crate::auth::oauth::refresh_claude_tokens(&refresh_token).await,
-            };
+            let refreshed = refresh(refresh_token, refresh_source).await;
             match refreshed {
                 Ok(refreshed) => refreshed.access_token,
                 Err(error) => {
@@ -59,7 +82,7 @@ pub(super) async fn fetch_anthropic_usage_for_token(
     let cache_key = anthropic_usage_cache_key(&access_token, Some(account_label));
     let usage = match cached {
         Some(data) => Ok(data),
-        None => fetch_anthropic_usage_data(access_token.clone(), cache_key).await,
+        None => probe(access_token.clone(), cache_key).await,
     };
     match usage {
         Ok(data) => {
