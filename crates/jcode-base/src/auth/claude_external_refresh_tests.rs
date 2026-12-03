@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "claude_external_selection_tests.rs"]
+mod external_selection;
+
 #[path = "claude_shared_grant_tests.rs"]
 mod shared_grant;
 

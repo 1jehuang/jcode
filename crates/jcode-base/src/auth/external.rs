@@ -249,9 +249,22 @@ pub fn load_anthropic_oauth_tokens() -> Option<ExternalOAuthTokens> {
     load_oauth_tokens_for_candidates(&["anthropic", "claude"])
 }
 
-pub(in crate::auth) fn load_anthropic_oauth_tokens_with_source()
--> Option<(ExternalOAuthTokens, ExternalAuthSource)> {
-    load_oauth_tokens_and_source_for_candidates(&["anthropic", "claude"])
+pub(in crate::auth) fn load_anthropic_oauth_tokens_with_source<T>(
+    mut resolve: impl FnMut(ExternalOAuthTokens, ExternalAuthSource) -> Result<(T, i64)>,
+) -> Result<Option<T>> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let mut expired = None;
+    for (tokens, source) in oauth_candidates(&["anthropic", "claude"]) {
+        // Keep the original source witness while comparing its retained successor.
+        let (candidate, expires_at) = resolve(tokens, source)?;
+        if expires_at > now_ms {
+            return Ok(Some(candidate));
+        }
+        if expired.is_none() {
+            expired = Some(candidate);
+        }
+    }
+    Ok(expired)
 }
 
 pub(in crate::auth) fn load_anthropic_oauth_tokens_from_source(
@@ -370,29 +383,39 @@ fn load_oauth_tokens_and_source_for_candidates(
     let now_ms = chrono::Utc::now().timestamp_millis();
     let mut expired = None;
 
-    for source in SOURCES {
-        if !source_allowed(source) {
-            continue;
+    for (tokens, source) in oauth_candidates(provider_keys) {
+        if tokens.expires_at > now_ms {
+            return Some((tokens, source));
         }
-
-        let Ok(auth_map) = load_auth_map(source) else {
-            continue;
-        };
-        for key in provider_keys {
-            if let Some(entry) = auth_map.get(*key)
-                && let Some(tokens) = extract_oauth_tokens(source, entry)
-            {
-                if tokens.expires_at > now_ms {
-                    return Some((tokens, source));
-                }
-                if expired.is_none() {
-                    expired = Some((tokens, source));
-                }
-            }
+        if expired.is_none() {
+            expired = Some((tokens, source));
         }
     }
 
     expired
+}
+
+fn oauth_candidates<'a>(
+    provider_keys: &'a [&'a str],
+) -> impl Iterator<Item = (ExternalOAuthTokens, ExternalAuthSource)> + 'a {
+    SOURCES
+        .into_iter()
+        .filter_map(|source| {
+            if !source_allowed(source) {
+                return None;
+            }
+            let Ok(auth) = load_auth_map(source) else {
+                return None;
+            };
+            Some((source, auth))
+        })
+        .flat_map(move |(source, auth)| {
+            provider_keys.iter().filter_map(move |key| {
+                auth.get(*key)
+                    .and_then(|entry| extract_oauth_tokens(source, entry))
+                    .map(|tokens| (tokens, source))
+            })
+        })
 }
 
 fn preferred_unconsented_oauth_source_for_candidates(
