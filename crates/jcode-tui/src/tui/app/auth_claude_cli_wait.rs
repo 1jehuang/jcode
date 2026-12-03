@@ -101,7 +101,7 @@ impl App {
         });
         tokio::spawn(async move {
             if let Some(result) =
-                wait_for_login(weak_flow, weak.clone(), std::time::Duration::from_secs(600)).await
+                wait_for_login(weak_flow, weak, std::time::Duration::from_secs(600)).await
             {
                 let (success, message) = match result {
                     Ok(true) => (true, "Claude Code login is ready in Jcode.".into()),
@@ -112,18 +112,12 @@ impl App {
                     ),
                     Err(message) => (false, message),
                 };
+                // Route confirmation may wait behind a busy turn; cancellation retires the receipt.
                 Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
                     provider: format!("claude_cli#{attempt}"),
                     success,
                     message,
                 }));
-                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-                if weak
-                    .upgrade()
-                    .is_some_and(|cancelled| !cancelled.load(Ordering::Acquire))
-                {
-                    Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted { provider: format!("claude_cli#{attempt}"), success: false, message: "The daemon did not confirm the completed Claude login. Retry the account selection.".into() }));
-                }
             }
         });
         Ok(flow)

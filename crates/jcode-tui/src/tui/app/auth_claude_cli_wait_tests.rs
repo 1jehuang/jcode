@@ -518,6 +518,81 @@ fn daemon_login_requires_both_exact_request_ack_and_explicit_grant_proof() {
 }
 
 #[test]
+fn completed_login_keeps_its_receipt_while_the_daemon_route_waits() {
+    for sent in [false, true] {
+        let _home = TestHome::new();
+        let (mut app, previous, selected) = stage_remote_login();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut receiver = Bus::global().subscribe();
+            app.start_claude_code_cli_login();
+            let receipt = flow(&app);
+            let path = receipt.path.clone();
+            finish(&receipt, &selected);
+            crate::auth::claude::set_active_account_override(Some(previous));
+            let login = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Ok(BusEvent::LoginCompleted(login)) = receiver.recv().await
+                        && login.provider == format!("claude_cli#{}", receipt.attempt)
+                    {
+                        break login;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            app.handle_login_completed(login);
+            assert!(app.claude_cli_route_queued());
+            if sent {
+                app.pending_route_selection.take().unwrap();
+                app.note_claude_cli_route_sent(81);
+            }
+            tokio::time::advance(Duration::from_secs(16)).await;
+            tokio::task::yield_now().await;
+            while let Ok(event) = receiver.try_recv() {
+                if let BusEvent::LoginCompleted(login) = event {
+                    app.handle_login_completed(login);
+                }
+            }
+            assert!(app.pending_login.is_some(), "busy daemon wait expired");
+            assert!(path.exists(), "queued route lost its completion receipt");
+            assert!(app.recent_authenticated_provider.is_none());
+            if !sent {
+                app.pending_route_selection.take().unwrap();
+                app.note_claude_cli_route_sent(81);
+            }
+            app.remote_provider_oauth_account_label = Some(selected.clone());
+            app.remote_model_switch_in_flight = false;
+            app.confirm_claude_cli_grant(81, true);
+            assert!(app.recent_authenticated_provider.is_none());
+            app.note_claude_cli_model_ack(81);
+            while let Ok(event) = receiver.try_recv() {
+                if let BusEvent::LoginCompleted(login) = event {
+                    app.handle_login_completed(login);
+                }
+            }
+            assert!(app.pending_login.is_none());
+            assert_eq!(
+                app.recent_authenticated_provider
+                    .as_ref()
+                    .map(|(name, _)| name.as_str()),
+                Some("claude")
+            );
+            assert_eq!(
+                crate::auth::claude::get_active_account_override(),
+                Some(selected)
+            );
+            drop(receipt);
+            assert!(!path.exists(), "finished login retained its receipt");
+        });
+    }
+}
+
+#[test]
 fn daemon_failure_timeout_and_cancel_restore_only_this_attempts_override() {
     for reason in ["proof", "timeout", "cancel", "manual"] {
         let _home = TestHome::new();

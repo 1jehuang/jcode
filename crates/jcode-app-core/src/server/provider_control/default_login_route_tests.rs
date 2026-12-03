@@ -1,6 +1,6 @@
 use super::*;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn deferred_default_login_compares_window_choice_after_saved_or_file_source_changes() {
     for external in [false, true] {
         for condition in ["success", "cancel", "revoke", "model", "account", "grant"] {
@@ -74,7 +74,12 @@ async fn deferred_default_login_compares_window_choice_after_saved_or_file_sourc
             let (tx, mut rx) = mpsc::unbounded_channel();
             let busy = agent.lock().await;
             handle_set_route_verified(101, route, false, Some(verification), &agent, &tx).await;
+            tokio::time::advance(std::time::Duration::from_secs(16)).await;
             assert!(rx.try_recv().is_err());
+            assert!(
+                flow.path.exists(),
+                "busy Agent must retain the login receipt"
+            );
             match condition {
                 "cancel" => flow.cancel().unwrap(),
                 "revoke" => match &source {
