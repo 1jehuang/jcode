@@ -110,7 +110,7 @@ impl SharedMcpPool {
         Self::new_for_dir(config, std::env::current_dir().ok())
     }
 
-    fn new_for_dir(config: McpConfig, config_dir: Option<std::path::PathBuf>) -> Self {
+    pub(super) fn new_for_dir(config: McpConfig, config_dir: Option<std::path::PathBuf>) -> Self {
         Self {
             clients: Mutex::new(HashMap::new()),
             handles: RwLock::new(HashMap::new()),
@@ -196,6 +196,14 @@ impl SharedMcpPool {
         session: &str,
         cwd: Option<&std::path::Path>,
     ) -> Result<SessionConnection> {
+        let same_config = self.config.read().await.servers.get(name) == Some(config);
+        let same_directory = cwd.is_none() || cwd == self.config_dir.as_deref();
+        // A name alone cannot identify a project's executable, environment or cwd.
+        if !same_config || (config.is_stdio() && !same_directory) {
+            return McpClient::connect_for_session(name.to_owned(), config, cwd, Some(session))
+                .await
+                .map(|client| SessionConnection::Owned(Box::new(client)));
+        }
         self.ensure_connected_scoped(name.to_owned(), config.clone(), Some((session, cwd)))
             .await
             .map_err(anyhow::Error::msg)
@@ -555,12 +563,15 @@ impl SharedMcpPool {
                     name: name.clone(),
                     notify: Some(Arc::clone(&notify)),
                 };
-                let (owner, cwd) = match session {
-                    Some((owner, cwd)) => (Some(owner), cwd),
-                    None => (None, None),
-                };
-                let result =
-                    McpClient::connect_for_session(name.clone(), &config, cwd, owner).await;
+                // Cross-directory stdio sessions are owned before reaching this pool.
+                let owner = session.map(|(owner, _)| owner);
+                let result = McpClient::connect_for_session(
+                    name.clone(),
+                    &config,
+                    self.config_dir.as_deref(),
+                    owner,
+                )
+                .await;
                 let channel = match &result {
                     Ok(client) => client.handle().is_channel_server(),
                     Err(error) => error.is::<super::client::ChannelConnectionFailure>(),
