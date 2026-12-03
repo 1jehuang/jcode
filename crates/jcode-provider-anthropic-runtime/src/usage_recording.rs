@@ -253,6 +253,7 @@ mod tests {
                     "unpriced-requested-alias",
                     "test-session",
                     &transport,
+                    jcode_provider_core::request_compression::CompressionMode::Off,
                     &mut false,
                     label,
                 )
