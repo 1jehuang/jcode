@@ -593,6 +593,97 @@ fn completed_login_keeps_its_receipt_while_the_daemon_route_waits() {
 }
 
 #[test]
+fn disconnect_retires_sent_login_and_preserves_draft_and_newer_account_choice() {
+    for acknowledgement in ["none", "model", "grant"] {
+        for manual in [false, true] {
+            let _home = TestHome::new();
+            let (mut app, previous, selected) = stage_remote_login();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let _runtime = runtime.enter();
+            app.start_claude_code_cli_login();
+            let receipt = flow(&app);
+            finish(&receipt, &selected);
+            crate::auth::claude::set_active_account_override(Some(previous.clone()));
+            app.handle_login_completed(event(&receipt));
+            app.pending_route_selection.take().unwrap();
+            app.note_claude_cli_route_sent(81);
+            match acknowledgement {
+                "model" => {
+                    app.remote_model_switch_in_flight = false;
+                    app.note_claude_cli_model_ack(81);
+                }
+                "grant" => {
+                    app.confirm_claude_cli_grant(81, true);
+                }
+                _ => {}
+            }
+            if manual {
+                crate::auth::claude::set_active_account_override(Some("newer-choice".into()));
+            }
+            app.input = "keep this unsent draft".into();
+            let mut state = crate::tui::app::remote::RemoteRunState::default();
+            crate::tui::app::remote::handle_disconnect(&mut app, &mut state, None);
+            assert!(
+                app.pending_login.is_none(),
+                "disconnected login still owns input"
+            );
+            assert!(
+                !receipt.path.exists(),
+                "lost connection retained a live receipt"
+            );
+            assert!(!app.remote_model_switch_in_flight);
+            assert_eq!(app.input, "keep this unsent draft");
+            assert_eq!(
+                crate::auth::claude::get_active_account_override().as_deref(),
+                Some(if manual {
+                    "newer-choice"
+                } else {
+                    previous.as_str()
+                })
+            );
+            assert!(app.recent_authenticated_provider.is_none());
+            app.confirm_claude_cli_grant(81, true);
+            app.note_claude_cli_model_ack(81);
+            app.handle_login_completed(event(&receipt));
+            assert!(app.pending_login.is_none());
+            assert!(app.recent_authenticated_provider.is_none());
+            assert_eq!(app.input, "keep this unsent draft");
+        }
+    }
+}
+
+#[test]
+fn disconnect_preserves_cli_login_before_any_connection_scoped_route_is_sent() {
+    for ready in [false, true] {
+        let _home = TestHome::new();
+        let (mut app, previous, selected) = stage_remote_login();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _runtime = runtime.enter();
+        app.start_claude_code_cli_login();
+        let receipt = flow(&app);
+        if ready {
+            finish(&receipt, &selected);
+            crate::auth::claude::set_active_account_override(Some(previous));
+            app.handle_login_completed(event(&receipt));
+            assert!(app.claude_cli_route_queued());
+        }
+        app.input = "draft before disconnect".into();
+        let mut state = crate::tui::app::remote::RemoteRunState::default();
+        crate::tui::app::remote::handle_disconnect(&mut app, &mut state, None);
+        assert!(app.pending_login.is_some());
+        assert!(receipt.path.exists());
+        assert_eq!(app.claude_cli_route_queued(), ready);
+        assert_eq!(app.input, "draft before disconnect");
+    }
+}
+
+#[test]
 fn daemon_failure_timeout_and_cancel_restore_only_this_attempts_override() {
     for reason in ["proof", "timeout", "cancel", "manual"] {
         let _home = TestHome::new();

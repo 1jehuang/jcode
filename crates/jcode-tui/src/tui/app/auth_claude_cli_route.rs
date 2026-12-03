@@ -100,6 +100,25 @@ impl App {
         }
     }
 
+    pub(in crate::tui::app) fn fail_claude_cli_route_on_disconnect(&mut self) {
+        if matches!(
+            &self.pending_login,
+            Some(PendingLogin::ClaudeCli {
+                activation: Activation::Sent { .. },
+                ..
+            })
+        ) && let Some(pending) = self.pending_login.take()
+        {
+            self.cancel_claude_cli_selection(&pending);
+            // Release login input before reporting failure so an unsent draft survives.
+            self.handle_login_completed(LoginCompleted {
+                provider: "claude".into(),
+                success: false,
+                message: "Connection lost before Claude login confirmation. Check /account after reconnecting and retry /login.".into(),
+            });
+        }
+    }
+
     pub(in crate::tui::app) fn remember_claude_cli_route_error(
         &mut self,
         id: u64,
