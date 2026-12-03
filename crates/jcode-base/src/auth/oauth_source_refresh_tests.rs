@@ -286,7 +286,7 @@ async fn external_claude_refresh_cannot_borrow_a_login_that_claimed_its_unused_l
     let proof =
         claude_auth::ExternalClaudeRefreshSource::capture_tokens("external", "external-refresh")
             .unwrap();
-    let (release, holder) = hold_flight(proof.flight_key()).await;
+    let (release, holder) = hold_flight(proof.flight_key("external-refresh").unwrap()).await;
     let mut refresh = Box::pin(refresh_claude_source_with(
         "external".into(),
         "external-refresh".into(),
