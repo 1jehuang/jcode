@@ -1,4 +1,6 @@
 mod catalog;
+#[cfg(feature = "aws-sdk")]
+mod history;
 
 #[cfg(feature = "aws-sdk")]
 use anyhow::Context;
@@ -295,6 +297,12 @@ impl BedrockProvider {
     #[cfg_attr(not(feature = "aws-sdk"), allow(dead_code))]
     fn classify_error_message(raw: &str) -> String {
         let lower = raw.to_ascii_lowercase();
+        if lower.contains("toolresult") || lower.contains("tool_use_id") {
+            return format!(
+                "Bedrock rejected the conversation's tool-call/result pairing. This is a message-history error, not an AWS login failure. Original error: {}",
+                raw.trim()
+            );
+        }
         let is_legacy_model_error = lower.contains("marked by provider as legacy")
             || lower.contains("model is marked") && lower.contains("legacy")
             || lower.contains("have not been actively using the model in the last 30 days");
@@ -486,6 +494,7 @@ impl BedrockProvider {
 
     #[cfg(feature = "aws-sdk")]
     fn to_bedrock_messages(messages: &[JMessage], allow_images: bool) -> Result<Vec<Message>> {
+        let messages = history::normalize(messages);
         messages
             .iter()
             .filter_map(|msg| {
@@ -497,7 +506,9 @@ impl BedrockProvider {
                 for block in &msg.content {
                     match block {
                         JContentBlock::Text { text, .. } => {
-                            content.push(ContentBlock::Text(text.clone()))
+                            if !text.trim().is_empty() {
+                                content.push(ContentBlock::Text(text.clone()));
+                            }
                         }
                         JContentBlock::Image { media_type, data } => {
                             if !allow_images {
