@@ -1,6 +1,53 @@
 use super::*;
 use jcode_provider_core::request_compression::CompressionMode;
 
+pub(super) async fn force_refresh_oauth_token(
+    credentials: Arc<RwLock<Option<CachedCredentials>>>,
+    account_label: &Option<String>,
+) -> Result<String> {
+    force_refresh_oauth_token_with_refresh(credentials, account_label, |token, source| async move {
+        oauth::refresh_claude_tokens_from_source(&token, &source).await
+    })
+    .await
+}
+
+pub(super) async fn force_refresh_oauth_token_with_refresh<F, Fut>(
+    credentials: Arc<RwLock<Option<CachedCredentials>>>,
+    account_label: &Option<String>,
+    refresh: F,
+) -> Result<String>
+where
+    F: FnOnce(String, auth::claude::ClaudeRefreshSource) -> Fut,
+    Fut: std::future::Future<Output = Result<oauth::OAuthTokens>>,
+{
+    let cached = credentials.read().await.clone();
+    let (refresh_token, refresh_source) = if let Some(cached) = cached {
+        (cached.refresh_token, cached.refresh_source)
+    } else {
+        let (loaded, source) = match account_label.as_deref() {
+            Some(label) => (
+                auth::claude::load_credentials_for_account(label)?,
+                auth::claude::ClaudeRefreshSource::Account(label.to_string()),
+            ),
+            None => auth::claude::load_credentials_with_source()?,
+        };
+        (loaded.refresh_token, source)
+    };
+    if refresh_token.is_empty() {
+        anyhow::bail!("No refresh token available in Claude credentials");
+    }
+    let refreshed = refresh(refresh_token, refresh_source.clone())
+        .await
+        .context("OAuth refresh endpoint rejected the refresh token")?;
+    *credentials.write().await = Some(CachedCredentials {
+        access_token: refreshed.access_token.clone(),
+        refresh_token: refreshed.refresh_token,
+        expires_at: refreshed.expires_at,
+        refresh_source,
+    });
+    Ok(refreshed.access_token)
+}
+
 #[derive(Debug)]
 pub(super) struct AnthropicSendFailure;
 
@@ -99,10 +146,15 @@ pub(super) async fn run_stream_with_retries(
             match jcode_provider_core::fresh_http1_transport_client() {
                 Ok(client) => client,
                 Err(error) => {
-                    let _ = tx
+                    if let Err(error) = tx
                         .send(Err(anyhow::Error::new(error)
                             .context("Building Anthropic HTTP/1.1 retry client")))
-                        .await;
+                        .await
+                    {
+                        jcode_base::logging::debug(&format!(
+                            "Could not report Anthropic HTTP/1.1 retry client error: {error}"
+                        ));
+                    }
                     return;
                 }
             }
