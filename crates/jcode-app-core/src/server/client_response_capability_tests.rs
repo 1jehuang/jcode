@@ -476,6 +476,13 @@ async fn user_response_multiclient_subscribe_resume_and_disconnect() {
     // Target-aware attachment must rebind even while the selected Agent is busy.
     let live_project = home._home.path().join("live-project-b");
     write_mcp_config(&live_project, "live-project-marker");
+    done(
+        &mut target_reader,
+        &mut target_writer,
+        json!({"type":"subscribe", "id":150, "working_dir":live_project,
+            "supports_user_response":false}),
+    )
+    .await;
     let live_agent = sessions.read().await.get(&target).unwrap().clone();
     let busy = live_agent.lock().await;
     let live_registry = busy.registry();
@@ -484,7 +491,7 @@ async fn user_response_multiclient_subscribe_resume_and_disconnect() {
     send(
         &mut creator_writer,
         json!({"type":"subscribe", "id":151,
-        "target_session_id":target, "working_dir":live_project,
+        "target_session_id":target, "working_dir":next_project,
         "supports_user_response":false}),
     )
     .await;
@@ -521,7 +528,7 @@ async fn user_response_multiclient_subscribe_resume_and_disconnect() {
         "supports_user_response":false}),
     )
     .await;
-    // Explicit Resume uses this connection's cwd, but must mutate only B's map.
+    // Explicit Resume retains the target's MCP scope despite the caller's cwd.
     write_mcp_config(&next_project, "explicit-resume-marker");
     done(
         &mut creator_reader,
@@ -538,10 +545,14 @@ async fn user_response_multiclient_subscribe_resume_and_disconnect() {
         !source_tools.contains("explicit-resume-marker"),
         "{source_tools}"
     );
+    let target_tools = mcp_servers(&live_registry, &target, &next_project).await;
     assert!(
-        mcp_servers(&live_registry, &target, &next_project)
-            .await
-            .contains("explicit-resume-marker")
+        target_tools.contains("live-project-marker"),
+        "{target_tools}"
+    );
+    assert!(
+        !target_tools.contains("explicit-resume-marker"),
+        "{target_tools}"
     );
     done(
         &mut creator_reader,

@@ -384,6 +384,38 @@ fn inspection_diagnostics_redact_opaque_credentials_before_clipping() {
     assert!(!rendered.contains('\u{1b}'));
 }
 
+#[cfg(unix)]
+#[test]
+fn requesting_client_scope_overrides_the_shared_terminal_snapshot() {
+    let _lock = crate::storage::lock_test_env();
+    let env = Environment::new();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let project = env.root.path().join("project");
+            std::fs::create_dir(&project).unwrap();
+            let script = peer_script(&project);
+            std::fs::write(
+                env.root.path().join("home/mcp.json"),
+                json!({"servers":{"peer":{"command":"/bin/sh","args":[script],"disabled":true,"shared":false}}}).to_string(),
+            ).unwrap();
+            let registry = crate::tool::Registry::empty();
+            registry.register_mcp_tools_for_dir(None, None, Some("requester-scope".into()), Some(project.clone())).await;
+            registry.set_client_terminal_env(vec![("YARAN_SESSION_ID".into(), "other-window".into())]);
+            crate::hooks::with_client_terminal_env(
+                vec![("YARAN_SESSION_ID".into(), "requesting-window".into())],
+                registry.mcp_runtime_command(&["reconnect".into(), "peer".into()]),
+            ).await.unwrap();
+            let (state, _) = registry.mcp_runtime_command(&[]).await.unwrap();
+            let alias = server(&state, "peer")["tools"][0]["callable"].as_str().unwrap().to_owned();
+            let reply = registry.execute(&alias, json!({}), context(&project)).await.unwrap();
+            registry.mcp_runtime_command(&["disconnect".into(), "peer".into()]).await.unwrap();
+            assert_eq!(reply.output, "requesting-window");
+        });
+}
+
 #[test]
 fn clearing_auth_requires_the_displayed_endpoint_and_preserves_other_resources() {
     let _lock = crate::storage::lock_test_env();

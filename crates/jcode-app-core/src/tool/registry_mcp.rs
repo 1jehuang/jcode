@@ -11,7 +11,8 @@ impl Registry {
             .and_then(std::sync::Weak::upgrade)
             .ok_or_else(|| anyhow::anyhow!("MCP management is not ready for this session"))?;
         crate::hooks::with_client_terminal_env(
-            self.client_terminal_env(),
+            crate::hooks::current_client_terminal_env()
+                .unwrap_or_else(|| self.client_terminal_env()),
             controller.runtime_command(args),
         )
         .await

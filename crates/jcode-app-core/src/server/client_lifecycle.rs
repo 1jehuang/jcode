@@ -286,6 +286,7 @@ pub(super) async fn handle_client(
     let (processing_done_tx, mut processing_done_rx) =
         mpsc::unbounded_channel::<ProcessingCompletion>();
     let mut processing_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut mcp_control_tasks = tokio::task::JoinSet::new();
     let mut processing_message_id: Option<u64> = None;
     let mut processing_session_id: Option<String> = None;
     let mut current_client_instance_id: Option<String> = None;
@@ -561,6 +562,12 @@ pub(super) async fn handle_client(
                 if let Some(info) = connections.get_mut(&client_connection_id) {
                     info.last_seen = Instant::now();
                 }
+            }
+            Some(result) = mcp_control_tasks.join_next(), if !mcp_control_tasks.is_empty() => {
+                if let Err(error) = result {
+                    crate::logging::warn(&format!("Client MCP control task failed: {error}"));
+                }
+                continue;
             }
             done = processing_done_rx.recv() => {
                 if let Some(done) = done {
@@ -2312,6 +2319,28 @@ pub(super) async fn handle_client(
                 let _ = client_event_tx.send(ServerEvent::Done { id });
             }
 
+            Request::RuntimeCommand { id, command, args } if command == "mcp" => {
+                if mcp_control_tasks.len() >= 32 {
+                    let _ = client_event_tx.send(ServerEvent::Error { id, message: "Too many MCP controls are in progress. Wait for one to finish.".into(), retry_after_secs: None });
+                } else {
+                    let registry = registry.clone();
+                    let session_id = client_session_id.clone();
+                    let tx = client_event_tx.clone();
+                    mcp_control_tasks.spawn(crate::hooks::with_client_terminal_env(active_terminal_env.clone(), async move {
+                        let _activity = _request_activity;
+                        let event = match registry.mcp_runtime_command(&args).await {
+                            Ok((mut data, message)) => {
+                                data["session_id"] = serde_json::json!(session_id);
+                                ServerEvent::RuntimeCommandResult { id, command, data, message }
+                            }
+                            Err(error) => ServerEvent::Error { id, message: error.to_string(), retry_after_secs: None },
+                        };
+                        if let Err(error) = tx.send(event) {
+                            crate::logging::debug(&format!("MCP control receiver closed: {error}"));
+                        }
+                    }));
+                }
+            }
             Request::RuntimeCommand { id, command, args } => {
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
                     // Stop/status control remains available while a turn owns the Agent mutex.
@@ -2343,9 +2372,6 @@ pub(super) async fn handle_client(
                         return super::runtime_ssh_host::execute(&mut guard, &command, &args).await;
                     }
                     let parsed: jcode_harness_api::RuntimeCommand = serde_json::from_value(serde_json::json!(command))?;
-                    if parsed == jcode_harness_api::RuntimeCommand::Mcp {
-                        return registry.mcp_runtime_command(&args).await;
-                    }
                     if parsed == jcode_harness_api::RuntimeCommand::ServerReload {
                         if !args.is_empty() { anyhow::bail!("Server reload accepts no arguments. Forced reload is intentionally not exposed."); }
                         let _ = client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command: command.clone(),
@@ -3263,6 +3289,7 @@ pub(super) async fn handle_client(
             crate::mobile_push::note_client_attached(&client_session_id, name);
         }
         if sdk_session_before_request != client_session_id {
+            mcp_control_tasks.shutdown().await;
             drop(crate::tool::sdk::ConnectionGuard(client_connection_id.clone()));
             refresh_session(&sessions, &client_connections, &sdk_session_before_request).await;
             refresh_session(&sessions, &client_connections, &client_session_id).await;
@@ -3291,6 +3318,7 @@ pub(super) async fn handle_client(
     }.await;
 
     drop(_sdk_connection_guard);
+    mcp_control_tasks.shutdown().await;
 
     super::client_disconnect_cleanup::record_transport_closed(
         &client_session_id,

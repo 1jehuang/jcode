@@ -272,3 +272,133 @@ done"#;
         "attachment restarted the server"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn blocked_mcp_reconnect_keeps_socket_controls_and_requester_identity() {
+    let _env = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let started = home._home.path().join("started");
+    let release = home._home.path().join("release");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .args([&started, &release])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let script = r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      printf '%s\n' "$YARAN_SESSION_ID" > "$START_PIPE"
+      IFS= read -r gate < "$RELEASE_PIPE"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}\n' "$id" ;;
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id" ;;
+  esac
+done"#;
+    std::fs::write(home._home.path().join("mcp.json"),json!({"servers":{"peer":{"command":"/bin/sh","args":["-c",script],"disabled":true,"shared":false,"env":{"START_PIPE":started,"RELEASE_PIPE":release}}}}).to_string()).unwrap();
+    let server = crate::server::Server::new(Arc::new(MetadataOnlyProvider));
+    let runtime = crate::server::runtime::ServerRuntime::from_server(&server);
+    let socket = home._runtime.path().join("mcp.sock");
+    let listener = crate::transport::Listener::bind(&socket).unwrap();
+    let accept = runtime.spawn_main_accept_loop(listener);
+    let client = crate::transport::Stream::connect(&socket).await.unwrap();
+    let (read, mut write) = client.into_split();
+    let mut read = BufReader::new(read);
+    write.write_all(format!("{}\n",json!({"type":"subscribe","id":1,"working_dir":home._home.path(),"terminal_env":[["YARAN_SESSION_ID","window-a"]]})).as_bytes()).await.unwrap();
+    loop {
+        let event = receive(&mut read).await;
+        if event["type"] == "done" && event["id"] == 1 {
+            break;
+        }
+        assert_ne!(event["type"], "error", "{event}");
+    }
+    let session_id = server.sessions.read().await.keys().next().unwrap().clone();
+    let registry = server.sessions.tool_registry(&session_id).unwrap();
+    let viewer = crate::transport::Stream::connect(&socket).await.unwrap();
+    let (viewer_read, mut viewer_write) = viewer.into_split();
+    let mut viewer_read = BufReader::new(viewer_read);
+    viewer_write.write_all(format!("{}\n",json!({"type":"subscribe","id":2,"working_dir":home._home.path(),"terminal_env":[["YARAN_SESSION_ID","window-b"]]})).as_bytes()).await.unwrap();
+    loop {
+        let event = receive(&mut viewer_read).await;
+        if event["type"] == "done" && event["id"] == 2 {
+            break;
+        }
+        assert_ne!(event["type"], "error", "{event}");
+    }
+    viewer_write
+        .write_all(
+            format!(
+                "{}\n",
+                json!({"type":"resume_session","id":3,"session_id":session_id})
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    loop {
+        let event = receive(&mut viewer_read).await;
+        if event["type"] == "done" && event["id"] == 3 {
+            break;
+        }
+        assert_ne!(event["type"], "error", "{event}");
+    }
+    viewer_write
+        .write_all(b"{\"type\":\"ping\",\"id\":10}\n")
+        .await
+        .unwrap();
+    loop {
+        let event = receive(&mut viewer_read).await;
+        if event["type"] == "pong" && event["id"] == 10 {
+            break;
+        }
+    }
+    let started_read =
+        tokio::task::spawn_blocking(move || std::fs::read_to_string(started).unwrap());
+    write.write_all(b"{\"type\":\"runtime_command\",\"id\":4,\"command\":\"mcp\",\"args\":[\"reconnect\",\"peer\"]}\n").await.unwrap();
+    let identity = tokio::time::timeout(Duration::from_secs(5), started_read)
+        .await
+        .unwrap()
+        .unwrap();
+    write.write_all(b"{\"type\":\"runtime_command\",\"id\":5,\"command\":\"mcp\",\"args\":[\"inspect\"]}\n{\"type\":\"ping\",\"id\":6}\n{\"type\":\"cancel\",\"id\":7}\n{\"type\":\"prepare_disconnect\",\"id\":8}\n").await.unwrap();
+    let mut received = std::collections::BTreeSet::new();
+    let responsive = tokio::time::timeout(Duration::from_secs(2), async {
+        while received.len() < 4 {
+            let event = receive(&mut read).await;
+            if let Some(id) = event["id"].as_u64()
+                && matches!(
+                    (event["type"].as_str(), id),
+                    (Some("runtime_command_result"), 5)
+                        | (Some("pong"), 6)
+                        | (Some("ack"), 7)
+                        | (Some("done"), 8)
+                )
+            {
+                received.insert(id);
+            }
+        }
+    })
+    .await;
+    // Release even on a failed responsiveness check, so the baseline cleans up.
+    std::fs::write(release, b"continue\n").unwrap();
+    let result = loop {
+        let event = receive(&mut read).await;
+        if event["type"] == "runtime_command_result" && event["id"] == 4 {
+            break event;
+        }
+    };
+    registry
+        .mcp_runtime_command(&["disconnect".into(), "peer".into()])
+        .await
+        .unwrap();
+    drop((write, read, viewer_write, viewer_read));
+    runtime.shutdown().await;
+    accept.await.unwrap();
+    assert!(
+        responsive.is_ok(),
+        "blocked reconnect prevented controls: {received:?}"
+    );
+    assert_eq!(identity, "window-a\n");
+    assert_eq!(result["data"]["session_id"], session_id);
+}
