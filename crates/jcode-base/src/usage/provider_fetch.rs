@@ -23,36 +23,48 @@ pub(super) async fn fetch_anthropic_usage_for_token(
     display_name: String,
     access_token: String,
     refresh_token: String,
-    account_label: String,
+    account_scope: Option<String>,
+    refresh_source: Option<auth::claude::ClaudeRefreshSource>,
     expires_at: i64,
 ) -> ProviderUsage {
-    let initial_key = anthropic_usage_cache_key(&access_token, Some(&account_label));
+    let account_label = account_scope.as_deref().unwrap_or("default");
+    let initial_key = anthropic_usage_cache_key(&access_token, Some(account_label));
     let cached = cached_or_shared_anthropic_usage(&initial_key);
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let access_token = if cached.is_none()
-        && expires_at < now_ms + 300_000
-        && !refresh_token.is_empty()
-    {
-        match crate::auth::oauth::refresh_claude_tokens_for_account(&refresh_token, &account_label)
-            .await
-        {
-            Ok(refreshed) => refreshed.access_token,
-            Err(error) => {
-                if expires_at < now_ms {
-                    return ProviderUsage {
-                        provider_name: display_name,
-                        error: Some(anthropic_response::credential_error(error).to_string()),
-                        ..Default::default()
-                    };
+    let access_token =
+        if cached.is_none() && expires_at < now_ms + 300_000 && !refresh_token.is_empty() {
+            let refreshed = match account_scope.as_deref() {
+                Some(label) => {
+                    crate::auth::oauth::refresh_claude_tokens_for_account(&refresh_token, label)
+                        .await
                 }
-                access_token
+                None => match refresh_source.as_ref() {
+                    Some(source) => {
+                        auth::oauth::refresh_claude_tokens_from_source(&refresh_token, source).await
+                    }
+                    None => Err(anyhow::anyhow!(
+                        "Claude usage credential source is unavailable"
+                    )),
+                },
+            };
+            match refreshed {
+                Ok(refreshed) => refreshed.access_token,
+                Err(error) => {
+                    if expires_at < now_ms {
+                        return ProviderUsage {
+                            provider_name: display_name,
+                            error: Some(anthropic_response::credential_error(error).to_string()),
+                            ..Default::default()
+                        };
+                    }
+                    access_token
+                }
             }
-        }
-    } else {
-        access_token
-    };
+        } else {
+            access_token
+        };
 
-    let cache_key = anthropic_usage_cache_key(&access_token, Some(&account_label));
+    let cache_key = anthropic_usage_cache_key(&access_token, Some(account_label));
     let usage = match cached {
         Some(data) => Ok(data),
         None => fetch_anthropic_usage_data(access_token.clone(), cache_key).await,
@@ -71,9 +83,9 @@ pub(super) async fn fetch_anthropic_usage_for_token(
                     .any(|account| account.label == account_label);
                 let (offer, ineligible) = super::anthropic_reset::cached_limit_reset_offer(
                     &access_token,
-                    stored.then_some(account_label.as_str()),
+                    stored.then_some(account_label),
                 );
-                super::banked::record_anthropic_offer(&account_label, offer.as_ref());
+                super::banked::record_anthropic_offer(account_label, offer.as_ref());
                 report.anthropic_limit_reset = offer;
                 if ineligible {
                     report

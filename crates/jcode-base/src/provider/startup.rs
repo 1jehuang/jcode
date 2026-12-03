@@ -823,7 +823,13 @@ impl MultiProvider {
             return false;
         }
 
-        let usage = crate::usage::get_sync();
-        usage.five_hour >= 0.99 && usage.seven_day >= 0.99
+        if self.follows_default_account(ActiveProvider::Claude) {
+            return crate::auth::claude::load_default_credentials().is_ok_and(|credentials| {
+                crate::usage::claude_usage_exhausted_for_access_token_sync(
+                    &credentials.access_token,
+                )
+            });
+        }
+        crate::usage::active_claude_usage_exhausted_sync()
     }
 }

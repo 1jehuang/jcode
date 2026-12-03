@@ -46,6 +46,7 @@ impl Drop for AccountSandbox {
 
 fn save_account(label: &str, token: &str, refresh: &str, identity: &str) -> String {
     jcode_base::auth::codex::upsert_account(jcode_base::auth::codex::OpenAiAccount {
+        record_id: None,
         label: label.into(),
         access_token: token.into(),
         refresh_token: refresh.into(),
@@ -65,10 +66,22 @@ async fn cloud_import_replaces_live_daemon_cached_bearer() {
     let provider =
         OpenAIProvider::new(jcode_base::auth::codex::load_credentials_for_account(&label).unwrap());
     provider.set_oauth_account(Some(&label)).unwrap();
-    save_account(&label, "imported-access", "imported-refresh", "same-id");
-    let token = openai_access_token(provider.refresh_account_label(), &provider.credentials)
-        .await
-        .unwrap();
+    jcode_base::auth::codex::update_account_tokens(
+        &label,
+        "imported-access",
+        "imported-refresh",
+        None,
+        None,
+        Some(chrono::Utc::now().timestamp_millis() + 3_600_000),
+    )
+    .unwrap();
+    let token = openai_access_token(
+        provider.credential_mode_snapshot(),
+        provider.refresh_account_label(),
+        &provider.credentials,
+    )
+    .await
+    .unwrap();
     assert_eq!(token, "imported-access");
     assert_eq!(
         provider.credentials.read().await.refresh_token,
@@ -269,9 +282,13 @@ async fn oauth_account_binding_survives_global_switch_refresh_and_fork() {
         .set_credential_mode(OpenAICredentialMode::OAuth)
         .unwrap();
     assert_eq!(
-        openai_access_token(provider.refresh_account_label(), &provider.credentials)
-            .await
-            .unwrap(),
+        openai_access_token(
+            provider.credential_mode_snapshot(),
+            provider.refresh_account_label(),
+            &provider.credentials
+        )
+        .await
+        .unwrap(),
         "personal-access"
     );
 
@@ -282,9 +299,13 @@ async fn oauth_account_binding_survives_global_switch_refresh_and_fork() {
         .set_credential_mode(OpenAICredentialMode::OAuth)
         .unwrap();
     assert_eq!(
-        openai_access_token(provider.refresh_account_label(), &provider.credentials)
-            .await
-            .unwrap(),
+        openai_access_token(
+            provider.credential_mode_snapshot(),
+            provider.refresh_account_label(),
+            &provider.credentials
+        )
+        .await
+        .unwrap(),
         "personal-access"
     );
     assert_eq!(
@@ -293,19 +314,27 @@ async fn oauth_account_binding_survives_global_switch_refresh_and_fork() {
     );
     assert_eq!(provider.catalog_scope(), personal);
     assert_eq!(
-        provider.refresh_account_label().as_deref(),
+        provider
+            .refresh_account_label()
+            .pin()
+            .map(|pin| pin.label.clone())
+            .as_deref(),
         Some(personal.as_str())
     );
 
     // An already-rotated account refresh must join personal's single-flight
     // transaction even though work is now the globally active saved login.
-    save_account(
+    jcode_base::auth::codex::update_account_tokens(
         &personal,
         "personal-access-rotated",
         "personal-refresh-new",
-        "personal-id",
-    );
+        None,
+        None,
+        Some(chrono::Utc::now().timestamp_millis() + 3_600_000),
+    )
+    .unwrap();
     let token = openai_stream_runtime::force_refresh_openai_token(
+        jcode_provider_core::CredentialMode::Auto,
         &provider.credentials,
         "personal-refresh-old",
         provider.refresh_account_label(),
@@ -374,9 +403,111 @@ async fn oauth_account_binding_survives_global_switch_refresh_and_fork() {
         "removed pinned account must fail before websocket continuation"
     );
     assert!(
-        openai_access_token(provider.refresh_account_label(), &provider.credentials)
-            .await
-            .is_err(),
+        openai_access_token(
+            provider.credential_mode_snapshot(),
+            provider.refresh_account_label(),
+            &provider.credentials
+        )
+        .await
+        .is_err(),
         "removed pinned account must not use cached bearer"
     );
+}
+
+#[test]
+fn oauth_empty_cache_fork_never_adopts_an_available_api_key() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let _sandbox = AccountSandbox::new();
+    jcode_base::env::set_var("OPENAI_API_KEY", "fixture-paid-api-must-not-be-selected");
+    for mode in [OpenAICredentialMode::OAuth, OpenAICredentialMode::Auto] {
+        let label = save_account(
+            "fork-source",
+            "oauth-access",
+            "oauth-refresh",
+            "oauth-workspace",
+        );
+        let provider = OpenAIProvider::new(
+            jcode_base::auth::codex::load_credentials_for_account(&label).unwrap(),
+        );
+        let api = CodexCredentials {
+            access_token: "fixture-paid-api-must-not-be-selected".into(),
+            refresh_token: String::new(),
+            id_token: None,
+            account_id: None,
+            expires_at: None,
+        };
+        let mut catalog = jcode_base::provider::OpenAIModelCatalog::default();
+        catalog.available_models.push(provider.model());
+        jcode_base::provider::persist_openai_model_catalog_for_scope(
+            &OpenAIProvider::catalog_scope_for(&api),
+            &catalog,
+        );
+        provider.set_oauth_account(Some(&label)).unwrap();
+        provider.set_credential_mode(mode).unwrap();
+        provider.set_transport("https").unwrap();
+        jcode_base::auth::codex::remove_account(&label).unwrap();
+        let guard = provider.credentials.try_write().unwrap();
+        let fork = provider.fork();
+        drop(guard);
+        assert_eq!(fork.credential_mode(), mode);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                assert!(
+                    fork.complete(&[], &[], "", None).await.is_err(),
+                    "a bound OAuth fork must reject its missing login before preparing a paid API request"
+                );
+            });
+    }
+}
+
+#[test]
+fn explicit_api_empty_cache_fork_ignores_its_inactive_oauth_pin() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let _sandbox = AccountSandbox::new();
+    jcode_base::env::set_var("OPENAI_API_KEY", "fixture-explicit-api");
+    let label = save_account(
+        "api-inactive-pin",
+        "oauth-access",
+        "oauth-refresh",
+        "oauth-workspace",
+    );
+    let provider =
+        OpenAIProvider::new(jcode_base::auth::codex::load_credentials_for_account(&label).unwrap());
+    let api = CodexCredentials {
+        access_token: "fixture-explicit-api".into(),
+        refresh_token: String::new(),
+        id_token: None,
+        account_id: None,
+        expires_at: None,
+    };
+    let mut catalog = jcode_base::provider::OpenAIModelCatalog::default();
+    catalog.available_models.push(provider.model());
+    jcode_base::provider::persist_openai_model_catalog_for_scope(
+        &OpenAIProvider::catalog_scope_for(&api),
+        &catalog,
+    );
+    provider.set_oauth_account(Some(&label)).unwrap();
+    provider
+        .set_credential_mode(OpenAICredentialMode::ApiKey)
+        .unwrap();
+    provider.set_transport("https").unwrap();
+    jcode_base::auth::codex::remove_account(&label).unwrap();
+    jcode_base::env::remove_var("OPENAI_API_KEY");
+    let guard = provider.credentials.try_write().unwrap();
+    let fork = provider.fork();
+    drop(guard);
+    jcode_base::env::set_var("OPENAI_API_KEY", "fixture-explicit-api");
+    assert_eq!(fork.credential_mode(), OpenAICredentialMode::ApiKey);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let stream = fork.complete(&[], &[], "", None).await.unwrap();
+            drop(stream);
+            tokio::task::yield_now().await;
+        });
 }

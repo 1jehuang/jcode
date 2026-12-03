@@ -1,5 +1,6 @@
 mod accessors;
 mod account_failover;
+pub mod account_routes;
 mod account_selection;
 pub mod activation;
 pub mod anthropic;
@@ -354,6 +355,11 @@ impl MultiProvider {
         if !self.provider_uses_oauth_accounts(provider) {
             return Ok(false);
         }
+        if self.follows_default_account(provider)
+            && self.request_account_for_provider(provider).is_none()
+        {
+            return Ok(false);
+        }
         let config = crate::config::Config::load().provider;
         let enabled = match provider {
             ActiveProvider::OpenAI => config.openai_auto_banked_reset,
@@ -367,9 +373,7 @@ impl MultiProvider {
         {
             // Preserve the router's exact-route approval/countdown boundary.
             // A reset must not spend a grant while a permitted route is ready.
-            let account = self
-                .selected_account_for_provider(provider)
-                .or_else(|| active_account_label_for_provider(provider));
+            let account = self.request_account_for_provider(provider);
             models::record_provider_unavailable_for_account_label(
                 Self::provider_key(provider),
                 account.as_deref(),
@@ -377,9 +381,7 @@ impl MultiProvider {
             );
             return Err(anyhow::anyhow!(prompt.to_error_message()));
         }
-        let account = self
-            .selected_account_for_provider(provider)
-            .or_else(|| active_account_label_for_provider(provider));
+        let account = self.request_account_for_provider(provider);
         let reset = match provider {
             ActiveProvider::OpenAI => crate::usage::auto_reset_weekly_usage(account).await,
             ActiveProvider::Claude => crate::usage::auto_reset_fable_usage(account).await,
@@ -515,7 +517,12 @@ impl MultiProvider {
         let active = self.active_provider();
         // Saved account requests remain session-local. Only configured pool
         // members may propose another exact account after a startup failure.
-        if let Some(bound_label) = self.selected_account_for_provider(active) {
+        let request_account = if self.follows_default_account(active) {
+            self.request_account_for_provider(active)
+        } else {
+            self.selected_account_for_provider(active)
+        };
+        if let Some(bound_label) = request_account {
             let key = Self::provider_key(active);
             let exists = match active {
                 ActiveProvider::OpenAI => crate::auth::codex::list_accounts()?
@@ -649,7 +656,11 @@ impl MultiProvider {
                 continue;
             }
 
-            let cached_unavailability = provider_unavailability_detail_for_account(key);
+            let cooldown_scope = self.default_credential_cooldown_scope(candidate)?;
+            let cached_unavailability = models::provider_unavailability_detail_for_account_label(
+                key,
+                cooldown_scope.as_deref(),
+            );
             if let Some(reason) = cached_unavailability
                 .clone()
                 .or_else(|| self.provider_precheck_unavailable_reason(candidate))
@@ -669,7 +680,11 @@ impl MultiProvider {
                 }
                 notes.push(note);
                 if cached_unavailability.is_none() {
-                    record_provider_unavailable_for_account(key, &reason);
+                    models::record_provider_unavailable_for_account_label(
+                        key,
+                        cooldown_scope.as_deref(),
+                        &reason,
+                    );
                 }
                 if candidate == active
                     && let Some(stream) = self
@@ -690,7 +705,11 @@ impl MultiProvider {
 
             match attempt {
                 Ok(stream) => {
-                    models::clear_provider_unavailability_after_request(key, None, attempt_started);
+                    models::clear_provider_unavailability_after_request(
+                        key,
+                        cooldown_scope.as_deref(),
+                        attempt_started,
+                    );
                     self.record_provider_activity(candidate);
                     if candidate != active {
                         self.set_active_provider(candidate);
@@ -717,7 +736,8 @@ impl MultiProvider {
                         return Err(err);
                     }
                     let summary = Self::summarize_error(&err);
-                    let display_summary = if self.provider_uses_oauth_accounts(candidate) {
+                    let display_summary = if self.request_account_for_provider(candidate).is_some()
+                    {
                         maybe_annotate_limit_summary(candidate, summary.clone())
                     } else {
                         summary.clone()
@@ -734,7 +754,11 @@ impl MultiProvider {
                     notes.push(format!("{}: {}", label, display_summary));
                     if decision.should_failover() {
                         if decision.should_mark_provider_unavailable() {
-                            record_provider_unavailable_for_account(key, &summary);
+                            models::record_provider_unavailable_for_account_label(
+                                key,
+                                cooldown_scope.as_deref(),
+                                &summary,
+                            );
                         }
                         if candidate == active
                             && decision.should_mark_provider_unavailable()
@@ -778,39 +802,23 @@ impl MultiProvider {
     fn activity_source_key(&self, provider: ActiveProvider) -> String {
         match provider {
             ActiveProvider::Claude => {
-                let uses_api_key = self
-                    .anthropic_provider()
-                    .map(|anthropic| match anthropic.credential_mode() {
-                        anthropic::AnthropicCredentialMode::ApiKey => true,
-                        anthropic::AnthropicCredentialMode::OAuth => false,
-                        anthropic::AnthropicCredentialMode::Auto => {
-                            crate::auth::claude::load_credentials().is_err()
-                        }
-                    })
-                    .unwrap_or(false);
+                let uses_api_key = !self.provider_uses_oauth_accounts(provider);
                 if uses_api_key {
                     "claude:api-key".to_string()
                 } else {
-                    let label = crate::auth::claude::active_account_label()
+                    let label = self
+                        .request_account_for_provider(provider)
                         .unwrap_or_else(|| "default".to_string());
                     format!("claude:oauth:{}", label)
                 }
             }
             ActiveProvider::OpenAI => {
-                let uses_api_key = self
-                    .openai_provider()
-                    .map(|openai| match openai.credential_mode() {
-                        openai::OpenAICredentialMode::ApiKey => true,
-                        openai::OpenAICredentialMode::OAuth => false,
-                        openai::OpenAICredentialMode::Auto => {
-                            crate::auth::codex::load_oauth_credentials().is_err()
-                        }
-                    })
-                    .unwrap_or(false);
+                let uses_api_key = !self.provider_uses_oauth_accounts(provider);
                 if uses_api_key {
                     "openai:api-key".to_string()
                 } else {
-                    let label = crate::auth::codex::active_account_label()
+                    let label = self
+                        .request_account_for_provider(provider)
                         .unwrap_or_else(|| "default".to_string());
                     format!("openai:oauth:{}", label)
                 }
@@ -1621,67 +1629,6 @@ impl MultiProvider {
 
         self.set_model(model)
     }
-
-    fn fork_model_switch_request(&self, active: ActiveProvider, current_model: &str) -> String {
-        if let Some(label) = self.selected_account_for_provider(active) {
-            let method = if active == ActiveProvider::Claude {
-                "claude-oauth"
-            } else {
-                "openai-oauth"
-            };
-            return format!("{method}@{label}:{current_model}");
-        }
-        let prefix = match active {
-            ActiveProvider::Claude => {
-                if let Some(anthropic) = self.anthropic_provider() {
-                    // OAuth/ApiKey emit their canonical model prefix; Auto keeps
-                    // the bare provider key (route without pinning a credential).
-                    anthropic
-                        .credential_mode()
-                        .auth_route(jcode_provider_core::DualAuthProvider::Anthropic)
-                        .map(|route| route.model_prefix())
-                        .unwrap_or("claude")
-                } else {
-                    "claude"
-                }
-            }
-            ActiveProvider::OpenAI => {
-                if let Some(openai) = self.openai_provider() {
-                    openai
-                        .credential_mode()
-                        .auth_route(jcode_provider_core::DualAuthProvider::OpenAI)
-                        .map(|route| route.model_prefix())
-                        .unwrap_or("openai")
-                } else {
-                    "openai"
-                }
-            }
-            ActiveProvider::Copilot => "copilot",
-            ActiveProvider::Antigravity => "antigravity",
-            ActiveProvider::Gemini => "gemini",
-            ActiveProvider::Cursor => "cursor",
-            ActiveProvider::Bedrock => "bedrock",
-            ActiveProvider::OpenRouter => {
-                if let Some(openrouter) = self.active_openrouter_execution_provider()
-                    && let Some((_provider, api_method, _detail)) =
-                        openrouter.direct_openai_compatible_route_parts()
-                    && let Some(profile_id) = api_method
-                        .strip_prefix("openai-compatible:")
-                        .map(str::trim)
-                        .filter(|profile_id| !profile_id.is_empty())
-                {
-                    return format!("{profile_id}:{current_model}");
-                }
-                if let Some(openrouter) = self.openrouter_provider()
-                    && let Some(provider_pin) = openrouter.explicit_provider_pin_for_current_model()
-                {
-                    return format!("openrouter:{current_model}@{provider_pin}");
-                }
-                "openrouter"
-            }
-        };
-        format!("{prefix}:{current_model}")
-    }
 }
 
 impl Default for MultiProvider {
@@ -1965,37 +1912,59 @@ impl Provider for MultiProvider {
     }
 
     fn active_oauth_account_email(&self) -> Option<String> {
-        let runtime = match self.active_provider() {
-            ActiveProvider::Claude => self.anthropic_provider(),
-            ActiveProvider::OpenAI => self.openai_provider(),
-            ActiveProvider::Copilot => self.copilot_provider(),
-            ActiveProvider::Antigravity => self.antigravity_provider(),
-            ActiveProvider::Gemini => self.gemini_provider(),
-            ActiveProvider::Cursor => self.cursor_provider(),
-            ActiveProvider::Bedrock => self.bedrock_provider().map(|p| p as Arc<dyn Provider>),
-            ActiveProvider::OpenRouter => self.active_openrouter_execution_provider(),
-        }?;
-        runtime.active_oauth_account_email()
+        self.selected_account_email()
     }
 
     fn set_oauth_account(&self, label: Option<&str>) -> Result<()> {
-        let active = self.active_provider();
-        if let Some(label) = label {
-            let method = match active {
-                ActiveProvider::Claude => "claude-oauth",
-                ActiveProvider::OpenAI => "openai-oauth",
-                _ => anyhow::bail!("This provider does not support saved OAuth accounts"),
-            };
-            return self.set_model_on_saved_account(method, label, &self.model());
+        self.select_saved_oauth_account(label)
+    }
+
+    fn account_pin(
+        &self,
+        kind: jcode_provider_core::AccountProviderKind,
+    ) -> Option<jcode_provider_core::AccountPin> {
+        self.account_runtime(kind)?.oauth_account_pin()
+    }
+
+    fn set_account_pin(
+        &self,
+        kind: jcode_provider_core::AccountProviderKind,
+        pin: Option<jcode_provider_core::AccountPin>,
+    ) -> Result<()> {
+        self.bind_family_account(kind, pin)
+    }
+
+    fn restore_account_pin(
+        &self,
+        kind: jcode_provider_core::AccountProviderKind,
+        pin: &jcode_provider_core::AccountPin,
+    ) -> Result<()> {
+        self.restore_family_account_pin(kind, pin)
+    }
+
+    fn oauth_account_scope(&self) -> jcode_provider_core::AccountScope {
+        jcode_provider_core::AccountProviderKind::from_key(self.name())
+            .and_then(|kind| self.account_runtime(kind))
+            .map(|runtime| runtime.oauth_account_scope())
+            .unwrap_or(jcode_provider_core::AccountScope::Legacy)
+    }
+
+    fn oauth_account_pin(&self) -> Option<jcode_provider_core::AccountPin> {
+        match self.active_provider() {
+            ActiveProvider::Claude => self.anthropic_provider()?.oauth_account_pin(),
+            ActiveProvider::OpenAI => self.openai_provider()?.oauth_account_pin(),
+            _ => None,
         }
-        let runtime = match active {
+    }
+
+    fn set_oauth_account_pin(&self, pin: &jcode_provider_core::AccountPin) -> Result<()> {
+        let runtime = match self.active_provider() {
             ActiveProvider::Claude => self.anthropic_provider(),
             ActiveProvider::OpenAI => self.openai_provider(),
             _ => None,
-        };
-        if let Some(runtime) = runtime {
-            runtime.set_oauth_account(None)?;
         }
+        .ok_or_else(|| anyhow!("This provider does not support saved OAuth accounts"))?;
+        runtime.set_oauth_account_pin(pin)?;
         self.invalidate_routes_memo();
         Ok(())
     }
@@ -2247,21 +2216,38 @@ impl Provider for MultiProvider {
     }
 
     fn set_route_selection(&self, selection: &RouteSelection) -> Result<()> {
-        if selection.model.trim().is_empty() {
-            anyhow::bail!("Model cannot be empty");
-        }
+        self.select_route(selection)
+    }
+    fn set_account_route(
+        &self,
+        selection: &RouteSelection,
+        pin: &jcode_provider_core::AccountPin,
+    ) -> Result<()> {
+        let kind = account_routes::oauth_account_family(&selection.api_method)
+            .context("Captured account requires an OAuth route")?;
+        let (target, key) = match kind {
+            jcode_provider_core::AccountProviderKind::Claude => {
+                (ActiveProvider::Claude, RuntimeKey::ClaudeOAuth)
+            }
+            jcode_provider_core::AccountProviderKind::OpenAi => {
+                (ActiveProvider::OpenAI, RuntimeKey::OpenAIOAuth)
+            }
+        };
+        anyhow::ensure!(
+            selection.runtime_key == key
+                && selection.account_label() == Some(pin.label.as_str())
+                && !selection.model.trim().is_empty(),
+            "Captured account route is inconsistent"
+        );
+        self.set_model_on_oauth_account(target, Some(&pin.label), &selection.model, None, Some(pin))
+    }
 
-        // The subscription is a distinct endpoint/auth runtime, not a model
-        // alias. Handle its structured identity before converting other routes
-        // back into their legacy string specs.
-        if selection.runtime_key == RuntimeKey::JcodeSubscription {
-            return self.set_model_on_jcode_subscription(&selection.model);
-        }
-
-        // Routing-prefix policy lives once in RouteSelection::routed_model_spec
-        // so this orchestrator and every single-runtime provider agree on the
-        // spec string. set_model then dispatches it to the right sub-provider.
-        self.set_model(&selection.routed_model_spec())
+    fn set_route_selection_verified(
+        &self,
+        selection: &RouteSelection,
+        fingerprint: &str,
+    ) -> Result<()> {
+        self.select_verified_route(selection, fingerprint)
     }
 
     fn available_models(&self) -> Vec<&'static str> {
@@ -2838,17 +2824,15 @@ impl Provider for MultiProvider {
             lap = std::time::Instant::now();
         };
         mark("model_active", &mut laps);
-        let anthropic = if self.anthropic_provider().is_some() {
-            external::instantiate_expected_external_provider(external::ANTHROPIC_RUNTIME)
-        } else {
-            None
-        };
+        let anthropic = account_selection::fork_saved_account_runtime(
+            self.anthropic_provider(),
+            external::ANTHROPIC_RUNTIME,
+        );
         mark("anthropic", &mut laps);
-        let openai = if self.openai_provider().is_some() {
-            external::instantiate_expected_external_provider(external::OPENAI_RUNTIME)
-        } else {
-            None
-        };
+        let openai = account_selection::fork_saved_account_runtime(
+            self.openai_provider(),
+            external::OPENAI_RUNTIME,
+        );
         mark("openai", &mut laps);
         let copilot_api = self
             .copilot_api
@@ -2895,6 +2879,12 @@ impl Provider for MultiProvider {
         };
 
         mark("openrouter", &mut laps);
+        let pinned_fork = match active {
+            ActiveProvider::Claude => anthropic.as_ref(),
+            ActiveProvider::OpenAI => openai.as_ref(),
+            _ => None,
+        }
+        .is_some_and(|runtime| runtime.oauth_account_pin().is_some());
         let provider = Self {
             anthropic: RwLock::new(anthropic),
             openai: RwLock::new(openai),
@@ -2921,8 +2911,10 @@ impl Provider for MultiProvider {
         provider.spawn_openai_catalog_refresh_if_needed();
         let catalog_ms = catalog_start.elapsed().as_millis();
         let set_model_start = std::time::Instant::now();
-        let switch_request = self.fork_model_switch_request(active, &current_model);
-        let _ = provider.set_model(&switch_request);
+        if !pinned_fork {
+            let switch_request = self.fork_model_switch_request(active, &current_model);
+            let _ = provider.set_model(&switch_request);
+        }
         crate::logging::info(&format!(
             "[TIMING] provider fork: runtimes={}ms ({}), catalog_spawn={}ms, set_model={}ms, total={}ms",
             runtimes_ms,
