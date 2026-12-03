@@ -1,6 +1,8 @@
 #[path = "background_tasks/peer_messages.rs"]
 mod peer_messages;
-pub(super) use peer_messages::{dispatch_peer_message, run_pending_runtime_messages};
+pub(super) use peer_messages::{
+    dispatch_peer_message, run_pending_runtime_messages, try_run_pending_runtime_messages,
+};
 
 use super::live_turn::{LiveTurnSwarmContext, run_live_turn_if_idle};
 use super::state::SwarmEvent;

@@ -73,12 +73,12 @@ pub(super) async fn idle_live_agent(
     let agent =
         super::worker_revive::live_or_revived_agent(session_id, sessions, swarm_members).await?;
 
-    reserve_live_agent(session_id, agent, swarm_members).await
+    reserve_live_agent(session_id, agent.try_lock_owned().ok()?, swarm_members).await
 }
 
 pub(super) async fn reserve_live_agent(
     session_id: &str,
-    agent: Arc<tokio::sync::Mutex<Agent>>,
+    agent: OwnedMutexGuard<Agent>,
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
 ) -> Option<OwnedMutexGuard<Agent>> {
     // Headless workers never have a client attachment by design, and members
@@ -101,7 +101,6 @@ pub(super) async fn reserve_live_agent(
         return None;
     }
 
-    let agent = agent.try_lock_owned().ok()?;
     // A session that moved to another machine (or a stale copy) cannot run
     // turns here. Starting one only produces a lease error per wake, so leave
     // the wake queued for whichever copy is runnable.

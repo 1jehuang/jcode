@@ -251,6 +251,84 @@ impl Fixture {
 }
 
 #[test]
+fn completion_release_retries_after_a_catalog_reader_releases_agent() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = TestHome::new();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let fixture = Fixture::new().await;
+            fixture.queue_completion();
+            let reader = fixture.agent.lock().await;
+            let (released, observed) = tokio::sync::oneshot::channel();
+            super::super::live_turn::spawn_pending_runtime_messages_after_release(
+                async move { released.send(()).unwrap() },
+                fixture.id.clone(),
+                fixture.agent.clone(),
+                fixture.swarm.clone(),
+            );
+            observed.await.unwrap();
+            assert_eq!(fixture.queue.lock().unwrap().len(), 1);
+            assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 0);
+            drop(reader);
+            fixture.assert_single_delivery().await;
+        });
+}
+
+#[test]
+fn delayed_completion_revalidates_status_and_turn_ownership() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = TestHome::new();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for paused in [true, false] {
+                let fixture = Fixture::new().await;
+                fixture.queue_completion();
+                let reader = fixture.agent.lock().await;
+                let mut retry = Box::pin(
+                    super::super::background_tasks::run_pending_runtime_messages(
+                        &fixture.id,
+                        fixture.agent.clone(),
+                        fixture.swarm.clone(),
+                    ),
+                );
+                assert!(futures::poll!(&mut retry).is_pending());
+                let mut initial = Box::pin(
+                    super::super::background_tasks::try_run_pending_runtime_messages(
+                        &fixture.id,
+                        fixture.agent.clone(),
+                        fixture.swarm.clone(),
+                    ),
+                );
+                assert!(futures::poll!(&mut initial).is_ready());
+                let owner = if paused {
+                    fixture
+                        .swarm
+                        .members
+                        .write()
+                        .await
+                        .get_mut(&fixture.id)
+                        .unwrap()
+                        .status = "paused".into();
+                    None
+                } else {
+                    Some(reader.claim_server_turn().unwrap())
+                };
+                drop(reader);
+                retry.await;
+                assert_eq!(fixture.queue.lock().unwrap().len(), 1);
+                assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 0);
+                drop(owner);
+            }
+        });
+}
+
+#[test]
 fn completion_queue_admission_retries_after_the_agent_becomes_idle() {
     let _guard = crate::storage::lock_test_env();
     let _home = TestHome::new();

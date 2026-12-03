@@ -60,7 +60,7 @@ pub(super) async fn try_pending_runtime_messages(
             super::super::worker_revive::live_or_revived_agent(session_id, sessions, &swarm.members)
                 .await
     {
-        run_pending_runtime_messages(session_id, agent, swarm).await;
+        try_run_pending_runtime_messages(session_id, agent, swarm).await;
     }
 }
 
@@ -87,10 +87,34 @@ impl Drop for PendingRuntimeMessage {
     }
 }
 
-/// The boxed boundary breaks the cycle with the tracked turn's completion hook.
-pub(in crate::server) fn run_pending_runtime_messages<'a>(
-    session_id: &'a str,
+pub(in crate::server) async fn try_run_pending_runtime_messages(
+    session_id: &str,
     agent: Arc<tokio::sync::Mutex<crate::agent::Agent>>,
+    swarm: LiveTurnSwarmContext,
+) {
+    let Ok(agent) = agent.try_lock_owned() else {
+        return;
+    };
+    run_reserved_pending_runtime_messages(session_id, agent, swarm).await;
+}
+
+pub(in crate::server) async fn run_pending_runtime_messages(
+    session_id: &str,
+    agent: Arc<tokio::sync::Mutex<crate::agent::Agent>>,
+    swarm: LiveTurnSwarmContext,
+) {
+    if !runtime_wake_allowed(session_id, &swarm.members).await {
+        return;
+    }
+    // Keep the release retry queued behind readers without another try-lock gap.
+    let agent = agent.lock_owned().await;
+    run_reserved_pending_runtime_messages(session_id, agent, swarm).await;
+}
+
+/// The boxed boundary breaks the cycle with the tracked turn's completion hook.
+fn run_reserved_pending_runtime_messages<'a>(
+    session_id: &'a str,
+    agent: tokio::sync::OwnedMutexGuard<crate::agent::Agent>,
     swarm: LiveTurnSwarmContext,
 ) -> Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
     Box::pin(async move {
