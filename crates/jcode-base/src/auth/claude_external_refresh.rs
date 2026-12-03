@@ -366,7 +366,9 @@ impl ExternalClaudeRefreshSource {
             let _overlay_lock = crate::auth::account_store::lock_store(&home, FILE)?;
             let stored = rotations()?;
             let mut successor = self.original.clone();
-            follow_grant(&mut successor, &stored)?;
+            if !successor.refresh_token.is_empty() {
+                follow_grant(&mut successor, &stored)?;
+            }
             if let Some(entry) = stored.get(&self.key) {
                 if let Some(saved) = &entry.saved_pin {
                     anyhow::ensure!(
