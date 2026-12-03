@@ -32,14 +32,24 @@ async fn repl_resume_accounts_preserve_explicit_billing_and_model_choices() {
         })
         .unwrap();
     }
-    for (choice, family, model) in [
-        (ProviderChoice::OpenaiApi, "openai", "gpt-5.4"),
-        (ProviderChoice::AnthropicApi, "claude", "claude-sonnet-4-6"),
-        (ProviderChoice::Auto, "openai", "gpt-5.4"),
-        (ProviderChoice::Auto, "claude", "claude-sonnet-4-6"),
+    for (choice, family, model, resume) in [
+        (ProviderChoice::OpenaiApi, "openai", "gpt-5.4", true),
+        (
+            ProviderChoice::AnthropicApi,
+            "claude",
+            "claude-sonnet-4-6",
+            true,
+        ),
+        (ProviderChoice::Auto, "openai", "gpt-5.4", true),
+        (ProviderChoice::Auto, "claude", "claude-sonnet-4-6", true),
+        (ProviderChoice::Google, "openai", "gpt-5.4", true),
+        (ProviderChoice::Google, "claude", "claude-sonnet-4-6", true),
+        (ProviderChoice::Google, "claude", "claude-sonnet-4-6", false),
     ] {
         let explicit_oauth = format!("{family}-oauth@{family}-fox:{model}");
-        let models = if choice == ProviderChoice::Auto {
+        let models = if choice == ProviderChoice::Google {
+            vec![None, Some(model)]
+        } else if choice == ProviderChoice::Auto {
             vec![None]
         } else {
             vec![None, Some(model), Some(explicit_oauth.as_str())]
@@ -58,9 +68,10 @@ async fn repl_resume_accounts_preserve_explicit_billing_and_model_choices() {
                 choice.as_arg_value().into(),
                 "--account".into(),
                 format!("{family}-fox"),
-                "--resume".into(),
-                saved.id.clone(),
             ];
+            if resume {
+                argv.extend(["--resume".into(), saved.id.clone()]);
+            }
             if let Some(model) = requested_model {
                 argv.extend(["--model".into(), model.into()]);
             }
@@ -80,10 +91,11 @@ async fn repl_resume_accounts_preserve_explicit_billing_and_model_choices() {
             )
             .await
             .unwrap();
+            let initial_provider = runtime.name().to_owned();
             let registry = crate::tool::Registry::new(runtime.clone()).await;
             let mut agent = agent::Agent::new(runtime.clone(), registry);
             prepare_repl_session(&mut agent, &args, &pins).unwrap();
-            let expected = if choice == ProviderChoice::Auto
+            let expected = if matches!(choice, ProviderChoice::Auto | ProviderChoice::Google)
                 || requested_model == Some(explicit_oauth.as_str())
             {
                 provider::CredentialMode::OAuth
@@ -94,18 +106,26 @@ async fn repl_resume_accounts_preserve_explicit_billing_and_model_choices() {
                 provider::AccountProviderKind::from_key(runtime.name())
                     .unwrap()
                     .key(),
-                family
+                if resume {
+                    family
+                } else {
+                    provider::AccountProviderKind::from_key(&initial_provider)
+                        .unwrap()
+                        .key()
+                }
             );
             assert_eq!(
                 runtime.credential_mode(),
                 expected,
                 "{choice:?} {requested_model:?}"
             );
-            assert_eq!(agent.session_id(), saved.id);
-            let restored = session::Session::load_startup_stub(&saved.id).unwrap();
+            assert_eq!(agent.session_id() == saved.id, resume);
+            let restored = session::Session::load_startup_stub(agent.session_id()).unwrap();
             assert_eq!(restored.account_pins, pins);
             assert_eq!(restored.route_api_method, agent.session_route_api_method());
-            if requested_model.is_some() || choice == ProviderChoice::Auto {
+            if requested_model.is_some()
+                || (resume && matches!(choice, ProviderChoice::Auto | ProviderChoice::Google))
+            {
                 assert_eq!(runtime.model(), model);
             }
             agent.mark_closed();

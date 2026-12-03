@@ -1036,9 +1036,11 @@ fn prepare_repl_session(
     let initial_model = agent.provider_handle().model();
     let model = client_initial_model_spec(
         &args.provider,
-        args.model
-            .as_deref()
-            .or((args.provider != ProviderChoice::Auto).then_some(initial_model.as_str())),
+        args.model.as_deref().or((!matches!(
+            args.provider,
+            ProviderChoice::Auto | ProviderChoice::Google
+        ))
+        .then_some(initial_model.as_str())),
         args.provider_profile.as_deref(),
     );
     let restored = args
@@ -1067,7 +1069,7 @@ fn client_initial_model_spec(
     if let Some(profile) = provider_profile.map(str::trim).filter(|p| !p.is_empty()) {
         return Some(format!("{profile}:{model}"));
     }
-    if *provider != ProviderChoice::Auto {
+    if !matches!(provider, ProviderChoice::Auto | ProviderChoice::Google) {
         return Some(format!("{}:{model}", provider.as_arg_value()));
     }
     Some(model.to_string())
