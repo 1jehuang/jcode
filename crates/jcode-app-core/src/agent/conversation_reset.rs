@@ -32,8 +32,12 @@ impl Agent {
                 .context("Checkpoint input was not appended")?
                 .id
                 .clone();
-            self.session
-                .bind_rewind_checkpoint(&checkpoint_id, &input_id)?;
+            if let Err(error) = self
+                .session
+                .bind_rewind_checkpoint(&checkpoint_id, &input_id)
+            {
+                logging::warn(&format!("Rewind checkpoint binding failed: {error:#}"));
+            }
         }
         Ok(())
     }

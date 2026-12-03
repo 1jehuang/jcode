@@ -129,6 +129,102 @@ async fn automatic_input_does_not_fail_checkpoint_binding() {
 
 struct ContinuationProvider(Arc<std::sync::atomic::AtomicUsize>);
 
+struct BindingFailureProvider {
+    delegate: ContinuationProvider,
+    history: std::sync::Mutex<Option<std::path::PathBuf>>,
+    failed_binding: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl Provider for BindingFailureProvider {
+    async fn complete(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        system: &str,
+        session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        self.delegate
+            .complete(messages, tools, system, session_id)
+            .await
+    }
+
+    fn reasoning_effort(&self) -> Option<String> {
+        if let Some(path) = self.history.lock().unwrap().as_ref()
+            && let Ok(bytes) = std::fs::read(path)
+            && serde_json::from_slice::<serde_json::Value>(&bytes).is_ok()
+        {
+            // Runs after capture and before binding in all three real turn entry points.
+            std::fs::write(path, b"binding-sidecar-failure").unwrap();
+            self.failed_binding
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        None
+    }
+
+    fn name(&self) -> &str {
+        self.delegate.name()
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        self.delegate.fork()
+    }
+}
+
+#[tokio::test]
+async fn checkpoint_binding_errors_do_not_block_turn_entry_points() {
+    use sha2::Digest;
+    let _env = crate::storage::lock_test_env();
+    let _home = TestHome::new();
+    for entry in 0..3 {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let provider = Arc::new(BindingFailureProvider {
+            delegate: ContinuationProvider(calls.clone()),
+            history: std::sync::Mutex::new(None),
+            failed_binding: std::sync::atomic::AtomicBool::new(false),
+        });
+        let mut agent = Agent::new(provider.clone(), Registry::empty());
+        let key = sha2::Sha256::digest(agent.session_id().as_bytes());
+        let key: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+        *provider.history.lock().unwrap() = Some(
+            crate::storage::jcode_dir()
+                .unwrap()
+                .join("sessions/file-history")
+                .join(key)
+                .join("history.json"),
+        );
+        let result = match entry {
+            0 => agent.run_once("real human prompt").await,
+            1 => agent
+                .run_once_capture("real human prompt")
+                .await
+                .map(|_| ()),
+            _ => {
+                let (tx, _rx) = tokio_mpsc::unbounded_channel();
+                agent
+                    .run_once_streaming_mpsc("real human prompt", vec![], None, tx)
+                    .await
+            }
+        };
+        assert!(
+            provider
+                .failed_binding
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
+        result.unwrap_or_else(|error| {
+            panic!("entry {entry} rejected an optional checkpoint: {error:#}")
+        });
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let saved = crate::session::Session::load(agent.session_id()).unwrap();
+        assert!(
+            saved
+                .messages
+                .iter()
+                .any(|message| message.role == Role::User)
+        );
+    }
+}
+
 #[tokio::test]
 async fn jarvis_input_keeps_rewind_boundaries_for_direct_and_queued_turns() {
     let _env = crate::storage::lock_test_env();
