@@ -407,17 +407,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 (provider, registry)
             };
             let mut agent = agent::Agent::new(provider, registry);
-            let restored = args
-                .resume
-                .as_deref()
-                .filter(|_| !startup_pins.is_empty())
-                .map_or(Ok(()), |session| agent.restore_session(session).map(|_| ()));
-            if let Err(error) = restored.and_then(|()| {
-                agent.apply_startup_account_pins(&startup_pins, args.model.as_deref())
-            }) {
-                agent.mark_closed();
-                return Err(error);
-            }
+            prepare_repl_session(&mut agent, &args, &startup_pins)?;
             agent.repl().await?;
         }
         Some(Command::Update {
@@ -1034,6 +1024,34 @@ async fn run_default_command(args: Args) -> Result<()> {
     })
     .await?;
 
+    Ok(())
+}
+
+fn prepare_repl_session(
+    agent: &mut agent::Agent,
+    args: &Args,
+    startup_pins: &std::collections::BTreeMap<String, provider::AccountPin>,
+) -> Result<()> {
+    // Restore can replace billing, so retain the explicit CLI route before loading the session.
+    let initial_model = agent.provider_handle().model();
+    let model = client_initial_model_spec(
+        &args.provider,
+        args.model
+            .as_deref()
+            .or((args.provider != ProviderChoice::Auto).then_some(initial_model.as_str())),
+        args.provider_profile.as_deref(),
+    );
+    let restored = args
+        .resume
+        .as_deref()
+        .filter(|_| !startup_pins.is_empty())
+        .map_or(Ok(()), |session| agent.restore_session(session).map(|_| ()));
+    if let Err(error) =
+        restored.and_then(|()| agent.apply_startup_account_pins(startup_pins, model.as_deref()))
+    {
+        agent.mark_closed();
+        return Err(error);
+    }
     Ok(())
 }
 

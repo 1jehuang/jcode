@@ -1,6 +1,118 @@
 use super::*;
 use crate::transport::Listener;
 
+#[tokio::test]
+async fn repl_resume_accounts_preserve_explicit_billing_and_model_choices() {
+    use clap::Parser;
+    let sandbox = auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    crate::env::set_var("JCODE_HOME", sandbox.root().canonicalize().unwrap());
+    crate::env::set_var("OPENAI_API_KEY", "fixture-openai-api");
+    crate::env::set_var("ANTHROPIC_API_KEY", "fixture-claude-api");
+    for label in ["otter", "fox"] {
+        auth::claude::upsert_account(auth::claude::AnthropicAccount {
+            record_id: None,
+            label: format!("claude-{label}"),
+            access: format!("claude-access-{label}"),
+            refresh: String::new(),
+            expires: i64::MAX,
+            email: None,
+            subscription_type: None,
+            scopes: vec!["user:inference".into()],
+        })
+        .unwrap();
+        auth::codex::upsert_account(auth::codex::OpenAiAccount {
+            record_id: None,
+            label: format!("openai-{label}"),
+            access_token: format!("openai-access-{label}"),
+            refresh_token: String::new(),
+            expires_at: Some(i64::MAX),
+            id_token: None,
+            account_id: None,
+            email: None,
+        })
+        .unwrap();
+    }
+    for (choice, family, model) in [
+        (ProviderChoice::OpenaiApi, "openai", "gpt-5.4"),
+        (ProviderChoice::AnthropicApi, "claude", "claude-sonnet-4-6"),
+        (ProviderChoice::Auto, "openai", "gpt-5.4"),
+        (ProviderChoice::Auto, "claude", "claude-sonnet-4-6"),
+    ] {
+        let explicit_oauth = format!("{family}-oauth@{family}-fox:{model}");
+        let models = if choice == ProviderChoice::Auto {
+            vec![None]
+        } else {
+            vec![None, Some(model), Some(explicit_oauth.as_str())]
+        };
+        for requested_model in models {
+            let old = auth::account_selectors::resolve(&[format!("{family}-otter")]).unwrap();
+            let mut saved = session::Session::create(None, None);
+            saved.provider_key = Some(family.into());
+            saved.model = Some(format!("{family}-oauth@{family}-otter:{model}"));
+            saved.route_api_method = Some(format!("{family}-oauth@{family}-otter"));
+            saved.account_pins = old;
+            saved.save_prepared().unwrap();
+            let mut argv = vec![
+                "jcode".to_string(),
+                "--provider".into(),
+                choice.as_arg_value().into(),
+                "--account".into(),
+                format!("{family}-fox"),
+                "--resume".into(),
+                saved.id.clone(),
+            ];
+            if let Some(model) = requested_model {
+                argv.extend(["--model".into(), model.into()]);
+            }
+            argv.push("repl".into());
+            let mut args = std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn(|| Args::try_parse_from(argv).unwrap())
+                .unwrap()
+                .join()
+                .unwrap();
+            let pins = super::super::startup_accounts::prepare(&mut args).unwrap();
+            let runtime = provider_init::init_provider_for_run(
+                &args.provider,
+                args.model.as_deref(),
+                false,
+                &pins,
+            )
+            .await
+            .unwrap();
+            let registry = crate::tool::Registry::new(runtime.clone()).await;
+            let mut agent = agent::Agent::new(runtime.clone(), registry);
+            prepare_repl_session(&mut agent, &args, &pins).unwrap();
+            let expected = if choice == ProviderChoice::Auto
+                || requested_model == Some(explicit_oauth.as_str())
+            {
+                provider::CredentialMode::OAuth
+            } else {
+                provider::CredentialMode::ApiKey
+            };
+            assert_eq!(
+                provider::AccountProviderKind::from_key(runtime.name())
+                    .unwrap()
+                    .key(),
+                family
+            );
+            assert_eq!(
+                runtime.credential_mode(),
+                expected,
+                "{choice:?} {requested_model:?}"
+            );
+            assert_eq!(agent.session_id(), saved.id);
+            let restored = session::Session::load_startup_stub(&saved.id).unwrap();
+            assert_eq!(restored.account_pins, pins);
+            assert_eq!(restored.route_api_method, agent.session_route_api_method());
+            if requested_model.is_some() || choice == ProviderChoice::Auto {
+                assert_eq!(runtime.model(), model);
+            }
+            agent.mark_closed();
+        }
+    }
+}
+
 #[test]
 fn optional_configuration_env_distinguishes_absence_and_values() {
     let _lock = crate::storage::lock_test_env();
