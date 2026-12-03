@@ -254,13 +254,37 @@ pub(in crate::auth) fn has_approved_anthropic_refresh_token(refresh_token: &str)
         if !source_allowed(source) {
             return false;
         }
-        let Ok(auth) = load_auth_map(source) else {
+        let Ok(auth) = load_auth_value(source) else {
             return false;
         };
-        ["anthropic", "claude"].iter().any(|key| {
-            auth.get(*key)
-                .and_then(|entry| extract_oauth_tokens(source, entry))
+        let holds = |entry: &Value| {
+            extract_oauth_tokens(source, entry)
                 .is_some_and(|tokens| tokens.refresh_token == refresh_token)
+        };
+        if source == ExternalAuthSource::OpenClaw
+            && let Some(profiles) = auth.get("profiles").and_then(Value::as_object)
+        {
+            return profiles.iter().any(|(id, entry)| {
+                let provider = entry
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .or_else(|| id.split(':').next());
+                matches!(provider, Some("anthropic" | "claude")) && holds(entry)
+            });
+        }
+        ["anthropic", "claude"].iter().any(|key| {
+            if source == ExternalAuthSource::Hermes {
+                auth.get("credential_pool")
+                    .and_then(|pool| pool.get(*key))
+                    .and_then(Value::as_array)
+                    .is_some_and(|entries| entries.iter().any(holds))
+                    || auth
+                        .get("providers")
+                        .and_then(|providers| providers.get(*key))
+                        .is_some_and(holds)
+            } else {
+                auth.get(*key).is_some_and(holds)
+            }
         })
     })
 }
@@ -403,12 +427,15 @@ fn load_api_key_from_source(source: ExternalAuthSource, env_key: &str) -> Option
     None
 }
 
-fn load_auth_map(source: ExternalAuthSource) -> Result<HashMap<String, Value>> {
+fn load_auth_value(source: ExternalAuthSource) -> Result<Value> {
     let path = crate::storage::validate_external_auth_file(&source.path()?)?;
     let raw = std::fs::read_to_string(&path)
         .with_context(|| format!("Failed to read {}", path.display()))?;
-    let value: Value = serde_json::from_str(&raw)
-        .with_context(|| format!("Failed to parse {}", path.display()))?;
+    serde_json::from_str(&raw).with_context(|| format!("Failed to parse {}", path.display()))
+}
+
+fn load_auth_map(source: ExternalAuthSource) -> Result<HashMap<String, Value>> {
+    let value = load_auth_value(source)?;
     match source {
         ExternalAuthSource::OpenCode | ExternalAuthSource::Pi => {
             // Flat `provider -> credential` maps.
