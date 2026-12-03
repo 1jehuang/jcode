@@ -327,7 +327,10 @@ async fn changed_official_executable_cannot_attach_to_another_agents_session() {
     let dir = fake();
     turn(&provider(dir.path()), "first").await.unwrap();
     let other = dir.path().join("other-agy");
-    std::fs::copy(dir.path().join("agy"), &other).unwrap();
+    super::antigravity_tests::publish_test_executable(
+        &other,
+        &std::fs::read_to_string(dir.path().join("agy")).unwrap(),
+    );
     let mut next = provider(dir.path());
     next.test_command = Some(other);
     turn(&next, "new executable").await.unwrap();
