@@ -298,6 +298,49 @@ impl SavedRefresh {
         })
     }
 
+    pub(super) fn capture_source(
+        auth: &JcodeAuthFile,
+        expected: AnthropicAccount,
+        key: &str,
+        original: &ClaudeCredentials,
+    ) -> Result<Self> {
+        match Self::capture(auth, expected.clone()) {
+            Ok(saved) => Ok(saved),
+            Err(error) => {
+                let home = crate::storage::jcode_dir()?;
+                let own = saved_source_key(auth, &home, &expected.access, &expected.refresh);
+                let links = auth.grant_lineage.as_ref().map(|l| &l.links);
+                let alias = links.and_then(|l| l.get(key)).and_then(Option::as_ref);
+                let anchor = links.and_then(|l| l.get(&own)).and_then(Option::as_ref);
+                // Recover only the old first-binding split, anchored by the exact saved pair.
+                let recoverable = match (alias, anchor) {
+                    (Some(alias), Some(anchor)) => {
+                        !original.access_token.is_empty()
+                            && original.access_token == expected.access
+                            && !original.refresh_token.is_empty()
+                            && original.refresh_token != expected.refresh
+                            && matches_binding(alias, &expected)
+                            && matches_binding(anchor, &expected)
+                            && anchor.flight == external_refresh::grant_key(&expected.refresh)?
+                            && alias.flight == external_refresh::grant_key(&original.refresh_token)?
+                    }
+                    _ => false,
+                };
+                if !recoverable {
+                    return Err(error);
+                }
+                let mut coherent = auth.clone();
+                coherent
+                    .grant_lineage
+                    .as_mut()
+                    .context("Claude source grant changed")?
+                    .links
+                    .remove(key);
+                Self::capture(&coherent, expected)
+            }
+        }
+    }
+
     pub(in crate::auth) fn reload(&self) -> Result<AnthropicAccount> {
         anyhow::ensure!(
             self.home == home_key(&crate::storage::jcode_dir()?)?,
@@ -393,25 +436,26 @@ pub(super) fn attach_source(
     auth: &mut JcodeAuthFile,
     key: &str,
     account: &AnthropicAccount,
-    flight: &str,
+    prior: SavedRefresh,
 ) -> Result<()> {
     let home = crate::storage::jcode_dir()?;
-    let mut prior = SavedRefresh::capture(auth, account.clone())?;
-    if !prior.has_links() {
-        prior.flight = flight.into();
-    }
     prior.initialize_pending(auth, account, &home)?;
     let lineage = auth.grant_lineage.get_or_insert(Lineage {
         home: home_key(&home)?,
         links: BTreeMap::new(),
     });
-    lineage.links.entry(key.into()).or_insert_with(|| {
+    let binding = lineage.links.entry(key.into()).or_insert_with(|| {
         Some(Binding {
             refresh: refresh_key(&account.refresh),
-            flight: prior.flight,
+            flight: prior.flight.clone(),
             email: email_key(account),
         })
     });
+    binding
+        .as_mut()
+        .context("Claude source grant was replaced or removed")?
+        .flight = prior.flight;
+    SavedRefresh::capture(auth, account.clone())?;
     Ok(())
 }
 
@@ -419,7 +463,6 @@ pub(super) fn bind_source(
     key: &str,
     original: &ClaudeCredentials,
     selected: &ClaudeCredentials,
-    flight: &str,
     successor: Option<(&ClaudeCredentials, &crate::auth::oauth::OAuthTokens)>,
 ) -> Result<SavedRefresh> {
     let home = crate::storage::jcode_dir()?;
@@ -427,7 +470,8 @@ pub(super) fn bind_source(
     let mut auth = load_auth_file()?;
     let account =
         source_account(&auth, key, original, selected)?.context("Claude saved grant changed")?;
-    attach_source(&mut auth, key, &account, flight)?;
+    let prior = SavedRefresh::capture_source(&auth, account.clone(), key, original)?;
+    attach_source(&mut auth, key, &account, prior)?;
     // Older versions may have published a proven successor only in the private overlay.
     let recovered = if let Some((expected, tokens)) = successor {
         anyhow::ensure!(
@@ -453,13 +497,14 @@ pub(super) fn bind_source(
     } else {
         None
     };
-    write_auth_file(&auth)?;
     let account =
         source_account(&auth, key, original, selected)?.context("Claude saved grant changed")?;
+    let saved = SavedRefresh::capture(&auth, account)?;
+    write_auth_file(&auth)?;
     if let Some((label, _previous)) = recovered {
         crate::usage::invalidate_anthropic_usage_auth_failure(&label);
     }
-    SavedRefresh::capture(&auth, account)
+    Ok(saved)
 }
 
 pub(in crate::auth) fn prepare_saved_refresh(label: &str) -> Result<SavedRefresh> {

@@ -630,3 +630,6 @@ mod cli_grant;
 
 #[path = "claude_external_selection_tests.rs"]
 mod external_selection;
+
+#[path = "claude_grant_flight_tests.rs"]
+mod grant_flights;
