@@ -747,6 +747,9 @@ pub enum McpToolsMode {
     Eager,
     /// Same as `Auto` (kept for existing configs).
     Deferred,
+    /// Use the fixed `mcp` search/call surface on every provider.
+    #[serde(rename = "on-demand")]
+    OnDemand,
 }
 
 impl McpToolsMode {
@@ -755,6 +758,7 @@ impl McpToolsMode {
             Self::Auto => "auto",
             Self::Eager => "eager",
             Self::Deferred => "deferred",
+            Self::OnDemand => "on-demand",
         }
     }
 
@@ -763,6 +767,7 @@ impl McpToolsMode {
             "auto" => Some(Self::Auto),
             "eager" => Some(Self::Eager),
             "deferred" => Some(Self::Deferred),
+            "on-demand" => Some(Self::OnDemand),
             _ => None,
         }
     }
