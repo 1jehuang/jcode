@@ -843,9 +843,9 @@ pub use native_tool_result::{NativeToolResult, NativeToolResultPayload, NativeTo
 pub const JCODE_USER_AGENT: &str = concat!("jcode/", env!("CARGO_PKG_VERSION"));
 #[path = "lib_http_client.rs"]
 mod http_client;
-pub use http_client::{fresh_http1_transport_client, fresh_transport_client};
 pub use http_client::http_error_body;
 pub use http_client::shared_http_client;
+pub use http_client::{fresh_http1_transport_client, fresh_transport_client};
 
 #[derive(Debug, Clone)]
 pub struct NativeCompactionResult {
