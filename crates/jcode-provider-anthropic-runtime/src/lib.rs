@@ -1945,6 +1945,7 @@ async fn stream_response(
     model_name: &str,
     oauth_session_id: &str,
     direct_transport: &DirectTransportConfig,
+    compression_mode: jcode_provider_core::request_compression::CompressionMode,
     response_accepted: &mut bool,
     usage_label: Option<&str>,
 ) -> Result<()> {
@@ -2042,12 +2043,8 @@ async fn stream_response(
         req = req.header("anthropic-beta", beta_header);
     }
 
-    let req = jcode_provider_core::request_compression::json_body(
-        req,
-        url,
-        request,
-        jcode_base::provider::request_compression_mode(),
-    )?;
+    let req =
+        jcode_provider_core::request_compression::json_body(req, url, request, compression_mode)?;
     let response = jcode_provider_core::transport::send_with_initial_response_timeout(
         req,
         stream_idle_timeout,

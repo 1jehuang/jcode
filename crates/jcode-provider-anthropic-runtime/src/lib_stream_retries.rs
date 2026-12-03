@@ -1,4 +1,5 @@
 use super::*;
+use jcode_provider_core::request_compression::CompressionMode;
 
 pub(super) async fn force_refresh_oauth_token(
     credentials: Arc<RwLock<Option<CachedCredentials>>>,
@@ -59,6 +60,15 @@ impl std::fmt::Display for AnthropicSendFailure {
 fn needs_http1_retry(error: &anyhow::Error) -> bool {
     error.is::<AnthropicSendFailure>()
         && format!("{error:#}").contains("http2 error: keep-alive timed out")
+}
+
+// A stalled upload is better evidence for this request than the shared uplink
+// estimate. Always still enforces the endpoint and minimum-size checks.
+fn attempt_compression(mode: CompressionMode, retry_http1: bool) -> CompressionMode {
+    match (mode, retry_http1) {
+        (CompressionMode::Auto, true) => CompressionMode::Always,
+        _ => mode,
+    }
 }
 
 #[expect(
@@ -162,6 +172,10 @@ pub(super) async fn run_stream_with_retries(
             &model_name,
             &oauth_session_id,
             &direct_transport,
+            attempt_compression(
+                jcode_base::provider::request_compression_mode(),
+                retry_http1,
+            ),
             &mut response_accepted,
             usage_label.as_deref(),
         )
@@ -467,6 +481,19 @@ pub(super) async fn run_stream_with_retries(
 #[cfg(test)]
 mod transport_retry_tests {
     use super::*;
+
+    #[test]
+    fn http1_fallback_promotes_only_automatic_compression() {
+        use CompressionMode::*;
+        for (configured, normal, fallback) in [
+            (Off, Off, Off),
+            (Auto, Auto, Always),
+            (Always, Always, Always),
+        ] {
+            assert_eq!(attempt_compression(configured, false), normal);
+            assert_eq!(attempt_compression(configured, true), fallback);
+        }
+    }
 
     #[test]
     fn http1_retry_requires_pre_header_send_and_h2_keepalive_timeout() {
