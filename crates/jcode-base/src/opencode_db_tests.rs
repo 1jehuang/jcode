@@ -357,6 +357,8 @@ fn opencode_db_prefilter_skips_malformed_parts_without_hiding_other_sessions() {
         ("healthy", "needle"),
         ("mixed", "needle"),
         ("damaged", "unused"),
+        ("missing", "unused"),
+        ("null_text", "unused"),
         ("unrelated", "ordinary text"),
     ] {
         db.session(id, None, "Chat", "/fixture", "p", "m", 3_000_000, None)
@@ -364,14 +366,26 @@ fn opencode_db_prefilter_skips_malformed_parts_without_hiding_other_sessions() {
             .text(id, id, id, text);
     }
     db.text("mixed", "mixed", "mixed_bad", "unused");
-    db.0.execute(
-        "UPDATE part SET data = ?1 WHERE id IN ('damaged', 'mixed_bad')",
-        ["not-json needle"],
-    )
-    .unwrap();
+    for (id, data) in [
+        ("damaged", "not-json needle"),
+        ("mixed_bad", "not-json needle"),
+        ("missing", r#"{"type":"text"}"#),
+        ("null_text", r#"{"type":"text","text":null}"#),
+    ] {
+        db.0.execute("UPDATE part SET data = ?1 WHERE id = ?2", [data, id])
+            .unwrap();
+    }
     drop(db);
     let before = std::fs::read(&path).unwrap();
-    let ids = ["healthy", "mixed", "damaged", "unrelated"].map(str::to_string);
+    let ids = [
+        "healthy",
+        "mixed",
+        "damaged",
+        "missing",
+        "null_text",
+        "unrelated",
+    ]
+    .map(str::to_string);
     for include_tools in [false, true] {
         let matched = sessions_matching_terms(&path, &ids, &["needle".into()], 1, include_tools)
             .expect("damaged JSON must not discard the rest of the batch");
