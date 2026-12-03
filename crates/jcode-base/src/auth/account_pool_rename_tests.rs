@@ -192,3 +192,123 @@ fn failed_credential_write_keeps_original_settings_and_exclusions_for_both_names
     retained.priorities.remove("openai:new");
     assert_eq!(retained, pool);
 }
+
+#[test]
+fn pool_edit_serializes_with_rename_without_losing_policy_or_identity() {
+    let _home = account_pins::tests::TestHome::new();
+    for provider in ["claude", "openai"] {
+        let label = saved(provider, "original");
+        let pin = if provider == "claude" {
+            account_pins::claude_pin(&label).unwrap()
+        } else {
+            account_pins::openai_pin(&label).unwrap()
+        };
+        let old = account_key(provider, Some(&label));
+        let new = account_key(provider, Some("Renamed"));
+        AccountPool {
+            members: vec!["before".into(), old.clone(), "after".into()],
+            excluded: vec![old.clone()],
+            priorities: BTreeMap::from([(old.clone(), 7)]),
+        }
+        .save()
+        .unwrap();
+        let (loaded_tx, loaded_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            AccountPool::edit(|pool| {
+                loaded_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                pool.set_priority("other", 3);
+            })
+            .unwrap();
+        });
+        loaded_rx.recv().unwrap();
+        // A separate descriptor proves the transaction owns the OS lock, without timing.
+        let probe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(
+                crate::storage::jcode_dir()
+                    .unwrap()
+                    .join(".account-pool.json.lock"),
+            )
+            .unwrap();
+        let locked = matches!(probe.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+        drop(probe);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let renamed_label = label.clone();
+        let renamer = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            rename(provider, &renamed_label, "Renamed").unwrap();
+        });
+        started_rx.recv().unwrap();
+        release_tx.send(()).unwrap();
+        writer.join().unwrap();
+        renamer.join().unwrap();
+        assert!(
+            locked,
+            "pool edit must lock before loading, not only before saving"
+        );
+        let pool = AccountPool::load();
+        assert_eq!(pool.members, ["before", &new, "after"]);
+        assert_eq!(pool.excluded, [new.clone()]);
+        assert!(!pool.is_member(&new, true));
+        assert_eq!(
+            pool.priorities,
+            BTreeMap::from([(new.clone(), 7), ("other".into(), 3)])
+        );
+        let current = if provider == "claude" {
+            assert_eq!(account_pins::resolve_claude(&pin).unwrap(), "Renamed");
+            account_pins::claude_pin("Renamed").unwrap()
+        } else {
+            assert_eq!(account_pins::resolve_openai(&pin).unwrap(), "Renamed");
+            account_pins::openai_pin("Renamed").unwrap()
+        };
+        assert_eq!(current.record_id, pin.record_id);
+        rename(provider, "Renamed", &label).unwrap();
+    }
+}
+
+#[test]
+fn stale_snapshot_writer_negative_control_erases_renamed_exclusion() {
+    let _home = account_pins::tests::TestHome::new();
+    for provider in ["claude", "openai"] {
+        let label = saved(provider, "original");
+        let old = account_key(provider, Some(&label));
+        let new = account_key(provider, Some("Renamed"));
+        AccountPool {
+            excluded: vec![old.clone()],
+            ..Default::default()
+        }
+        .save()
+        .unwrap();
+        let (loaded_tx, loaded_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let mut stale = AccountPool::load();
+            loaded_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            stale.set_priority("other", 3);
+            stale.save().unwrap();
+        });
+        loaded_rx.recv().unwrap();
+        rename(provider, &label, "Renamed").unwrap();
+        assert!(!AccountPool::load().is_member(&new, true));
+        release_tx.send(()).unwrap();
+        writer.join().unwrap();
+        let overwritten = AccountPool::load();
+        assert!(
+            overwritten.is_member(&new, true),
+            "negative control must reproduce the old lost update"
+        );
+        assert_eq!(overwritten.excluded, [old]);
+    }
+}
+
+#[test]
+fn pool_edit_rejects_corruption_without_running_the_change_or_replacing_settings() {
+    let _home = account_pins::tests::TestHome::new();
+    std::fs::write(path().unwrap(), b"invalid json").unwrap();
+    assert!(AccountPool::edit(|_| panic!("corrupt pool must not be edited")).is_err());
+    assert_eq!(std::fs::read(path().unwrap()).unwrap(), b"invalid json");
+}

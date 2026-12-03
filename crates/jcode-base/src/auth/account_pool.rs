@@ -274,10 +274,25 @@ fn key_for_route(route: &str, active: impl Fn(&str) -> Option<String>) -> Option
 /// Keep the auto-switch order in step after the default provider changed
 /// through any path (model picker, `/account`, login, Desktop).
 pub fn sync_order_with_default_route(route: &str) -> Result<()> {
-    let mut pool = AccountPool::load();
-    if pool.promote_route(route, active_label) {
-        pool.save()?;
-    }
+    let provider = ["claude", "openai"].into_iter().find(|provider| {
+        default_route_for_key(provider).is_some_and(|candidate| same_route(candidate, route))
+    });
+    let _account_lock = provider
+        .map(|provider| {
+            super::account_store::lock_store(
+                &crate::storage::jcode_dir()?,
+                if provider == "claude" {
+                    "auth.json"
+                } else {
+                    "openai-auth.json"
+                },
+            )
+        })
+        .transpose()?;
+    let label = provider.and_then(active_label);
+    AccountPool::edit(|pool| {
+        pool.promote_route(route, |_| label.clone());
+    })?;
     Ok(())
 }
 
@@ -378,9 +393,9 @@ pub(crate) fn rename_account(
     if let Some(priority) = staged.priorities.get(&old).copied() {
         staged.priorities.insert(new, priority);
     }
-    staged.save()?;
+    staged.persist()?;
     save_credentials()?;
-    renamed.save()
+    renamed.persist()
 }
 
 impl AccountPool {
@@ -408,8 +423,42 @@ impl AccountPool {
             .unwrap_or_default()
     }
 
-    pub fn save(&self) -> Result<()> {
+    /// Resolve account metadata before entering: account-store locks precede the pool lock.
+    pub fn edit(change: impl FnOnce(&mut Self)) -> Result<Self> {
+        let _lock = super::account_store::lock_store(&crate::storage::jcode_dir()?, FILE_NAME)?;
+        let path = path()?;
+        let mut pool = if path.try_exists()? {
+            crate::storage::read_json(&path)?
+        } else {
+            Self::default()
+        };
+        let original = pool.clone();
+        change(&mut pool);
+        if pool != original {
+            pool.persist()?;
+        }
+        Ok(pool)
+    }
+
+    pub fn edit_priority(key: &str, delta: Option<i32>) -> Result<Self> {
+        let automatic = subscription_priority(key, subscription_label(key).as_deref());
+        Self::edit(|pool| match delta {
+            Some(delta) => {
+                let priority = pool.priorities.get(key).copied().unwrap_or(automatic);
+                pool.set_priority(key, priority.saturating_add_signed(delta));
+            }
+            None => pool.clear_priority(key),
+        })
+    }
+
+    fn persist(&self) -> Result<()> {
         crate::storage::write_json(&path()?, self)
+    }
+
+    /// Fixture snapshots only; production edits must read inside the transaction.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn save(&self) -> Result<()> {
+        self.persist()
     }
 
     /// Whether `key` rotates automatically. `default` applies to accounts the
