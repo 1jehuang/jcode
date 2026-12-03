@@ -249,43 +249,73 @@ pub fn load_anthropic_oauth_tokens() -> Option<ExternalOAuthTokens> {
     load_oauth_tokens_for_candidates(&["anthropic", "claude"])
 }
 
+pub(in crate::auth) fn load_anthropic_oauth_tokens_with_source()
+-> Option<(ExternalOAuthTokens, ExternalAuthSource)> {
+    load_oauth_tokens_and_source_for_candidates(&["anthropic", "claude"])
+}
+
+pub(in crate::auth) fn load_anthropic_oauth_tokens_from_source(
+    source: ExternalAuthSource,
+) -> Option<ExternalOAuthTokens> {
+    if !source_allowed(source) {
+        return None;
+    }
+    let Ok(auth) = load_auth_map(source) else {
+        return None;
+    };
+    ["anthropic", "claude"].iter().find_map(|key| {
+        auth.get(*key)
+            .and_then(|entry| extract_oauth_tokens(source, entry))
+    })
+}
+
 pub(in crate::auth) fn has_approved_anthropic_refresh_token(refresh_token: &str) -> bool {
     SOURCES.into_iter().any(|source| {
-        if !source_allowed(source) {
-            return false;
-        }
-        let Ok(auth) = load_auth_value(source) else {
-            return false;
-        };
-        let holds = |entry: &Value| {
-            extract_oauth_tokens(source, entry)
-                .is_some_and(|tokens| tokens.refresh_token == refresh_token)
-        };
-        if source == ExternalAuthSource::OpenClaw
-            && let Some(profiles) = auth.get("profiles").and_then(Value::as_object)
-        {
-            return profiles.iter().any(|(id, entry)| {
-                let provider = entry
-                    .get("provider")
-                    .and_then(Value::as_str)
-                    .or_else(|| id.split(':').next());
-                matches!(provider, Some("anthropic" | "claude")) && holds(entry)
-            });
-        }
-        ["anthropic", "claude"].iter().any(|key| {
-            if source == ExternalAuthSource::Hermes {
-                auth.get("credential_pool")
-                    .and_then(|pool| pool.get(*key))
-                    .and_then(Value::as_array)
-                    .is_some_and(|entries| entries.iter().any(holds))
-                    || auth
-                        .get("providers")
-                        .and_then(|providers| providers.get(*key))
-                        .is_some_and(holds)
+        find_approved_anthropic_oauth_tokens(source, |tokens| tokens.refresh_token == refresh_token)
+            .is_some()
+    })
+}
+
+pub(in crate::auth) fn find_approved_anthropic_oauth_tokens(
+    source: ExternalAuthSource,
+    matches: impl Fn(&ExternalOAuthTokens) -> bool,
+) -> Option<ExternalOAuthTokens> {
+    if !source_allowed(source) {
+        return None;
+    }
+    let Ok(auth) = load_auth_value(source) else {
+        return None;
+    };
+    let holds = |entry: &Value| extract_oauth_tokens(source, entry).filter(&matches);
+    if source == ExternalAuthSource::OpenClaw
+        && let Some(profiles) = auth.get("profiles").and_then(Value::as_object)
+    {
+        return profiles.iter().find_map(|(id, entry)| {
+            let provider = entry
+                .get("provider")
+                .and_then(Value::as_str)
+                .or_else(|| id.split(':').next());
+            if matches!(provider, Some("anthropic" | "claude")) {
+                holds(entry)
             } else {
-                auth.get(*key).is_some_and(holds)
+                None
             }
-        })
+        });
+    }
+    ["anthropic", "claude"].iter().find_map(|key| {
+        if source == ExternalAuthSource::Hermes {
+            auth.get("credential_pool")
+                .and_then(|pool| pool.get(*key))
+                .and_then(Value::as_array)
+                .and_then(|entries| entries.iter().find_map(holds))
+                .or_else(|| {
+                    auth.get("providers")
+                        .and_then(|providers| providers.get(*key))
+                        .and_then(holds)
+                })
+        } else {
+            auth.get(*key).and_then(holds)
+        }
     })
 }
 
@@ -331,8 +361,14 @@ pub fn source_allowed(source: ExternalAuthSource) -> bool {
 }
 
 fn load_oauth_tokens_for_candidates(provider_keys: &[&str]) -> Option<ExternalOAuthTokens> {
+    load_oauth_tokens_and_source_for_candidates(provider_keys).map(|(tokens, _)| tokens)
+}
+
+fn load_oauth_tokens_and_source_for_candidates(
+    provider_keys: &[&str],
+) -> Option<(ExternalOAuthTokens, ExternalAuthSource)> {
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let mut expired: Option<ExternalOAuthTokens> = None;
+    let mut expired = None;
 
     for source in SOURCES {
         if !source_allowed(source) {
@@ -347,10 +383,10 @@ fn load_oauth_tokens_for_candidates(provider_keys: &[&str]) -> Option<ExternalOA
                 && let Some(tokens) = extract_oauth_tokens(source, entry)
             {
                 if tokens.expires_at > now_ms {
-                    return Some(tokens);
+                    return Some((tokens, source));
                 }
                 if expired.is_none() {
-                    expired = Some(tokens);
+                    expired = Some((tokens, source));
                 }
             }
         }
