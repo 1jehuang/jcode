@@ -830,24 +830,17 @@ pub async fn refresh_claude_tokens_from_source(
     refresh_token: &str,
     source: &claude_auth::ClaudeRefreshSource,
 ) -> Result<OAuthTokens> {
-    match source {
-        claude_auth::ClaudeRefreshSource::External(source) => {
-            let source = source.clone();
-            let refresh_token = refresh_token.to_owned();
-            refresh_claude_external_owned_with(refresh_token, source, |token| async move {
-                request_claude_token_refresh(&token).await
-            })
-            .await
-        }
-        claude_auth::ClaudeRefreshSource::Account(label) => {
-            refresh_claude_tokens_for_account(refresh_token, label).await
-        }
-    }
+    refresh_claude_source_owned_with(
+        refresh_token.to_owned(),
+        source.clone(),
+        |token| async move { request_claude_token_refresh(&token).await },
+    )
+    .await
 }
 
-async fn refresh_claude_external_owned_with<F, Fut>(
+pub(crate) async fn refresh_claude_source_owned_with<F, Fut>(
     refresh: String,
-    source: claude_auth::ExternalClaudeRefreshSource,
+    source: claude_auth::ClaudeRefreshSource,
     request: F,
 ) -> Result<OAuthTokens>
 where
@@ -855,7 +848,17 @@ where
     Fut: std::future::Future<Output = Result<OAuthTokens>> + Send + 'static,
 {
     tokio::spawn(async move {
-        claude_refresh_cas::refresh_external_with(&refresh, &source, request).await
+        match source {
+            claude_auth::ClaudeRefreshSource::External(source) => {
+                claude_refresh_cas::refresh_external_with(&refresh, &source, request).await
+            }
+            claude_auth::ClaudeRefreshSource::Saved(saved) => {
+                claude_refresh_cas::refresh_saved_with(&refresh, saved, None, request).await
+            }
+            claude_auth::ClaudeRefreshSource::Account(label) => {
+                claude_refresh_cas::refresh_account_with(&refresh, &label, request).await
+            }
+        }
     })
     .await
     .context("Claude refresh worker failed")?
