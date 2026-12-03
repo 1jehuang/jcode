@@ -1100,7 +1100,7 @@ impl BackgroundTaskManager {
     ) -> Result<bool> {
         // Never hold the map or status lock while awaiting the task: completion
         // needs both locks before it can exit.
-        let task = {
+        let (task, stop_wake_allowed) = {
             // A saved result still belongs to its completion publisher.
             let _publication_guard = self.progress_updates.lock().await;
             if self
@@ -1114,7 +1114,10 @@ impl BackgroundTaskManager {
             if let Some(task) = &task {
                 task.handle.abort();
             }
-            task
+            // Abandoning a wait during abort cleanup cannot reactivate a held stop.
+            let stop_wake_allowed =
+                task.is_none() || held_stop_wake(&self.held_deliveries, task_id, true);
+            (task, stop_wake_allowed)
         };
         if let Some(mut task) = task {
             let _ = (&mut task.handle).await;
@@ -1151,8 +1154,8 @@ impl BackgroundTaskManager {
                 terminal_event_record(event_status, event_exit_code, event_error.as_deref()),
             );
             let output_path = self.output_path_for(&final_status.task_id);
-            let published_wake =
-                held_stop_wake(&self.held_deliveries, &final_status.task_id, wake_flag);
+            let published_wake = stop_wake_allowed
+                && held_stop_wake(&self.held_deliveries, &final_status.task_id, wake_flag);
             let completion = BackgroundTaskCompleted {
                 task_id: final_status.task_id.clone(),
                 tool_name: final_status.tool_name.clone(),

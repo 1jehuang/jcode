@@ -141,6 +141,66 @@ async fn held_stop_cannot_be_republished_but_unheld_cancel_keeps_existing_policy
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn abandoning_wait_while_cancel_joins_task_keeps_stop_passive() {
+    struct PauseOnDrop {
+        aborted: Option<tokio::sync::oneshot::Sender<()>>,
+        finish: std::sync::mpsc::Receiver<()>,
+    }
+    impl Drop for PauseOnDrop {
+        fn drop(&mut self) {
+            self.aborted.take().unwrap().send(()).unwrap();
+            self.finish.recv().unwrap();
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(BackgroundTaskManager::with_output_dir(dir.path().into()));
+    let mut events = Bus::global().subscribe();
+    let (started, running) = tokio::sync::oneshot::channel();
+    let (aborted, joining) = tokio::sync::oneshot::channel();
+    let (finish, paused) = std::sync::mpsc::channel();
+    let guard = PauseOnDrop {
+        aborted: Some(aborted),
+        finish: paused,
+    };
+    let info = manager
+        .spawn_with_notify("test", None, "wait-owner", true, true, |_| async move {
+            let _guard = guard;
+            started.send(()).unwrap();
+            std::future::pending::<Result<TaskResult>>().await
+        })
+        .await;
+    running.await.unwrap();
+    assert!(manager.hold_delivery(&info.task_id, "wait-owner").await);
+    let cancel = tokio::spawn({
+        let manager = Arc::clone(&manager);
+        let id = info.task_id.clone();
+        async move { manager.cancel(&id).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), joining)
+        .await
+        .expect("cancel must reach the task destructor")
+        .unwrap();
+    assert_eq!(
+        manager
+            .release_delivery(&info.task_id, true)
+            .await
+            .unwrap()
+            .status,
+        BackgroundTaskStatus::Running
+    );
+    finish.send(()).unwrap();
+    assert!(cancel.await.unwrap().unwrap());
+    let stopped = completion(&mut events, &info.task_id).await;
+    assert!(
+        !stopped.wake,
+        "abandonment must not make a held stop active"
+    );
+    assert!(stopped.notify);
+    assert_eq!(stopped.status, BackgroundTaskStatus::Failed);
+}
+
 #[tokio::test]
 async fn reconciled_detached_and_orphaned_completions_obey_wait_delivery() -> Result<()> {
     let dir = tempfile::tempdir()?;
