@@ -78,6 +78,68 @@ pub(super) async fn refresh_claude_pin_with<
     observed: String,
     request: impl FnOnce(String) -> F,
 ) -> Result<OAuthTokens> {
+    let mut request = Some(request);
+    loop {
+        let before = match &pin {
+            Some(pin) => {
+                if crate::auth::claude_cli_completion::validation_credentials()?.is_none() {
+                    claude_auth::prepare_saved_refresh(pin)?;
+                }
+                crate::auth::account_pins::load_claude(pin)?.0.refresh_token
+            }
+            None => crate::auth::claude_cli_completion::validation_credentials()?
+                .map_or_else(|| observed.clone(), |tokens| tokens.refresh_token),
+        };
+        let key = claude_auth::grant_flight_key(&before)?;
+        let pending = &mut request;
+        let result = crate::auth::refresh_coordinator::single_flight(
+            key.clone(),
+            || None,
+            |_| false,
+            |_| async {
+                let current = match &pin {
+                    Some(pin) => crate::auth::account_pins::load_claude(pin)?.0.refresh_token,
+                    None => crate::auth::claude_cli_completion::validation_credentials()?
+                        .map_or_else(|| observed.clone(), |tokens| tokens.refresh_token),
+                };
+                if claude_auth::grant_flight_key(&current)? != key {
+                    return Ok(None);
+                }
+                let request = pending.take().ok_or_else(|| {
+                    anyhow::anyhow!("Claude refresh request was already consumed")
+                })?;
+                let source = crate::auth::claude_cli_completion::validation_source()?;
+                if let Some(source) = &source {
+                    source.reload()?;
+                }
+                let result = refresh_claude_record_with(
+                    pin.clone(),
+                    label.clone(),
+                    observed.clone(),
+                    request,
+                )
+                .await?;
+                if let Some(source) = source {
+                    source.reload()?;
+                }
+                Ok(Some(result))
+            },
+        )
+        .await?;
+        if let Some(tokens) = result {
+            return Ok(tokens);
+        }
+    }
+}
+
+pub(super) async fn refresh_claude_record_with<
+    F: std::future::Future<Output = Result<OAuthTokens>>,
+>(
+    pin: Option<jcode_provider_core::AccountPin>,
+    label: String,
+    observed: String,
+    request: impl FnOnce(String) -> F,
+) -> Result<OAuthTokens> {
     let validating = crate::auth::claude_cli_completion::validation_credentials()?.is_some();
     let key = match &pin {
         Some(pin) => crate::auth::refresh_coordinator::saved_account_key("claude", pin)?,
