@@ -682,7 +682,7 @@ fn enqueue_anthropic_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provide
                         "Anthropic (Claude)".to_string(),
                         creds.access_token,
                         creds.refresh_token,
-                        "default".to_string(),
+                        None,
                         creds.expires_at,
                     )
                     .await;
@@ -730,7 +730,7 @@ fn enqueue_anthropic_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provide
                 label,
                 account.access,
                 account.refresh,
-                account.label,
+                Some(account.label),
                 account.expires,
             )
             .await;

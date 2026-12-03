@@ -249,6 +249,26 @@ pub fn load_anthropic_oauth_tokens() -> Option<ExternalOAuthTokens> {
     load_oauth_tokens_for_candidates(&["anthropic", "claude"])
 }
 
+pub(in crate::auth) fn load_anthropic_oauth_tokens_with_source()
+-> Option<(ExternalOAuthTokens, ExternalAuthSource)> {
+    load_oauth_tokens_and_source_for_candidates(&["anthropic", "claude"])
+}
+
+pub(in crate::auth) fn load_anthropic_oauth_tokens_from_source(
+    source: ExternalAuthSource,
+) -> Option<ExternalOAuthTokens> {
+    if !source_allowed(source) {
+        return None;
+    }
+    let Ok(auth) = load_auth_map(source) else {
+        return None;
+    };
+    ["anthropic", "claude"].iter().find_map(|key| {
+        auth.get(*key)
+            .and_then(|entry| extract_oauth_tokens(source, entry))
+    })
+}
+
 pub(in crate::auth) fn has_approved_anthropic_refresh_token(refresh_token: &str) -> bool {
     SOURCES.into_iter().any(|source| {
         if !source_allowed(source) {
@@ -307,8 +327,14 @@ pub fn source_allowed(source: ExternalAuthSource) -> bool {
 }
 
 fn load_oauth_tokens_for_candidates(provider_keys: &[&str]) -> Option<ExternalOAuthTokens> {
+    load_oauth_tokens_and_source_for_candidates(provider_keys).map(|(tokens, _)| tokens)
+}
+
+fn load_oauth_tokens_and_source_for_candidates(
+    provider_keys: &[&str],
+) -> Option<(ExternalOAuthTokens, ExternalAuthSource)> {
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let mut expired: Option<ExternalOAuthTokens> = None;
+    let mut expired = None;
 
     for source in SOURCES {
         if !source_allowed(source) {
@@ -323,10 +349,10 @@ fn load_oauth_tokens_for_candidates(provider_keys: &[&str]) -> Option<ExternalOA
                 && let Some(tokens) = extract_oauth_tokens(source, entry)
             {
                 if tokens.expires_at > now_ms {
-                    return Some(tokens);
+                    return Some((tokens, source));
                 }
                 if expired.is_none() {
-                    expired = Some(tokens);
+                    expired = Some((tokens, source));
                 }
             }
         }

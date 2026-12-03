@@ -812,26 +812,30 @@ async fn request_claude_token_refresh(refresh_token: &str) -> Result<OAuthTokens
     Ok(oauth_tokens)
 }
 
-async fn refresh_claude_tokens_inner(
-    refresh_token: &str,
-    label: Option<&str>,
-) -> Result<OAuthTokens> {
-    let label = label.map(ToString::to_string).unwrap_or_else(|| {
-        claude_auth::active_account_label().unwrap_or_else(claude_auth::primary_account_label)
-    });
-    claude_refresh_cas::refresh_claude_tokens_with(
-        refresh_token,
-        &label,
-        request_claude_token_refresh(refresh_token),
-    )
+/// Refresh the currently selected Claude login without changing its credential source.
+pub async fn refresh_claude_tokens(refresh_token: &str) -> Result<OAuthTokens> {
+    claude_refresh_cas::refresh_selected_with(refresh_token, |token| async move {
+        request_claude_token_refresh(&token).await
+    })
     .await
 }
 
-/// Refresh Claude OAuth tokens for the active (or primary) stored account.
-pub async fn refresh_claude_tokens(refresh_token: &str) -> Result<OAuthTokens> {
-    let label =
-        claude_auth::active_account_label().unwrap_or_else(claude_auth::primary_account_label);
-    refresh_claude_tokens_for_account(refresh_token, &label).await
+/// Refresh only the saved account or approved external source captured at load time.
+pub async fn refresh_claude_tokens_from_source(
+    refresh_token: &str,
+    source: &claude_auth::ClaudeRefreshSource,
+) -> Result<OAuthTokens> {
+    match source {
+        claude_auth::ClaudeRefreshSource::External(source) => {
+            claude_refresh_cas::refresh_external_with(refresh_token, source, |token| async move {
+                request_claude_token_refresh(&token).await
+            })
+            .await
+        }
+        claude_auth::ClaudeRefreshSource::Account(label) => {
+            refresh_claude_tokens_for_account(refresh_token, label).await
+        }
+    }
 }
 
 /// Stored Claude tokens for `label`, expressed as [`OAuthTokens`].
@@ -864,46 +868,10 @@ pub async fn refresh_claude_tokens_for_account(
     refresh_token: &str,
     label: &str,
 ) -> Result<OAuthTokens> {
-    let observed_refresh = refresh_token.to_string();
-    let label = label.to_string();
-    let result = crate::auth::refresh_coordinator::single_flight(
-        format!("claude:{label}"),
-        {
-            let label = label.clone();
-            move || stored_claude_tokens(&label)
-        },
-        {
-            let observed = observed_refresh.clone();
-            move |stored: &OAuthTokens| {
-                stored.refresh_token != observed
-                    && crate::auth::refresh_coordinator::expiry_is_fresh(stored.expires_at)
-            }
-        },
-        move |stored: Option<OAuthTokens>| async move {
-            // Prefer the newest stored refresh token over the caller's
-            // possibly stale observation.
-            let token = stored
-                .map(|tokens| tokens.refresh_token)
-                .filter(|token| !token.is_empty())
-                .unwrap_or(observed_refresh);
-            // Check the newest stored token under the flight lock, not the
-            // caller's possibly superseded token. Usage polling used to bypass
-            // the terminal-rejection guard and retry invalid_grant forever.
-            crate::auth::refresh_state::ensure_refresh_allowed(
-                "claude",
-                &token,
-                "Run `/login claude` to sign in again.",
-            )?;
-            refresh_claude_tokens_inner(&token, Some(&label)).await
-        },
-    )
-    .await;
-
-    // Shared recorder: permanent rejections become terminal, transient
-    // failures stay retryable. Same policy for every provider.
-    crate::auth::refresh_state::record_refresh_outcome("claude", refresh_token, &result);
-
-    result
+    claude_refresh_cas::refresh_account_with(refresh_token, label, |token| async move {
+        request_claude_token_refresh(&token).await
+    })
+    .await
 }
 
 /// Save OpenAI tokens to auth file
