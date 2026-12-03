@@ -672,7 +672,7 @@ pub fn sessions_matching_terms(
         .collect();
     let mut rows = stmt.query(values.as_slice())?;
     while let Some(row) = rows.next()? {
-        let hits: i64 = row.get(1)?;
+        let hits = row.get::<_, Option<i64>>(1)?.unwrap_or(0);
         let has_unicode: bool = row.get::<_, Option<bool>>(2)?.unwrap_or(false);
         if has_unicode || hits.max(0) as usize >= needed {
             matched.insert(row.get(0)?);
