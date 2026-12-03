@@ -1416,7 +1416,11 @@ impl App {
         let (start, end) =
             super::slash_command_parser::active_token_before_cursor(&self.input, self.cursor_pos)
                 .unwrap_or((0, self.input.len()));
-        if cmd == self.input[start..end].trim() {
+        // Compare the whole token under the caret: Enter inside a complete command submits it.
+        let token_end = self.input[end..]
+            .find(char::is_whitespace)
+            .map_or(self.input.len(), |offset| end + offset);
+        if cmd == self.input[start..token_end].trim() {
             return false;
         }
 
