@@ -386,9 +386,9 @@ async fn shared_grant_owned_cancellation_finishes_the_exchange_and_saved_publica
     let (a, b) = (started.clone(), release.clone());
     let owned_source = source.clone();
     let outer = tokio::spawn(async move {
-        crate::auth::oauth::refresh_claude_external_owned_with(
+        crate::auth::oauth::refresh_claude_source_owned_with(
             "external-source-refresh".into(),
-            owned_source,
+            claude::ClaudeRefreshSource::External(owned_source),
             |_| async move {
                 a.notify_one();
                 b.notified().await;
@@ -741,10 +741,13 @@ async fn standalone_conflicting_old_successors_and_current_grant_cycles_fail_clo
         .is_err()
     );
     let key = source_b.flight_key("external-source-refresh").unwrap();
-    let mut cycle = fresh_rotation();
-    cycle.refresh_token = "external-source-refresh".into();
-    let cycle =
-        std::collections::BTreeMap::from([(key.replacen("claude-grant:", "grant:", 1), cycle)]);
+    let next = source_b.flight_key("rotated-refresh").unwrap();
+    let mut back = fresh_rotation();
+    back.refresh_token = "external-source-refresh".into();
+    let cycle = std::collections::BTreeMap::from([
+        (key.replacen("claude-grant:", "grant:", 1), fresh_rotation()),
+        (next.replacen("claude-grant:", "grant:", 1), back),
+    ]);
     crate::storage::write_json_secret(&fixture.cache(), &cycle).unwrap();
     assert!(
         refresh_external_with("external-source-refresh", &source_b, |_| async {
@@ -927,4 +930,90 @@ async fn shared_grant_old_opaque_row_never_downgrades_a_verified_current_chain_o
         "rotated-refresh",
         "old row retained but cannot become authority again"
     );
+}
+
+#[tokio::test]
+async fn shared_grant_omitted_scopes_retain_the_current_set_in_result_and_reload() {
+    for legacy in [false, true] {
+        let fixture = ExternalFixture::new();
+        let (_, source) = fixture.source();
+        let mut first = fresh_rotation();
+        first.scopes = vec!["scope:B".into()];
+        if legacy {
+            crate::storage::write_json_secret(
+                &fixture.cache(),
+                &std::collections::BTreeMap::from([(
+                    source.legacy_key_for_test().to_owned(),
+                    first.clone(),
+                )]),
+            )
+            .unwrap();
+        } else {
+            refresh_external_with("external-source-refresh", &source, |_| async {
+                Ok(first.clone())
+            })
+            .await
+            .unwrap();
+        }
+        assert_eq!(source.reload().unwrap().scopes, first.scopes);
+        let mut next = fresh_rotation();
+        next.access_token = "scopes-current-access".into();
+        next.refresh_token = "scopes-current-refresh".into();
+        let returned = refresh_external_with("rotated-refresh", &source, |_| async { Ok(next) })
+            .await
+            .unwrap();
+        assert_eq!(
+            returned.scopes, first.scopes,
+            "immediate result, legacy={legacy}"
+        );
+        assert_eq!(source.reload().unwrap().scopes, first.scopes);
+        assert_eq!(claude::load_credentials().unwrap().scopes, first.scopes);
+        assert_eq!(
+            std::fs::read_to_string(&fixture.external)
+                .unwrap()
+                .matches("scope:B")
+                .count(),
+            0
+        );
+    }
+}
+
+#[tokio::test]
+async fn standalone_same_refresh_result_is_terminal_and_can_rotate_later() {
+    let fixture = ExternalFixture::new();
+    let (_, source) = fixture.source();
+    let mut same = fresh_rotation();
+    same.access_token = "same-grant-new-access".into();
+    same.refresh_token = "external-source-refresh".into();
+    let immediate =
+        refresh_external_with("external-source-refresh", &source, |_| async { Ok(same) })
+            .await
+            .unwrap();
+    assert_eq!(immediate.access_token, "same-grant-new-access");
+    assert_eq!(immediate.scopes, vec!["user:inference"]);
+    assert_eq!(
+        source.reload().unwrap().access_token,
+        immediate.access_token
+    );
+    assert_eq!(
+        claude::load_credentials().unwrap().access_token,
+        immediate.access_token
+    );
+    let next = refresh_external_with("external-source-refresh", &source, |token| async move {
+        assert_eq!(token, "external-source-refresh");
+        Ok(fresh_rotation())
+    })
+    .await
+    .unwrap();
+    assert_eq!(source.reload().unwrap().refresh_token, next.refresh_token);
+    assert_eq!(
+        claude::load_credentials().unwrap().refresh_token,
+        "rotated-refresh"
+    );
+    crate::config::Config::revoke_external_auth_source_for_path(
+        claude::CLAUDE_CODE_AUTH_SOURCE_ID,
+        &fixture.external,
+    )
+    .unwrap();
+    assert!(source.reload().is_err());
 }

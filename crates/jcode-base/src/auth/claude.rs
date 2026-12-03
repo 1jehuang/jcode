@@ -60,6 +60,7 @@ pub struct ClaudeCredentials {
 #[derive(Clone)]
 pub enum ClaudeRefreshSource {
     Account(String),
+    Saved(SavedRefresh),
     External(ExternalClaudeRefreshSource),
 }
 
@@ -67,6 +68,7 @@ impl ClaudeRefreshSource {
     pub fn account_label(&self) -> Option<&str> {
         match self {
             Self::Account(label) => Some(label),
+            Self::Saved(saved) => Some(&saved.expected.label),
             Self::External(_) => None,
         }
     }
@@ -127,7 +129,9 @@ mod external_refresh;
 pub use external_refresh::ExternalClaudeRefreshSource;
 #[path = "claude_grant_lineage.rs"]
 mod grant_lineage;
-pub(in crate::auth) use grant_lineage::{SavedRefresh, prepare_saved_refresh, transfer_lineage};
+pub use grant_lineage::SavedRefresh;
+pub(crate) use grant_lineage::list_accounts_with_refresh_sources;
+pub(in crate::auth) use grant_lineage::{prepare_saved_refresh, transfer_lineage};
 
 /// Set the runtime override for the active account label.
 /// This allows `/account switch <label>` to take effect without rewriting the file.
@@ -484,7 +488,12 @@ pub fn upsert_account(account: AnthropicAccount) -> Result<String> {
         .find(|old| old.label == account.label)
         .cloned()
     {
-        grant_lineage::invalidate(&mut auth, &old.refresh);
+        grant_lineage::invalidate(
+            &mut auth,
+            &old.access,
+            &old.refresh,
+            &crate::storage::jcode_dir()?,
+        )?;
     }
     let label = crate::auth::account_store::upsert_account(
         ACCOUNT_LABEL_PREFIX,
@@ -509,7 +518,12 @@ pub fn remove_account(label: &str) -> Result<()> {
         .find(|old| old.label == label)
         .cloned()
     {
-        grant_lineage::invalidate(&mut auth, &old.refresh);
+        grant_lineage::invalidate(
+            &mut auth,
+            &old.access,
+            &old.refresh,
+            &crate::storage::jcode_dir()?,
+        )?;
     }
     let before = auth.anthropic_accounts.len();
     auth.anthropic_accounts.retain(|a| a.label != label);
@@ -536,13 +550,13 @@ pub fn clear_accounts() -> Result<usize> {
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
     let mut auth = load_auth_file()?;
     let removed = auth.anthropic_accounts.len();
-    let refreshes: Vec<_> = auth
-        .anthropic_accounts
-        .iter()
-        .map(|a| a.refresh.clone())
-        .collect();
-    for refresh in refreshes {
-        grant_lineage::invalidate(&mut auth, &refresh);
+    for old in auth.anthropic_accounts.clone() {
+        grant_lineage::invalidate(
+            &mut auth,
+            &old.access,
+            &old.refresh,
+            &crate::storage::jcode_dir()?,
+        )?;
     }
     auth.anthropic_accounts.clear();
     auth.active_anthropic_account = None;
@@ -562,7 +576,12 @@ pub fn update_account_tokens(label: &str, access: &str, refresh: &str, expires: 
         .find(|old| old.label == label)
         .cloned()
     {
-        grant_lineage::invalidate(&mut auth, &old.refresh);
+        grant_lineage::invalidate(
+            &mut auth,
+            &old.access,
+            &old.refresh,
+            &crate::storage::jcode_dir()?,
+        )?;
     }
     if let Some(account) = auth
         .anthropic_accounts
@@ -838,7 +857,7 @@ fn load_jcode_credentials() -> Result<(ClaudeCredentials, ClaudeRefreshSource)> 
     }
 
     let active_label = get_active_account_override()
-        .or(auth.active_anthropic_account)
+        .or(auth.active_anthropic_account.clone())
         .unwrap_or_else(primary_account_label);
 
     let account = auth
@@ -859,7 +878,7 @@ fn load_jcode_credentials() -> Result<(ClaudeCredentials, ClaudeRefreshSource)> 
                 .clone()
                 .or_else(|| Some("max".to_string())),
         },
-        ClaudeRefreshSource::Account(account.label.clone()),
+        grant_lineage::captured_account_source(&auth, account)?,
     ))
 }
 

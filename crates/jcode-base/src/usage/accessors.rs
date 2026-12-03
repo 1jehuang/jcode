@@ -56,9 +56,38 @@ pub(super) async fn get_usage() -> Arc<RwLock<ActiveUsage>> {
 /// Both success and failure retain the credential selected before the request.
 async fn fetch_usage(
     creds: auth::claude::ClaudeCredentials,
-    active_label: Option<String>,
+    source: auth::claude::ClaudeRefreshSource,
     url: &str,
 ) -> (String, Result<UsageData>) {
+    fetch_usage_with_credentials(
+        creds,
+        source,
+        |token, source| async move {
+            auth::oauth::refresh_claude_tokens_from_source(&token, &source).await
+        },
+        |access_token, key| async move {
+            flight::fetch(key.clone(), || {
+                fetch_anthropic_usage_data_uncached(access_token, key.clone(), url)
+            })
+            .await
+        },
+    )
+    .await
+}
+
+pub(super) async fn fetch_usage_with_credentials<R, RF, P, PF>(
+    creds: auth::claude::ClaudeCredentials,
+    source: auth::claude::ClaudeRefreshSource,
+    refresh: R,
+    probe: P,
+) -> (String, Result<UsageData>)
+where
+    R: FnOnce(String, auth::claude::ClaudeRefreshSource) -> RF,
+    RF: std::future::Future<Output = Result<auth::oauth::OAuthTokens>>,
+    P: FnOnce(String, String) -> PF,
+    PF: std::future::Future<Output = Result<UsageData>>,
+{
+    let active_label = source.account_label().map(str::to_owned);
     let mut key = anthropic_usage_cache_key(&creds.access_token, active_label.as_deref());
     let result = async {
         if let Some(data) = cached_or_shared_anthropic_usage(&key) {
@@ -66,7 +95,7 @@ async fn fetch_usage(
         }
         let now = chrono::Utc::now().timestamp_millis();
         let access_token = if creds.expires_at < now + 300_000 && !creds.refresh_token.is_empty() {
-            match auth::oauth::refresh_claude_tokens(&creds.refresh_token).await {
+            match refresh(creds.refresh_token, source).await {
                 Ok(refreshed) => refreshed.access_token,
                 Err(error) if creds.expires_at < now => {
                     return Err(anthropic_response::credential_error(error));
@@ -81,18 +110,15 @@ async fn fetch_usage(
             creds.access_token
         };
         key = anthropic_usage_cache_key(&access_token, active_label.as_deref());
-        flight::fetch(key.clone(), || {
-            fetch_anthropic_usage_data_uncached(access_token, key.clone(), url)
-        })
-        .await
+        probe(access_token, key.clone()).await
     }
     .await;
     (key, result)
 }
 
 async fn refresh_usage(usage: Arc<RwLock<ActiveUsage>>, url: &str) {
-    let creds = match auth::claude::load_credentials() {
-        Ok(creds) => creds,
+    let (creds, source) = match auth::claude::load_credentials_with_source() {
+        Ok(selected) => selected,
         Err(error) => {
             crate::logging::debug(&format!(
                 "Cannot refresh Claude usage without credentials: {error}"
@@ -100,7 +126,7 @@ async fn refresh_usage(usage: Arc<RwLock<ActiveUsage>>, url: &str) {
             return;
         }
     };
-    let (key, result) = fetch_usage(creds, auth::claude::active_account_label(), url).await;
+    let (key, result) = fetch_usage(creds, source, url).await;
     let mut snapshot = usage.write().await;
     let current = current_anthropic_usage_key();
     if current.as_deref() != Some(&key) {

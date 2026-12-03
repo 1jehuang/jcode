@@ -29,6 +29,9 @@ where
         claude_auth::ClaudeRefreshSource::External(source) => {
             refresh_external_with(refresh_token, &source, request).await
         }
+        claude_auth::ClaudeRefreshSource::Saved(saved) => {
+            refresh_saved_with(refresh_token, saved, None, request).await
+        }
         claude_auth::ClaudeRefreshSource::Account(label) => {
             refresh_account_with(refresh_token, &label, request).await
         }
@@ -109,6 +112,7 @@ where
                         }
                         anyhow::anyhow!(message)
                     })?;
+                    let tokens = inherit_scopes(tokens, &current.scopes);
                     source.commit(&current, &tokens)?;
                     Ok(tokens)
                 }
@@ -151,7 +155,7 @@ where
     refresh_saved_with(refresh_token, saved, None, request).await
 }
 
-async fn refresh_saved_with<F, Fut>(
+pub(super) async fn refresh_saved_with<F, Fut>(
     observed: &str,
     saved: claude_auth::SavedRefresh,
     source: Option<&claude_auth::ExternalClaudeRefreshSource>,
@@ -196,6 +200,7 @@ where
                     }
                     anyhow::anyhow!(message)
                 })?;
+                let tokens = inherit_scopes(tokens, &current.scopes);
                 if let Some(source) = source {
                     source.reload()?;
                 }
@@ -208,6 +213,13 @@ where
         },
     )
     .await
+}
+
+fn inherit_scopes(mut tokens: OAuthTokens, previous: &[String]) -> OAuthTokens {
+    if tokens.scopes.is_empty() {
+        tokens.scopes = previous.to_vec();
+    }
+    tokens
 }
 
 #[cfg(test)]
