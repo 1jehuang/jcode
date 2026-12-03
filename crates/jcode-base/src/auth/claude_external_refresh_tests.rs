@@ -73,6 +73,40 @@ async fn external_refresh_rejects_an_empty_grant_before_exchange() {
     assert!(!fixture.cache().exists());
 }
 
+#[tokio::test]
+async fn access_only_source_does_not_block_its_saved_account_refresh() {
+    let fixture = ExternalFixture::new();
+    // Approved access-only copy of the saved "work" login (seeded access is "original-access").
+    std::fs::write(
+        &fixture.external,
+        serde_json::json!({"claudeAiOauth": {
+            "accessToken": "original-access", "refreshToken": "",
+            "expiresAt": chrono::Utc::now().timestamp_millis() + 60_000,
+            "scopes": ["user:inference"]
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let foreign = std::fs::read(&fixture.external).unwrap();
+    let calls = std::cell::Cell::new(0);
+    let refreshed = refresh_claude_tokens_for_account_with("original-refresh", "work", |grant| {
+        assert_eq!(grant, "original-refresh");
+        calls.set(calls.get() + 1);
+        async { Ok(fresh_rotation()) }
+    })
+    .await
+    .unwrap();
+    assert_eq!(calls.get(), 1);
+    assert_eq!(refreshed.refresh_token, "rotated-refresh");
+    assert_eq!(
+        claude::load_credentials_for_account("work")
+            .unwrap()
+            .refresh_token,
+        "rotated-refresh"
+    );
+    assert_eq!(std::fs::read(&fixture.external).unwrap(), foreign);
+}
+
 struct ExternalFixture {
     _env: [EnvGuard; 3],
     external: std::path::PathBuf,
