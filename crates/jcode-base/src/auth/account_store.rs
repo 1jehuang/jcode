@@ -202,13 +202,8 @@ pub fn resolve_pin<T>(
             }
             return Some(label(account).to_owned());
         }
-        if pin
-            .identity
-            .as_deref()
-            .is_none_or(|id| id.starts_with("rt:"))
-        {
-            return None;
-        }
+        // A removed local record is never replaced by a later login, even to the same workspace.
+        return None;
     }
     let mut matches = accounts
         .iter()

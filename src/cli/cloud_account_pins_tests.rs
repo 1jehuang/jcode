@@ -609,6 +609,66 @@ fn unavailable_inactive_pin_is_retained_while_active_pin_stays_strict() {
     assert!(capture_credentials(std::slice::from_ref(&sess), &[]).is_err());
 }
 
+#[test]
+fn workspace_pin_rebinds_by_credential_proof_not_by_same_workspace_login() {
+    let sandbox = AuthTestSandbox::new().unwrap();
+    for local_login in [false, true] {
+        select_home(
+            &sandbox
+                .root()
+                .join(format!("workspace-source-{local_login}")),
+        );
+        let label = codex::upsert_account(codex::OpenAiAccount {
+            record_id: None,
+            label: "cloud-openai".into(),
+            access_token: "moved-access".into(),
+            refresh_token: "moved-refresh".into(),
+            expires_at: Some(i64::MAX),
+            id_token: None,
+            account_id: Some("workspace".into()),
+            email: None,
+        })
+        .unwrap();
+        let mut sess =
+            session::Session::create_with_id(format!("workspace-{local_login}"), None, None);
+        sess.account_pins
+            .insert("openai".into(), account_pins::openai_pin(&label).unwrap());
+        sess.route_api_method = Some(format!("openai-oauth@{label}"));
+        let pin = sess.account_pins["openai"].clone();
+        assert_eq!(pin.identity.as_deref(), Some("id:workspace"));
+        let (payloads, proofs) = capture_credentials(std::slice::from_ref(&sess), &[]).unwrap();
+        select_home(
+            &sandbox
+                .root()
+                .join(format!("workspace-destination-{local_login}")),
+        );
+        if local_login {
+            // The destination's own login to the same workspace must not capture the pin.
+            codex::upsert_account(codex::OpenAiAccount {
+                record_id: None,
+                label: "local-openai".into(),
+                access_token: "local-access".into(),
+                refresh_token: "local-refresh".into(),
+                expires_at: Some(i64::MAX),
+                id_token: None,
+                account_id: Some("workspace".into()),
+                email: None,
+            })
+            .unwrap();
+        }
+        import(&payloads);
+        assert!(account_pins::load_openai(&pin).is_err());
+        let proofs = proofs[&sess.id].clone();
+        rebind_account_pins(&mut sess, &proofs).unwrap();
+        let bound = &sess.account_pins["openai"];
+        assert_eq!(bound.identity, pin.identity);
+        assert_eq!(
+            account_pins::load_openai(bound).unwrap().0.access_token,
+            "moved-access"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn return_uses_actual_credential_export_after_archive_snapshot_refresh() {
