@@ -428,11 +428,17 @@ impl Agent {
         &mut self,
         kind: jcode_provider_core::AccountProviderKind,
     ) -> Result<(bool, Option<String>)> {
+        let had_pin = self.provider.account_pin(kind).is_some()
+            || self.session.account_pins.contains_key(kind.key());
         let changed = crate::provider::account_routes::unpin_account(
             self.provider.as_ref(),
             &mut self.session,
             kind,
         )?;
+        // Removing any pin is a window choice, even when the active route is unaffected.
+        if had_pin && !changed {
+            self.turn_ownership.note_user_choice();
+        }
         if changed {
             self.provider_session_id = None;
             self.session.provider_session_id = None;

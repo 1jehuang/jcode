@@ -377,6 +377,19 @@ fn apply(receipt: &Receipt, connection: &str, agent: &mut Agent) -> Result<serde
     let revision = observer.user_choice_revision();
     ensure!(revision < u64::MAX, "Window choice generation exhausted");
     account_selectors::normalize(&captured.pins)?;
+    // A same-workspace relogin gets a new record; startup must not adopt it as the captured one.
+    if let Some(id) = captured
+        .pins
+        .get(jcode_provider_core::AccountProviderKind::OpenAi.key())
+        .and_then(|pin| pin.record_id.as_ref())
+    {
+        ensure!(
+            crate::auth::codex::list_accounts()?
+                .iter()
+                .any(|account| account.record_id.as_ref() == Some(id)),
+            "Captured OpenAI account was replaced after startup; select the workspace again"
+        );
+    }
     if let Some(applied) = &state.applied {
         let provider = agent.provider_handle();
         // A recreated runtime cannot prove that no intervening window choice occurred.

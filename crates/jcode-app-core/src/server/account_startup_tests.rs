@@ -99,6 +99,7 @@ fn remove(kind: Kind, label: &str) {
     .unwrap();
 }
 struct Api {
+    family: Kind,
     oauth: bool,
     pins: StdMutex<Pins>,
     model: StdMutex<String>,
@@ -115,7 +116,10 @@ impl Provider for Api {
         anyhow::bail!("bootstrap tests never infer")
     }
     fn name(&self) -> &str {
-        "OpenAI"
+        match self.family {
+            Kind::OpenAi => "OpenAI",
+            Kind::Claude => "Anthropic",
+        }
     }
     fn model(&self) -> String {
         self.model.lock().unwrap().clone()
@@ -142,17 +146,22 @@ impl Provider for Api {
         self.pins.lock().unwrap().get(kind.key()).cloned()
     }
     fn set_account_pin(&self, kind: Kind, pin: Option<AccountPin>) -> Result<()> {
-        self.pins
-            .lock()
-            .unwrap()
-            .insert(kind.key().into(), pin.context("expected pin")?);
+        let mut pins = self.pins.lock().unwrap();
+        match pin {
+            Some(pin) => {
+                pins.insert(kind.key().into(), pin);
+            }
+            None => {
+                pins.remove(kind.key());
+            }
+        }
         Ok(())
     }
     fn restore_account_pin(&self, kind: Kind, pin: &AccountPin) -> Result<()> {
         self.set_account_pin(kind, Some(pin.clone()))
     }
     fn oauth_account_pin(&self) -> Option<AccountPin> {
-        self.account_pin(Kind::OpenAi)
+        self.account_pin(self.family)
     }
     fn oauth_account_label(&self) -> Option<String> {
         self.oauth_account_pin().map(|pin| pin.label)
@@ -168,6 +177,7 @@ impl Provider for Api {
     }
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
+            family: self.family,
             oauth: self.oauth,
             pins: StdMutex::new(self.pins.lock().unwrap().clone()),
             model: StdMutex::new(self.model()),
@@ -177,6 +187,7 @@ impl Provider for Api {
 fn agent() -> Agent {
     Agent::new(
         Arc::new(Api {
+            family: Kind::OpenAi,
             oauth: false,
             pins: Default::default(),
             model: StdMutex::new("initial".into()),
@@ -371,6 +382,7 @@ async fn actual_connection_captures_before_subscribe_then_applies_and_persists_w
     let input = input(vec![label.clone()], None);
     let socket = _home._sandbox.root().join("startup.sock");
     let provider = Arc::new(Api {
+        family: Kind::OpenAi,
         oauth: false,
         pins: Default::default(),
         model: StdMutex::new("initial".into()),
@@ -460,6 +472,7 @@ async fn applied_receipt_follows_actual_native_route_rename_without_restoring_ol
     let receipt = capture(&request(&input, false), &sessions).unwrap();
     let mut agent = Agent::new(
         Arc::new(Api {
+            family: Kind::OpenAi,
             oauth: true,
             pins: Default::default(),
             model: StdMutex::new("initial".into()),
@@ -720,3 +733,6 @@ async fn read_result(
             }
         }).await.unwrap()
 }
+
+#[path = "account_startup_review_tests.rs"]
+mod startup_review_tests;
