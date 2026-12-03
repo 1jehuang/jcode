@@ -5,7 +5,7 @@ use super::format_command_output;
 #[test]
 fn format_command_output_truncates_on_utf8_boundary() {
     let input = format!("{}é", "a".repeat(29_999));
-    let output = format_command_output(input, None);
+    let output = format_command_output(input, Some(0));
     assert!(output.ends_with("\n... (output truncated)"));
     assert!(output.starts_with(&"a".repeat(29_999)));
 }
