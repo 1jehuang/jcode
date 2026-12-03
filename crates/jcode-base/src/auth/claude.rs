@@ -430,8 +430,7 @@ pub fn active_account_label() -> Option<String> {
 pub fn rename_account(old_label: &str, new_label: &str) -> Result<()> {
     let new_label = new_label.trim();
     crate::auth::account_store::validate_renamed_account_label(ACCOUNT_LABEL_PREFIX, new_label)?;
-    let _store_lock =
-        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
+    let _store_lock = super::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
     let mut auth = load_auth_file()?;
     crate::auth::account_store::rename_account(
         &mut auth.anthropic_accounts,
