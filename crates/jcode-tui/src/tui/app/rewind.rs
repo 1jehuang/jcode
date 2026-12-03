@@ -359,12 +359,15 @@ impl App {
             .last_submitted_draft
             .take()
             .map(|(_, prepared)| prepared)
+            .into_iter()
+            .chain(self.pending_prompt_after_model_switch.take())
             .filter(|prepared| {
                 crate::session::is_authentic_user_input(
                     &prepared.expanded,
                     !prepared.images.is_empty(),
                 )
-            });
+            })
+            .collect::<Vec<_>>();
         let mut held = Vec::new();
         for (text, images, system) in [
             self.rate_limit_pending_message
@@ -380,8 +383,8 @@ impl App {
             if !system
                 && !super::commands::is_poke_message(text)
                 && submitted
-                    .as_ref()
-                    .is_none_or(|p| p.expanded != *text || p.images != *images)
+                    .iter()
+                    .all(|p| p.expanded != *text || p.images != *images)
                 && !held.iter().any(|(t, i)| t == text && i == images)
             {
                 held.push((text.clone(), images.clone()));
@@ -400,7 +403,7 @@ impl App {
         if !prompts.is_empty()
             || !images.is_empty()
             || !commands.is_empty()
-            || submitted.is_some()
+            || !submitted.is_empty()
             || !held.is_empty()
         {
             // Saving queued drafts must not normalize legacy image markers in
@@ -408,7 +411,7 @@ impl App {
             self.input_typing_undo = None;
             let draft = self.input_draft_snapshot();
             self.save_rewind_draft(draft);
-            if let Some(prepared) = submitted {
+            for prepared in submitted {
                 let cursor = prepared.raw_input.len();
                 self.save_rewind_draft((
                     prepared.raw_input,

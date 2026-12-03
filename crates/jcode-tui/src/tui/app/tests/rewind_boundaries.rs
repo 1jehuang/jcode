@@ -12,6 +12,91 @@ fn client() -> App {
 }
 
 #[test]
+fn rewind_preserves_model_setup_prompts_without_replaying_them() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    for mode in [
+        RewindMode::ConversationOnly,
+        RewindMode::ConversationAndFiles,
+        RewindMode::FilesOnly,
+    ] {
+        for login in [false, true] {
+            let mut app = client();
+            app.auto_poke_incomplete_todos = false;
+            app.remote_model_switch_in_flight = !login;
+            app.auth_catalog_refresh_pending = login;
+            crate::tui::app::input::handle_text_paste(
+                &mut app,
+                "first 日本語\nsecond\nthird\nfourth\nfifth\nsixth".into(),
+            );
+            crate::tui::app::input::insert_input_text(&mut app, " literal [image 1] ");
+            crate::tui::app::input_images::attach_image(
+                &mut app,
+                "image/png".into(),
+                "held-image".into(),
+            );
+            let held = app.input_draft_snapshot();
+            let prepared = crate::tui::app::input::take_prepared_input(&mut app);
+            crate::tui::app::input::insert_input_text(&mut app, "new current draft");
+            let current = app.input_draft_snapshot();
+            rt.block_on(async {
+                let mut remote = checkpoint_remote();
+                let _peer = remote.take_dummy_peer().unwrap();
+                remote.mark_history_loaded();
+                crate::tui::app::remote::submit_prepared_remote_input(
+                    &mut app,
+                    &mut remote,
+                    prepared,
+                )
+                .await
+                .unwrap();
+                assert!(app.pending_prompt_after_model_switch.is_some());
+                crate::tui::app::rewind::restore_remote(
+                    &mut app,
+                    &mut remote,
+                    "stable".into(),
+                    mode,
+                )
+                .await;
+                let id = app.rewind_ui.restore_request.as_ref().unwrap().0;
+                if mode.restores_conversation() {
+                    app.handle_server_event(empty_history(id, "rewind-boundary"), &mut remote);
+                }
+                app.handle_server_event(
+                    ServerEvent::RewindComplete {
+                        id,
+                        session_id: "rewind-boundary".into(),
+                        result: rewind_result(mode),
+                    },
+                    &mut remote,
+                );
+                assert!(app.rewind_ui.restore_request.is_none());
+                if mode.restores_conversation() {
+                    app.remote_model_switch_in_flight = false;
+                    app.auth_catalog_refresh_pending = false;
+                    remote.mark_history_loaded();
+                    crate::tui::app::remote::process_remote_followups(&mut app, &mut remote).await;
+                    assert!(
+                        !app.is_processing,
+                        "old held prompt ran after conversation restore"
+                    );
+                    assert!(app.rate_limit_pending_message.is_none());
+                    assert!(app.pending_prompt_after_model_switch.is_none());
+                    assert!(app.input_undo_stack.contains(&held));
+                    assert!(app.input_undo_stack.contains(&current));
+                } else {
+                    assert!(app.pending_prompt_after_model_switch.is_some());
+                    assert_eq!(app.input_draft_snapshot(), current);
+                }
+            });
+        }
+    }
+}
+
+#[test]
 fn rewind_native_ssh_uses_host_checkpoints_and_immutable_ids() {
     if crate::tui::app::commands_dispatch::ssh_test_runs_in_child(
         "rewind_native_ssh_uses_host_checkpoints_and_immutable_ids",
