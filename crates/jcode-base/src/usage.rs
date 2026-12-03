@@ -17,6 +17,10 @@ mod banked;
 pub use banked::{AccountBankedResets, cached_account_banked_resets};
 mod cache;
 mod credential_keys;
+#[cfg(test)]
+pub(crate) fn anthropic_usage_cache_key_for_test(access_token: &str) -> String {
+    credential_keys::anthropic_usage_cache_key(access_token, None)
+}
 pub(crate) use credential_keys::{
     carry_anthropic_usage_across_token_refresh,
     observe_selected_key as observe_anthropic_usage_key, update_anthropic_usage_credentials,
