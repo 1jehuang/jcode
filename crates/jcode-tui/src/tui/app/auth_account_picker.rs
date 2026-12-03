@@ -199,17 +199,18 @@ impl App {
             self.set_status_notice("Select a credential to edit its priority");
             return Ok(());
         };
-        let mut pool = crate::auth::account_pool::AccountPool::load();
-        let automatic = !matches!(code, KeyCode::Char('[' | ']'));
-        match code {
-            KeyCode::Char('[') => pool.set_priority(&key, pool.priority(&key).saturating_sub(1)),
-            KeyCode::Char(']') => pool.set_priority(&key, pool.priority(&key).saturating_add(1)),
-            _ => pool.clear_priority(&key),
-        }
-        if let Err(error) = pool.save() {
-            self.set_status_notice(format!("Could not save account priority: {error}"));
-            return Ok(());
-        }
+        let delta = match code {
+            KeyCode::Char('[') => Some(-1),
+            KeyCode::Char(']') => Some(1),
+            _ => None,
+        };
+        let pool = match crate::auth::account_pool::AccountPool::edit_priority(&key, delta) {
+            Ok(pool) => pool,
+            Err(error) => {
+                self.set_status_notice(format!("Could not save account priority: {error}"));
+                return Ok(());
+            }
+        };
         if let Some(picker) = self.inline_interactive_state.as_mut() {
             for entry in &mut picker.entries {
                 if let Some(key) = entry.account_pool_key() {
@@ -217,10 +218,9 @@ impl App {
                 }
             }
         }
+        let priority = delta.map_or("automatic", |_| "saved");
         self.set_status_notice(format!(
-            "{} → priority {} (auto-switch membership unchanged)",
-            key,
-            if automatic { "automatic" } else { "saved" },
+            "{key} → priority {priority} (auto-switch membership unchanged)"
         ));
         Ok(())
     }
