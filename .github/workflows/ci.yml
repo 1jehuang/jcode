@@ -565,6 +565,14 @@ jobs:
             -TimeoutSeconds 900 `
             -CargoArgs @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'jcode-base', '--no-default-features', '--lib', 'power_inhibit::tests::windows_', '--', '--nocapture')
 
+      - name: Run Windows file checkpoint hardlink test
+        shell: pwsh
+        run: |
+          & ./scripts/invoke_cargo_with_timeout.ps1 `
+            -Name 'Windows hardlink edit and checkpoint safety test' `
+            -TimeoutSeconds 300 `
+            -CargoArgs @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'jcode-base', '--no-default-features', '--lib', 'file_history::tests::hardlinks_preserve_edit_behavior_but_disable_restore', '--', '--exact', '--nocapture')
+
       - name: Run Windows search resource safety tests
         shell: pwsh
         run: |

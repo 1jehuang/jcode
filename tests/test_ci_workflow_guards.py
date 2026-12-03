@@ -165,6 +165,19 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertNotIn('continue-on-error:', arm64)
         self.assertNotIn('if:', arm64)
 
+    def test_windows_runs_the_hardlink_checkpoint_regression(self):
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        windows = workflow.split('\n  windows-build-test:\n', 1)[1].split(
+            '\n  windows-arm64-check:', 1)[0]
+        step = windows.split('      - name: Run Windows file checkpoint hardlink test\n', 1)[1]
+        step = step.split('      - name: ', 1)[0]
+        self.assertIn('invoke_cargo_with_timeout.ps1', step)
+        self.assertIn("'--target', 'x86_64-pc-windows-msvc'", step)
+        self.assertIn("'-p', 'jcode-base'", step)
+        self.assertIn("'file_history::tests::hardlinks_preserve_edit_behavior_but_disable_restore'", step)
+        self.assertIn("'--exact'", step)
+        self.assertNotIn('continue-on-error:', step)
+
     def test_quality_gates_report_failures_without_weakening_them(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         quality = workflow.split('  quality:\n', 1)[1].split('\n  release-automation:', 1)[0]

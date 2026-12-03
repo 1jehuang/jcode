@@ -212,15 +212,12 @@ fn safe_path(path: &Path) -> Result<PathBuf> {
                 "Cannot checkpoint non-regular file: {}",
                 path.display()
             );
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                ensure!(
-                    meta.nlink() == 1,
-                    "Cannot checkpoint hardlinked file: {}",
-                    path.display()
-                );
-            }
+            #[cfg(any(unix, windows))]
+            ensure!(
+                single_link(&path, &meta)?,
+                "Cannot checkpoint hardlinked file: {}",
+                path.display()
+            );
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
         Err(error) => return Err(error.into()),
@@ -228,17 +225,52 @@ fn safe_path(path: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+#[cfg(unix)]
+fn single_link(_: &Path, metadata: &fs::Metadata) -> Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(metadata.nlink() == 1)
+}
+
+#[cfg(windows)]
+fn single_link(path: &Path, _: &fs::Metadata) -> Result<bool> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
+    };
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    // SAFETY: the live file handle and writable, zero-valid integer struct outlive the call.
+    let info = unsafe {
+        let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        if GetFileInformationByHandle(file.as_raw_handle(), &mut info) == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        info
+    };
+    Ok(info.nNumberOfLinks == 1)
+}
+
 fn aliased_target(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| {
         if metadata.file_type().is_symlink() {
             return true;
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if metadata.is_file() && metadata.nlink() > 1 {
-                return true;
-            }
+        #[cfg(any(unix, windows))]
+        if metadata.is_file() {
+            return match single_link(path, &metadata) {
+                Ok(single) => !single,
+                Err(error) => {
+                    crate::logging::warn(&format!(
+                        "Cannot verify file link count for {}: {error}",
+                        path.display()
+                    ));
+                    true
+                }
+            };
         }
         false
     })

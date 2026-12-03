@@ -785,6 +785,24 @@ fn intermediate_blobs_are_collected_and_external_unsafe_paths_do_not_block_promp
     );
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn hardlinks_preserve_edit_behavior_but_disable_restore() {
+    let _env = crate::storage::lock_test_env();
+    let (_home, work) = fixture();
+    let cp = checkpoint("hardlinks", 0, "prompt").unwrap();
+    let real = work.path().join("real");
+    let alias = work.path().join("alias");
+    fs::write(&real, b"before").unwrap();
+    fs::hard_link(&real, &alias).unwrap();
+    mutate("hardlinks", &real, Some(b"after")).unwrap();
+    assert_eq!(fs::read(&real).unwrap(), b"after");
+    assert_eq!(fs::read(&alias).unwrap(), b"after");
+    assert!(safe_path(&real).is_err());
+    assert!(!checkpoints("hardlinks").unwrap()[0].can_restore_files);
+    assert!(restore("hardlinks", &cp.id).is_err());
+}
+
 #[cfg(unix)]
 #[test]
 fn links_preserve_edit_behavior_but_disable_unsafe_restore() {
