@@ -24,6 +24,7 @@ pub(super) async fn fetch_anthropic_usage_for_token(
     access_token: String,
     refresh_token: String,
     account_scope: Option<String>,
+    refresh_source: Option<auth::claude::ClaudeRefreshSource>,
     expires_at: i64,
 ) -> ProviderUsage {
     let account_label = account_scope.as_deref().unwrap_or("default");
@@ -37,7 +38,14 @@ pub(super) async fn fetch_anthropic_usage_for_token(
                     crate::auth::oauth::refresh_claude_tokens_for_account(&refresh_token, label)
                         .await
                 }
-                None => crate::auth::oauth::refresh_claude_tokens(&refresh_token).await,
+                None => match refresh_source.as_ref() {
+                    Some(source) => {
+                        auth::oauth::refresh_claude_tokens_from_source(&refresh_token, source).await
+                    }
+                    None => Err(anyhow::anyhow!(
+                        "Claude usage credential source is unavailable"
+                    )),
+                },
             };
             match refreshed {
                 Ok(refreshed) => refreshed.access_token,
