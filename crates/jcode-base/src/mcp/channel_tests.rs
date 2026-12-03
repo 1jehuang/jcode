@@ -17,7 +17,7 @@ while IFS= read -r line; do
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2024-11-05","capabilities":{capabilities},"serverInfo":{{"name":"peers","version":"0"}}}}}}\n' "$id"
       ;;
     *'"notifications/initialized"'*)
-      printf '{{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{{"content":"first from %s","meta":{{"from_id":"sender","owner":"%s","client":"%s"}}}}}}\n' "$JCODE_MCP_CHANNEL_SESSION" "$JCODE_MCP_CHANNEL_SESSION" "$YARAN_SESSION_ID"
+      printf '{{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{{"content":"first from %s","meta":{{"from_id":"sender","owner":"%s","client":"%s","fixture":"%s"}}}}}}\n' "$JCODE_MCP_CHANNEL_SESSION" "$JCODE_MCP_CHANNEL_SESSION" "$YARAN_SESSION_ID" "$FIXTURE_ID"
       ;;
     *'"tools/list"'*)
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"tools":[]}}}}\n' "$id"
@@ -39,6 +39,7 @@ done
                 ),
                 ("YARAN_SESSION_ID".into(), "stale-daemon".into()),
                 ("JCODE_MCP_CHANNEL_SESSION".into(), "spoofed-owner".into()),
+                ("FIXTURE_ID".into(), fixture_id(root)),
             ]
             .into(),
             shared: true,
@@ -66,12 +67,45 @@ fn manager(
     manager
 }
 
+fn fixture_id(root: &std::path::Path) -> String {
+    root.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+// The process-wide bus needs fixture isolation without filtering by routing identity.
+fn from_fixture(event: &crate::bus::PeerMessageReceived, root: &std::path::Path) -> bool {
+    event
+        .notification
+        .contains(&format!("fixture=\"{}\"", fixture_id(root)))
+}
+
+fn assert_no_notifications(
+    events: &mut tokio::sync::broadcast::Receiver<BusEvent>,
+    root: &std::path::Path,
+) {
+    loop {
+        match events.try_recv() {
+            Ok(BusEvent::PeerMessageReceived(event)) => {
+                assert!(
+                    !from_fixture(&event, root),
+                    "unexpected delivery: {event:?}"
+                );
+            }
+            Ok(_) => {}
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => return,
+            Err(error) => panic!("channel test lost bus events: {error}"),
+        }
+    }
+}
+
 async fn next(
     events: &mut tokio::sync::broadcast::Receiver<BusEvent>,
+    root: &std::path::Path,
 ) -> crate::bus::PeerMessageReceived {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if let BusEvent::PeerMessageReceived(event) = events.recv().await.unwrap() {
+            if let BusEvent::PeerMessageReceived(event) = events.recv().await.unwrap()
+                && from_fixture(&event, root)
+            {
                 return event;
             }
         }
@@ -93,12 +127,9 @@ async fn first_channel_connection_is_transferred_without_a_discarded_probe() {
     let (a, b) = tokio::join!(manager.connect_all(), manager.connect_all());
     assert!(a.unwrap().1.is_empty());
     assert!(b.unwrap().1.is_empty());
-    assert!(
-        events.try_recv().is_err(),
-        "catalog readiness alone cannot release a wake"
-    );
+    assert_no_notifications(&mut events, root.path());
     manager.activate_channel("peers").await;
-    let event = next(&mut events).await;
+    let event = next(&mut events, root.path()).await;
     assert_eq!(event.session_id, "owner-a");
     assert!(event.notification.contains("first from owner-a"));
     assert_eq!(
@@ -110,10 +141,7 @@ async fn first_channel_connection_is_transferred_without_a_discarded_probe() {
     );
     assert!(pool.get_handle("peers").await.is_none());
     assert!(manager.owned_clients.read().await.contains_key("peers"));
-    assert!(
-        events.try_recv().is_err(),
-        "one initial notification, no replay"
-    );
+    assert_no_notifications(&mut events, root.path());
     manager.disconnect_all().await;
 }
 
@@ -142,7 +170,10 @@ async fn concurrent_sessions_in_one_directory_get_distinct_children_and_client_i
     assert!(b_result.unwrap().1.is_empty());
     a.activate_channel("peers").await;
     b.activate_channel("peers").await;
-    let mut received = [next(&mut events).await, next(&mut events).await];
+    let mut received = [
+        next(&mut events, root.path()).await,
+        next(&mut events, root.path()).await,
+    ];
     received.sort_by(|a, b| a.session_id.cmp(&b.session_id));
     for (event, suffix) in received.iter().zip(["a", "b"]) {
         assert_eq!(event.session_id, format!("owner-{suffix}"));
@@ -208,7 +239,7 @@ async fn channel_startup_overflow_is_visible_and_does_not_poison_another_session
       if [ "$JCODE_MCP_CHANNEL_SESSION" = bad ]; then
         i=0
         while [ "$i" -lt 17 ]; do
-          printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"burst"}}'
+          printf '{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"burst","meta":{"fixture":"%s"}}}\n' "$FIXTURE_ID"
           i=$((i+1))
         done
       fi
@@ -222,18 +253,13 @@ async fn channel_startup_overflow_is_visible_and_does_not_poison_another_session
     let mut events = Bus::global().subscribe();
     assert_eq!(bad.connect_all().await.unwrap().1.len(), 1);
     assert!(bad.owned_clients.read().await.is_empty());
-    while let Ok(event) = events.try_recv() {
-        assert!(
-            !matches!(event, BusEvent::PeerMessageReceived(_)),
-            "no partial startup delivery"
-        );
-    }
+    assert_no_notifications(&mut events, root.path());
     assert!(
         good.connect_all().await.unwrap().1.is_empty(),
         "a channel failure has no global retry cooldown"
     );
     good.activate_channel("peers").await;
-    assert_eq!(next(&mut events).await.session_id, "good");
+    assert_eq!(next(&mut events, root.path()).await.session_id, "good");
     assert_eq!(
         std::fs::read_to_string(root.path().join("starts"))
             .unwrap()
@@ -254,7 +280,7 @@ async fn overflow_read_after_the_catalog_reply_is_not_published_as_a_ready_inbox
         printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id"
         i=0
         while [ "$i" -lt 17 ]; do
-          printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"burst"}}'
+          printf '{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"burst","meta":{"fixture":"%s"}}}\n' "$FIXTURE_ID"
           i=$((i+1))
         done
       )
@@ -269,9 +295,7 @@ async fn overflow_read_after_the_catalog_reply_is_not_published_as_a_ready_inbox
     let mut events = Bus::global().subscribe();
     assert_eq!(manager.connect_all().await.unwrap().1.len(), 1);
     assert!(manager.owned_clients.read().await.is_empty());
-    while let Ok(event) = events.try_recv() {
-        assert!(!matches!(event, BusEvent::PeerMessageReceived(_)));
-    }
+    assert_no_notifications(&mut events, root.path());
 }
 
 #[tokio::test]
