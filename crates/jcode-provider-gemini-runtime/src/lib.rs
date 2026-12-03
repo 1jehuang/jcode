@@ -428,32 +428,58 @@ impl GeminiProvider {
         label: &str,
     ) -> Result<reqwest::Response> {
         let body_bytes = replayable_json_body(body)?;
-        let resp = self
-            .send_with_retry(
-                |client| {
-                    client
-                        .post(url)
-                        .header("x-goog-api-key", api_key)
-                        .header(reqwest::header::CONTENT_TYPE, "application/json")
-                        .header(reqwest::header::ACCEPT, "text/event-stream")
-                        .body(body_bytes.clone())
-                },
-                url,
-            )
-            .await?;
+        let mut attempt: u32 = 0;
+        loop {
+            let resp = self
+                .send_with_retry(
+                    |client| {
+                        client
+                            .post(url)
+                            .header("x-goog-api-key", api_key)
+                            .header(reqwest::header::CONTENT_TYPE, "application/json")
+                            .header(reqwest::header::ACCEPT, "text/event-stream")
+                            .body(body_bytes.clone())
+                    },
+                    url,
+                )
+                .await?;
 
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = jcode_base::util::http_error_body(resp, "HTTP error").await;
-            anyhow::bail!(
-                "Gemini request {} failed (HTTP {}): {}",
-                label,
-                status,
-                body.trim()
-            );
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let retry_after = jcode_provider_core::retry_after::retry_after(resp.headers());
+                let body = jcode_base::util::http_error_body(resp, "HTTP error").await;
+                if let Some(delay) = gemini_http_retry_delay(
+                    label,
+                    status,
+                    &body,
+                    attempt,
+                    retry_after.map(|hint| hint.remaining()),
+                ) {
+                    jcode_base::logging::warn(&format!(
+                        "Gemini {} hit transient HTTP {} (attempt {}/{}); retrying in {:?}",
+                        label,
+                        status.as_u16(),
+                        attempt + 1,
+                        MAX_HTTP_RETRIES,
+                        delay
+                    ));
+                    attempt += 1;
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(jcode_provider_core::retry_after::error_with_retry_after(
+                    format!(
+                        "Gemini request {} failed (HTTP {}): {}",
+                        label,
+                        status,
+                        body.trim()
+                    ),
+                    retry_after,
+                ));
+            }
+
+            return Ok(resp);
         }
-
-        Ok(resp)
     }
 
     /// POST a JSON body to the official Gemini Developer API, authenticating
@@ -466,33 +492,60 @@ impl GeminiProvider {
         label: &str,
     ) -> Result<T> {
         let body_bytes = replayable_json_body(body)?;
-        let resp = self
-            .send_with_retry(
-                |client| {
-                    client
-                        .post(url)
-                        .header("x-goog-api-key", api_key)
-                        .header(reqwest::header::CONTENT_TYPE, "application/json")
-                        .body(body_bytes.clone())
-                },
-                url,
-            )
-            .await?;
+        let mut attempt: u32 = 0;
+        loop {
+            let resp = self
+                .send_with_retry(
+                    |client| {
+                        client
+                            .post(url)
+                            .header("x-goog-api-key", api_key)
+                            .header(reqwest::header::CONTENT_TYPE, "application/json")
+                            .body(body_bytes.clone())
+                    },
+                    url,
+                )
+                .await?;
 
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = jcode_base::util::http_error_body(resp, "HTTP error").await;
-            anyhow::bail!(
-                "Gemini request {} failed (HTTP {}): {}",
-                label,
-                status,
-                body.trim()
-            );
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let retry_after = jcode_provider_core::retry_after::retry_after(resp.headers());
+                let body = jcode_base::util::http_error_body(resp, "HTTP error").await;
+                if let Some(delay) = gemini_http_retry_delay(
+                    label,
+                    status,
+                    &body,
+                    attempt,
+                    retry_after.map(|hint| hint.remaining()),
+                ) {
+                    jcode_base::logging::warn(&format!(
+                        "Gemini {} hit transient HTTP {} (attempt {}/{}); retrying in {:?}",
+                        label,
+                        status.as_u16(),
+                        attempt + 1,
+                        MAX_HTTP_RETRIES,
+                        delay
+                    ));
+                    attempt += 1;
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(jcode_provider_core::retry_after::error_with_retry_after(
+                    format!(
+                        "Gemini request {} failed (HTTP {}): {}",
+                        label,
+                        status,
+                        body.trim()
+                    ),
+                    retry_after,
+                ));
+            }
+
+            return resp
+                .json()
+                .await
+                .with_context(|| format!("Failed to parse Gemini {} response", label));
         }
-
-        resp.json()
-            .await
-            .with_context(|| format!("Failed to parse Gemini {} response", label))
     }
 
     /// GET a JSON resource from the official Gemini Developer API using an
@@ -927,7 +980,7 @@ fn gemini_http_retry_delay(
     if attempt >= MAX_HTTP_RETRIES
         || !matches!(
             method,
-            "generateContent" | "streamGenerateContent" | "loadCodeAssist"
+            "generateContent" | "streamGenerateContent" | "loadCodeAssist" | "interactions"
         )
     {
         return None;

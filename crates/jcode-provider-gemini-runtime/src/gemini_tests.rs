@@ -1065,3 +1065,18 @@ fn ensure_state_replaces_oauth_cache_when_switching_to_api_key() {
         );
     });
 }
+
+#[test]
+fn http_retry_policy_retries_interactions_high_demand_503() {
+    let body = "gemini-4-hydrogen is currently experiencing high demand, spikes in demand are usually temporary.";
+    assert!(
+        gemini_http_retry_delay(
+            "interactions",
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            body,
+            0,
+            None,
+        )
+        .is_some()
+    );
+}
