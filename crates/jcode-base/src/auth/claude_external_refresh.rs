@@ -159,7 +159,9 @@ pub(super) fn resolve(
             {
                 credentials = grant_lineage::credentials(&account);
             }
-            Some(Box::new(SavedRefresh::capture(&auth, account)?))
+            Some(Box::new(SavedRefresh::capture_source(
+                &auth, account, &key, &original,
+            )?))
         }
         None => None,
     };
@@ -212,15 +214,7 @@ impl ExternalClaudeRefreshSource {
             crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
         self.source.validate(&self.original)?;
         let current = self.reload()?;
-        let flight = match grant_lineage::source_flight(&self.key)? {
-            Some(flight) => flight,
-            None => grant_key(if self.original.refresh_token.is_empty() {
-                &current.refresh_token
-            } else {
-                &self.original.refresh_token
-            })?,
-        };
-        let saved = grant_lineage::bind_source(&self.key, &self.original, &current, &flight, None)?;
+        let saved = grant_lineage::bind_source(&self.key, &self.original, &current, None)?;
         self.source.validate(&self.original)?;
         Ok(saved)
     }
@@ -278,7 +272,6 @@ impl ExternalClaudeRefreshSource {
                 &self.key,
                 &self.original,
                 expected,
-                &grant_key(&expected.refresh_token)?,
                 Some((expected, tokens)),
             )?;
             return Ok(());

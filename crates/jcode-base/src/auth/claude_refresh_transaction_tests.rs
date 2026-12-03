@@ -4,6 +4,9 @@ use crate::auth::claude::{self, AnthropicAccount, JcodeAuthFile};
 #[path = "claude_external_selection_tests.rs"]
 mod external_selection;
 
+#[path = "claude_grant_flight_tests.rs"]
+mod grant_flights;
+
 struct EnvGuard(&'static str, Option<std::ffi::OsString>);
 impl EnvGuard {
     fn set(key: &'static str, value: Option<&std::ffi::OsStr>) -> Self {
