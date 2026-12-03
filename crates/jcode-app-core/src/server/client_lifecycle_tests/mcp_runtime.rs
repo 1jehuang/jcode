@@ -112,3 +112,163 @@ async fn mcp_inspection_uses_the_attached_registry_while_its_agent_is_busy() {
     runtime.shutdown().await;
     accept.await.unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_attachment_preserves_a_disconnected_mcp_server() {
+    let _env = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let script = r#"printf 'start\n' >> "$START_LOG"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}\n' "$id" ;;
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *'"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ready"}]}}\n' "$id" ;;
+  esac
+done"#;
+    let starts = home._home.path().join("starts");
+    std::fs::write(
+        home._home.path().join("mcp.json"),
+        json!({"servers":{"peer":{"command":"/bin/sh","args":["-c",script],"shared":false,"env":{"START_LOG":starts}}}}).to_string(),
+    )
+    .unwrap();
+    let server = crate::server::Server::new(Arc::new(MetadataOnlyProvider));
+    let runtime = crate::server::runtime::ServerRuntime::from_server(&server);
+    let socket = home._runtime.path().join("mcp.sock");
+    let listener = crate::transport::Listener::bind(&socket).unwrap();
+    let accept = runtime.spawn_main_accept_loop(listener);
+    let client = crate::transport::Stream::connect(&socket).await.unwrap();
+    let (read, mut write) = client.into_split();
+    let mut read = BufReader::new(read);
+    write
+        .write_all(
+            format!(
+                "{}\n",
+                json!({"type":"subscribe","id":1,"working_dir":home._home.path()})
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let (mut subscribed, mut catalog_ready) = (false, false);
+    while !subscribed || !catalog_ready {
+        let event = receive(&mut read).await;
+        assert_ne!(event["type"], "error", "{event}");
+        subscribed |= event["type"] == "done" && event["id"] == 1;
+        catalog_ready |= event["type"] == "mcp_status"
+            && event["servers"]
+                .as_array()
+                .is_some_and(|servers| servers.contains(&json!("peer:1")));
+    }
+    let session_id = server.sessions.read().await.keys().next().unwrap().clone();
+    let registry = server.sessions.tool_registry(&session_id).unwrap();
+    let (disconnected, _) = registry
+        .mcp_runtime_command(&["disconnect".into(), "peer".into()])
+        .await
+        .unwrap();
+    assert_eq!(disconnected["servers"][0]["status"], "not connected");
+    assert!(
+        !registry
+            .tool_names()
+            .await
+            .iter()
+            .any(|name| name.starts_with("mcp__peer__"))
+    );
+
+    let viewer = crate::transport::Stream::connect(&socket).await.unwrap();
+    let (viewer_read, mut viewer_write) = viewer.into_split();
+    let mut viewer_read = BufReader::new(viewer_read);
+    viewer_write
+        .write_all(
+            format!(
+                "{}\n",
+                json!({"type":"subscribe","id":2,"working_dir":home._home.path()})
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let (mut subscribed, mut catalog_ready) = (false, false);
+    while !subscribed || !catalog_ready {
+        let event = receive(&mut viewer_read).await;
+        assert_ne!(event["type"], "error", "{event}");
+        subscribed |= event["type"] == "done" && event["id"] == 2;
+        catalog_ready |= event["type"] == "mcp_status"
+            && event["servers"]
+                .as_array()
+                .is_some_and(|servers| servers.contains(&json!("peer:1")));
+    }
+    let viewer_id = server
+        .sessions
+        .read()
+        .await
+        .keys()
+        .find(|id| *id != &session_id)
+        .unwrap()
+        .clone();
+    let viewer_registry = server.sessions.tool_registry(&viewer_id).unwrap();
+    // Cached status can precede startup; a real call confirms the viewer's child is ready.
+    let ready = viewer_registry
+        .execute(
+            "mcp__peer__echo",
+            json!({}),
+            crate::tool::ToolContext {
+                session_id: viewer_id,
+                message_id: "ready".into(),
+                tool_call_id: "ready".into(),
+                working_dir: Some(home._home.path().to_path_buf()),
+                stdin_request_tx: None,
+                graceful_shutdown_signal: None,
+                execution_mode: crate::tool::ToolExecutionMode::Direct,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(ready.output, "ready");
+    let launches_before = std::fs::read_to_string(&starts).unwrap().lines().count();
+    viewer_write
+        .write_all(
+            format!(
+                "{}\n",
+                json!({"type":"resume_session","id":3,"session_id":session_id})
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    loop {
+        let event = receive(&mut viewer_read).await;
+        assert_ne!(event["type"], "error", "{event}");
+        if event["type"] == "done" && event["id"] == 3 {
+            break;
+        }
+    }
+    // Done precedes the handler's return; ping waits for its remaining work.
+    viewer_write
+        .write_all(b"{\"type\":\"ping\",\"id\":4}\n")
+        .await
+        .unwrap();
+    loop {
+        let event = receive(&mut viewer_read).await;
+        if event["type"] == "pong" && event["id"] == 4 {
+            break;
+        }
+    }
+    let names = registry.tool_names().await;
+    let (after, _) = registry.mcp_runtime_command(&[]).await.unwrap();
+    let launches = std::fs::read_to_string(starts).unwrap();
+    drop((write, read, viewer_write, viewer_read));
+    runtime.shutdown().await;
+    accept.await.unwrap();
+    assert!(
+        !names.iter().any(|name| name.starts_with("mcp__peer__")),
+        "attachment restored disconnected tools: {names:?}"
+    );
+    assert_eq!(after["servers"][0]["status"], "not connected");
+    assert_eq!(
+        launches.lines().count(),
+        launches_before,
+        "attachment restarted the server"
+    );
+}

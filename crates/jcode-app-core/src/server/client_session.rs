@@ -1496,35 +1496,7 @@ pub(super) async fn handle_resume_session(
         )
         .await?;
         let _ = client_event_tx.send(ServerEvent::Done { id });
-        // Resolve project-local MCP config against the resumed session's
-        // working dir, not the server process cwd (issue #420).
-        // Do not block on the agent lock here: the target agent may be busy
-        // mid-turn (lock held), and awaiting it would deadlock the resume.
-        let mcp_working_dir = working_dir_override.map(PathBuf::from).or_else(|| {
-            live_target_agent
-                .try_lock()
-                .ok()
-                .and_then(|agent_guard| agent_guard.working_dir().map(PathBuf::from))
-                .or_else(|| {
-                    crate::session::Session::load_startup_stub(&session_id)
-                        .map(Some)
-                        .unwrap_or_else(|error| {
-                            crate::logging::warn(&format!(
-                                "Failed to load MCP session fallback for {session_id}: {error}"
-                            ));
-                            None
-                        })
-                        .and_then(|session| session.working_dir.map(PathBuf::from))
-                })
-        });
-        registry
-            .register_mcp_tools_for_dir(
-                Some(client_event_tx.clone()),
-                Some(Arc::clone(mcp_pool)),
-                Some(session_id.clone()),
-                mcp_working_dir,
-            )
-            .await;
+        // Live attachments retain the session's MCP manager and user disconnect state.
         spawn_model_prefetch_update(Arc::clone(provider), Arc::clone(live_target_agent));
         crate::logging::event_info(
             "SESSION_LIFECYCLE",

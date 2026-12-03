@@ -480,6 +480,7 @@ async fn test_unknown_action() {
 
 #[tokio::test]
 async fn test_reload_empty_config() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let _guard =
         LocalMcpConfigGuard::new("{\"servers\":{}}").expect("create temporary .jcode/mcp.json");
     let tool = create_test_tool();
@@ -487,13 +488,9 @@ async fn test_reload_empty_config() {
     let input = json!({"action": "reload"});
 
     let result = tool.execute(input, ctx).await.unwrap();
-    // With config merging, global config may have servers.
-    // If both are empty: "No servers found in config"
-    // If global has servers: "Reloaded MCP config" (may show connection failures)
     assert!(
-        result.output.contains("No servers")
-            || result.output.contains("Empty config")
-            || result.output.contains("Connected servers: 0")
-            || result.output.contains("Reloaded MCP config")
+        result.output.starts_with("No servers found in config."),
+        "{}",
+        result.output
     );
 }

@@ -275,13 +275,16 @@ impl McpManagementTool {
                         display_text(&format!("{error:#}"), Some(&config))
                     ));
                 }
+                let tools = match manager.server_tools(name).await {
+                    Some(defs) => {
+                        crate::mcp::create_mcp_tools_from_cached(name, &defs, self.manager.clone())
+                    }
+                    None => Vec::new(),
+                };
                 drop(manager);
                 if let Some(registry) = self.registry.as_ref().and_then(|r| r.upgrade()) {
                     registry
-                        .refresh_mcp_tools(
-                            crate::mcp::create_mcp_tools(self.manager.clone()).await,
-                            std::slice::from_ref(name),
-                        )
+                        .refresh_mcp_tools(tools, std::slice::from_ref(name))
                         .await;
                 }
                 "MCP reconnect completed; see the current server status.".into()

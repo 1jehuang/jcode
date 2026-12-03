@@ -281,6 +281,87 @@ fn reconnect_reports_failures_then_publishes_the_real_catalog_without_enabling_s
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn reconnect_keeps_other_servers_callable_names() {
+    let _lock = crate::storage::lock_test_env();
+    let env = Environment::new();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let project = env.root.path().join("project");
+            std::fs::create_dir(&project).unwrap();
+            let script = peer_script(&project);
+            std::fs::write(
+                env.root.path().join("home/mcp.json"),
+                json!({"servers":{
+                    "a":{"command":"/bin/sh","args":[script],"disabled":true,"shared":false},
+                    "b":{"command":"/bin/sh","args":[script],"disabled":true,"shared":false}
+                }})
+                .to_string(),
+            )
+            .unwrap();
+            let registry = crate::tool::Registry::empty();
+            registry
+                .set_client_terminal_env(vec![("YARAN_SESSION_ID".into(), "same-owner".into())]);
+            registry
+                .register_mcp_tools_for_dir(
+                    None,
+                    None,
+                    Some("inspection-test".into()),
+                    Some(project.clone()),
+                )
+                .await;
+            for name in ["a", "b"] {
+                crate::hooks::with_client_terminal_env(
+                    registry.client_terminal_env(),
+                    registry.execute(
+                        "mcp",
+                        json!({"action":"connect","server":name}),
+                        context(&project),
+                    ),
+                )
+                .await
+                .unwrap();
+            }
+            let (before, _) = registry.mcp_runtime_command(&[]).await.unwrap();
+            let b_alias = server(&before, "b")["tools"][0]["callable"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert!(
+                registry
+                    .execute(&b_alias, json!({}), context(&project))
+                    .await
+                    .is_ok()
+            );
+            let mut names_before = registry.tool_names().await;
+            names_before.sort();
+            registry
+                .mcp_runtime_command(&["reconnect".into(), "a".into()])
+                .await
+                .unwrap();
+            let mut names_after = registry.tool_names().await;
+            names_after.sort();
+            let b_result = registry
+                .execute(&b_alias, json!({}), context(&project))
+                .await;
+            for name in ["a", "b"] {
+                registry
+                    .mcp_runtime_command(&["disconnect".into(), name.into()])
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(
+                names_after, names_before,
+                "reconnecting a must not rename b"
+            );
+            assert!(b_result.unwrap().output.contains("same-owner"));
+        });
+}
+
 #[test]
 fn inspection_diagnostics_redact_opaque_credentials_before_clipping() {
     let config:McpServerConfig = serde_json::from_value(json!({"command":"server","args":["--token","-opaque-flag","--password=opaque-equals"],"env":{"SECRET":"opaque-environment"},"headers":{"Authorization":"opaque-header"},"url":"https://user:opaque-userinfo@example.com/mcp?token=opaque-query"})).unwrap();
