@@ -113,3 +113,55 @@ fn prompt_history_failed_bound_captured_eviction_cannot_reappear() {
     );
     assert_eq!(writer.load(&path).0.last().unwrap(), "new-1004");
 }
+
+// Leaf-only encoded journal limit (introduced by #2490).
+#[test]
+fn prompt_history_failed_oversized_submission_does_not_block_normal_save() {
+    for oversized in ["x".repeat(32 * 1024 * 1024), "\"".repeat(16 * 1024 * 1024)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("oversized.jsonl");
+        let mut app = super::super::super::tests::create_test_app();
+        app.session.id = "oversized".into();
+        app.prompt_history_scope.persistence_test_path = Some(path.clone());
+        app.activate_prompt_history("oversized");
+        app.record_prompt_history(&oversized);
+        app.record_prompt_history("normal after oversized");
+        app.prompt_history_scope.writer.finish();
+        assert_eq!(
+            load_from_path(&path),
+            ["normal after oversized"],
+            "permanently oversized submission poisoned later journal saves"
+        );
+    }
+}
+
+#[test]
+fn prompt_history_failed_oversized_backfill_keeps_normal_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("oversized-backfill.jsonl");
+    let mut writer = PromptHistoryWriter::default();
+    writer.bind(Some(path.clone()));
+    writer.enqueue(PromptHistoryWrite::Backfill(
+        path.clone(),
+        vec![
+            "before oversized".into(),
+            "\"".repeat(16 * 1024 * 1024),
+            "after oversized".into(),
+        ],
+    ));
+    writer.enqueue(PromptHistoryWrite::Submission(
+        path.clone(),
+        "later normal".into(),
+    ));
+    writer.finish();
+    assert_eq!(
+        load_from_path(&path),
+        ["before oversized", "after oversized", "later normal"],
+        "oversized backfill entry blocked valid history and later saves"
+    );
+    assert_eq!(
+        writer.take_saved(&path).unwrap().0,
+        ["before oversized", "after oversized", "later normal"],
+        "saved recall snapshot must describe the actual persisted journal"
+    );
+}
