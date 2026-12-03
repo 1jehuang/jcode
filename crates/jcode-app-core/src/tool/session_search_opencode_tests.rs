@@ -419,6 +419,13 @@ fn opencode_sqlite_search_loads_only_matching_histories() {
         f.text("ses_07", "msg_07", "prt_bad", "unused");
         f.0.execute("UPDATE part SET data = 'not-json' WHERE id = 'prt_bad'", [])
             .unwrap();
+        for (id, data) in [
+            ("prt_00", r#"{"type":"text"}"#),
+            ("prt_01", r#"{"type":"text","text":null}"#),
+        ] {
+            f.0.execute("UPDATE part SET data = ?1 WHERE id = ?2", [data, id])
+                .unwrap();
+        }
         // Only a tool part matches: must not load without include_tools.
         f.part(
             "ses_03",
