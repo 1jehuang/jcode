@@ -358,17 +358,41 @@ pub(super) fn return_pin_proofs(
     } else {
         Vec::new()
     };
-    let active = oauth_selection(sess)?.and_then(|(provider, label)| label.map(|_| provider));
-    let mut proofs = account_pin_proofs(sess)?;
+    let selection = oauth_selection(sess)?;
+    let active = selection.and_then(|(provider, label)| label.map(|_| provider));
+    let mut proofs = if let Some((provider, _)) = selection
+        && let Some(pin) = sess.account_pins.get(provider.as_str())
+        && let Some(record_id) = &pin.record_id
+    {
+        let present = match provider {
+            TransferProvider::Claude => crate::auth::claude::list_accounts()?
+                .iter()
+                .any(|account| account.record_id.as_ref() == Some(record_id)),
+            TransferProvider::OpenAi => crate::auth::codex::list_accounts()?
+                .iter()
+                .any(|account| account.record_id.as_ref() == Some(record_id)),
+        };
+        if present {
+            account_pin_proofs(sess)?
+        } else {
+            // A transcript needs no grant; retain the departed pin for credential export.
+            let mut transcript = sess.clone();
+            transcript.account_pins.remove(provider.as_str());
+            account_pin_proofs(&transcript)?
+        }
+    } else {
+        account_pin_proofs(sess)?
+    };
     let mut unavailable = Vec::new();
-    for proof in &mut proofs {
-        let family = proof.account.provider.as_str();
-        let pin = sess
-            .account_pins
-            .get(family)
-            .context("returned account proof lost its pin")?;
+    for (family, provider) in [
+        ("claude", TransferProvider::Claude),
+        ("openai", TransferProvider::OpenAi),
+    ] {
+        let Some(pin) = sess.account_pins.get_mut(family) else {
+            continue;
+        };
         let mut matches = records.iter().filter(|record| {
-            record.account.provider == proof.account.provider
+            record.account.provider == provider
                 && record
                     .record_id
                     .as_ref()
@@ -380,31 +404,29 @@ pub(super) fn return_pin_proofs(
                 matches.next().is_none(),
                 "ambiguous transferred account record"
             );
-            if proof.account != record.account {
-                let payload = account_pins::export_cloud_pin(proof.account.provider, pin)?
+            if let Some(proof) = proofs.iter_mut().find(|p| p.account.provider == provider)
+                && proof.account != record.account
+            {
+                let payload = account_pins::export_cloud_pin(provider, pin)?
                     .with_label(&record.account.label)?;
                 proof.fingerprint = credential_fingerprint(&payload);
                 proof.account = record.account.clone();
             }
-            sess.account_pins
-                .get_mut(family)
-                .context("returned account pin disappeared")?
-                .label = record.account.label.clone();
+            pin.label = record.account.label.clone();
         } else {
-            let mut departed = records
-                .iter()
-                .filter(|record| record.account == proof.account && record.record_id.is_some());
+            let mut departed = records.iter().filter(|record| {
+                record.account.provider == provider
+                    && record.account.label == pin.label
+                    && record.record_id.is_some()
+            });
             if let Some(record) = departed.next() {
                 anyhow::ensure!(
                     departed.next().is_none(),
                     "ambiguous transferred account record"
                 );
                 // Guard credential export with the departed record; transcript-only returns need no grant.
-                sess.account_pins
-                    .get_mut(family)
-                    .context("returned account pin disappeared")?
-                    .record_id = record.record_id.clone();
-                unavailable.push(proof.account.provider);
+                pin.record_id = record.record_id.clone();
+                unavailable.push(provider);
             }
         }
     }
