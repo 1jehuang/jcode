@@ -1,946 +1,399 @@
-//! Antigravity provider runtime (Google Cloud Code backend multiplexing
-//! Gemini/Claude/gpt-oss upstreams), moved out of `jcode-base` so provider
-//! edits compile only this crate plus a binary relink instead of rebuilding
-//! the base -> app-core -> tui spine. The binary's composition root registers
-//! [`AntigravityProvider`] with `jcode_base::provider::external` at startup.
-
-use anyhow::{Context, Result};
+//! Official Antigravity agent transport. Authentication and tools belong to agy.
+use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
-use jcode_base::auth::antigravity as antigravity_auth;
-use jcode_message_types::{ConnectionPhase, Message, StreamEvent, ToolDefinition};
-use jcode_provider_antigravity::{
-    AVAILABLE_MODELS, CatalogModel, CatalogSnapshot, DEFAULT_FALLBACK_MODEL, PersistedCatalog,
-    X_GOOG_API_CLIENT, antigravity_compatible_schema, antigravity_user_agent, catalog_is_stale,
-    catalog_model_detail, client_metadata_header, generate_content_api_url,
-    is_retryable_empty_turn, merge_antigravity_model_ids, remap_unsupported_model,
-};
-#[cfg(test)]
-use jcode_provider_antigravity::{
-    flatten_schema_combiners, metadata_platform, model_is_claude, model_is_gemini,
-    strip_numeric_schema_bounds,
-};
+use jcode_message_types::{ContentBlock, Message, Role, StreamEvent, ToolDefinition};
+use jcode_provider_antigravity::{CatalogModel, CatalogSnapshot};
 use jcode_provider_core::{EventStream, Provider};
-use jcode_provider_gemini::{
-    CodeAssistGenerateRequest, CodeAssistGenerateResponse, GeminiFunctionCallingConfig,
-    GeminiToolConfig, VertexGenerateContentRequest,
-};
 use serde_json::{Value, json};
-use std::sync::{Arc, RwLock};
-use tokio::sync::mpsc;
+use std::{
+    process::Stdio,
+    sync::{Arc, RwLock},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout},
+    sync::{Mutex, mpsc},
+};
 use tokio_stream::wrappers::ReceiverStream;
-use uuid::Uuid;
 
-const DEFAULT_MODEL: &str = "default";
+mod transport;
+use transport::Agent;
 
+#[derive(Clone)]
 pub struct AntigravityProvider {
-    client: reqwest::Client,
     model: Arc<RwLock<String>>,
-    fetched_catalog: Arc<RwLock<Vec<CatalogModel>>>,
-    /// Backend-advertised default agent model id (from `fetchAvailableModels`).
-    /// Used to resolve the `"default"` alias to a real model for inference.
-    backend_default_model: Arc<RwLock<Option<String>>>,
+    catalog: Arc<RwLock<CatalogSnapshot>>,
+    refreshed: Arc<RwLock<Option<Instant>>>,
+    agent: Arc<Mutex<Option<(String, std::path::PathBuf, Agent)>>>,
+    binding: Arc<RwLock<(String, std::path::PathBuf)>>,
+    context_lost: Arc<RwLock<std::collections::HashSet<(String, std::path::PathBuf)>>>,
+    #[cfg(test)]
+    test_command: Option<std::path::PathBuf>,
 }
-
-impl Clone for AntigravityProvider {
-    fn clone(&self) -> Self {
-        Self {
-            client: self.client.clone(),
-            model: self.model.clone(),
-            fetched_catalog: self.fetched_catalog.clone(),
-            backend_default_model: self.backend_default_model.clone(),
-        }
-    }
-}
-
-impl AntigravityProvider {
-    fn load_persisted_catalog() -> Option<PersistedCatalog> {
-        jcode_base::provider::antigravity::load_persisted_catalog()
-    }
-
-    fn persist_catalog(snapshot: &CatalogSnapshot) {
-        jcode_base::provider::antigravity::persist_catalog(snapshot);
-    }
-
-    fn seed_cached_catalog(&self) {
-        if let Some(catalog) = Self::load_persisted_catalog() {
-            if catalog_is_stale(&catalog.fetched_at_rfc3339) {
-                jcode_base::logging::info(
-                    "Loaded stale persisted Antigravity model catalog; a refresh will update it on next prefetch",
-                );
-            }
-            if let Some(default_model_id) = catalog.default_model_id.clone() {
-                *self
-                    .backend_default_model
-                    .write()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(default_model_id);
-            }
-            if let Ok(mut models) = self.fetched_catalog.write() {
-                *models = catalog.models;
-            }
-        }
-    }
-
-    pub fn new() -> Self {
-        let model =
-            std::env::var("JCODE_ANTIGRAVITY_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
-
-        let provider = Self {
-            client: jcode_provider_core::shared_http_client(),
-            model: Arc::new(RwLock::new(model)),
-            fetched_catalog: Arc::new(RwLock::new(Vec::new())),
-            backend_default_model: Arc::new(RwLock::new(None)),
-        };
-        provider.seed_cached_catalog();
-        provider
-    }
-
-    fn fetched_catalog(&self) -> Vec<CatalogModel> {
-        self.fetched_catalog
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-
-    fn backend_default_model(&self) -> Option<String> {
-        self.backend_default_model
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-
-    /// Resolve the live OAuth credential the runtime would use, for the
-    /// provider-doctor's native Antigravity driver.
-    ///
-    /// Antigravity authenticates exclusively via the Google OAuth tokens minted
-    /// by `jcode login --provider antigravity`; there is no API-key path. This
-    /// loads (and refreshes if needed) those tokens through the exact same code
-    /// path inference uses, returning only the resolved Google account email so
-    /// the doctor can confirm the credential without ever surfacing the token
-    /// itself.
-    pub async fn resolve_account_for_doctor(&self) -> Result<String> {
-        let tokens = antigravity_auth::load_or_refresh_tokens().await?;
-        if tokens.access_token.trim().is_empty() {
-            anyhow::bail!("resolved an empty Antigravity access token");
-        }
-        match antigravity_auth::fetch_email(&tokens.access_token).await {
-            Ok(email) if !email.trim().is_empty() => Ok(email),
-            _ => Ok(String::new()),
-        }
-    }
-
-    /// Fetch the live Antigravity model catalog using the resolved credential.
-    ///
-    /// Mirrors [`Provider::prefetch_models`] but returns the available model ids
-    /// to the caller (rather than only persisting them) so the doctor can assert
-    /// the live `fetchAvailableModels` endpoint works and that the model under
-    /// test is in the live catalog. The warm catalog is persisted exactly like
-    /// the runtime's own prefetch so the rest of the process benefits.
-    pub async fn fetch_live_model_ids_for_doctor(&self) -> Result<Vec<String>> {
-        let snapshot = self.fetch_available_models().await?;
-        if snapshot.models.is_empty() {
-            anyhow::bail!("Antigravity model catalog returned no models");
-        }
-        Self::persist_catalog(&snapshot);
-        if let Some(default_model_id) = snapshot.default_model_id.clone() {
-            *self
-                .backend_default_model
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(default_model_id);
-        }
-        let model_ids: Vec<String> = snapshot
-            .models
-            .iter()
-            .filter(|model| model.available)
-            .map(|model| model.id.clone())
-            .collect();
-        *self
-            .fetched_catalog
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = snapshot.models;
-        if model_ids.is_empty() {
-            anyhow::bail!("Antigravity model catalog returned no available models");
-        }
-        Ok(model_ids)
-    }
-
-    /// Live catalog snapshot for the `/usage` report: per-model quota
-    /// (`remaining_fraction_milli`) and reset times. Persists the warm catalog
-    /// like the runtime prefetch so the rest of the process benefits.
-    pub async fn fetch_catalog_snapshot_for_usage(&self) -> Result<CatalogSnapshot> {
-        let snapshot = self.fetch_available_models().await?;
-        if snapshot.models.is_empty() {
-            anyhow::bail!("Antigravity model catalog returned no models");
-        }
-        Self::persist_catalog(&snapshot);
-        Ok(snapshot)
-    }
-
-    /// Resolve a requested model id into a real backend model id. The literal
-    /// alias `"default"` (and the empty string) is rejected by the
-    /// `generateContent` endpoint with HTTP 404, so it is mapped to the
-    /// backend-advertised default, then to a known-good catalog model, and
-    /// finally to a hardcoded fallback.
-    ///
-    /// Note: this only resolves the `"default"` alias / empty input. An
-    /// explicit model id from the user is honoured verbatim, except for ids
-    /// the backend advertises but cannot actually service, which are remapped
-    /// to an equivalent working id via [`remap_unsupported_model`].
-    fn resolve_model_for_request(&self, model: &str) -> String {
-        let trimmed = model.trim();
-        if !trimmed.is_empty() && trimmed != DEFAULT_MODEL {
-            return remap_unsupported_model(trimmed).to_string();
-        }
-
-        if let Some(backend_default) = self
-            .backend_default_model()
-            .map(|id| id.trim().to_string())
-            .filter(|id| !id.is_empty() && id != DEFAULT_MODEL)
-        {
-            return backend_default;
-        }
-
-        // No backend-advertised default: pick a usable catalog model. Prefer a
-        // Gemini model, which works reliably with tool use on this backend.
-        // Claude models on the Cloud Code backend currently reject jcode's tool
-        // schemas (they require JSON Schema draft 2020-12), so they are a poor
-        // automatic default even when listed first in the catalog.
-        let catalog = self.fetched_catalog();
-        if let Some(gemini_model) = catalog
-            .iter()
-            .find(|model| {
-                model.available
-                    && model.id.trim() != DEFAULT_MODEL
-                    && model.id.starts_with("gemini-")
-            })
-            .map(|model| model.id.clone())
-        {
-            return gemini_model;
-        }
-        if let Some(catalog_model) = catalog
-            .iter()
-            .find(|model| model.available && model.id.trim() != DEFAULT_MODEL)
-            .map(|model| model.id.clone())
-        {
-            return catalog_model;
-        }
-
-        DEFAULT_FALLBACK_MODEL.to_string()
-    }
-
-    async fn fetch_available_models(&self) -> Result<CatalogSnapshot> {
-        jcode_base::provider::antigravity::fetch_catalog_snapshot(&self.client).await
-    }
-
-    /// Recover from a tool-schema rejection by learning what the backend
-    /// refused and re-sending the turn without it.
-    ///
-    /// Because jcode advertises every tool on every request, one construct the
-    /// backend dislikes 400s the whole session rather than one tool, and the
-    /// historical fix has been to ship a new deny-list entry (#754, #687, #543,
-    /// #446). `jcode-schema-dialect` instead parses the construct out of the
-    /// error, persists it, and normalization strips it from then on, so the
-    /// user's next turn works instead of their next upgrade.
-    ///
-    /// Returns `None` when the error is not a recoverable schema rejection, so
-    /// the caller falls through to its other error handling. The quirk store
-    /// only reports a construct as newly-learned once, which is what bounds
-    /// this to a single retry per distinct construct.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors generate_content's explicit per-request settings so the retry re-sends an identical turn"
-    )]
-    async fn retry_after_schema_rejection(
-        &self,
-        error: &str,
-        model: &str,
-        messages: &[Message],
-        tools: &[ToolDefinition],
-        system: &str,
-        resume_session_id: Option<&str>,
-        signature_policy: jcode_provider_gemini::SignaturePolicy,
-    ) -> Option<Result<CodeAssistGenerateResponse>> {
-        let resolved = self.resolve_model_for_request(model);
-        let dialect = jcode_provider_antigravity::antigravity_dialect(&resolved);
-        match jcode_schema_dialect::recover_from_error(error, dialect) {
-            jcode_schema_dialect::RecoveryAction::NotSchemaRelated => None,
-            jcode_schema_dialect::RecoveryAction::Unrecoverable { hint } => {
-                jcode_base::logging::warn(&format!("Antigravity tool-schema rejection: {hint}"));
-                None
-            }
-            jcode_schema_dialect::RecoveryAction::RetryWithoutConstruct { description } => {
-                jcode_base::logging::warn(&format!("Antigravity {description}"));
-                Some(
-                    self.generate_content(
-                        model,
-                        messages,
-                        tools,
-                        system,
-                        resume_session_id,
-                        false,
-                        signature_policy,
-                    )
-                    .await,
-                )
-            }
-        }
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the Code Assist call threads explicit per-request settings, including the signature policy, without hidden state"
-    )]
-    async fn generate_content(
-        &self,
-        model: &str,
-        messages: &[Message],
-        tools: &[ToolDefinition],
-        system: &str,
-        resume_session_id: Option<&str>,
-        force_function_call: bool,
-        signature_policy: jcode_provider_gemini::SignaturePolicy,
-    ) -> Result<CodeAssistGenerateResponse> {
-        let mut tokens = antigravity_auth::load_or_refresh_tokens().await?;
-        let project = match tokens
-            .project_id
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-        {
-            Some(project_id) => project_id.to_string(),
-            None => {
-                let project_id = antigravity_auth::fetch_project_id(&tokens.access_token).await?;
-                tokens.project_id = Some(project_id.clone());
-                if let Err(error) = antigravity_auth::save_tokens(&tokens) {
-                    jcode_base::logging::warn(&format!(
-                        "Cannot persist discovered Antigravity project: {error}"
-                    ));
-                }
-                project_id
-            }
-        };
-        let resolved_model = self.resolve_model_for_request(model);
-        let tools_is_empty = tools.is_empty();
-        let mut tools = jcode_provider_gemini::build_tools(tools);
-        // Normalize each tool's JSON schema for the specific Antigravity backend
-        // path the resolved model uses. The Cloud Code backend forwards each
-        // model family to a different upstream (Gemini-native, Gemini->Anthropic,
-        // or an OpenAI-compatible bridge), and each upstream rejects a different
-        // construct. Gemini-native accepts everything jcode emits, so Gemini
-        // models pass through unchanged. See `antigravity_compatible_schema`.
-        if let Some(tools) = tools.as_mut() {
-            for tool in tools.iter_mut() {
-                for decl in tool.function_declarations.iter_mut() {
-                    decl.parameters =
-                        antigravity_compatible_schema(&decl.parameters, &resolved_model);
-                }
-            }
-        }
-        let request = CodeAssistGenerateRequest {
-            model: resolved_model,
-            project,
-            user_prompt_id: Uuid::new_v4().to_string(),
-            request: VertexGenerateContentRequest {
-                contents: jcode_provider_gemini::build_contents_with_signature_policy(
-                    messages,
-                    signature_policy,
-                ),
-                system_instruction: jcode_provider_gemini::build_system_instruction_with_tool_guard(
-                    system,
-                    !tools_is_empty,
-                ),
-                tools,
-                tool_config: if tools_is_empty {
-                    None
-                } else {
-                    // On a transparent retry after a MALFORMED_FUNCTION_CALL, force
-                    // function-calling mode `ANY` so the model must emit a real
-                    // functionCall instead of the Python-style pseudo-code that
-                    // triggered the malformed turn (the proven recovery for this
-                    // failure mode). Normal turns use `AUTO`.
-                    Some(GeminiToolConfig {
-                        function_calling_config: GeminiFunctionCallingConfig {
-                            mode: if force_function_call { "ANY" } else { "AUTO" },
-                        },
-                    })
-                },
-                session_id: resume_session_id
-                    .filter(|value| !value.trim().is_empty())
-                    .map(str::to_string),
-            },
-        };
-
-        let contents_value = serde_json::to_value(&request.request.contents).unwrap_or(Value::Null);
-        let content_items = contents_value.as_array().cloned().unwrap_or_default();
-        let system_value = request
-            .request
-            .system_instruction
-            .as_ref()
-            .and_then(|system| serde_json::to_value(system).ok());
-        let tools_value = request
-            .request
-            .tools
-            .as_ref()
-            .and_then(|tools| serde_json::to_value(tools).ok());
-        let payload = json!({
-            "model": &request.model,
-            "contents": contents_value,
-            "system_instruction": system_value.as_ref(),
-            "tools": tools_value.as_ref(),
-            "tool_config": &request.request.tool_config,
-        });
-        jcode_provider_core::fingerprint::log_provider_canonical_input(
-            "antigravity",
-            model,
-            "gemini_generate_content",
-            &payload,
-            &content_items,
-            system_value.as_ref(),
-            tools_value.as_ref(),
-            request.request.tools.as_ref().map(|tools| tools.len()),
-            &[
-                (
-                    "session_id_present",
-                    request.request.session_id.is_some().to_string(),
-                ),
-                ("project_present", (!request.project.is_empty()).to_string()),
-            ],
-        );
-
-        let response = self
-            .client
-            .post(generate_content_api_url())
-            .bearer_auth(&tokens.access_token)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header(reqwest::header::USER_AGENT, antigravity_user_agent())
-            .header("x-goog-api-client", X_GOOG_API_CLIENT)
-            .header(
-                "x-goog-request-params",
-                format!("project={}", request.project),
-            )
-            .header("x-goog-client-metadata", client_metadata_header())
-            .json(&request)
-            .send()
-            .await
-            .context("Failed to send Antigravity generateContent request")?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = jcode_base::util::http_error_body(response, "HTTP error").await;
-            anyhow::bail!(
-                "Antigravity generateContent failed (HTTP {}): {}",
-                status,
-                body.trim()
-            );
-        }
-
-        response
-            .json()
-            .await
-            .context("Failed to decode Antigravity generateContent response")
-    }
-}
-
 impl Default for AntigravityProvider {
     fn default() -> Self {
         Self::new()
     }
 }
+impl AntigravityProvider {
+    pub fn new() -> Self {
+        // Legacy private-API snapshots are deliberately not reused for ACP.
+        Self {
+            model: Arc::new(RwLock::new(
+                std::env::var("JCODE_ANTIGRAVITY_MODEL").unwrap_or_else(|_| "default".into()),
+            )),
+            catalog: Arc::new(RwLock::new(CatalogSnapshot::default())),
+            refreshed: Arc::new(RwLock::new(None)),
+            agent: Arc::new(Mutex::new(None)),
+            binding: Arc::new(RwLock::new((
+                String::new(),
+                std::env::current_dir().unwrap_or_else(|_| ".".into()),
+            ))),
+            context_lost: Arc::new(RwLock::new(std::collections::HashSet::new())),
+            #[cfg(test)]
+            test_command: None,
+        }
+    }
+    fn snapshot(&self) -> CatalogSnapshot {
+        self.catalog
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    fn remember(&self, snapshot: CatalogSnapshot) {
+        if !snapshot.models.is_empty() {
+            *self.catalog.write().unwrap_or_else(|e| e.into_inner()) = snapshot;
+            *self.refreshed.write().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+            jcode_base::bus::Bus::global().publish_models_updated();
+        }
+    }
+    async fn start_agent(&self, cwd: &std::path::Path) -> Result<Agent> {
+        #[cfg(test)]
+        if let Some(path) = &self.test_command {
+            return Agent::start_command(tokio::process::Command::new(path), cwd).await;
+        }
+        Agent::start(cwd).await
+    }
+    async fn start_session_agent(&self, cwd: &std::path::Path, app_session: &str) -> Result<Agent> {
+        // Unbound discovery/doctor probes must never attach to a user conversation.
+        if app_session.is_empty() {
+            return self.start_agent(cwd).await;
+        }
+        #[cfg(test)]
+        if let Some(path) = &self.test_command {
+            let state = path
+                .parent()
+                .context("Synthetic ACP executable parent")?
+                .join("session-state");
+            return Agent::start_command_session(
+                tokio::process::Command::new(path),
+                cwd,
+                Some(app_session),
+                Some(&state),
+            )
+            .await;
+        }
+        Agent::start_session(cwd, Some(app_session)).await
+    }
+    async fn discover(&self) -> Result<CatalogSnapshot> {
+        // Discovery never disturbs the ongoing conversation's session.
+        let cwd = self
+            .binding
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .clone();
+        let agent = self.start_agent(&cwd).await?;
+        ensure!(
+            !agent.catalog.models.is_empty(),
+            "Antigravity ACP advertised no model catalog"
+        );
+        let snapshot = agent.catalog.clone();
+        self.remember(snapshot.clone());
+        Ok(snapshot)
+    }
+    pub async fn resolve_account_for_doctor(&self) -> Result<String> {
+        let cwd = self
+            .binding
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .clone();
+        let _agent = self.start_agent(&cwd).await?;
+        // ACP does not advertise account identity. Never read legacy OAuth tokens.
+        Ok(String::new())
+    }
+    pub async fn fetch_live_model_ids_for_doctor(&self) -> Result<Vec<String>> {
+        Ok(self
+            .discover()
+            .await?
+            .models
+            .into_iter()
+            .map(|m| m.id)
+            .collect())
+    }
+    pub async fn fetch_catalog_snapshot_for_usage(&self) -> Result<CatalogSnapshot> {
+        self.discover().await
+    }
+}
+
+fn latest_task(messages: &[Message]) -> Result<Vec<Value>> {
+    let message = messages
+        .iter()
+        .rev()
+        .find(|m| m.role == Role::User)
+        .context("Antigravity requires a user task")?;
+    let mut prompt = Vec::new();
+    for block in &message.content {
+        match block {
+            ContentBlock::Text { text, .. } => {
+                if !text.trim().is_empty() {
+                    prompt.push(json!({"type":"text", "text":text}));
+                }
+            }
+            ContentBlock::Image { media_type, data } => {
+                ensure!(
+                    media_type.starts_with("image/") && !data.is_empty(),
+                    "ACP image needs an image MIME type and base64 data"
+                );
+                prompt.push(json!({"type":"image", "mimeType":media_type, "data":data}));
+            }
+            _ => anyhow::bail!(
+                "Antigravity ACP supports text and image user input, not this attachment type"
+            ),
+        }
+    }
+    ensure!(
+        !prompt.is_empty(),
+        "Antigravity requires a text or image user task"
+    );
+    ensure!(
+        serde_json::to_vec(&prompt)?.len() <= transport::MAX_PROMPT_BYTES,
+        "Antigravity ACP prompt exceeds 24 MiB limit"
+    );
+    Ok(prompt)
+}
 
 #[async_trait]
 impl Provider for AntigravityProvider {
+    fn supports_image_input(&self) -> bool {
+        // The runtime's negotiated capability is checked again before sending.
+        true
+    }
+    fn owns_agent_loop(&self) -> bool {
+        true
+    }
+    fn set_session_id(&self, session_id: &str) {
+        let mut binding = self.binding.write().unwrap_or_else(|e| e.into_inner());
+        if binding.0 != session_id {
+            binding.0 = session_id.into();
+        }
+    }
+    fn set_working_dir(&self, cwd: &std::path::Path) {
+        self.binding.write().unwrap_or_else(|e| e.into_inner()).1 = cwd.to_path_buf();
+    }
     async fn complete(
         &self,
         messages: &[Message],
         _tools: &[ToolDefinition],
-        system: &str,
-        _resume_session_id: Option<&str>,
+        _system: &str,
+        _resume: Option<&str>,
     ) -> Result<EventStream> {
-        let model = self
-            .model
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        let messages = messages.to_vec();
-        let tools = _tools.to_vec();
-        let system = system.to_string();
-        let resume_session_id = _resume_session_id.map(str::to_string);
+        let task = latest_task(messages)?;
         let provider = self.clone();
-        let (tx, rx) = mpsc::channel::<Result<jcode_message_types::StreamEvent>>(100);
-
+        let model = self.model();
+        let mut binding = self
+            .binding
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        binding.1 = binding
+            .1
+            .canonicalize()
+            .context("Resolve Antigravity working directory")?;
+        ensure!(
+            !self
+                .context_lost
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&binding),
+            "Antigravity ACP conversation context was lost after cancellation or transport failure and this agent does not advertise loadSession. Start a new Jcode session or use an agent supporting session/load"
+        );
+        let (tx, rx) = mpsc::channel(64);
         tokio::spawn(async move {
-            let _ = tx
-                .send(Ok(StreamEvent::ConnectionType {
-                    connection: "https".to_string(),
-                }))
-                .await;
-            let _ = tx
-                .send(Ok(StreamEvent::ConnectionPhase {
-                    phase: ConnectionPhase::Authenticating,
-                }))
-                .await;
-            let _ = tx
-                .send(Ok(StreamEvent::ConnectionPhase {
-                    phase: ConnectionPhase::WaitingForResponse,
-                }))
-                .await;
-            // Gemini-3 function calls carry an opaque `thoughtSignature` that the
-            // Cloud Code backend requires on replay. `build_contents` carries the
-            // most recent real signature forward, but a history where *nothing*
-            // was ever signed (imported/pre-signature sessions, or synthesized
-            // calls from a route that never emits signatures) has none to carry,
-            // and 400s on every single turn with no way out (issues #482, #518).
-            // Self-heal the way the Anthropic runtime does for rejected reasoning
-            // fields: on that specific error, retry once with tool calls
-            // downgraded to plain text. Content is preserved, the turn completes,
-            // and the model re-signs its new calls.
-            let mut signature_policy = jcode_provider_gemini::SignaturePolicy::ReplayCarriedForward;
-            let response = match provider
-                .generate_content(
-                    &model,
-                    &messages,
-                    &tools,
-                    &system,
-                    resume_session_id.as_deref(),
-                    false,
-                    signature_policy,
-                )
-                .await
+            let mut slot =
+                tokio::select! { _ = tx.closed() => return, slot = provider.agent.lock() => slot };
+            if provider
+                .context_lost
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&binding)
             {
-                Ok(response) => response,
-                Err(err) => {
-                    // A tool schema the backend rejects 400s every single turn,
-                    // so the provider is unusable until jcode ships a new
-                    // deny-list entry. Instead, learn the rejected construct
-                    // from the error, persist it, and retry the same turn
-                    // without it. See `jcode-schema-dialect`.
-                    if let Some(retried) = provider
-                        .retry_after_schema_rejection(
-                            &err.to_string(),
-                            &model,
-                            &messages,
-                            &tools,
-                            &system,
-                            resume_session_id.as_deref(),
-                            signature_policy,
-                        )
-                        .await
-                    {
-                        match retried {
-                            Ok(response) => response,
-                            Err(retry_err) => {
-                                let _ = tx.send(Err(retry_err)).await;
-                                return;
-                            }
-                        }
-                    } else if !jcode_provider_gemini::is_missing_thought_signature_error(
-                        &err.to_string(),
-                    ) {
-                        let _ = tx.send(Err(err)).await;
-                        return;
-                    } else {
-                        jcode_base::logging::warn(
-                            "Antigravity rejected unsigned function calls; retrying with tool calls downgraded to text",
-                        );
-                        signature_policy =
-                            jcode_provider_gemini::SignaturePolicy::DowngradeToolCallsToText;
-                        match provider
-                            .generate_content(
-                                &model,
-                                &messages,
-                                &tools,
-                                &system,
-                                resume_session_id.as_deref(),
-                                false,
-                                signature_policy,
-                            )
-                            .await
-                        {
-                            Ok(response) => response,
-                            Err(retry_err) => {
-                                let _ = tx.send(Err(retry_err)).await;
-                                return;
-                            }
-                        }
-                    }
-                }
-            };
-            // Gemini-3 thinking models intermittently return an empty
-            // `MALFORMED_FUNCTION_CALL` turn (pseudo-code instead of a clean
-            // functionCall). It is transient, so transparently re-request a few
-            // times before surfacing it; this turns a frequent hard failure into a
-            // near-always-successful turn without the agent loop seeing the blip.
-            // The retries force function-calling mode `ANY` so the model must emit
-            // a real functionCall rather than the pseudo-code that failed.
-            let mut response = response;
-            let mut malformed_retries = 0u8;
-            const MAX_MALFORMED_RETRIES: u8 = 2;
-            while is_retryable_empty_turn(&response) && malformed_retries < MAX_MALFORMED_RETRIES {
-                malformed_retries += 1;
-                match provider
-                    .generate_content(
-                        &model,
-                        &messages,
-                        &tools,
-                        &system,
-                        resume_session_id.as_deref(),
-                        true,
-                        signature_policy,
-                    )
-                    .await
-                {
-                    Ok(retried) => response = retried,
-                    Err(err) => {
-                        let _ = tx.send(Err(err)).await;
-                        return;
-                    }
-                }
-            }
-
-            // The unsigned-history fallback contains a deliberately distinctive
-            // marker. Gemini 3 Flash can imitate it as fresh assistant text,
-            // making the session look productive while no tool is dispatched
-            // (#845). Never execute or render that pseudo-call. Retry exactly
-            // once with native function calling forced, then fail clearly.
-            if jcode_provider_antigravity::is_pseudo_tool_call_turn(&response) {
-                response = match provider
-                    .generate_content(
-                        &model,
-                        &messages,
-                        &tools,
-                        &system,
-                        resume_session_id.as_deref(),
-                        true,
-                        signature_policy,
-                    )
-                    .await
-                {
-                    Ok(retried) => retried,
-                    Err(err) => {
-                        let _ = tx.send(Err(err)).await;
-                        return;
-                    }
-                };
-                if jcode_provider_antigravity::is_pseudo_tool_call_turn(&response) {
-                    let _ = tx
-                        .send(Err(anyhow::anyhow!(
-                            "Antigravity returned a textual pseudo-tool call after a forced native-call retry; start a new turn or choose another model"
-                        )))
-                        .await;
-                    return;
-                }
-            }
-            let _ = tx
-                .send(Ok(StreamEvent::ConnectionPhase {
-                    phase: ConnectionPhase::Streaming,
-                }))
-                .await;
-            if let Some(usage) = response
-                .response
-                .as_ref()
-                .and_then(|r| r.usage_metadata.as_ref())
-            {
-                let _ = tx
-                    .send(Ok(StreamEvent::TokenUsage {
-                        input_tokens: usage.input_token_count(),
-                        output_tokens: usage.output_token_count(),
-                        cache_read_input_tokens: usage.cached_content_token_count,
-                        cache_creation_input_tokens: None,
-                    }))
-                    .await;
-            }
-            let Some(candidate) = response
-                .response
-                .and_then(|r| r.candidates)
-                .and_then(|mut c| c.drain(..).next())
-            else {
-                let _ = tx
-                    .send(Err(anyhow::anyhow!(
-                        "Antigravity returned no candidates for generateContent"
-                    )))
-                    .await;
+                let _ = tx.send(Err(anyhow::anyhow!("Antigravity ACP context was lost and this agent does not advertise loadSession. Start a new Jcode session or use an agent supporting session/load"))).await;
                 return;
-            };
-            // Track whether this candidate produced any usable output (text or a
-            // tool call). Gemini-3 thinking models intermittently emit Python-style
-            // pseudo-code instead of a clean functionCall and finish with
-            // `MALFORMED_FUNCTION_CALL` (or a bare `OTHER`) and empty content. If we
-            // silently end the turn the agent loop looks like it stalled with no
-            // answer, so we surface an actionable error below instead.
-            let mut produced_output = false;
-            if let Some(content) = candidate.content {
-                // Gemini 3 attaches a `thoughtSignature` to function-call parts
-                // (and occasionally to a standalone preceding part). Emit tool
-                // calls through the standard ToolUseStart/End path so jcode
-                // drives the multi-turn loop, and replay the signature via a
-                // dedicated ToolUseSignature event so it can be persisted on the
-                // ToolUse block and resent on later turns (required by the
-                // Cloud Code backend, which rejects function calls missing it).
-                let mut pending_signature: Option<String> = None;
-                for part in content.parts {
-                    let part_signature = part
-                        .thought_signature
-                        .as_ref()
-                        .filter(|sig| !sig.is_empty())
-                        .cloned();
-                    if let Some(text) = part.text.filter(|text| !text.is_empty()) {
-                        produced_output = true;
-                        let _ = tx.send(Ok(StreamEvent::TextDelta(text))).await;
-                    }
-                    if let Some(function_call) = part.function_call {
-                        produced_output = true;
-                        let signature = part_signature.clone().or_else(|| pending_signature.take());
-                        let raw_call_id = function_call
-                            .id
-                            .clone()
-                            .unwrap_or_else(|| Uuid::new_v4().to_string());
-                        let call_id = jcode_message_types::sanitize_tool_id(&raw_call_id);
-                        let _ = tx
-                            .send(Ok(StreamEvent::ToolUseStart {
-                                id: call_id,
-                                name: function_call.name,
-                            }))
-                            .await;
-                        let _ = tx
-                            .send(Ok(StreamEvent::ToolInputDelta(
-                                function_call.args.to_string(),
-                            )))
-                            .await;
-                        let _ = tx.send(Ok(StreamEvent::ToolUseEnd)).await;
-                        if let Some(signature) = signature {
-                            let _ = tx.send(Ok(StreamEvent::ToolUseSignature(signature))).await;
-                        }
-                    } else if let Some(signature) = part_signature {
-                        // Standalone signature part; remember it for the next
-                        // function call in this candidate.
-                        pending_signature = Some(signature);
-                    }
-                }
-                // A thought signature that was never consumed by a following
-                // function call (e.g. a pure-text reasoning turn) is still an
-                // opaque reasoning signal. Surface it as a ThinkingSignatureDelta
-                // rather than dropping it, so reasoning-aware consumers (and the
-                // provider-doctor reasoning probe) can see the model reasoned.
-                if let Some(signature) = pending_signature.take() {
-                    let _ = tx
-                        .send(Ok(StreamEvent::ThinkingSignatureDelta(signature)))
-                        .await;
-                }
             }
-
-            // An abnormal finish (typically Gemini-3's intermittent
-            // `MALFORMED_FUNCTION_CALL`, where the model writes pseudo-code rather
-            // than a valid functionCall) that yielded no text and no tool call is a
-            // dead turn: surface it as a retryable error instead of a silent empty
-            // `MessageEnd` that looks like the agent gave up. `STOP`/`MAX_TOKENS`
-            // are normal terminal reasons and are left to flow through as usual.
-            if !produced_output {
-                let abnormal = candidate
-                    .finish_reason
-                    .as_deref()
-                    .map(|reason| {
-                        !matches!(
-                            reason.to_ascii_uppercase().as_str(),
-                            "STOP" | "MAX_TOKENS" | "FINISH_REASON_UNSPECIFIED" | ""
-                        )
-                    })
-                    .unwrap_or(false);
-                if abnormal {
-                    let reason = candidate.finish_reason.as_deref().unwrap_or("unknown");
-                    let detail = candidate
-                        .finish_message
-                        .as_deref()
-                        .filter(|msg| !msg.trim().is_empty())
-                        .map(|msg| format!(": {}", jcode_base::util::truncate_str(msg.trim(), 300)))
-                        .unwrap_or_default();
-                    let _ = tx
-                        .send(Err(anyhow::anyhow!(
-                            "Antigravity returned no usable output (finish_reason={reason}){detail}"
-                        )))
-                        .await;
+            if slot
+                .as_ref()
+                .is_some_and(|(session, cwd, _)| session != &binding.0 || cwd != &binding.1)
+            {
+                if let Some((session, cwd, _)) =
+                    slot.as_ref().filter(|(_, _, agent)| !agent.can_restore)
+                {
+                    provider
+                        .context_lost
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert((session.clone(), cwd.clone()));
+                }
+                *slot = None;
+            }
+            let mut prompt_started = false;
+            let result = tokio::select! {
+                _ = tx.closed() => {
+                    if slot.as_ref().is_some_and(|(_, _, agent)| !agent.can_restore) { provider.context_lost.write().unwrap_or_else(|e| e.into_inner()).insert(binding.clone()); }
+                    *slot = None; return;
+                }
+                result = async {
+                    if slot.is_none() {
+                        let agent = provider.start_session_agent(&binding.1, &binding.0).await?;
+                        if provider.snapshot().models.is_empty() { provider.remember(agent.catalog.clone()); }
+                        *slot = Some((binding.0.clone(), binding.1.clone(), agent));
+                    }
+                    let (_, _, agent) = slot.as_mut().context("Missing ACP agent")?;
+                    agent.validate_prompt(&task)?;
+                    prompt_started = true;
+                    agent.prompt(&model, &task, &tx).await
+                } => result
+            };
+            if let Err(error) = result {
+                if !prompt_started && slot.is_some() {
+                    // Local input rejection did not touch the agent's session.
+                    // Retain it even when the server cannot load old sessions.
+                    let _ = tx.send(Err(error)).await;
                     return;
                 }
+                if slot
+                    .as_ref()
+                    .is_some_and(|(_, _, agent)| !agent.can_restore)
+                {
+                    provider
+                        .context_lost
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(binding);
+                }
+                *slot = None;
+                let _ = tx.send(Err(error)).await;
             }
-
-            let _ = tx
-                .send(Ok(StreamEvent::MessageEnd {
-                    stop_reason: candidate.finish_reason.clone(),
-                }))
-                .await;
         });
-
         Ok(Box::pin(ReceiverStream::new(rx)))
     }
-
+    async fn complete_split(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        _static: &str,
+        _dynamic: &str,
+        resume: Option<&str>,
+    ) -> Result<EventStream> {
+        self.complete(messages, tools, "", resume).await
+    }
     fn name(&self) -> &'static str {
         "antigravity"
     }
-
     fn model(&self) -> String {
-        self.model
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        self.model.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
-
     fn set_model(&self, model: &str) -> Result<()> {
-        // `--provider antigravity` uses this runtime directly, so session
-        // restore hands it the routing spec `antigravity:<model>` rather than a
-        // bare id. See `strip_own_model_prefix`: keeping the prefix made every
-        // resumed turn 404.
-        let trimmed = jcode_provider_core::strip_own_model_prefix(model, "antigravity:");
-        if trimmed.is_empty() {
-            anyhow::bail!("Antigravity model cannot be empty");
-        }
-        *self
-            .model
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = trimmed.to_string();
+        let model = jcode_provider_core::strip_own_model_prefix(model, "antigravity:");
+        ensure!(
+            !model.trim().is_empty(),
+            "Antigravity model cannot be empty"
+        );
+        *self.model.write().unwrap_or_else(|e| e.into_inner()) = model.into();
         Ok(())
     }
-
+    fn handles_tools_internally(&self) -> bool {
+        true
+    }
+    fn transport(&self) -> Option<String> {
+        Some("acp".into())
+    }
     fn available_models(&self) -> Vec<&'static str> {
-        AVAILABLE_MODELS.to_vec()
+        vec!["default"]
     }
-
     fn available_models_display(&self) -> Vec<String> {
-        let catalog = self.fetched_catalog();
-        merge_antigravity_model_ids(
-            catalog
-                .into_iter()
-                .map(|model| model.id)
-                .chain(std::iter::once(self.model())),
-        )
+        let mut ids: Vec<_> = self.snapshot().models.into_iter().map(|m| m.id).collect();
+        if !ids.contains(&self.model()) {
+            ids.push(self.model());
+        }
+        ids
     }
-
     fn available_models_for_switching(&self) -> Vec<String> {
         self.available_models_display()
     }
-
     fn model_routes(&self) -> Vec<jcode_provider_core::ModelRoute> {
-        let catalog = self.fetched_catalog();
-        if !catalog.is_empty() {
-            return catalog
-                .into_iter()
-                .map(|model| jcode_provider_core::ModelRoute {
-                    model: model.id.clone(),
-                    provider: "Antigravity".to_string(),
-                    api_method: "https".to_string(),
-                    available: model.available,
-                    detail: catalog_model_detail(&model),
-                    usage: None,
-                    cheapness: None,
-                })
-                .collect();
-        }
-
         self.available_models_display()
             .into_iter()
             .map(|model| jcode_provider_core::ModelRoute {
                 model,
-                provider: "Antigravity".to_string(),
-                api_method: "https".to_string(),
+                provider: "Antigravity".into(),
+                api_method: "acp".into(),
                 available: true,
-                detail: "fallback catalog".to_string(),
+                detail: "Official agy agent".into(),
                 usage: None,
                 cheapness: None,
             })
             .collect()
     }
-
+    async fn prefetch_models(&self) -> Result<()> {
+        if self
+            .refreshed
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(300))
+        {
+            return Ok(());
+        }
+        self.discover().await.map(|_| ())
+    }
+    async fn refresh_model_catalog(
+        &self,
+    ) -> Result<jcode_provider_core::ModelCatalogRefreshSummary> {
+        let before = self.available_models_display();
+        let routes = self.model_routes();
+        self.discover().await?;
+        Ok(jcode_provider_core::summarize_model_catalog_refresh(
+            before,
+            self.available_models_display(),
+            routes,
+            self.model_routes(),
+        ))
+    }
     fn on_auth_changed(&self) {
         let provider = self.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
-                if provider.prefetch_models().await.is_ok() {
-                    jcode_base::bus::Bus::global().publish_models_updated();
-                }
+                let _ = provider.discover().await;
             });
         }
     }
-
-    async fn prefetch_models(&self) -> Result<()> {
-        match self.fetch_available_models().await {
-            Ok(snapshot) => {
-                if !snapshot.models.is_empty() {
-                    jcode_base::logging::info(&format!(
-                        "Discovered Antigravity models: {}{}",
-                        snapshot
-                            .models
-                            .iter()
-                            .map(|model| model.id.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        snapshot
-                            .default_model_id
-                            .as_deref()
-                            .map(|id| format!(" (default: {id})"))
-                            .unwrap_or_default()
-                    ));
-                    Self::persist_catalog(&snapshot);
-                    if let Some(default_model_id) = snapshot.default_model_id.clone() {
-                        *self
-                            .backend_default_model
-                            .write()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                            Some(default_model_id);
-                    }
-                    *self
-                        .fetched_catalog
-                        .write()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = snapshot.models;
-                }
-            }
-            Err(err) => {
-                jcode_base::logging::warn(&format!(
-                    "Antigravity model catalog refresh failed; keeping fallback list: {}",
-                    err
-                ));
-                return Err(err);
-            }
-        }
-
-        Ok(())
-    }
-
-    fn context_window(&self) -> usize {
-        let selected = self.model();
-        let resolved = self.resolve_model_for_request(&selected);
-        let catalog = self.fetched_catalog();
-        // Use this route's limit and resolve aliases just as inference does.
-        let limit_for = |id: &str| {
-            catalog
-                .iter()
-                .find(|entry| entry.id == id)
-                .and_then(|entry| entry.max_tokens)
-                .and_then(|limit| usize::try_from(limit).ok())
-                .filter(|limit| *limit > 0)
-        };
-        limit_for(&resolved)
-            .or_else(|| limit_for(&selected))
-            .or_else(|| {
-                jcode_provider_core::models::context_limit_for_model_with_provider(
-                    &resolved,
-                    Some("antigravity"),
-                )
-            })
-            .unwrap_or(jcode_provider_core::models::DEFAULT_CONTEXT_LIMIT)
-    }
-
-    fn supports_compaction(&self) -> bool {
-        // No native server-side compaction exists for this provider, so jcode's
-        // own summary compaction is the only thing standing between a long
-        // session and a hard context-limit rejection. Returning `false` here
-        // disabled the entire compaction block in `Agent::messages_for_provider`
-        // — including the emergency hard-compact and payload truncation at the
-        // critical threshold — leaving these sessions with no safety net at all.
-        true
-    }
-
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
-            client: self.client.clone(),
             model: Arc::new(RwLock::new(self.model())),
-            fetched_catalog: self.fetched_catalog.clone(),
-            backend_default_model: self.backend_default_model.clone(),
+            catalog: self.catalog.clone(),
+            refreshed: self.refreshed.clone(),
+            agent: Arc::new(Mutex::new(None)),
+            binding: Arc::new(RwLock::new(
+                self.binding
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            )),
+            context_lost: Arc::new(RwLock::new(std::collections::HashSet::new())),
+            #[cfg(test)]
+            test_command: self.test_command.clone(),
         })
     }
 }
@@ -948,3 +401,6 @@ impl Provider for AntigravityProvider {
 #[cfg(test)]
 #[path = "antigravity_tests.rs"]
 mod antigravity_tests;
+
+#[cfg(all(test, unix))]
+mod session_restore_tests;

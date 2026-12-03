@@ -89,7 +89,7 @@ pub(super) fn normalize(messages: &[Message]) -> Vec<Message> {
             }
             // Results must precede ordinary text in the answering turn.
             results.extend(other);
-            turn.content = results;
+            turn.content = results.into();
         }
         output.push(turn);
     }

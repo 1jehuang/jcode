@@ -1,5 +1,7 @@
 #![cfg_attr(test, allow(clippy::clone_on_copy))]
 mod tool_duration;
+include!("tests/streaming_hash.rs");
+include!("tests/provider_env.rs");
 include!("tests/cache_diagnostics.rs");
 include!("tests/support_failover/part_01.rs");
 include!("tests/support_failover/part_02.rs");
@@ -12,6 +14,8 @@ include!("tests/state_model_poke_01/part_02.rs");
 include!("tests/state_model_poke_02/part_01.rs");
 include!("tests/state_model_poke_02/part_02.rs");
 include!("tests/state_model_poke_03.rs");
+#[path = "tests/daemon_poke.rs"]
+mod daemon_poke;
 include!("tests/remote_startup_input_01/part_01.rs");
 include!("tests/remote_startup_input_01/part_02.rs");
 include!("tests/remote_startup_input_02/part_01.rs");
@@ -43,6 +47,7 @@ include!("tests/scroll_copy_03.rs");
 include!("tests/resize_viewport.rs");
 include!("tests/issue_1642_panel_dismiss.rs");
 include!("tests/resize_anchor.rs");
+include!("tests/recent_history.rs");
 include!("tests/input_copy_selection.rs");
 include!("tests/onboarding_flow.rs");
 include!("tests/onboarding_golden.rs");
@@ -62,6 +67,7 @@ include!("tests/oauth_login_progress.rs");
 include!("tests/issue_544_paste_enter.rs");
 include!("tests/keybinding_hot_reload.rs");
 include!("tests/latex_command.rs");
+include!("tests/key_release_redraw.rs");
 include!("tests/terminal_setup_command.rs");
 include!("tests/issue_497_copy_ctrl_c.rs");
 include!("tests/issue_699_ctrl_d_delete.rs");
@@ -69,6 +75,7 @@ include!("tests/issue_832_remote_ctrl_k.rs");
 include!("tests/voice_input.rs");
 include!("tests/issue_998_model_status_overlay.rs");
 include!("tests/issue_1685_bounded_auto_resume.rs");
+include!("tests/held_retry_dispatch.rs");
 include!("tests/spinner_slash_commands.rs");
 include!("tests/command_suggestions_cache.rs");
 include!("tests/merge_command.rs");
@@ -78,44 +85,6 @@ include!("tests/slash_command_boundaries.rs");
 include!("tests/prompt_history_cross_session.rs");
 include!("tests/ssh_remote.rs");
 include!("tests/skill_startup.rs");
-#[test]
-fn kv_cache_signature_prefix_match_allows_appended_messages() {
-    let baseline_messages = vec![
-        crate::message::Message::user("first prompt"),
-        crate::message::Message::assistant_text("first answer"),
-    ];
-    let mut current_messages = baseline_messages.clone();
-    current_messages.push(crate::message::Message::user("follow up"));
-
-    let baseline = App::kv_cache_request_signature(&baseline_messages, &[], "system", "memory a");
-    let current = App::kv_cache_request_signature(&current_messages, &[], "system", "memory b");
-
-    assert!(App::kv_cache_signatures_prefix_match(&current, &baseline));
-    assert_eq!(
-        App::kv_cache_common_prefix_messages(&current, &baseline),
-        baseline_messages.len()
-    );
-    assert_ne!(baseline.ephemeral_hash, current.ephemeral_hash);
-}
-
-#[test]
-fn kv_cache_signature_prefix_match_detects_prefix_mutation() {
-    let baseline_messages = vec![
-        crate::message::Message::user("first prompt"),
-        crate::message::Message::assistant_text("first answer"),
-    ];
-    let current_messages = vec![
-        crate::message::Message::user("changed first prompt"),
-        crate::message::Message::assistant_text("first answer"),
-        crate::message::Message::user("follow up"),
-    ];
-
-    let baseline = App::kv_cache_request_signature(&baseline_messages, &[], "system", "");
-    let current = App::kv_cache_request_signature(&current_messages, &[], "system", "");
-
-    assert!(!App::kv_cache_signatures_prefix_match(&current, &baseline));
-    assert_eq!(App::kv_cache_common_prefix_messages(&current, &baseline), 0);
-}
 
 #[test]
 fn kv_cache_signature_ignores_non_transmitted_message_metadata() {
@@ -132,7 +101,8 @@ fn kv_cache_signature_ignores_non_transmitted_message_metadata() {
             content: vec![ContentBlock::Text {
                 text: "boundary answer".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: Some(chrono::Utc::now()),
             tool_duration_ms: None,
         },
@@ -156,7 +126,8 @@ fn kv_cache_signature_ignores_non_transmitted_message_metadata() {
                 ContentBlock::ReasoningTrace {
                     text: "internal scratch thinking".to_string(),
                 },
-            ],
+            ]
+            .into(),
             // Backfilled after the tool ran / a newer turn was committed.
             timestamp: Some(chrono::Utc::now() + chrono::Duration::seconds(5)),
             tool_duration_ms: Some(1234),
@@ -1018,6 +989,41 @@ fn cache_stats_uses_remote_history_token_usage_totals() {
 }
 
 #[test]
+fn id_command_shows_and_copies_server_client_and_session_identity() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_session_id = Some("session_fox_1732840000".to_string());
+    app.remote_server_short_name = Some("blazing".to_string());
+    app.remote_server_version = Some("v1.1.83-dev".to_string());
+
+    super::helpers::capture_clipboard_for_tests();
+    let handled = super::state_ui::handle_info_command(&mut app, "/id");
+    let copied = super::helpers::captured_clipboard_for_tests();
+    super::helpers::stop_capturing_clipboard_for_tests();
+
+    assert!(handled);
+    let content = app.display_messages().last().unwrap().content.clone();
+    assert!(content.contains("client: fox"), "{content}");
+    assert!(
+        content.contains("session_id: session_fox_1732840000"),
+        "{content}"
+    );
+    assert!(content.contains("server: blazing"), "{content}");
+    assert!(content.contains("mode: remote/shared-server"), "{content}");
+    assert!(content.contains("server_version: v1.1.83-dev"), "{content}");
+    assert!(content.contains("(copied to clipboard)"), "{content}");
+
+    let copied = copied.expect("expected /id to copy identity text to clipboard");
+    assert!(copied.contains("client: fox"), "{copied}");
+    assert!(
+        copied.contains("session_id: session_fox_1732840000"),
+        "{copied}"
+    );
+    assert!(copied.contains("server: blazing"), "{copied}");
+    assert!(!copied.contains("(copied to clipboard)"), "{copied}");
+}
+
+#[test]
 fn version_command_shows_remote_server_identity_and_update_status() {
     let mut app = create_test_app();
     app.is_remote = true;
@@ -1869,69 +1875,6 @@ fn current_release_server_history_is_not_deferred_by_client_check() {
     assert_eq!(app.remote_session_id.as_deref(), Some("session_current"));
 }
 
-#[test]
-fn remote_done_finalizes_resumed_activity_without_current_message_id() {
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-
-    app.is_remote = true;
-    app.is_processing = true;
-    app.status = ProcessingStatus::RunningTool("bg".to_string());
-    app.remote_resume_activity = Some(RemoteResumeActivity {
-        session_id: "session_resume_cache_stats".to_string(),
-        observed_at: Instant::now(),
-        current_tool_name: Some("bg".to_string()),
-    });
-    app.streaming.streaming_input_tokens = 63_762;
-    app.streaming.streaming_output_tokens = 153;
-    app.streaming.streaming_cache_read_tokens = Some(0);
-    app.stream_message_ended = true;
-
-    app.handle_server_event(crate::protocol::ServerEvent::Done { id: 99 }, &mut remote);
-
-    assert!(!app.is_processing);
-    assert!(matches!(app.status, ProcessingStatus::Idle));
-    assert!(app.remote_resume_activity.is_none());
-    assert!(app.last_api_completed.is_some());
-}
-
-#[test]
-fn oversized_pasted_submit_is_rejected_and_preserves_input() {
-    let mut app = create_test_app();
-    let pasted = format!(
-        "{}tail",
-        "x\n".repeat(crate::tui::app::input::MAX_SUBMITTED_TEXT_BYTES / 2 + 1)
-    );
-
-    crate::tui::app::input::handle_text_paste(&mut app, pasted);
-    let placeholder = app.input.clone();
-    assert!(placeholder.starts_with("[pasted "));
-
-    app.submit_input();
-
-    assert!(
-        !app.is_processing,
-        "oversized input must not enter sending state"
-    );
-    assert_eq!(
-        app.input, placeholder,
-        "placeholder input should be preserved"
-    );
-    assert_eq!(
-        app.pasted_contents.len(),
-        1,
-        "expanded paste should remain recoverable"
-    );
-    assert!(
-        app.display_messages()
-            .iter()
-            .any(|message| message.role == "system"
-                && message.content.contains("Message is too large to send"))
-    );
-}
-
 include!("tests/clear_runtime_state.rs");
 
 include!("tests/kv_cache_provider_identity.rs");
@@ -1939,3 +1882,9 @@ include!("tests/kv_cache_provider_identity.rs");
 include!("tests/cache_retention_routes.rs");
 
 include!("tests/cache_prompt_accounting.rs");
+
+#[path = "tests_additional_tests.rs"]
+mod additional_materialized_provider_messages_share_payload_and_detach_on_edit;
+
+#[path = "tests_turn_finalization.rs"]
+mod turn_finalization;

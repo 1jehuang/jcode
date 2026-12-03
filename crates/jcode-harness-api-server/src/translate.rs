@@ -3,6 +3,7 @@
 
 mod control_replies;
 mod credentials;
+mod metadata;
 mod turn_identity;
 #[cfg(test)]
 mod turn_identity_tests;
@@ -126,6 +127,7 @@ pub struct BridgeState {
     turn_fence: turn_identity::TurnFence,
     /// Refreshed from an authoritative source-daemon Ping before each list.
     pub user_connected_sessions: std::collections::HashSet<String>,
+    pub user_connected_session_dirs: std::collections::BTreeMap<String, String>,
     pub runtime_commands_supported: bool,
     /// Set only after a safe legacy ping capability probe succeeds.
     pub session_tools_supported: bool,
@@ -260,29 +262,6 @@ struct PersistedSessionMetadata {
     updated_at_ms: Option<i64>,
     #[serde(skip)]
     last_active_at_ms: Option<i64>,
-}
-
-impl PersistedSessionMetadata {
-    fn display_title(&self) -> Option<String> {
-        self.custom_title
-            .as_deref()
-            .and_then(Self::normalized_title)
-            // Bookmarks labelled before labels doubled as titles.
-            .or_else(|| self.save_label())
-            .or_else(|| self.todo_title.as_deref().and_then(Self::normalized_title))
-            .or_else(|| self.title.as_deref().and_then(Self::normalized_title))
-    }
-
-    fn save_label(&self) -> Option<String> {
-        self.saved
-            .then(|| self.save_label.as_deref().and_then(Self::normalized_title))
-            .flatten()
-    }
-
-    fn normalized_title(title: &str) -> Option<String> {
-        let title = title.trim();
-        (!title.is_empty()).then(|| title.to_string())
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -598,6 +577,14 @@ impl BridgeState {
                     "supports_server_failover": true,
                     "supports_turn_identity": true,
                 });
+                // Mobile sockets disappear when the OS suspends the app or
+                // changes networks. The daemon must own their session lifetime.
+                // Preserve the existing desktop and unknown SDK client policy.
+                if self.client_name.as_deref().is_some_and(|name| {
+                    matches!(name.split('/').next(), Some("jcode-ios" | "jcode-android"))
+                }) {
+                    subscribe["continue_on_disconnect"] = json!(true);
+                }
                 if self.crash_on_disconnect {
                     subscribe["crash_on_disconnect"] = json!(true);
                 }
@@ -864,7 +851,11 @@ impl BridgeState {
                         parent_session_id: None,
                         agent_label: None,
                         swarm_status: None,
-                        working_dir: self.session_dirs.get(&session_id).cloned(),
+                        working_dir: self
+                            .session_dirs
+                            .get(&session_id)
+                            .or_else(|| self.user_connected_session_dirs.get(&session_id))
+                            .cloned(),
                         title: metadata
                             .get(&session_id)
                             .and_then(PersistedSessionMetadata::display_title),
@@ -1394,71 +1385,12 @@ impl BridgeState {
             ))],
         }
     }
+}
 
-    fn attachment_recovery(event: &Value) -> Option<ServerFrame> {
-        if event["messages"].as_array().is_none_or(Vec::is_empty)
-            || event["activity"]["is_processing"].as_bool() == Some(true)
-        {
-            return None;
-        }
-        let directive = &event["reload_recovery"];
-        let (continuation_message, reconnect_notice) = if let Some(message) =
-            directive["continuation_message"].as_str()
-        {
-            (
-                message.to_string(),
-                directive["reconnect_notice"].as_str().map(str::to_string),
-            )
-        } else if event["was_interrupted"].as_bool() == Some(true) {
-            // Compatibility with daemons predating reload_recovery. Keep in
-            // sync with ReloadContext::interrupted_session_continuation_message.
-            ("Your session was interrupted by a server reload while a tool was running. The tool was aborted and results may be incomplete. Continue exactly where you left off and do not ask the user what to do next.".to_string(), None)
-        } else {
-            return None;
-        };
-        if continuation_message.trim().is_empty() {
-            return None;
-        }
-        Some(ServerFrame::event(ApiEvent::SessionRecovery {
-            session_id: event["session_id"].as_str()?.to_string(),
-            continuation_message,
-            reconnect_notice,
-        }))
-    }
+#[path = "translate_attachment_frames.rs"]
+mod attachment_frames;
 
-    fn applet_frame(session_id: &str, snapshot: &Value) -> Option<ServerFrame> {
-        if session_id.is_empty() {
-            return None;
-        }
-        // Missing means empty; malformed must not clear a valid snapshot.
-        let snapshot = if snapshot.is_null() {
-            jcode_harness_api::jcode_applet_types::AgentApplets::default()
-        } else {
-            serde_json::from_value(snapshot.clone()).ok()?
-        };
-        Some(ServerFrame::event(ApiEvent::AppletState {
-            session_id: session_id.to_string(),
-            snapshot,
-        }))
-    }
-
-    fn side_panel_frame(session_id: &str, snapshot: &Value) -> Option<ServerFrame> {
-        if session_id.is_empty() {
-            return None;
-        }
-        // Missing history state means empty: native history omits empty panels.
-        // Malformed snapshots must not clear a previously valid document.
-        let snapshot = if snapshot.is_null() {
-            jcode_harness_api::SidePanelSnapshot::default()
-        } else {
-            serde_json::from_value(snapshot.clone()).ok()?
-        };
-        Some(ServerFrame::event(ApiEvent::SidePanelState {
-            session_id: session_id.to_string(),
-            snapshot,
-        }))
-    }
-
+impl BridgeState {
     fn text_message_id(&mut self) -> String {
         if let Some(id) = &self.text_message_id {
             return id.clone();
@@ -2307,6 +2239,7 @@ impl BridgeState {
                                     .unwrap_or(None),
                                 role: m["role"].as_str().unwrap_or("").to_string(),
                                 content: m["content"].as_str().unwrap_or("").to_string(),
+                                tool: Self::history_tool(m),
                             })
                             .collect()
                     })
@@ -2433,8 +2366,15 @@ impl BridgeState {
                 // none (e.g. `none` normalised away), which is also a change.
                 let changed = event["error"].as_str().is_none() && {
                     let effort = event["effort"].as_str().map(str::to_string);
-                    let moved = self.current_effort != effort;
+                    let model = event["model"].as_str().map(str::to_string);
+                    let moved = self.current_effort != effort
+                        || model
+                            .as_ref()
+                            .is_some_and(|m| self.current_model.as_ref() != Some(m));
                     self.current_effort = effort;
+                    if let Some(model) = model {
+                        self.current_model = Some(model);
+                    }
                     moved
                 };
                 // A successful change is also broadcast as identity, mirroring
@@ -3466,6 +3406,7 @@ impl BridgeState {
                     response_stats: None,
                     role: role.to_string(),
                     content,
+                    tool: None,
                 })
             })
             .take(limit)

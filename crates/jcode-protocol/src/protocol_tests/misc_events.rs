@@ -570,6 +570,7 @@ fn test_resume_all_result_event_roundtrip() -> Result<()> {
 fn test_message_request_roundtrip_preserves_images_and_system_reminder() -> Result<()> {
     let req = Request::Message {
         id: 88,
+        jarvis_voice: false,
         content: "inspect this".to_string(),
         images: vec![
             ("image/png".to_string(), "AAA".to_string()),
@@ -583,11 +584,13 @@ fn test_message_request_roundtrip_preserves_images_and_system_reminder() -> Resu
     let decoded = parse_request_json(&json)?;
     let Request::Message {
         id,
+        jarvis_voice: false,
         content,
         images,
         system_reminder,
         active_skill,
         no_reply,
+        ..
     } = decoded
     else {
         return Err(anyhow!("expected Message"));
@@ -678,6 +681,7 @@ fn test_native_ssh_pong_capability_is_backward_compatible() -> Result<()> {
         native_ssh_protocol: Some(1),
         capabilities: vec!["session_tools".into()],
         user_connected_session_ids: None,
+        user_connected_session_dirs: None,
     };
     let json = serde_json::to_value(&modern)?;
     assert_eq!(json["native_ssh_protocol"], 1);

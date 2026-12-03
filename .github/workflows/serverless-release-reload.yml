@@ -1,0 +1,31 @@
+name: Reload Serverless Runtime on Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to deploy (defaults to latest)"
+        required: false
+        default: "latest"
+
+jobs:
+  reload-runtime:
+    runs-on: ubuntu-latest
+    env:
+      ADMIN_TOKEN: ${{ secrets.JCODE_SERVERLESS_ADMIN_TOKEN }}
+    steps:
+      - name: Trigger event-driven serverless runtime reload
+        if: ${{ env.ADMIN_TOKEN != '' }}
+        env:
+          GATEWAY_URL: ${{ vars.JCODE_SERVERLESS_GATEWAY_URL || 'https://18.234.83.103' }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag || 'latest' }}
+        run: |
+          set -euo pipefail
+          curl -skfS -X POST \
+            -H "X-Jcode-Admin-Token: ${ADMIN_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg tag "$RELEASE_TAG" '{release_tag: $tag}')" \
+            "${GATEWAY_URL}/v1/admin/reload"
+          echo ""

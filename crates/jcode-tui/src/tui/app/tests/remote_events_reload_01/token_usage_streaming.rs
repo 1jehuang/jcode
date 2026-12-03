@@ -190,7 +190,7 @@ fn test_handle_server_event_message_end_marks_stream_as_finalizing_without_stall
 }
 
 #[test]
-fn test_remote_done_waits_for_paced_backlog_and_one_live_frame() {
+fn test_remote_done_flushes_paced_backlog_immediately() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
@@ -210,26 +210,7 @@ fn test_remote_done_waits_for_paced_backlog_and_one_live_frame() {
     );
     app.handle_server_event(crate::protocol::ServerEvent::Done { id: 42 }, &mut remote);
 
-    assert!(app.is_processing, "Done must not force-flush the backlog");
-    assert_eq!(app.deferred_stream_done_id, Some(42));
-    assert!(
-        app.display_messages
-            .iter()
-            .all(|message| { message.role != "assistant" || !message.content.contains(response) })
-    );
-
-    // The first tick drains the short backlog, but deliberately leaves the live
-    // streaming representation visible for one frame before committing it.
-    std::thread::sleep(Duration::from_millis(60));
-    rt.block_on(crate::tui::app::remote::handle_tick(&mut app, &mut remote));
-    assert!(app.stream_buffer.is_empty());
-    assert!(app.is_processing);
-    assert_eq!(app.deferred_stream_done_id, Some(42));
-    assert_eq!(app.streaming.streaming_text, response);
-
-    // The following tick replays Done now that the preceding live frame was
-    // eligible to render, committing exactly the text that was paced out.
-    rt.block_on(crate::tui::app::remote::handle_tick(&mut app, &mut remote));
+    assert!(app.stream_buffer.is_empty(), "Done should flush remaining backlog immediately");
     assert!(!app.is_processing);
     assert_eq!(app.deferred_stream_done_id, None);
     assert!(
@@ -420,4 +401,28 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
     assert_eq!(app.streaming.streaming_total_output_tokens, 30);
     assert_eq!(app.streaming.streaming_tps_observed_output_tokens, 30);
     assert_eq!(*remote.call_output_tokens_seen(), 30);
+}
+
+#[test]
+fn test_remote_tool_exec_after_turn_step_detail_shows_running_tool() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    app.is_processing = true;
+    app.status = ProcessingStatus::Streaming;
+    use crate::protocol::ServerEvent as E;
+    for event in [
+        E::ToolStart { id: "t1".into(), name: "bg".into() },
+        E::ConnectionPhase { phase: "streaming".into() },
+        E::ToolInput { id: Some("t1".into()), delta: r#"{"action":"wait","intent":"wait deploy"}"#.into() },
+        E::MessageEnd { stop_reason: Some("tool_use".into()) },
+        E::StatusDetail { detail: crate::protocol::turn_step_detail("waiting for provider to close stream") },
+        E::TokenUsage { effective_budget: None, input: 1, output: 2, cache_read_input: None, cache_creation_input: None },
+        E::StatusDetail { detail: crate::protocol::turn_step_detail("saving response, preparing tools") },
+        E::ToolExec { id: "t1".into(), name: "bg".into() },
+    ] {
+        app.handle_server_event(event, &mut remote);
+    }
+    assert!(matches!(app.status, ProcessingStatus::RunningTool(_)), "{:?}", app.status);
 }

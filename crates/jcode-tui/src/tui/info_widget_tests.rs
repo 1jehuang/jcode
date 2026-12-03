@@ -3,12 +3,15 @@ use super::{
     Margins, MemoryActivity, MemoryEvent, MemoryEventKind, MemoryInfo, MemoryState, PipelineState,
     StepStatus, SwarmInfo, UsageInfo, UsageProvider, WidgetKind, calculate_placements,
     calculate_widget_height, effective_prompt_tokens, occasional_status_tip,
-    render_kv_cache_widget, render_memory_compact, render_memory_widget, render_model_widget,
-    render_usage_compact, render_usage_widget, truncate_smart,
+    render_kv_cache_widget, render_memory_compact, render_memory_widget, render_usage_compact,
+    render_usage_widget,
 };
 use crate::protocol::SwarmMemberStatus;
 use ratatui::layout::Rect;
 use std::time::{Duration, Instant};
+
+#[path = "info_widget_runtime_tests.rs"]
+mod runtime_tests;
 
 fn lines_text_concat(lines: &[ratatui::text::Line<'_>]) -> String {
     lines
@@ -70,13 +73,6 @@ fn cache_hit_ratio_uses_effective_prompt_for_split_providers() {
     // 19499 / (2449 + 19499 + 684) = 0.8616...
     let ratio = cache.hit_ratio().expect("ratio");
     assert!((ratio - 0.8616).abs() < 0.01, "ratio was {ratio}");
-}
-
-#[test]
-fn truncate_smart_handles_unicode() {
-    let s = "eagle running - keep going";
-    let out = truncate_smart(s, 15);
-    assert_eq!(out, "eagle runnin...");
 }
 
 #[test]
@@ -718,19 +714,22 @@ fn overview_requires_multiple_sections() {
     // Status-line facts (model identity) are never an overview section.
     let identity_only = InfoWidgetData {
         model: Some("gpt-test".to_string()),
+        session_name: Some("sauropod".to_string()),
+        connection_type: Some("websocket".to_string()),
         queue_mode: Some(true),
         ..Default::default()
     };
     assert!(!identity_only.has_data_for(WidgetKind::Overview));
+    assert!(!identity_only.has_data_for(WidgetKind::ModelInfo));
 
     let one_section = InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         ..Default::default()
     };
     assert!(!one_section.has_data_for(WidgetKind::Overview));
 
     let two_sections = InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         queue_mode: Some(true),
         ..Default::default()
     };
@@ -750,7 +749,7 @@ fn overview_widget_is_placed_when_space_allows() {
     }
 
     let data = InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         queue_mode: Some(true),
         ..Default::default()
     };
@@ -805,25 +804,6 @@ fn workspace_widget_has_high_priority_when_enabled() {
         placements.first().map(|p| p.kind),
         Some(WidgetKind::WorkspaceMap)
     );
-}
-
-#[test]
-fn model_widget_renders_connection_type() {
-    let data = InfoWidgetData {
-        model: Some("gpt-5.3-codex".to_string()),
-        provider_name: Some("openai".to_string()),
-        connection_type: Some("websocket".to_string()),
-        ..Default::default()
-    };
-    let text = render_model_widget(&data, Rect::new(0, 0, 40, 10))
-        .all_lines()
-        .iter()
-        .flat_map(|line| line.spans.iter())
-        .map(|span| span.content.as_ref())
-        .collect::<Vec<_>>()
-        .join("\n")
-        .to_lowercase();
-    assert!(text.contains("websocket"));
 }
 
 fn managed_member(id: &str, status: &str, role: Option<&str>) -> SwarmMemberStatus {
@@ -977,7 +957,10 @@ fn swarm_dock_shows_health_without_repeating_todo_activity() {
         !row.contains("Build the per-step"),
         "todo must stay out: {row}"
     );
-    assert!(!row.contains("..."), "single-char ellipsis: {row}");
+    assert!(
+        !row.contains("...") && !row.contains('…'),
+        "no ellipsis: {row}"
+    );
     // The compact health row still respects the available display cells.
     assert!(
         unicode_width::UnicodeWidthStr::width(row.as_str()) <= usize::from(width),
@@ -1406,7 +1389,7 @@ fn sticky_placement_clamps_width_to_current_margin() {
     }
 
     let data = InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         queue_mode: Some(true),
         ..Default::default()
     };

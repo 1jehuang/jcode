@@ -266,8 +266,7 @@ impl Session {
     /// Replace every stored inline image with a text note, after a provider
     /// deterministically rejected an image (#1712). Persisted on next save.
     pub fn strip_all_images(&mut self) -> usize {
-        let mut contents: Vec<&mut Vec<crate::message::ContentBlock>> =
-            self.messages.iter_mut().map(|m| &mut m.content).collect();
+        let mut contents: Vec<_> = self.messages.iter_mut().map(|m| &mut m.content).collect();
         let stripped = jcode_compaction_core::strip_all_images_in_contents(&mut contents);
         if stripped > 0 {
             self.mark_memory_profile_dirty();
@@ -507,7 +506,20 @@ impl Session {
             ));
             return Ok(session);
         }
-        Self::load(session_id)
+        match Self::load(session_id) {
+            Ok(session) => Ok(session),
+            Err(error) if !super::session_exists(session_id) => {
+                if let Some(session) = super::reload_handoff::load_reload_handoff(session_id)? {
+                    crate::logging::info(&format!(
+                        "[TIMING] session_load: session={session_id}, source=reload_handoff, messages={}",
+                        session.messages.len()
+                    ));
+                    return Ok(session);
+                }
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Load only the metadata needed for remote-client startup.
@@ -520,7 +532,18 @@ impl Session {
         // `from_slice` over the whole file is several times faster than
         // `from_reader` (which pulls bytes one at a time through io::Read) on
         // multi-MB sessions, and resume reads this on the first-frame path.
-        let bytes = std::fs::read(&path)?;
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(session) =
+                    super::reload_handoff::load_reload_handoff_startup_stub(session_id)?
+                {
+                    return Ok(session);
+                }
+                return Err(error.into());
+            }
+            Err(error) => return Err(error.into()),
+        };
         let stub: SessionStartupStub = serde_json::from_slice(&bytes)?;
         let mut session = Self::session_from_startup_stub(stub);
         // Metadata changes on large sessions are journaled instead of forcing
@@ -741,15 +764,13 @@ impl Session {
             // its `None` means "unknown", not "cleared". Writing it would erase
             // the owner's summary on replay, and the next resume or split would
             // see the full uncompacted transcript and emergency-compact it.
-            if self.persist_state.transcript_stripped {
-                entry_meta.compaction = None;
-                entry_meta.compaction_unchanged = true;
-            } else if entry_meta.compaction.is_some()
-                && self
-                    .persist_state
-                    .last_meta
-                    .as_ref()
-                    .is_some_and(|prev| prev.compaction == entry_meta.compaction)
+            if self.persist_state.transcript_stripped
+                || (entry_meta.compaction.is_some()
+                    && self
+                        .persist_state
+                        .last_meta
+                        .as_ref()
+                        .is_some_and(|prev| prev.compaction == entry_meta.compaction))
             {
                 entry_meta.compaction = None;
                 entry_meta.compaction_unchanged = true;
@@ -877,6 +898,8 @@ impl Session {
             fields.push(("error", crate::util::format_error_chain(error)));
             crate::logging::event_warn("SESSION_PERSISTENCE", fields);
         } else {
+            super::reload_handoff::remove_reload_handoff(&self.id);
+            crate::mobile_sync::notify_session_persisted(&self.id);
             if let Err(error) = crate::recent_session_index::upsert_session(self) {
                 crate::logging::warn(&format!(
                     "Failed to update recent-session metadata for {}: {error}",
