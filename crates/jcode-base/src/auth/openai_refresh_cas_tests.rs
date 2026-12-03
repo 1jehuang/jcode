@@ -109,6 +109,29 @@ async fn delayed_refresh_rejects_same_label_replacement_without_writing() {
 }
 
 #[tokio::test]
+async fn delayed_refresh_rejects_replaced_record_with_identical_grant() {
+    let _lock = crate::storage::lock_test_env();
+    let _home = TestHome::new();
+    let label = codex::upsert_account(login("work", "original", "original-refresh")).unwrap();
+    let (release, task) = delayed_refresh(label.clone()).await;
+    codex::remove_account(&label).unwrap();
+    codex::upsert_account(login(&label, "original", "original-refresh")).unwrap();
+    let path = crate::storage::jcode_dir()
+        .unwrap()
+        .join("openai-auth.json");
+    let before = std::fs::read(&path).unwrap();
+    release.send(()).unwrap();
+    assert!(
+        task.await
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("record was replaced")
+    );
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[tokio::test]
 async fn delayed_refresh_follows_external_rename_not_reused_label() {
     let _lock = crate::storage::lock_test_env();
     let _home = TestHome::new();

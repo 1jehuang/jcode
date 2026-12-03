@@ -62,7 +62,9 @@ const ACCOUNT_LABEL_PREFIX: &str = "openai";
 
 #[path = "codex_refresh_cas.rs"]
 mod refresh_cas;
-pub(super) use refresh_cas::{capture_refresh_account, commit_refresh_account};
+pub(super) use refresh_cas::{
+    capture_refresh_account, capture_refresh_pin, commit_refresh_account,
+};
 
 /// Set the runtime override for the active account label.
 /// This allows `/account switch <label>` to take effect without rewriting the file.

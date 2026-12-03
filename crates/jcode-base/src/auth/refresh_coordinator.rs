@@ -26,6 +26,24 @@ fn lock_for(key: &str) -> Arc<tokio::sync::Mutex<()>> {
         .clone()
 }
 
+/// A saved login keeps its flight across renames, but not replacement or another home.
+pub(crate) fn saved_account_key(
+    provider: &str,
+    pin: &jcode_provider_core::AccountPin,
+) -> anyhow::Result<String> {
+    use anyhow::Context;
+    use sha2::{Digest, Sha256};
+    let record = pin
+        .record_id
+        .as_deref()
+        .context("Saved refresh requires a record ID")?;
+    let home = std::fs::canonicalize(crate::storage::jcode_dir()?)?;
+    Ok(format!(
+        "{provider}:saved:{:x}:{record}",
+        Sha256::digest(home.as_os_str().as_encoded_bytes())
+    ))
+}
+
 /// Expiry check shared by refresh freshness probes: a token is considered
 /// usable when it has at least this many milliseconds of validity left.
 pub const FRESHNESS_MARGIN_MS: i64 = 60_000;

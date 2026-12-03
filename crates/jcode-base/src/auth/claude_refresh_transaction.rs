@@ -1,5 +1,16 @@
 use super::*;
 
+pub(super) async fn refresh_claude_pin_tokens_with(
+    refresh_token: &str,
+    pin: &jcode_provider_core::AccountPin,
+    request: impl std::future::Future<Output = Result<OAuthTokens>>,
+) -> Result<OAuthTokens> {
+    let (label, expected) = claude_auth::capture_refresh_pin(pin, refresh_token)?;
+    let tokens = request.await?;
+    claude_auth::commit_captured_refresh(&label, Some(&expected), refresh_token, &tokens)?;
+    Ok(tokens)
+}
+
 pub(super) async fn refresh_claude_tokens_with(
     refresh_token: &str,
     label: &str,
@@ -9,6 +20,119 @@ pub(super) async fn refresh_claude_tokens_with(
     let tokens = request.await?;
     claude_auth::commit_captured_refresh(label, expected.as_ref(), refresh_token, &tokens)?;
     Ok(tokens)
+}
+
+pub(super) async fn refresh_selected_with<F, Fut>(
+    refresh_token: &str,
+    request: F,
+) -> Result<OAuthTokens>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<OAuthTokens>>,
+{
+    if crate::auth::claude_cli_completion::validation_credentials()?.is_some() {
+        return refresh_claude_tokens_for_account_with(refresh_token, "", request).await;
+    }
+    let (selected, source) = claude_auth::load_credentials_with_source()?;
+    anyhow::ensure!(
+        !refresh_token.is_empty() && selected.refresh_token == refresh_token,
+        "Claude login changed before token refresh; retry with the current login"
+    );
+    match source {
+        claude_auth::ClaudeRefreshSource::External(source) => {
+            refresh_external_with(refresh_token, &source, request).await
+        }
+        claude_auth::ClaudeRefreshSource::Account(pin) => {
+            source_refresh::refresh_claude_pin_with(
+                Some(pin.clone()),
+                pin.label,
+                refresh_token.to_owned(),
+                request,
+            )
+            .await
+        }
+    }
+}
+
+pub(super) async fn refresh_external_with<F, Fut>(
+    refresh_token: &str,
+    source: &claude_auth::ExternalClaudeRefreshSource,
+    request: F,
+) -> Result<OAuthTokens>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<OAuthTokens>>,
+{
+    crate::auth::refresh_coordinator::single_flight(
+        source.flight_key(),
+        || None,
+        |_| false,
+        |_| async move {
+            // Consent/source validation is fallible and must run after taking the flight lock.
+            let current = source.reload()?;
+            anyhow::ensure!(
+                !current.refresh_token.is_empty(),
+                "No refresh token available for approved Claude source"
+            );
+            anyhow::ensure!(
+                current.refresh_token == refresh_token || !source.is_original_generation(&current),
+                "Claude external rotation changed; retry with the current login"
+            );
+            if current.refresh_token != refresh_token
+                && crate::auth::refresh_coordinator::expiry_is_fresh(current.expires_at)
+            {
+                return Ok(OAuthTokens {
+                    access_token: current.access_token,
+                    refresh_token: current.refresh_token,
+                    expires_at: current.expires_at,
+                    id_token: None,
+                    scopes: current.scopes,
+                });
+            }
+            let result = async {
+                crate::auth::refresh_state::ensure_refresh_allowed(
+                    "claude",
+                    &current.refresh_token,
+                    "Run `/login claude` to sign in again.",
+                )?;
+                let tokens = request(current.refresh_token.clone())
+                    .await
+                    .map_err(|error| {
+                        let mut message = format!("{error:#}");
+                        for secret in [&current.access_token, &current.refresh_token] {
+                            if !secret.is_empty() {
+                                message = message.replace(secret.as_str(), "[redacted]");
+                            }
+                        }
+                        anyhow::anyhow!(message)
+                    })?;
+                source.commit(&current, &tokens)?;
+                Ok(tokens)
+            }
+            .await;
+            crate::auth::refresh_state::record_refresh_outcome(
+                "claude",
+                &current.refresh_token,
+                &result,
+            );
+            result
+        },
+    )
+    .await
+}
+
+pub(super) async fn refresh_claude_tokens_for_account_with<F, Fut>(
+    refresh_token: &str,
+    label: &str,
+    request: F,
+) -> Result<OAuthTokens>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<OAuthTokens>>,
+{
+    let label = crate::auth::claude_cli_completion::validation_refresh_label()?
+        .unwrap_or_else(|| label.to_owned());
+    source_refresh::refresh_claude_account_with(refresh_token.to_owned(), label, request).await
 }
 
 #[cfg(test)]
