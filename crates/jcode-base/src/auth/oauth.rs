@@ -813,11 +813,48 @@ async fn request_claude_token_refresh(refresh_token: &str) -> Result<OAuthTokens
     Ok(oauth_tokens)
 }
 
-/// Refresh Claude OAuth tokens for the active (or primary) stored account.
+/// Refresh the currently selected Claude login without changing its credential source.
 pub async fn refresh_claude_tokens(refresh_token: &str) -> Result<OAuthTokens> {
-    let label =
-        claude_auth::active_account_label().unwrap_or_else(claude_auth::primary_account_label);
-    refresh_claude_tokens_for_account(refresh_token, &label).await
+    let observed = refresh_token.to_owned();
+    run_refresh_transaction(Box::pin(async move {
+        claude_refresh_cas::refresh_selected_with(&observed, |token| async move {
+            request_claude_token_refresh(&token).await
+        })
+        .await
+    }))
+    .await
+}
+
+/// Refresh only the saved account or approved external source captured at load time.
+pub async fn refresh_claude_tokens_from_source(
+    refresh_token: &str,
+    source: &claude_auth::ClaudeRefreshSource,
+) -> Result<OAuthTokens> {
+    if crate::auth::claude_cli_completion::validation_credentials()?.is_some() {
+        return refresh_claude_tokens_for_account(refresh_token, "").await;
+    }
+    let observed = refresh_token.to_owned();
+    let source = source.clone();
+    run_refresh_transaction(Box::pin(async move {
+        match source {
+            claude_auth::ClaudeRefreshSource::External(source) => {
+                claude_refresh_cas::refresh_external_with(&observed, &source, |token| async move {
+                    request_claude_token_refresh(&token).await
+                })
+                .await
+            }
+            claude_auth::ClaudeRefreshSource::Account(pin) => {
+                source_refresh::refresh_claude_pin_with(
+                    Some(pin.clone()),
+                    pin.label,
+                    observed,
+                    |token| async move { request_claude_token_refresh(&token).await },
+                )
+                .await
+            }
+        }
+    }))
+    .await
 }
 
 /// Refresh Claude OAuth tokens for a specific account.
@@ -829,11 +866,16 @@ pub async fn refresh_claude_tokens_for_account(
     refresh_token: &str,
     label: &str,
 ) -> Result<OAuthTokens> {
-    run_refresh_transaction(Box::pin(source_refresh::refresh_claude_account_with(
-        refresh_token.to_owned(),
-        label.to_owned(),
-        |refresh| async move { request_claude_token_refresh(&refresh).await },
-    )))
+    let observed = refresh_token.to_owned();
+    let label = label.to_owned();
+    run_refresh_transaction(Box::pin(async move {
+        claude_refresh_cas::refresh_claude_tokens_for_account_with(
+            &observed,
+            &label,
+            |refresh| async move { request_claude_token_refresh(&refresh).await },
+        )
+        .await
+    }))
     .await
 }
 

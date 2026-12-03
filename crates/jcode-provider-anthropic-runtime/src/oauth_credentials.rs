@@ -4,8 +4,22 @@ pub(super) async fn resolve_oauth_access_token(
     credentials: &Arc<RwLock<Option<CachedCredentials>>>,
     account_label: &Option<jcode_provider_core::AccountPin>,
 ) -> Result<(String, bool)> {
+    resolve_oauth_access_token_with_refresh(credentials, account_label, |token, source| async move {
+        oauth::refresh_claude_tokens_from_source(&token, &source).await
+    }).await
+}
+
+pub(super) async fn resolve_oauth_access_token_with_refresh<F, Fut>(
+    credentials: &Arc<RwLock<Option<CachedCredentials>>>,
+    account_label: &Option<jcode_provider_core::AccountPin>,
+    refresh: F,
+) -> Result<(String, bool)>
+where
+    F: FnOnce(String, auth::claude::ClaudeRefreshSource) -> Fut,
+    Fut: std::future::Future<Output = Result<oauth::OAuthTokens>>,
+{
     let cached = credentials.read().await;
-    let (fresh_creds, refresh_label) = load_scoped_claude_credentials(account_label)?;
+    let (fresh_creds, refresh_source) = load_scoped_claude_credentials(account_label)?;
     ensure_inference_scope(&fresh_creds)?;
     let source = (
         fresh_creds.access_token.clone(),
@@ -17,6 +31,10 @@ pub(super) async fn resolve_oauth_access_token(
             return Ok((creds.access_token.clone(), true));
         }
     }
+    let refresh_source = match cached.as_ref().filter(|cached| cached.source == source) {
+        Some(cached) => cached.refresh_source.clone(),
+        None => refresh_source,
+    };
     drop(cached);
 
     let now = chrono::Utc::now().timestamp_millis();
@@ -42,9 +60,7 @@ pub(super) async fn resolve_oauth_access_token(
     {
         jcode_base::logging::info("OAuth token expired or expiring soon, attempting refresh...");
 
-        match oauth::refresh_claude_tokens_for_account(&fresh_creds.refresh_token, &refresh_label)
-            .await
-        {
+        match refresh(fresh_creds.refresh_token.clone(), refresh_source).await {
             Ok(refreshed) => {
                 jcode_base::logging::info("OAuth token refreshed successfully");
                 return Ok((
@@ -76,7 +92,7 @@ pub(super) async fn resolve_oauth_access_token(
 
     // A competing request may have held the cache lock while the login changed.
     let mut cached = credentials.write().await;
-    let (current, _) = load_scoped_claude_credentials(account_label)?;
+    let (current, refresh_source) = load_scoped_claude_credentials(account_label)?;
     ensure_inference_scope(&current)?;
     anyhow::ensure!(
         current.expires_at > chrono::Utc::now().timestamp_millis(),
@@ -87,6 +103,7 @@ pub(super) async fn resolve_oauth_access_token(
         refresh_token: current.refresh_token.clone(),
         expires_at: current.expires_at,
         source: (current.access_token.clone(), current.refresh_token),
+        refresh_source,
     });
     Ok((current.access_token, true))
 }
@@ -95,12 +112,58 @@ pub(super) async fn force_refresh_oauth_token(
     credentials: Arc<RwLock<Option<CachedCredentials>>>,
     account_label: &Option<jcode_provider_core::AccountPin>,
 ) -> Result<String> {
+    force_refresh_oauth_token_with_refresh(credentials, account_label, |token, source| async move {
+        oauth::refresh_claude_tokens_from_source(&token, &source).await
+    })
+    .await
+}
+
+pub(super) async fn force_refresh_oauth_token_with_refresh<F, Fut>(
+    credentials: Arc<RwLock<Option<CachedCredentials>>>,
+    account_label: &Option<jcode_provider_core::AccountPin>,
+    refresh: F,
+) -> Result<String>
+where
+    F: FnOnce(String, auth::claude::ClaudeRefreshSource) -> Fut,
+    Fut: std::future::Future<Output = Result<oauth::OAuthTokens>>,
+{
+    // An external request keeps its original source proof across a 401; a saved label is unrelated.
+    let cached_external = credentials
+        .read()
+        .await
+        .as_ref()
+        .filter(|cached| {
+            account_label.is_none()
+                && matches!(
+                    cached.refresh_source,
+                    auth::claude::ClaudeRefreshSource::External(_)
+                )
+        })
+        .cloned();
+    if let Some(cached) = cached_external {
+        anyhow::ensure!(
+            !cached.refresh_token.is_empty(),
+            "No refresh token available in Claude credentials"
+        );
+        let refreshed = refresh(cached.refresh_token.clone(), cached.refresh_source.clone())
+            .await
+            .context("OAuth refresh endpoint rejected the refresh token")?;
+        let token = refreshed.access_token.clone();
+        *credentials.write().await = Some(CachedCredentials {
+            access_token: refreshed.access_token,
+            refresh_token: refreshed.refresh_token,
+            expires_at: refreshed.expires_at,
+            source: cached.source,
+            refresh_source: cached.refresh_source,
+        });
+        return Ok(token);
+    }
     // Always start from the stored credential: after a relogin or account
     // switch the cache still holds the previous account's refresh token, and
     // refreshing that would mint a token for the wrong account.
-    let (loaded, refresh_label, source) = {
+    let (loaded, refresh_source, source) = {
         let mut cached = credentials.write().await;
-        let (loaded, refresh_label) = load_scoped_claude_credentials(account_label)
+        let (loaded, refresh_source) = load_scoped_claude_credentials(account_label)
             .context("Failed to load Claude credentials for forced refresh")?;
         ensure_inference_scope(&loaded)?;
         let source = (loaded.access_token.clone(), loaded.refresh_token.clone());
@@ -117,10 +180,11 @@ pub(super) async fn force_refresh_oauth_token(
                 refresh_token: loaded.refresh_token.clone(),
                 expires_at: loaded.expires_at,
                 source,
+                refresh_source,
             });
             return Ok(loaded.access_token);
         }
-        (loaded, refresh_label, source)
+        (loaded, refresh_source, source)
     };
     // A token we refreshed ourselves (e.g. from an external source that is not
     // rewritten on refresh) rotates the refresh token, so prefer the cached one
@@ -141,16 +205,15 @@ pub(super) async fn force_refresh_oauth_token(
         None => loaded.refresh_token,
     };
 
-    let refreshed =
-        match oauth::refresh_claude_tokens_for_account(&refresh_token, &refresh_label).await {
-            Ok(refreshed) => refreshed,
-            Err(err) => {
-                if let Some(current) = replacement_after_refresh_failure(account_label, &source)? {
-                    return Ok(current);
-                }
-                anyhow::bail!("OAuth refresh endpoint rejected the refresh token: {err:#}");
+    let refreshed = match refresh(refresh_token, refresh_source).await {
+        Ok(refreshed) => refreshed,
+        Err(err) => {
+            if let Some(current) = replacement_after_refresh_failure(account_label, &source)? {
+                return Ok(current);
             }
-        };
+            anyhow::bail!("OAuth refresh endpoint rejected the refresh token: {err:#}");
+        }
+    };
 
     commit_claude_refresh(&credentials, account_label, source, refreshed).await
 }
@@ -158,14 +221,18 @@ pub(super) async fn force_refresh_oauth_token(
 /// Explicit bindings fail closed when removed; an unbound runtime follows default resolution.
 fn load_scoped_claude_credentials(
     account_label: &Option<jcode_provider_core::AccountPin>,
-) -> Result<(auth::claude::ClaudeCredentials, String)> {
+) -> Result<(
+    auth::claude::ClaudeCredentials,
+    auth::claude::ClaudeRefreshSource,
+)> {
     if let Some(pin) = account_label {
-        return auth::account_pins::load_claude(pin);
+        let (credentials, _) = auth::account_pins::load_claude(pin)?;
+        return Ok((
+            credentials,
+            auth::claude::ClaudeRefreshSource::Account(pin.clone()),
+        ));
     }
-    let credentials = auth::claude::load_credentials()?;
-    let refresh_label =
-        auth::claude::active_account_label().unwrap_or_else(auth::claude::primary_account_label);
-    Ok((credentials, refresh_label))
+    auth::claude::load_credentials_with_source()
 }
 
 /// Write a finished Claude refresh into the session cache and return the
@@ -184,7 +251,7 @@ async fn commit_claude_refresh(
     refreshed: oauth::OAuthTokens,
 ) -> Result<String> {
     let mut cached = credentials.write().await;
-    let (stored, _) = load_scoped_claude_credentials(account_label)?;
+    let (stored, refresh_source) = load_scoped_claude_credentials(account_label)?;
     ensure_inference_scope(&stored)?;
     let stored_source = (stored.access_token.clone(), stored.refresh_token.clone());
     let persisted_refresh = stored.access_token == refreshed.access_token
@@ -202,6 +269,7 @@ async fn commit_claude_refresh(
         access_token: refreshed.access_token.clone(),
         refresh_token: refreshed.refresh_token,
         expires_at: refreshed.expires_at,
+        refresh_source,
         source: if persisted_refresh {
             stored_source
         } else {

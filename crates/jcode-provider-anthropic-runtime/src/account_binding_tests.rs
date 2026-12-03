@@ -285,3 +285,6 @@ fn completed_login_verification_uses_selected_grant_and_preserves_failed_runtime
             .is_err()
     );
 }
+
+#[path = "external_source_tests.rs"]
+mod external_source;

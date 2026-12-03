@@ -484,3 +484,9 @@ async fn claude_refresh_cas_all_generic_external_sources_observe_approval_and_to
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[path = "claude_external_refresh_tests.rs"]
+mod external_source;
+
+#[path = "claude_validation_refresh_tests.rs"]
+mod validation_refresh;

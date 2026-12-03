@@ -8,6 +8,88 @@ use std::{
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+#[tokio::test]
+async fn saved_claude_capture_follows_rename_and_rejects_replaced_uuid_before_exchange() {
+    for replace in [false, true] {
+        let _home = crate::auth::account_pins::tests::TestHome::new();
+        let label = seed("claude", "work", "original");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let result =
+            refresh_claude_source_with("original".into(), "original-refresh".into(), |_| {
+                if replace {
+                    claude_auth::remove_account(&label).unwrap();
+                    seed("claude", &label, "original");
+                } else {
+                    claude_auth::rename_account(&label, "claude-renamed").unwrap();
+                    seed("claude", &label, "replacement");
+                }
+                async {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(rotated())
+                }
+            })
+            .await;
+        assert_eq!(calls.load(Ordering::SeqCst), usize::from(!replace));
+        if replace {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.unwrap().access_token, "rotated");
+            assert_eq!(
+                claude_auth::load_credentials_for_account("claude-renamed")
+                    .unwrap()
+                    .access_token,
+                "rotated"
+            );
+            assert_eq!(
+                claude_auth::load_credentials_for_account(&label)
+                    .unwrap()
+                    .access_token,
+                "replacement"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn saved_openai_capture_follows_rename_and_rejects_replaced_uuid_before_exchange() {
+    for replace in [false, true] {
+        let _home = crate::auth::account_pins::tests::TestHome::new();
+        let label = seed("openai", "work", "original");
+        let pin = crate::auth::account_pins::openai_pin(&label).unwrap();
+        if replace {
+            crate::auth::codex::remove_account(&label).unwrap();
+            seed("openai", &label, "original");
+        } else {
+            crate::auth::codex::rename_account(&label, "openai-renamed").unwrap();
+            seed("openai", &label, "replacement");
+        }
+        let calls = std::cell::Cell::new(0);
+        let result = openai_refresh_cas::refresh_openai_pin_with("original-refresh", &pin, async {
+            calls.set(calls.get() + 1);
+            Ok(rotated())
+        })
+        .await;
+        assert_eq!(calls.get(), usize::from(!replace));
+        if replace {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.unwrap().access_token, "rotated");
+            assert_eq!(
+                crate::auth::codex::load_credentials_for_account("openai-renamed")
+                    .unwrap()
+                    .access_token,
+                "rotated"
+            );
+            assert_eq!(
+                crate::auth::codex::load_credentials_for_account(&label)
+                    .unwrap()
+                    .access_token,
+                "replacement"
+            );
+        }
+    }
+}
+
 fn seed(provider: &str, label: &str, token: &str) -> String {
     if provider == "claude" {
         claude_auth::upsert_account(claude_account(label, token)).unwrap()

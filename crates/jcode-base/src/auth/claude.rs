@@ -57,6 +57,21 @@ pub struct ClaudeCredentials {
     pub subscription_type: Option<String>,
 }
 
+#[derive(Clone)]
+pub enum ClaudeRefreshSource {
+    Account(jcode_provider_core::AccountPin),
+    External(ExternalClaudeRefreshSource),
+}
+
+impl ClaudeRefreshSource {
+    pub fn account_label(&self) -> Option<&str> {
+        match self {
+            Self::Account(pin) => Some(&pin.label),
+            Self::External(_) => None,
+        }
+    }
+}
+
 /// Represents a named Anthropic OAuth account stored in jcode's auth.json.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnthropicAccount {
@@ -103,7 +118,17 @@ const ACCOUNT_LABEL_PREFIX: &str = "claude";
 
 #[path = "claude_refresh_cas.rs"]
 mod refresh_cas;
-pub(in crate::auth) use refresh_cas::{capture_refresh_account, commit_captured_refresh};
+pub(in crate::auth) use refresh_cas::{
+    capture_refresh_account, capture_refresh_pin, commit_captured_refresh,
+};
+#[path = "claude_external_refresh.rs"]
+mod external_refresh;
+pub use external_refresh::ExternalClaudeRefreshSource;
+#[path = "claude_credential_source.rs"]
+mod credential_source;
+pub use credential_source::{
+    load_credentials, load_credentials_with_source, load_credentials_with_staged_native,
+};
 
 /// Set the runtime override for the active account label.
 /// This allows `/account switch <label>` to take effect without rewriting the file.
@@ -649,113 +674,6 @@ pub fn account_identity(account: &AnthropicAccount) -> Option<String> {
     crate::auth::account_store::account_identity(account.email.as_deref(), None, &account.refresh)
 }
 
-/// Load credentials for the active Anthropic account.
-/// Falls through Claude Code -> jcode accounts -> OpenCode, preferring non-expired tokens.
-pub fn load_credentials() -> Result<ClaudeCredentials> {
-    load_credentials_with_candidate(None)
-}
-
-/// Validate source precedence without importing or trusting a native snapshot.
-pub fn load_credentials_with_staged_native(
-    credentials: &ClaudeCredentials,
-) -> Result<ClaudeCredentials> {
-    load_credentials_with_candidate(Some(credentials))
-}
-
-fn load_credentials_with_candidate(
-    staged_native: Option<&ClaudeCredentials>,
-) -> Result<ClaudeCredentials> {
-    let now_ms = chrono::Utc::now().timestamp_millis();
-
-    let mut expired_candidates: Vec<(&str, ClaudeCredentials)> = Vec::new();
-
-    if claude_code_path()
-        .ok()
-        .map(|path| {
-            // Hot path: this runs per credential probe (route pricing, auth
-            // status, subscription checks). Use the process-cached config
-            // snapshot instead of re-parsing config.toml on every call.
-            crate::config::Config::external_auth_source_allowed_for_path_cached(
-                CLAUDE_CODE_AUTH_SOURCE_ID,
-                &path,
-            )
-        })
-        .unwrap_or(false)
-        && let Ok(creds) = load_claude_code_credentials()
-    {
-        if creds.expires_at > now_ms {
-            return Ok(creds);
-        }
-        expired_candidates.push(("claude", creds));
-    }
-
-    // Claude Code's `CLAUDE_CODE_OAUTH_TOKEN` env var. Reading the env var is
-    // cheap and never prompts, so it is consulted live on the hot path (after
-    // the user has approved importing Claude Code native credentials). The
-    // macOS Keychain is NOT read here: it can trigger an interactive unlock
-    // prompt, so it is read once at import time and copied into jcode's own
-    // auth.json (see `import_native_credentials_into_account`).
-    if (staged_native.is_some() || native_source_allowed())
-        && let Some(creds) = load_claude_code_env_credentials()
-    {
-        if creds.expires_at > now_ms {
-            return Ok(creds);
-        }
-        expired_candidates.push(("claude-native", creds));
-    }
-
-    let jcode_credentials = match staged_native {
-        Some(credentials) => Ok(credentials.clone()),
-        None => load_jcode_credentials(),
-    };
-    if let Ok(creds) = jcode_credentials {
-        if creds.expires_at > now_ms {
-            return Ok(creds);
-        }
-        expired_candidates.push(("jcode", creds));
-    }
-
-    if opencode_path()
-        .ok()
-        .map(|path| {
-            crate::config::Config::external_auth_source_allowed_for_path_cached(
-                OPENCODE_AUTH_SOURCE_ID,
-                &path,
-            ) || crate::config::Config::external_auth_source_allowed_for_path_cached(
-                crate::auth::external::OPENCODE_AUTH_JSON_SOURCE_ID,
-                &path,
-            )
-        })
-        .unwrap_or(false)
-        && let Ok(creds) = load_opencode_credentials()
-    {
-        if creds.expires_at > now_ms {
-            return Ok(creds);
-        }
-        expired_candidates.push(("opencode", creds));
-    }
-
-    if let Some(tokens) = crate::auth::external::load_anthropic_oauth_tokens() {
-        let creds = ClaudeCredentials {
-            access_token: tokens.access_token,
-            refresh_token: tokens.refresh_token,
-            expires_at: tokens.expires_at,
-            scopes: Vec::new(),
-            subscription_type: Some("max".to_string()),
-        };
-        if creds.expires_at > now_ms {
-            return Ok(creds);
-        }
-        expired_candidates.push(("external", creds));
-    }
-
-    if let Some((_source, creds)) = expired_candidates.into_iter().next() {
-        return Ok(creds);
-    }
-
-    anyhow::bail!("No Claude OAuth credentials found (checked Claude Code, jcode, external auth)")
-}
-
 /// Load credentials for a specific jcode account by label.
 pub fn load_credentials_for_account(label: &str) -> Result<ClaudeCredentials> {
     let auth = load_auth_file()?;
@@ -771,36 +689,6 @@ pub fn load_credentials_for_account(label: &str) -> Result<ClaudeCredentials> {
         expires_at: account.expires,
         scopes: account.scopes.clone(),
         subscription_type: account.subscription_type.clone(),
-    })
-}
-
-/// Load credentials from the active jcode account (multi-account aware).
-fn load_jcode_credentials() -> Result<ClaudeCredentials> {
-    let auth = load_auth_file()?;
-    if auth.anthropic_accounts.is_empty() {
-        anyhow::bail!("No anthropic accounts configured in jcode auth.json");
-    }
-
-    let active_label = get_active_account_override()
-        .or(auth.active_anthropic_account)
-        .unwrap_or_else(primary_account_label);
-
-    let account = auth
-        .anthropic_accounts
-        .iter()
-        .find(|a| a.label == active_label)
-        .or_else(|| auth.anthropic_accounts.first())
-        .context("No anthropic accounts in jcode auth.json")?;
-
-    Ok(ClaudeCredentials {
-        access_token: account.access.clone(),
-        refresh_token: account.refresh.clone(),
-        expires_at: account.expires,
-        scopes: account.scopes.clone(),
-        subscription_type: account
-            .subscription_type
-            .clone()
-            .or_else(|| Some("max".to_string())),
     })
 }
 
@@ -1112,7 +1000,10 @@ pub fn load_opencode_credentials() -> Result<ClaudeCredentials> {
             subscription_type: Some("max".to_string()),
         })
         .or_else(|| {
-            crate::auth::external::load_anthropic_oauth_tokens().map(|tokens| ClaudeCredentials {
+            crate::auth::external::load_anthropic_oauth_tokens_from_source(
+                crate::auth::external::ExternalAuthSource::OpenCode,
+            )
+            .map(|tokens| ClaudeCredentials {
                 access_token: tokens.access_token,
                 refresh_token: tokens.refresh_token,
                 expires_at: tokens.expires_at,

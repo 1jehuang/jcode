@@ -1,5 +1,20 @@
 use super::*;
 
+pub(in crate::auth) fn capture_refresh_pin(
+    pin: &jcode_provider_core::AccountPin,
+    refresh_token: &str,
+) -> Result<(String, AnthropicAccount)> {
+    let _lock = crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
+    let label = crate::auth::account_pins::resolve_claude(pin)?;
+    let expected = capture_refresh_account(&label, refresh_token)?
+        .context("Saved Claude refresh record is unavailable")?;
+    anyhow::ensure!(
+        expected.record_id == pin.record_id,
+        "Saved Claude refresh record was replaced before exchange"
+    );
+    Ok((label, expected))
+}
+
 /// `None` means no login is saved under `label` and an approved external
 /// source still holds the token, so it may refresh.
 /// A saved login removed while its refresh was pending is rejected instead.

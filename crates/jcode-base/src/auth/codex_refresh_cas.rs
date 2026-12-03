@@ -13,6 +13,20 @@ pub(in crate::auth) struct RefreshAccount {
     email: Option<String>,
 }
 
+pub(in crate::auth) fn capture_refresh_pin(
+    pin: &jcode_provider_core::AccountPin,
+    refresh_token: &str,
+) -> Result<RefreshAccount> {
+    let _lock = lock_auth_file()?;
+    let label = crate::auth::account_pins::resolve_openai(pin)?;
+    let expected = capture_refresh_account(&label, refresh_token)?;
+    anyhow::ensure!(
+        expected.record_id == pin.record_id,
+        "Saved OpenAI refresh record was replaced before exchange"
+    );
+    Ok(expected)
+}
+
 pub(in crate::auth) fn capture_refresh_account(
     label: &str,
     refresh_token: &str,
