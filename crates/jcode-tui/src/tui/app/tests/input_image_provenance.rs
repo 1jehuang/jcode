@@ -381,6 +381,47 @@ fn image_provenance_cut_clears_full_draft_and_undo_restores_it() {
 }
 
 #[test]
+fn provenance_review_enter_inside_command_keeps_suffix_and_owned_image() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for remote_input in [false, true] {
+        for selected in ["/commit", "/commit-push"] {
+            let mut app = create_test_app();
+            app.is_processing = true;
+            app.queue_mode = true;
+            let prompt = "界🦀 /commit-push suffix [image 1] ";
+            super::input::insert_input_text(&mut app, prompt);
+            provenance_attach_image(&mut app);
+            app.cursor_pos = "界🦀 /commit".len();
+            app.command_suggestion_selected = app
+                .command_suggestions()
+                .iter()
+                .position(|(command, _)| command == selected)
+                .unwrap();
+
+            if remote_input {
+                app.is_remote = true;
+                app.runtime_mode = super::AppRuntimeMode::RemoteClient;
+                let mut remote = crate::tui::backend::RemoteConnection::dummy();
+                remote.mark_history_loaded();
+                rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::NONE, &mut remote))
+                    .unwrap();
+            } else {
+                app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            }
+
+            assert!(app.input.is_empty());
+            assert!(app.pending_images.is_empty());
+            assert_eq!(app.queued_messages, [prompt]);
+            assert_eq!(
+                app.queued_images,
+                vec![("image/png".into(), "fixture-image".into())]
+            );
+        }
+    }
+}
+
+#[test]
 fn provenance_review_tab_completion_keeps_one_owned_image() {
     for prefix in ["", "界🦀 "] {
         for selected in [false, true] {

@@ -1420,7 +1420,7 @@ impl App {
         let token_end = self.input[end..]
             .find(char::is_whitespace)
             .map_or(self.input.len(), |offset| end + offset);
-        if cmd == self.input[start..token_end].trim() {
+        if cmd == self.input[start..end].trim() || cmd == self.input[start..token_end].trim() {
             return false;
         }
 
