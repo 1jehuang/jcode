@@ -377,89 +377,131 @@ async fn missing_expired_changed_or_wrong_session_receipts_never_recapture_or_ap
 
 #[tokio::test]
 async fn actual_connection_captures_before_subscribe_then_applies_and_persists_without_inference() {
-    let _home = Home::new();
-    let label = saved(Kind::OpenAi, "socket-startup", "offline-socket-grant");
-    let input = input(vec![label.clone()], None);
-    let socket = _home._sandbox.root().join("startup.sock");
-    let provider = Arc::new(Api {
-        family: Kind::OpenAi,
-        oauth: false,
-        pins: Default::default(),
-        model: StdMutex::new("initial".into()),
-    });
-    let server = crate::server::Server::new_with_paths(
-        provider,
-        socket.clone(),
-        socket.with_extension("debug"),
-    );
-    let runtime = crate::server::runtime::ServerRuntime::from_server(&server);
-    let listener = crate::transport::Listener::bind(&socket).unwrap();
-    let accept = runtime.spawn_main_accept_loop(listener);
-    let stream = crate::transport::Stream::connect(&socket).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
-    let mut reader = BufReader::new(reader);
-    writer
-        .write_all(encode(&request(&input, false)).as_bytes())
-        .await
-        .unwrap();
-    read_result(&mut reader, 7, false).await;
-    // The host has captured the UUID even though no Session exists yet.
-    rename(Kind::OpenAi, &label, "socket-renamed");
-    saved(Kind::OpenAi, &label, "offline-socket-replacement");
-    writer
-        .write_all(encode(&subscribe(&input)).as_bytes())
-        .await
-        .unwrap();
-    writer
-        .write_all(encode(&Request::GetHistory { id: 9 }).as_bytes())
-        .await
-        .unwrap();
-    let initial = read_result(&mut reader, 9, true).await;
-    let ServerEvent::History { session_id, .. } = initial else {
-        unreachable!()
-    };
-    writer
-        .write_all(
-            encode(&Request::RuntimeCommand {
-                id: 20,
-                command: "ssh_account".into(),
-                args: vec!["startup-apply".into(), input.attempt],
-            })
-            .as_bytes(),
-        )
-        .await
-        .unwrap();
-    let ServerEvent::RuntimeCommandResult { data, .. } = read_result(&mut reader, 20, false).await
-    else {
-        unreachable!()
-    };
-    assert_eq!(data["startup_account"]["session_id"], session_id);
-    assert_eq!(
-        data["account_window"]["accounts"]["openai"]["pin"]["label"],
-        "socket-renamed"
-    );
-    assert_eq!(
-        crate::session::Session::load(&session_id)
-            .unwrap()
-            .account_pins["openai"]
-            .label,
-        "socket-renamed"
-    );
-    writer
-        .write_all(encode(&Request::GetHistory { id: 21 }).as_bytes())
-        .await
-        .unwrap();
-    let ServerEvent::History { provider_model, .. } = read_result(&mut reader, 21, true).await
-    else {
-        unreachable!()
-    };
-    assert_eq!(
-        provider_model.as_deref(),
-        Some("openai-api-key:future-startup-model")
-    );
-    drop(writer);
-    runtime.shutdown().await;
-    accept.await.unwrap();
+    for target in ["new", "saved-selfdev", "short-name"] {
+        let _home = Home::new();
+        let label = saved(Kind::OpenAi, "socket-startup", "offline-socket-grant");
+        let prepared = if target == "new" {
+            None
+        } else {
+            let mut session = crate::session::Session::create(None, None);
+            session.set_canary("self-dev");
+            session.save_prepared().unwrap();
+            Some(session.id)
+        };
+        let requested = prepared.as_ref().map(|session| {
+            if target == "short-name" {
+                crate::id::extract_session_name(session).unwrap().to_owned()
+            } else {
+                session.clone()
+            }
+        });
+        let input = input(vec![label.clone()], requested);
+        let socket = _home._sandbox.root().join("startup.sock");
+        let provider = Arc::new(Api {
+            family: Kind::OpenAi,
+            oauth: false,
+            pins: Default::default(),
+            model: StdMutex::new("initial".into()),
+        });
+        let server = crate::server::Server::new_with_paths(
+            provider,
+            socket.clone(),
+            socket.with_extension("debug"),
+        );
+        let runtime = crate::server::runtime::ServerRuntime::from_server(&server);
+        let listener = crate::transport::Listener::bind(&socket).unwrap();
+        let accept = runtime.spawn_main_accept_loop(listener);
+        let stream = crate::transport::Stream::connect(&socket).await.unwrap();
+        let (reader, mut writer) = stream.into_split();
+        let mut reader = BufReader::new(reader);
+        writer
+            .write_all(encode(&request(&input, false)).as_bytes())
+            .await
+            .unwrap();
+        let ServerEvent::RuntimeCommandResult { data, .. } =
+            read_result(&mut reader, 7, false).await
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            data["startup_account"]["session_id"],
+            serde_json::json!(prepared)
+        );
+        // The account UUID is captured before attaching to a session.
+        rename(Kind::OpenAi, &label, "socket-renamed");
+        saved(Kind::OpenAi, &label, "offline-socket-replacement");
+        writer
+            .write_all(encode(&request(&input, true)).as_bytes())
+            .await
+            .unwrap();
+        let ServerEvent::RuntimeCommandResult { data, .. } =
+            read_result(&mut reader, 7, false).await
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            data["startup_account"]["session_id"],
+            serde_json::json!(prepared)
+        );
+        writer
+            .write_all(encode(&subscribe(&input)).as_bytes())
+            .await
+            .unwrap();
+        writer
+            .write_all(encode(&Request::GetHistory { id: 9 }).as_bytes())
+            .await
+            .unwrap();
+        let initial = read_result(&mut reader, 9, true).await;
+        let ServerEvent::History { session_id, .. } = initial else {
+            unreachable!()
+        };
+        if let Some(prepared) = prepared {
+            assert_eq!(session_id, prepared);
+        }
+        writer
+            .write_all(
+                encode(&Request::RuntimeCommand {
+                    id: 20,
+                    command: "ssh_account".into(),
+                    args: vec!["startup-apply".into(), input.attempt],
+                })
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let ServerEvent::RuntimeCommandResult { data, .. } =
+            read_result(&mut reader, 20, false).await
+        else {
+            unreachable!()
+        };
+        assert_eq!(data["startup_account"]["session_id"], session_id);
+        assert_eq!(
+            data["account_window"]["accounts"]["openai"]["pin"]["label"],
+            "socket-renamed"
+        );
+        assert_eq!(
+            crate::session::Session::load(&session_id)
+                .unwrap()
+                .account_pins["openai"]
+                .label,
+            "socket-renamed"
+        );
+        writer
+            .write_all(encode(&Request::GetHistory { id: 21 }).as_bytes())
+            .await
+            .unwrap();
+        let ServerEvent::History { provider_model, .. } = read_result(&mut reader, 21, true).await
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            provider_model.as_deref(),
+            Some("openai-api-key:future-startup-model")
+        );
+        drop(writer);
+        runtime.shutdown().await;
+        accept.await.unwrap();
+    }
 }
 
 #[tokio::test]

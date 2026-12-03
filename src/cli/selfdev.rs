@@ -120,6 +120,7 @@ pub(crate) async fn run_self_dev(should_build: bool, mut args: Args) -> Result<(
         let mut session =
             session::Session::create(None, Some("Self-development session".to_string()));
         session.set_canary("self-dev");
+        session.save_prepared()?;
         session.id.clone()
     };
 

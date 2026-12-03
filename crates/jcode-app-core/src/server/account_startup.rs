@@ -261,8 +261,8 @@ pub(super) async fn receive(
 ) -> Result<()> {
     let result = capture(request, sessions).and_then(|receipt| {
         ensure!(current.as_ref().is_none_or(|old| Arc::ptr_eq(old, &receipt)), "One startup attempt is allowed per connection");
-        receipt.captured.as_ref().map_err(|message| anyhow::anyhow!("{message}"))?;
-        let session = receipt.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).session.clone();
+        let captured = receipt.captured.as_ref().map_err(|message| anyhow::anyhow!("{message}"))?;
+        let session = receipt.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).session.clone().or_else(|| captured.target.clone());
         let data = serde_json::json!({"startup_account": {"attempt": receipt.request.attempt, "session_id": session}});
         *current = Some(receipt);
         Ok(data)
@@ -401,8 +401,17 @@ fn apply(receipt: &Receipt, connection: &str, agent: &mut Agent) -> Result<serde
             match &captured.origin {
                 Origin::Live(generation, before) =>
                     generation == observer.runtime_generation() && *before == revision,
-                Origin::Dormant(saved) =>
-                    revision == 0 && *saved == SavedChoice::of(agent.session_for_split()),
+                Origin::Dormant(saved) => {
+                    let mut current = SavedChoice::of(agent.session_for_split());
+                    // Only the default filled by restore can stand in for an absent saved model.
+                    if saved.model.is_none()
+                        && agent.restored_default_model().is_some()
+                        && current.model.as_deref() == agent.restored_default_model()
+                    {
+                        current.model = None;
+                    }
+                    revision == 0 && *saved == current
+                }
                 Origin::New => revision == 0,
             },
             "Window selection changed before startup accounts could be applied"

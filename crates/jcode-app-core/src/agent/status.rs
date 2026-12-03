@@ -284,7 +284,12 @@ impl Agent {
     /// session was created) is recovered onto the usable credential and the
     /// session's route metadata is rewritten to match, so swarm workers and
     /// later resumes inherit the route this session actually runs on.
+    pub(crate) fn restored_default_model(&self) -> Option<&str> {
+        self.restored_default_model.as_deref()
+    }
+
     pub(crate) fn restore_session_model_from_session(&mut self) {
+        self.restored_default_model = None;
         if let Err(error) =
             crate::provider::account_routes::restore_account_pin_route(&mut self.session)
         {
@@ -292,7 +297,9 @@ impl Agent {
             return;
         }
         let Some(model) = self.session.model.clone() else {
-            self.session.model = Some(self.provider_model());
+            let model = self.provider_model();
+            self.session.model = Some(model.clone());
+            self.restored_default_model = Some(model);
             return;
         };
         match crate::provider::restore_session_model(

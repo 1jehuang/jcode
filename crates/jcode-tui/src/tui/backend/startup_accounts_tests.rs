@@ -88,112 +88,122 @@ async fn cancelled_capture_resumes_same_attempt_before_first_ack() {
 
 #[tokio::test]
 async fn bootstrap_waits_for_apply_then_replays_unrelated_events_and_fresh_history() {
-    let startup = StartupAccounts::new(vec!["host-only-label".into()], Some("new-model".into()));
-    let (mut remote, mut reader, mut writer) = connection();
-    let (waiting_tx, waiting_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-    let server = tokio::spawn(async move {
-        let Request::RuntimeCommand { id, args, .. } = request(&mut reader).await else {
-            panic!("capture")
-        };
-        let captured: StartupAccountRequest = serde_json::from_str(&args[1]).unwrap();
-        event(&mut writer, &ServerEvent::Ack { id: 999 }).await;
-        event(
-            &mut writer,
-            &control_result(id, &captured.attempt, None, false),
-        )
-        .await;
-        let Request::GetHistory { id: initial } = request(&mut reader).await else {
-            panic!("initial History")
-        };
-        event(&mut writer, &history(initial, "host-session", "old-model")).await;
-        let Request::RuntimeCommand {
-            id: apply, args, ..
-        } = request(&mut reader).await
-        else {
-            panic!("apply must precede prompts")
-        };
-        assert_eq!(args, ["startup-apply", captured.attempt.as_str()]);
-        waiting_tx.send(()).unwrap();
-        release_rx.await.unwrap();
-        event(
-            &mut writer,
-            &ServerEvent::TextDelta {
-                text: "unrelated-turn-output".into(),
-            },
-        )
-        .await;
-        event(
-            &mut writer,
-            &control_result(apply, &captured.attempt, Some("host-session"), true),
-        )
-        .await;
-        event(&mut writer, &ServerEvent::Done { id: apply }).await;
-        let Request::GetHistory { id: refreshed } = request(&mut reader).await else {
-            panic!("fresh History must precede prompts")
-        };
-        event(
-            &mut writer,
-            &history(refreshed, "host-session", "new-model"),
-        )
-        .await;
-        event(&mut writer, &ServerEvent::Done { id: refreshed }).await;
-        let Request::Message { id: prompt, .. } = request(&mut reader).await else {
-            panic!("prompt after successful bootstrap")
-        };
-        event(&mut writer, &ServerEvent::Done { id: 998 }).await;
-        event(&mut writer, &ServerEvent::Done { id: prompt }).await;
-    });
-    let (captured, target, bytes) = remote
-        .capture_startup_accounts(&startup, None)
-        .await
-        .unwrap();
-    let history = remote.startup_control_id();
-    remote
-        .send_request(Request::GetHistory { id: history })
-        .await
-        .unwrap();
-    {
-        let finish = remote.finish_startup_accounts(
-            &captured,
-            target.as_deref(),
-            history - 1,
-            history,
-            bytes,
+    for resume in [None, Some("host-short-name")] {
+        let startup =
+            StartupAccounts::new(vec!["host-only-label".into()], Some("new-model".into()));
+        let (mut remote, mut reader, mut writer) = connection();
+        let (waiting_tx, waiting_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let Request::RuntimeCommand { id, args, .. } = request(&mut reader).await else {
+                panic!("capture")
+            };
+            let captured: StartupAccountRequest = serde_json::from_str(&args[1]).unwrap();
+            assert_eq!(captured.target_session_id.as_deref(), resume);
+            event(&mut writer, &ServerEvent::Ack { id: 999 }).await;
+            event(
+                &mut writer,
+                &control_result(id, &captured.attempt, resume.map(|_| "host-session"), false),
+            )
+            .await;
+            let Request::GetHistory { id: initial } = request(&mut reader).await else {
+                panic!("initial History")
+            };
+            event(&mut writer, &history(initial, "host-session", "old-model")).await;
+            let Request::RuntimeCommand {
+                id: apply, args, ..
+            } = request(&mut reader).await
+            else {
+                panic!("apply must precede prompts")
+            };
+            assert_eq!(args, ["startup-apply", captured.attempt.as_str()]);
+            waiting_tx.send(()).unwrap();
+            release_rx.await.unwrap();
+            event(
+                &mut writer,
+                &ServerEvent::TextDelta {
+                    text: "unrelated-turn-output".into(),
+                },
+            )
+            .await;
+            event(
+                &mut writer,
+                &control_result(apply, &captured.attempt, Some("host-session"), true),
+            )
+            .await;
+            event(&mut writer, &ServerEvent::Done { id: apply }).await;
+            let Request::GetHistory { id: refreshed } = request(&mut reader).await else {
+                panic!("fresh History must precede prompts")
+            };
+            event(
+                &mut writer,
+                &history(refreshed, "host-session", "new-model"),
+            )
+            .await;
+            event(&mut writer, &ServerEvent::Done { id: refreshed }).await;
+            let Request::Message { id: prompt, .. } = request(&mut reader).await else {
+                panic!("prompt after successful bootstrap")
+            };
+            event(&mut writer, &ServerEvent::Done { id: 998 }).await;
+            event(&mut writer, &ServerEvent::Done { id: prompt }).await;
+        });
+        let (captured, target, bytes) = remote
+            .capture_startup_accounts(&startup, resume)
+            .await
+            .unwrap();
+        assert_eq!(captured.target_session_id.as_deref(), resume);
+        let history = remote.startup_control_id();
+        remote
+            .send_request(Request::GetHistory { id: history })
+            .await
+            .unwrap();
+        {
+            let finish = remote.finish_startup_accounts(
+                &captured,
+                target.as_deref(),
+                history - 1,
+                history,
+                bytes,
+            );
+            tokio::pin!(finish);
+            tokio::select! { result = &mut finish => panic!("bootstrap returned before apply acknowledgement: {result:?}"), _ = waiting_rx => {} }
+            release_tx.send(()).unwrap();
+            finish.await.unwrap();
+        }
+        assert_eq!(remote.session_id(), Some("host-session"));
+        assert!(matches!(
+            remote.next_event().await,
+            RemoteRead::Event(ServerEvent::Ack { id: 999 })
+        ));
+        assert!(
+            matches!(remote.next_event().await, RemoteRead::Event(ServerEvent::TextDelta { text }) if text == "unrelated-turn-output")
         );
-        tokio::pin!(finish);
-        tokio::select! { result = &mut finish => panic!("bootstrap returned before apply acknowledgement: {result:?}"), _ = waiting_rx => {} }
-        release_tx.send(()).unwrap();
-        finish.await.unwrap();
+        assert!(
+            matches!(remote.next_event().await, RemoteRead::Event(ServerEvent::History { provider_model:Some(model), .. }) if model == "new-model")
+        );
+        let prompt = remote
+            .send_message("authorized only after confirmation".into())
+            .await
+            .unwrap();
+        assert!(matches!(
+            remote.next_event().await,
+            RemoteRead::Event(ServerEvent::Done { id: 998 })
+        ));
+        assert!(
+            matches!(remote.next_event().await, RemoteRead::Event(ServerEvent::Done { id }) if id == prompt)
+        );
+        server.await.unwrap();
     }
-    assert_eq!(remote.session_id(), Some("host-session"));
-    assert!(matches!(
-        remote.next_event().await,
-        RemoteRead::Event(ServerEvent::Ack { id: 999 })
-    ));
-    assert!(
-        matches!(remote.next_event().await, RemoteRead::Event(ServerEvent::TextDelta { text }) if text == "unrelated-turn-output")
-    );
-    assert!(
-        matches!(remote.next_event().await, RemoteRead::Event(ServerEvent::History { provider_model:Some(model), .. }) if model == "new-model")
-    );
-    let prompt = remote
-        .send_message("authorized only after confirmation".into())
-        .await
-        .unwrap();
-    assert!(matches!(
-        remote.next_event().await,
-        RemoteRead::Event(ServerEvent::Done { id: 998 })
-    ));
-    assert!(
-        matches!(remote.next_event().await, RemoteRead::Event(ServerEvent::Done { id }) if id == prompt)
-    );
-    server.await.unwrap();
 }
 
 #[tokio::test]
 async fn unsupported_host_bad_receipt_or_wrong_target_cannot_reach_apply_or_prompt() {
-    for mode in ["unsupported", "bad-receipt", "wrong-target"] {
+    for mode in [
+        "unsupported",
+        "bad-receipt",
+        "missing-target",
+        "wrong-target",
+    ] {
         let startup = StartupAccounts::new(vec!["host-only-label".into()], None);
         let (mut remote, mut reader, mut writer) = connection();
         let server = tokio::spawn(async move {
@@ -215,6 +225,12 @@ async fn unsupported_host_bad_receipt_or_wrong_target_cannot_reach_apply_or_prom
                 event(
                     &mut writer,
                     &control_result(id, "another-attempt", Some("target"), false),
+                )
+                .await;
+            } else if mode == "missing-target" {
+                event(
+                    &mut writer,
+                    &control_result(id, &captured.attempt, None, false),
                 )
                 .await;
             } else {

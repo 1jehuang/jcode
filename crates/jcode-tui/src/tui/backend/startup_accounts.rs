@@ -157,7 +157,7 @@ impl RemoteConnection {
             Rejected("Runtime returned an unrelated startup account receipt".into())
         );
         let session = match &data["startup_account"]["session_id"] {
-            serde_json::Value::Null => request.target_session_id.clone(),
+            serde_json::Value::Null if request.target_session_id.is_none() => None,
             serde_json::Value::String(value) if !value.is_empty() => Some(value.clone()),
             _ => anyhow::bail!(Rejected(
                 "Runtime returned an invalid startup session receipt".into()

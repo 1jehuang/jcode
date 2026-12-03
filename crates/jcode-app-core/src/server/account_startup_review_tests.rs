@@ -1,6 +1,41 @@
 use super::*;
 
 #[tokio::test]
+async fn prepared_session_default_initialization_preserves_later_saved_and_live_choices() {
+    for change in ["unchanged", "saved", "live"] {
+        let _home = Home::new();
+        let label = saved(Kind::OpenAi, "prepared-startup", "offline-prepared");
+        let mut session = crate::session::Session::create(None, None);
+        session.set_canary("self-dev");
+        session.save_prepared().unwrap();
+        let sessions = Arc::new(crate::server::session_manager::SessionManager::new());
+        let input = input(vec![label], Some(session.id.clone()));
+        let receipt = capture(&request(&input, false), &sessions).unwrap();
+        if change == "saved" {
+            session.model = Some("later-saved-choice".into());
+            session.save_prepared().unwrap();
+        }
+        let mut resumed = agent();
+        resumed.restore_session(&session.id).unwrap();
+        let _bound = bind(receipt.clone(), &input, "prepared", &session.id).await;
+        if change == "live" {
+            resumed.set_model("later-live-choice").unwrap();
+        }
+        let result = apply(&receipt, "prepared", &mut resumed);
+        if change == "unchanged" {
+            result.unwrap();
+        } else {
+            assert!(
+                result.is_err(),
+                "startup must refuse the later {change} choice"
+            );
+            assert!(resumed.session_for_split().account_pins.is_empty());
+            assert_eq!(resumed.provider_model(), format!("later-{change}-choice"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn startup_rejects_relogin_at_the_same_saved_label_and_workspace() {
     let _home = Home::new();
     let label = saved(
