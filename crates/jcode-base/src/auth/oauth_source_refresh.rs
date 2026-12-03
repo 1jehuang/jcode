@@ -106,6 +106,9 @@ pub(super) async fn refresh_claude_pin_with<
                         .transpose();
                 }
                 pin.map(|pin| {
+                    if !validating {
+                        claude_auth::prepare_saved_refresh(&pin)?;
+                    }
                     crate::auth::account_pins::load_claude(&pin).map(|(creds, _)| OAuthTokens {
                         access_token: creds.access_token,
                         refresh_token: creds.refresh_token,
