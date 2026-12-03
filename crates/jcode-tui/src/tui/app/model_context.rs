@@ -9,6 +9,47 @@ use super::*;
 /// helps; hopping to the strongest Anthropic route often does.
 const GUARDRAIL_REROUTE_MODEL: &str = "claude-opus-4-8";
 
+/// Exact invalid-function rejection reported by the provider. This is pinned
+/// byte-for-byte so unrelated messages merely mentioning a schema still offer
+/// the route-switch fallback.
+const INVALID_FUNCTION_PARAMETERS_ERROR: &str =
+    "invalid_function_parameters: schema must have a 'type' key";
+
+/// Exact OpenAI tool-schema shape carrying the offending property path.
+const OPENAI_TOOL_SCHEMA_ERROR_PREFIX: &str =
+    "Invalid schema for function 'elicitate_mcp': In context=('properties.field.anyOf[0].properties.kind',)";
+
+/// Returns true only for the pinned schema/parameter rejections that a route
+/// switch cannot fix. This is a suppress list, not an allow list: unrecognised
+/// errors keep today's default fallback offer.
+fn error_suppresses_fallback_offer(err: &str) -> bool {
+    contains_identifier_token(err, "invalid_function_parameters")
+        || err.contains(INVALID_FUNCTION_PARAMETERS_ERROR)
+        || err.contains(OPENAI_TOOL_SCHEMA_ERROR_PREFIX)
+}
+
+/// Whole-token check so `invalid_function_parameters_v2` stays switchable.
+fn contains_identifier_token(haystack: &str, token: &str) -> bool {
+    let mut offset = 0;
+    while let Some(relative) = haystack[offset..].find(token) {
+        let start = offset + relative;
+        let end = start + token.len();
+        let before_ok = haystack[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+        if before_ok && after_ok {
+            return true;
+        }
+        offset = end;
+    }
+    false
+}
+
 impl App {
     /// Keep the actionable cause visible without dumping nested transport errors
     /// or repeated request/configuration advice into the transcript.
@@ -1447,7 +1488,8 @@ impl App {
             // (e.g. broken API key -> working OAuth login) before giving up. The
             // offer is informational; auto-poke still stops so an unattended loop
             // does not silently keep retrying a path that needs a human decision.
-            let offered = self.offer_fallback_after_error(&error);
+            let offered = !error_suppresses_fallback_offer(&error)
+                && self.offer_fallback_after_error(&error);
             if offered && self.pending_provider_failover.is_some() {
                 // The countdown notice already includes the compact cause.
             } else if offered {
@@ -2194,4 +2236,93 @@ pub(super) fn usage_provider_matches(provider_name: &str, query: &str) -> bool {
         _ => query.as_str(),
     };
     name.contains(&query) || name.contains(alias)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_failure_does_not_suppress_fallback() {
+        assert!(!error_suppresses_fallback_offer(
+            "Authentication error: 401 invalid API key"
+        ));
+    }
+
+    #[test]
+    fn usage_limit_does_not_suppress_fallback() {
+        assert!(!error_suppresses_fallback_offer(
+            "403 usage limit reached for this account"
+        ));
+    }
+
+    #[test]
+    fn model_not_found_does_not_suppress_fallback() {
+        assert!(!error_suppresses_fallback_offer(
+            "404 model not found: unknown-model"
+        ));
+    }
+
+    #[test]
+    fn provider_5xx_does_not_suppress_fallback() {
+        assert!(!error_suppresses_fallback_offer(
+            "502 Bad Gateway from provider route"
+        ));
+    }
+
+    #[test]
+    fn stream_decode_failure_does_not_suppress_fallback() {
+        assert!(!error_suppresses_fallback_offer(
+            "stream decode failure: unexpected end of SSE stream"
+        ));
+    }
+
+    #[test]
+    fn context_length_error_does_not_suppress_fallback_when_called_directly() {
+        assert!(!error_suppresses_fallback_offer(
+            "400 context_length_exceeded: maximum context length is 128000 tokens"
+        ));
+    }
+
+    #[test]
+    fn exact_invalid_function_parameters_suppresses_fallback() {
+        assert!(error_suppresses_fallback_offer(
+            INVALID_FUNCTION_PARAMETERS_ERROR
+        ));
+    }
+
+    #[test]
+    fn invalid_function_parameters_token_in_wrapper_suppresses_fallback() {
+        assert!(error_suppresses_fallback_offer(
+            "400 invalid_request_error: invalid_function_parameters from tool registry"
+        ));
+    }
+
+    #[test]
+    fn pinned_openai_tool_schema_path_literal_suppresses_fallback() {
+        assert!(error_suppresses_fallback_offer(
+            OPENAI_TOOL_SCHEMA_ERROR_PREFIX
+        ));
+    }
+
+    #[test]
+    fn unpinned_identifier_suffix_does_not_suppress_fallback() {
+        assert!(!error_suppresses_fallback_offer(
+            "invalid_function_parameters_v2 is not the pinned token"
+        ));
+    }
+
+    #[test]
+    fn unrecognised_400_does_not_suppress_fallback() {
+        assert!(!error_suppresses_fallback_offer(
+            "400 invalid_request_error: unsupported request shape"
+        ));
+    }
+
+    #[test]
+    fn unpinned_message_mentioning_schema_does_not_suppress_fallback() {
+        assert!(!error_suppresses_fallback_offer(
+            "500 upstream schema transport failure while decoding response"
+        ));
+    }
 }
