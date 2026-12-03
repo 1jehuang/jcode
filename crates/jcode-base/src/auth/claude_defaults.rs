@@ -28,7 +28,7 @@ pub fn set_default_account(label: &str) -> Result<()> {
 
 /// Resolve the shared default while retaining approved external-source precedence.
 pub fn load_default_credentials() -> Result<ClaudeCredentials> {
-    load_credentials_with_candidate(None, false)
+    load_default_credentials_with_source().map(|(credentials, _)| credentials)
 }
 
 /// Persist the active account choice to disk (and set the runtime override).

@@ -285,3 +285,51 @@ fn completed_login_verification_uses_selected_grant_and_preserves_failed_runtime
             .is_err()
     );
 }
+
+#[path = "external_source_tests.rs"]
+mod external_source;
+
+#[test]
+fn refresh_witness_preserves_default_legacy_and_pinned_selection() {
+    use auth::claude::ClaudeRefreshSource;
+    use jcode_provider_core::AccountScope;
+    let _lock = jcode_base::storage::lock_test_env();
+    let _sandbox = AccountSandbox::new();
+    let first = save_account("first", "default-access", "default-refresh");
+    let second = save_account("second", "legacy-access", "legacy-refresh");
+    auth::claude::set_active_account(&second).unwrap();
+    auth::claude::set_default_account(&first).unwrap();
+    let first_pin = auth::account_pins::claude_pin(&first).unwrap();
+    let second_pin = auth::account_pins::claude_pin(&second).unwrap();
+    for (scope, expected, access) in [
+        (AccountScope::Default, &first_pin, "default-access"),
+        (AccountScope::Legacy, &second_pin, "legacy-access"),
+        (
+            AccountScope::Pinned(first_pin.clone()),
+            &first_pin,
+            "default-access",
+        ),
+    ] {
+        let (credentials, source) =
+            oauth_credentials::load_scoped_claude_credentials(&scope).unwrap();
+        assert_eq!(credentials.access_token, access);
+        let ClaudeRefreshSource::Account(pin) = source else {
+            panic!("a saved selection must retain its captured record proof");
+        };
+        assert_eq!(pin.record_id, expected.record_id);
+    }
+    auth::claude::remove_account(&second).unwrap();
+    auth::claude::set_active_account_override(Some(second));
+    assert!(oauth_credentials::load_scoped_claude_credentials(&AccountScope::Legacy).is_err());
+    assert!(
+        oauth_credentials::load_scoped_claude_credentials(&AccountScope::Pinned(second_pin))
+            .is_err()
+    );
+    assert_eq!(
+        oauth_credentials::load_scoped_claude_credentials(&AccountScope::Default)
+            .unwrap()
+            .0
+            .access_token,
+        "default-access"
+    );
+}
