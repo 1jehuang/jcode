@@ -199,6 +199,8 @@ pub struct CompactionManager {
 
     /// After an ineffective soft compaction, require meaningful growth before
     /// retrying. Emergency hard compaction bypasses this soft-trigger guard.
+    /// Valid only for the current budget and compacted history, not across
+    /// restores, emergency reductions, or summary replacement.
     ineffective_compaction_tokens: Option<usize>,
 
     // ── Semantic mode state ────────────────────────────────────────────────
@@ -278,11 +280,15 @@ impl CompactionManager {
         let cap = self
             .context_cap_override
             .unwrap_or(self.compaction_config.max_context_tokens);
-        self.token_budget = if cap > 0 {
+        let budget = if cap > 0 {
             self.model_token_budget.min(cap)
         } else {
             self.model_token_budget
         };
+        if self.token_budget != budget {
+            self.ineffective_compaction_tokens = None;
+        }
+        self.token_budget = budget;
     }
 
     /// Apply `[compaction] max_context_tokens` so a large-window model cannot
@@ -337,6 +343,7 @@ impl CompactionManager {
     /// genuinely new message is added after the restore. Restoring history must
     /// not itself trigger compaction.
     pub fn seed_restored_messages(&mut self, count: usize) {
+        self.ineffective_compaction_tokens = None;
         self.total_turns = count;
         self.suppress_compaction_until_new_message = count > 0;
         self.active_chars.reset_pending(count > 0);
@@ -345,6 +352,7 @@ impl CompactionManager {
     /// Seed the manager from already-existing history with an exact rolling char
     /// estimate for the active suffix.
     pub fn seed_restored_messages_with(&mut self, all_messages: &[Message]) {
+        self.ineffective_compaction_tokens = None;
         self.total_turns = all_messages.len();
         self.suppress_compaction_until_new_message = !all_messages.is_empty();
         self.active_chars
@@ -355,6 +363,7 @@ impl CompactionManager {
         &mut self,
         all_messages: &[crate::session::StoredMessage],
     ) {
+        self.ineffective_compaction_tokens = None;
         self.total_turns = all_messages.len();
         self.suppress_compaction_until_new_message = !all_messages.is_empty();
         self.active_chars.set_exact(
@@ -471,6 +480,7 @@ impl CompactionManager {
             summary.text.push_str(&fallback);
         }
         self.observed_input_tokens = None;
+        self.ineffective_compaction_tokens = None;
         true
     }
 
@@ -763,6 +773,7 @@ impl CompactionManager {
         ));
         self.compacted_count = all_messages.len();
         self.active_chars.set_exact(0);
+        self.ineffective_compaction_tokens = None;
         true
     }
 
@@ -1608,6 +1619,7 @@ impl CompactionManager {
         self.active_chars.set_exact(remaining_suffix_chars[cutoff]);
         self.active_summary = Some(summary);
         self.observed_input_tokens = None;
+        self.ineffective_compaction_tokens = None;
         let post_tokens = self.effective_token_count_with(all_messages) as u64;
         self.last_compaction = Some(CompactionEvent {
             trigger: "hard_compact".to_string(),
@@ -1655,6 +1667,7 @@ impl CompactionManager {
         if truncated > 0 {
             self.observed_input_tokens = None;
             self.active_chars.invalidate();
+            self.ineffective_compaction_tokens = None;
         }
         truncated
     }
