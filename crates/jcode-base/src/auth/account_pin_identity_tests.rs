@@ -136,6 +136,20 @@ fn workspace_claim_beats_shared_email_and_legacy_email_is_ambiguous() {
 }
 
 #[test]
+fn openai_relogin_to_the_same_workspace_does_not_replace_a_removed_record() {
+    let _home = TestHome::new();
+    let label = openai_account("first", "same-workspace");
+    let pin = openai_pin(&label).unwrap();
+    codex::remove_account(&label).unwrap();
+    let replacement = openai_account("first", "same-workspace");
+    let replacement_pin = openai_pin(&replacement).unwrap();
+    assert_eq!(replacement_pin.identity, pin.identity);
+    assert_ne!(replacement_pin.record_id, pin.record_id);
+    assert!(resolve_openai(&pin).is_err());
+    assert!(normalize_openai_pin(&pin).is_err());
+}
+
+#[test]
 fn identities_follow_relabeling_and_never_guess_an_ambiguous_record() {
     let _home = TestHome::new();
     let first = openai_account("first", "first-workspace");
