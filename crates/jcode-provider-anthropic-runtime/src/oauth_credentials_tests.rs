@@ -1,5 +1,160 @@
 use super::*;
 
+#[tokio::test]
+async fn live_cli_validation_receipt_and_cold_native_loader_serve_the_same_successor() {
+    use auth::claude_cli_completion::{self, LoginSource};
+    let env = TestEnv::new();
+    let default = save("default", "unrelated-validation-default");
+    auth::claude::set_active_account(&default).unwrap();
+    let original_account = auth::claude::load_auth_file().unwrap().anthropic_accounts[0].clone();
+    let selection = auth::claude::get_active_account_override();
+    let path = env.sandbox.root().join("claude-config/.credentials.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        serde_json::json!({"claudeAiOauth": {
+            "accessToken":"validation-file-access", "refreshToken":"validation-file-refresh",
+            "expiresAt":chrono::Utc::now().timestamp_millis()+3_600_000, "scopes":["user:inference"]
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    jcode_base::config::Config::allow_external_auth_source_for_path(
+        auth::claude::CLAUDE_CODE_AUTH_SOURCE_ID,
+        &path,
+    )
+    .unwrap();
+    let foreign = std::fs::read(&path).unwrap();
+    let original = auth::claude::load_credentials().unwrap();
+    let acquired =
+        claude_cli_completion::capture(&original, LoginSource::File(path.clone()), None).unwrap();
+    let validated = claude_cli_completion::with_validation_refreshes_from_source(
+        original.clone(),
+        LoginSource::File(path.clone()),
+        async {
+            oauth::refresh_claude_tokens_with_request(
+                &original.refresh_token,
+                |grant| async move {
+                    assert_eq!(grant, "validation-file-refresh");
+                    Ok(response("validation-successor"))
+                },
+            )
+            .await?;
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    let completed = claude_cli_completion::capture(
+        &validated,
+        LoginSource::File(path.clone()),
+        Some(&acquired),
+    )
+    .unwrap();
+    let flow = claude_cli_completion::LoginFlow::new().unwrap();
+    let attempt = claude_cli_completion::claim(&flow.path).unwrap();
+    claude_cli_completion::finish(&flow.path, &attempt, Some(completed.clone())).unwrap();
+    claude_cli_completion::with_verified_receipt(
+        &flow.path,
+        &attempt,
+        &completed.fingerprint,
+        || {
+            assert_eq!(
+                claude_cli_completion::fingerprint(&auth::claude::load_credentials()?),
+                completed.fingerprint
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    let provider = offline_provider();
+    provider.set_oauth_account(None).unwrap();
+    provider
+        .set_credential_mode(AnthropicCredentialMode::OAuth)
+        .unwrap();
+    assert_eq!(provider.get_oauth_access_token_with_refresh(|_, _| async {
+        panic!("the cold daemon loader must use the validated successor without another exchange")
+    }).await.unwrap().0, "validation-successor");
+    {
+        let cached = provider.credentials.read().await;
+        let cached = cached.as_ref().unwrap();
+        assert_eq!(cached.refresh_token, "validation-successor-refresh");
+        assert!(matches!(
+            cached.refresh_source,
+            auth::claude::ClaudeRefreshSource::External(_)
+        ));
+    }
+    oauth::refresh_claude_tokens_with_request("validation-successor-refresh", |grant| async move {
+        assert_eq!(grant, "validation-successor-refresh");
+        Ok(response("validation-second-successor"))
+    })
+    .await
+    .unwrap();
+    let current = auth::claude::load_credentials().unwrap();
+    assert_eq!(current.refresh_token, "validation-second-successor-refresh");
+    let continued =
+        claude_cli_completion::capture(&current, LoginSource::File(path.clone()), Some(&completed))
+            .unwrap();
+    assert_eq!(continued.saved_account, completed.saved_account);
+    let next_flow = claude_cli_completion::LoginFlow::new().unwrap();
+    let next_attempt = claude_cli_completion::claim(&next_flow.path).unwrap();
+    claude_cli_completion::finish(&next_flow.path, &next_attempt, Some(continued.clone())).unwrap();
+    claude_cli_completion::with_verified_receipt(
+        &next_flow.path,
+        &next_attempt,
+        &continued.fingerprint,
+        || {
+            assert_eq!(
+                claude_cli_completion::fingerprint(&auth::claude::load_credentials()?),
+                continued.fingerprint
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    let fresh_daemon = offline_provider();
+    for daemon in [&provider, &fresh_daemon] {
+        daemon
+            .set_credential_mode(AnthropicCredentialMode::OAuth)
+            .unwrap();
+        assert_eq!(
+            daemon
+                .get_oauth_access_token_with_refresh(|_, _| async {
+                    panic!(
+                        "a fresh daemon must follow R2 through the unchanged original file proof"
+                    )
+                })
+                .await
+                .unwrap()
+                .0,
+            "validation-second-successor"
+        );
+        let cached = daemon.credentials.read().await;
+        assert_eq!(
+            cached.as_ref().unwrap().refresh_token,
+            "validation-second-successor-refresh"
+        );
+        assert!(matches!(
+            cached.as_ref().unwrap().refresh_source,
+            auth::claude::ClaudeRefreshSource::External(_)
+        ));
+    }
+    assert!(provider.oauth_account_pin().is_none());
+    assert_eq!(
+        auth::claude::load_auth_file()
+            .unwrap()
+            .active_anthropic_account,
+        Some(default)
+    );
+    assert_eq!(
+        serde_json::to_value(&auth::claude::load_auth_file().unwrap().anthropic_accounts[0])
+            .unwrap(),
+        serde_json::to_value(original_account).unwrap()
+    );
+    assert_eq!(auth::claude::get_active_account_override(), selection);
+    assert_eq!(std::fs::read(path).unwrap(), foreign);
+}
+
 struct EnvGuard(&'static str, Option<std::ffi::OsString>);
 impl EnvGuard {
     fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
