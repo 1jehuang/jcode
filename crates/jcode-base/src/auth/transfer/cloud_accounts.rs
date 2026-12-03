@@ -67,16 +67,7 @@ pub(super) fn cloud_record_lineage_proven(
     baseline: bool,
 ) -> bool {
     let (_, _, _, refresh) = cloud_keys(provider);
-    if baseline || old[refresh] == new[refresh] {
-        return true;
-    }
-    let key = match provider {
-        TransferProvider::OpenAi => "account_id",
-        TransferProvider::Claude => "email",
-    };
-    old[key]
-        .as_str()
-        .is_some_and(|identity| !identity.trim().is_empty() && new[key].as_str() == Some(identity))
+    baseline || old[refresh] == new[refresh]
 }
 
 impl CloudCredentialTransfer {
