@@ -286,6 +286,174 @@ impl Drop for OverrideGuard {
         }
     }
 }
+
+async fn queued_pool_route(kind: Kind, change: &str, automatic: bool, accepted: bool) {
+    let suffix = format!("{}-{change}-{automatic}", kind.key());
+    let initial = saved(kind, &format!("pool-source-{suffix}"));
+    let target = saved(kind, &format!("pool-target-{suffix}"));
+    crate::auth::account_pins::set_default_saved_account(kind, &initial.label).unwrap();
+    let before_override = match kind {
+        Kind::Claude => crate::auth::claude::get_active_account_override(),
+        Kind::OpenAi => crate::auth::codex::get_active_account_override(),
+    };
+    let source_key = crate::auth::account_pool::account_key(kind.key(), Some(&initial.label));
+    let target_key = crate::auth::account_pool::account_key(kind.key(), Some(&target.label));
+    crate::auth::account_pool::AccountPool {
+        members: vec![source_key.clone(), target_key.clone()],
+        ..Default::default()
+    }
+    .save()
+    .unwrap();
+    let mut config = crate::config::Config::load();
+    config.provider.cross_provider_failover = crate::config::CrossProviderFailoverMode::Countdown;
+    config.save().unwrap();
+    let mut selection = route(kind, &target.label);
+    selection.model = match kind {
+        Kind::Claude => "claude-sonnet-4-6",
+        Kind::OpenAi => "gpt-6.1-sol",
+    }
+    .into();
+    let target_spec = selection.routed_model_spec();
+    assert!(crate::provider::MultiProvider::is_failover_route_pool_approved(&target_spec));
+    let provider = Arc::new(CapturedProvider {
+        kind,
+        pin: StdMutex::new(Some(initial.clone())),
+        serving: None,
+    });
+    let mut session = crate::session::Session::create(None, None);
+    session.model = Some(provider.model());
+    session.route_api_method = Some(route(kind, &initial.label).api_method);
+    session
+        .account_pins
+        .insert(kind.key().into(), initial.clone());
+    let agent = Arc::new(Mutex::new(Agent::new_with_session(
+        provider.clone(),
+        Registry::empty(),
+        session,
+        None,
+    )));
+    let held = agent.lock().await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        super::super::routes::handle_set_route(937, selection, automatic, &agent, &tx),
+    )
+    .await
+    .unwrap();
+    assert!(rx.try_recv().is_err(), "busy route must wait for the Agent");
+    let renamed = format!("renamed-{suffix}");
+    match (kind, change) {
+        (Kind::Claude, "removed") => crate::auth::claude::remove_account(&target.label),
+        (Kind::OpenAi, "removed") => crate::auth::codex::remove_account(&target.label),
+        (Kind::Claude, _) => crate::auth::claude::rename_account(&target.label, &renamed),
+        (Kind::OpenAi, _) => crate::auth::codex::rename_account(&target.label, &renamed),
+    }
+    .unwrap();
+    if matches!(change, "excluded" | "removed") {
+        let replacement = saved(kind, &target.label);
+        assert_ne!(replacement.record_id, target.record_id);
+        let mut pool = crate::auth::account_pool::AccountPool::load();
+        pool.members.push(target_key);
+        if change == "excluded" {
+            pool.excluded.push(crate::auth::account_pool::account_key(
+                kind.key(),
+                Some(&renamed),
+            ));
+        }
+        pool.save().unwrap();
+        assert!(
+            crate::provider::MultiProvider::is_failover_route_pool_approved(&target_spec),
+            "the reused label must be eligible to exercise the bypass"
+        );
+    }
+    if change == "disabled" {
+        config.provider.cross_provider_failover = crate::config::CrossProviderFailoverMode::Manual;
+        config.save().unwrap();
+    }
+    if change == "source-excluded" {
+        let mut pool = crate::auth::account_pool::AccountPool::load();
+        pool.excluded.push(source_key);
+        pool.save().unwrap();
+    }
+    drop(held);
+    let error = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if let Some(ServerEvent::ModelChanged { id: 937, error, .. }) = rx.recv().await {
+                break error;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(error.is_none(), accepted, "{suffix}: {error:?}");
+    let expected = if accepted { &target } else { &initial };
+    let actual = provider.oauth_account_pin().unwrap();
+    assert_eq!(actual.record_id, expected.record_id, "{suffix}");
+    assert_eq!(
+        actual.label,
+        if accepted { &renamed } else { &initial.label }.as_str()
+    );
+    let guard = agent.lock().await;
+    assert_eq!(
+        guard.session_for_split().account_pins[kind.key()].record_id,
+        expected.record_id
+    );
+    assert_eq!(
+        guard.session_for_split().route_api_method.as_deref(),
+        Some(
+            route(kind, if accepted { &renamed } else { &initial.label })
+                .api_method
+                .as_str()
+        )
+    );
+    assert_eq!(
+        match kind {
+            Kind::Claude => crate::auth::claude::default_account_label(),
+            Kind::OpenAi => crate::auth::codex::default_account_label(),
+        }
+        .unwrap()
+        .as_deref(),
+        Some(initial.label.as_str())
+    );
+    assert_eq!(
+        match kind {
+            Kind::Claude => crate::auth::claude::get_active_account_override(),
+            Kind::OpenAi => crate::auth::codex::get_active_account_override(),
+        },
+        before_override
+    );
+}
+
+#[tokio::test]
+async fn queued_pool_route_accepts_the_same_record_after_rename() {
+    let _home = EnvGuard::save(&["JCODE_GLOBAL_HOME"]);
+    for kind in Kind::ALL {
+        queued_pool_route(kind, "eligible", true, true).await;
+    }
+}
+
+#[tokio::test]
+async fn queued_pool_route_rejects_excluded_record_despite_eligible_old_label() {
+    let _home = EnvGuard::save(&["JCODE_GLOBAL_HOME"]);
+    for kind in Kind::ALL {
+        queued_pool_route(kind, "excluded", true, false).await;
+    }
+}
+
+#[tokio::test]
+async fn queued_pool_route_keeps_uuid_and_manual_consent_guards() {
+    let _home = EnvGuard::save(&["JCODE_GLOBAL_HOME"]);
+    for kind in Kind::ALL {
+        for (change, automatic, accepted) in [
+            ("removed", true, false),
+            ("excluded", false, true),
+            ("disabled", true, false),
+            ("source-excluded", true, false),
+        ] {
+            queued_pool_route(kind, change, automatic, accepted).await;
+        }
+    }
+}
 #[test]
 fn automatic_failover_consent_uses_window_source_and_validates_retained_identity() {
     let _home = EnvGuard::save(&["JCODE_GLOBAL_HOME"]);

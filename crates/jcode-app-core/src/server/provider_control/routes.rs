@@ -82,6 +82,22 @@ fn apply_set_route(
         ],
     );
 
+    let mut selection = selection;
+    let captured = captured.and_then(|captured| {
+        let Some(pin) = captured else { return Ok(None) };
+        let kind = crate::provider::account_routes::oauth_account_family(&selection.api_method)
+            .ok_or_else(|| anyhow::anyhow!("Captured account requires an OAuth route"))?;
+        let pin = match kind {
+            jcode_provider_core::AccountProviderKind::Claude => {
+                crate::auth::account_pins::normalize_claude_pin(&pin)
+            }
+            jcode_provider_core::AccountProviderKind::OpenAi => {
+                crate::auth::account_pins::normalize_openai_pin(&pin)
+            }
+        }?;
+        selection.api_method = format!("{}-oauth@{}", kind.key(), pin.label);
+        Ok(Some(pin))
+    });
     let current = agent.provider_model();
     let result = {
         let ineligible = if !automatic_failover {
