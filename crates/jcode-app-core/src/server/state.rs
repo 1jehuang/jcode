@@ -705,13 +705,20 @@ pub(super) fn enqueue_soft_interrupt_with_id(
     let content_chars = content.chars().count();
     if let Ok(mut pending) = queue.lock() {
         let pending_before = pending.len();
-        pending.push(SoftInterruptMessage {
+        let interrupt = SoftInterruptMessage {
             content,
             images,
             urgent,
             source,
             client_id,
-        });
+        };
+        if let Err(error) =
+            crate::soft_interrupt_store::validate_peer_capacity(&pending, &interrupt)
+        {
+            crate::logging::warn(&format!("SOFT_INTERRUPT_QUEUE_PUSH_FAILED: {error}"));
+            return false;
+        }
+        pending.push(interrupt);
         crate::logging::info(&format!(
             "SOFT_INTERRUPT_QUEUE_PUSH source={:?} urgent={} content_bytes={} content_chars={} pending_before={} pending_after={}",
             source,

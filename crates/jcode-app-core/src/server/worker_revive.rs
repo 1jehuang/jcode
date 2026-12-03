@@ -78,14 +78,7 @@ pub(super) async fn live_or_revived_agent(
                 registry.register_selfdev_tools().await;
             }
             let mcp_pool = super::get_shared_mcp_pool(&context.mcp_pool).await;
-            registry
-                .register_mcp_tools_for_dir(
-                    None,
-                    Some(mcp_pool),
-                    Some("headless".to_string()),
-                    session.working_dir.as_ref().map(std::path::PathBuf::from),
-                )
-                .await;
+            let working_dir = session.working_dir.as_ref().map(std::path::PathBuf::from);
             let mut agent = Agent::new_with_session(provider, registry, session, None);
             agent.set_debug(true);
             if matches!(
@@ -96,7 +89,7 @@ pub(super) async fn live_or_revived_agent(
             }
             let agent = Arc::new(Mutex::new(agent));
 
-            {
+            let registry = {
                 let guard = agent.lock().await;
                 register_session_interrupt_queue(
                     &context.soft_interrupt_queues,
@@ -110,7 +103,16 @@ pub(super) async fn live_or_revived_agent(
                     .await
                     .insert(session_id.to_string(), guard.graceful_shutdown_signal());
                 register_background_tool_signal(session_id, guard.background_tool_signal());
-            }
+                guard.registry().clone()
+            };
+            registry
+                .register_mcp_tools_for_dir(
+                    None,
+                    Some(mcp_pool),
+                    Some(session_id.to_string()),
+                    working_dir,
+                )
+                .await;
             Ok(agent)
         })
         .await;

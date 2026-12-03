@@ -222,7 +222,9 @@ pub(in super::super) fn swarm_delivery_display_message(
     content: &str,
 ) -> Option<crate::tui::DisplayMessage> {
     let trimmed = content.trim();
-    let (title, body) = if trimmed.starts_with("Agent ") {
+    let (title, body) = if trimmed.starts_with("<channel ") {
+        return peer_delivery_display_message(trimmed);
+    } else if trimmed.starts_with("Agent ") {
         // Completion wakes use plain prose rather than the DM wire prefix.
         let notice = parse_completion_notice(trimmed)?;
         return Some(crate::tui::DisplayMessage::swarm(
@@ -261,4 +263,104 @@ pub(in super::super) fn swarm_delivery_display_message(
         title,
         jcode_tui_messages::collapse_long_swarm_content(body),
     ))
+}
+
+/// Keep channel routing metadata and reply instructions in the model's
+/// transcript; the user sees who sent the message and its body.
+fn peer_delivery_display_message(content: &str) -> Option<crate::tui::DisplayMessage> {
+    let (header, rest) = content.split_once('\n')?;
+    let header = header.strip_suffix('>')?;
+    let (body, trailer) = rest.rsplit_once("\n</channel>")?;
+    let trailer = trailer.trim();
+    if !trailer.is_empty()
+        && !(trailer.starts_with("<system-reminder>") && trailer.ends_with("</system-reminder>"))
+    {
+        return None;
+    }
+    let attribute = |name: &str| -> Option<&str> {
+        let (_, rest) = header.split_once(&format!(" {name}=\""))?;
+        Some(rest.split_once('"')?.0)
+    };
+    let source = attribute("source").filter(|source| !source.is_empty())?;
+    let sender = [attribute("from_name"), attribute("from_id"), Some(source)]
+        .into_iter()
+        .flatten()
+        .map(|sender| {
+            let sender = sender
+                .replace("&quot;", "\"")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&#10;", " ")
+                .replace("&#13;", " ")
+                .replace("&amp;", "&");
+            let sender: String = sender
+                .chars()
+                .filter(|ch| !ch.is_control() || ch.is_whitespace())
+                .collect();
+            sender.split_whitespace().collect::<Vec<_>>().join(" ")
+        })
+        .find(|sender| !sender.is_empty())?;
+    Some(crate::tui::DisplayMessage::swarm(
+        format!("DM from {sender}"),
+        jcode_tui_messages::collapse_long_swarm_content(
+            &body
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&"),
+        ),
+    ))
+}
+
+#[cfg(test)]
+mod peer_message_tests {
+    use super::peer_delivery_display_message;
+
+    #[test]
+    fn peer_sender_falls_back_to_id_then_server() {
+        for (attributes, title) in [
+            (" from_id=\"peer-123\"", "DM from peer-123"),
+            (
+                " from_name=\"&#10;&#13;\" from_id=\"peer-123\"",
+                "DM from peer-123",
+            ),
+            ("", "DM from claude-peers"),
+        ] {
+            let content =
+                format!("<channel source=\"claude-peers\"{attributes}>\nping\n</channel>");
+            let row = peer_delivery_display_message(&content).unwrap();
+            assert_eq!(row.title.as_deref(), Some(title));
+            assert_eq!(row.content, "ping");
+        }
+    }
+
+    #[test]
+    fn malformed_channel_envelopes_do_not_hide_text() {
+        for content in [
+            "<channel source=\"claude-peers\">\nping",
+            "<channel>\nping\n</channel>",
+            "<channel source=\"claude-peers\">\nping\n</channel>\nuser text after the envelope",
+        ] {
+            assert!(
+                peer_delivery_display_message(content).is_none(),
+                "{content}"
+            );
+        }
+    }
+
+    #[test]
+    fn peer_entities_decode_once_and_sender_stays_on_one_row() {
+        let content = "<channel source=\"peers\" from_name=\" &lt;bot&gt;&#10;\t&amp;lt; \u{1b}\">\n&lt;build&gt; &amp;lt;safe&amp;gt;\n</channel>";
+        let row = peer_delivery_display_message(content).unwrap();
+        assert_eq!(row.title.as_deref(), Some("DM from <bot> &lt;"));
+        assert_eq!(row.content, "<build> &lt;safe&gt;");
+        let empty_name =
+            "<channel source=\"peers\" from_name=\" \" from_id=\"bot\">\nping\n</channel>";
+        assert_eq!(
+            peer_delivery_display_message(empty_name)
+                .unwrap()
+                .title
+                .as_deref(),
+            Some("DM from bot")
+        );
+    }
 }

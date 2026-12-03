@@ -1,3 +1,7 @@
+#[path = "background_tasks/peer_messages.rs"]
+mod peer_messages;
+pub(super) use peer_messages::{dispatch_peer_message, run_pending_peer_messages};
+
 use super::live_turn::{LiveTurnSwarmContext, run_live_turn_if_idle};
 use super::state::SwarmEvent;
 use super::{
@@ -13,6 +17,16 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use tokio::sync::{RwLock, broadcast};
+
+/// Whether at least one session is currently in the "running" state, i.e.
+/// actively streaming/processing a turn. This is the same signal that drives
+/// the Waybar "N streaming" indicator.
+pub(super) async fn any_session_streaming(
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+) -> bool {
+    let members = swarm_members.read().await;
+    members.values().any(|member| member.status == "running")
+}
 
 /// Publication before a transfer already owns a reservation in the bus
 /// envelope. Publication during its fence is queued without one, so dispatch

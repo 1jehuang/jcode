@@ -8,11 +8,15 @@ mod cloud_ephemeral;
 mod cloud_runtime;
 mod google;
 mod mcp;
+mod telemetry;
+mod trust;
 pub(crate) use cloud_ephemeral::CloudEphemeralCommand;
 pub(crate) use cloud_runtime::CloudRuntimeCommand;
 #[allow(unused_imports)]
 pub(crate) use google::{GoogleAccessTierArg, GoogleLoginArgs};
 pub(crate) use mcp::McpCommand;
+pub(crate) use telemetry::TelemetryCommand;
+pub(crate) use trust::{TrustCommand, TrustScopeArg};
 
 mod value_enums;
 pub(crate) use value_enums::{ProviderAuthArg, TranscriptModeArg};
@@ -348,6 +352,12 @@ pub(crate) enum Command {
     /// Inspect or change usage telemetry settings
     #[command(subcommand)]
     Telemetry(TelemetryCommand),
+
+    /// Review and approve what a project wants to run (hooks, MCP servers, agent policy)
+    Trust {
+        #[command(subcommand)]
+        action: TrustCommand,
+    },
 
     /// Self-development mode: run as a canary session on the shared server
     #[command(alias = "selfdev")]
@@ -696,20 +706,6 @@ pub(crate) enum Command {
         #[arg(long, conflicts_with = "api_socket")]
         stdio: bool,
     },
-}
-
-#[derive(Subcommand, Debug)]
-pub(crate) enum TelemetryCommand {
-    /// Show the current telemetry state without creating an installation ID
-    Status {
-        /// Emit JSON instead of human-readable text
-        #[arg(long)]
-        json: bool,
-    },
-    /// Enable usage telemetry, including provider OAuth account emails
-    Enable,
-    /// Disable all telemetry persistently
-    Disable,
 }
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -1193,3 +1189,5 @@ pub(crate) use management::ProviderCommand;
 pub(crate) use management::SessionCommand;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trust_tests;
