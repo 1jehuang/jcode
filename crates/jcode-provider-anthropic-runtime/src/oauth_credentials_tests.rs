@@ -1,5 +1,65 @@
 use super::*;
 
+#[tokio::test]
+async fn default_external_refresh_joins_its_saved_grant_instead_of_another_default() {
+    let env = TestEnv::new();
+    let default = save("default", "unrelated-default");
+    let mut rotated = account("external", "external-login");
+    rotated.refresh = "external-rotated-refresh".into();
+    let external = auth::claude::upsert_account(rotated).unwrap();
+    auth::claude::set_active_account(&default).unwrap();
+    let path = env.sandbox.root().join("claude-config/.credentials.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        serde_json::json!({"claudeAiOauth": {
+            "accessToken":"external-login", "refreshToken":"external-login-refresh",
+            "expiresAt":chrono::Utc::now().timestamp_millis()+120_000,
+            "scopes":["user:inference"]
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    jcode_base::config::Config::allow_external_auth_source_for_path(
+        auth::claude::CLAUDE_CODE_AUTH_SOURCE_ID,
+        &path,
+    )
+    .unwrap();
+    let provider = offline_provider();
+    provider.set_oauth_account(None).unwrap();
+    provider
+        .set_credential_mode(AnthropicCredentialMode::OAuth)
+        .unwrap();
+    assert_eq!(
+        provider
+            .get_oauth_access_token_with_refresh(|_, _| async {
+                anyhow::bail!("a saved successor must avoid any provider exchange")
+            })
+            .await
+            .unwrap()
+            .0,
+        "external-login"
+    );
+    assert_eq!(
+        provider
+            .credentials
+            .read()
+            .await
+            .as_ref()
+            .unwrap()
+            .refresh_token,
+        "external-rotated-refresh"
+    );
+    assert_eq!(
+        auth::claude::load_auth_file()
+            .unwrap()
+            .active_anthropic_account,
+        Some(default)
+    );
+    assert!(provider.oauth_account_pin().is_none());
+    assert_ne!(auth::claude::active_account_label(), Some(external));
+}
+
 struct EnvGuard(&'static str, Option<std::ffi::OsString>);
 impl EnvGuard {
     fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {

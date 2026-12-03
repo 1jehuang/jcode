@@ -63,6 +63,31 @@ where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<OAuthTokens>>,
 {
+    if let Some(pin) = source.saved_pin() {
+        source.bind_saved(pin)?;
+        let result = source_refresh::refresh_claude_pin_with(
+            Some(pin.clone()),
+            pin.label.clone(),
+            refresh_token.to_owned(),
+            |refresh| async move {
+                let current = source.reload()?;
+                let tokens = request(refresh).await.map_err(|error| {
+                    let mut message = format!("{error:#}");
+                    for secret in [&current.access_token, &current.refresh_token] {
+                        if !secret.is_empty() {
+                            message = message.replace(secret.as_str(), "[redacted]");
+                        }
+                    }
+                    anyhow::anyhow!(message)
+                })?;
+                source.reload()?;
+                Ok(tokens)
+            },
+        )
+        .await?;
+        source.reload()?;
+        return Ok(result);
+    }
     crate::auth::refresh_coordinator::single_flight(
         source.flight_key(),
         || None,
