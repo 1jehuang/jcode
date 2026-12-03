@@ -1,6 +1,21 @@
 use super::*;
 
 impl Registry {
+    pub(crate) async fn mcp_status(&self) -> crate::protocol::ServerEvent {
+        let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        for tool in self.tools.read().await.values() {
+            if let Some((server, _)) = tool.mcp_identity() {
+                *counts.entry(server.to_owned()).or_default() += 1;
+            }
+        }
+        crate::protocol::ServerEvent::McpStatus {
+            servers: counts
+                .into_iter()
+                .map(|(server, count)| format!("{server}:{count}"))
+                .collect(),
+        }
+    }
+
     /// User runtime controls use the session's actual manager, outside model tool dispatch.
     pub async fn mcp_runtime_command(&self, args: &[String]) -> Result<(Value, String)> {
         let controller = self

@@ -402,3 +402,308 @@ done"#;
     assert_eq!(identity, "window-a\n");
     assert_eq!(result["data"]["session_id"], session_id);
 }
+
+#[cfg(unix)]
+async fn mcp_fixture_response(
+    reader: &mut BufReader<crate::transport::ReadHalf>,
+    writer: &mut crate::transport::WriteHalf,
+    request: Value,
+    kind: &str,
+) -> Value {
+    writer
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    loop {
+        let event = receive(reader).await;
+        assert_ne!(event["type"], "error", "{event}");
+        if event["type"] == kind && event["id"] == request["id"] {
+            return event;
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn accepted_disconnect_finishes_after_requester_leaves(switch_session: bool) {
+    let _env = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    std::fs::write(
+        home._home.path().join("config.toml"),
+        "[tools]\nmcp_tools = \"eager\"\n",
+    )
+    .unwrap();
+    crate::config::Config::invalidate_cache();
+    let entered = home._home.path().join("shutdown-entered");
+    let release = home._home.path().join("shutdown-release");
+    let launches = home._home.path().join("launches");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .args([&entered, &release])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut release_gate = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&release)
+        .unwrap();
+    let script = r#"printf '%s\n' "$YARAN_SESSION_ID" >> "$LAUNCHES"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}\n' "$id" ;;
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *'"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"}]}}\n' "$id" "$YARAN_SESSION_ID" ;;
+    *'"shutdown"'*) printf '%s\n' "$YARAN_SESSION_ID" > "$ENTERED"; IFS= read -r gate < "$RELEASE" ;;
+  esac
+done"#;
+    std::fs::write(home._home.path().join("mcp.json"), json!({"servers":{"peer":{"command":"/bin/sh","args":["-c",script],"disabled":true,"shared":false,"env":{"ENTERED":entered,"RELEASE":release,"LAUNCHES":launches}}}}).to_string()).unwrap();
+    let server = crate::server::Server::new(Arc::new(MetadataOnlyProvider));
+    let runtime = crate::server::runtime::ServerRuntime::from_server(&server);
+    let socket = home._runtime.path().join("mcp.sock");
+    let accept = runtime.spawn_main_accept_loop(crate::transport::Listener::bind(&socket).unwrap());
+    let client = crate::transport::Stream::connect(&socket).await.unwrap();
+    let (read, mut write) = client.into_split();
+    let mut read = BufReader::new(read);
+    mcp_fixture_response(&mut read, &mut write, json!({"type":"subscribe","id":1,"working_dir":home._home.path(),"terminal_env":[["YARAN_SESSION_ID","original-window"]]}), "done").await;
+    mcp_fixture_response(&mut read, &mut write, json!({"type":"ping","id":2}), "pong").await;
+    let original_id = server.sessions.read().await.keys().next().unwrap().clone();
+    let original = server.sessions.tool_registry(&original_id).unwrap();
+    mcp_fixture_response(
+        &mut read,
+        &mut write,
+        json!({"type":"runtime_command","id":3,"command":"mcp","args":["reconnect","peer"]}),
+        "runtime_command_result",
+    )
+    .await;
+
+    let other_client = crate::transport::Stream::connect(&socket).await.unwrap();
+    let (other_read, mut other_write) = other_client.into_split();
+    let mut other_read = BufReader::new(other_read);
+    mcp_fixture_response(&mut other_read, &mut other_write, json!({"type":"subscribe","id":11,"working_dir":home._home.path(),"terminal_env":[["YARAN_SESSION_ID","other-session"]]}), "done").await;
+    mcp_fixture_response(
+        &mut other_read,
+        &mut other_write,
+        json!({"type":"ping","id":12}),
+        "pong",
+    )
+    .await;
+    let other_id = server
+        .sessions
+        .read()
+        .await
+        .keys()
+        .find(|id| *id != &original_id)
+        .unwrap()
+        .clone();
+    let other = server.sessions.tool_registry(&other_id).unwrap();
+    mcp_fixture_response(
+        &mut other_read,
+        &mut other_write,
+        json!({"type":"runtime_command","id":13,"command":"mcp","args":["reconnect","peer"]}),
+        "runtime_command_result",
+    )
+    .await;
+    let other_names = other.tool_names().await;
+    let other_revision = other.user_mcp_changes();
+
+    let observer = crate::transport::Stream::connect(&socket).await.unwrap();
+    let (observer_read, mut observer_write) = observer.into_split();
+    let mut observer_read = BufReader::new(observer_read);
+    mcp_fixture_response(&mut observer_read, &mut observer_write, json!({"type":"subscribe","id":21,"working_dir":home._home.path(),"terminal_env":[["YARAN_SESSION_ID","observer-window"]]}), "done").await;
+    mcp_fixture_response(
+        &mut observer_read,
+        &mut observer_write,
+        json!({"type":"resume_session","id":22,"session_id":original_id}),
+        "done",
+    )
+    .await;
+    mcp_fixture_response(
+        &mut observer_read,
+        &mut observer_write,
+        json!({"type":"ping","id":23}),
+        "pong",
+    )
+    .await;
+    let original_agent = server
+        .sessions
+        .read()
+        .await
+        .get(&original_id)
+        .unwrap()
+        .clone();
+    let alias = "mcp__peer__echo";
+    for _ in 0..2 {
+        assert!(
+            original_agent.lock().await.prepare_debug_context().await["prepared_tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == alias),
+            "fixture must lock the actual Eager catalog"
+        );
+    }
+    let before = original.user_mcp_changes();
+    let entered_read =
+        tokio::task::spawn_blocking(move || std::fs::read_to_string(entered).unwrap());
+    // Freeze the client's existing 100ms cleanup timer, after real stdio startup.
+    tokio::time::pause();
+    let keep_clock_paused = tokio::spawn(async {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            tokio::task::yield_now().await;
+        }
+    });
+    write.write_all(b"{\"type\":\"runtime_command\",\"id\":30,\"command\":\"mcp\",\"args\":[\"disconnect\",\"peer\"]}\n").await.unwrap();
+    let shutdown_owner = entered_read.await.unwrap();
+    let (removed, _) = original.mcp_runtime_command(&[]).await.unwrap();
+    assert_ne!(
+        removed["servers"][0]["status"], "connected",
+        "manager removal must precede the barrier"
+    );
+    assert!(
+        original.has_mcp_tools_for_server("peer"),
+        "registry commit must still be pending at the barrier"
+    );
+    assert_eq!(original.user_mcp_changes(), before);
+    let mut requester = Some((read, write));
+    if switch_session {
+        let (reader, writer) = requester.as_mut().unwrap();
+        mcp_fixture_response(
+            reader,
+            writer,
+            json!({"type":"resume_session","id":31,"session_id":other_id}),
+            "done",
+        )
+        .await;
+        mcp_fixture_response(reader, writer, json!({"type":"ping","id":32}), "pong").await;
+    } else {
+        drop(requester.take());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let count = server
+                .client_connections
+                .read()
+                .await
+                .values()
+                .filter(|info| info.session_id == original_id)
+                .count();
+            if count == 1 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "requester transport must close at the pending commit"
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+    std::io::Write::write_all(&mut release_gate, b"finish\n").unwrap();
+    tokio::time::advance(Duration::from_millis(100)).await;
+    tokio::time::resume();
+    keep_clock_paused.abort();
+    let _ = keep_clock_paused.await;
+    let notified = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let mut line = String::new();
+            if observer_read.read_line(&mut line).await.unwrap() == 0 {
+                return false;
+            }
+            let event: Value = serde_json::from_str(&line).unwrap();
+            if event["type"] == "mcp_status" && event["servers"] == json!([]) {
+                return true;
+            }
+        }
+    })
+    .await
+        == Ok(true);
+    let mut stale_delivery = false;
+    if switch_session {
+        let (reader, writer) = requester.as_mut().unwrap();
+        writer.write_all(b"{\"type\":\"runtime_command\",\"id\":33,\"command\":\"mcp\",\"args\":[\"inspect\"]}\n").await.unwrap();
+        loop {
+            let event = receive(reader).await;
+            stale_delivery |= event["id"] == 30
+                || (event["type"] == "mcp_status" && event["servers"] == json!([]));
+            if event["type"] == "runtime_command_result" && event["id"] == 33 {
+                assert_eq!(event["data"]["session_id"], other_id);
+                break;
+            }
+        }
+    }
+    let remains_callable = original.has_mcp_tools_for_server("peer");
+    let invalidated = original.user_mcp_changes() > before;
+    let remains_eager = original_agent.lock().await.prepare_debug_context().await["prepared_tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["name"] == alias);
+    let context = |session_id: &str| crate::tool::ToolContext {
+        session_id: session_id.into(),
+        message_id: "commit-test".into(),
+        tool_call_id: "commit-test".into(),
+        working_dir: Some(home._home.path().into()),
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::Direct,
+    };
+    let old_call_fails = original
+        .execute(alias, json!({}), context(&original_id))
+        .await
+        .is_err();
+    let launch_count = std::fs::read_to_string(&launches).unwrap().lines().count();
+    let other_unchanged =
+        other.tool_names().await == other_names && other.user_mcp_changes() == other_revision;
+    let other_identity = other
+        .execute(alias, json!({}), context(&other_id))
+        .await
+        .unwrap()
+        .output;
+    original
+        .mcp_runtime_command(&["disconnect".into(), "peer".into()])
+        .await
+        .unwrap();
+    other
+        .mcp_runtime_command(&["disconnect".into(), "peer".into()])
+        .await
+        .unwrap();
+    drop(requester.take());
+    drop((observer_read, observer_write, other_read, other_write));
+    runtime.shutdown().await;
+    accept.await.unwrap();
+    assert_eq!(shutdown_owner, "original-window\n");
+    assert_eq!(
+        (
+            remains_callable,
+            invalidated,
+            remains_eager,
+            old_call_fails,
+            launch_count,
+            notified
+        ),
+        (false, true, false, true, 2, true),
+        "accepted disconnect must commit after switch_session={switch_session}"
+    );
+    assert!(
+        other_unchanged,
+        "old mutation must never update the newly selected session"
+    );
+    assert!(
+        !stale_delivery,
+        "old completion must not reach the newly selected session"
+    );
+    assert_eq!(other_identity, "other-session");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_disconnect_commits_after_requester_closes() {
+    accepted_disconnect_finishes_after_requester_leaves(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_disconnect_commits_after_requester_switches_session() {
+    accepted_disconnect_finishes_after_requester_leaves(true).await;
+}

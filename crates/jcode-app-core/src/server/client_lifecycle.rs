@@ -286,7 +286,7 @@ pub(super) async fn handle_client(
     let (processing_done_tx, mut processing_done_rx) =
         mpsc::unbounded_channel::<ProcessingCompletion>();
     let mut processing_task: Option<tokio::task::JoinHandle<()>> = None;
-    let mut mcp_control_tasks = tokio::task::JoinSet::new();
+    let mcp_control_slots = Arc::new(tokio::sync::Semaphore::new(32));
     let mut processing_message_id: Option<u64> = None;
     let mut processing_session_id: Option<String> = None;
     let mut current_client_instance_id: Option<String> = None;
@@ -562,12 +562,6 @@ pub(super) async fn handle_client(
                 if let Some(info) = connections.get_mut(&client_connection_id) {
                     info.last_seen = Instant::now();
                 }
-            }
-            Some(result) = mcp_control_tasks.join_next(), if !mcp_control_tasks.is_empty() => {
-                if let Err(error) = result {
-                    crate::logging::warn(&format!("Client MCP control task failed: {error}"));
-                }
-                continue;
             }
             done = processing_done_rx.recv() => {
                 if let Some(done) = done {
@@ -2320,25 +2314,36 @@ pub(super) async fn handle_client(
             }
 
             Request::RuntimeCommand { id, command, args } if command == "mcp" => {
-                if mcp_control_tasks.len() >= 32 {
-                    let _ = client_event_tx.send(ServerEvent::Error { id, message: "Too many MCP controls are in progress. Wait for one to finish.".into(), retry_after_secs: None });
-                } else {
+                if let Ok(permit) = Arc::clone(&mcp_control_slots).try_acquire_owned() {
                     let registry = registry.clone();
                     let session_id = client_session_id.clone();
+                    let connection_id = client_connection_id.clone();
+                    let connections = Arc::clone(&client_connections);
+                    let members = Arc::clone(&swarm_members);
                     let tx = client_event_tx.clone();
-                    mcp_control_tasks.spawn(crate::hooks::with_client_terminal_env(active_terminal_env.clone(), async move {
-                        let _activity = _request_activity;
-                        let event = match registry.mcp_runtime_command(&args).await {
+                    // Dropping the connection must not cancel an accepted catalog commit.
+                    tokio::spawn(crate::hooks::with_client_terminal_env(active_terminal_env.clone(), async move {
+                        let (_activity, _permit) = (_request_activity, permit);
+                        let before = registry.user_mcp_changes();
+                        let result = registry.mcp_runtime_command(&args).await;
+                        if registry.user_mcp_changes() != before {
+                            super::fanout_session_event(&members, &session_id, registry.mcp_status().await).await;
+                        }
+                        let event = match result {
                             Ok((mut data, message)) => {
                                 data["session_id"] = serde_json::json!(session_id);
                                 ServerEvent::RuntimeCommandResult { id, command, data, message }
                             }
                             Err(error) => ServerEvent::Error { id, message: error.to_string(), retry_after_secs: None },
                         };
-                        if let Err(error) = tx.send(event) {
+                        let connections = connections.read().await;
+                        if connections.get(&connection_id).is_some_and(|info| info.session_id == session_id)
+                            && let Err(error) = tx.send(event) {
                             crate::logging::debug(&format!("MCP control receiver closed: {error}"));
                         }
                     }));
+                } else {
+                    let _ = client_event_tx.send(ServerEvent::Error { id, message: "Too many MCP controls are in progress. Wait for one to finish.".into(), retry_after_secs: None });
                 }
             }
             Request::RuntimeCommand { id, command, args } => {
@@ -3289,7 +3294,6 @@ pub(super) async fn handle_client(
             crate::mobile_push::note_client_attached(&client_session_id, name);
         }
         if sdk_session_before_request != client_session_id {
-            mcp_control_tasks.shutdown().await;
             drop(crate::tool::sdk::ConnectionGuard(client_connection_id.clone()));
             refresh_session(&sessions, &client_connections, &sdk_session_before_request).await;
             refresh_session(&sessions, &client_connections, &client_session_id).await;
@@ -3318,7 +3322,6 @@ pub(super) async fn handle_client(
     }.await;
 
     drop(_sdk_connection_guard);
-    mcp_control_tasks.shutdown().await;
 
     super::client_disconnect_cleanup::record_transport_closed(
         &client_session_id,

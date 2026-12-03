@@ -62,6 +62,7 @@ impl IsolatedReloadRecoveryEnv {
         let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_HOME", home.path());
         crate::env::set_var("JCODE_RUNTIME_DIR", runtime.path());
+        crate::config::Config::invalidate_cache();
         crate::server::clear_reload_marker();
         Self {
             prev_home,
@@ -85,6 +86,7 @@ impl Drop for IsolatedReloadRecoveryEnv {
         } else {
             crate::env::remove_var("JCODE_RUNTIME_DIR");
         }
+        crate::config::Config::invalidate_cache();
     }
 }
 
