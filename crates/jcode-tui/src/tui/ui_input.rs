@@ -650,6 +650,7 @@ pub(super) fn live_processing_status_line(
         .status_detail
         .as_deref()
         .and_then(normalize_status_detail)
+        .filter(|detail| crate::protocol::parse_turn_step_detail(detail).is_none())
         .filter(|detail| {
             !(status.phase == "streaming"
                 && matches!(detail.as_str(), "opening websocket" | "verifying websocket"))
@@ -699,9 +700,14 @@ pub(super) fn live_processing_status_line(
         ),
         "streaming" => {
             let phase_label = if status.stream_message_ended {
-                "finalizing…"
+                let step = status
+                    .status_detail
+                    .as_deref()
+                    .and_then(crate::protocol::parse_turn_step_detail)
+                    .unwrap_or("response received, waiting for server");
+                format!("{}…", single_line(step))
             } else {
-                "streaming…"
+                "streaming…".to_string()
             };
             let liveness =
                 streaming_liveness_label(elapsed.clone(), stale_secs, status.stream_message_ended);

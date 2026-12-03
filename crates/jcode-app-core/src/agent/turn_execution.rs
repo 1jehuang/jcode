@@ -640,12 +640,14 @@ impl Agent {
 
     /// Whether this session exposes MCP tools through provider-native deferred
     /// loading (see [`ToolDefinition::defer_loading`]). Eager mode keeps
-    /// top-level definitions; every other mode prefers the native path when
+    /// top-level definitions. Auto and deferred prefer the native path when
     /// the active provider supports it, and falls back to the fixed
     /// `mcp` search/call surface otherwise.
     pub(crate) fn native_deferred_mcp(&self) -> bool {
-        self.mcp_tools_mode != crate::config::McpToolsMode::Eager
-            && self.provider.supports_deferred_tools()
+        matches!(
+            self.mcp_tools_mode,
+            crate::config::McpToolsMode::Auto | crate::config::McpToolsMode::Deferred
+        ) && self.provider.supports_deferred_tools()
     }
 
     /// Tool list for the native deferred MCP path.
