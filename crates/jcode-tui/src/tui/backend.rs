@@ -1238,9 +1238,16 @@ impl RemoteConnection {
         self._dummy_peer.take()
     }
 
+    /// Counts requests other than background window-account snapshot reads,
+    /// which History, Done and model events trigger on their own.
     #[cfg(test)]
     pub(crate) fn next_request_id_for_test(&self) -> u64 {
-        self.next_request_id
+        let window_reads = self
+            .pending_runtime_commands
+            .values()
+            .filter(|kind| **kind == RuntimeControlKind::WindowAccounts)
+            .count() as u64;
+        self.next_request_id - window_reads
     }
 
     /// Set session ID
