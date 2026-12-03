@@ -397,6 +397,22 @@ mod account_snapshot_tests {
 
     #[test]
     fn pool_prefers_fresh_quota_within_priority_tier() {
+        const WORKER: &str = "JCODE_TEST_COLD_POOL_QUOTA_ORDERING";
+        if std::env::var_os(WORKER).is_none() {
+            // Remote usage mode is one-way, so local-cache assertions need their own process.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "usage::cache::account_snapshot_tests::pool_prefers_fresh_quota_within_priority_tier", "--nocapture"])
+                .env(WORKER, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let _env = crate::storage::lock_test_env();
         super::super::update_anthropic_usage_credentials(
             [("quota-order-healthy", "pool-fixture")].into_iter(),
