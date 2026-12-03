@@ -1,5 +1,346 @@
 use super::*;
 
+fn copied_saved_file_fixture() -> (
+    ExternalFixture,
+    claude::ClaudeCredentials,
+    jcode_provider_core::AccountPin,
+) {
+    let fixture = ExternalFixture::new();
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&fixture.external).unwrap()).unwrap();
+    value["claudeAiOauth"]["expiresAt"] =
+        serde_json::json!(chrono::Utc::now().timestamp_millis() + 3_600_000);
+    std::fs::write(&fixture.external, value.to_string()).unwrap();
+    let original = claude::load_claude_code_credentials().unwrap();
+    let mut copied = login("file-copy", &original.refresh_token);
+    copied.access = original.access_token.clone();
+    copied.expires = original.expires_at;
+    let label = claude::upsert_account(copied).unwrap();
+    let pin = crate::auth::account_pins::claude_pin(&label).unwrap();
+    assert!(!fixture.cache().exists());
+    (fixture, original, pin)
+}
+
+#[tokio::test]
+async fn copied_saved_file_validation_completes_receipt_and_follows_second_rotation() {
+    use crate::auth::claude_cli_completion::{self, LoginSource};
+    use std::cell::Cell;
+    let (fixture, original, pin) = copied_saved_file_fixture();
+    let foreign = std::fs::read(&fixture.external).unwrap();
+    let before = claude::load_auth_file().unwrap();
+    let selection = claude::get_active_account_override();
+    let (_, retained) = fixture.source();
+    let acquired = claude_cli_completion::capture(
+        &original,
+        LoginSource::File(fixture.external.clone()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(acquired.saved_account.as_deref(), Some(pin.label.as_str()));
+    let bound_before_poll = Cell::new(false);
+    let calls = Cell::new(0);
+    let validated = claude_cli_completion::with_validation_refreshes_from_source(
+        original.clone(),
+        LoginSource::File(fixture.external.clone()),
+        async {
+            refresh_selected_with(&original.refresh_token, |grant| {
+                assert_eq!(grant, original.refresh_token);
+                async {
+                    calls.set(calls.get() + 1);
+                    let value: serde_json::Value = serde_json::from_slice(&auth_bytes()).unwrap();
+                    bound_before_poll.set(
+                        value["_claude_source_bindings"]
+                            .as_object()
+                            .is_some_and(|map| {
+                                !map.is_empty()
+                                    && map.values().all(|entry| {
+                                        entry["record_id"].as_str() == pin.record_id.as_deref()
+                                    })
+                            }),
+                    );
+                    Ok(fresh_rotation())
+                }
+            })
+            .await?;
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    let completed = claude_cli_completion::capture(
+        &validated,
+        LoginSource::File(fixture.external.clone()),
+        Some(&acquired),
+    )
+    .unwrap();
+    assert!(
+        bound_before_poll.get(),
+        "binding must be durable before the provider future polls"
+    );
+    assert_eq!(calls.get(), 1);
+    assert_eq!(completed.saved_account.as_deref(), Some(pin.label.as_str()));
+    assert_eq!(fixture.source().0.refresh_token, "rotated-refresh");
+    let flow = claude_cli_completion::LoginFlow::new().unwrap();
+    let attempt = claude_cli_completion::claim(&flow.path).unwrap();
+    claude_cli_completion::finish(&flow.path, &attempt, Some(completed.clone())).unwrap();
+    claude_cli_completion::with_verified_receipt(
+        &flow.path,
+        &attempt,
+        &completed.fingerprint,
+        || {
+            assert_eq!(
+                claude_cli_completion::fingerprint(&claude::load_credentials()?),
+                completed.fingerprint
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    refresh_claude_tokens_for_account_with("rotated-refresh", &pin.label, |_| async {
+        calls.set(calls.get() + 1);
+        let mut tokens = fresh_rotation();
+        tokens.access_token = "copied-second-access".into();
+        tokens.refresh_token = "copied-second-refresh".into();
+        Ok(tokens)
+    })
+    .await
+    .unwrap();
+    let (current, source) = fixture.source();
+    assert_eq!(current.refresh_token, "copied-second-refresh");
+    assert_eq!(source.saved_pin().unwrap().record_id, pin.record_id);
+    assert_eq!(
+        retained.reload().unwrap().refresh_token,
+        current.refresh_token
+    );
+    refresh_external_with(&original.refresh_token, &retained, |_| async {
+        panic!("the captured original proof must reuse its saved successor")
+    })
+    .await
+    .unwrap();
+    assert_eq!(calls.get(), 2);
+    let continued = claude_cli_completion::capture(
+        &current,
+        LoginSource::File(fixture.external.clone()),
+        Some(&completed),
+    )
+    .unwrap();
+    assert_eq!(continued.saved_account, completed.saved_account);
+    assert_eq!(
+        continued.fingerprint,
+        claude_cli_completion::fingerprint(&current)
+    );
+    let after = claude::load_auth_file().unwrap();
+    assert_eq!(
+        after.anthropic_accounts.len(),
+        before.anthropic_accounts.len()
+    );
+    assert_eq!(
+        after.active_anthropic_account,
+        before.active_anthropic_account
+    );
+    assert_eq!(
+        serde_json::to_value(&after.anthropic_accounts[0]).unwrap(),
+        serde_json::to_value(&before.anthropic_accounts[0]).unwrap()
+    );
+    assert_eq!(
+        crate::auth::account_pins::claude_pin(&pin.label)
+            .unwrap()
+            .record_id,
+        pin.record_id
+    );
+    assert_eq!(claude::get_active_account_override(), selection);
+    assert_eq!(std::fs::read(&fixture.external).unwrap(), foreign);
+}
+
+#[tokio::test]
+async fn copied_saved_file_validation_binding_io_is_preflighted() {
+    use crate::auth::claude_cli_completion::{self, LoginSource};
+    let (fixture, original, _) = copied_saved_file_fixture();
+    let before = auth_bytes();
+    let result = claude_cli_completion::with_validation_refreshes_from_source(
+        original.clone(),
+        LoginSource::File(fixture.external.clone()),
+        async {
+            let _hook = claude::SourceWriteTestHook::set(|phase| {
+                anyhow::ensure!(
+                    phase != claude::SourceWritePhase::BeforePrimaryWrite,
+                    "injected primary publication failure"
+                );
+                Ok(())
+            });
+            refresh_selected_with(&original.refresh_token, |_| async {
+                panic!("binding I/O must fail before the provider future polls")
+            })
+            .await?;
+            Ok(())
+        },
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(auth_bytes(), before);
+}
+
+#[tokio::test]
+async fn copied_saved_file_validation_rechecks_source_and_uuid_after_exchange() {
+    use crate::auth::claude_cli_completion::{self, LoginSource};
+    for change in ["approval", "file", "record", "rename"] {
+        let (fixture, original, pin) = copied_saved_file_fixture();
+        let before = claude::load_auth_file().unwrap();
+        let (_, proof) = fixture.source();
+        let acquired = claude_cli_completion::capture(
+            &original,
+            LoginSource::File(fixture.external.clone()),
+            None,
+        )
+        .unwrap();
+        let result = claude_cli_completion::with_validation_refreshes_from_source(
+            original.clone(),
+            LoginSource::File(fixture.external.clone()),
+            async {
+                refresh_selected_with(&original.refresh_token, |_| async {
+                    match change {
+                        "approval" => crate::config::Config::revoke_external_auth_source_for_path(
+                            claude::CLAUDE_CODE_AUTH_SOURCE_ID,
+                            &fixture.external,
+                        )?,
+                        "file" => {
+                            let text = std::fs::read_to_string(&fixture.external)?;
+                            std::fs::write(
+                                &fixture.external,
+                                text.replace("external-source-access", "replaced-file-access"),
+                            )?;
+                        }
+                        "record" => {
+                            claude::remove_account(&pin.label)?;
+                            let mut replacement = login(&pin.label, &original.refresh_token);
+                            replacement.access = original.access_token.clone();
+                            replacement.expires = original.expires_at;
+                            claude::upsert_account(replacement)?;
+                        }
+                        "rename" => claude::rename_account(&pin.label, "claude-renamed-copy")?,
+                        _ => unreachable!(),
+                    }
+                    Ok(fresh_rotation())
+                })
+                .await?;
+                Ok(())
+            },
+        )
+        .await;
+        let label = if change == "rename" {
+            "claude-renamed-copy"
+        } else {
+            pin.label.as_str()
+        };
+        let saved = claude::load_credentials_for_account(label).unwrap();
+        if change == "rename" {
+            let validated = result.unwrap();
+            assert_eq!(saved.refresh_token, "rotated-refresh");
+            assert_eq!(proof.reload().unwrap().refresh_token, saved.refresh_token);
+            assert_eq!(fixture.source().0.refresh_token, saved.refresh_token);
+            assert_eq!(
+                crate::auth::account_pins::claude_pin(label)
+                    .unwrap()
+                    .record_id,
+                pin.record_id
+            );
+            assert!(
+                claude_cli_completion::capture(
+                    &validated,
+                    LoginSource::File(fixture.external.clone()),
+                    Some(&acquired),
+                )
+                .is_err(),
+                "rename keeps the existing receipt account-choice check"
+            );
+        } else {
+            assert!(result.is_err(), "{change}");
+            assert!(proof.reload().is_err(), "{change}");
+            assert_eq!(saved.refresh_token, original.refresh_token);
+            if change == "record" {
+                assert_ne!(
+                    crate::auth::account_pins::claude_pin(label)
+                        .unwrap()
+                        .record_id,
+                    pin.record_id
+                );
+            }
+        }
+        let after = claude::load_auth_file().unwrap();
+        assert_eq!(
+            after.anthropic_accounts.len(),
+            before.anthropic_accounts.len()
+        );
+        assert_eq!(
+            after.active_anthropic_account,
+            before.active_anthropic_account
+        );
+        assert_eq!(
+            serde_json::to_value(&after.anthropic_accounts[0]).unwrap(),
+            serde_json::to_value(&before.anthropic_accounts[0]).unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn copied_saved_file_validation_owned_cancel_preserves_original_binding() {
+    use crate::auth::claude_cli_completion::{self, LoginSource};
+    let (fixture, original, pin) = copied_saved_file_fixture();
+    let foreign = std::fs::read(&fixture.external).unwrap();
+    let path = fixture.external.clone();
+    let cache = claude::jcode_path().unwrap();
+    let expected_id = pin.record_id.clone();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(
+        claude_cli_completion::with_validation_refreshes_from_source(
+            original.clone(),
+            LoginSource::File(path),
+            async move {
+                run_refresh_transaction(async move {
+                    let result = refresh_selected_with(&original.refresh_token, |_| async move {
+                        let map: serde_json::Value =
+                            serde_json::from_slice(&std::fs::read(cache).unwrap()).unwrap();
+                        assert!(
+                            map["_claude_source_bindings"]
+                                .as_object()
+                                .unwrap()
+                                .values()
+                                .any(|entry| {
+                                    entry["record_id"].as_str() == expected_id.as_deref()
+                                })
+                        );
+                        started_tx.send(()).unwrap();
+                        release_rx.await.unwrap();
+                        Ok(fresh_rotation())
+                    })
+                    .await;
+                    done_tx.send(result.is_ok()).unwrap();
+                    result
+                })
+                .await?;
+                Ok(())
+            },
+        ),
+    );
+    started_rx.await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    release_tx.send(()).unwrap();
+    assert!(done_rx.await.unwrap());
+    let (current, source) = fixture.source();
+    assert_eq!(current.refresh_token, "rotated-refresh");
+    assert_eq!(source.saved_pin().unwrap().record_id, pin.record_id);
+    refresh_external_with("external-source-refresh", &source, |_| async {
+        panic!("owned completion must not leave the original grant spendable")
+    })
+    .await
+    .unwrap();
+    assert_eq!(claude::list_accounts().unwrap().len(), 2);
+    assert_eq!(std::fs::read(&fixture.external).unwrap(), foreign);
+}
+
 #[tokio::test]
 async fn captured_external_import_and_new_bound_caller_share_one_admission() {
     use std::cell::Cell;
@@ -352,7 +693,12 @@ async fn receipt_capture_rejects_missing_binding_instead_of_accepting_original_f
     })
     .await
     .unwrap();
-    std::fs::remove_file(fixture.cache()).unwrap();
+    let mut broken: serde_json::Value = serde_json::from_slice(&auth_bytes()).unwrap();
+    broken
+        .as_object_mut()
+        .unwrap()
+        .remove("_claude_source_bindings");
+    crate::storage::write_json_secret(&claude::jcode_path().unwrap(), &broken).unwrap();
     assert!(
         claude_cli_completion::capture(
             &validated,
