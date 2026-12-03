@@ -467,6 +467,11 @@ fn handle_server_event_inner(
                 tc.refresh_intent_from_input();
             }
             remote.handle_tool_exec(&id, &name);
+            // ToolExec is the authoritative "a tool is now running" signal. A
+            // late ConnectionPhase/MessageEnd can leave the status on
+            // Streaming after ToolStart, which made long tools such as
+            // `bg wait` render as a post-response step for minutes.
+            app.status = ProcessingStatus::RunningTool(name.clone());
             app.observe_tool_call(&tool_call);
             eager_stream_redraw
                 || app.side_panel.focused_page_id.as_deref()
