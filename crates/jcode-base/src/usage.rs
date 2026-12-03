@@ -604,14 +604,15 @@ fn enqueue_activity_sweeper_task(tasks: &mut tokio::task::JoinSet<Option<Provide
 fn enqueue_anthropic_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUsage>>) -> usize {
     let accounts = match auth::claude::list_accounts() {
         Ok(a) if !a.is_empty() => a,
-        _ => match auth::claude::load_credentials() {
-            Ok(creds) if !creds.access_token.is_empty() => {
+        _ => match auth::claude::load_credentials_with_source() {
+            Ok((creds, source)) if !creds.access_token.is_empty() => {
                 tasks.spawn(async move {
                     let mut report = fetch_anthropic_usage_for_token(
                         "Anthropic (Claude)".to_string(),
                         creds.access_token,
                         creds.refresh_token,
-                        "default".to_string(),
+                        None,
+                        Some(source),
                         creds.expires_at,
                     )
                     .await;
@@ -659,7 +660,8 @@ fn enqueue_anthropic_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provide
                 label,
                 account.access,
                 account.refresh,
-                account.label,
+                Some(account.label),
+                None,
                 account.expires,
             )
             .await;
@@ -840,3 +842,6 @@ fn active_openai_usage_report(results: &[ProviderUsage]) -> Option<&ProviderUsag
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod anthropic_source_tests;
