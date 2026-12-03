@@ -815,7 +815,7 @@ impl SessionPicker {
         self.preview_fingerprints.get_mut().clear();
         self.hidden_test_count = hidden_test_count;
         self.loading_message = None;
-        self.transcript_search = Default::default();
+        self.transcript_search.restart_for_refreshed_list();
         // Invalidate the cached search pass so the rebuild re-evaluates matches
         // against the new data instead of stale session refs.
         self.cached_search_query.clear();
