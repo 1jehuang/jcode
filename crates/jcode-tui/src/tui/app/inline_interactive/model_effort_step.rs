@@ -299,21 +299,9 @@ impl App {
         } else {
             (bare_name.clone(), None)
         };
-        let effort_suffix = effort.map_or_else(String::new, |effort| {
-            format!(" ({})", reasoning_effort_picker_label(effort))
-        });
-
-        let notice = format!(
-            "Default → {}{} via {}",
-            model_spec,
-            effort_suffix,
-            provider_key.as_deref().unwrap_or("auto")
-        );
-
         match crate::config::Config::set_default_model(Some(&model_spec), provider_key.as_deref()) {
             Ok(()) => {
-                // Persist the level picked in the reasoning step so the
-                // default survives restarts with its effort (issue #675).
+                let mut effort_suffix = String::new();
                 if let Some(effort) = effort {
                     let save_result = match provider_key.as_deref() {
                         Some("claude-oauth") | Some("claude-api") => Some(
@@ -324,11 +312,20 @@ impl App {
                         ),
                         _ => None,
                     };
-                    if let Some(Err(e)) = save_result {
-                        self.push_display_message(DisplayMessage::error(format!(
-                            "Saved default model, but failed to save effort: {}",
-                            e
-                        )));
+                    match save_result {
+                        Some(Ok(())) => {
+                            effort_suffix = format!(" ({})", reasoning_effort_picker_label(effort));
+                        }
+                        Some(Err(e)) => {
+                            self.push_display_message(DisplayMessage::error(format!(
+                                "Saved default model, but failed to save effort: {}",
+                                e
+                            )));
+                        }
+                        None => self.push_display_message(DisplayMessage::system(format!(
+                            "Saved default model, but reasoning defaults are not supported for {}.",
+                            provider_key.as_deref().unwrap_or("auto")
+                        ))),
                     }
                 }
                 self.invalidate_model_picker_cache();
@@ -346,7 +343,12 @@ impl App {
                     effort_suffix,
                     provider_key.as_deref().unwrap_or("auto")
                 )));
-                self.set_status_notice(notice)
+                self.set_status_notice(format!(
+                    "Default → {}{} via {}",
+                    model_spec,
+                    effort_suffix,
+                    provider_key.as_deref().unwrap_or("auto")
+                ))
             }
             Err(e) => self.set_status_notice(format!("Failed to save default: {}", e)),
         }

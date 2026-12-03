@@ -459,6 +459,11 @@ fn r24_effort_step_save_default_saves_model_and_chosen_level() {
             config.provider.anthropic_reasoning_effort.as_deref(),
             Some("max")
         );
+        assert!(app.status_notice().unwrap().contains("(max)"));
+        assert!(app.display_messages().iter().any(|message| {
+            message.content.starts_with("Saved default model:")
+                && message.content.contains("(max)")
+        }));
         let picker = app
             .inline_interactive_state
             .as_ref()
@@ -930,6 +935,7 @@ fn r24_local_saved_default_keeps_upstream_selection_until_full_catalog() {
         parent.column = parent.max_navigable_column();
         let full_entries = parent.entries.clone();
         app.inline_interactive_state = Some(parent);
+        let defaults_before = crate::config::Config::load().provider;
 
         app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL)
             .unwrap();
@@ -940,8 +946,29 @@ fn r24_local_saved_default_keeps_upstream_selection_until_full_catalog() {
                 .effort_step
                 .is_some()
         );
+        r24_select_step_row(&mut app, "low");
         app.refresh_open_model_picker_after_catalog_update();
         r24_press(&mut app, KeyCode::Enter);
+
+        let config = crate::config::Config::load();
+        assert_eq!(
+            config.provider.anthropic_reasoning_effort,
+            defaults_before.anthropic_reasoning_effort
+        );
+        assert_eq!(
+            config.provider.openai_reasoning_effort,
+            defaults_before.openai_reasoning_effort
+        );
+        assert!(!app.status_notice().unwrap().contains("(low)"));
+        assert!(app.display_messages().iter().any(|message| {
+            message
+                .content
+                .contains("reasoning defaults are not supported for openrouter")
+        }));
+        assert!(app.display_messages().iter().any(|message| {
+            message.content.starts_with("Saved default model:")
+                && !message.content.contains("(low)")
+        }));
 
         let held = app.inline_interactive_state.as_ref().unwrap();
         assert_eq!(held.selected_entry().unwrap().name, model);
