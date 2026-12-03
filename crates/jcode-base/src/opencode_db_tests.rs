@@ -5,6 +5,97 @@ fn fixture_path(dir: &tempfile::TempDir) -> PathBuf {
 }
 
 #[test]
+fn opencode_db_metadata_fallback_skips_invalid_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixture_path(&dir);
+    let db = fixture::standard(&path);
+    for (id, data) in [
+        ("bad", "{"),
+        ("missing", r#"{"role":"user"}"#),
+        (
+            "null",
+            r#"{"role":"assistant","providerID":null,"modelID":null}"#,
+        ),
+    ] {
+        db.message("ses_main", id, "user", 0);
+        db.0.execute("UPDATE message SET data = ?1 WHERE id = ?2", [data, id])
+            .unwrap();
+    }
+    for model in [None, Some("{"), Some(r#"{"providerID":null,"id":null}"#)] {
+        db.0.execute(
+            "UPDATE session SET model = ?1 WHERE id = 'ses_main'",
+            [model],
+        )
+        .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let sessions = list_sessions(&path, 10).expect("damaged metadata must not hide sessions");
+        assert_eq!(sessions.len(), 2);
+        let session = load_session(&path, "ses_main").unwrap().unwrap();
+        assert_eq!(session.provider_id.as_deref(), Some("p"));
+        assert_eq!(session.model_id.as_deref(), Some("m"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
+fn opencode_db_retention_skips_malformed_json_before_caps() {
+    for broken_message in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fixture_path(&dir);
+        let db = fixture::standard(&path);
+        if broken_message {
+            db.message("ses_main", "bad", "user", 300).text(
+                "ses_main",
+                "bad",
+                "bad_part",
+                "not a valid turn",
+            );
+            db.0.execute("UPDATE message SET data = '{' WHERE id = 'bad'", [])
+                .unwrap();
+        } else {
+            db.text("ses_main", "msg_b", "bad_part", "unused");
+            db.0.execute("UPDATE part SET data = '{' WHERE id = 'bad_part'", [])
+                .unwrap();
+        }
+        drop(db);
+        let before = std::fs::read(&path).unwrap();
+        let retained = load_import_messages(&path, "ses_main", 1, 1024, 256)
+            .expect("damaged JSON must not discard the retained tail");
+        assert_eq!(retained.messages.len(), 1);
+        assert_eq!(retained.messages[0].text, "hi from assistant");
+        assert_eq!(retained.omitted, 1);
+        let preview = load_messages(&path, "ses_main", Some(1)).unwrap();
+        assert_eq!(preview.len(), 1);
+        assert_eq!(preview[0].text, "hi from assistant");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
+fn opencode_db_part_ownership_precedes_history_and_import_caps() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixture_path(&dir);
+    let db = fixture::standard(&path);
+    db.text("ses_old", "msg_b", "aaa_foreign", &"FOREIGN ".repeat(1000));
+    drop(db);
+    let before = std::fs::read(&path).unwrap();
+    for include_tools in [false, true] {
+        let messages = load_search_messages(&path, "ses_main", include_tools).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert!(
+            messages
+                .iter()
+                .all(|message| !message.text.contains("FOREIGN"))
+        );
+    }
+    let retained = load_import_messages(&path, "ses_main", 1, 1024, 256).unwrap();
+    assert_eq!(retained.messages.len(), 1);
+    assert_eq!(retained.messages[0].text, "hi from assistant");
+    assert_eq!(retained.omitted, 1);
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
 fn opencode_db_prefilter_preserves_unicode_case_matches() {
     let dir = tempfile::TempDir::new().unwrap();
     let path = fixture_path(&dir);

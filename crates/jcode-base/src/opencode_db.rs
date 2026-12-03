@@ -155,15 +155,15 @@ fn ms(value: Option<i64>) -> Option<DateTime<Utc>> {
 }
 
 const SESSION_COLUMNS: &str = "s.id, s.title, s.directory, \
-     COALESCE(NULLIF(json_extract(s.model, '$.providerID'), ''), \
-       (SELECT NULLIF(json_extract(m.data, '$.providerID'), '') FROM message m \
-        WHERE m.session_id = s.id AND json_extract(m.data, '$.role') IN ('user', 'assistant') \
-          AND NULLIF(json_extract(m.data, '$.providerID'), '') IS NOT NULL \
+     COALESCE(NULLIF(CASE WHEN json_valid(s.model) THEN json_extract(s.model, '$.providerID') END, ''), \
+       (SELECT NULLIF(CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.providerID') END, '') FROM message m \
+        WHERE m.session_id = s.id AND CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.role') END IN ('user', 'assistant') \
+          AND NULLIF(CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.providerID') END, '') IS NOT NULL \
         ORDER BY m.time_created ASC, m.id ASC LIMIT 1)), \
-     COALESCE(NULLIF(json_extract(s.model, '$.id'), ''), \
-       (SELECT NULLIF(json_extract(m.data, '$.modelID'), '') FROM message m \
-        WHERE m.session_id = s.id AND json_extract(m.data, '$.role') IN ('user', 'assistant') \
-          AND NULLIF(json_extract(m.data, '$.modelID'), '') IS NOT NULL \
+     COALESCE(NULLIF(CASE WHEN json_valid(s.model) THEN json_extract(s.model, '$.id') END, ''), \
+       (SELECT NULLIF(CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.modelID') END, '') FROM message m \
+        WHERE m.session_id = s.id AND CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.role') END IN ('user', 'assistant') \
+          AND NULLIF(CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.modelID') END, '') IS NOT NULL \
         ORDER BY m.time_created ASC, m.id ASC LIMIT 1)), \
      s.time_created, s.time_updated, \
      (SELECT COUNT(*) FROM message m WHERE m.session_id = s.id)";
@@ -295,16 +295,16 @@ fn load_retained_messages(
         "SELECT id, time_created, json_extract(data, '$.role'), \
          json_extract(data, '$.providerID'), json_extract(data, '$.modelID') \
          FROM message WHERE session_id = ?1 \
-         AND json_extract(data, '$.role') IN ('user', 'assistant') \
+         AND CASE WHEN json_valid(data) THEN json_extract(data, '$.role') END IN ('user', 'assistant') \
          ORDER BY time_created DESC, id DESC LIMIT ?2",
     )?;
     let mut parts = db.prepare(
         "SELECT id FROM part WHERE message_id = ?1 AND session_id = ?2 \
-         AND json_extract(data, '$.type') = 'text' \
-         AND COALESCE(json_extract(data, '$.synthetic'), 0) = 0 ORDER BY id",
+         AND CASE WHEN json_valid(data) THEN json_extract(data, '$.type') = 'text' \
+         AND COALESCE(json_extract(data, '$.synthetic'), 0) = 0 END ORDER BY id",
     )?;
     let mut chunk = db.prepare(
-        "SELECT CAST(json_extract(data, '$.text') AS BLOB) \
+        "SELECT CASE WHEN json_valid(data) THEN CAST(json_extract(data, '$.text') AS BLOB) END \
          FROM part WHERE id = ?1",
     )?;
     let mut rows = stmt.query(params![
@@ -526,7 +526,7 @@ fn load_messages_with(
                  AND CASE WHEN json_valid(data) THEN json_extract(data, '$.role') END \
                      IN ('user', 'assistant') \
                ORDER BY time_created DESC, id DESC LIMIT ?2) m \
-         LEFT JOIN part p ON p.message_id = m.id \
+         LEFT JOIN part p ON p.message_id = m.id AND p.session_id = ?1 \
               AND CASE WHEN json_valid(p.data) THEN \
                    (json_extract(p.data, '$.type') = 'text' \
                     OR (?3 AND json_extract(p.data, '$.type') IN ('reasoning', 'tool'))) \
