@@ -627,3 +627,6 @@ mod shared_grant;
 
 #[path = "claude_cli_grant_tests.rs"]
 mod cli_grant;
+
+#[path = "claude_external_selection_tests.rs"]
+mod external_selection;
